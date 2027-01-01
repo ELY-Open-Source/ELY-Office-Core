@@ -126,6 +126,12 @@ impl Model {
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())
                 .sum::<usize>()
+            + self
+                .workbook_links()
+                .filter_map(|(slot, _)| self.linked_cells(slot))
+                .flat_map(|sheets| sheets.values())
+                .map(|cells| cells.len() * size_of::<((u32, u32), crate::CalculatedValue)>())
+                .sum::<usize>()
     }
 
     fn external_cost(&self, id: crate::ExternalId, cost: &mut Cost) {

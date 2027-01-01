@@ -141,6 +141,7 @@ fn local_edits_and_calculations_check_intersecting_ranges_only() -> Result<(), M
     };
     assert_eq!(start.model().capability(table)?, Capability::ReadOnly);
     assert_eq!(start.model().capability(chart)?, Capability::Preserve);
+    let mut version = start.version();
     for (col, level) in [
         (0, Capability::Preserve),
         (1, Capability::ReadOnly),
@@ -155,7 +156,7 @@ fn local_edits_and_calculations_check_intersecting_ranges_only() -> Result<(), M
                 tx.replace(table, Object::Table(unsafe_edit))
             });
             assert!(matches!(change,Err(ModelError::Restricted{level:actual,..}) if actual==level));
-            let pending = doc.begin_calculation(start.version())?;
+            let pending = doc.begin_calculation(version)?;
             let result = doc.publish_calculation(
                 pending,
                 [
@@ -163,12 +164,21 @@ fn local_edits_and_calculations_check_intersecting_ranges_only() -> Result<(), M
                     (at, CalculatedValue::Number(3.)),
                 ],
             );
-            assert!(matches!(result,Err(ModelError::Restricted{level:actual,..}) if actual==level));
-            assert_eq!(doc.snapshot()?.result(address(2)), None);
+            if level == Capability::ReadOnly {
+                // The lock of a sheet stops typing, not the results of its formulas.
+                let calculated = result?;
+                assert_eq!(calculated.result(at), Some(&CalculatedValue::Number(3.)));
+                version = calculated.version();
+            } else {
+                assert!(
+                    matches!(result,Err(ModelError::Restricted{level:actual,..}) if actual==level)
+                );
+                assert_eq!(doc.snapshot()?.result(address(2)), None);
+            }
         }
     }
     grid.set(1, 2, Cell::default()).unwrap();
-    let new = doc.edit(start.version(), |tx| tx.replace(table, Object::Table(grid)))?;
+    let new = doc.edit(version, |tx| tx.replace(table, Object::Table(grid)))?;
     let calc = doc.begin_calculation(new.version())?;
     let updated = doc.publish_calculation(calc, [(address(2), CalculatedValue::Number(4.))])?;
     assert_eq!(

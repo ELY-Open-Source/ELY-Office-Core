@@ -2,11 +2,11 @@ use std::io::{self, Read, Write};
 
 use eoc::Credential;
 
-use crate::{Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS};
+use crate::{Error, Handshake};
 
 pub(super) const CONTROL_BYTES: usize = 54;
 pub(super) const HELLO_BYTES: usize = CONTROL_BYTES + 39;
-pub(super) const MAX_FRAME_BYTES: usize = CONTROL_BYTES + 12 + MAX_ATOMS * (2 + MAX_ATOM_BYTES);
+pub(super) const MAX_FRAME_BYTES: usize = CONTROL_BYTES + 65 * 1024;
 pub(super) const CHUNK_BYTES: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,17 +16,11 @@ pub(super) enum Op {
     Standby,
     Takeover,
     OpenSession,
-    NewDocument,
-    CloseDocument,
+    CloseDocument = 5,
     CloseSession,
     Shutdown,
     Batch = 11,
-    InsertAtom,
-    Undo,
-    Redo,
-    Inspect,
-    Restore,
-    Resume,
+    Resume = 17,
     Outcome,
     Confirm,
     Cancel,
@@ -91,16 +85,10 @@ impl Op {
             Standby,
             Takeover,
             OpenSession,
-            NewDocument,
             CloseDocument,
             CloseSession,
             Shutdown,
             Batch,
-            InsertAtom,
-            Undo,
-            Redo,
-            Inspect,
-            Restore,
             Resume,
             Outcome,
             Confirm,
@@ -148,11 +136,10 @@ impl Op {
         match self {
             Start | Standby | Batch | Resume => Class::Greeting,
             Takeover | OpenSession | CloseSession | Shutdown => Class::Process,
-            NewDocument | CloseDocument | InsertAtom | Undo | Redo | Restore | OpenResource
-            | AttachFont | Play | SetLimits | OpenFile | SaveFile | MarkSaved | Rebuild
-            | CreateDocument | Apply => Class::Session,
-            Inspect | Outcome | Sync | Share | Render | Export | Media | Quotas | FileStatus
-            | Encode | Capture | Ask => Class::Query,
+            CloseDocument | OpenResource | AttachFont | Play | SetLimits | OpenFile | SaveFile
+            | MarkSaved | Rebuild | CreateDocument | Apply => Class::Session,
+            Outcome | Sync | Share | Render | Export | Media | Quotas | FileStatus | Encode
+            | Capture | Ask => Class::Query,
             #[cfg(feature = "isolation-probe")]
             Probe => Class::Query,
             Confirm | Cancel | Credit | Release | Chunk | Event | Withdraw | SetSlots => {
@@ -174,7 +161,6 @@ impl Op {
                 | OpenSession
                 | CloseSession
                 | Shutdown
-                | NewDocument
                 | CloseDocument
                 | Confirm
         )
@@ -182,24 +168,23 @@ impl Op {
 
     pub(super) fn needs_document(self) -> bool {
         use Op::*;
-        self.edits()
-            || matches!(
-                self,
-                CloseDocument
-                    | AttachFont
-                    | Render
-                    | Export
-                    | Play
-                    | Media
-                    | Release
-                    | FileStatus
-                    | Encode
-                    | MarkSaved
-                    | Capture
-                    | SaveFile
-                    | Apply
-                    | Ask
-            )
+        matches!(
+            self,
+            CloseDocument
+                | AttachFont
+                | Render
+                | Export
+                | Play
+                | Media
+                | Release
+                | FileStatus
+                | Encode
+                | MarkSaved
+                | Capture
+                | SaveFile
+                | Apply
+                | Ask
+        )
     }
 
     pub(super) fn needs_session(self) -> bool {
@@ -212,7 +197,6 @@ impl Op {
             || matches!(
                 self,
                 CloseSession
-                    | NewDocument
                     | OpenResource
                     | Sync
                     | Share
@@ -226,7 +210,7 @@ impl Op {
     }
 
     pub(super) fn lengthy(self) -> bool {
-        self.locates() || matches!(self, Self::Restore | Self::Shutdown)
+        self.locates() || self == Self::Shutdown
     }
 
     /// Refusals of these requests name the place or the quota that caused them.
@@ -251,11 +235,6 @@ impl Op {
         )
     }
 
-    /// Work on document content, which runs under the limits of its session.
-    pub(super) fn measured(self) -> bool {
-        self.locates() || self.edits()
-    }
-
     /// The payload may hold the credential of an encrypted document.
     pub(super) fn takes_credential(self) -> bool {
         matches!(self, Self::OpenFile | Self::OpenResource | Self::Rebuild)
@@ -264,13 +243,6 @@ impl Op {
     /// The payload ends with one lent file.
     pub(super) fn takes_file(self) -> bool {
         matches!(self, Self::OpenFile | Self::SaveFile)
-    }
-
-    pub(super) fn edits(self) -> bool {
-        matches!(
-            self,
-            Self::InsertAtom | Self::Undo | Self::Redo | Self::Inspect | Self::Restore
-        )
     }
 }
 
@@ -440,11 +412,7 @@ impl Frame {
 
     fn check_size(&self, size: usize) -> Result<(), Error> {
         let body = (8..=MAX_FRAME_BYTES - CONTROL_BYTES).contains(&size);
-        let valid = if self.op.edits() && self.status == Status::Success {
-            body
-        } else {
-            size == 0 || (body && self.op.carries() && !self.op.edits())
-        };
+        let valid = size == 0 || body && self.op.carries();
         valid.then_some(()).ok_or(Error::Corrupt)
     }
 
@@ -680,7 +648,7 @@ mod tests {
     #[test]
     fn incompatible_payload_is_rejected_before_writing() {
         let mut greeting = sample(Op::Standby);
-        let mut control = sample(Op::NewDocument);
+        let mut control = sample(Op::CreateDocument);
         std::mem::swap(&mut greeting.hello, &mut control.hello);
         for frame in [greeting, control] {
             let mut bytes = Vec::new();
@@ -692,14 +660,14 @@ mod tests {
     #[test]
     fn payload_extent_is_checked_before_allocation_and_stops_at_the_next_frame() -> Result<(), Error>
     {
-        let mut frame = Frame::new(Op::Restore, 4, 5);
+        let mut frame = Frame::new(Op::Apply, 4, 5);
         frame.session = 6;
         frame.document = 7;
         frame.payload.resize(MAX_FRAME_BYTES - CONTROL_BYTES, 42);
         let mut stream = Vec::new();
         frame.write(&mut stream)?;
         assert_eq!(stream.len(), MAX_FRAME_BYTES);
-        let mut stale = Frame::new(Op::Redo, 5, 5);
+        let mut stale = Frame::new(Op::Apply, 5, 5);
         stale.status = Status::StaleRevision;
         stale.session = 6;
         stale.document = 7;
@@ -726,7 +694,7 @@ mod tests {
             matches!(Frame::read(&mut &stream[..MAX_FRAME_BYTES - 1], false), Err(Error::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof)
         );
         for (op, status) in [
-            (Op::Restore, Status::Conflict),
+            (Op::OpenSession, Status::Conflict),
             (Op::CloseDocument, Status::Success),
         ] {
             stream[4] = op as u8;

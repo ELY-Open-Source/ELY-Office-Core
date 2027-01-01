@@ -275,7 +275,8 @@ fn regular_cash_flows_skip_non_numeric_range_entries_and_distinguish_initial_gue
         ("=IRR({-100,230,-132},0.3)", 0.2),
         ("=IRR({-100,0,121},)", 0.1),
         ("=IRR({-100,100})", 0.0),
-        ("=IRR({-1E300,1.1E300})", 0.1),
+        ("=IRR({-1E9,5E8,8E8})", 0.17870878105033539),
+        ("=IRR({-1E20,1.1E20})", 0.1),
     ] {
         close(&single(source), expected);
     }
@@ -287,6 +288,9 @@ fn regular_cash_flows_skip_non_numeric_range_entries_and_distinguish_initial_gue
         ("=NPV(-1,2)", "#DIV/0!"),
         (r#"=NPV(10%,{-100,"1",TRUE,#N/A},110)"#, "#N/A"),
         ("=IRR({100,0,10})", "#NUM!"),
+        // Excel cannot balance these amounts to less than its tolerance.
+        ("=IRR({-1E12,1.1E12})", "#NUM!"),
+        ("=IRR({-1E300,1.1E300})", "#NUM!"),
         ("=IRR({-10,1,-10})", "#NUM!"),
         ("=IRR({-100,#DIV/0!,110})", "#VALUE!"),
         ("=IRR({-100,110},-1)", "#VALUE!"),

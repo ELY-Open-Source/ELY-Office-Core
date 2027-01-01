@@ -154,6 +154,11 @@ fn grid(
             out.set_locked(rows(p), columns(p), false)?;
         }
     }
+    for (r, c) in source.concealed() {
+        for p in parts(r, c) {
+            out.set_concealed(rows(p), columns(p), true)?;
+        }
+    }
     for (r, c) in source.wrapped() {
         for p in parts(r, c) {
             out.set_wrap(rows(p), columns(p), true)?;

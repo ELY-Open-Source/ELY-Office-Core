@@ -2,8 +2,12 @@
 mod content;
 #[path = "operations/memory.rs"]
 mod memory;
+#[path = "operations/paste.rs"]
+mod paste;
 #[path = "operations/playback.rs"]
 mod playback;
+#[path = "operations/repaint.rs"]
+mod repaint;
 #[path = "operations/reuse.rs"]
 mod reuse;
 #[path = "operations/runtime.rs"]

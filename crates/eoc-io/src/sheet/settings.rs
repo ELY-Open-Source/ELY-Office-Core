@@ -13,6 +13,39 @@ fn unsigned(node: Node<'_, '_>, name: &str) -> Result<Option<u32>> {
         .transpose()
 }
 
+const COMPATIBILITY: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
+const COMPATIBILITY_URI: &str = "{D14903EA-33C4-47F7-8F05-3474C54BE107}";
+
+/// The version by which Excel decides how text functions count.
+fn compatibility<'a, 'i>(workbook: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    let list = workbook
+        .children()
+        .find(|node| node.tag_name().name() == "extLst")?;
+    list.children()
+        .flat_map(|ext| ext.children())
+        .find(|node| node.has_tag_name((COMPATIBILITY, "version")))
+}
+
+fn set_compatibility(workbook: Node<'_, '_>, whole: bool, edits: &mut Edits) -> Result<()> {
+    let version = if whole { "2" } else { "1" };
+    if let Some(node) = compatibility(workbook) {
+        return set_attribute(node, "setVersion", version, edits);
+    }
+    let ns = workbook.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let ext = format!(
+        r#"<ext xmlns="{ns}" uri="{COMPATIBILITY_URI}" xmlns:xlwcv="{COMPATIBILITY}"><xlwcv:version setVersion="{version}"/></ext>"#
+    );
+    // The extension list closes the workbook.
+    let last = workbook.last_element_child().ok_or(Error::InvalidXml)?;
+    if last.tag_name().name() != "extLst" {
+        let at = last.range().end;
+        edits.replace(at..at, format!(r#"<extLst xmlns="{ns}">{ext}</extLst>"#));
+        return Ok(());
+    }
+    edits.append(last, ext)
+}
+
 fn properties(workbook: Node<'_, '_>) -> Result<CalculationSettings> {
     let mut settings = CalculationSettings::default();
     if let Some(node) = child(workbook, "workbookPr")? {
@@ -49,6 +82,9 @@ fn properties(workbook: Node<'_, '_>) -> Result<CalculationSettings> {
         ) {
             return Err(Error::InvalidXml);
         }
+    }
+    if let Some(node) = compatibility(workbook) {
+        settings.whole_characters = unsigned(node, "setVersion")?.is_some_and(|n| n >= 2);
     }
     settings.validate().map_err(|_| Error::InvalidXml)?;
     Ok(settings)
@@ -183,6 +219,9 @@ fn update(
         changes.push(("iterateDelta", Some(after.iterate_delta.to_string())));
     }
     patch(workbook, "calcPr", &changes, &mut edits)?;
+    if before.whole_characters != after.whole_characters {
+        set_compatibility(workbook, after.whole_characters, &mut edits)?;
+    }
     let source = workbook.document().input_text();
     let mut updated = edits.apply(source)?;
     if source.contains("AlternateContent")

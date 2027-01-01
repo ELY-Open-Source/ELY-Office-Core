@@ -10,10 +10,9 @@ use eoc::desk::{
 use eoc::model::{
     CellAddress, CellRange, CellValue, Comment, CommentTarget, ObjectId, SlideId, SlideRect,
 };
-use eoc::{DocumentApp, EditTarget};
+use eoc::{Conformance, DocumentApp, EditTarget, FileFormat};
 use rng::Rng;
 
-use crate::client::{decode_state, encode_checkpoint};
 use crate::codec::{Body, Fields, decode_cause, encode_cause};
 use crate::events::{Event, SessionSnapshot};
 use crate::frames::FrameInfo;
@@ -25,10 +24,7 @@ use crate::server::step;
 use crate::tasks::{decode_limits, decode_report, encode_limits, encode_report};
 use crate::typed::Wire;
 use crate::wire::{Class, Frame, Op, Status};
-use crate::{
-    Checkpoint, DocumentState, Error, FileStatus, MAX_ATOM_BYTES, MAX_ATOMS, Quota,
-    local_handshake, typed,
-};
+use crate::{Error, FileStatus, Quota, local_handshake, typed};
 
 const GENERATION: u128 = 9;
 
@@ -36,40 +32,35 @@ fn seeds() -> u64 {
     std::env::var("EOC_ROBUST_CASES").map_or(300, |value| value.parse().unwrap())
 }
 
+/// A document as the reference sees it: added lines, a cursor and a revision that grows by one
+/// with each accepted write.
 #[derive(Clone, Default)]
 struct Paper {
     number: u64,
-    state: Checkpoint,
+    /// Objects of the empty document.
+    blank: usize,
+    revision: u64,
+    cursor: usize,
+    lines: Vec<String>,
 }
 
 impl Paper {
-    fn visible(&self) -> DocumentState {
-        DocumentState {
-            revision: self.state.revision,
-            count: self.state.cursor,
-            last: self.state.atoms[..self.state.cursor].last().cloned(),
-        }
-    }
-
-    // The reference: a list, a cursor and a revision that grows by one with each accepted write.
-    fn apply(&self, op: Op, revision: u64, atom: &str) -> Result<Checkpoint, Status> {
-        let mut next = self.state.clone();
+    fn apply(&self, revision: u64, command: &Command) -> Result<Self, Status> {
+        let mut next = self.clone();
         if revision != next.revision {
             return Err(Status::StaleRevision);
         }
-        match op {
-            Op::Inspect => return Ok(next),
-            Op::InsertAtom if atom.is_empty() => return Err(Status::Conflict),
-            Op::InsertAtom if atom.len() > MAX_ATOM_BYTES || next.cursor >= MAX_ATOMS => {
-                return Err(Status::ResourceLimit);
-            }
-            Op::InsertAtom => {
-                next.atoms.truncate(next.cursor);
-                next.atoms.push(atom.to_owned());
+        match command {
+            Command::Transaction(operations) => {
+                let [Operation::InsertParagraph { text, .. }] = operations.as_slice() else {
+                    return Err(Status::Conflict);
+                };
+                next.lines.truncate(next.cursor);
+                next.lines.push(text.clone());
                 next.cursor += 1;
             }
-            Op::Undo if next.cursor > 0 => next.cursor -= 1,
-            Op::Redo if next.cursor < next.atoms.len() => next.cursor += 1,
+            Command::Undo if next.cursor > 0 => next.cursor -= 1,
+            Command::Redo if next.cursor < next.lines.len() => next.cursor += 1,
             _ => return Err(Status::Conflict),
         }
         next.revision += 1;
@@ -219,94 +210,95 @@ impl Host {
     }
 
     fn create(&mut self, owner: usize) {
-        let frame = self.write(owner, Op::NewDocument, 0, Vec::new());
+        let format = FileFormat::Docx(Conformance::Transitional);
+        let frame = self.write(owner, Op::CreateDocument, 0, typed::encode(&format));
         let reply = self.deliver(owner, frame);
         if reply.status == Status::Cancelled {
             return;
         }
         assert_eq!(reply.status, Status::Success, "seed {}", self.seed);
-        self.owners[owner].papers.push(Paper {
+        let mut paper = Paper {
             number: reply.document,
             ..Paper::default()
-        });
-    }
-
-    fn restore(&mut self, owner: usize, index: usize) {
-        let len = 1 + self.rng.below(6);
-        let cursor = self.rng.below(len + 1);
-        let state = Checkpoint {
-            revision: (2 * len - cursor + 2 * self.rng.below(5)) as u64,
-            cursor,
-            atoms: (0..len).map(|_| self.rng.text()).collect(),
         };
-        let number = self.owners[owner].papers[index].number;
-        let frame = self.write(
-            owner,
-            Op::Restore,
-            number,
-            encode_checkpoint(&state).unwrap(),
-        );
-        let reply = self.deliver(owner, frame);
-        self.settle(owner, index, Ok(state), &reply);
+        let Answer::Info(info) = self.ask(owner, &paper, Query::Info) else {
+            panic!("seed {}", self.seed)
+        };
+        paper.blank = info.objects;
+        self.owners[owner].papers.push(paper);
     }
 
     fn edit(&mut self, owner: usize, index: usize) {
-        let atom = self.rng.text();
-        let (op, atom) = match self.rng.below(5) {
-            0 => (Op::Undo, ""),
-            1 => (Op::Redo, ""),
-            _ => (Op::InsertAtom, atom.as_str()),
+        let command = match self.rng.below(8) {
+            0 => Command::Undo,
+            1 => Command::Redo,
+            2 => Command::Transaction(Vec::new()),
+            _ => Command::Transaction(vec![Operation::InsertParagraph {
+                before: None,
+                text: format!("é{}", self.rng.below(1000)),
+            }]),
         };
         let paper = self.owners[owner].papers[index].clone();
         let revision = if self.rng.one_in(6) {
             self.rng.below(50) as u64
         } else {
-            paper.state.revision
+            paper.revision
         };
-        let payload = Body::default().u64(revision).bytes(&[0; 24]);
-        let payload = payload.bytes(atom.as_bytes()).finish();
-        let frame = self.write(owner, op, paper.number, payload);
+        let request = Request {
+            basis: Basis::revision(revision),
+            view: None,
+            command,
+        };
+        let data = Body::default().u64(0).bytes(&typed::encode(&request));
+        let frame = self.write(owner, Op::Apply, paper.number, data.finish());
         let reply = self.deliver(owner, frame);
-        self.settle(owner, index, paper.apply(op, revision, atom), &reply);
-    }
-
-    fn settle(
-        &mut self,
-        owner: usize,
-        index: usize,
-        expected: Result<Checkpoint, Status>,
-        reply: &Frame,
-    ) {
         if reply.status == Status::Cancelled {
             return;
         }
-        match expected {
-            Ok(state) => {
+        match paper.apply(revision, &request.command) {
+            Ok(next) => {
                 assert_eq!(reply.status, Status::Success, "seed {}", self.seed);
-                let paper = &mut self.owners[owner].papers[index];
-                paper.state = state;
-                assert_eq!(decode_state(&reply.payload).unwrap(), paper.visible());
+                let update: Update = typed::decode(&reply.payload).unwrap();
+                assert_eq!(update.version.revision, next.revision);
+                self.owners[owner].papers[index] = next;
                 self.committed += 1;
             }
-            Err(status) => {
-                assert_eq!(reply.status, status, "seed {}", self.seed);
-                assert!(reply.payload.is_empty());
-            }
+            Err(status) => assert_eq!(reply.status, status, "seed {}", self.seed),
         }
     }
 
-    fn inspect(&mut self, owner: usize, index: usize) {
+    fn ask(&mut self, owner: usize, paper: &Paper, query: Query) -> Answer {
         self.query += 1;
-        let paper = self.owners[owner].papers[index].clone();
-        let mut frame = Frame::new(Op::Inspect, self.query, GENERATION);
+        let question = Question {
+            basis: Basis::revision(paper.revision),
+            query,
+        };
+        let mut frame = Frame::new(Op::Ask, self.query, GENERATION);
         frame.session = self.owners[owner].token;
         frame.document = paper.number;
-        let payload = Body::default().u64(paper.state.revision);
-        frame.payload = payload.bytes(&[0; 24]).finish();
+        let data = Body::default().u64(0).bytes(&typed::encode(&question));
+        frame.payload = data.finish();
         let reply = self.call(frame.clone());
         assert_eq!(reply.status, Status::Success, "seed {}", self.seed);
-        assert_eq!(decode_state(&reply.payload).unwrap(), paper.visible());
         assert_eq!(self.call(frame).status, Status::Conflict);
+        typed::decode(&reply.payload[8..]).unwrap()
+    }
+
+    fn inspect(&mut self, owner: usize, index: usize) {
+        let paper = self.owners[owner].papers[index].clone();
+        let all = Query::Objects {
+            first: paper.blank,
+            count: usize::MAX,
+        };
+        let Answer::Objects(objects) = self.ask(owner, &paper, all) else {
+            panic!("seed {}", self.seed)
+        };
+        assert_eq!(objects.len(), paper.cursor, "seed {}", self.seed);
+        if let Some(last) = objects.last() {
+            let text = Query::Text(EditTarget::Object(last.id));
+            let expected = Answer::Text(paper.lines[paper.cursor - 1].clone());
+            assert_eq!(self.ask(owner, &paper, text), expected);
+        }
     }
 
     // A repeated number returns the first answer, or a refusal once it is forgotten or misused.
@@ -321,7 +313,7 @@ impl Host {
         assert!(same(&self.call(frame), &reply), "seed {}", self.seed);
         changed.document ^= 1 << 40;
         assert_eq!(self.call(changed).status, Status::Conflict);
-        let mut early = self.write(owner, Op::NewDocument, 0, Vec::new());
+        let mut early = self.write(owner, Op::CreateDocument, 0, Vec::new());
         early.request += 1;
         assert_eq!(self.call(early).status, Status::Conflict);
         if self.rng.one_in(2) {
@@ -350,9 +342,7 @@ impl Host {
             return self.create(owner);
         }
         let index = self.rng.below(count);
-        let fresh = self.owners[owner].papers[index].state == Checkpoint::default();
         match self.rng.below(8) {
-            0 if fresh => self.restore(owner, index),
             0 | 1 => self.inspect(owner, index),
             2 | 3 => self.repeat(owner),
             _ => self.edit(owner, index),
@@ -835,13 +825,13 @@ fn quotas_and_causes_decode_to_the_same_value_after_encoding() {
 }
 
 #[test]
-fn every_accepted_frame_and_state_has_one_encoding() {
+fn every_accepted_frame_has_one_encoding() {
     for seed in 0..seeds() {
         let mut rng = Rng::new(seed);
         let mut hello = Frame::new(Op::Start, 1, 0);
         hello.session = 42;
         hello.hello = Some(local_handshake());
-        let mut frame = Frame::new(Op::InsertAtom, rng.next(), GENERATION);
+        let mut frame = Frame::new(Op::Apply, rng.next(), GENERATION);
         frame.payload = rng.bytes(8);
         frame.payload.extend(rng.text().into_bytes());
         for (frame, first) in [(hello, true), (frame, false)] {
@@ -857,18 +847,6 @@ fn every_accepted_frame_and_state_has_one_encoding() {
                 frame.write(&mut again).unwrap();
                 assert_eq!(again, data[..used], "seed {seed}");
             }
-        }
-        let text = rng.text();
-        let mut state = rng.next().to_le_bytes().to_vec();
-        state.extend((1 + rng.below(MAX_ATOMS) as u16).to_le_bytes());
-        state.extend(text.as_bytes());
-        assert_eq!(decode_state(&state).unwrap().last, Some(text));
-        noise(&mut rng, &mut state);
-        if let Ok(value) = decode_state(&state) {
-            let mut again = value.revision.to_le_bytes().to_vec();
-            again.extend((value.count as u16).to_le_bytes());
-            again.extend(value.last.unwrap_or_default().into_bytes());
-            assert_eq!(again, state, "seed {seed}");
         }
     }
 }

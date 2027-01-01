@@ -5,9 +5,8 @@ use eoc::show::timeline;
 
 use crate::codec::{Body, Fields};
 use crate::events::MAX_MEDIA;
-use crate::{
-    Error, MediaPhase, MediaState, Phase, PlaybackEvent, PlaybackState, ShowStatus, model_error,
-};
+use crate::process::model_error;
+use crate::{Error, MediaPhase, MediaState, Phase, PlaybackEvent, PlaybackState, ShowStatus};
 
 /// One step of a show. Slides and objects are positions at the revision the show started from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

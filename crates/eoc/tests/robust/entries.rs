@@ -98,6 +98,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-io/src/encryption.rs::open_bytes", Targets(SEALED)),
     ("eoc-io/src/encryption.rs::open_source", Targets(OFFICE)),
     (
+        "eoc-io/src/external.rs::check_workbook_address",
+        Exempt("checks the address of a workbook that the host names, and opens nothing"),
+    ),
+    (
         "eoc-io/src/external.rs::update",
         Targets(&["external-cache"]),
     ),
@@ -216,6 +220,14 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ),
     ("eoc-table/src/formula/bar.rs::new", Targets(&["formula"])),
     (
+        "eoc-table/src/formula/bar.rs::with_notation",
+        Targets(&["formula"]),
+    ),
+    (
+        "eoc-table/src/formula/notation.rs::read",
+        Targets(&["formula"]),
+    ),
+    (
         "eoc-table/src/formula/open.rs::from_open_formula",
         Targets(&["open-formula"]),
     ),
@@ -225,6 +237,14 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ),
     (
         "eoc-table/src/formula/reference.rs::shift",
+        Targets(&["formula"]),
+    ),
+    (
+        "eoc-table/src/formula/storage.rs::from_excel_formula",
+        Targets(&["formula"]),
+    ),
+    (
+        "eoc-table/src/formula/reference.rs::transpose",
         Targets(&["formula"]),
     ),
     (
@@ -247,9 +267,9 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("moves within text by the boundaries that search covers"),
     ),
     ("eoc-text/src/search.rs::new", Targets(&["search"])),
-    ("eoc-worker/src/client.rs::decode_state", WORKER),
     ("eoc-worker/src/client.rs::start", Exempt(PROGRAM)),
-    ("eoc-worker/src/edits.rs::check_insert", WORKER),
+    ("eoc-worker/src/host.rs::give_clip", WORKER),
+    ("eoc/src/clip/package.rs::unpack_clip", Targets(&["clip"])),
     ("eoc-worker/src/launch.rs::prepare", Exempt(PROGRAM)),
     ("eoc-worker/src/resident.rs::new", Exempt(PROGRAM)),
     (
@@ -334,10 +354,6 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-worker/src/events.rs::decode", WORKER),
     ("eoc-worker/src/frames.rs::decode", WORKER),
     ("eoc-worker/src/frames.rs::damage", Exempt(PIXELS)),
-    ("eoc-worker/src/process.rs::atom", WORKER),
-    ("eoc-worker/src/process.rs::read_size", WORKER),
-    ("eoc-worker/src/process.rs::decode_checkpoint", WORKER),
-    ("eoc-worker/src/process.rs::paint", Exempt(PIXELS)),
     ("eoc-worker/src/resources.rs::store", WORKER),
     ("eoc-worker/src/unix.rs::read", Exempt(PIPE)),
     ("eoc-worker/src/unix.rs::write", Exempt(PIPE)),

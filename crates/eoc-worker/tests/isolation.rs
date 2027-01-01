@@ -1,10 +1,13 @@
+#[allow(dead_code)]
+#[path = "common/paper.rs"]
+mod paper;
+
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use eoc_worker::Command::Inspect;
 use eoc_worker::{Attempt, Error, Probe, Start, Worker, local_handshake};
 
 #[derive(Debug)]
@@ -109,7 +112,7 @@ fn the_worker_cannot_start_programs_or_touch_paths_even_next_to_a_granted_file()
     fs::write(&foreign, b"not a document")?;
     let mut worker = start(Start::OnDemand)?;
     let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
+    let document = worker.create_document(session, paper::DOCX)?;
     let granted = File::open(&foreign)?;
     worker.open_file(session, &granted)?;
     let home = std::env::home_dir().unwrap();
@@ -146,7 +149,7 @@ fn the_worker_cannot_start_programs_or_touch_paths_even_next_to_a_granted_file()
     for probe in &probes {
         assert_eq!(probe.attempt(), Attempt::Allowed, "{probe:?}");
     }
-    assert_eq!(worker.execute(session, document, 0, &Inspect)?.revision, 0);
+    paper::objects(&mut worker, session, document, 0)?;
     worker.shutdown()?;
     drop(granted);
     fs::remove_dir_all(folder)?;
@@ -167,7 +170,7 @@ fn an_allocation_above_the_process_ceiling_fails_and_the_worker_goes_on() -> Res
         worker.probe(session, &Probe::Allocate(limit + (256 << 20)))?,
         Attempt::Denied(_)
     ));
-    worker.new_document(session)?;
+    worker.create_document(session, paper::DOCX)?;
     worker.shutdown()?;
     Ok(())
 }

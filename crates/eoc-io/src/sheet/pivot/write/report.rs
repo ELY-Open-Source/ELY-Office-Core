@@ -410,6 +410,7 @@ pub(super) fn definition<'a>(
     let mut xml = writer.xml;
     let styled = match notes {
         Some(notes) => {
+            copy(&mut xml, notes.table, "chartFormats")?;
             copy(&mut xml, notes.table, "pivotTableStyleInfo")?;
             true
         }

@@ -76,6 +76,7 @@ pub fn find(
         tasks::checkpoint()?;
         let v = match query.search_in {
             SearchIn::Values => value(source, sheet, at)?,
+            SearchIn::Formulas if source.model().conceals_formula(at) => CellValue::Blank,
             SearchIn::Formulas => sheet.value(at.row, at.column),
         };
         if !query.spans(&display(&v)).is_empty() {

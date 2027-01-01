@@ -1,5 +1,9 @@
+use std::num::NonZeroU64;
+
 use super::*;
-use eoc::{Encryption, SavePlan};
+use eoc::desk::{Answer, Basis, Clipboard, Command, Desk, Query, Question, Request, Update};
+use eoc::model::DocumentId;
+use eoc::{EditTarget, Encryption, Layout, SavePlan};
 use msoffice_crypto::{EncryptParams, encrypt_ooxml_with_params};
 
 const PASSWORD: &str = "test-only-SDK-文件🔏";
@@ -333,6 +337,74 @@ fn confirmed_unsigned_copy_keeps_protection_after_closing_the_signed_source() ->
             assert_eq!(file.metadata()?.modified()?, modified);
             Ok(())
         })?;
+    }
+    Ok(())
+}
+
+fn step(
+    (desk, session, id): (&mut Desk, &Session<'_>, DocumentId),
+    clipboard: &mut Clipboard,
+    command: Command,
+) -> Update {
+    let request = Request {
+        basis: Basis::revision(0),
+        view: (!matches!(command, Command::HoldClip(_))).then_some(1),
+        command,
+    };
+    desk.apply(session, id, clipboard, &request, &|| false)
+        .unwrap()
+}
+
+#[test]
+fn a_clip_says_that_its_source_was_encrypted_wherever_it_goes() -> Result<()> {
+    for format in [Docx(Strict), Odt(OdfVersion::V1_4), Pptx(Strict)] {
+        let (_, plain) = blank_and_first(format, ORIGINAL)?;
+        for protected in [false, true] {
+            let mut session = Session::default();
+            let id = if protected {
+                let bytes = encrypt(&plain, format, PASSWORD);
+                session.open_encrypted_bytes(&bytes, PASSWORD.as_bytes())?
+            } else {
+                session.open_bytes(&plain)?
+            };
+            let object = *session
+                .document(id)?
+                .snapshot()?
+                .model()
+                .order()
+                .last()
+                .unwrap();
+            let (mut desk, mut clipboard) = (Desk::default(), Clipboard::default());
+            let attach = Command::AttachView(Layout {
+                content_width_emu: NonZeroU64::new(9_525_000).unwrap(),
+                content_height_emu: NonZeroU64::new(19_050_000).unwrap(),
+            });
+            let select = Command::SelectTargets(vec![EditTarget::Object(object)]);
+            for command in [attach, select] {
+                step((&mut desk, &session, id), &mut clipboard, command);
+            }
+            let copied = step((&mut desk, &session, id), &mut clipboard, Command::Copy).copied;
+            let copied = copied.unwrap();
+            assert_eq!(copied.confidential, protected, "{format:?}");
+            let question = Question {
+                basis: Basis::revision(0),
+                query: Query::ClipPackage(copied.clip),
+            };
+            let answer = desk
+                .ask(&session, id, &clipboard, &question, &|| false)
+                .unwrap();
+            let Answer::ClipPackage(data) = answer else {
+                panic!("a package")
+            };
+
+            // The next session reads it without a credential and still knows.
+            let mut other = Session::default();
+            let second = other.create(format)?;
+            let (mut desk, mut clipboard) = (Desk::default(), Clipboard::default());
+            let hold = Command::HoldClip(data);
+            let held = step((&mut desk, &other, second), &mut clipboard, hold).copied;
+            assert_eq!(held.unwrap().confidential, protected);
+        }
     }
     Ok(())
 }

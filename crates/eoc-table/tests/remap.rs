@@ -225,13 +225,26 @@ fn cross_sheet_moves_preserve_inputs_and_copy_shifts_only_relative_coordinates()
         moved.model().defined_name(None, "Tax").unwrap().formula,
         "='S 2'!E4:E5"
     );
-    for source in [area(b, 4, 5, 1, 1), area(b, 3, 4, 1, 1)] {
-        assert!(matches!(
-            doc.edit(moved.version(), |tx| move_range(tx, source, cell(a, 0, 1))),
-            Err(ModelError::InvalidRange(_))
-        ));
-    }
+    // A part of a merged cell stays where it is.
+    assert!(matches!(
+        doc.edit(moved.version(), |tx| move_range(
+            tx,
+            area(b, 4, 5, 1, 1),
+            cell(a, 0, 1)
+        )),
+        Err(ModelError::InvalidRange(_))
+    ));
     assert_eq!(doc.snapshot()?.version(), moved.version());
+    // The edge of a range goes to another sheet, and the range goes on without it, as in Excel.
+    let parted = doc.edit(moved.version(), |tx| {
+        move_range(tx, area(b, 3, 4, 1, 1), cell(a, 0, 1))
+    })?;
+    let name = parted.model().defined_name(None, "Tax").unwrap();
+    assert_eq!(name.formula, "='S 2'!E5:E5");
+    assert_eq!(
+        table(parted.model(), a)?.formula(0, 3),
+        Some("='Sheet1'!B1")
+    );
     Ok(())
 }
 

@@ -83,7 +83,10 @@ impl SheetDrawing {
                         }
                 })
                 .sum(),
-            SheetGraphic::Chart(chart) => size_of_val(chart.series.as_slice()),
+            SheetGraphic::Chart(chart) => {
+                let pivots = chart.series.iter().filter_map(|s| s.pivot.as_ref());
+                size_of_val(chart.series.as_slice()) + pivots.map(|p| p.bytes()).sum::<usize>()
+            }
             SheetGraphic::Unsupported => 0,
         };
         size_of::<Self>()
@@ -113,16 +116,7 @@ impl Table {
                 _ => None,
             })
             .flatten()
-            .flat_map(|series| {
-                let name = series.name_cell.map(|at| CellRange {
-                    table: at.table,
-                    first_row: at.row,
-                    first_column: at.column,
-                    row_count: 1,
-                    column_count: 1,
-                });
-                [Some(series.values), series.categories, name]
-            })
+            .flat_map(|series| [Some(series.values), series.categories, series.name_range()])
             .flatten()
             .chain(named)
     }

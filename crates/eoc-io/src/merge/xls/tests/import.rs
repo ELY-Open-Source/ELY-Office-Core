@@ -299,6 +299,7 @@ fn row_column_flags_and_window_panes_use_typed_units() -> Result<()> {
         record(&mut globals, 0x00e0, &[0; 20]);
     }
     let mut xf = [0; 20];
+    xf[4] = 2;
     xf[6] = 8;
     xf[8] = 0x80;
     record(&mut globals, 0x00e0, &xf);
@@ -350,7 +351,7 @@ fn row_column_flags_and_window_panes_use_typed_units() -> Result<()> {
         assert_eq!(grid.columns.size(2), Some(crate::sheet::column_emu(10.0)?));
         assert!(grid.columns.is_hidden(2));
         assert_eq!(grid.columns.groups().collect::<Vec<_>>(), [(1..3, false)]);
-        assert!(!grid.is_locked(0, 0));
+        assert!(!grid.is_locked(0, 0) && grid.is_concealed(0, 0));
         assert!(grid.is_wrapped(0, 0));
         assert_eq!(grid.direction(0, 0), CellDirection::RightToLeft);
     }

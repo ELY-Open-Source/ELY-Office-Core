@@ -927,25 +927,27 @@ static void abort_process(uint32_t process) {
 #endif
 }
 
-typedef struct { eoc_worker worker; uint64_t document; eoc_status status; eoc_error error; counter started; } pending_edit;
+typedef struct { eoc_worker worker; uint64_t document; uint64_t revision; eoc_status status; eoc_error error; counter started; } pending_edit;
 
 static void edit_worker(void *context) {
     pending_edit *edit = (pending_edit *)context;
     eoc_worker_state state;
     INIT(state);
     ADD(edit->started);
-    edit->status = eoc_worker_execute(edit->worker, edit->document, 1, EOC_WORKER_INSERT_ATOM, "lost", 4, &state);
+    edit->status = eoc_worker_execute(edit->worker, edit->document, edit->revision, EOC_WORKER_INSERT_PARAGRAPH, "lost", 4, &state);
     edit->error = last_error();
 }
 
-static void workers(const char *program) {
+static void workers(const char *program, const char *file) {
     eoc_engine engine = engine_new(1);
     eoc_worker_options options;
     eoc_worker worker = 0;
     eoc_worker_info info;
     eoc_worker_state state;
     uint64_t document = 0;
+    uint64_t blank;
     uint32_t first;
+    char directory[1024];
     pending_edit edit;
     thread_id thread;
     probe p;
@@ -954,6 +956,10 @@ static void workers(const char *program) {
     options.program = "missing-program";
     options.program_length = 15;
     options.app = EOC_APP_DOC;
+    CHECK(eoc_worker_start(engine, &options, &worker) == EOC_INVALID_ARGUMENT && worker == 0);
+    CHECK(snprintf(directory, sizeof(directory), "%s.worker", file) < (int)sizeof(directory));
+    options.directory = directory;
+    options.directory_length = strlen(directory);
     CHECK(eoc_worker_start(engine, &options, &worker) == EOC_IO_ERROR && worker == 0);
     options.program = program;
     options.program_length = strlen(program);
@@ -965,9 +971,12 @@ static void workers(const char *program) {
     first = info.process_id;
     OK(eoc_worker_open(worker, &document));
     INIT(state);
-    OK(eoc_worker_execute(worker, document, 0, EOC_WORKER_INSERT_ATOM, "kept", 4, &state));
-    CHECK(state.revision == 1 && state.atom_count == 1 && state.document == document);
-    CHECK(state.text_length == 4 && memcmp(state.text, "kept", 4) == 0);
+    OK(eoc_worker_execute(worker, document, 0, EOC_WORKER_INSPECT, NULL, 0, &state));
+    CHECK(state.revision == 0 && state.document == document);
+    blank = state.object_count;
+    OK(eoc_worker_execute(worker, document, 0, EOC_WORKER_INSERT_PARAGRAPH, "kept", 4, &state));
+    CHECK(state.revision == 1 && state.object_count == blank + 1 && state.document == document);
+    OK(eoc_worker_write_point(worker, document));
     CHECK(eoc_worker_execute(worker, document, 0, EOC_WORKER_UNDO, NULL, 0, &state) == EOC_STALE_REVISION);
     CHECK(eoc_worker_execute(worker, document + 1, 1, EOC_WORKER_INSPECT, NULL, 0, &state) == EOC_INVALID_HANDLE);
 
@@ -979,7 +988,7 @@ static void workers(const char *program) {
     CHECK(!info.running && info.process_id == 0);
     CHECK(eoc_worker_execute(worker, document, 1, EOC_WORKER_INSPECT, NULL, 0, &state) == EOC_INVALID_HANDLE);
     OK(eoc_worker_recover(worker, &state));
-    CHECK(state.document == document && state.revision == 1 && state.atom_count == 1);
+    CHECK(state.document == document && state.object_count == blank + 1);
     OK(eoc_worker_info_get(worker, &info));
     CHECK(info.running && info.process_id != first);
 
@@ -987,6 +996,7 @@ static void workers(const char *program) {
     memset(&edit, 0, sizeof(edit));
     edit.worker = worker;
     edit.document = document;
+    edit.revision = state.revision;
     suspend_process(info.process_id);
     thread = thread_run(edit_worker, &edit);
     UNTIL(READ(edit.started) == 1);
@@ -997,8 +1007,7 @@ static void workers(const char *program) {
     UNTIL(READ(p.exited) == 2);
     CHECK(READ(p.unknown) == 1 && p.affected == document);
     OK(eoc_worker_recover(worker, &state));
-    CHECK(state.document == document && state.revision == 1 && state.atom_count == 1);
-    CHECK(memcmp(state.text, "kept", 4) == 0);
+    CHECK(state.document == document && state.object_count == blank + 1);
     OK(eoc_worker_recover(worker, &state));
     CHECK(state.document == 0);
     OK(eoc_worker_close_document(worker, document));
@@ -1027,7 +1036,7 @@ int main(int count, char **arguments) {
     STEP(files(arguments[4]));
     STEP(objects(arguments[5]));
     STEP(credentials(arguments[3]));
-    STEP(workers(arguments[1]));
+    STEP(workers(arguments[1], arguments[4]));
     puts("done");
     return 0;
 }

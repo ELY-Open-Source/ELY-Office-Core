@@ -160,6 +160,61 @@ fn translated(area: CellRange, from: CellRange, to: CellRange) -> CellRange {
     }
 }
 
+/// A range after a part of it was moved, as Excel has it. Only a whole edge takes the range along or
+/// shortens it: in its own direction on the sheet, or away to another one.
+fn reshaped(area: CellRange, part: CellRange, from: CellRange, to: CellRange) -> CellRange {
+    let lines = |r: CellRange, rows: bool| {
+        let (start, count) = if rows {
+            (r.first_row, r.row_count)
+        } else {
+            (r.first_column, r.column_count)
+        };
+        i64::from(start)..i64::from(start) + i64::from(count)
+    };
+    for rows in [true, false] {
+        let (whole, cut) = (lines(area, rows), lines(part, rows));
+        let leading = cut.start == whole.start;
+        if lines(part, !rows) != lines(area, !rows) || !leading && cut.end != whole.end {
+            continue;
+        }
+        let rest = if leading {
+            cut.end..whole.end
+        } else {
+            whole.start..cut.start
+        };
+        let kept = if from.table != to.table {
+            rest
+        } else {
+            let way = lines(to, rows).start - lines(from, rows).start;
+            let moved = cut.start + way..cut.end + way;
+            let beyond = if leading {
+                moved.start >= whole.end
+            } else {
+                moved.end <= whole.start
+            };
+            if beyond || lines(to, !rows) != lines(from, !rows) {
+                return area;
+            }
+            rest.start.min(moved.start)..rest.end.max(moved.end)
+        };
+        let (start, count) = (kept.start as u32, (kept.end - kept.start) as u32);
+        return if rows {
+            CellRange {
+                first_row: start,
+                row_count: count,
+                ..area
+            }
+        } else {
+            CellRange {
+                first_column: start,
+                column_count: count,
+                ..area
+            }
+        };
+    }
+    area
+}
+
 fn error(e: TableError) -> ModelError {
     match e {
         TableError::ResourceLimit => ModelError::ResourceLimit,
@@ -242,11 +297,9 @@ impl Change<'_> {
                 to,
                 copy: false,
             } => match intersection(area, from) {
-                Some(overlap) if overlap == area => Ok(Some(translated(area, from, to))),
-                Some(overlap) if overlap == from && intersection(area, to) == Some(to) => {
-                    Ok(Some(area))
-                }
-                Some(_) => Err(ModelError::InvalidRange(area)),
+                Some(part) if part == area => Ok(Some(translated(area, from, to))),
+                Some(part) => Ok(Some(reshaped(area, part, from, to))),
+                None if intersection(area, to) == Some(area) => Ok(None),
                 None => Ok(Some(area)),
             },
             _ => Ok(Some(area)),
@@ -268,6 +321,10 @@ impl Change<'_> {
                 .transpose()?;
             if let Some(at) = series.name_cell {
                 series.name_cell = Some(first(self.require(single(at))?));
+            }
+            if let Some(pivot) = &mut series.pivot {
+                let names = pivot.name_cells.map(|area| self.require(area));
+                pivot.name_cells = names.transpose()?;
             }
         }
         chart.validate()?;

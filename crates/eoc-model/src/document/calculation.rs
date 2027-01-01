@@ -54,6 +54,18 @@ impl Model {
         self.formula_cache.get(&cell).and_then(Option::as_ref)
     }
 
+    /// Stored results that `before` does not have.
+    pub fn new_formula_caches<'a>(
+        &'a self,
+        before: &'a Self,
+    ) -> impl Iterator<Item = (CellAddress, &'a CalculatedValue)> {
+        let changes = before.formula_cache.diff(&self.formula_cache);
+        changes.filter_map(|change| {
+            let at = crate::changes::changed_key(change);
+            Some((at, self.formula_cache(at)?))
+        })
+    }
+
     pub fn record_stale_formula_cache(&mut self, cell: CellAddress) -> Result<(), ModelError> {
         let Object::Table(table) = self.object(cell.table)? else {
             return Err(ModelError::InvalidCell(cell));
@@ -377,6 +389,15 @@ impl Snapshot {
         if cached { FileCache } else { Uncomputed }
     }
 
+    /// The result of a formula while nothing that it reads has changed, also one from its file.
+    pub fn known_result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
+        match self.calculation_state(cell) {
+            CalculationState::Calculated => self.result(cell),
+            CalculationState::FileCache => self.model().formula_cache(cell),
+            _ => None,
+        }
+    }
+
     pub fn pending(&self) -> &CellSet {
         &self.pending
     }
@@ -542,6 +563,14 @@ impl Snapshot {
 
     pub fn result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
         self.results.get(&cell)
+    }
+
+    /// The result to show. One that came with the file counts until its array is calculated without this cell.
+    pub fn shown_result(&self, cell: CellAddress) -> Option<&CalculatedValue> {
+        self.result(cell).or_else(|| {
+            let stored = self.model().formula_cache(cell)?;
+            (!matches!(self.checked_result(cell), Ok(None))).then_some(stored)
+        })
     }
 
     pub fn confirmed_result(&self, cell: CellAddress) -> Option<&CalculatedValue> {

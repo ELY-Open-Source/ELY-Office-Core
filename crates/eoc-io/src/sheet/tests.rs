@@ -1301,7 +1301,7 @@ fn reject_invalid_coordinates_strings_and_namespaces() {
 }
 
 #[test]
-fn inline_text_has_simple_content_and_preserves_existing_space_directives() -> Result<()> {
+fn inline_text_has_simple_content_and_marks_its_outer_spaces() -> Result<()> {
     for class in [Conformance::Strict, Conformance::Transitional] {
         let ns = class.sheet();
         let source = format!(
@@ -1317,8 +1317,9 @@ fn inline_text_has_simple_content_and_preserves_existing_space_directives() -> R
             set(&mut new, 0, col, " \t_x0020_ \n")?;
         }
         let (xml, _) = update::table(&source, ns, &old, &new, &[], Default::default())?;
-        assert_eq!(xml.matches("<t> \t_x005F_x0020_ \n</t>").count(), 2);
-        assert_eq!(xml.matches(r#"<t xml:space="preserve">"#).count(), 2);
+        // Excel drops the spaces at both ends of every text without the mark.
+        let kept = "<t xml:space=\"preserve\"> \t_x005F_x0020_ \n</t>";
+        assert_eq!(xml.matches(kept).count(), 4);
         assert_eq!(load(&xml, ns)?, new);
     }
     Ok(())

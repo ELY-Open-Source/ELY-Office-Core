@@ -19,7 +19,7 @@ use super::ooxml::{self, Kind, TRANSITIONAL};
 use super::rng::{Rng, digest};
 use super::run::Case;
 use super::snippets::{self, CHART_LINK};
-use super::{clips, images, legacy, observe, odf, ranges, shows, streams};
+use super::{clips, images, legacy, observe, odf, packages, ranges, shows, streams};
 
 pub type Verdict = Result<u64, String>;
 
@@ -815,8 +815,17 @@ fn exchange(case: &Case, a1: &str) {
 }
 
 fn formula(case: &Case) -> Verdict {
-    use eoc::table::formula::{FormulaBar, parse, to_excel_formula};
+    use eoc::model::format::Locale;
+    use eoc::table::formula::{
+        FormulaBar, Notation, from_excel_formula, parse, to_excel_formula, transpose,
+    };
     let text = utf8(case);
+    let notations = [Locale::DeDe, Locale::EsEs].map(Notation::of);
+    for notation in notations {
+        if let Ok(typed) = notation.read(&text) {
+            assert_eq!(typed.len(), text.len());
+        }
+    }
     let parsed = outcome(case, parse(&text))?;
     assert_eq!(parsed.source(), text);
     let again = parsed.shifted(0, 0).unwrap();
@@ -825,6 +834,18 @@ fn formula(case: &Case) -> Verdict {
         parsed.nodes().len(),
         "{text:?} {again:?}"
     );
+    if let Ok(shown) = outcome(case, from_excel_formula(&text)) {
+        assert_eq!(from_excel_formula(&shown).as_deref(), Ok(&*shown));
+    }
+    for notation in notations {
+        let shown = notation.show(&text).unwrap();
+        assert_eq!(notation.read(&shown).as_deref(), Ok(&*text), "{shown:?}");
+    }
+    for to in [(3, 5), (700, 900), (0, 0)] {
+        if let Ok(turned) = transpose(&text, (3, 5), to) {
+            parse(&turned).unwrap_or_else(|error| panic!("{text:?} became {turned:?}: {error:?}"));
+        }
+    }
     if text.starts_with('=') {
         exchange(case, &text);
         if let Ok(stored) = outcome(case, to_excel_formula(&text)) {
@@ -832,6 +853,12 @@ fn formula(case: &Case) -> Verdict {
         }
     }
     assert!(FormulaBar::new(&text).is_ok() || !case.valid);
+    for notation in notations {
+        if let Ok(bar) = outcome(case, FormulaBar::with_notation(&text, notation)) {
+            bar.parameter_hint();
+            assert!(bar.commit().is_ok() || !text.starts_with('='), "{text:?}");
+        }
+    }
     Ok(digest(format!("{:?}", parsed.nodes()).as_bytes()))
 }
 
@@ -1367,4 +1394,5 @@ targets! {
     "media-container": shows::clip => shows::container,
     "show-checkpoint": shows::record => shows::checkpoint,
     "recovery": streams::point => streams::streams,
+    "clip": packages::package => packages::unpack,
 }

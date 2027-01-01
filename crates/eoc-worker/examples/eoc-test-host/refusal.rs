@@ -9,6 +9,7 @@ use eoc_worker::{Error, Start, Worker, local_handshake};
 use serde_json::json;
 
 use super::launch::{self, Child, Lifeline};
+use super::paper::create;
 use super::wire::{CONTROL_BYTES, Frame, Op, Status};
 use super::{Case, Failure, Outcome, check, invalid};
 
@@ -112,28 +113,33 @@ fn send(
     let open = Frame::new(Op::OpenSession, 2, generation);
     let session = exchange(&mut channel, open)?.session;
     check(session != 0, "session", "empty")?;
-    let request = |op, number, document| {
+    let request = |op, number, document, numbers: &[u64]| {
         let mut frame = Frame::new(op, number, generation);
         frame.session = session;
         frame.document = document;
+        frame.payload = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
         frame
     };
-    let document = exchange(&mut channel, request(Op::NewDocument, 1, 0))?.document;
+    // A DOCX document with the transitional schema.
+    let new = request(Op::CreateDocument, 1, 0, &[0, 0]);
+    let document = exchange(&mut channel, new)?.document;
     check(document == 1, "document", "id")?;
+    // A transaction at revision 0 with one operation, which adds a paragraph of four letters.
     let insert = |number| {
-        let mut frame = request(Op::InsertAtom, number, document);
-        frame.payload = vec![0; 32];
+        let mut frame = request(Op::Apply, number, document, &[0, 0, 0, 0, 21, 1, 2, 0, 4]);
         frame.payload.extend(b"kept");
         frame
     };
-    let state = exchange(&mut channel, insert(2))?.payload;
-    check(state.ends_with(b"kept"), "edit", "state")?;
+    // What the document holds at revision 1.
+    let inspect = |number| request(Op::Ask, number, document, &[0, 1, 0, 0]);
+    let update = exchange(&mut channel, insert(2))?.payload;
+    let state = exchange(&mut channel, inspect(1))?.payload;
 
     let mut bytes = old_frame(case, document)?;
     if control {
         let tag = bytes[4];
         bytes.clear();
-        request(Op::CloseDocument, REQUEST, document).write(&mut bytes)?;
+        request(Op::CloseDocument, REQUEST, document, &[]).write(&mut bytes)?;
         bytes[4] = tag;
     }
     channel.write_all(&bytes)?;
@@ -159,15 +165,12 @@ fn send(
         "resume",
         "terms",
     )?;
-    let mut inspect = request(Op::Inspect, 1, document);
-    inspect.payload = vec![0; 32];
-    inspect.payload[0] = 1;
-    let kept = exchange(&mut channel, inspect)?.payload;
+    let kept = exchange(&mut channel, inspect(2))?.payload;
     check(kept == state, "resume", "document")?;
     // The same write again returns its first answer and changes nothing.
     let repeated = exchange(&mut channel, insert(2))?.payload;
-    check(repeated == state, "resume", "repeat")?;
-    exchange(&mut channel, request(Op::CloseDocument, 3, document))?;
+    check(repeated == update, "resume", "repeat")?;
+    exchange(&mut channel, request(Op::CloseDocument, 3, document, &[]))?;
     let mut close = Frame::new(Op::CloseSession, 3, generation);
     close.session = session;
     exchange(&mut channel, close)?;
@@ -261,7 +264,7 @@ pub fn run(program: &Path, case: &Case) -> Outcome {
     }
     let mut peer = Worker::start(program, Start::OnDemand, local_handshake())?;
     let session = peer.open_session()?;
-    let original = peer.new_document(session)?;
+    let original = create(&mut peer, session)?;
 
     reject(program, case, false)?;
     reject(program, case, true)?;
@@ -277,7 +280,7 @@ pub fn run(program: &Path, case: &Case) -> Outcome {
         "exit",
     )?;
     eprintln!("case={} stage=dev status=Unauthorized ready=0", case.id);
-    let next = peer.new_document(session)?;
+    let next = create(&mut peer, session)?;
     peer.close_document(session, original)?;
     peer.close_document(session, next)?;
     peer.close_session(session)?;

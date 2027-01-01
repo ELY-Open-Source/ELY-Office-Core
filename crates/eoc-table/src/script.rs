@@ -140,7 +140,10 @@ pub fn capture(snapshot: &Snapshot, sheet: ObjectId, view: &GridView) -> Result<
         }
         let value = checked_value(snapshot, at)?;
         let origin = owner.unwrap_or(at);
-        let formula = data.formula(origin.row, origin.column);
+        let concealed = snapshot.model().conceals_formula(origin);
+        let formula = data
+            .formula(origin.row, origin.column)
+            .map(|source| if concealed { "" } else { source });
         if (owner.is_some() || snapshot.result(at).is_some())
             && (formula.is_none() || snapshot.confirmed_result(at).is_none())
         {

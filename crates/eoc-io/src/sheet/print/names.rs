@@ -337,9 +337,10 @@ pub(crate) fn verify(model: &Model, root: Node<'_, '_>) -> Result<()> {
 }
 
 pub(in crate::sheet) fn removable(item: Node<'_, '_>) -> bool {
-    item.attributes()
-        .all(|a| a.namespace().is_none() && matches!(a.name(), "name" | "localSheetId" | "hidden"))
-        && item.children().all(|n| n.is_text())
+    item.attributes().all(|a| {
+        crate::xml::is_space(&a)
+            || a.namespace().is_none() && matches!(a.name(), "name" | "localSheetId" | "hidden")
+    }) && item.children().all(|n| n.is_text())
 }
 
 #[cfg(test)]

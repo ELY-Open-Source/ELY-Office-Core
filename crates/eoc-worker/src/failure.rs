@@ -1,4 +1,4 @@
-use crate::{Completion, Error, Exceeded};
+use crate::{Error, Exceeded};
 
 /// The stable names a host localizes. Every refusal carries exactly one of them.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -171,19 +171,6 @@ impl Error {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         error.at(Subject::default())
-    }
-}
-
-impl Completion {
-    /// The structured refusal of a request that did not succeed.
-    pub fn failure(&self) -> Option<Failure> {
-        let error = self.result.as_ref().err()?;
-        Some(error.at(Subject {
-            document: Some(self.ticket.session().number()),
-            revision: Some(self.expected),
-            place: None,
-            step: None,
-        }))
     }
 }
 

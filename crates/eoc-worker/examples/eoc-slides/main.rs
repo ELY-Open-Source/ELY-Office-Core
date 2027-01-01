@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use eoc::export::image::{Format, PageImage, PixelLayout};
-use eoc::export::screen;
+use eoc::export::screen::Stage;
 use eoc::export::show::{Options, Output};
 use eoc::model::memory::Room;
 use eoc::model::{Drawing, Model, Object, ObjectId, Shape, Snapshot};
@@ -131,9 +131,9 @@ fn write(file: &Path, out: &Path, aliases: &[(&str, &str)]) -> Result<(), String
         .map_err(debug);
     let mut refused = Vec::new();
     for (index, &slide) in pages.iter().enumerate() {
-        let drawn = screen::slide(&snapshot, slide, &mut fonts, SCALE, &mut never);
-        let (image, _) = match drawn {
-            Ok(drawn) => drawn,
+        let drawn = Stage::new(&snapshot, slide, &mut fonts, SCALE, None, &mut never);
+        let image = match drawn {
+            Ok(stage) => stage.into_image(),
             Err(error) => {
                 refused.push(json!([index + 1, debug(error)]));
                 continue;

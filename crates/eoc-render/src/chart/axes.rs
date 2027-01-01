@@ -6,6 +6,7 @@ use crate::MAX_EMU;
 use eoc_model::format::DateSystem;
 use eoc_text::Paragraph;
 use std::mem::size_of;
+use std::ops::Range;
 
 use eoc_model::{Axis, AxisScale, Crossing, SeriesData, Stacking, TickLabels, TickMark, TimeUnit};
 
@@ -173,6 +174,8 @@ pub(super) struct Field {
     minor: [Vec<f64>; 2],
     labels: [Vec<(f64, String)>; 2],
     extents: [f64; 2],
+    /// Labels above the categories with the places they span, the nearest level first.
+    tiers: Vec<Vec<(Range<usize>, String)>>,
     pub category_series: usize,
 }
 
@@ -610,6 +613,7 @@ impl Builder<'_> {
                 minor: [x.minor, y.minor],
                 labels: [Vec::new(), Vec::new()],
                 extents: [0.; 2],
+                tiers: Vec::new(),
                 category_series,
             });
             self.reserve(size_of::<Field>())?;
@@ -661,7 +665,7 @@ impl Builder<'_> {
     }
 
     /// Width and line spacing of one line in ems.
-    fn measure(&mut self, text: &str, font: &ink::Font) -> Result<(f64, f64)> {
+    pub(super) fn measure(&mut self, text: &str, font: &ink::Font) -> Result<(f64, f64)> {
         let size = font.style.size_emu;
         let mut paragraph = Paragraph::new(MAX_EMU as i64, size);
         paragraph.compress = false;
@@ -692,8 +696,12 @@ impl Builder<'_> {
                     continue;
                 }
                 let labels = self.tick_labels(i, axes, axis, x)?;
-                let extent = self.extent(axis, x, &labels);
+                let tiers = self.tiers(i, axes, axis, x);
+                let extent = self.extent(axis, x, &labels) + tiers.len() as f64 * self.tier(axis);
                 if let Some(field) = &mut self.fields[i] {
+                    if x != axes.horizontal {
+                        field.tiers = tiers;
+                    }
                     field.labels[usize::from(!x)] = labels;
                     field.extents[usize::from(!x)] = extent;
                 }
@@ -765,15 +773,46 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// The levels above the labels of a category axis.
+    fn tiers(
+        &self,
+        slot: usize,
+        axes: ChartAxes,
+        axis: &Axis,
+        x: bool,
+    ) -> Vec<Vec<(Range<usize>, String)>> {
+        let named = axis.look.labels != TickLabels::None && !axis.look.flat_levels;
+        let named = named && x != axes.horizontal;
+        let Some(field) = self.fields[slot].as_ref().filter(|_| named) else {
+            return Vec::new();
+        };
+        if !matches!(field.domain, Domain::Ordinal) {
+            return Vec::new();
+        }
+        let row = &self.data.series[field.category_series];
+        let named = |(places, text): (Range<usize>, &str)| (places, text.to_owned());
+        let levels = row.outer.iter().map(|level| row.shown_spans(level));
+        levels
+            .map(|spans| spans.into_iter().map(named).collect())
+            .collect()
+    }
+
+    fn tier(&self, axis: &Axis) -> f64 {
+        1.35 * self.font(&axis.look.text, self.em * 0.8).em / 0.8
+    }
+
     /// How far tick labels reach away from the axis.
     fn extent(&self, axis: &Axis, x: bool, labels: &[(f64, String)]) -> f64 {
         let font = self.font(&axis.look.text, self.em * 0.8);
         let em = font.em / 0.8;
-        let longest = labels.iter().map(|(_, text)| text.chars().count()).max();
+        let lines = labels.iter().flat_map(|(_, text)| text.split('\n'));
+        let longest = lines.map(|line| line.chars().count()).max();
         let wide = longest.unwrap_or(0) as f64 * 0.55 * font.em + 0.6 * em;
+        let most = labels.iter().map(|(_, text)| text.split('\n').count());
+        let more = most.max().unwrap_or(1).saturating_sub(1) as f64 * 1.25 * font.em;
         let turned = font.angle.is_some_and(|angle| angle.abs() > 20.);
         if x && !turned {
-            1.35 * em
+            1.35 * em + more
         } else if x {
             wide.clamp(1.35 * em, (self.plot.bottom - self.plot.top) * 0.35)
         } else {
@@ -782,8 +821,17 @@ impl Builder<'_> {
         }
     }
 
-    /// The text of a category with the number format of its axis or its cells.
+    /// The labels of all levels, as Excel names a point in a legend.
     pub(super) fn category_text(&self, series: usize, point: usize) -> String {
+        let own = self.label_text(series, point);
+        let mut parts: Vec<_> = self.data.series[series].outer_labels(point).collect();
+        parts.push(&own);
+        parts.retain(|part| !part.is_empty());
+        parts.join(" ")
+    }
+
+    /// The text of a category with the number format of its axis or its cells.
+    fn label_text(&self, series: usize, point: usize) -> String {
         let row = &self.data.series[series];
         let source = &self.chart.series[series];
         let axes = if source.secondary {
@@ -891,11 +939,20 @@ impl Builder<'_> {
             .unwrap_or(0);
         let shown = (0..row.values.len()).filter(|&i| !row.is_hidden(i));
         let sources: Vec<_> = shown.chain(row.values.len()..).take(count).collect();
-        Ok(sources
-            .into_iter()
-            .enumerate()
-            .map(|(rank, point)| (rank as f64 + 1., self.category_text(owner, point)))
-            .collect())
+        let named = sources.into_iter().enumerate();
+        let mut labels: Vec<_> = named
+            .map(|(rank, point)| (rank as f64 + 1., self.label_text(owner, point)))
+            .collect();
+        if axis.look.flat_levels {
+            // Each level adds a line below the first point that it names.
+            for (places, text) in row.outer.iter().flat_map(|level| row.shown_spans(level)) {
+                if let Some((_, label)) = labels.get_mut(places.start) {
+                    label.push('\n');
+                    label.push_str(text);
+                }
+            }
+        }
+        Ok(labels)
     }
 
     fn grid(&mut self, slot: usize, axes: ChartAxes, axis: &Axis, x: bool) -> Result<()> {
@@ -972,6 +1029,11 @@ impl Builder<'_> {
         let index = usize::from(!x);
         let labels = std::mem::take(&mut field.labels[index]);
         let extent = field.extents[index];
+        let tiers = if x == axes.horizontal {
+            Vec::new()
+        } else {
+            std::mem::take(&mut field.tiers)
+        };
         let ticks = [
             (
                 axis.look.minor_tick,
@@ -1047,6 +1109,46 @@ impl Builder<'_> {
         }
         let mut font = self.font(&axis.look.text, self.em * 0.8);
         let em = font.em / 0.8;
+        let tier = self.tier(axis);
+        let extent = extent - tiers.len() as f64 * tier;
+        let mut dividers = Vec::new();
+        if !tiers.is_empty() && matches!(axis.look.major_tick, TickMark::Outside | TickMark::Cross)
+        {
+            dividers.extend(ticks[1].1.iter().map(|&value| (value, extent)));
+        }
+        let count = labels.len();
+        for (index, level) in tiers.into_iter().enumerate() {
+            let near = extent + index as f64 * tier;
+            let (low, high) = if x {
+                (axes.x_min, axes.x_max)
+            } else {
+                (axes.y_min, axes.y_max)
+            };
+            let edge = |place: usize| (place as f64 + 0.5).clamp(low, high);
+            let starts = level.iter().map(|(places, _)| places.start);
+            let mut edges: Vec<_> = starts.chain([0, count]).collect();
+            edges.sort_unstable();
+            edges.dedup();
+            dividers.extend(edges.into_iter().map(|place| (edge(place), near + tier)));
+            for (places, text) in level {
+                let ends = [places.start, places.end].map(|place| along(edge(place)));
+                let wide = (ends[1] - ends[0]).abs() * 0.96;
+                let center = at(ends[0].midpoint(ends[1]), base + sign * (near + 0.5 * tier));
+                let (slot, turn) = if x {
+                    ((wide, em), 0.)
+                } else {
+                    ((em, wide), -90.)
+                };
+                let kind = LabelKind::Tick { secondary, x };
+                self.label(kind, text, center, slot, &font, turn)?;
+            }
+        }
+        if let Some(pen) = &pen {
+            for (value, length) in dividers {
+                let line = [0., length].map(|length| at(along(value), base + sign * length));
+                self.stroke(line.to_vec(), false, pen, None, None)?;
+            }
+        }
         let turn = font.angle.take().unwrap_or(0.);
         let turned = turn.abs() > 20.;
         let room = em * if x && !turned { 2.5 } else { 1.15 };
@@ -1058,7 +1160,7 @@ impl Builder<'_> {
         let spacing = (to - from) / labels.len().div_ceil(skip) as f64;
         for (value, label) in labels.into_iter().step_by(skip) {
             let slot = match (x, turned) {
-                (true, false) => (spacing * 0.96, em),
+                (true, false) => (spacing * 0.96, em * label.split('\n').count() as f64),
                 (true, true) => (extent.max(spacing * 0.96), extent - 0.3 * em),
                 (false, _) => (extent - 0.4 * em, spacing * 0.96),
             };

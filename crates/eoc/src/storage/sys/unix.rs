@@ -8,6 +8,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::{Facts, Swap};
 use crate::storage::target::Place;
@@ -125,8 +126,21 @@ pub(in crate::storage) fn adopt(from: &File, _: &Path, to: &File, _: &Path) -> i
     to.set_permissions(wanted.permissions())
 }
 
+/// A process that another thread starts holds a copy of every open handle until it runs its program.
+/// A file that was just written or locked then looks in use although nobody works on it.
+const COPY_WAIT: Duration = Duration::from_millis(500);
+
 /// The target, watched for writers for as long as this value lives.
 pub(in crate::storage) struct Held(File);
+
+impl Drop for Held {
+    // Closing alone would leave the watch in place as long as such a copy exists.
+    fn drop(&mut self) {
+        if let Err(error) = platform::unwatch(&self.0) {
+            eprintln!("stage=save_unwatch code={error:?}");
+        }
+    }
+}
 
 impl Held {
     pub fn file(&self) -> &File {
@@ -149,8 +163,31 @@ pub(in crate::storage) fn hold(path: &Path) -> Result<Held, Swap> {
         }
         Err(error) => return Err(Swap::Failed(error)),
     };
-    platform::watch(&file)?;
+    watch(&file)?;
     Ok(Held(file))
+}
+
+/// Waits for copies of closed handles to go away. A real writer is still there afterwards.
+///
+/// The caller compares the content after this, so a change in the meantime is found.
+fn watch(file: &File) -> Result<(), Swap> {
+    let started = Instant::now();
+    let mut pause = Duration::from_millis(1);
+    let mut waited = false;
+    loop {
+        let result = platform::watch(file);
+        let busy = matches!(result, Err(Swap::Conflict(ConflictReason::Busy)));
+        if !busy || started.elapsed() >= COPY_WAIT {
+            if waited {
+                let waited_ms = started.elapsed().as_millis();
+                eprintln!("stage=save_watch waited_ms={waited_ms} busy={busy}");
+            }
+            return result;
+        }
+        waited = true;
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(20));
+    }
 }
 
 fn checked_directory(place: &Place) -> Result<File, Swap> {
@@ -322,6 +359,16 @@ mod linux {
         }
     }
 
+    pub(super) fn unwatch(file: &File) -> io::Result<()> {
+        let fd = file.as_raw_fd();
+        // SAFETY: this fcntl command takes one integer argument and the descriptor is open.
+        match checked(unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_UNLCK as libc::c_int) }) {
+            // A writer has broken the lease already.
+            Err(error) if is(&error, &[libc::EAGAIN]) => Ok(()),
+            result => result,
+        }
+    }
+
     pub(super) fn untouched(file: &File, _: &Fingerprint) -> io::Result<bool> {
         // SAFETY: F_GETLEASE takes no argument and the descriptor is open.
         let lease = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) };
@@ -460,6 +507,10 @@ mod macos {
             }
             Err(fs::TryLockError::Error(error)) => Err(Swap::Failed(error)),
         }
+    }
+
+    pub(super) fn unwatch(file: &File) -> io::Result<()> {
+        file.unlock()
     }
 
     pub(super) fn untouched(file: &File, before: &Fingerprint) -> io::Result<bool> {

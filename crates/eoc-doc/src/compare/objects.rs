@@ -21,21 +21,11 @@ pub(super) fn same_style(
 fn chart_equal(a: &Chart, b: &Chart, mapped: &HashMap<ObjectId, ObjectId>) -> bool {
     let mut normalized = a.clone();
     for series in &mut normalized.series {
-        let Some(&id) = mapped.get(&series.values.table) else {
-            return false;
-        };
-        series.values.table = id;
-        if let Some(categories) = &mut series.categories {
-            let Some(&id) = mapped.get(&categories.table) else {
+        for table in series.tables_mut() {
+            let Some(&id) = mapped.get(table) else {
                 return false;
             };
-            categories.table = id;
-        }
-        if let Some(name) = &mut series.name_cell {
-            let Some(&id) = mapped.get(&name.table) else {
-                return false;
-            };
-            name.table = id;
+            *table = id;
         }
     }
     normalized == *b

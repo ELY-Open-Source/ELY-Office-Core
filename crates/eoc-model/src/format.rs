@@ -15,7 +15,7 @@ pub use decimal::{general, number_text, parse_number};
 pub use entry::{Culture, text_number};
 pub use locale::Locale;
 pub use parse::Token;
-use parse::{Pattern, Section, SystemFormat};
+use parse::{Condition, Pattern, Section, SystemFormat};
 
 type Result<T> = std::result::Result<T, FormatError>;
 const MAX_BYTES: usize = 4 * 32_767;
@@ -251,16 +251,24 @@ impl NumberFormat {
     fn select(&self, value: f64) -> Result<(&Section, bool)> {
         let sections = &self.sections[..self.numeric];
         if self.has_conditions() {
-            for section in sections {
-                if section.condition.is_some_and(|rule| rule.matches(value)) {
-                    return Ok((section, false));
+            // With a condition on the first of three sections alone, the second one takes the negative numbers.
+            let implied = sections.len() == 3 && sections[0].condition.is_some();
+            for (index, section) in sections.iter().enumerate() {
+                let rule = section
+                    .condition
+                    .or((implied && index == 1).then_some(Condition::NEGATIVE));
+                if let Some(rule) = rule.filter(|rule| rule.matches(value)) {
+                    return Ok((section, value < 0.0 && !rule.negative_only()));
                 }
             }
-            return sections
+            let (_, section) = sections
                 .iter()
-                .find(|section| section.condition.is_none())
-                .map(|section| (section, value < 0.0))
-                .ok_or(FormatError::NoMatchingSection);
+                .enumerate()
+                .find(|&(index, section)| section.condition.is_none() && !(implied && index == 1))
+                .ok_or(FormatError::NoMatchingSection)?;
+            let unsigned =
+                sections.len() == 2 && sections[0].condition.is_some_and(Condition::leaves_no_sign);
+            return Ok((section, value < 0.0 && !unsigned));
         }
         let negative = value < 0.0;
         let index = if value == 0.0 && sections.len() >= 3 {

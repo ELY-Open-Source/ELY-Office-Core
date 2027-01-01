@@ -32,6 +32,7 @@ pub struct WorksheetGrid {
     pub anchor_borders: bool,
     panes: GridPanes,
     unlocked: Regions<()>,
+    concealed: Regions<()>,
     wrapped: Regions<()>,
     bold: Regions<()>,
     directions: Regions<CellDirection>,
@@ -47,6 +48,7 @@ impl WorksheetGrid {
             && self.rtl == other.rtl
             && self.panes == other.panes
             && self.unlocked == other.unlocked
+            && self.concealed == other.concealed
             && self.wrapped == other.wrapped
             && self.bold == other.bold
             && self.directions == other.directions
@@ -93,6 +95,26 @@ impl WorksheetGrid {
 
     pub fn unlocked(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
         self.unlocked
+            .iter()
+            .map(|(rows, columns, _)| (rows, columns))
+    }
+
+    /// Whether the formula is kept from the user while the sheet is protected.
+    pub fn is_concealed(&self, row: u32, column: u32) -> bool {
+        self.concealed.get(row, column).is_some()
+    }
+
+    pub fn set_concealed(
+        &mut self,
+        rows: Range<u32>,
+        columns: Range<u32>,
+        concealed: bool,
+    ) -> Result<(), TableError> {
+        self.concealed.set(rows, columns, concealed.then_some(()))
+    }
+
+    pub fn concealed(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>)> + '_ {
+        self.concealed
             .iter()
             .map(|(rows, columns, _)| (rows, columns))
     }
@@ -191,6 +213,7 @@ impl WorksheetGrid {
     /// Whether some row of the area is formatted unlike another one. Number codes are not compared.
     pub fn row_formats_differ(&self, rows: &Range<u32>, columns: &Range<u32>) -> bool {
         self.unlocked.differ(rows, columns)
+            || self.concealed.differ(rows, columns)
             || self.wrapped.differ(rows, columns)
             || self.bold.differ(rows, columns)
             || self.directions.differ(rows, columns)
@@ -205,6 +228,7 @@ impl WorksheetGrid {
         place: impl Fn(Range<u32>) -> Vec<Range<u32>>,
     ) -> Result<(), TableError> {
         self.unlocked.reorder(rows, columns, &place)?;
+        self.concealed.reorder(rows, columns, &place)?;
         self.wrapped.reorder(rows, columns, &place)?;
         self.bold.reorder(rows, columns, &place)?;
         self.directions.reorder(rows, columns, &place)?;
@@ -291,6 +315,7 @@ impl WorksheetGrid {
         if !self.rows.fits(rows)
             || !self.columns.fits(columns)
             || !self.unlocked.fits(rows, columns)
+            || !self.concealed.fits(rows, columns)
             || !self.wrapped.fits(rows, columns)
             || !self.bold.fits(rows, columns)
             || !self.directions.fits(rows, columns)
@@ -332,6 +357,7 @@ impl WorksheetGrid {
             anchor_borders: self.anchor_borders,
             panes: self.panes,
             unlocked: self.unlocked.resized(rows, edit)?,
+            concealed: self.concealed.resized(rows, edit)?,
             wrapped: self.wrapped.resized(rows, edit)?,
             bold: self.bold.resized(rows, edit)?,
             directions: self.directions.resized(rows, edit)?,

@@ -10,6 +10,7 @@ use eoc_model::{
     BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, ConditionalStyle,
     DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
 };
+use eoc_render::chart::ChartForm;
 use eoc_render::{CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, Rect, Rotation};
 use eoc_table::drawings::{Artwork, Piece, reach};
 use eoc_table::format::{DateSystem, Formatted, NumberFormat, ValueKind, general, round_number};
@@ -629,8 +630,14 @@ impl Placer<'_, '_> {
                         .layout
                         .drawing_size(&drawing.anchor)
                         .unwrap_or([1.; 2]);
-                    let made =
-                        Artwork::new(&output.snapshot, drawing, size, self.fonts, self.style);
+                    let made = Artwork::new(
+                        ChartForm::Print,
+                        &output.snapshot,
+                        drawing,
+                        size,
+                        self.fonts,
+                        self.style,
+                    );
                     let made = made
                         .inspect_err(|error| {
                             eprintln!("stage=sheet_drawing at={cells:?} code={error:?}");
@@ -641,7 +648,7 @@ impl Placer<'_, '_> {
                     made
                 }
             };
-            if ink.is_none() || drawing.partial {
+            if drawing.partial || ink.as_ref().is_none_or(|ink| !ink.complete()) {
                 self.omit(Location::Cells(cells))?;
             }
             let Some(ink) = ink else { continue };

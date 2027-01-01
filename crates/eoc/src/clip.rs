@@ -1,6 +1,9 @@
 //! Copying, cutting and pasting structured content. The system clipboard itself is the host's.
 
 mod convert;
+mod package;
+
+pub use package::{ClipNotes, MAX_CLIP_BYTES, Unpacked};
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -13,8 +16,10 @@ use crate::model::{
     Version,
 };
 use crate::table::{edit, organize};
+use crate::text::Fonts;
 use crate::{
-    EditTarget, FileError, Input, Position, SelectMode, Session, SlidePasteTarget, View, hold,
+    EditTarget, FileError, FileFormat, Input, Position, SelectMode, Session, SlidePasteTarget,
+    View, hold,
 };
 
 /// Cells one copy or paste may hold.
@@ -27,6 +32,22 @@ pub struct Copied {
     taken: Taken,
 }
 
+/// The document after a paste.
+pub struct Pasted {
+    pub snapshot: Snapshot,
+    /// Pictures that came with the content and that the format of the target cannot store.
+    pub left_out: usize,
+}
+
+impl From<Snapshot> for Pasted {
+    fn from(snapshot: Snapshot) -> Self {
+        Self {
+            snapshot,
+            left_out: 0,
+        }
+    }
+}
+
 enum Taken {
     Text(Vec<(EditTarget, Range<usize>)>),
     Objects(Vec<ObjectId>),
@@ -36,6 +57,11 @@ enum Taken {
 impl Copied {
     pub fn clip(&self) -> &Clip {
         &self.clip
+    }
+
+    pub fn with_address(self, address: Option<String>) -> Self {
+        let clip = self.clip.with_address(address);
+        Self { clip, ..self }
     }
 
     pub fn into_clip(self) -> Clip {
@@ -256,14 +282,16 @@ impl Session<'_> {
     }
 
     /// Pastes a clip where a view stands, as one undo step, and moves the selection behind it.
-    /// `slide` is the slide that the view shows.
+    /// `slide` is the slide that the view shows. The fonts draw what the target can only hold as a
+    /// picture, and `word` names pictures in the user's language.
     pub fn paste_clip(
         &self,
         view: &mut View,
         expected: Version,
         clip: &Clip,
         slide: Option<SlideId>,
-    ) -> Result<Snapshot, FileError> {
+        (fonts, word, cancelled): (&mut Fonts, &str, &dyn Fn() -> bool),
+    ) -> Result<Pasted, FileError> {
         if view.preedit().is_some() {
             return Err(ModelError::InvalidLocation.into());
         }
@@ -276,12 +304,13 @@ impl Session<'_> {
             _ => return Err(ModelError::InvalidLocation.into()),
         };
         if let Some(slide) = slide {
-            return self.paste_on_slide(view, expected, clip, (slide, caret));
+            let next = self.paste_on_slide(view, expected, clip, (slide, caret))?;
+            return Ok(next.into());
         }
         match caret {
             Some((EditTarget::Cell(_), _)) => {
                 let text = self.clip_text(clip)?;
-                Ok(self.paste_text(view, expected, &[&text])?)
+                Ok(self.paste_text(view, expected, &[&text])?.into())
             }
             Some((EditTarget::Object(id), bytes)) => {
                 let local = clip.source().origin() == expected.document;
@@ -289,7 +318,8 @@ impl Session<'_> {
                 let clip = match clip.content() {
                     ClipContent::Body(_) => clip,
                     _ => {
-                        body = convert::as_body(clip)?;
+                        let width = convert::text_width(model, id)?;
+                        body = convert::as_body(clip, width, (fonts, cancelled))?;
                         &body
                     }
                 };
@@ -302,7 +332,7 @@ impl Session<'_> {
                 let (id, byte) = end.ok_or(ModelError::InternalError)?;
                 let (target, at) = (EditTarget::Object(id), Position::Utf8(byte));
                 self.select_text(view, next.version(), target, at, SelectMode::Replace)?;
-                Ok(next)
+                Ok(next.into())
             }
             None => {
                 let targets = view.selected_targets();
@@ -310,29 +340,63 @@ impl Session<'_> {
                     EditTarget::Cell(at) => Some(*at),
                     EditTarget::Object(_) => None,
                 });
-                let corner = cells.min_by_key(|at| (at.row, at.column));
+                let cells: Vec<_> = cells.collect();
+                let corner = cells.iter().copied().min_by_key(|at| (at.row, at.column));
                 let corner = corner.ok_or(ModelError::InvalidLocation)?;
                 if model.sheet(corner.table).is_none() {
                     return Err(ModelError::InvalidCell(corner).into());
                 }
-                let cells;
-                let clip = match clip.content() {
-                    ClipContent::Cells(_) => clip,
-                    _ => {
-                        cells = convert::as_cells(clip)?;
-                        &cells
-                    }
+                // Cells here and there only say where the paste begins.
+                let selected =
+                    cell_range(model, &cells).or_else(|_| cell_range(model, &[corner]))?;
+                let (cells, pictures) = match clip.content() {
+                    ClipContent::Cells(_) => (None, Vec::new()),
+                    _ => convert::for_sheet(clip, (fonts, cancelled))?,
                 };
+                let workbook = matches!(
+                    self.input(expected.document)?,
+                    Input::Document(FileFormat::Xlsx(_)) | Input::Template(FileFormat::Xlsx(_))
+                );
+                let document = self.document(expected.document)?;
+                let above = organize::Arriving {
+                    pictures: if workbook { &pictures } else { &[] },
+                    word,
+                };
+                let alone = cells.is_none() && !pictures.is_empty();
+                if alone && !workbook {
+                    return Err(FileError::Unrepresentable);
+                }
+                if alone {
+                    return Ok(Pasted {
+                        snapshot: organize::paste_pictures(document, expected, corner, above)?,
+                        left_out: 0,
+                    });
+                }
+                let left_out = if workbook { 0 } else { pictures.len() };
+                let clip = cells.as_ref().unwrap_or(clip);
                 let ClipContent::Cells(range) = *clip.content() else {
                     return Err(ModelError::InternalError.into());
                 };
-                let document = self.document(expected.document)?;
-                let source = clip.source();
-                let next =
-                    organize::paste_cells(document, expected, source, range, corner, MAX_CELLS)?;
+                let copied = organize::CopiedCells {
+                    source: clip.source(),
+                    range,
+                    address: clip.address(),
+                    above,
+                };
+                let limits = organize::PasteLimits {
+                    cells: MAX_CELLS,
+                    links: workbook,
+                };
+                let (next, area) =
+                    organize::paste_cells(document, expected, copied, selected, limits)?;
+                let corner = CellAddress {
+                    row: area.first_row,
+                    column: area.first_column,
+                    ..corner
+                };
                 let last = CellAddress {
-                    row: corner.row + range.row_count - 1,
-                    column: corner.column + range.column_count - 1,
+                    row: area.first_row + area.row_count - 1,
+                    column: area.first_column + area.column_count - 1,
                     ..corner
                 };
                 let version = next.version();
@@ -341,7 +405,10 @@ impl Session<'_> {
                 if last.check(next.model()).is_ok() {
                     self.select_target(view, version, last, SelectMode::Extend)?;
                 }
-                Ok(next)
+                Ok(Pasted {
+                    snapshot: next,
+                    left_out,
+                })
             }
         }
     }
@@ -376,7 +443,7 @@ impl Session<'_> {
                 let clip = match clip.content() {
                     ClipContent::Body(_) => clip,
                     _ => {
-                        body = convert::as_body(clip)?;
+                        body = convert::cells_as_body(clip)?;
                         &body
                     }
                 };

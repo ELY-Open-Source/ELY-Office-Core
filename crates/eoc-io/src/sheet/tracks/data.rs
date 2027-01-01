@@ -78,6 +78,7 @@ struct Effects {
     wrap: bool,
     bold: bool,
     unlocked: bool,
+    concealed: bool,
     direction: CellDirection,
     look: Option<u32>,
 }
@@ -89,6 +90,7 @@ impl Effects {
             wrap: formats.wrapped.contains(&s),
             bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
+            concealed: formats.concealed.contains(&s),
             direction: formats.directions.get(&s).copied().unwrap_or_default(),
             look: formats.looks.key(s),
         }
@@ -117,6 +119,9 @@ impl Effects {
         }
         if self.unlocked {
             grid.set_locked(rows.clone(), cols.clone(), false)?;
+        }
+        if self.concealed {
+            grid.set_concealed(rows.clone(), cols.clone(), true)?;
         }
         if let Some(look) = self.look.and_then(|key| formats.looks.get(key)) {
             grid.set_look(rows.clone(), cols.clone(), Some(look.clone()))?;

@@ -1,7 +1,8 @@
 use eoc_model::{CellAddress, CellRange, CellValue, Model, Object, ObjectId, Table};
 use eoc_table::edit::set_value;
+use eoc_table::format::Locale;
 use eoc_table::formula::{
-    AddressMode, ErrorKind, FormulaBar, Parameter, Target, from_open_formula,
+    AddressMode, ErrorKind, FormulaBar, Notation, Parameter, Target, from_open_formula, parse,
 };
 use eoc_table::workbook::{new_workbook, table};
 
@@ -500,4 +501,97 @@ fn local_names_and_default_values_depend_on_the_enclosing_argument_count() {
     bar.insert("x+1)").unwrap();
     bar.select(end..end).unwrap();
     assert_eq!(bar.parameter_hint().unwrap().parameter, Some(Calculation));
+}
+
+#[test]
+fn formulas_follow_the_separators_of_a_region() {
+    let german = Notation::of(Locale::DeDe);
+    let spanish = Notation::of(Locale::EsEs);
+    for (invariant, de, es) in [
+        ("=ROUND(1.5,0)", "=ROUND(1,5;0)", "=ROUND(1,5;0)"),
+        (
+            "=SUM(.5,A1:B2,-2.5E3)",
+            "=SUM(,5;A1:B2;-2,5E3)",
+            "=SUM(,5;A1:B2;-2,5E3)",
+        ),
+        (
+            r#"=MMULT({1.5,2;-3,4},{5;6})&"a,b;1.5""#,
+            r#"=MMULT({1,5.2;-3.4};{5;6})&"a,b;1.5""#,
+            r#"=MMULT({1,5\2;-3\4};{5;6})&"a,b;1.5""#,
+        ),
+        (
+            "=AREAS((A1,$B$1:$C$3))",
+            "=AREAS((A1;$B$1:$C$3))",
+            "=AREAS((A1;$B$1:$C$3))",
+        ),
+        (
+            "=STDEV.S('a,b;1.5'!A1,名.x)",
+            "=STDEV.S('a,b;1.5'!A1;名.x)",
+            "=STDEV.S('a,b;1.5'!A1;名.x)",
+        ),
+        (
+            "=SUM(Sales[[#Headers],[#Data],[a,b]:['[x]],T[c,d])",
+            "=SUM(Sales[[#Headers];[#Data];[a,b]:['[x]];T[c,d])",
+            "=SUM(Sales[[#Headers];[#Data];[a,b]:['[x]];T[c,d])",
+        ),
+        (
+            "={TRUE,#N/A,\"x\";1,2.5,#DIV/0!}",
+            "={TRUE.#N/A.\"x\";1.2,5.#DIV/0!}",
+            "={TRUE\\#N/A\\\"x\";1\\2,5\\#DIV/0!}",
+        ),
+        ("=MAX({.5,.25})", "=MAX({,5.,25})", "=MAX({,5\\,25})"),
+        (
+            "{=SUM(A1:A3*1.5,2)}",
+            "{=SUM(A1:A3*1,5;2)}",
+            "{=SUM(A1:A3*1,5;2)}",
+        ),
+    ] {
+        assert!(parse(invariant).is_ok(), "{invariant}");
+        for (notation, local) in [(german, de), (spanish, es)] {
+            assert_eq!(notation.show(invariant).as_deref(), Ok(local));
+            assert_eq!(notation.read(local).as_deref(), Ok(invariant));
+        }
+        for locale in [Locale::EnUs, Locale::ZhCn] {
+            let notation = Notation::of(locale);
+            assert_eq!(notation.show(invariant).as_deref(), Ok(invariant));
+            assert_eq!(notation.read(invariant).as_deref(), Ok(invariant));
+        }
+    }
+    for (local, at) in [
+        ("=SUM(A1,B1)", 7),
+        ("=SUM(A1,5)", 7),
+        ("=SUM($A$1,5)", 9),
+        ("=ROUND(1.5;0)", 8),
+        ("=SUM(1,5,2)", 8),
+        ("=SUM(Sales[[#Data],[a]])", 18),
+    ] {
+        assert_eq!(german.read(local).unwrap_err().bytes, at..at + 1, "{local}");
+    }
+    assert_eq!(Notation::new(',', ';', '.'), Some(german));
+    assert_eq!(Notation::new(',', ',', '.'), None);
+    assert_eq!(Notation::new('.', ';', '.'), None);
+    assert_eq!(Notation::new('.', '(', ','), None);
+}
+
+#[test]
+fn a_draft_with_a_decimal_comma_commits_the_invariant_formula() {
+    let mut bar =
+        FormulaBar::with_notation("=_xlfn.NORM.DIST(1.5,2,3,TRUE)", Notation::of(Locale::DeDe))
+            .unwrap();
+    assert_eq!(bar.source(), "=NORM.DIST(1,5;2;3;TRUE)");
+    assert_eq!(bar.commit().unwrap().source(), "=NORM.DIST(1.5,2,3,TRUE)");
+    bar.select(14..14).unwrap();
+    assert_eq!(bar.parameter_hint().unwrap().argument, 0);
+    bar.select(16..16).unwrap();
+    assert_eq!(bar.parameter_hint().unwrap().argument, 1);
+    bar.replace(11..14, "$A$1;2,5").unwrap();
+    assert_eq!(bar.highlights().len(), 1);
+    assert_eq!(
+        bar.commit().unwrap().source(),
+        "=NORM.DIST($A$1,2.5,2,3,TRUE)"
+    );
+    bar.replace(15..16, ",").unwrap();
+    assert_eq!(bar.commit().unwrap_err().bytes, 15..16);
+    bar.cancel();
+    assert_eq!(bar.source(), "=NORM.DIST(1,5;2;3;TRUE)");
 }

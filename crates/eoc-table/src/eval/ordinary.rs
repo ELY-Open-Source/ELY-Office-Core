@@ -41,7 +41,15 @@ fn apply(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
             }
             number(n.log10())
         }
-        "LEN" => number(text(a)?.encode_utf16().count() as f64),
+        "LEN" => {
+            let text = text(a)?;
+            let count = if culture.characters {
+                text.chars().count()
+            } else {
+                text.encode_utf16().count()
+            };
+            number(count as f64)
+        }
         "LEFT" => {
             let mut s = text(a)?;
             let length = args.get(1).map(numeric).transpose()?.unwrap_or(1.0);

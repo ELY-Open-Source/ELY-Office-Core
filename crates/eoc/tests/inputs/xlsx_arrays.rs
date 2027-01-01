@@ -497,3 +497,112 @@ fn empty_filter_requests_recalculation_without_leaking_the_last_spill() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_volatile_spill_written_by_excel_calculates_resizes_and_yields_to_input() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let mut session = Session::default();
+        let key = session.create(Xlsx(class))?;
+        let doc = session.document(key)?;
+        let start = doc.snapshot()?;
+        let id = start.model().order()[0];
+        doc.edit(start.version(), |tx| {
+            let source = "=SEQUENCE(B1,2)+RAND()*0";
+            edit::set_value(tx, pos(id, 0, 3), CellValue::Formula(source.into()))?;
+            edit::set_value(tx, pos(id, 0, 1), CellValue::Number(3.))
+        })?;
+        let done = recalc(&mut Calculator::default(), doc, Command::Full)?;
+        let plain = session.encode(&done, SaveTarget::NewFile)?;
+        let mut xml = part(&plain, SHEET)?;
+        for member in ["E1", "D2", "E2", "D3", "E3"] {
+            let cell = xml.find(&format!(r#"r="{member}""#)).unwrap();
+            let at = cell + xml[cell..].find('>').unwrap() + 1;
+            assert!(xml[at..].starts_with("<v"), "{xml}");
+            xml.insert_str(at, r#"<f ca="1"/>"#);
+        }
+        let mut bytes = with_parts(&plain, &[(SHEET, xml.as_bytes())])?;
+        for height in [3u32, 1, 4] {
+            let (pkg, doc) = Package::open(&bytes)?;
+            let loaded = doc.snapshot()?;
+            let id = loaded.model().order()[0];
+            let grid = table(loaded.model(), id)?;
+            assert_eq!(grid.formula_kind(0, 3), Some(&FormulaKind::Dynamic));
+            assert_eq!(grid.formula(0, 4), None);
+            doc.edit(loaded.version(), |tx| {
+                edit::set_value(tx, pos(id, 0, 1), CellValue::Number(height as f64))
+            })?;
+            let current = recalc(&mut Calculator::default(), &doc, Command::Full)?;
+            assert_eq!(
+                current.spill(pos(id, 0, 3)),
+                Some(range(id, 0, 3, height, 2))
+            );
+            bytes = pkg.encode(&current)?;
+            let (_, reopened) = Package::open(&bytes)?;
+            let saved = reopened.snapshot()?;
+            let id = saved.model().order()[0];
+            for row in 0..4 {
+                let expected = (row < height).then_some(Value::Number(f64::from(row * 2 + 2)));
+                assert_eq!(
+                    saved.model().formula_cache(pos(id, row, 4)),
+                    expected.as_ref()
+                );
+            }
+        }
+        let marked = with_parts(&plain, &[(SHEET, xml.as_bytes())])?;
+        let (pkg, doc) = Package::open(&marked)?;
+        let loaded = doc.snapshot()?;
+        let id = loaded.model().order()[0];
+        doc.edit(loaded.version(), |tx| {
+            edit::set_value(tx, pos(id, 2, 4), CellValue::Number(9.))
+        })?;
+        let blocked = recalc(&mut Calculator::default(), &doc, Command::Full)?;
+        assert_eq!(blocked.spill(pos(id, 0, 3)), None);
+        let (_, check) = Package::open(&pkg.encode(&blocked)?)?;
+        let state = check.snapshot()?;
+        let id = state.model().order()[0];
+        assert_eq!(table(state.model(), id)?.value(2, 4), CellValue::Number(9.));
+        assert_eq!(state.model().formula_cache(pos(id, 1, 4)), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_spill_that_ends_leaves_no_stored_number_visible() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let mut context = Session::default();
+        let id = context.create(Xlsx(class))?;
+        let doc = context.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        doc.edit(start.version(), |tx| {
+            edit::set_value(tx, pos(sheet, 0, 0), CellValue::Number(3.))?;
+            edit::set_value(
+                tx,
+                pos(sheet, 0, 5),
+                CellValue::Formula("=SEQUENCE(A1)".into()),
+            )
+        })?;
+        let full = recalc(&mut Calculator::default(), doc, Command::Full)?;
+        let saved = context.encode(&full, SaveTarget::NewFile)?;
+        let (_, doc) = Package::open(&saved)?;
+        let opened = doc.snapshot()?;
+        let sheet = opened.model().order()[0];
+        let shown = |snapshot: &Snapshot| {
+            [0, 1, 2].map(|row| eoc::table::grid::shown_text(snapshot, pos(sheet, row, 5)).unwrap())
+        };
+        assert_eq!(shown(&opened), ["1", "2", "3"]);
+        let mut calc = Calculator::default();
+        for (input, expected) in [
+            (CellValue::Number(0.), ["#CALC!", "", ""]),
+            (CellValue::Number(2.), ["1", "2", ""]),
+            (CellValue::Text("x".into()), ["#VALUE!", "", ""]),
+        ] {
+            doc.edit(doc.snapshot()?.version(), |tx| {
+                edit::set_value(tx, pos(sheet, 0, 0), input)
+            })?;
+            let next = recalc(&mut calc, &doc, Command::Edit)?;
+            assert_eq!(shown(&next), expected);
+        }
+    }
+    Ok(())
+}

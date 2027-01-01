@@ -261,6 +261,10 @@ impl Model {
                 }
             })
             .max_by_key(|issue| issue.level);
+        // A lock stops typing. The formula in a locked cell still follows its inputs.
+        let passes = |issue: &Diagnostic| {
+            issue.output == Some(Output::Formula) || issue.kind == DiagnosticKind::ProtectedRegion
+        };
         let mut pending: Vec<_> = changes.invalidated.iter().copied().collect();
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -273,9 +277,7 @@ impl Model {
             if let Some(issues) = self.issues.get(&Some(id)) {
                 let local = changes.local_cells(id, self, other);
                 for issue in issues {
-                    if untouched(issue)
-                        || (calculation && issue.output == Some(Output::Formula) && local)
-                    {
+                    if untouched(issue) || (calculation && passes(issue) && local) {
                         continue;
                     }
                     if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
@@ -292,7 +294,9 @@ impl Model {
                     if let Some(issues) = self.issues.get(&Some(values.table)) {
                         for issue in issues {
                             // A chart reads a formula result. Its cell still guards direct writes.
-                            if issue.output == Some(Output::Formula) {
+                            if issue.output == Some(Output::Formula)
+                                || calculation && issue.kind == DiagnosticKind::ProtectedRegion
+                            {
                                 continue;
                             }
                             if matches!(issue.location, Location::Cells(area) if !self.ranges_overlap(area, values))
@@ -313,7 +317,6 @@ impl Model {
     }
 
     pub(crate) fn check_calculation(&self, changes: &ChangeSet) -> Result<(), ModelError> {
-        // A lock stops typing. The formula in a locked cell still follows its inputs.
         for id in changes.cells.tables() {
             if matches!(self.object(id)?, Object::Table(t) if !t.pivots().is_empty()) {
                 for cell in changes.cells.table(id) {

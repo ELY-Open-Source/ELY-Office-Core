@@ -6,6 +6,9 @@ mod common;
 mod disks;
 #[path = "custody/resume.rs"]
 mod resume;
+#[allow(dead_code)]
+#[path = "../../eoc/tests/robust/rng.rs"]
+mod rng;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -21,7 +24,8 @@ use eoc::model::{CellAddress, CellValue, Object};
 use eoc::recovery::{Limits, Reason, Uncovered, Verdict};
 use eoc::storage::{CommitError, Purpose, SaveError, Target};
 use eoc::{
-    Autosave, Conformance, Credential, EditTarget, FileFormat, FilePhase, SaveTarget, Session,
+    Autosave, AutosaveAction, Conformance, Credential, EditTarget, FileFormat, FilePhase,
+    RecoveryOutcome, SaveTarget, Session,
 };
 use eoc_worker::{
     Clocks, Custody, DocumentApp, Error, FileOpened, IdlePool, Instance, KeepError, KeptEvent,
@@ -73,7 +77,7 @@ impl Room {
     }
 
     fn host(&self) -> Instance<'_> {
-        Instance::start_keeping(&self.pool, self.app, self.custody()).unwrap()
+        Instance::start(&self.pool, self.app, self.custody()).unwrap()
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -225,7 +229,7 @@ fn content(room: &Room, host: &mut Instance<'_>, key: SessionKey) -> Vec<String>
 fn recover_all(host: &mut Instance<'_>) -> Vec<(SessionKey, Result<u64, Error>)> {
     let mut found = Vec::new();
     while let Some(key) = host.begin_recovery().unwrap() {
-        found.push((key, host.finish_recovery().map(|state| state.revision)));
+        found.push((key, host.finish_recovery()));
     }
     found
 }
@@ -255,7 +259,8 @@ fn a_document_in_a_worker_is_saved_once_and_its_file_opens_once() {
     insert(&mut host, key, "2");
     let state = host.file_state(key).unwrap();
     assert!(state.is_modified());
-    assert!(matches!(host.close(key), Err(Error::Conflict)));
+    let unsaved = host.close(key).map_err(Error::from);
+    assert!(matches!(unsaved, Err(Error::Conflict)));
     let saved = host.save(key).unwrap();
     assert_eq!((saved.revision, saved.modified), (1, false));
     assert_eq!(on_disk(&path), ["1", "2"]);
@@ -314,6 +319,55 @@ fn due_points_are_written_for_every_open_document_within_twelve_seconds() {
         host.save(key).unwrap();
     }
     assert!(room.poll(&mut host, 60_000).is_empty());
+    host.shutdown().unwrap();
+}
+
+#[test]
+fn a_point_on_demand_is_written_or_its_absence_is_reported() {
+    let room = Room::new();
+    let path = room.document("report.docx", &["1"]);
+    let mut host = room.host();
+    let key = new(host.open_file(&path, 0).unwrap());
+    insert(&mut host, key, "2");
+    host.write_point(key, &room.clocks()).unwrap();
+    let status = host.autosave(key).unwrap().status();
+    let written = status.last_recovery.unwrap();
+    assert_eq!((written.version.revision, written.at_ms), (1, 0));
+    assert_eq!(status.unprotected_since, None);
+    // The point holds the content already, and the next edit waits for its interval again.
+    host.write_point(key, &room.clocks()).unwrap();
+    assert_eq!(
+        host.autosave(key).unwrap().status().last_recovery,
+        Some(written)
+    );
+    insert(&mut host, key, "3");
+    assert!(room.poll(&mut host, 100).is_empty());
+
+    // Without protected storage nothing can be written.
+    let state = host.file_state(key).unwrap();
+    let schedule = host.autosave(key).unwrap();
+    let actions = schedule.poll(&state, 20_000).unwrap();
+    let [AutosaveAction::Start(request)] = actions[..] else {
+        panic!("{actions:?}")
+    };
+    let missing = RecoveryOutcome::Unavailable;
+    schedule
+        .finish_recovery(request.id, missing, 20_000)
+        .unwrap();
+    room.clock.store(20_000, Ordering::Relaxed);
+    assert!(matches!(
+        host.write_point(key, &room.clocks()),
+        Err(KeepError::Worker(Error::ProtectionUnavailable))
+    ));
+    host.autosave(key).unwrap().restore_recovery();
+    host.write_point(key, &room.clocks()).unwrap();
+
+    insert(&mut host, key, "4");
+    stop_own_child(host.pid().unwrap()).unwrap();
+    assert!(matches!(
+        host.write_point(key, &room.clocks()),
+        Err(KeepError::Worker(Error::InvalidHandle))
+    ));
     host.shutdown().unwrap();
 }
 
@@ -737,10 +791,7 @@ fn a07_damaged_points_fall_back_to_an_older_one_and_then_to_the_file() {
             stop_own_child(host.pid().unwrap()).unwrap();
             host.take_affected().unwrap().remove(0)
         };
-        let branch = room
-            .root
-            .join("points")
-            .join(report.recovery.unwrap().to_string());
+        let branch = room.root.join("points").join(report.recovery.to_string());
         let mut points: Vec<_> = fs::read_dir(branch.join("points"))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1071,7 +1122,7 @@ fn a22_a_lost_worker_with_100_files_recovers_each_one_on_its_own_terms() {
     stop_own_child(pid).unwrap();
     let affected = host.take_affected().unwrap();
     assert_eq!(affected.len(), 100);
-    let branch = affected[DAMAGED].recovery.unwrap().to_string();
+    let branch = affected[DAMAGED].recovery.to_string();
     for entry in fs::read_dir(room.root.join("points").join(branch).join("packs")).unwrap() {
         fs::write(entry.unwrap().path(), [0; 40]).unwrap();
     }
@@ -1242,6 +1293,180 @@ fn a07_a_lost_worker_gives_back_documents_of_every_format() {
         assert_eq!(found.from, Restored::File, "{format:?}");
         assert_eq!(marked(&mut host, key, app), "in the file", "{format:?}");
         host.close(key).unwrap();
+        host.shutdown().unwrap();
+    }
+}
+
+fn kill(host: &Instance<'_>) {
+    stop_own_child(host.pid().unwrap()).unwrap();
+}
+
+#[test]
+fn two_losses_during_a_recovery_isolate_only_the_offending_document() {
+    let room = Room::new();
+    let mut host = room.host();
+    let [branch, fault, other] = ["a.docx", "b.docx", "c.docx"].map(|name| {
+        let path = room.document(name, &["1"]);
+        let key = new(host.open_file(&path, 0).unwrap());
+        insert(&mut host, key, "2");
+        key
+    });
+    assert_eq!(room.points(&mut host), 3);
+    kill(&host);
+    assert_eq!(host.take_affected().unwrap().len(), 3);
+    assert_eq!(host.begin_recovery().unwrap(), Some(branch));
+    assert!(matches!(host.begin_recovery(), Err(Error::Conflict)));
+    host.finish_recovery().unwrap();
+    assert_eq!(host.begin_recovery().unwrap(), Some(fault));
+    kill(&host);
+    let lost = host.take_affected().unwrap();
+    let keys: Vec<_> = lost.iter().map(|report| report.session).collect();
+    assert_eq!(keys, [branch, fault]);
+    assert!(
+        lost.iter()
+            .all(|report| !report.isolated && !report.unknown)
+    );
+
+    assert_eq!(host.begin_recovery().unwrap(), Some(other));
+    host.finish_recovery().unwrap();
+    insert(&mut host, other, "3");
+    assert_eq!(host.begin_recovery().unwrap(), Some(branch));
+    host.finish_recovery().unwrap();
+    assert_eq!(host.begin_recovery().unwrap(), Some(fault));
+    kill(&host);
+    let lost = host.take_affected().unwrap();
+    assert_eq!(lost.len(), 3);
+    let isolated = lost.iter().filter(|report| report.isolated);
+    let isolated: Vec<_> = isolated.map(|report| report.session).collect();
+    assert_eq!(isolated, [fault]);
+    assert!(host.is_isolated(fault).unwrap());
+
+    let recovered = recover_all(&mut host);
+    assert_eq!(recovered.len(), 2);
+    assert!(recovered.iter().all(|(key, r)| *key != fault && r.is_ok()));
+    for key in [branch, other] {
+        assert!(!host.is_isolated(key).unwrap());
+        assert_eq!(content(&room, &mut host, key), ["1", "2"]);
+    }
+    assert!(!host.is_open(fault).unwrap());
+    assert!(try_insert(&mut host, fault, "3").is_err());
+    host.retry(fault).unwrap();
+    assert!(matches!(host.retry(fault), Err(Error::Conflict)));
+    assert_eq!(host.begin_recovery().unwrap(), Some(fault));
+    host.finish_recovery().unwrap();
+    assert!(!host.is_isolated(fault).unwrap());
+    insert(&mut host, fault, "3");
+    assert_eq!(content(&room, &mut host, fault), ["1", "2", "3"]);
+    assert_eq!(host.begin_recovery().unwrap(), None);
+    host.shutdown().unwrap();
+}
+
+#[test]
+fn a_finished_recovery_breaks_a_series_of_losses_and_a_closed_document_leaves_the_others() {
+    let room = Room::new();
+    let mut host = room.host();
+    let [first, peer, last] = ["a.docx", "b.docx", "c.docx"].map(|name| {
+        let path = room.document(name, &["1"]);
+        new(host.open_file(&path, 0).unwrap())
+    });
+    for _ in 0..2 {
+        kill(&host);
+        assert_eq!(host.take_affected().unwrap().len(), 3);
+        assert_eq!(host.begin_recovery().unwrap(), Some(first));
+        kill(&host);
+        assert!(matches!(host.finish_recovery(), Err(Error::InvalidHandle)));
+        let lost = host.take_affected().unwrap();
+        assert_eq!((lost.len(), lost[0].session), (1, first));
+        assert!(!lost[0].isolated);
+        assert_eq!(recover_all(&mut host).len(), 3);
+    }
+    kill(&host);
+    assert_eq!(host.begin_recovery().unwrap(), Some(first));
+    host.close(first).unwrap();
+    host.close(last).unwrap();
+    assert!(matches!(host.finish_recovery(), Err(Error::InvalidHandle)));
+    assert_eq!(host.begin_recovery().unwrap(), Some(peer));
+    host.finish_recovery().unwrap();
+    assert_eq!(host.begin_recovery().unwrap(), None);
+    insert(&mut host, peer, "2");
+    assert_eq!(content(&room, &mut host, peer), ["1", "2"]);
+    for closed in [first, last] {
+        assert!(matches!(host.retry(closed), Err(Error::InvalidHandle)));
+    }
+    host.shutdown().unwrap();
+}
+
+/// A document as one thread would leave it: every state since it was opened and the newest point.
+struct Paper {
+    key: SessionKey,
+    states: Vec<Vec<String>>,
+    at: usize,
+    point: Option<Vec<String>>,
+}
+
+#[test]
+fn generated_orders_of_edits_points_and_losses_match_one_thread() {
+    for seed in 0..4 {
+        let mut rng = rng::Rng::new(seed);
+        let room = Room::new();
+        let mut host = room.host();
+        let mut papers: Vec<_> = (0..3)
+            .map(|n| {
+                let path = room.document(&format!("{n}.docx"), &["1"]);
+                let key = new(host.open_file(&path, 0).unwrap());
+                insert(&mut host, key, "first");
+                Paper {
+                    key,
+                    states: vec![vec!["1".to_owned(), "first".to_owned()]],
+                    at: 0,
+                    point: None,
+                }
+            })
+            .collect();
+        for step in 0..40 {
+            let paper = &mut papers[rng.below(3)];
+            match rng.below(12) {
+                0 => {
+                    room.points(&mut host);
+                    for paper in &mut papers {
+                        paper.point = Some(paper.states[paper.at].clone());
+                    }
+                }
+                1 => {
+                    kill(&host);
+                    assert_eq!(host.take_affected().unwrap().len(), 3);
+                    let recovered = recover_all(&mut host);
+                    assert!(recovered.iter().all(|(_, result)| result.is_ok()));
+                    for paper in &mut papers {
+                        let held = paper.point.clone();
+                        paper.states = vec![held.unwrap_or_else(|| vec!["1".to_owned()])];
+                        paper.at = 0;
+                    }
+                }
+                2 if paper.at > 0 => {
+                    let request = Request {
+                        basis: Basis::revision(host.revision(paper.key).unwrap()),
+                        view: None,
+                        command: Command::Undo,
+                    };
+                    host.apply(paper.key, &request).unwrap();
+                    paper.at -= 1;
+                }
+                _ => {
+                    let text = step.to_string();
+                    insert(&mut host, paper.key, &text);
+                    paper.states.truncate(paper.at + 1);
+                    let mut next = paper.states[paper.at].clone();
+                    next.push(text);
+                    paper.states.push(next);
+                    paper.at += 1;
+                }
+            }
+        }
+        for paper in &papers {
+            let found = content(&room, &mut host, paper.key);
+            assert_eq!(found, paper.states[paper.at], "seed {seed}");
+        }
         host.shutdown().unwrap();
     }
 }

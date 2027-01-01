@@ -57,7 +57,10 @@ fn body(source: &str) -> Result<String> {
 fn formula(key: &str, source: &str, array: bool, ns: &str) -> Result<String> {
     let text = body(source)?;
     let array = if array { r#" array="1""# } else { "" };
-    Ok(format!(r#"<{key} xmlns="{ns}"{array}>{text}</{key}>"#))
+    let space = xml::space(&text);
+    Ok(format!(
+        r#"<{key} xmlns="{ns}"{array}{space}>{text}</{key}>"#
+    ))
 }
 
 fn column(c: &StructuredColumn, ns: &str) -> Result<String> {

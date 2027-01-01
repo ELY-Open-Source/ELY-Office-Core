@@ -6,8 +6,8 @@ use eoc_model::{CellRange, ObjectId};
 use super::lexer::{Kind, Scan, Syntax, Token, scan};
 use super::reference::{name_char, name_start};
 use super::{
-    COLUMNS, Endpoint, ErrorKind, Formula, MAX_UNITS, ROWS, Reference, Result, Target, error,
-    limit, parse, quote_sheet, valid_sheet_name,
+    COLUMNS, Endpoint, ErrorKind, Formula, MAX_UNITS, Notation, ROWS, Reference, Result, Target,
+    error, from_excel_formula, limit, parse, quote_sheet, valid_sheet_name,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,6 +148,32 @@ pub enum Parameter {
     Lowest,
     Highest,
     Whole,
+    Strict,
+    Searched,
+    NoSeparators,
+    DecimalSeparator,
+    GroupSeparator,
+    Replacement,
+    Times,
+    Occurrence,
+    Delimiter,
+    MatchEnd,
+    IgnoreEmpty,
+    RowDelimiter,
+    Padding,
+    European,
+    Time,
+    Holidays,
+    Weekend,
+    Hour,
+    Minute,
+    Second,
+    Counting,
+    Workdays,
+    Basis,
+    Anchoring,
+    SheetName,
+    Skipped,
     Coefficients,
     KnownX,
     KnownY,
@@ -209,7 +235,7 @@ fn parameter(
     let (list, required): (&[Parameter], usize) = match base.as_str() {
         "SUM" | "AVERAGE" | "MIN" | "MAX" | "PRODUCT" | "MEDIAN" | "STDEV" | "STDEV.S"
         | "SUMSQ" => return Some((Number, index > 0)),
-        "COUNT" | "COUNTA" | "AND" | "OR" => return Some((Value, index > 0)),
+        "COUNT" | "COUNTA" | "AND" | "OR" | "XOR" => return Some((Value, index > 0)),
         "SUMPRODUCT" => return Some((Range, index > 0)),
         "LOG10" => (&[Number], 1),
         "MOD" => (&[Number, Divisor], 2),
@@ -443,6 +469,7 @@ pub struct FormulaBar {
     original: String,
     source: String,
     selection: Range<usize>,
+    notation: Notation,
 }
 
 impl FormulaBar {
@@ -452,6 +479,15 @@ impl FormulaBar {
             original: source.to_owned(),
             source: source.to_owned(),
             selection: source.len()..source.len(),
+            notation: Notation::INVARIANT,
+        })
+    }
+
+    /// A draft of a stored formula as Excel shows it, typed with the separators of a region.
+    pub fn with_notation(source: &str, notation: Notation) -> Result<Self> {
+        Ok(Self {
+            notation,
+            ..Self::new(&notation.show(&from_excel_formula(source)?)?)?
         })
     }
 
@@ -496,12 +532,15 @@ impl FormulaBar {
         if !self.source.starts_with('=') && !self.source.starts_with("{=") {
             return Err(error(ErrorKind::MissingPrefix, 0..0));
         }
-        parse(&self.source)
+        parse(&self.notation.read(&self.source)?)
     }
 
     fn scan(&self) -> Scan {
+        let (source, stop) = self.notation.prefix(&self.source);
         // All mutations enforce the same input bound before publishing the draft.
-        scan(&self.source, Syntax::A1).unwrap()
+        let mut scan = scan(&source, Syntax::A1).unwrap();
+        scan.error = scan.error.or(stop);
+        scan
     }
 
     pub fn highlights(&self) -> Vec<Highlight> {
@@ -666,7 +705,8 @@ impl FormulaBar {
         }
         let (bytes, argument, start) = stack.into_iter().rev().flatten().next()?;
         let function = self.source[bytes.clone()].to_owned();
-        let hint = parameter(&function, argument, &self.source, &scan.tokens[start..]);
+        let (source, _) = self.notation.prefix(&self.source);
+        let hint = parameter(&function, argument, &source, &scan.tokens[start..]);
         Some(ParameterHint {
             function,
             bytes,

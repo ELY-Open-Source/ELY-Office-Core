@@ -15,37 +15,15 @@ pub(super) fn payment(args: &[Value], culture: super::Culture) -> Scalar<Value> 
     if rate == 0.0 {
         return Ok(number(-(present + future) / periods));
     }
-    // Discount the smaller term, avoiding overflow on long loans and cancellation near zero.
-    let growth = periods * rate.ln_1p();
-    // Excel weighs the future value against a whole one, so a vanished discount leaves nothing of it.
-    if present == 0.0 && growth > VANISHED {
-        return Ok(number(0.0));
-    }
-    let (balance, annuity) = if growth > 0.0 {
-        let d = (-growth).exp_m1();
-        let balance = if growth < 0.5 {
-            (present + future) + future * d
-        } else {
-            present + future * (-growth).exp()
-        };
-        (balance, -d)
-    } else {
-        let d = growth.exp_m1();
-        let balance = if growth > -0.5 {
-            (present + future) + present * d
-        } else {
-            future + present * growth.exp()
-        };
-        (balance, d)
-    };
+    // The order of these operations gives the digits of Excel, also where a discount vanishes.
+    let annuity = -(-periods * rate.ln_1p()).exp_m1();
     if annuity == 0.0 {
         return Err(error("#DIV/0!"));
     }
-    Ok(number(-balance * (rate / annuity) / timing))
+    Ok(number(
+        -((present + future) / annuity - future) * (rate / timing),
+    ))
 }
-
-/// 53 binary digits.
-const VANISHED: f64 = 53.0 * std::f64::consts::LN_2;
 
 /// The numbers of an argument in order, with None for each cell that holds no number.
 #[derive(Default)]
@@ -382,14 +360,18 @@ const IRR_TOLERANCE: f64 = 1e-7;
 /// The second guess when the first one leads nowhere, fitted to the rates that Excel still finds.
 const IRR_RETRY: f64 = -0.416;
 
-/// The secant method on the discount factor. Its first step, count and tolerance are fitted to Excel.
+/// The value that Excel still takes for zero once its steps are used up.
+const IRR_REST: f64 = 1e-6;
+
+/// The secant method on the discount factor. Order of operations, steps and tolerances are fitted to Excel.
 fn internal(amounts: &[f64], guess: f64) -> Option<f64> {
     let present = |factor: f64| {
+        let growth = 1.0 + (1.0 / factor - 1.0);
         let mut power = 1.0;
         let mut sum = 0.0;
         for amount in amounts {
-            sum += amount * power;
-            power *= factor;
+            sum += amount / power;
+            power *= growth;
         }
         sum
     };
@@ -397,10 +379,15 @@ fn internal(amounts: &[f64], guess: f64) -> Option<f64> {
     let mut old = present(last);
     let mut factor = last + if old > 0.0 { 0.001 } else { -0.001 };
     let mut value = present(factor);
+    let mut step = f64::INFINITY;
+    let mut limit = IRR_REST;
     for _ in 0..IRR_STEPS {
+        if value == old {
+            break;
+        }
         // This form of the secant meets a rate of exactly zero.
         let next = (last * value - factor * old) / (value - old);
-        let step = next - factor;
+        step = next - factor;
         last = factor;
         old = value;
         factor = next;
@@ -409,11 +396,14 @@ fn internal(amounts: &[f64], guess: f64) -> Option<f64> {
             return None;
         }
         if value == 0.0 || step.abs() < IRR_TOLERANCE && value.abs() < IRR_TOLERANCE {
-            // A factor below the tolerance cannot be told from zero.
-            return (factor > IRR_TOLERANCE).then_some(1.0 / factor - 1.0);
+            step = 0.0;
+            limit = f64::INFINITY;
+            break;
         }
     }
-    None
+    // A factor below the tolerance cannot be told from zero.
+    let settled = step.abs() < IRR_TOLERANCE && value.abs() < limit;
+    (settled && factor > IRR_TOLERANCE).then_some(1.0 / factor - 1.0)
 }
 
 fn discounted(amounts: &[f64], times: &[f64], rate: f64) -> f64 {

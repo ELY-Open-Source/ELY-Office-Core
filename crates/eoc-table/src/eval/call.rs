@@ -30,8 +30,8 @@ pub(super) fn arity(name: &str, count: usize) -> Result<bool> {
         | "EDATE" | "MMULT" => count == 2,
         "SUM" | "MIN" | "MAX" | "COUNT" | "COUNTA" => count <= 255,
         "SUBTOTAL" | "CHOOSE" | "NPV" | "SORTBY" => (2..=255).contains(&count),
-        "AVERAGE" | "AND" | "OR" | "PRODUCT" | "SUMSQ" | "SUMPRODUCT" | "MEDIAN" | "STDEV"
-        | "STDEV.S" => (1..=255).contains(&count),
+        "AVERAGE" | "AND" | "OR" | "XOR" | "PRODUCT" | "SUMSQ" | "SUMPRODUCT" | "MEDIAN"
+        | "STDEV" | "STDEV.S" => (1..=255).contains(&count),
         "NOT" | "ISBLANK" | "ISREF" | "LOG10" | "LEN" | "HEX2DEC" | "ROWS" | "COLUMNS"
         | "TRANSPOSE" | "MDETERM" | "MINVERSE" | "MUNIT" => count == 1,
         "OFFSET" | "PMT" => (3..=5).contains(&count),

@@ -1,9 +1,9 @@
 use super::*;
 use eoc::model::{
-    CellAddress, CellDirection, CellRange, CellValue, EMU_PER_LOGICAL_PX, EMU_PER_PT, GridPanes,
-    SheetProtection, SheetVisibility, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    CalculatedValue, CellAddress, CellDirection, CellRange, CellValue, EMU_PER_LOGICAL_PX,
+    EMU_PER_PT, GridPanes, SheetProtection, SheetVisibility, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
-use eoc::table::{edit, workbook};
+use eoc::table::{edit, organize, workbook};
 
 fn workbooks() -> impl Iterator<Item = FileFormat> {
     formats().filter(|format| format.app() == Table)
@@ -246,7 +246,8 @@ fn view_geometry_and_cell_formatting_survive_sheet_protection() -> Result<()> {
                 grid.set_wrap(0..1, 0..1, true)?;
                 grid.set_direction(0..1, 0..1, CellDirection::RightToLeft)?;
                 grid.set_direction(0..1, 1..2, CellDirection::TopToBottom)?;
-                grid.set_locked(0..1, 1..2, false)
+                grid.set_locked(0..1, 1..2, false)?;
+                grid.set_concealed(0..1, 1..3, true)
             })
         })?;
         let locked = doc.edit(current.version(), |tx| {
@@ -282,6 +283,7 @@ fn view_geometry_and_cell_formatting_survive_sheet_protection() -> Result<()> {
         );
         assert!(grid.is_locked(0, 0));
         assert!(!grid.is_locked(0, 1));
+        assert!(!grid.is_concealed(0, 0) && grid.is_concealed(0, 1) && grid.is_concealed(0, 2));
         let denied = doc.edit(before.version(), |tx| {
             edit::set_value(tx, at(first, 0, 0), CellValue::Number(1.))
         });
@@ -300,6 +302,156 @@ fn view_geometry_and_cell_formatting_survive_sheet_protection() -> Result<()> {
             workbook::table(read.model(), read.model().order()[0])?.value(0, 1),
             CellValue::Text(REVISED.into())
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_protected_sheet_keeps_hidden_formulas_from_every_reader() -> Result<()> {
+    for format in workbooks() {
+        let mut session = Session::default();
+        let id = session.create(format)?;
+        let doc = session.document(id)?;
+        let blank = doc.snapshot()?;
+        let sheet = blank.model().order()[0];
+        let made = doc.edit(blank.version(), |tx| {
+            edit::set_value(tx, at(sheet, 0, 0), CellValue::Number(20.))?;
+            for (row, text) in [(1, "=A1*2"), (2, "=A1*3")] {
+                edit::set_value(tx, at(sheet, row, 0), CellValue::Formula(text.into()))?;
+            }
+            edit::configure(tx, sheet, |grid| grid.set_concealed(1..2, 0..1, true))
+        })?;
+        let round = doc.begin_calculation(made.version())?;
+        let results = [(1, 40.), (2, 60.)];
+        let results = results.map(|(row, n)| (at(sheet, row, 0), CalculatedValue::Number(n)));
+        let known = doc.publish_calculation(round, results)?;
+        let bytes = session.encode(&known, SaveTarget::NewFile)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let sheet = doc.snapshot()?.model().order()[0];
+        let shut = doc.edit(doc.snapshot()?.version(), |tx| {
+            workbook::protect_sheet(tx, sheet, true)
+        })?;
+        let bytes = session.encode(&shut, SaveTarget::NewFile)?;
+
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        let range = CellRange {
+            table: sheet,
+            first_row: 0,
+            first_column: 0,
+            row_count: 3,
+            column_count: 1,
+        };
+        let seen = |version| -> Result<Vec<_>> {
+            let cells = session.region(version, range).unwrap().value.cells;
+            Ok(cells
+                .into_iter()
+                .map(|cell| (cell.value, cell.result))
+                .collect())
+        };
+        let formula = |text: &str| CellValue::Formula(text.into());
+        let hits = |snapshot: &Snapshot| {
+            let query = organize::Find {
+                text: "A1",
+                search_in: organize::SearchIn::Formulas,
+                whole_cell: false,
+                case_sensitive: false,
+            };
+            organize::find(snapshot, range, query, 10)
+        };
+        let cells = seen(start.version())?;
+        assert_eq!(cells[1], (formula(""), Some(CalculatedValue::Number(40.))));
+        assert_eq!(
+            cells[2],
+            (formula("=A1*3"), Some(CalculatedValue::Number(60.)))
+        );
+        assert_eq!(hits(&start)?, [at(sheet, 2, 0)]);
+
+        // Within one workbook a hidden formula gives its value as well.
+        let place = |base: &Snapshot, table, column| {
+            let copied = organize::CopiedCells {
+                source: base,
+                range,
+                address: None,
+                above: organize::Arriving::default(),
+            };
+            let limits = organize::PasteLimits {
+                cells: 100,
+                links: false,
+            };
+            let selected = CellRange {
+                table,
+                first_column: column,
+                row_count: 1,
+                ..range
+            };
+            organize::paste_cells(doc, base.version(), copied, selected, limits)
+        };
+        assert!(matches!(
+            place(&start, sheet, 2),
+            Err(ModelError::Restricted { .. })
+        ));
+        let open = doc.edit(start.version(), |tx| {
+            workbook::protect_sheet(tx, sheet, false)?;
+            workbook::add_sheet(tx, "free").map(drop)
+        })?;
+        assert_eq!(seen(open.version())?[1].0, formula("=A1*2"));
+        assert_eq!(hits(&open)?.len(), 2);
+        let other = open.model().order()[1];
+        let known = |base: &Snapshot| -> Result<Snapshot> {
+            let round = doc.begin_calculation(base.version())?;
+            let results = [(1, 40.), (2, 60.)];
+            let results = results.map(|(row, n)| (at(sheet, row, 0), CalculatedValue::Number(n)));
+            Ok(doc.publish_calculation(round, results)?)
+        };
+        let paste = |base: &Snapshot| -> Result<Vec<_>> {
+            let (next, _) = place(base, other, 0)?;
+            let table = workbook::table(next.model(), other)?;
+            Ok((1..3).map(|row| table.value(row, 0)).collect())
+        };
+        assert_eq!(paste(&open)?, [formula("=A1*2"), formula("=A1*3")]);
+        let shut = doc.edit(doc.snapshot()?.version(), |tx| {
+            workbook::protect_sheet(tx, sheet, true)
+        })?;
+        assert_eq!(
+            paste(&known(&shut)?)?,
+            [CellValue::Number(40.), formula("=A1*3")],
+            "{format:?}"
+        );
+
+        // Shown again and hidden elsewhere, next to a lock that stays.
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        let open = doc.edit(start.version(), |tx| {
+            workbook::protect_sheet(tx, sheet, false)
+        })?;
+        let moved = doc.edit(open.version(), |tx| {
+            edit::configure(tx, sheet, |grid| {
+                grid.set_concealed(1..2, 0..1, false)?;
+                grid.set_concealed(2..3, 0..1, true)?;
+                grid.set_locked(2..3, 0..1, false)
+            })
+        })?;
+        let read = reopen(&session, &moved, format)?;
+        let table = workbook::table(read.model(), read.model().order()[0])?;
+        let grid = table.grid().unwrap();
+        assert_eq!(grid.concealed().collect::<Vec<_>>(), [(2..3, 0..1)]);
+        assert_eq!(grid.unlocked().collect::<Vec<_>>(), [(2..3, 0..1)]);
+        // Nothing but this attribute changes.
+        let bare = doc.edit(moved.version(), |tx| {
+            edit::configure(tx, sheet, |grid| grid.set_concealed(2..3, 0..1, false))
+        })?;
+        let read = reopen(&session, &bare, format)?;
+        let table = workbook::table(read.model(), read.model().order()[0])?;
+        assert_eq!(table.grid().unwrap().concealed().count(), 0);
     }
     Ok(())
 }

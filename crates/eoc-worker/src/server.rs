@@ -7,7 +7,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use eoc::model::tasks::{Queue, TaskSpec};
-use eoc::model::{Equation, Model, ModelError, Object};
+use eoc::model::{Model, ModelError, Object};
 use eoc::{NegotiationError, Session};
 
 use crate::hub::{End, Hub, Job};
@@ -28,7 +28,7 @@ fn self_check() -> Result<(), ModelError> {
     let document = session.document(id)?;
     let empty = document.snapshot()?;
     let edit = document.edit(empty.version(), |draft| {
-        draft.insert(Object::Equation(Equation::Atom("1".into())))?;
+        draft.insert(Object::Paragraph("1".into()))?;
         Ok(())
     })?;
     let back = document.undo(edit.version())?;
@@ -262,8 +262,12 @@ fn listen(hub: &Arc<Hub>, mut lifeline: Lifeline, channel: Channel, key: u128) -
 
 /// Runs one job. Returns the final status once the host asked the worker to stop.
 pub(super) fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<Status>, Error> {
-    let (request, link) = match job {
-        Job::Run { request, link } => (request, link),
+    let (request, link, watch) = match job {
+        Job::Run {
+            request,
+            link,
+            watch,
+        } => (request, link, watch),
         Job::Release {
             frame,
             view,
@@ -282,7 +286,10 @@ pub(super) fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<
         reply.session = request.session;
         reply.document = request.document;
     }
-    let mut output = Output::default();
+    let mut output = Output {
+        watch,
+        ..Output::default()
+    };
     let work = || process.handle(&request, &mut reply, &mut output);
     let result = hub
         .scheduler
@@ -430,9 +437,13 @@ mod tests {
     use std::io::Write;
 
     use super::*;
-    use crate::MAX_ATOM_BYTES;
+    use crate::codec::Body;
+    use crate::typed;
     use crate::wire::CHUNK_BYTES;
+    use eoc::desk::{Answer, Basis, Command, Operation, Query, Question, Request};
     use eoc::model::memory::Category;
+    use eoc::render::Viewport;
+    use eoc::{Conformance, FileFormat, Layout};
 
     #[test]
     fn handshake_requires_the_bootstrap_key_and_clean_initial_state() {
@@ -530,34 +541,69 @@ mod tests {
             reply.session
         }
 
-        fn count(&mut self, session: u128, document: u64, request: u64) -> Frame {
-            self.send(edit(Op::Inspect, session, document, request, 0, &[]))
+        /// How many objects the document has at revision 0 or after one write.
+        fn count(&mut self, session: u128, document: u64, request: u64, revision: u64) -> Frame {
+            self.send(count(session, document, request, revision))
         }
     }
 
-    fn edit(
-        op: Op,
-        session: u128,
-        document: u64,
-        request: u64,
-        revision: u64,
-        tail: &[u8],
-    ) -> Frame {
+    fn message(op: Op, lane: (u128, u64), request: u64, data: &[u8]) -> Frame {
         let mut frame = Frame::new(op, request, 9);
-        frame.session = session;
-        frame.document = document;
-        frame.payload = revision.to_le_bytes().to_vec();
-        if op != Op::Restore {
-            frame.payload.extend([0; 24]);
-        }
-        frame.payload.extend(tail);
+        (frame.session, frame.document) = lane;
+        frame.payload = Body::default().u64(0).bytes(data).finish();
         frame
+    }
+
+    fn count(session: u128, document: u64, request: u64, revision: u64) -> Frame {
+        let question = Question {
+            basis: Basis::revision(revision),
+            query: Query::Info,
+        };
+        let data = typed::encode(&question);
+        message(Op::Ask, (session, document), request, &data)
+    }
+
+    fn objects(reply: &Frame) -> usize {
+        assert_eq!(reply.status, Status::Success);
+        match typed::decode(&reply.payload[8..]).unwrap() {
+            Answer::Info(info) => info.objects,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn apply(lane: (u128, u64), request: u64, revision: u64, command: Command) -> Frame {
+        let data = typed::encode(&Request {
+            basis: Basis::revision(revision),
+            view: (!matches!(command, Command::Transaction(_))).then_some(5),
+            command,
+        });
+        message(Op::Apply, lane, request, &data)
+    }
+
+    fn insert(session: u128, document: u64, request: u64, revision: u64, text: &str) -> Frame {
+        let command = Command::Transaction(vec![Operation::InsertParagraph {
+            before: None,
+            text: text.to_owned(),
+        }]);
+        apply((session, document), request, revision, command)
     }
 
     fn create(session: u128, request: u64) -> Frame {
-        let mut frame = Frame::new(Op::NewDocument, request, 9);
+        let mut frame = Frame::new(Op::CreateDocument, request, 9);
         frame.session = session;
+        frame.payload = typed::encode(&FileFormat::Docx(Conformance::Transitional));
         frame
+    }
+
+    /// Commands that give view 5 a window of 320 by 200 pixels.
+    fn window() -> [Command; 2] {
+        let side = std::num::NonZeroU64::new(9_525_000).unwrap();
+        let layout = Layout {
+            content_width_emu: side,
+            content_height_emu: side,
+        };
+        let viewport = Viewport::new(320, 200, 1., 1.).unwrap();
+        [Command::AttachView(layout), Command::SetViewport(viewport)]
     }
 
     #[test]
@@ -580,8 +626,8 @@ mod tests {
         close.request = 3;
         close.document = 1;
         assert_eq!(bench.send(close).status, Status::Corrupt);
-        assert_eq!(bench.count(session, 1, 1).status, Status::Success);
-        assert_eq!(bench.count(session, 2, 2).status, Status::InvalidHandle);
+        assert_eq!(bench.count(session, 1, 1, 0).status, Status::Success);
+        assert_eq!(bench.count(session, 2, 2, 0).status, Status::InvalidHandle);
     }
 
     #[test]
@@ -589,33 +635,36 @@ mod tests {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
-        let untouched = bench.count(session, document, 1).payload;
+        let untouched = bench.count(session, document, 1, 0).payload;
+        let whole = insert(session, document, 2, 0, "x").payload;
+        let longer = [whole.as_slice(), &[0]].concat();
         let mut number = 1;
-        for (op, tail, rejection) in [
-            (Op::Undo, vec![1], Status::Corrupt),
-            (Op::InsertAtom, vec![0xff], Status::Corrupt),
-            (
-                Op::InsertAtom,
-                vec![1; MAX_ATOM_BYTES + 1],
-                Status::ResourceLimit,
-            ),
-            (Op::Restore, vec![0, 0, 0xff, 0xff], Status::ResourceLimit),
-            (Op::Restore, vec![1, 0, 0, 0], Status::Corrupt),
-            (Op::Restore, vec![0, 0, 0, 0, 42], Status::Corrupt),
-            (Op::Restore, vec![0, 0, 1, 0, 0, 0], Status::Corrupt),
-            (Op::Restore, vec![0, 0, 1, 0, 2, 0, 42], Status::Corrupt),
+        for (op, payload) in [
+            (Op::Apply, Vec::new()),
+            (Op::Apply, vec![2; 8]),
+            (Op::Apply, whole[..whole.len() - 1].to_vec()),
+            (Op::Apply, longer),
+            (Op::CreateDocument, vec![0xff; 8]),
         ] {
             number += 1;
-            let reply = bench.send(edit(op, session, document, number, 0, &tail));
-            assert_eq!(reply.status, rejection);
+            let mut frame = Frame::new(op, number, 9);
+            frame.session = session;
+            frame.document = if op == Op::Apply { document } else { 0 };
+            frame.payload = payload;
+            let reply = bench.send(frame);
+            assert_eq!(reply.status, Status::Corrupt);
             assert!(reply.payload.is_empty());
-            let reused = edit(Op::InsertAtom, session, document, number, 0, b"x");
+            let reused = insert(session, document, number, 0, "x");
             assert_eq!(bench.send(reused).status, Status::Conflict);
         }
-        let reply = bench.send(edit(Op::Inspect, session, document, 2, 0, &[1]));
-        assert_eq!(reply.status, Status::Corrupt);
-        assert_eq!(bench.count(session, document, 2).status, Status::Conflict);
-        assert_eq!(bench.count(session, document, 3).payload, untouched);
+        let mut short = count(session, document, 2, 0);
+        short.payload.pop();
+        assert_eq!(bench.send(short).status, Status::Corrupt);
+        assert_eq!(
+            bench.count(session, document, 2, 0).status,
+            Status::Conflict
+        );
+        assert_eq!(bench.count(session, document, 3, 0).payload, untouched);
     }
 
     #[test]
@@ -623,20 +672,20 @@ mod tests {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
-        let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
-        let first = bench.send(insert.clone());
+        let blank = bench.count(session, document, 1, 0);
+        let write = insert(session, document, 2, 0, "x");
+        let first = bench.send(write.clone());
         assert_eq!(first.status, Status::Success);
-        let second = bench.send(insert.clone());
+        let second = bench.send(write.clone());
         assert_eq!(second.payload, first.payload);
-        let mut state = edit(Op::Inspect, session, document, 1, 1, &[]);
-        assert_eq!(bench.send(state.clone()).payload, first.payload);
+        let once = bench.count(session, document, 2, 1);
+        assert_eq!(objects(&once), objects(&blank) + 1);
         let mut confirm = Frame::new(Op::Confirm, 2, 9);
         confirm.session = session;
         bench.hub.accept(confirm).unwrap();
-        let expired = bench.send(insert);
-        assert_eq!(expired.status, Status::CommitUnknown);
-        state.request = 2;
-        assert_eq!(bench.send(state).payload, first.payload);
+        assert_eq!(bench.send(write).status, Status::CommitUnknown);
+        let still = bench.count(session, document, 3, 1);
+        assert_eq!(still.payload, once.payload);
     }
 
     #[test]
@@ -644,20 +693,17 @@ mod tests {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
-        let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
-        bench.hub.accept(insert.clone()).unwrap();
+        let write = insert(session, document, 2, 0, "x");
+        bench.hub.accept(write.clone()).unwrap();
         let mut cancel = Frame::new(Op::Cancel, 2, 9);
         cancel.session = session;
         cancel.payload = 1_u64.to_le_bytes().to_vec();
         bench.hub.accept(cancel).unwrap();
         bench.run();
         let reply = bench.hub.next_output(bench.link).unwrap().unwrap();
-        assert_eq!(
-            (reply.op, reply.status),
-            (Op::InsertAtom, Status::Cancelled)
-        );
-        assert_eq!(bench.send(insert).status, Status::Cancelled);
-        assert_eq!(bench.count(session, document, 1).status, Status::Success);
+        assert_eq!((reply.op, reply.status), (Op::Apply, Status::Cancelled));
+        assert_eq!(bench.send(write).status, Status::Cancelled);
+        assert_eq!(bench.count(session, document, 1, 0).status, Status::Success);
     }
 
     #[test]
@@ -666,10 +712,10 @@ mod tests {
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
         for request in 1..=u64::from(crate::MAX_IN_FLIGHT) {
-            let frame = edit(Op::Inspect, session, document, request, 0, &[]);
+            let frame = count(session, document, request, 0);
             bench.hub.accept(frame).unwrap();
         }
-        let extra = edit(Op::Inspect, session, document, 99, 0, &[]);
+        let extra = count(session, document, 99, 0);
         assert!(matches!(bench.hub.accept(extra), Err(Error::ResourceLimit)));
     }
 
@@ -703,8 +749,9 @@ mod tests {
             let mut bench = Bench::new();
             let session = bench.session(2);
             let document = bench.send(create(session, 1)).document;
+            let blank = objects(&bench.count(session, document, 1, 0));
             bench.hub.disconnect().unwrap();
-            let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
+            let write = insert(session, document, 2, 0, "x");
             let (mut host, worker) = pair();
             // A worker holds its first link as standard output too, which must not keep it open.
             #[cfg(unix)]
@@ -713,7 +760,7 @@ mod tests {
                 let serving = scope.spawn(|| receive(&bench.hub, worker, 7, false));
                 greeting().write(&mut host).unwrap();
                 assert_eq!(Frame::read(&mut host, true).unwrap().op, Op::Resume);
-                insert.write(&mut host).unwrap();
+                write.write(&mut host).unwrap();
                 host.write_all(&broken).unwrap();
                 let ending = serving.join().unwrap();
                 assert!(matches!(host.read(&mut [0]), Ok(0) | Err(_)));
@@ -725,10 +772,9 @@ mod tests {
             bench.link = bench.hub.reconnect(greeting()).unwrap();
             let resumed = bench.hub.next_output(bench.link).unwrap().unwrap();
             assert_eq!(resumed.op, Op::Resume);
-            assert_eq!(bench.send(insert).status, Status::Success);
-            let count = bench.send(edit(Op::Inspect, session, document, 1, 1, &[]));
-            assert_eq!(count.status, Status::Success);
-            assert_eq!(count.payload[..10], [1, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+            assert_eq!(bench.send(write).status, Status::Success);
+            let count = bench.count(session, document, 2, 1);
+            assert_eq!(objects(&count), blank + 1);
         }
     }
 
@@ -738,8 +784,8 @@ mod tests {
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
         let refused = (2..100).find(|&request| {
-            let mut large = edit(Op::InsertAtom, session, document, request, 0, &[]);
-            large.payload.resize(MAX_FRAME_BYTES / 2, b'x');
+            let text = "x".repeat(MAX_FRAME_BYTES / 2);
+            let large = insert(session, document, request, 0, &text);
             match bench.hub.accept(large) {
                 Ok(()) => false,
                 Err(error) => matches!(error, Error::ResourceLimit),
@@ -773,7 +819,7 @@ mod tests {
         let document = bench.send(create(session, 1)).document;
         let (host, worker) = pair();
         // Every check waits until the sender has ended, since a failed one would leave it waiting.
-        let (accepted, refused, insert) = thread::scope(|scope| {
+        let (accepted, refused, late) = thread::scope(|scope| {
             let (hub, link) = (&bench.hub, bench.link);
             let sender = scope.spawn(move || send(hub, worker, link));
             let mut accepted = 0;
@@ -795,15 +841,15 @@ mod tests {
                     break None;
                 }
             };
-            let insert = hub.accept(edit(Op::InsertAtom, session, document, 2, 0, b"x"));
+            let late = hub.accept(insert(session, document, 2, 0, "x"));
             host.close().unwrap();
             hub.disconnect().unwrap();
             sender.join().unwrap();
-            (accepted, refused, insert)
+            (accepted, refused, late)
         });
         assert!(matches!(refused, Some(Error::ResourceLimit)));
         assert!(accepted > u64::from(crate::MAX_IN_FLIGHT));
-        assert!(matches!(insert, Err(Error::ResourceLimit)));
+        assert!(matches!(late, Err(Error::ResourceLimit)));
     }
 
     #[test]
@@ -868,16 +914,9 @@ mod tests {
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
         let lane = (session, document);
-        for (request, text) in [(2, b"x"), (3, b"y")] {
-            let insert = edit(
-                Op::InsertAtom,
-                session,
-                document,
-                request,
-                request - 2,
-                text,
-            );
-            assert_eq!(bench.send(insert).status, Status::Success);
+        for (request, text) in [(2, "x"), (3, "y")] {
+            let write = insert(session, document, request, request - 2, text);
+            assert_eq!(bench.send(write).status, Status::Success);
         }
 
         // The room is reserved with the offer, before any byte arrives.
@@ -903,23 +942,27 @@ mod tests {
         let block = usage.blocks.iter().find(|b| b.bytes == size).unwrap();
         assert_eq!(block.holders.len(), 2);
 
-        let (width, height) = (320, 200);
-        let pixels = width * height * 4;
-        let mut render = |request, scroll| {
-            let values = [5, 2, 0, 0, width, height, 1_f64.to_bits(), scroll];
-            let reply = bench.send(body(Op::Render, lane, request, &values));
+        for (request, command) in (5..).zip(window()) {
+            let reply = bench.send(apply(lane, request, 2, command));
+            assert_eq!(reply.status, Status::Success);
+        }
+        let pixels = 320 * 200 * 4;
+        let render = |bench: &mut Bench, request, revision| {
+            let reply = bench.send(body(Op::Render, lane, request, &[5, revision, 0, 0]));
             assert_eq!(reply.status, Status::Success);
             while total(Category::Queue) > 0 {
                 bench.hub.next_output(bench.link).unwrap().unwrap();
             }
         };
-        render(2, 0);
+        render(&mut bench, 2, 2);
         // The stream sends the held picture itself, so it is not charged again.
         assert_eq!(total(Category::SharedMemory), size + pixels);
         assert_eq!(total(Category::Tiles), 0);
         let held = memory.usage().documents[0].bytes;
         assert!(held >= pixels);
-        render(3, 8);
+        let write = insert(session, document, 7, 2, "z");
+        assert_eq!(bench.send(write).status, Status::Success);
+        render(&mut bench, 3, 3);
         assert_eq!(total(Category::SharedMemory), size + 2 * pixels);
 
         bench
@@ -942,6 +985,10 @@ mod tests {
         let memory = bench.hub.memory.clone();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
+        for (request, command) in (2..).zip(window()) {
+            let reply = bench.send(apply((session, document), request, 0, command));
+            assert_eq!(reply.status, Status::Success);
+        }
         let used = memory.usage().bytes;
         let room = used + 100_000;
         memory
@@ -954,10 +1001,9 @@ mod tests {
             .unwrap();
         let offer = body(Op::Share, (session, 0), 1, &[7, 1, 200_000]);
         assert_eq!(bench.send(offer).status, Status::ResourceLimit);
-        let values = [5, 0, 0, 0, 320, 200, 1_f64.to_bits(), 0];
-        let picture = bench.send(body(Op::Render, (session, document), 2, &values));
+        let picture = bench.send(body(Op::Render, (session, document), 2, &[5, 0, 0, 0]));
         assert_eq!(picture.status, Status::ResourceLimit);
         assert_eq!(memory.usage().bytes, used);
-        assert_eq!(bench.count(session, document, 3).status, Status::Success);
+        assert_eq!(bench.count(session, document, 3, 0).status, Status::Success);
     }
 }

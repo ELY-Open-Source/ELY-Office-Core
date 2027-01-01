@@ -42,9 +42,9 @@ versioned! {
     eoc_draw: 72;
     eoc_hit: 32;
     eoc_tile: 48;
-    eoc_worker_options: 32;
+    eoc_worker_options: 48;
     eoc_worker_info: 16;
-    eoc_worker_state: 288;
+    eoc_worker_state: 32;
 }
 
 fn aligned<T>(pointer: *const T) -> Result<(), Failure> {

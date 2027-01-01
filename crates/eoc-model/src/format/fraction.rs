@@ -15,6 +15,7 @@ pub(super) struct Fraction {
 }
 
 const FIXED_TOP: u128 = i16::MAX as u128;
+const DENOMINATOR_DIGITS: usize = 7;
 const TOP: u128 = i32::MAX as u128;
 
 impl Fraction {
@@ -39,10 +40,9 @@ impl Fraction {
             Token::Fixed(_) => return Err(FormatError::Limit),
             Token::Digit(_) => {
                 let digits = tokens[start..].iter().take_while(|t| t.digit()).count();
-                if digits > 9 {
-                    return Err(FormatError::Limit);
-                }
-                (start + digits, false, 10_u128.pow(digits as u32) - 1)
+                // Excel looks for no denominator above seven digits.
+                let sought = digits.min(DENOMINATOR_DIGITS) as u32;
+                (start + digits, false, 10_u128.pow(sought) - 1)
             }
             _ => return Err(invalid),
         };

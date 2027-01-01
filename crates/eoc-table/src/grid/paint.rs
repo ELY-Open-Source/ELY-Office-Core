@@ -12,6 +12,7 @@ use eoc_model::{
     ConditionalStyle, EditTarget, Format, Location, Model, ModelError, Object, SheetGraphic,
     Snapshot, Table, TextFormat, Version,
 };
+use eoc_render::chart::ChartForm;
 use eoc_render::{
     CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU,
     Rect, RenderError, simd::Kernels, styled_ranges, text_style,
@@ -108,7 +109,8 @@ pub(super) struct GridDrawing {
     /// Extent in sheet EMUs.
     size: [f64; 2],
     area: DeviceRect,
-    ink: OnceLock<Result<GlyphCanvas>>,
+    /// The picture, and whether nothing is missing in it.
+    ink: OnceLock<Result<(GlyphCanvas, bool)>>,
 }
 
 /// One cell's shaped text, independent of the view or page that asked for it.
@@ -349,9 +351,7 @@ pub(crate) fn shown_value(
     date_system: crate::format::DateSystem,
 ) -> Result<Formatted> {
     let (r, c) = (at.row, at.column);
-    let cached = snapshot
-        .result(at)
-        .or_else(|| snapshot.model().formula_cache(at));
+    let cached = snapshot.shown_result(at);
     let input;
     let value = if let Some(result) = cached {
         result
@@ -670,7 +670,8 @@ impl GridLayout<'_> {
             let ink = item.ink.get_or_init(|| {
                 let mut ink =
                     GlyphCanvas::new(item.area.width, item.area.height, GlyphCanvas::MAX_BYTES)?;
-                let art = Artwork::new(self.snapshot, drawing, item.size, fonts, style)?;
+                let form = ChartForm::Screen;
+                let art = Artwork::new(form, self.snapshot, drawing, item.size, fonts, style)?;
                 let [x, y] = [item.area.x, item.area.y].map(f64::from);
                 let frame = Rect {
                     left: item.frame.left - x,
@@ -679,10 +680,10 @@ impl GridLayout<'_> {
                     bottom: item.frame.bottom - y,
                 };
                 art.paint(&mut ink, frame, self.scale, fonts)?;
-                Ok(ink)
+                Ok((ink, art.complete()))
             });
             match ink {
-                Ok(ink) => tile.overlay(clip, item.area, ink),
+                Ok((ink, _)) => tile.overlay(clip, item.area, ink),
                 Err(error) if drawing.graphic != SheetGraphic::Unsupported => {
                     eprintln!(
                         "stage=sheet_drawing sheet={:?} index={} code={error:?}",
@@ -691,7 +692,8 @@ impl GridLayout<'_> {
                 }
                 Err(_) => {}
             }
-            if ink.is_err() || drawing.partial {
+            let whole = ink.as_ref().is_ok_and(|(_, complete)| *complete);
+            if !whole || drawing.partial {
                 let cells = drawings::cells(
                     self.table,
                     self.sheet,

@@ -33,6 +33,7 @@ pub enum ClipContent {
 pub struct Clip {
     source: Snapshot,
     content: ClipContent,
+    address: Option<String>,
 }
 
 impl Clip {
@@ -79,7 +80,43 @@ impl Clip {
                 }
             }
         }
-        Ok(Self { source, content })
+        Ok(Self {
+            source,
+            content,
+            address: None,
+        })
+    }
+
+    /// Where other workbooks can find the source, for formulas that stay linked to it.
+    pub fn with_address(self, address: Option<String>) -> Self {
+        Self { address, ..self }
+    }
+
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_deref()
+    }
+
+    /// Tracked changes in the copied text. A paste brings only the text as it is after them.
+    pub fn tracked_changes(&self) -> Result<usize, ModelError> {
+        let ClipContent::Body(parts) = &self.content else {
+            return Ok(0);
+        };
+        let mut count = 0;
+        for ClipPart { object, bytes } in parts {
+            let changes = self.source.model().revisions(*object)?.iter();
+            let inside = changes.filter(|change| {
+                bytes.as_ref().is_none_or(|bytes| {
+                    // Removed text stands between two letters and counts at both ends.
+                    if change.bytes.is_empty() {
+                        (bytes.start..=bytes.end).contains(&change.bytes.start)
+                    } else {
+                        change.bytes.start < bytes.end && bytes.start < change.bytes.end
+                    }
+                })
+            });
+            count += inside.count();
+        }
+        Ok(count)
     }
 
     pub fn source(&self) -> &Snapshot {

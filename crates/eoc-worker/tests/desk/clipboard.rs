@@ -249,8 +249,19 @@ fn cells_move_between_workbooks_and_become_tables_and_lines_elsewhere() {
         trace.run(select(at(sheet, 6, 4), SelectMode::Replace))?;
         trace.run(Command::PasteClip(clip))?;
         assert_eq!(trace.text(at(sheet, 6, 4))?, "bef");
-        // A merged cell in the way refuses the paste and keeps the document.
+        // One value goes into a merged cell, as in Excel.
         trace.run(select(at(sheet, 2, 0), SelectMode::Replace))?;
+        trace.run(Command::PasteClip(clip))?;
+        assert_eq!(trace.text(at(sheet, 2, 0))?, "bef");
+        trace.run(Command::Undo)?;
+        // A paste that would cut the merged cell is refused and keeps the document.
+        papers.turn(trace, 1);
+        trace.edit(paragraphs(&["after"]))?;
+        let after = trace.objects()?.last().unwrap().id.into_target();
+        trace.run(Command::SelectTargets(vec![lines[0], after]))?;
+        let clip = copy(trace, Command::Copy)?;
+        papers.turn(trace, 0);
+        trace.run(select(at(sheet, 1, 0), SelectMode::Replace))?;
         let refused = trace.run(Command::PasteClip(clip)).unwrap_err();
         assert_eq!(refused.code, ErrorCode::Conflict);
         let place = Place::Cell { row: 2, column: 0 };

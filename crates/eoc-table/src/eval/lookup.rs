@@ -1,6 +1,7 @@
 mod arrays;
 mod matrix;
 mod search;
+pub(super) mod shapes;
 pub(super) use search::Indexes;
 
 use super::{

@@ -1,6 +1,8 @@
 #[path = "link_workbook/functions.rs"]
 mod functions;
 use super::*;
+use eoc::model::{CellAddress, CellValue};
+use eoc::table::edit;
 use eoc::{ExternalKind, SavePlan};
 
 const SOURCE: &str = "https://example.invalid/1.xlsx#Sheet1";
@@ -68,6 +70,42 @@ fn workbook(class: Conformance) -> Result<Vec<u8>> {
             ("links/_rels/b.xml.rels", target.as_bytes()),
         ],
     )
+}
+
+#[test]
+fn a_link_in_a_sheet_that_loads_later_leaves_the_workbook_editable() -> Result<()> {
+    const LATER: &str = "xl/worksheets/sheet2.xml";
+    let bytes = include_bytes!("../robust/corpus/xlsx/seed-analysis.xlsx");
+    let formula = "<f>[1]Rates!$A$1</f>";
+    assert!(part(bytes, LATER)?.contains(formula));
+    let (mut package, doc) = Package::open_first_bytes(bytes, 1)?;
+    while let Some(batch) = package.prepare_load(1)? {
+        package.publish_load(&doc, batch)?;
+    }
+    let (_, whole) = Package::open(bytes)?;
+    let (loaded, whole) = (doc.snapshot()?, whole.snapshot()?);
+    let links = |state: &Snapshot| -> Vec<_> {
+        let links = state.model().workbook_links();
+        links.map(|(a, b)| (a.to_owned(), b.to_owned())).collect()
+    };
+    assert_eq!(links(&loaded), links(&whole));
+    assert!(!links(&loaded).is_empty());
+    let issues = |state: &Snapshot| -> Vec<_> {
+        let issues = state.model().diagnostics();
+        issues.map(|issue| (issue.kind, issue.level)).collect()
+    };
+    assert_eq!(issues(&loaded), issues(&whole));
+    let at = CellAddress {
+        table: loaded.model().order()[0],
+        row: 30,
+        column: 1,
+    };
+    let next = doc.edit(loaded.version(), |tx| {
+        edit::set_value(tx, at, CellValue::Number(57.))
+    })?;
+    assert!(part(&package.encode(&next)?, LATER)?.contains(formula));
+    doc.undo(next.version())?;
+    Ok(())
 }
 
 #[test]

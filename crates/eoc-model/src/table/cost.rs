@@ -44,6 +44,7 @@ fn grid(grid: &WorksheetGrid) -> usize {
     size_of::<WorksheetGrid>()
         + axes
         + records(grid.unlocked())
+        + records(grid.concealed())
         + records(grid.bold_ranges())
         + records(grid.wrapped())
         + records(grid.directions())

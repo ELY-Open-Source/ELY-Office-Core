@@ -267,6 +267,12 @@ license = "MIT"
 shipped = false
 
 [[data]]
+files = "crates/eoc-table/tests/excel/*.tsv"
+source = "ELY Office Core, answers of Microsoft Excel for workbooks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
 files = "tests/excel/*.tsv"
 source = "ELY Office Core, results of Microsoft Excel for formulas from bench/office/excel_cases.py"
 license = "MIT"
@@ -1141,6 +1147,26 @@ file = "tests/fixtures/review/whole-second.docx"
 sha256 = "fee07cfd301d38707fb97e68a1044b4887e6f3bcf61027ab7b7ffc9947c65681"
 generator = "bench/office/word_review.py"
 source = "Microsoft Word 365 through bench/office/word_review.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/locked/keyed.xlsx"
+sha256 = "e8c4b17a62342f925e84cbaf3e8632279a6d2d13432e9173b1db5d6cfa29bb96"
+generator = "bench/office/excel_locked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/locked/plain.xlsx"
+sha256 = "da9d90f5a27e66aa571038f7686065f653e960eba89f2a8fba011f7d91d651e5"
+generator = "bench/office/excel_locked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
@@ -2768,7 +2794,7 @@ shipped = false
 
 [[resource]]
 file = "tests/fixtures/charts/excel/pivotchart-bar-stacked.xlsx"
-sha256 = "b98c1d6fb2ec97d8f73298369dca582f0f6eb10f26391196a40798c39b98956b"
+sha256 = "3991f5a8f3ec7653649bdd3a32f37c854727cb6a6849170817dba0ed4faf6db2"
 generator = "bench/office/excel_make.ps1"
 source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
@@ -2778,7 +2804,7 @@ shipped = false
 
 [[resource]]
 file = "tests/fixtures/charts/excel/pivotchart-column.xlsx"
-sha256 = "61c87f9d65f262fc77466491099ffd7a5514672c7d83ac80403cb4b2d0fa469f"
+sha256 = "20f764d78891f90e80dc36e5e0adfbc2f7021f735b9ca7be177a95267d2b521b"
 generator = "bench/office/excel_make.ps1"
 source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
@@ -2788,7 +2814,7 @@ shipped = false
 
 [[resource]]
 file = "tests/fixtures/charts/excel/pivotchart-line.xlsx"
-sha256 = "f7b8cb422b0d867cd417509e27185f661e7407a6fa8399f595660ff635005024"
+sha256 = "2ab40828439e4953688dedb8143d772977a10c59089722369d864ff7842016c5"
 generator = "bench/office/excel_make.ps1"
 source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
@@ -2798,7 +2824,7 @@ shipped = false
 
 [[resource]]
 file = "tests/fixtures/charts/excel/pivotchart-pie.xlsx"
-sha256 = "df8ea59b60c500d1d2babcaa9c92040e05345dc111f5bffae226677378751600"
+sha256 = "479d210ab1bed87ef5c01a2291ec74bffff1291547bc6936a986b6b187fbd262"
 generator = "bench/office/excel_make.ps1"
 source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
@@ -2851,3 +2877,33 @@ license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = true
+
+[[resource]]
+file = "tests/fixtures/charts/pivot-after.xlsx"
+sha256 = "6f64bbd43cc8d82067b967171ecb1a73b5e68218c8242481577f8a126cf45f81"
+generator = "bench/office/excel_pivot_charts.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/pivot-before.xlsx"
+sha256 = "f9150e312760ce8588ae8ea9a122b5a5f8b7059d7f9078cc5aea875afa3f7079"
+generator = "bench/office/excel_pivot_charts.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/pivot-columns.xlsx"
+sha256 = "f688f65d9af038b0d1445c31175e3b13894ee6766c45bd1141d9ddbb6c09bf90"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false

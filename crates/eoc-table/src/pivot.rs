@@ -1,6 +1,7 @@
 //! A PivotTable reads a versioned source and publishes its layout, cache and cells in one edit.
 mod aggregate;
 mod axis;
+mod charts;
 mod form;
 mod output;
 mod report;

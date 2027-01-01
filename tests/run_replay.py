@@ -13,7 +13,7 @@ HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 # Literals are packed together, so one ending in "s" can precede an OOXML or ODF name. Mach-O cuts shared symbol prefixes.
 HARMLESS = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}(?=\x00)|[0-9A-Za-z]{4,16}_15msoffice_crypto"
-                         rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])")
+                         rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])|[a-z]sOffice(?=[A-Z])")
 
 
 def check_product(image):
@@ -23,7 +23,7 @@ def check_product(image):
     if not image:
         raise ValueError("empty_image")
     folded = image.lower()
-    harmless = {found.start() + found[0].index(b"soffice") for found in HARMLESS.finditer(image)}
+    harmless = {found.start() + found[0].lower().index(b"soffice") for found in HARMLESS.finditer(image)}
     problems = set()
     for token in tokens:
         for encoding in ("ascii", "utf-16-le"):
@@ -51,7 +51,7 @@ def sources():
     # The build ID of the worker covers these crates, so a change in any of them links it again.
     library = [path for crate in crates.iterdir() if crate.name not in ("eoc-cli", "eoc-ffi")
                for path in (crate / "src").rglob("*.rs")]
-    host = [worker / "tests/common/mod.rs", *(worker / "examples/eoc-test-host").rglob("*.rs"), *ROOT.glob("*.tsv")]
+    host = [*(worker / "tests/common").glob("*.rs"), *(worker / "examples/eoc-test-host").rglob("*.rs"), *ROOT.glob("*.tsv")]
     if not library or len(host) < 2:
         raise ValueError(crates)
     return library, host
@@ -141,7 +141,7 @@ def check(host, worker):
             raise AssertionError((key, rows, error))
         if key == "process.instance_recovery":
             counts = [line for line in error.splitlines() if line.startswith(f"case={key} ")]
-            if counts != [f"case={key} stage=restore affected=100 cancelled=100 restored=100"]:
+            if counts != [f"case={key} stage=restore affected=100 restored=100"]:
                 raise AssertionError(counts)
             print(counts[0], flush=True)
         if key.startswith(("process.resident_", "process.instance_")) and "stage=transport " in error:

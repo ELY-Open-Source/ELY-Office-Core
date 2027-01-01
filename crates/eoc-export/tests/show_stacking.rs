@@ -1,6 +1,9 @@
 use std::fmt::Write;
 
-use eoc_export::show::{Options, Output};
+use eoc_export::{
+    screen,
+    show::{Options, Output},
+};
 use eoc_model::{
     BorderStyle, Cell, CellAddress, CellBorder, CellLayout, CellRange, CellValue, Chart, ChartKind,
     Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model, Object, ObjectId,
@@ -232,6 +235,7 @@ fn chart_labels_legend_and_axes_stack_with_shapes_and_share_the_slide_hit() {
             LabelKind::Tick { .. } => 3,
             LabelKind::Legend(_) => 4,
             LabelKind::Data(_) => 5,
+            LabelKind::Field => panic!("no pivot table is behind this chart"),
         };
         kinds[slot] += 1;
         let (columns, rows) = area(label);
@@ -396,6 +400,76 @@ fn a_thick_stroke_reaches_outside_the_frame_in_pixels_and_vectors() {
     // Only the page itself clips.
     assert_eq!(text.matches(" re W n").count(), 1);
     assert!(text.contains(" 9 w\n"));
+}
+
+#[test]
+fn a_view_takes_over_every_object_that_did_not_change() {
+    let (mut model, slide) = deck();
+    let plain = DrawingStyle::default();
+    let words = |text: &str| Shape::TextBox(text.to_owned());
+    let first = add(
+        &mut model,
+        slide,
+        rect(10, 10, 200, 40),
+        words("one"),
+        plain.clone(),
+    );
+    add(
+        &mut model,
+        slide,
+        rect(150, 20, 90, 60),
+        Shape::Ellipse,
+        solid(RED),
+    );
+    let table = Object::Table(Table::new(2, 2).unwrap());
+    let table = model.insert(table).unwrap();
+    let at = rect(200, 60, 200, 80);
+    model.set_slide_frame(table, at).unwrap();
+    add(
+        &mut model,
+        slide,
+        rect(300, 40, 90, 60),
+        Shape::Rectangle,
+        solid(BLUE),
+    );
+    let last = add(
+        &mut model,
+        slide,
+        rect(20, 200, 200, 40),
+        words("two"),
+        plain,
+    );
+    let document = Document::new(model).unwrap();
+    let mut fonts = fonts();
+    let mut draw = |snapshot: &Snapshot, last: Option<screen::Stage>, changed: &[ObjectId]| {
+        let scale = 1. / PX as f64;
+        let last = last.map(|last| (last, changed.iter().copied().collect()));
+        screen::Stage::new(snapshot, slide, &mut fonts, scale, last, &mut || false).unwrap()
+    };
+    let start = document.snapshot().unwrap();
+    let mut stage = draw(&start, None, &[]);
+    assert_eq!(stage.reused(), 0);
+    for (id, text) in [(first, "one more"), (last, "two more")] {
+        let version = document.snapshot().unwrap().version();
+        let next = document
+            .edit(version, |tx| {
+                tx.replace_utf8(eoc_model::EditTarget::Object(id), &[(3..3, &text[3..])])
+            })
+            .unwrap();
+        // The drawings below and above the table are prepared apart.
+        let whole = draw(&next, None, &[]);
+        assert!(whole.image() != stage.image());
+        stage = draw(&next, Some(stage), &[id]);
+        assert_eq!(stage.reused(), 3);
+        let part = stage.drawn().unwrap();
+        assert!(part.width * part.height < 600 * 320 / 10, "{part:?}");
+        assert!(stage.image() == whole.image());
+    }
+    let same = document.snapshot().unwrap();
+    let before = stage.image().rgba.clone();
+    stage = draw(&same, Some(stage), &[]);
+    assert_eq!(stage.drawn(), None);
+    assert!(stage.image().rgba == before);
 }
 
 // PowerPoint 16.0.20625 prints such a title with a box for each missing character.

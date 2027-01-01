@@ -17,6 +17,9 @@ mod instance;
 #[path = "../../src/launch.rs"]
 mod launch;
 mod panes;
+#[allow(dead_code)]
+#[path = "../../tests/common/paper.rs"]
+mod paper;
 mod precision;
 mod process;
 mod refusal;
@@ -59,7 +62,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use eoc::model::{ModelError, TableError};
-use eoc_worker::{Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS};
+use eoc_worker::{Error, Handshake};
 use serde_json::Value;
 
 const INVALID: &str = "内置用例清单格式无效或缺少必填字段";
@@ -226,6 +229,21 @@ impl From<Error> for Failure {
             stage: "worker",
             code,
         }
+    }
+}
+
+impl From<eoc_worker::Failure> for Failure {
+    fn from(failure: eoc_worker::Failure) -> Self {
+        Self {
+            stage: "worker",
+            code: format!("{:?}", failure.code),
+        }
+    }
+}
+
+impl From<eoc_worker::KeepError> for Failure {
+    fn from(error: eoc_worker::KeepError) -> Self {
+        Error::from(error).into()
     }
 }
 

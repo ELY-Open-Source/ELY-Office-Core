@@ -92,6 +92,8 @@ impl Plain<'_> {
                 (true, true) => Crossing::Origin,
             };
         }
+        // Only several levels need it, and those have no form in ODF.
+        look.flat_levels = false;
         for grid in [&mut look.major_grid, &mut look.minor_grid] {
             if grid.is_some() {
                 self.line(grid);

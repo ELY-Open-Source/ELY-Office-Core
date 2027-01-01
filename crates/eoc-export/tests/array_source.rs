@@ -10,8 +10,10 @@ use eoc_model::{
 };
 use eoc_table::{
     calculation::{Calculator, Command},
+    edit,
     eval::Context,
     format::Locale,
+    workbook,
 };
 
 const CONTEXT: Context = Context {
@@ -189,5 +191,20 @@ fn source_mode_and_an_unrelated_output_area_do_not_consume_the_array_cache() {
         printed(&source, cell(id, 3), "7");
         assert_eq!(doc.snapshot().unwrap().version(), source.version());
         assert!(!doc.needs_write(&source).unwrap());
+
+        // A protected sheet writes the result of a hidden formula, or refuses without one.
+        let hidden = doc
+            .edit(source.version(), |tx| {
+                edit::configure(tx, id, |grid| grid.set_concealed(1..2, 1..3, true))?;
+                workbook::protect_sheet(tx, id, true)
+            })
+            .unwrap();
+        assert!(export_text(&hidden, id, &formula, 256, &mut || false).is_err());
+        let known = Calculator::default()
+            .calculate(&doc, hidden.version(), Command::Full, CONTEXT)
+            .unwrap()
+            .snapshot;
+        let output = export_text(&known, id, &formula, 256, &mut || false).unwrap();
+        assert_eq!(output.bytes, b"8\t\r\n");
     }
 }

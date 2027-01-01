@@ -8,6 +8,7 @@ use eoc_worker::{
 };
 use serde_json::json;
 
+use super::paper::create;
 use super::{Case, Failure, Outcome, check, invalid};
 
 const GIB: u64 = 1 << 30;
@@ -224,7 +225,7 @@ pub fn adoption(path: &Path, case: &Case) -> Outcome {
             check(costs.takeover.is_none(), "open", "duplicate_takeover")?;
         }
         let session = worker.open_session()?;
-        worker.new_document(session)?;
+        create(worker, session)?;
         if let Some(task) = pool.first_screen(worker)? {
             check(refill.is_none(), "first_screen", "duplicate_task")?;
             refill = Some(task);
@@ -302,7 +303,7 @@ pub fn retirement(path: &Path, case: &Case) -> Outcome {
     let pool = IdlePool::new(path, HIGH, &[Doc, Table, Show], None)?;
     let mut active = on_demand(&pool, Doc)?;
     let session = active.open_session()?;
-    active.new_document(session)?;
+    create(&mut active, session)?;
     let refill = pool
         .first_screen(&mut active)?
         .ok_or_else(|| Failure::assertion("pressure", "missing_refill"))?;
@@ -311,7 +312,7 @@ pub fn retirement(path: &Path, case: &Case) -> Outcome {
     for app in [Doc, Table, Show] {
         absent(&pool, app)?;
     }
-    active.new_document(session)?;
+    create(&mut active, session)?;
     pool.clear_pressure()?;
     check(
         refill.run()?.is_none() && pool.ready_pid(Doc)?.is_none(),
@@ -320,9 +321,9 @@ pub fn retirement(path: &Path, case: &Case) -> Outcome {
     )?;
     active.shutdown()?;
     let mut replacement = on_demand(&pool, Doc)?;
-    invalid_handle(replacement.new_document(session), "app_exit")?;
+    invalid_handle(create(&mut replacement, session), "app_exit")?;
     let fresh = replacement.open_session()?;
-    replacement.new_document(fresh)?;
+    create(&mut replacement, fresh)?;
     let new_task = pool
         .first_screen(&mut replacement)?
         .ok_or_else(|| Failure::assertion("pressure", "refill_after_clear"))?;

@@ -5,19 +5,23 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
 
 use eoc::desk::{
-    Answer, Availability, Basis, Command, Composing, CopyReport, Edit, Figure, Geometry, Hit, Info,
-    Inputs, ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, Revision, SearchFor,
-    Selected, SlideInfo, Update, ViewReport,
+    Answer, Availability, Basis, CalculationReport, Command, Composing, CopyReport, Edit, Figure,
+    Geometry, Hit, Info, Inputs, ObjectInfo, ObjectKind, Operation, PageCount, Quad, Query,
+    Question, Request, Revision, Scope, SearchFor, Selected, SlideInfo, TrackedEdit, Update,
+    ViewReport, Words,
 };
 use eoc::doc::ReviewView;
 use eoc::model::{
     AlignTo, Alignment, AnimationDirection, BLOCK_ROWS, CalculatedValue, CalculationState,
     Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId,
-    CommentReply, CommentTarget, Crop, CustomShow, ExternalId, Format, LayerOrder, MatchSize,
-    MorphMode, ObjectId, PageMove, ParagraphFormat, RevealPattern, Script, Segment,
-    SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId,
-    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style,
-    StyleId, TransitionEffect, TransitionSpeed, Underline, VectorPath,
+    CommentReply, CommentTarget, CommentThread, Crop, CustomShow, ExternalId, Format, LayerOrder,
+    LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering,
+    ObjectId, PageMove, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedFormat,
+    RevealPattern, ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, Script,
+    Segment, SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis,
+    SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike,
+    Style, StyleId, TabAlignment, TabLeader, TabStop, TextFormat, TransitionEffect,
+    TransitionSpeed, Underline, VectorPath,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -25,8 +29,8 @@ use eoc::table::remap::SortKey;
 use eoc::{
     Action, Boundary, CompositionId, Conformance, DeleteDirection, Direction, DisabledReason,
     DocumentApp, DropAction, EditTarget, FileFormat, FindScope, ImportFormat, Input, Layout, Mixed,
-    Movement, OdfVersion, Position, Region, RegionCell, SearchOptions, SelectMode, SelectionFormat,
-    TextRange,
+    Movement, OdfVersion, Position, Region, RegionCell, ReviewItem, SearchOptions, SelectMode,
+    SelectionFormat, TextRange,
 };
 
 use crate::Error;
@@ -151,7 +155,8 @@ ids!(
     StyleId,
     CommentId,
     ExternalId,
-    CompositionId
+    CompositionId,
+    RevisionId
 );
 
 impl Wire for bool {
@@ -243,6 +248,84 @@ impl<T: Wire> Wire for Vec<T> {
             values.push(T::take(fields)?);
         }
         Ok(values)
+    }
+}
+
+impl<T: Wire> Wire for Box<T> {
+    fn put(&self, body: &mut Body) {
+        (**self).put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        T::take(fields).map(Self::new)
+    }
+}
+
+// A list of bytes has a form of its own, so levels travel as larger numbers.
+fn level(number: u16) -> Result<u8> {
+    u8::try_from(number).map_err(|_| Error::Corrupt)
+}
+
+impl Wire for ListLevel {
+    fn put(&self, body: &mut Body) {
+        let Self {
+            marker,
+            pattern,
+            start,
+            restart_after,
+            suffix,
+            alignment,
+            tab,
+            format,
+            indent,
+            first_line,
+        } = self;
+        marker.put(body);
+        pattern.put(body);
+        start.put(body);
+        restart_after.map(u16::from).put(body);
+        suffix.put(body);
+        alignment.put(body);
+        tab.put(body);
+        format.put(body);
+        indent.put(body);
+        first_line.put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        Ok(Self {
+            marker: Wire::take(fields)?,
+            pattern: Wire::take(fields)?,
+            start: Wire::take(fields)?,
+            restart_after: <Option<u16> as Wire>::take(fields)?
+                .map(level)
+                .transpose()?,
+            suffix: Wire::take(fields)?,
+            alignment: Wire::take(fields)?,
+            tab: Wire::take(fields)?,
+            format: Wire::take(fields)?,
+            indent: Wire::take(fields)?,
+            first_line: Wire::take(fields)?,
+        })
+    }
+}
+
+impl Wire for Numbering {
+    fn put(&self, body: &mut Body) {
+        self.instance.put(body);
+        self.levels.len().put(body);
+        self.levels.iter().for_each(|level| level.put(body));
+        u16::from(self.level).put(body);
+        self.restart.put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        Ok(Self {
+            instance: Wire::take(fields)?,
+            levels: Vec::take(fields)?.into(),
+            level: level(Wire::take(fields)?)?,
+            restart: Wire::take(fields)?,
+        })
     }
 }
 
@@ -461,8 +544,14 @@ records! {
         comments, external, cells
     }
     DeviceRect { x, y, width, height }
-    Update { version, changes, actions, view, areas, replaced, copied }
-    CopyReport { clip, pictures }
+    Update {
+        version, changes, actions, view, areas, replaced, copied, left_out, lost_changes,
+        calculated
+    }
+    CalculationReport { evaluated, failed, cycles, pending }
+    PageCount { confirmed, total }
+    CopyReport { clip, pictures, confidential, lost_changes }
+    Words { chart_title, picture }
     Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
     ObjectInfo { id, slide, kind }
     SlideInfo { id, hidden, notes }
@@ -479,6 +568,19 @@ records! {
     Style { parent, format }
     Comment { target, author, created_unix_ms, text }
     CommentReply { author, created_unix_ms, text, parent }
+    CommentThread { resolved, replies }
+    TextFormat { bytes, format }
+    TextRevision { id, bytes, author, created_unix_ms, kind }
+    RemovedFormat { revision, bytes, previous }
+    PriorParagraph { style, format, flow }
+    ParagraphFlow {
+        start, end, first_line, before, after, before_lines, after_lines, before_auto, after_auto,
+        contextual_spacing, snap_to_grid, kinsoku, word_wrap, overflow_punct, top_line_punct,
+        auto_space_de, auto_space_dn, bidi, adjust_right_indent, suppress_auto_hyphens, line, tabs,
+        numbering, suppress_numbering, page_break_before, column_break_before, keep_next,
+        keep_lines, widow_control
+    }
+    TabStop { position, alignment, leader }
     SortKey { column, descending }
     SlideSize { width_emu, height_emu }
     SlideRect { left_emu, top_emu, width_emu, height_emu }
@@ -529,6 +631,78 @@ choices! {
     }
     CalculationState {
         0 => Calculated, 1 => FileCache, 2 => Stale, 3 => Computing, 4 => Uncomputed, 5 => Failed
+    }
+    Scope {
+        0 => Edit, 1 => Save, 2 => Recalculate, 3 => Range { 0: range }, 4 => Full, 5 => Rebuild
+    }
+    LineSpacing { 0 => Auto { 0: size }, 1 => AtLeast { 0: size }, 2 => Exact { 0: size } }
+    TabAlignment { 0 => Start, 1 => Center, 2 => End, 3 => Decimal, 4 => Bar, 5 => Clear }
+    TabLeader { 0 => None, 1 => Dots, 2 => Dashes, 3 => Line, 4 => Heavy, 5 => MiddleDot }
+    NumberFormat {
+        0 => Decimal,
+        1 => UpperRoman,
+        2 => LowerRoman,
+        3 => UpperLetter,
+        4 => LowerLetter,
+        5 => Ordinal,
+        6 => CardinalText,
+        7 => OrdinalText,
+        8 => Hex,
+        9 => DecimalZero,
+        10 => NumberInDash,
+        11 => FullWidth,
+        12 => FullWidthOther,
+        13 => HalfWidth,
+        14 => Circled,
+        15 => CircledChinese,
+        16 => FullStop,
+        17 => Parenthesis,
+        18 => IdeographParenthesis,
+        19 => ChineseCounting,
+        20 => ChineseCountingThousand,
+        21 => ChineseLegal,
+        22 => TaiwaneseCounting,
+        23 => TaiwaneseCountingThousand,
+        24 => TaiwaneseDigital,
+        25 => TraditionalLegal,
+        26 => IdeographDigital,
+        27 => HeavenlyStem,
+        28 => EarthlyBranch,
+        29 => StemBranch,
+        30 => JapaneseCounting,
+        31 => JapaneseLegal,
+        32 => Aiueo,
+        33 => AiueoFullWidth,
+        34 => Iroha,
+        35 => IrohaFullWidth,
+        36 => KoreanDigital,
+        37 => KoreanDigitalHanja,
+        38 => KoreanCounting,
+        39 => KoreanLegal,
+        40 => Ganada,
+        41 => Chosung,
+        42 => ThaiNumbers,
+        43 => HindiNumbers
+    }
+    Marker { 0 => Bullet, 1 => Number { 0: format } }
+    ListSuffix { 0 => Tab, 1 => Space, 2 => Nothing }
+    ReviewDecision { 0 => Accept, 1 => Reject }
+    RevisionKind {
+        0 => Insertion,
+        1 => Deletion { text: text, formats: formats },
+        2 => MoveFrom { text: text, formats: formats },
+        3 => MoveTo,
+        4 => Formatting { previous: previous, removed: removed, mark: mark },
+        5 => Paragraph { previous: previous }
+    }
+    ReviewItem {
+        0 => Revision { object: object, revision: revision },
+        1 => Comment { id: id, comment: comment, thread: thread }
+    }
+    TrackedEdit {
+        0 => Text { object: object, bytes: bytes, text: text },
+        1 => Format { object: object, bytes: bytes, format: format },
+        2 => Move { object: object, bytes: bytes, to: to, at: at }
     }
     Capability { 0 => Editable, 1 => Preserve, 2 => ReadOnly, 3 => Reject }
     ReviewView { 0 => Original, 1 => Final, 2 => Markup }
@@ -642,7 +816,13 @@ choices! {
         33 => Cut,
         34 => FinishCut { 0: clip },
         35 => AbandonCut { 0: clip },
-        36 => PasteClip { 0: clip }
+        36 => PasteClip { 0: clip },
+        37 => Calculate { scope: scope, now: now, seed: seed },
+        38 => Review { revisions: revisions, decision: decision },
+        39 => Track { edit: edit, author: author, created_unix_ms: created_unix_ms },
+        40 => HoldClip { 0: data },
+        41 => SetAddress { 0: address },
+        42 => SetWords { 0: words }
     }
     Action {
         0 => Undo, 1 => Redo, 2 => Copy, 3 => Cut, 4 => Paste, 5 => DeleteBackward,
@@ -671,7 +851,10 @@ choices! {
         12 => Geometry { 0: view },
         13 => Hit { view: view, point: point },
         14 => ClipText { 0: clip },
-        15 => ClipPicture { clip: clip, index: index }
+        15 => ClipPicture { clip: clip, index: index },
+        16 => Pages { view: view, through: through },
+        17 => ReviewItems,
+        18 => ClipPackage { 0: clip }
     }
     Answer {
         0 => Info { 0: info },
@@ -688,7 +871,10 @@ choices! {
         11 => ImeAnchor { target: target, at: at },
         12 => Geometry { 0: geometry },
         13 => Hit { 0: hit },
-        14 => Picture { 0: bytes }
+        14 => Picture { 0: bytes },
+        15 => Pages { 0: count },
+        16 => ReviewItems { 0: items },
+        17 => ClipPackage { 0: data }
     }
     ObjectKind {
         0 => Paragraph { bytes: bytes },
@@ -817,6 +1003,71 @@ mod tests {
     }
 
     #[test]
+    fn earlier_formats_of_a_tracked_paragraph_arrive_unchanged() {
+        let level = ListLevel {
+            marker: Marker::Number(NumberFormat::LowerRoman),
+            pattern: "%1)".into(),
+            start: 3,
+            restart_after: Some(0),
+            suffix: ListSuffix::Space,
+            alignment: Some(Alignment::End),
+            tab: Some(-720),
+            format: Format {
+                underline: Some(Underline::WavyDouble),
+                strike: Some(Strike::Double),
+                ..Format::default()
+            },
+            indent: 720,
+            first_line: -360,
+        };
+        let flow = ParagraphFlow {
+            first_line: Some(-5),
+            line: Some(LineSpacing::Exact(280)),
+            tabs: vec![TabStop {
+                position: 99,
+                alignment: TabAlignment::Clear,
+                leader: TabLeader::MiddleDot,
+            }],
+            numbering: Some(Numbering {
+                instance: "1".into(),
+                levels: [level].into(),
+                level: 255,
+                restart: None,
+            }),
+            suppress_numbering: true,
+            widow_control: Some(false),
+            ..ParagraphFlow::default()
+        };
+        let previous = vec![TextFormat {
+            bytes: 0..2,
+            format: Format::default(),
+        }];
+        let kinds = vec![
+            RevisionKind::Paragraph {
+                previous: Box::new(PriorParagraph {
+                    style: Some(StyleId::from_value(7)),
+                    format: ParagraphFormat::default(),
+                    flow,
+                }),
+            },
+            RevisionKind::Formatting {
+                previous: previous.clone(),
+                removed: vec![RemovedFormat {
+                    revision: RevisionId::from_value(3),
+                    bytes: 1..4,
+                    previous,
+                }],
+                mark: Some(Format::default()),
+            },
+        ];
+        let bytes = encode(&kinds);
+        assert_eq!(decode::<Vec<RevisionKind>>(&bytes).unwrap(), kinds);
+        for end in 0..bytes.len() {
+            assert!(decode::<Vec<RevisionKind>>(&bytes[..end]).is_err());
+        }
+    }
+
+    #[test]
     fn damaged_requests_are_refused_at_every_length() {
         let request = request(Command::Transaction(vec![
             Operation::SetRange {
@@ -929,7 +1180,20 @@ mod tests {
                 16
             ]),
             replaced: 0,
-            copied: None,
+            copied: Some(CopyReport {
+                clip: 1,
+                pictures: 2,
+                confidential: true,
+                lost_changes: 7,
+            }),
+            left_out: 3,
+            lost_changes: 5,
+            calculated: Some(CalculationReport {
+                evaluated: 4,
+                failed: 3,
+                cycles: 2,
+                pending: 1,
+            }),
         };
         let bytes = encode(&update);
         assert_eq!(decode::<Update>(&bytes).unwrap(), update);

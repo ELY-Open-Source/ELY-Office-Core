@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use eoc::desk::{Answer, Clipboard, Desk, Question, Request, Update};
+use eoc::desk::{
+    Answer, Basis, Clipboard, Command, CopyReport, Desk, Query, Question, Request, Update,
+};
 use eoc::model::quota::{self, Limits};
 use eoc::model::{DocumentId, Snapshot};
 use eoc::{FileFormat, Session};
 
-use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
+use crate::client::{DocumentHandle, Outcome, SessionHandle, Worker, WriteTicket, locate};
 use crate::desk::{self, limited};
-use crate::edits::model_error;
 use crate::frames::pixel_bytes;
-use crate::process::{Refusal, file_refusal, font_error};
+use crate::ledger::LEDGER_LIMIT;
+use crate::process::{Refusal, file_refusal, font_error, model_error};
 use crate::{Error, Failure, Subject, Surface};
 
 struct Opened {
@@ -33,7 +36,12 @@ struct Local {
     documents: BTreeMap<u64, Opened>,
     limits: Limits,
     last: u64,
+    /// Results of submitted requests until they are confirmed.
+    results: BTreeMap<u64, Result<Update, Failure>>,
 }
+
+/// Numbers of submitted requests. No two hosts of this process share one.
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
 struct Remote {
     worker: Worker,
@@ -42,6 +50,16 @@ struct Remote {
     /// The last picture of each document and view, which the worker only has to update.
     surfaces: BTreeMap<(u64, u64), Surface>,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Ticket {
+    Local(u64),
+    Remote(WriteTicket),
+}
+
+/// One request submitted to a host. It stays valid until it is confirmed or the worker ends.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostTicket(Ticket);
 
 enum Side {
     Local(Box<Local>),
@@ -79,6 +97,31 @@ impl Local {
         let desk = Desk::default();
         self.documents.insert(number, Opened { id, desk });
         self.last = number;
+        Ok(number)
+    }
+
+    fn apply(&mut self, document: u64, request: &Request) -> Result<Update, Failure> {
+        let revision = request.basis.revision;
+        self.run(
+            document,
+            revision,
+            |session, (opened, clipboard), before| {
+                let parts = (&mut opened.desk, clipboard);
+                desk::apply(session, opened.id, parts, before, request)
+            },
+        )
+    }
+
+    fn submit(&mut self, document: u64, request: &Request) -> Result<u64, Failure> {
+        if !self.documents.contains_key(&document) {
+            return Err(missing(document));
+        }
+        if self.results.len() >= LEDGER_LIMIT {
+            return Err(Error::ResourceLimit.into());
+        }
+        let number = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        let result = self.apply(document, request);
+        self.results.insert(number, result);
         Ok(number)
     }
 
@@ -191,23 +234,82 @@ impl Host {
 
     pub fn apply(&mut self, document: u64, request: &Request) -> Result<Update, Failure> {
         match &mut self.0 {
-            Side::Local(local) => local.run(
-                document,
-                request.basis.revision,
-                |session, (opened, clipboard), before| {
-                    desk::apply(
-                        session,
-                        opened.id,
-                        (&mut opened.desk, clipboard),
-                        before,
-                        request,
-                    )
-                },
-            ),
+            Side::Local(local) => local.apply(document, request),
             Side::Remote(remote) => {
                 let handle = remote.document(document)?;
                 remote.worker.apply(remote.session, handle, request)
             }
+        }
+    }
+
+    /// Hands a request over without waiting for the worker. Requests run in this order, and a
+    /// document of this process runs them at once.
+    pub fn submit(&mut self, document: u64, request: &Request) -> Result<HostTicket, Failure> {
+        let ticket = match &mut self.0 {
+            Side::Local(local) => Ticket::Local(local.submit(document, request)?),
+            Side::Remote(remote) => {
+                let handle = remote.document(document)?;
+                Ticket::Remote(remote.worker.submit(remote.session, handle, request)?)
+            }
+        };
+        Ok(HostTicket(ticket))
+    }
+
+    /// Waits for a submitted request. Its result stays available until it is confirmed.
+    pub fn wait(&mut self, ticket: &HostTicket) -> Result<Update, Failure> {
+        match (&mut self.0, &ticket.0) {
+            (Side::Local(local), Ticket::Local(number)) => {
+                let result = local.results.get(number).cloned();
+                result.unwrap_or_else(|| Err(Error::CommitUnknown.into()))
+            }
+            (Side::Remote(remote), Ticket::Remote(ticket)) => remote.worker.wait(ticket),
+            _ => Err(Error::CommitUnknown.into()),
+        }
+    }
+
+    /// Reports what became of a request and never runs it.
+    pub fn outcome(&mut self, ticket: &HostTicket) -> Result<Outcome, Error> {
+        match (&mut self.0, &ticket.0) {
+            (Side::Local(local), Ticket::Local(number)) => Ok(match local.results.get(number) {
+                Some(result) => Outcome::Finished(result.clone().map(Box::new)),
+                None => Outcome::Unknown,
+            }),
+            (Side::Remote(remote), Ticket::Remote(ticket)) => remote.worker.outcome(ticket),
+            _ => Ok(Outcome::Unknown),
+        }
+    }
+
+    /// Sends a request again that the worker may not have received. It still runs at most once.
+    pub fn resend(&mut self, ticket: &mut HostTicket) -> Result<(), Error> {
+        match (&mut self.0, &mut ticket.0) {
+            (Side::Local(local), Ticket::Local(number)) if local.results.contains_key(number) => {
+                Ok(())
+            }
+            (Side::Remote(remote), Ticket::Remote(ticket)) => remote.worker.resend(ticket),
+            _ => Err(Error::CommitUnknown),
+        }
+    }
+
+    /// Drops or stops a request. Waiting tells how it ended.
+    pub fn cancel(&mut self, ticket: &HostTicket) -> Result<(), Error> {
+        match (&mut self.0, &ticket.0) {
+            (Side::Local(local), Ticket::Local(number)) if local.results.contains_key(number) => {
+                Ok(())
+            }
+            (Side::Remote(remote), Ticket::Remote(ticket)) => remote.worker.cancel(ticket),
+            _ => Err(Error::CommitUnknown),
+        }
+    }
+
+    /// Gives up the result of an answered request, whose ticket then expires.
+    pub fn confirm(&mut self, ticket: &HostTicket) -> Result<(), Error> {
+        match (&mut self.0, &ticket.0) {
+            (Side::Local(local), Ticket::Local(number)) => {
+                let known = local.results.remove(number);
+                known.map(drop).ok_or(Error::CommitUnknown)
+            }
+            (Side::Remote(remote), Ticket::Remote(ticket)) => remote.worker.confirm(ticket),
+            _ => Err(Error::CommitUnknown),
         }
     }
 
@@ -231,6 +333,31 @@ impl Host {
                 remote.worker.ask(remote.session, handle, question)
             }
         }
+    }
+
+    /// A copied clip for another host, as bytes that also fit the system clipboard. Take it right
+    /// after the copy, and neither closing the document nor losing its worker takes it away.
+    pub fn take_clip(&mut self, document: u64, clip: u64) -> Result<Vec<u8>, Failure> {
+        let question = Question {
+            basis: Basis::revision(0),
+            query: Query::ClipPackage(clip),
+        };
+        match self.ask(document, &question)? {
+            Answer::ClipPackage(data) => Ok(data),
+            _ => Err(Error::Corrupt.into()),
+        }
+    }
+
+    /// Holds the clip of another host in the session of this document. Any program may have written
+    /// the bytes.
+    pub fn give_clip(&mut self, document: u64, data: Vec<u8>) -> Result<CopyReport, Failure> {
+        let request = Request {
+            basis: Basis::revision(0),
+            view: None,
+            command: Command::HoldClip(data),
+        };
+        let update = self.apply(document, &request)?;
+        Ok(update.copied.ok_or(Error::Corrupt)?)
     }
 
     /// Adds a font for the text of one document. Its families stay those in the font.
@@ -274,8 +401,7 @@ impl Host {
                 let handle = remote.document(document)?;
                 let surface = remote.surfaces.entry((document, view)).or_default();
                 let worker = &mut remote.worker;
-                let update = worker.paint(remote.session, handle, view, revision, surface)?;
-                surface.apply(update)?;
+                worker.refresh(remote.session, handle, (view, revision), surface)?;
                 let info = surface.info().ok_or(Error::InternalError)?;
                 Ok(Picture {
                     width: info.width,

@@ -116,23 +116,23 @@ class HostObligations(unittest.TestCase):
                              len(row["failure"]["reject"]) if isinstance(row["failure"]["reject"], list) else 1)
         queues = cases["process.instance_queues"]
         self.assertEqual(queues["observe"]["order"], [1, 2, 1])
-        self.assertEqual(queues["observe"]["cancelled"], queues["input"]["queue_limit"] - 2)
+        self.assertEqual(queues["observe"]["peer_line"], queues["input"]["lines"][1])
         recovery = cases["process.instance_recovery"]
         self.assertEqual(recovery["before"], {"documents": 100, "instances": 2})
-        for name in ("affected", "restored", "cancelled"):
+        for name in ("affected", "restored"):
             self.assertEqual(recovery["observe"][name], recovery["before"]["documents"])
         self.assertEqual(recovery["observe"]["workers_per_instance"], 1)
         self.assertEqual(recovery["failure"], {
-            "input": ["expired_ticket", "unbound_session"],
-            "reject": ["not_current", "InvalidHandle"], "keep": "confirmed_only",
+            "input": ["lost_document", "closed_document"],
+            "reject": ["InvalidHandle", "InvalidHandle"], "keep": "newest_point",
         })
         isolation = cases["process.instance_isolation"]
         self.assertEqual(isolation["input"]["stop_during_restore"], isolation["observe"]["isolated"] * 2)
-        self.assertEqual(isolation["failure"]["reject"], "Corrupt")
+        self.assertEqual(isolation["failure"]["reject"], "InvalidHandle")
         batch = cases["process.instance_batch"]
         self.assertTrue(batch["observe"]["separate_pid"])
         self.assertEqual(batch["observe"]["batch_documents"], 1)
-        self.assertEqual(batch["failure"]["reject"], ["ResourceLimit", "Unsupported", "ResourceLimit"])
+        self.assertEqual(batch["failure"]["reject"], ["ResourceLimit", "ResourceLimit"])
         self.assertIn("host.start.close_one", self.index["LOK-10"]["pending_replay"].split("|"))
 
     def test_commands_state_and_dialogs(self):

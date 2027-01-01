@@ -43,7 +43,7 @@ pub use autosave::{
     Request, RequestId, Running, Status as AutosaveStatus, Task as AutosaveTask, Waiting,
     WriteProgress, Written,
 };
-pub use clip::Copied;
+pub use clip::{ClipNotes, Copied, MAX_CLIP_BYTES, Pasted, Unpacked};
 pub use documents::{Credential, DocumentInfo, OpenOptions, Opened};
 pub use drag::DrawingDrag;
 pub use engine::{

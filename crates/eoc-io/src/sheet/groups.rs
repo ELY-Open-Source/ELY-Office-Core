@@ -11,7 +11,10 @@ use eoc_model::{CellValue, FormulaKind, FormulaRegion, Table, TableError};
 use eoc_table::formula;
 use roxmltree::Node;
 
-use super::{area, cells, child, constraints::flag, dynamic::Metadata, number, rows_from, strings};
+use super::{
+    area, cells, child, constraints::flag, dynamic::Metadata, number, own_formula, rows_from,
+    spill_mark, strings,
+};
 use crate::{Error, Result, xml};
 
 type Position = (u32, u32);
@@ -33,7 +36,7 @@ fn simple_text(node: Node<'_, '_>) -> bool {
 fn safe_formula(f: Node<'_, '_>) -> Result<bool> {
     let kind = attr(f, "t");
     if !simple_text(f)
-        || f.attributes().any(|a| {
+        || f.attributes().filter(|a| !xml::is_space(a)).any(|a| {
             a.namespace().is_some()
                 || !match a.name() {
                     "t" | "ref" | "ca" => true,
@@ -52,11 +55,11 @@ fn safe_formula(f: Node<'_, '_>) -> Result<bool> {
 }
 
 // Protect the whole group if replacing its cache would also replace content we do not own.
-fn safe_cell(cell: Node<'_, '_>, f: Option<Node<'_, '_>>, dynamic: bool) -> bool {
+fn safe_cell(cell: Node<'_, '_>, f: Option<Node<'_, '_>>, known: &[&str]) -> bool {
     if !matches!(strings::kind(cell), "n" | "str" | "b" | "e" | "d")
         || cell.attributes().any(|a| {
             a.namespace().is_some()
-                || !(matches!(a.name(), "r" | "t" | "s") || dynamic && a.name() == "cm")
+                || !(matches!(a.name(), "r" | "t" | "s") || known.contains(&a.name()))
         })
     {
         return false;
@@ -65,6 +68,9 @@ fn safe_cell(cell: Node<'_, '_>, f: Option<Node<'_, '_>>, dynamic: bool) -> bool
     let mut value_seen = false;
     for item in cell.children() {
         if item.is_text() && item.text().is_some_and(|s| s.trim().is_empty()) {
+            continue;
+        }
+        if f.is_none() && !value_seen && spill_mark(item) {
             continue;
         }
         if Some(item) == f && !value_seen {
@@ -214,13 +220,14 @@ impl Reader {
                 let (c, cell) = cell?;
                 let direct = direct && cell.parent() == Some(row);
                 let at = (r, c);
-                let f = child(cell, "f")?;
-                blocks.observe(at, cell, f, direct);
+                let f = own_formula(cell)?;
+                let plain = metadata.plain(cell)?;
+                blocks.observe(at, cell, f, direct && plain);
                 let Some(f) = f else { continue };
                 match attr(f, "t") {
                     Some("shared") => {
                         let index = number(attr(f, "si").ok_or(Error::InvalidXml)?)?;
-                        let safe = direct && safe_cell(cell, Some(f), false) && safe_formula(f)?;
+                        let safe = direct && safe_cell(cell, Some(f), &[]) && safe_formula(f)?;
                         let group = shared.entry(index).or_default();
                         if group.members.is_empty() {
                             charge(budget, size_of::<FormulaRegion>())?;
@@ -236,7 +243,16 @@ impl Reader {
                             FormulaKind::Array
                         };
                         let safe = direct
-                            && safe_cell(cell, Some(f), kind == FormulaKind::Dynamic)
+                            && plain
+                            && safe_cell(
+                                cell,
+                                Some(f),
+                                if kind == FormulaKind::Dynamic {
+                                    &["cm", "vm"]
+                                } else {
+                                    &["vm"]
+                                },
+                            )
                             && safe_formula(f)?;
                         charge(budget, size_of::<FormulaRegion>())?;
                         blocks.start(at, f, kind, safe)?;

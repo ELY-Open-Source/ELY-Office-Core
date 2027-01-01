@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::AtomicBool;
 
+use eoc_model::tasks::Watch;
 use eoc_model::{Calculation, CellMap, FormulaKind};
 
 use super::*;
@@ -20,6 +21,8 @@ pub(super) struct Round<'a> {
     pub(super) todo: CellSet,
     resizes: usize,
     steps: usize,
+    watch: Option<Arc<Watch>>,
+    planned: usize,
     pub(super) attempts: usize,
     scans: RefCell<eval::Scans>,
     pub(super) blocks: BlockStats,
@@ -46,6 +49,8 @@ impl<'a> Round<'a> {
             todo: CellSet::new(),
             resizes: 0,
             steps: 0,
+            watch: None,
+            planned: 0,
             attempts: 0,
             scans: RefCell::default(),
             blocks: BlockStats::default(),
@@ -54,7 +59,17 @@ impl<'a> Round<'a> {
 
     pub(super) fn pause(&mut self) -> Result<(), Error> {
         self.steps += 1;
+        if self.steps.is_multiple_of(WIDTH) {
+            self.report(self.evaluated.len());
+        }
         pause(self.cancel, self.steps)
+    }
+
+    /// Precedents outside the plan count once they have a result.
+    pub(super) fn report(&self, done: usize) {
+        if let Some(watch) = &self.watch {
+            watch.advance(done as u64, Some(self.planned.max(done) as u64));
+        }
     }
 
     pub(super) fn mark_precedent(&mut self, at: Address) -> Result<(), Error> {
@@ -115,6 +130,9 @@ impl<'a> Round<'a> {
             ticket.mark_all_computing(&roots)?;
         }
         self.ticket = Some(ticket);
+        self.watch.clone_from(&engine.watch);
+        self.planned = roots.len();
+        self.report(0);
         self.evaluate_roots(engine, roots)?;
         let mut ticket = self.ticket.take().expect("active calculation");
         let mut retained = engine.formulas.cells().clone();

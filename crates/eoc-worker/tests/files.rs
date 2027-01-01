@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+#[path = "common/paper.rs"]
+mod paper;
+
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -9,10 +13,9 @@ use eoc::model::{
 };
 use eoc::render::{ImageError, picture_data};
 use eoc::{Conformance, FileError, FileFormat, SaveTarget, Session};
-use eoc_worker::Command::{InsertAtom, Inspect, Undo};
 use eoc_worker::{
     CommitState, DocumentHandle, Error, ErrorCode, Exceeded, Limits, Quota, SessionHandle, Start,
-    Surface, ViewRequest, Worker, local_handshake,
+    Surface, Worker, local_handshake,
 };
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
@@ -300,20 +303,18 @@ fn a_document_just_above_a_limit_is_refused_and_every_other_session_can_save() -
 fn pictures_of_a_view_stop_at_the_pixel_limit_and_name_it() -> Result {
     let mut worker = start()?;
     let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
-    let view = |width, height| ViewRequest {
-        view: 1,
-        revision: 0,
-        width,
-        height,
-        scale: 1.,
-        scroll: 0,
-    };
+    let document = worker.create_document(session, DOCX)?;
+    let font = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+    let font = worker.share(session, 1, 1, &Arc::new(font.to_vec()))?;
+    worker.attach_font(session, document, &font)?;
+    for (view, size) in (1..).zip([(10, 9), (10, 10), (10, 11), (4096, 4097)]) {
+        paper::attach(&mut worker, session, document, view, size)?;
+    }
     let none = Surface::default();
     let quota = Quota::ImagePixels;
     worker.set_limits(session, lowered(quota, 100))?;
-    for (height, accepted) in [(9, true), (10, true), (11, false)] {
-        let result = worker.render(session, document, &view(10, height), &none);
+    for (view, accepted) in [(1, true), (2, true), (3, false)] {
+        let result = worker.paint(session, document, view, 0, &none);
         if accepted {
             assert!(result.is_ok());
         } else {
@@ -331,7 +332,7 @@ fn pictures_of_a_view_stop_at_the_pixel_limit_and_name_it() -> Result {
     // One picture of a view is smaller than the largest image a document may contain.
     worker.set_limits(session, Limits::default())?;
     let limit = eoc_worker::MAX_FRAME_PIXEL_BYTES as u64 / 4;
-    let result = worker.render(session, document, &view(4096, 4097), &none);
+    let result = worker.paint(session, document, 4, 0, &none);
     refused(
         result,
         Exceeded {
@@ -418,8 +419,9 @@ fn time_and_memory_stop_a_large_load_but_keep_accepted_edits() -> Result {
     let mut worker = start()?;
     let peer = Peer::open(&mut worker, &folder)?;
     let session = worker.open_session()?;
-    let edited = worker.new_document(session)?;
-    worker.execute(session, edited, 0, &InsertAtom("kept".into()))?;
+    let edited = worker.create_document(session, DOCX)?;
+    paper::run(&mut worker, session, edited, &paper::write(0, "kept"))?;
+    let count = paper::objects(&mut worker, session, edited, 1)?;
     let book = workbook(20_000, |row| CellValue::Text(format!("value {row}")))?;
     let source = folder.file("source", &book)?;
     let document = worker.open_file(session, &source)?;
@@ -434,15 +436,15 @@ fn time_and_memory_stop_a_large_load_but_keep_accepted_edits() -> Result {
         assert_eq!((error.quota, error.limit), (quota, 1));
         assert!(error.requested > 1);
         peer.check(&mut worker, &folder)?;
-        let state = worker.execute(session, edited, 1, &Inspect)?;
-        assert_eq!((state.revision, state.count), (1, 1));
-        assert_eq!(state.last.as_deref(), Some("kept"));
+        worker.set_limits(session, Limits::default())?;
+        assert_eq!(paper::objects(&mut worker, session, edited, 1)?, count);
     }
     let mut limits = Limits::default();
     limits.set(Quota::TaskMillis, Quota::TaskMillis.ceiling())?;
     worker.set_limits(session, limits)?;
     worker.open_file(session, &source)?;
-    assert_eq!(worker.execute(session, edited, 1, &Undo)?.revision, 2);
+    let undo = paper::request(1, eoc::desk::Command::Undo);
+    assert_eq!(paper::run(&mut worker, session, edited, &undo)?, 2);
     Ok(())
 }
 

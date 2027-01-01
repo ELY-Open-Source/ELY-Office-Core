@@ -174,7 +174,7 @@ impl Pager<'_> {
         let saved = (ids.len() > 1 && self.y > self.region.top).then(|| self.save_position());
         let balancing = ids.len() > 1 && self.column_bottom() < emu(self.layout.body_y.end);
         for &id in ids {
-            self.object(id, context)?;
+            self.object(id, context).map_err(|error| error.of(id))?;
         }
         if self.first_line == origin {
             return Ok(());
@@ -184,7 +184,7 @@ impl Pager<'_> {
             self.next_column()?;
             let top = (self.pages.len(), self.column);
             for &id in ids {
-                self.object(id, context)?;
+                self.object(id, context).map_err(|error| error.of(id))?;
             }
             if self.first_line == top {
                 return Ok(());

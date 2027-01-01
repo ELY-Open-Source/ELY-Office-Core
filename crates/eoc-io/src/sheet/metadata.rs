@@ -144,8 +144,9 @@ pub(super) fn definition(entry: &DefinedName, model: &Model, ns: &str) -> Result
         ""
     };
     let body = super::typed::formula_xml(&entry.formula)?;
+    let space = crate::xml::space(&body);
     Ok(format!(
-        r#"<definedName xmlns="{ns}" name="{name}"{scope}{hidden}>{body}</definedName>"#
+        r#"<definedName xmlns="{ns}" name="{name}"{scope}{hidden}{space}>{body}</definedName>"#
     ))
 }
 
@@ -241,7 +242,9 @@ pub(super) fn write_names(
                 if item.children().any(|n| !n.is_text()) {
                     return Err(Error::Unrepresentable);
                 }
-                edits.set_inner(item, super::typed::formula_xml(&new.formula)?)?;
+                let text = super::typed::formula_xml(&new.formula)?;
+                crate::xml::keep_space(item, &text, &mut edits)?;
+                edits.set_inner(item, text)?;
             }
         }
     }

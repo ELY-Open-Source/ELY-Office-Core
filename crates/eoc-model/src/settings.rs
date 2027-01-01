@@ -24,6 +24,8 @@ pub struct CalculationSettings {
     pub iterate_count: u32,
     pub iterate_delta: f64,
     pub full_precision: bool,
+    /// LEN, MID, FIND, SEARCH and REPLACE count characters, not UTF-16 units: version 2 of Excel's compatibility.
+    pub whole_characters: bool,
 }
 
 impl Default for CalculationSettings {
@@ -39,6 +41,7 @@ impl Default for CalculationSettings {
             iterate_count: 100,
             iterate_delta: 0.001,
             full_precision: true,
+            whole_characters: false,
         }
     }
 }

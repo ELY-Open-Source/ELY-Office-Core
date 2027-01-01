@@ -40,33 +40,95 @@ fn background(
     area: DeviceRect,
     size: SlideSize,
     fill: &Fill,
+    clip: DeviceRect,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let width = area.width as usize;
-    let height = area.height as usize;
+    let Some(part) = meet(area, clip) else {
+        return Ok(());
+    };
+    let (width, height) = (area.width as usize, area.height as usize);
     let dx = size.width_emu as f64 / width as f64;
     let dy = size.height_emu as f64 / height as f64;
     let gradient = Gradient::new(fill, [size.width_emu, size.height_emu]);
     let mut ink = Vec::new();
-    ink.try_reserve_exact(width).map_err(|_| Error::Limit)?;
+    let columns = part.width as usize;
+    ink.try_reserve_exact(columns).map_err(|_| Error::Limit)?;
     match (fill, &gradient) {
-        (_, Some(_)) => ink.resize(width, [0; 4]),
-        (Fill::Solid(value), None) => ink.resize(width, premultiply(*value)),
+        (_, Some(_)) => ink.resize(columns, [0; 4]),
+        (Fill::Solid(value), None) => ink.resize(columns, premultiply(*value)),
         _ => return Err(Error::InvalidLayout),
     }
     let kernels = Kernels::active();
-    for y in 0..height {
-        if y.is_multiple_of(64) {
+    let (left, top) = (part.x - area.x, part.y - area.y);
+    for row in 0..part.height {
+        if row.is_multiple_of(64) {
             checkpoint(cancelled)?;
         }
-        let at = ((area.y as usize + y) * page.width as usize + area.x as usize) * 4;
+        let at = offset(page, part.x, part.y + row);
         if let Some(g) = &gradient {
-            for (x, color) in ink.iter_mut().enumerate() {
-                *color = g.sample((x as f64 + 0.5) * dx, (y as f64 + 0.5) * dy)?;
+            let y = f64::from(top + row) + 0.5;
+            for (x, color) in (left..).zip(&mut ink) {
+                *color = g.sample((f64::from(x) + 0.5) * dx, y * dy)?;
             }
             kernels.premultiply(ink.as_flattened_mut());
         }
-        kernels.blend(&mut page.rgba[at..at + width * 4], ink.as_flattened());
+        kernels.blend(&mut page.rgba[at..at + columns * 4], ink.as_flattened());
+    }
+    Ok(())
+}
+
+/// The smallest area with both areas.
+pub(super) fn join(a: DeviceRect, b: DeviceRect) -> DeviceRect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    DeviceRect {
+        x,
+        y,
+        width: (a.x + a.width).max(b.x + b.width) - x,
+        height: (a.y + a.height).max(b.y + b.height) - y,
+    }
+}
+
+fn meet(a: DeviceRect, b: DeviceRect) -> Option<DeviceRect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    (x < right && y < bottom).then(|| DeviceRect {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
+}
+
+/// Where a pixel of the page starts in its bytes.
+fn offset(page: &ImagePage, x: u32, y: u32) -> usize {
+    (y as usize * page.width as usize + x as usize) * 4
+}
+
+/// Blends the part of premultiplied pixels that lies in `clip`. Their area is `place`.
+fn stamp(
+    page: &mut ImagePage,
+    place: DeviceRect,
+    pixels: &[u8],
+    clip: DeviceRect,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<()> {
+    let Some(part) = meet(place, clip) else {
+        return Ok(());
+    };
+    let kernels = Kernels::active();
+    let length = part.width as usize * 4;
+    for row in 0..part.height {
+        if row.is_multiple_of(128) {
+            checkpoint(cancelled)?;
+        }
+        let line = (part.y - place.y + row) as usize * place.width as usize;
+        let from = (line + (part.x - place.x) as usize) * 4;
+        let at = offset(page, part.x, part.y + row);
+        kernels.blend(
+            &mut page.rgba[at..at + length],
+            &pixels[from..from + length],
+        );
     }
     Ok(())
 }
@@ -74,19 +136,10 @@ fn background(
 /// Device pixels that any command of the list can change.
 pub(super) fn covered(list: &DisplayList) -> Option<DeviceRect> {
     let viewport = list.key().viewport;
-    let areas = list
-        .commands()
-        .iter()
-        .filter_map(|command| command.device_bounds(viewport));
-    areas.reduce(|a, b| {
-        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-        DeviceRect {
-            x,
-            y,
-            width: (a.x + a.width).max(b.x + b.width) - x,
-            height: (a.y + a.height).max(b.y + b.height) - y,
-        }
-    })
+    let commands = list.commands().iter();
+    commands
+        .filter_map(|command| command.device_bounds(viewport))
+        .reduce(join)
 }
 
 /// Every pixel is one premultiplied color.
@@ -104,24 +157,31 @@ pub(super) fn plain(
     Ok(pixels.into_flattened())
 }
 
+/// Makes a part of an opaque picture white again.
+pub(super) fn clear(page: &mut ImagePage, part: DeviceRect) {
+    for row in 0..part.height {
+        let at = offset(page, part.x, part.y + row);
+        page.rgba[at..at + part.width as usize * 4].fill(255);
+    }
+}
+
 fn drawing_tiles(
     list: &DisplayList,
     page: &mut ImagePage,
     area: DeviceRect,
+    clip: DeviceRect,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
-    let Some(DeviceRect {
-        x,
-        y: top,
-        width,
-        height,
-    }) = covered(list)
-    else {
+    let on_page = |inner: DeviceRect| DeviceRect {
+        x: area.x + inner.x,
+        y: area.y + inner.y,
+        ..inner
+    };
+    let Some(part) = covered(list).and_then(|inner| meet(on_page(inner), clip)) else {
         return Ok(());
     };
-    let stride = width as usize * 4;
+    let (x, top, width, height) = (part.x - area.x, part.y - area.y, part.width, part.height);
     let band = (1_048_576 / width).clamp(1, 128);
-    let kernels = Kernels::active();
     for y in (top..top + height).step_by(band as usize) {
         checkpoint(cancelled)?;
         let tile = list.paint(
@@ -133,11 +193,8 @@ fn drawing_tiles(
             },
             LIMIT,
         )?;
-        for (i, src) in tile.pixels().chunks(stride).enumerate() {
-            let at =
-                (((area.y + y) as usize + i) * page.width as usize + (area.x + x) as usize) * 4;
-            kernels.blend(&mut page.rgba[at..at + stride], src);
-        }
+        let place = on_page(tile.area());
+        stamp(page, place, tile.pixels(), clip, cancelled)?;
     }
     Ok(())
 }
@@ -189,28 +246,6 @@ pub(super) fn structured(
     Ok((place, image.rgba))
 }
 
-fn structure(
-    page: &mut ImagePage,
-    area: DeviceRect,
-    size: SlideSize,
-    item: &scene::Item,
-    fonts: &Fonts,
-    cancelled: &mut dyn FnMut() -> bool,
-) -> Result<()> {
-    let (drawn, _room) = memory::collect(|| structured(area, size, item, fonts, cancelled));
-    let (DeviceRect { x, y, width, .. }, rgba) = drawn?;
-    let stride = width as usize * 4;
-    let kernels = Kernels::active();
-    for (row, src) in rgba.chunks(stride).enumerate() {
-        if row.is_multiple_of(128) {
-            checkpoint(cancelled)?;
-        }
-        let at = ((y as usize + row) * page.width as usize + x as usize) * 4;
-        kernels.blend(&mut page.rgba[at..at + stride], src);
-    }
-    Ok(())
-}
-
 /// The part of a slide's scene to draw, in its original order.
 pub(super) struct Scenery<'a> {
     pub snapshot: &'a Snapshot,
@@ -219,6 +254,102 @@ pub(super) struct Scenery<'a> {
     pub fields: &'a [scene::Field],
     pub roots: &'a [scene::Root],
     pub items: &'a [scene::Item],
+}
+
+impl Scenery<'_> {
+    /// Prepares the drawings between tables and charts, which are painted one run after another.
+    /// `last` are the lists of an earlier picture in the same area and what changed since then.
+    pub fn lists(
+        &self,
+        fonts: &mut Fonts,
+        area: DeviceRect,
+        last: (&[DisplayList], &BTreeSet<ObjectId>),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<DisplayList>> {
+        let size = self.size;
+        let layout = Layout {
+            content_width_emu: NonZeroU64::new(size.width_emu).ok_or(Error::InvalidLayout)?,
+            content_height_emu: NonZeroU64::new(size.height_emu).ok_or(Error::InvalidLayout)?,
+        };
+        let scale = (f64::from(area.width) / size.width_emu as f64)
+            .min(f64::from(area.height) / size.height_emu as f64);
+        let zoom = scale * EMU_PER_LOGICAL_PX as f64;
+        let viewport = Viewport::new(area.width, area.height, zoom, 1.)?;
+        let runs = self
+            .roots
+            .split(|root| matches!(root, scene::Root::Structured(_)));
+        let mut lists = Vec::new();
+        for (index, run) in runs.enumerate() {
+            checkpoint(cancelled)?;
+            let draws = run.iter().filter_map(|root| match root {
+                scene::Root::Drawing(id) => Some(Draw::Drawing {
+                    id: *id,
+                    angle: 0,
+                    rgba: [0, 0, 0, 255],
+                }),
+                scene::Root::Structured(_) => None,
+            });
+            let draws: Vec<_> = draws.collect();
+            lists.push(match last.0.get(index) {
+                Some(base) => DisplayList::next(base, self.snapshot, &draws, fonts, |id| {
+                    !last.1.contains(&id)
+                })?,
+                None => DisplayList::with_fonts(self.snapshot, 0, layout, viewport, &draws, fonts)?,
+            });
+        }
+        Ok(lists)
+    }
+
+    /// Paints what lies in `clip`. `area` is the place of the whole slide on the page.
+    pub fn paint(
+        &self,
+        lists: &[DisplayList],
+        fonts: &mut Fonts,
+        page: &mut ImagePage,
+        (area, clip): (DeviceRect, DeviceRect),
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        let size = self.size;
+        if let Some(fill) = self.background {
+            background(page, area, size, fill, clip, cancelled)?;
+        }
+        for field in self.fields {
+            checkpoint(cancelled)?;
+            let place = subrect(area, size, field.bounds)?;
+            if meet(place, clip).is_none() {
+                continue;
+            }
+            let field_size = SlideSize {
+                width_emu: field.bounds.width_emu,
+                height_emu: field.bounds.height_emu,
+            };
+            if let Some(fill) = &field.content.style.fill {
+                background(page, place, field_size, fill, clip, cancelled)?;
+            }
+            let mut canvas = GlyphCanvas::new(place.width, place.height, LIMIT)?;
+            let layout = eoc_render::layout_slide_text(fonts, &field.content)?;
+            canvas.slide_text(fonts, &field.content, layout, [0, 0, 0, 255])?;
+            stamp(page, place, canvas.premultiplied_rgba(), clip, cancelled)?;
+        }
+        let mut tables = self.roots.iter().filter_map(|root| match root {
+            scene::Root::Structured(index) => Some(&self.items[*index]),
+            scene::Root::Drawing(_) => None,
+        });
+        for list in lists {
+            checkpoint(cancelled)?;
+            drawing_tiles(list, page, area, clip, cancelled)?;
+            let Some(item) = tables.next() else {
+                continue;
+            };
+            if meet(subrect(area, size, item.bounds)?, clip).is_none() {
+                continue;
+            }
+            let (drawn, _room) = memory::collect(|| structured(area, size, item, fonts, cancelled));
+            let (place, pixels) = drawn?;
+            stamp(page, place, &pixels, clip, cancelled)?;
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn scenery(
@@ -230,63 +361,9 @@ pub(super) fn scenery(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
     checkpoint(cancelled)?;
-    let size = scene.size;
     let area = rect(bounds, dpi)?;
-    let DeviceRect { width, height, .. } = area;
-    let layout = Layout {
-        content_width_emu: NonZeroU64::new(size.width_emu).ok_or(Error::InvalidLayout)?,
-        content_height_emu: NonZeroU64::new(size.height_emu).ok_or(Error::InvalidLayout)?,
-    };
-    let scale =
-        (f64::from(width) / size.width_emu as f64).min(f64::from(height) / size.height_emu as f64);
-    let viewport = Viewport::new(width, height, scale * EMU_PER_LOGICAL_PX as f64, 1.)?;
-    if let Some(fill) = scene.background {
-        background(page, area, size, fill, cancelled)?;
-    }
-    for field in scene.fields {
-        checkpoint(cancelled)?;
-        let dst = subrect(area, size, field.bounds)?;
-        let field_size = SlideSize {
-            width_emu: field.bounds.width_emu,
-            height_emu: field.bounds.height_emu,
-        };
-        if let Some(fill) = &field.content.style.fill {
-            background(page, dst, field_size, fill, cancelled)?;
-        }
-        let mut canvas = GlyphCanvas::new(dst.width, dst.height, LIMIT)?;
-        let layout = eoc_render::layout_slide_text(fonts, &field.content)?;
-        canvas.slide_text(fonts, &field.content, layout, [0, 0, 0, 255])?;
-        let stride = dst.width as usize * 4;
-        for (y, row) in canvas.premultiplied_rgba().chunks_exact(stride).enumerate() {
-            if y.is_multiple_of(128) {
-                checkpoint(cancelled)?;
-            }
-            let at = ((dst.y as usize + y) * page.width as usize + dst.x as usize) * 4;
-            Kernels::active().blend(&mut page.rgba[at..at + stride], row);
-        }
-    }
-    let mut draws = Vec::new();
-    let mut roots = scene.roots.iter().peekable();
-    while roots.peek().is_some() {
-        checkpoint(cancelled)?;
-        while let Some(scene::Root::Drawing(id)) = roots.peek() {
-            draws.push(Draw::Drawing {
-                id: *id,
-                angle: 0,
-                rgba: [0, 0, 0, 255],
-            });
-            roots.next();
-        }
-        if !draws.is_empty() {
-            let list = DisplayList::with_fonts(scene.snapshot, 0, layout, viewport, &draws, fonts)?;
-            drawing_tiles(&list, page, area, cancelled)?;
-            draws.clear();
-        }
-        if let Some(scene::Root::Structured(index)) = roots.next() {
-            structure(page, area, size, &scene.items[*index], fonts, cancelled)?;
-        }
-    }
-    Ok(())
+    let lists = scene.lists(fonts, area, (&[], &BTreeSet::new()), cancelled)?;
+    scene.paint(&lists, fonts, page, (area, area), cancelled)
 }
 
 pub(super) fn render(

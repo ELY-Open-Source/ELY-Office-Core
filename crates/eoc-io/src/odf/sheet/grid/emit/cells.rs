@@ -3,23 +3,24 @@ use eoc_model::CellLook;
 use std::sync::Arc;
 use styles::{CellStyle, Writer};
 
-const DIRECT: u64 = 31;
+const DIRECT: u64 = 63;
 const NEW: u32 = 32;
 
-/// Packed old formats in the low half and new formats in the high half, with the look above bit 5.
+/// Packed old formats in the low half and new formats in the high half, with the look above bit 6.
 fn half(bits: u64, shift: u32) -> CellStyle {
     let n = (bits >> shift) as u32;
     CellStyle {
         wrap: n & 1 != 0,
         bold: n & 16 != 0,
         unlocked: n & 2 != 0,
+        concealed: n & 32 != 0,
         direction: match (n >> 2) & 3 {
             1 => CellDirection::RightToLeft,
             2 => CellDirection::TopToBottom,
             3 => CellDirection::BottomToTop,
             _ => CellDirection::LeftToRight,
         },
-        look: n >> 5,
+        look: n >> 6,
     }
 }
 
@@ -66,6 +67,7 @@ impl<'a> Cells<'a> {
         let unchanged = old.wrapped().eq(new.wrapped())
             && old.bold_ranges().eq(new.bold_ranges())
             && old.unlocked().eq(new.unlocked())
+            && old.concealed().eq(new.concealed())
             && old.directions().eq(new.directions())
             && old.looks().eq(new.looks());
         if unchanged && out.formats.is_empty() && out.bindings.is_empty() {
@@ -102,6 +104,9 @@ impl<'a> Cells<'a> {
             for (rows, cols) in grid.unlocked() {
                 mark(rows, cols, 2)?;
             }
+            for (rows, cols) in grid.concealed() {
+                mark(rows, cols, 32)?;
+            }
             for (rows, cols, direction) in grid.directions() {
                 let code = match direction {
                     CellDirection::LeftToRight => 0,
@@ -117,7 +122,7 @@ impl<'a> Cells<'a> {
                     None => {
                         out.looks.push(look.clone());
                         let id = out.looks.len() as u32;
-                        if id >= 1 << 27 {
+                        if id >= 1 << 26 {
                             return Err(Error::Limit);
                         }
                         known.insert(look.clone(), id);

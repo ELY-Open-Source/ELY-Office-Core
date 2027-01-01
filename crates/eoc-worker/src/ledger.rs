@@ -147,7 +147,7 @@ mod tests {
     use crate::wire::Op;
 
     fn write(number: u64, body: u8) -> Frame {
-        let mut frame = Frame::new(Op::InsertAtom, number, 5);
+        let mut frame = Frame::new(Op::Apply, number, 5);
         frame.session = 3;
         frame.document = 9;
         frame.payload = vec![body; 9];
@@ -187,7 +187,7 @@ mod tests {
         ));
         assert!(matches!(ledger.admit(write(5, 1)), Admission::New(_)));
         let mut other = write(5, 1);
-        other.op = Op::Undo;
+        other.op = Op::Play;
         for changed in [write(5, 2), other] {
             assert!(matches!(
                 ledger.admit(changed),

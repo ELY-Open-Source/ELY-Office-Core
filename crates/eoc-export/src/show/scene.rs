@@ -13,8 +13,35 @@ pub(crate) struct Scene {
     pub fields: Vec<Field>,
     pub roots: Vec<Root>,
     pub items: Vec<Item>,
+    pub read: Known,
     /// Text boxes whose text or frame leaves the box or the slide.
     pub overflows: Vec<ObjectId>,
+}
+
+/// What reading one text box, table or chart found.
+#[derive(Clone)]
+pub(crate) struct Read {
+    issues: Vec<FontIssue>,
+    cost: usize,
+    pub data: Option<(SlideRect, Arc<structured::Structured>)>,
+}
+
+impl Read {
+    /// Reports again what the first reading reported.
+    fn repeat(&self, issues: &mut Vec<FontIssue>, remaining: &mut usize) -> Result<()> {
+        charge(remaining, self.cost)?;
+        issues.extend_from_slice(&self.issues);
+        Ok(())
+    }
+}
+
+pub(crate) type Known = BTreeMap<ObjectId, Read>;
+
+pub(crate) enum Purpose<'a> {
+    /// Refuses text that a finished page cannot show completely.
+    Finished,
+    /// Accepts such text. These objects look as they did when they were read.
+    View(&'a Known),
 }
 
 pub(crate) struct Field {
@@ -43,7 +70,7 @@ pub(crate) enum Ink {
     Path(VectorPath),
     Connector([[f64; 2]; 2]),
     Picture,
-    Structured(Box<structured::Structured>),
+    Structured(Arc<structured::Structured>),
     Text { lines: Vec<Row> },
 }
 
@@ -263,18 +290,23 @@ fn text(
     Ok((lines, overflows))
 }
 
-/// `strict` refuses text that the file itself cuts off at its box.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn read(
     snapshot: &Snapshot,
     slide: SlideId,
-    strict: bool,
+    purpose: Purpose<'_>,
     layers: &[SlideObjectLayer],
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
     remaining: &mut usize,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Scene> {
+    let none = Known::new();
+    let (strict, known) = match purpose {
+        Purpose::Finished => (true, &none),
+        Purpose::View(known) => (false, known),
+    };
+    let mut read = Known::new();
     let model = snapshot.model();
     let background = model.slide_background(slide)?;
     match &background {
@@ -364,13 +396,30 @@ pub(super) fn read(
                 return Err(Error::UnsupportedObject(id));
             }
             charge(remaining, size_of::<Item>())?;
-            let data = structured::Structured::new(snapshot, id, fonts, issues, remaining)?;
+            let kept = known.get(&id).and_then(|old| {
+                let (_, data) = old.data.as_ref()?;
+                Some((old, Arc::clone(data)))
+            });
+            let (first, before) = (issues.len(), *remaining);
+            let data = if let Some((old, data)) = kept {
+                old.repeat(issues, remaining)?;
+                data
+            } else {
+                let data = structured::Structured::new(snapshot, id, fonts, issues, remaining)?;
+                Arc::new(data)
+            };
+            let found = Read {
+                issues: issues[first..].to_vec(),
+                cost: before - *remaining,
+                data: Some((bounds, Arc::clone(&data))),
+            };
+            read.insert(id, found);
             roots.push(Root::Structured(items.len()));
             items.push(Item {
                 id,
                 bounds,
                 style: DrawingStyle::default(),
-                ink: Ink::Structured(Box::new(data)),
+                ink: Ink::Structured(data),
                 link: model.slide_link(id)?,
             });
             continue;
@@ -460,7 +509,15 @@ pub(super) fn read(
                 item.ink = Ink::Path(path);
             }
             Shape::Picture(_) => item.ink = Ink::Picture,
+            Shape::TextBox(_) if known.contains_key(&id) => {
+                let old = &known[&id];
+                old.repeat(issues, remaining)?;
+                read.insert(id, old.clone());
+                // A view draws text from the display list.
+                item.ink = Ink::Text { lines: Vec::new() };
+            }
             Shape::TextBox(_) => {
+                let (first, before) = (issues.len(), *remaining);
                 let mut content = model.presented_box(id)?;
                 let frame = item.bounds;
                 content.width = frame.width_emu;
@@ -480,6 +537,12 @@ pub(super) fn read(
                     remaining,
                     cancelled,
                 )?;
+                let found = Read {
+                    issues: issues[first..].to_vec(),
+                    cost: before - *remaining,
+                    data: None,
+                };
+                read.insert(id, found);
                 item.ink = Ink::Text { lines };
                 let (width, height) = (item.bounds.width_emu, item.bounds.height_emu);
                 if (width, height) != (frame.width_emu, frame.height_emu) {
@@ -522,6 +585,7 @@ pub(super) fn read(
         fields,
         roots,
         items,
+        read,
         overflows: overflowing,
     })
 }

@@ -75,6 +75,7 @@ fn write_settings(out: &mut Writer, value: CalculationSettings) {
         value.force_full_calc,
         value.iterate,
         value.full_precision,
+        value.whole_characters,
         value.calc_id.is_some(),
     ] {
         out.byte(u8::from(flag));
@@ -105,6 +106,7 @@ fn read_settings(read: &mut Reader<'_>) -> Result<CalculationSettings> {
     let force_full_calc = read.flag()?;
     let iterate = read.flag()?;
     let full_precision = read.flag()?;
+    let whole_characters = read.flag()?;
     let has_id = read.flag()?;
     let calc_id = read.u32()?;
     let settings = CalculationSettings {
@@ -118,6 +120,7 @@ fn read_settings(read: &mut Reader<'_>) -> Result<CalculationSettings> {
         iterate_count: read.u32()?,
         iterate_delta: read.number()?,
         full_precision,
+        whole_characters,
     };
     settings.validate()?;
     Ok(settings)

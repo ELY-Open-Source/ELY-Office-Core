@@ -5,6 +5,7 @@ enum Attribute<'a> {
     Bold,
     Wrap,
     Unlocked,
+    Concealed,
     Direction(u8, u8),
     Number(&'a str),
     Look(&'a Arc<CellLook>),
@@ -15,6 +16,7 @@ struct Column<'a> {
     bold: bool,
     wrap: bool,
     unlocked: bool,
+    concealed: bool,
     direction: (u8, u8),
     code: Option<&'a str>,
     look: Option<&'a Arc<CellLook>>,
@@ -29,6 +31,7 @@ fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
         .chain(grid.bold_ranges().map(|(r, c)| (r, c, Attribute::Bold)))
         .chain(grid.wrapped().map(|(r, c)| (r, c, Attribute::Wrap)))
         .chain(grid.unlocked().map(|(r, c)| (r, c, Attribute::Unlocked)))
+        .chain(grid.concealed().map(|(r, c)| (r, c, Attribute::Concealed)))
         .chain(grid.directions().map(|(r, c, d)| {
             let (reading, rotation) = direction(d);
             (r, c, Attribute::Direction(reading, rotation))
@@ -57,6 +60,7 @@ fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
                         Attribute::Bold => column.bold = true,
                         Attribute::Wrap => column.wrap = true,
                         Attribute::Unlocked => column.unlocked = true,
+                        Attribute::Concealed => column.concealed = true,
                         Attribute::Direction(r, t) => column.direction = (r, t),
                         Attribute::Number(code) => column.code = Some(code),
                         Attribute::Look(look) => column.look = Some(look),
@@ -113,6 +117,9 @@ pub(super) fn changes(
         }
         if a.unlocked != b.unlocked {
             xf.locked = !b.unlocked
+        }
+        if a.concealed != b.concealed {
+            xf.concealed = b.concealed
         }
         if a.direction != b.direction {
             (xf.reading, xf.rotation) = b.direction

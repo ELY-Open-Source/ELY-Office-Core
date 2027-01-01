@@ -2,12 +2,15 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use eoc::Session;
 use eoc::model::{CalculatedValue as Value, CellAddress, CellValue, Document, ObjectId, Snapshot};
 use eoc::table::calculation::{Calculator, Command, Failure, Report};
 use eoc::table::edit::set_value;
 use eoc::table::eval::Context;
-use eoc::table::workbook::{add_sheet, new_workbook, rename_sheet};
+use eoc::table::format::Locale;
+use eoc::table::formula::{Notation, from_excel_formula};
+use eoc::table::workbook::{add_sheet, new_workbook, rename_sheet, table};
+use eoc::{SaveTarget, Session};
+use eoc_io::DocumentApp;
 
 const BLOCK: u32 = 8;
 /// Excel answered on the last day of 2026, and some texts name a day of the current year.
@@ -15,7 +18,7 @@ const NOW: f64 = 46_387.75;
 const EPOCH_1904: f64 = 1462.0;
 
 /// Where EOC keeps its own answer. These cases stay in the counts as mismatches.
-const DIFFERENT: [&str; 9] = [
+const DIFFERENT: [&str; 7] = [
     // Excel misses the 15th digit of a power. EOC shows the digits of exact arithmetic.
     "=-17.7943^2^-12&-2.5",
     "=-5.4&5.888565915*10^-11.9",
@@ -25,9 +28,6 @@ const DIFFERENT: [&str; 9] = [
     // Excel gives up, although a rate of -75.4 % brings the present value to zero.
     "=IRR({-673.6705,-301.8,115})",
     "=IRR({-673.6705,-301.8,115},0.1)",
-    // Excel refuses a range in EDATE only for the first of several results.
-    "=EDATE(D!N1:N8,{1,\"2\",TRUE,#N/A})",
-    "=EDATE({1,2;3,4},D!A1:A3)",
 ];
 
 /// Open differences, each with Excel's answer, ours and the reason. They count as mismatches.
@@ -77,6 +77,8 @@ struct Tally {
     total: usize,
     wrong: usize,
     unexpected: usize,
+    /// The largest relative distance from Excel among the single results that agree.
+    distance: f64,
 }
 
 fn position(reference: &str) -> (u32, u32) {
@@ -261,14 +263,16 @@ fn compare(snapshot: &Snapshot, sheet: ObjectId, case: &Case<'_>) -> Result<(), 
     Err(text)
 }
 
-fn calculate(doc: &Document, date1904: bool) -> Report {
+fn calculate(doc: &Document, date1904: bool, region: Option<Locale>) -> Report {
     let context = Context {
         now: NOW - if date1904 { EPOCH_1904 } else { 0.0 },
         seed: 57,
         cell_limit: 4 * 1024 * 1024,
     };
     let version = doc.snapshot().unwrap().version();
-    Calculator::default()
+    let mut calculator = Calculator::default();
+    calculator.locale_override = region;
+    calculator
         .calculate(doc, version, Command::Rebuild, context)
         .unwrap()
 }
@@ -284,8 +288,13 @@ fn unread(book: &Book<'_>) -> usize {
     count
 }
 
-fn check(book: &Book<'_>, doc: &Document, tally: &mut BTreeMap<String, Tally>) {
-    let report = calculate(doc, book.date1904);
+fn check(
+    book: &Book<'_>,
+    doc: &Document,
+    region: Option<Locale>,
+    tally: &mut BTreeMap<String, Tally>,
+) {
+    let report = calculate(doc, book.date1904, region);
     let model = report.snapshot.model();
     let sheets: BTreeMap<_, _> = model
         .order()
@@ -296,12 +305,12 @@ fn check(book: &Book<'_>, doc: &Document, tally: &mut BTreeMap<String, Tally>) {
         let sheet = sheets[case.sheet];
         let count = tally.entry(case.function.to_owned()).or_default();
         count.total += 1;
+        let at = CellAddress {
+            table: sheet,
+            row: case.row,
+            column: case.column,
+        };
         if let Err(actual) = compare(&report.snapshot, sheet, case) {
-            let at = CellAddress {
-                table: sheet,
-                row: case.row,
-                column: case.column,
-            };
             let failed: Option<&Failure> = report.failures.get(&at);
             let actual = failed.map_or(actual, |f| format!("x:{f:?}"));
             count.wrong += 1;
@@ -314,6 +323,12 @@ fn check(book: &Book<'_>, doc: &Document, tally: &mut BTreeMap<String, Tally>) {
                 case.formula,
                 case.answer.join("\t")
             );
+        } else if let Some(&Value::Number(ours)) = report.snapshot.confirmed_result(at)
+            && let Some(excel) = case.answer[0].strip_prefix("n:")
+            && let Ok(excel) = excel.parse::<f64>()
+            && excel != 0.0
+        {
+            count.distance = count.distance.max(((ours - excel) / excel).abs());
         }
     }
 }
@@ -322,7 +337,10 @@ fn summary(tally: &BTreeMap<String, Tally>) -> usize {
     let total: usize = tally.values().map(|t| t.total).sum();
     let wrong: usize = tally.values().map(|t| t.wrong).sum();
     for (name, count) in tally {
-        println!("count\t{name}\t{}\t{}", count.total, count.wrong);
+        println!(
+            "count\t{name}\t{}\t{}\t{:.1e}",
+            count.total, count.wrong, count.distance
+        );
     }
     println!("total\t{total}\t{wrong}");
     tally.values().map(|t| t.unexpected).sum()
@@ -346,12 +364,77 @@ fn formulas_typed_into_a_new_workbook_give_the_answers_of_excel() {
     for path in answers(&directory) {
         let source = std::fs::read_to_string(path).unwrap();
         let book = read(&source);
-        check(&book, &enter(&book), &mut tally);
+        check(&book, &enter(&book), None, &mut tally);
     }
     assert!(tally.values().map(|t| t.total).sum::<usize>() >= 100_000);
     assert_eq!(summary(&tally), 0);
 }
 
+/// The groups that take numbers, and how each region writes the texts in them.
+const NUMERIC: [&str; 7] = [
+    "combinatorics",
+    "distributions",
+    "pairs",
+    "regression",
+    "rounding",
+    "samples",
+    "trigonometry",
+];
+const WRITTEN: [(&str, &str, &str); 9] = [
+    ("2.50", "2,50", "2.50"),
+    ("$5", "5 €", "¥5"),
+    ("1,234", "1.234", "1,234"),
+    ("1/2/2021", "2.1.2021", "2021年1月2日"),
+    ("Jan 5, 2021", "5. Januar 2021", "2021年1月5日"),
+    ("6:00 PM", "18:00", "下午 6:00"),
+    ("2/29/1900", "29.2.1900", "1900年2月29日"),
+    ("31/12/2020", "31.31.2020", "2020年31月31日"),
+    ("1-Mar-21", "1.3.21", "2021/3/1"),
+];
+
+/// Answers from Excel with the texts of their cells and formulas written as in another region.
+fn rewritten(source: &str, region: Locale) -> String {
+    let german = region == Locale::DeDe;
+    let mut output = String::new();
+    for line in source.lines() {
+        let mut line = line.to_owned();
+        for &(english, de, zh) in &WRITTEN {
+            let local = if german { de } else { zh };
+            if line.starts_with("input\t") && line.ends_with(&format!("\tt:{english}")) {
+                line.truncate(line.len() - english.len());
+                line.push_str(local);
+                break;
+            }
+            line = line.replace(&format!("\"{english}\""), &format!("\"{local}\""));
+        }
+        output.push_str(&line);
+        output.push('\n');
+    }
+    output
+}
+
+/// Excel answered in English. The same numbers written in another region must give the same results.
+#[test]
+fn numeric_functions_read_texts_and_formulas_of_other_regions() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/excel");
+    for region in [Locale::DeDe, Locale::ZhCn] {
+        let notation = Notation::of(region);
+        let mut tally = BTreeMap::new();
+        for name in NUMERIC {
+            let source =
+                std::fs::read_to_string(directory.join(format!("{name}-1900.tsv"))).unwrap();
+            let source = rewritten(&source, region);
+            let book = read(&source);
+            for case in &book.cases {
+                let shown = notation.show(case.formula).unwrap();
+                assert_eq!(notation.read(&shown).as_deref(), Ok(case.formula));
+            }
+            check(&book, &enter(&book), Some(region), &mut tally);
+        }
+        assert!(tally.values().map(|t| t.total).sum::<usize>() >= 30_000);
+        assert_eq!(summary(&tally), 0, "{region:?}");
+    }
+}
 #[test]
 #[ignore = "needs every answer from bench/office/excel_answers.py in EOC_EXCEL_ANSWERS"]
 fn workbooks_calculated_by_excel_give_the_same_answers() {
@@ -364,7 +447,140 @@ fn workbooks_calculated_by_excel_give_the_same_answers() {
         let mut session = Session::default();
         let bytes = std::fs::read(path.with_extension("xlsx")).unwrap();
         let id = session.open_bytes(&bytes).unwrap();
-        check(&book, session.document(id).unwrap(), &mut tally);
+        check(&book, session.document(id).unwrap(), None, &mut tally);
     }
     assert_eq!(summary(&tally), 0);
+}
+
+/// Lines of sheet, row, column and content, as excel_read.ps1 writes them.
+fn lines(path: &Path) -> Vec<(String, u32, u32, String)> {
+    let source = std::fs::read_to_string(path).unwrap();
+    source
+        .lines()
+        .map(|line| {
+            let fields: Vec<_> = line.splitn(4, '\t').collect();
+            let place = |text: &str| text.parse::<u32>().unwrap() - 1;
+            let (row, column) = (place(fields[1]), place(fields[2]));
+            (fields[0].to_owned(), row, column, fields[3].to_owned())
+        })
+        .collect()
+}
+
+fn typed(
+    values: &[(String, u32, u32, String)],
+    formulas: &[(String, u32, u32, String)],
+) -> Vec<u8> {
+    let mut session = Session::default();
+    let id = session.create(DocumentApp::Table.default_format()).unwrap();
+    let doc = session.document(id).unwrap();
+    doc.edit(doc.snapshot().unwrap().version(), |tx| {
+        let first = tx.model().order()[0];
+        rename_sheet(tx, first, "Sheet1")?;
+        let data = add_sheet(tx, "D")?;
+        let at = |sheet: &str, row, column| CellAddress {
+            table: if sheet == "D" { data } else { first },
+            row,
+            column,
+        };
+        let entered = |line: &&(String, u32, u32, String)| line.0 == "D" || line.2 == 0;
+        for (sheet, row, column, value) in values.iter().filter(entered) {
+            set_value(tx, at(sheet, *row, *column), input(value))?;
+        }
+        for (sheet, row, column, formula) in formulas {
+            let value = CellValue::Formula(unescape(formula));
+            set_value(tx, at(sheet, *row, *column), value)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let report = calculate(doc, false, None);
+    session
+        .encode(&report.snapshot, SaveTarget::NewFile)
+        .unwrap()
+}
+
+/// Functions EOC still leaves uncalculated.
+const PENDING: [&str; 4] = [
+    "FORECAST.ETS",
+    "FORECAST.ETS.CONFINT",
+    "FORECAST.ETS.SEASONALITY",
+    "FORECAST.ETS.STAT",
+];
+
+/// Opens a workbook, compares formulas and results, and returns what EOC saves together with the number of differences.
+fn examine(
+    name: &str,
+    bytes: &[u8],
+    values: &[(String, u32, u32, String)],
+    formulas: &[(String, u32, u32, String)],
+) -> (Vec<u8>, usize) {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes).unwrap();
+    let report = calculate(session.document(id).unwrap(), false, None);
+    let model = report.snapshot.model();
+    let find = |sheet: &str| {
+        let named = |id: &&ObjectId| model.sheet(**id).unwrap().name == sheet;
+        *model.order().iter().find(named).unwrap()
+    };
+    let mut wrong = 0;
+    for (sheet, row, column, formula) in formulas {
+        let found = table(model, find(sheet)).unwrap().formula(*row, *column);
+        let shown = found.map(|source| from_excel_formula(source).unwrap());
+        if shown.as_deref() != Some(&*unescape(formula)) {
+            println!("formula\t{name}\t{row}\t{formula}\t=>\t{found:?}");
+            wrong += 1;
+        }
+    }
+    for (sheet, row, column, value) in values.iter().filter(|line| line.0 == "Sheet1") {
+        let at = CellAddress {
+            table: find(sheet),
+            row: *row,
+            column: *column,
+        };
+        let found = report.snapshot.confirmed_result(at);
+        let label = table(model, at.table).unwrap().cell(*row, *column);
+        let label = label.is_some_and(|cell| value.strip_prefix("t:") == Some(&cell.text));
+        match report.failures.get(&at) {
+            Some(Failure::Unsupported(function)) if PENDING.contains(&&**function) => {
+                println!("pending\t{name}\t{function}");
+            }
+            None if label || agrees(value, found) => {}
+            failed => {
+                println!("value\t{name}\t{row}\t{column}\t{value}\t=>\t{found:?}\t{failed:?}");
+                wrong += 1;
+            }
+        }
+    }
+    (
+        session
+            .encode(&report.snapshot, SaveTarget::NewFile)
+            .unwrap(),
+        wrong,
+    )
+}
+
+#[test]
+#[ignore = "needs workbooks written by Excel and read by bench/office/excel_read.ps1 in EOC_EXCEL_BOOKS"]
+fn workbooks_written_by_excel_keep_their_functions_and_results() {
+    let directory = PathBuf::from(std::env::var_os("EOC_EXCEL_BOOKS").unwrap());
+    let mut wrong = 0;
+    for path in answers(&directory) {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let Some(name) = name.strip_suffix(".after.tsv") else {
+            continue;
+        };
+        let (values, formulas) = (
+            lines(&path),
+            lines(&directory.join(format!("{name}.formulas.tsv"))),
+        );
+        let source = std::fs::read(directory.join(format!("{name}.xlsx"))).unwrap();
+        for (way, bytes) in [("opened", source), ("typed", typed(&values, &formulas))] {
+            let (saved, first) = examine(&format!("{name} {way}"), &bytes, &values, &formulas);
+            let (_, second) = examine(&format!("{name} {way} saved"), &saved, &values, &formulas);
+            std::fs::write(directory.join(format!("{name}.{way}.xlsx")), saved).unwrap();
+            println!("book\t{name}\t{way}\t{}\t{first}\t{second}", formulas.len());
+            wrong += first + second;
+        }
+    }
+    assert_eq!(wrong, 0);
 }

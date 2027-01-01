@@ -4,8 +4,8 @@ use eoc_table::{
     edit::set_value,
     eval::Context,
     formula::{
-        ErrorKind, ExpressionKind as Expr, Unary, from_open_formula, parse, shift,
-        to_excel_formula, to_open_formula,
+        ErrorKind, ExpressionKind as Expr, Unary, from_excel_formula, from_open_formula, parse,
+        shift, to_excel_formula, to_open_formula,
     },
     workbook::new_workbook,
 };
@@ -61,6 +61,29 @@ fn explicit_symbols_use_storage_calls_without_rewriting_syntax_inside_other_toke
     ] {
         assert_eq!(to_excel_formula(a1).unwrap(), stored, "{a1}");
         assert_eq!(to_excel_formula(stored).unwrap(), stored);
+        // Excel groups a union and shows the symbol of a storage call typed by hand.
+        let shown = a1
+            .replace("_XLFN.AnchorArray(A1)", "A1#")
+            .replace("@A1,B1", "@(A1,B1)");
+        assert_eq!(from_excel_formula(stored).unwrap(), shown);
+        assert_eq!(from_excel_formula(&shown).unwrap(), shown);
+    }
+    for (stored, shown) in [
+        (
+            "=_xlfn.STDEV.S(A1:A3)+_xlfn.NOVEL(1)",
+            "=STDEV.S(A1:A3)+_xlfn.NOVEL(1)",
+        ),
+        (
+            "{=SUM(_xlfn.NORM.S.DIST(A1:A3,TRUE))}",
+            "{=SUM(NORM.S.DIST(A1:A3,TRUE))}",
+        ),
+        (
+            r#"=_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)(4)&"_xlfn.STDEV.S(""#,
+            r#"=LAMBDA(x,x*2)(4)&"_xlfn.STDEV.S(""#,
+        ),
+        ("=_xlfn.SINGLE(A1+1)*_xlfn.SINGLE(A1%)", "=@(A1+1)*@(A1%)"),
+    ] {
+        assert_eq!(from_excel_formula(stored).unwrap(), shown);
     }
 }
 

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::{
-    Capability, CellAddress, ChangeSet, DiagnosticKind, Model, ModelError, Object, ObjectId,
-    Transaction, valid_sheet_name,
+    CalculatedValue, Capability, CellAddress, ChangeSet, DiagnosticKind, Model, ModelError, Object,
+    ObjectId, Transaction, valid_sheet_name,
 };
 
 pub const WORKSHEET_ROWS: u32 = 1_048_576;
@@ -51,11 +51,16 @@ pub(super) struct Workbook {
     names: OrdMap<(Option<ObjectId>, String), DefinedName>,
     hidden_names: perennial::OrdSet<(Option<ObjectId>, String)>,
     pub(super) links: OrdMap<String, String>,
+    linked: OrdMap<String, LinkedCells>,
 }
+
+/// Cells of another workbook by sheet name, as a formula here last read them.
+pub type LinkedCells = Arc<BTreeMap<String, BTreeMap<(u32, u32), CalculatedValue>>>;
 
 impl Workbook {
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), ModelError> {
-        if self.sheets.is_empty() {
+        let first = self.sheets.is_empty();
+        if first {
             self.settings = other.settings;
         } else if !other.sheets.is_empty() && self.settings != other.settings {
             return Err(ModelError::InvalidCalculationSettings);
@@ -74,10 +79,14 @@ impl Workbook {
                 self.hidden_names.insert(key.clone());
             }
         }
-        for (key, link) in &other.links {
+        // Every batch of sheets knows all links of the file, which the first one has stored.
+        for (key, link) in other.links.iter().filter(|_| first) {
             if self.links.insert(key.clone(), link.clone()).is_some() {
                 return Err(ModelError::NameConflict);
             }
+        }
+        for (key, cells) in &other.linked {
+            self.linked.insert(key.clone(), cells.clone());
         }
         Ok(())
     }
@@ -361,9 +370,26 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
-        self.workbook
-            .links
-            .insert(name.to_uppercase(), target.to_owned());
+        let key = name.to_uppercase();
+        let previous = self.workbook.links.insert(key.clone(), target.to_owned());
+        if previous.is_some_and(|previous| previous != target) {
+            self.workbook.linked.remove(&key);
+        }
+        Ok(())
+    }
+
+    /// What is known of the workbook behind a link. Other programs show it until they update the
+    /// link, and calculations here do not read it.
+    pub fn linked_cells(&self, name: &str) -> Option<&LinkedCells> {
+        self.workbook.linked.get(&name.to_uppercase())
+    }
+
+    pub fn set_linked_cells(&mut self, name: &str, cells: LinkedCells) -> Result<(), ModelError> {
+        let key = name.to_uppercase();
+        if !self.workbook.links.contains_key(&key) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.workbook.linked.insert(key, cells);
         Ok(())
     }
 
@@ -378,6 +404,14 @@ impl Model {
             return Err(denied(cell.table));
         }
         Ok(())
+    }
+
+    /// Whether a protected sheet keeps the formula of this cell from the user.
+    pub fn conceals_formula(&self, cell: CellAddress) -> bool {
+        let sheet = self.sheet(cell.table);
+        sheet.is_some_and(|sheet| sheet.protection != SheetProtection::None)
+            && matches!(self.object(cell.table), Ok(Object::Table(table))
+                if table.grid().is_some_and(|grid| grid.is_concealed(cell.row, cell.column)))
     }
 
     pub(super) fn check_locked_cell(&self, cell: CellAddress) -> Result<(), ModelError> {
@@ -517,7 +551,12 @@ impl Transaction<'_> {
         self.0.set_workbook_link(name, target)
     }
 
+    pub fn set_linked_cells(&mut self, name: &str, cells: LinkedCells) -> Result<(), ModelError> {
+        self.0.set_linked_cells(name, cells)
+    }
+
     pub fn remove_workbook_link(&mut self, name: &str) -> Result<String, ModelError> {
+        self.0.workbook.linked.remove(&name.to_uppercase());
         self.0
             .workbook
             .links

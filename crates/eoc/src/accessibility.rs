@@ -305,7 +305,11 @@ impl Reader<'_> {
                     .confirmed_result(at)
                     .cloned()
                     .map(CellValue::Calculated)
-                    .or_else(|| model.formula_cache(at).cloned().map(CellValue::Cached));
+                    .or_else(|| {
+                        let stored = model.formula_cache(at)?;
+                        let left = matches!(self.snapshot.checked_result(at), Ok(None));
+                        (!left).then(|| CellValue::Cached(stored.clone()))
+                    });
                 nodes.push(cell);
             }
         }

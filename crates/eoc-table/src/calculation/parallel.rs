@@ -139,6 +139,7 @@ impl Round<'_> {
                     }
                 }
             }
+            self.report(self.evaluated.len());
             ready.clear();
             std::mem::swap(&mut ready, &mut next);
         }

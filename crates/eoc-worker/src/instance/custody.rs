@@ -31,9 +31,10 @@ use eoc::{
 use super::{Binding, Instance, Interruption, Record, SessionKey};
 use crate::client::background;
 use crate::persist::Stored;
+use crate::process::model_error;
 use crate::{
-    DocumentApp, DocumentHandle, DocumentState, Error, ErrorCode, Failure, FileStatus, IdlePool,
-    PlayCommand, PlaybackState, Resumed, SessionHandle, Worker,
+    DocumentApp, DocumentHandle, Error, ErrorCode, Failure, FileStatus, PlayCommand, PlaybackState,
+    Resumed, SessionHandle, Worker,
 };
 
 /// How long recovery waits for a commit that is still running before it asks the host to retry.
@@ -55,8 +56,6 @@ pub enum KeepError {
     Recovery(recovery::Error),
     Schedule(AutosaveError),
     Io(io::ErrorKind),
-    /// This instance keeps no files, or the document was opened without one.
-    NotKept,
     /// An earlier save of this document has no known result yet.
     Unsettled(OperationId),
     /// The result belongs to another save.
@@ -90,7 +89,7 @@ impl From<io::Error> for KeepError {
 
 impl From<ModelError> for KeepError {
     fn from(error: ModelError) -> Self {
-        Self::Worker(crate::model_error(error))
+        Self::Worker(model_error(error))
     }
 }
 
@@ -130,7 +129,6 @@ impl From<KeepError> for Error {
                 Self::Corrupt
             }
             KeepError::Io(kind) | KeepError::Target(TargetError::Io(kind)) => Self::Io(kind.into()),
-            KeepError::NotKept => Self::Unsupported,
             other => {
                 eprintln!("stage=custody error={other:?}");
                 Self::InternalError
@@ -354,6 +352,10 @@ impl Kept {
         )
     }
 
+    pub(super) fn branch(&self) -> BranchId {
+        self.log.branch()
+    }
+
     pub(super) fn awaits_result(&self) -> bool {
         self.saving.as_ref().is_some_and(|saving| !saving.unknown)
     }
@@ -446,42 +448,21 @@ impl Lost {
 
 impl Record {
     fn keeping(binding: Binding, kept: Kept) -> Self {
-        let mut record = Self {
+        Self {
             binding: Some(binding),
-            recovery: Some(kept.log.branch()),
-            ..Self::default()
-        };
-        record.checkpoint.revision = kept.status.revision;
-        record.kept = Some(Box::new(kept));
-        record
+            revision: kept.status.revision,
+            interruption: Interruption::None,
+            kept: Box::new(kept),
+        }
     }
 }
 
-fn kept(record: &mut Record) -> Result<&mut Kept, KeepError> {
-    record.kept.as_deref_mut().ok_or(KeepError::NotKept)
-}
-
-impl<'a> Instance<'a> {
-    /// Start an instance that keeps the files and recovery points of its documents.
-    pub fn start_keeping(
-        pool: &'a IdlePool,
-        app: DocumentApp,
-        custody: Custody,
-    ) -> Result<Self, Error> {
-        let mut instance = Self::start(pool, app)?;
-        instance.custody = Some(custody);
-        Ok(instance)
-    }
-
-    fn custody(&self) -> Result<Custody, KeepError> {
-        self.custody.clone().ok_or(KeepError::NotKept)
-    }
-
+impl Instance<'_> {
     fn owner(&self, target: &FileTarget) -> Option<SessionKey> {
         self.sessions
             .iter()
             .find(|(_, record)| {
-                let file = record.kept.as_ref().and_then(|kept| kept.file.as_ref());
+                let file = record.kept.file.as_ref();
                 file.is_some_and(|file| file.target.identity == target.identity)
             })
             .map(|(&key, _)| key)
@@ -539,7 +520,7 @@ impl<'a> Instance<'a> {
         credential: Option<Arc<Credential>>,
         now_ms: u64,
     ) -> Result<SessionKey, KeepError> {
-        let custody = self.custody()?;
+        let custody = self.custody.clone();
         let app = self.app;
         let number = self.opened.checked_add(1).ok_or(Error::ResourceLimit)?;
         let worker = self.ensure_worker()?;
@@ -565,7 +546,8 @@ impl<'a> Instance<'a> {
     }
 
     fn keeping(&mut self, key: SessionKey) -> Result<&mut Kept, KeepError> {
-        kept(self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?)
+        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
+        Ok(&mut record.kept)
     }
 
     /// Read the state of a document's file as the host shows it.
@@ -577,7 +559,7 @@ impl<'a> Instance<'a> {
     /// The path a document is saved to. A recovered copy has none.
     pub fn file_path(&self, key: SessionKey) -> Result<Option<&Path>, KeepError> {
         let record = self.record(key)?;
-        let kept = record.kept.as_ref().ok_or(KeepError::NotKept)?;
+        let kept = &record.kept;
         Ok(kept.file.as_ref().map(|file| file.path.as_path()))
     }
 
@@ -588,13 +570,13 @@ impl<'a> Instance<'a> {
     /// The operation of a save whose result is not known, for the host's own records.
     pub fn open_operation(&self, key: SessionKey) -> Result<Option<OperationId>, KeepError> {
         let record = self.record(key)?;
-        let kept = record.kept.as_ref().ok_or(KeepError::NotKept)?;
+        let kept = &record.kept;
         Ok(kept.saving.as_ref().map(|saving| saving.operation))
     }
 
     pub fn recovered(&self, key: SessionKey) -> Result<Option<&Recovered>, KeepError> {
         let record = self.record(key)?;
-        let kept = record.kept.as_ref().ok_or(KeepError::NotKept)?;
+        let kept = &record.kept;
         Ok(kept.recovered.as_ref())
     }
 
@@ -607,20 +589,22 @@ impl<'a> Instance<'a> {
         self.detect_exit()?;
         let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
         let binding = record.binding.ok_or(Error::InvalidHandle)?;
-        let kept = kept(record)?;
+        let kept = &mut *record.kept;
         let worker = self.worker.as_mut().ok_or(Error::InvalidHandle)?;
         let result = run(worker, binding, kept);
         let confirmed = kept.status.revision;
-        record.checkpoint.revision = record.checkpoint.revision.max(confirmed);
+        record.revision = record.revision.max(confirmed);
         if worker.exited()? {
-            self.invalidate(result.is_err().then_some(key), None);
+            let unknown = matches!(&result, Err(KeepError::Refused(failure))
+                if failure.code == ErrorCode::CommitUnknown);
+            self.invalidate(result.is_err().then_some(key), unknown);
         }
         result
     }
 
     /// Edit a kept document or one of its views. A lost worker answers with `CommitUnknown`.
     pub fn apply(&mut self, key: SessionKey, request: &Request) -> Result<Update, KeepError> {
-        let before = self.record(key)?.checkpoint.revision;
+        let before = self.record(key)?.revision;
         let update = self.with_worker(key, |worker, binding, kept| {
             let update = worker.apply(binding.session, binding.document, request)?;
             kept.status.revision = update.version.revision;
@@ -653,13 +637,6 @@ impl<'a> Instance<'a> {
             let (session, document) = (binding.session, binding.document);
             Ok(worker.play(session, document, revision, now_ms, command)?)
         })
-    }
-
-    /// The last revision of a kept document that its worker confirmed.
-    pub fn revision(&self, key: SessionKey) -> Result<u64, KeepError> {
-        let record = self.record(key)?;
-        record.kept.as_ref().ok_or(KeepError::NotKept)?;
-        Ok(record.checkpoint.revision)
     }
 
     fn refresh(&mut self, key: SessionKey) -> Result<FileStatus, KeepError> {
@@ -792,7 +769,7 @@ impl<'a> Instance<'a> {
     pub fn settle(&mut self, key: SessionKey) -> Result<Settlement, KeepError> {
         self.detect_exit()?;
         self.collect_save(key, false, None)?;
-        let storage = self.custody()?.storage;
+        let storage = self.custody.storage.clone();
         let kept = self.keeping(key)?;
         let Some(saving) = &kept.saving else {
             return Ok(Settlement::NotCommitted);
@@ -832,8 +809,8 @@ impl<'a> Instance<'a> {
 
     /// The order matters: once the log holds the result, the commit record is no longer needed.
     fn committed(&mut self, key: SessionKey, file: OwnFile) -> Result<Saved, KeepError> {
-        let storage = self.custody()?.storage;
-        let confirmed = self.record(key)?.checkpoint.revision;
+        let storage = self.custody.storage.clone();
+        let confirmed = self.record(key)?.revision;
         let kept = self.keeping(key)?;
         let saving = kept.saving.take().ok_or(KeepError::UnknownSave)?;
         kept.file = Some(file);
@@ -899,7 +876,7 @@ impl<'a> Instance<'a> {
         purpose: Purpose,
         target: Target,
     ) -> Result<Saved, KeepError> {
-        let storage = self.custody()?.storage;
+        let storage = self.custody.storage.clone();
         let Some(write) = self.prepare_save(key, purpose, target)? else {
             return self.saved(key);
         };
@@ -924,10 +901,7 @@ impl<'a> Instance<'a> {
     /// and trouble with one document does not stop the others.
     pub fn poll(&mut self, clocks: &Clocks) -> Result<Vec<(SessionKey, KeptEvent)>, Error> {
         self.detect_exit()?;
-        let keys: Vec<_> = (self.sessions.iter())
-            .filter(|(_, record)| record.kept.is_some())
-            .map(|(&key, _)| key)
-            .collect();
+        let keys: Vec<_> = self.sessions.keys().copied().collect();
         for key in keys {
             let polled = self
                 .collect(key, false, Some(clocks))
@@ -954,9 +928,38 @@ impl<'a> Instance<'a> {
         Ok(std::mem::take(&mut self.events))
     }
 
+    /// Write a recovery point of one document now and wait for it. Nothing is written when a point or
+    /// the file holds its content already.
+    pub fn write_point(&mut self, key: SessionKey, clocks: &Clocks) -> Result<(), KeepError> {
+        self.detect_exit()?;
+        if self.record(key)?.binding.is_none() {
+            return Err(Error::InvalidHandle.into());
+        }
+        self.collect(key, true, Some(clocks))?;
+        let earlier = self.events.len();
+        self.keeping(key)?.schedule.hasten_recovery(true);
+        let polled = self.poll_one(key, clocks);
+        self.keeping(key)?.schedule.hasten_recovery(false);
+        polled?;
+        while self.keeping(key)?.point.is_some() {
+            self.collect(key, true, Some(clocks))?;
+        }
+        let point = |event: &(SessionKey, KeptEvent)| matches!(event.1, KeptEvent::Point(_));
+        let found = self.events[earlier..].iter().position(point);
+        if let Some(at) = found
+            && let KeptEvent::Point(result) = self.events.remove(earlier + at).1
+        {
+            return result.map(drop);
+        }
+        match self.keeping(key)?.schedule.status().unprotected_since {
+            None => Ok(()),
+            Some(_) => Err(Error::ProtectionUnavailable.into()),
+        }
+    }
+
     fn is_working(&self, key: SessionKey) -> bool {
-        let kept = self.sessions.get(&key).and_then(|r| r.kept.as_ref());
-        kept.is_some_and(|kept| kept.point.is_some() || kept.save.is_some())
+        let record = self.sessions.get(&key);
+        record.is_some_and(|record| record.kept.point.is_some() || record.kept.save.is_some())
     }
 
     /// A commit always ends with a result, so nothing that depends on it goes on before.
@@ -1012,7 +1015,7 @@ impl<'a> Instance<'a> {
         request: DueRequest,
         clocks: &Clocks,
     ) -> Result<(), KeepError> {
-        let scheduler = self.custody()?.scheduler;
+        let scheduler = self.custody.scheduler.clone();
         let clocks = clocks.clone();
         self.with_worker(key, |worker, binding, kept| {
             let capture = kept.captures + 1;
@@ -1057,7 +1060,7 @@ impl<'a> Instance<'a> {
     fn start_save(&mut self, key: SessionKey, request: RequestId) -> Result<bool, KeepError> {
         let Custody {
             storage, scheduler, ..
-        } = self.custody()?;
+        } = self.custody.clone();
         let path = self.file_path(key)?.map(Path::to_path_buf);
         let path = path.ok_or(SaveError::File(FileError::NeedsNewFile))?;
         let target = Target::existing(&path)?;
@@ -1139,9 +1142,7 @@ impl<'a> Instance<'a> {
         wait: bool,
         clocks: Option<&Clocks>,
     ) -> Result<(), KeepError> {
-        let Some(kept) = self.sessions.get_mut(&key).and_then(|r| r.kept.as_mut()) else {
-            return Ok(());
-        };
+        let kept = self.keeping(key)?;
         let ended = |job: &mut SaveJob| wait || job.task.status().state.is_final();
         let Some(job) = kept.save.take_if(ended) else {
             return Ok(());
@@ -1209,7 +1210,7 @@ impl<'a> Instance<'a> {
     pub fn next_due_ms(&self) -> Option<u64> {
         (self.sessions.values())
             .filter_map(|record| {
-                let kept = record.kept.as_ref()?;
+                let kept = &record.kept;
                 let working = kept.point.is_some() || kept.save.is_some();
                 let soon = working.then(|| kept.schedule.now_ms() + WORK_POLL_MS);
                 let due = (record.binding.is_some()).then(|| kept.schedule.next_due_ms());
@@ -1242,12 +1243,12 @@ impl<'a> Instance<'a> {
         &mut self,
         key: SessionKey,
         session: SessionHandle,
-    ) -> Result<(Binding, DocumentState), KeepError> {
+    ) -> Result<Binding, KeepError> {
         self.settle_lost(key)?;
         if self.listed.is_none() {
-            self.listed = Some(self.custody()?.store.branches()?);
+            self.listed = Some(self.custody.store.branches()?);
         }
-        let last_revision = self.record(key)?.checkpoint.revision;
+        let last_revision = self.record(key)?.revision;
         let kept = self.keeping(key)?;
         // A second attempt finds the log released by the first one.
         match kept.log.release() {
@@ -1276,17 +1277,10 @@ impl<'a> Instance<'a> {
         let (binding, kept) = self
             .reopen(session, lost)?
             .ok_or(recovery::Error::NothingToRecover)?;
-        let state = DocumentState {
-            revision: kept.status.revision,
-            count: usize::try_from(kept.status.objects).map_err(|_| Error::Corrupt)?,
-            last: None,
-        };
         let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
-        record.checkpoint.revision = state.revision;
-        record.recovery = Some(kept.log.branch());
-        record.committed = None;
-        record.kept = Some(Box::new(kept));
-        Ok((binding, state))
+        record.revision = kept.status.revision;
+        *record.kept = kept;
+        Ok(binding)
     }
 
     /// `None` when the lost host had saved everything, so that there is nothing to show again.
@@ -1295,7 +1289,7 @@ impl<'a> Instance<'a> {
         session: SessionHandle,
         lost: Lost,
     ) -> Result<Option<(Binding, Kept)>, KeepError> {
-        let custody = self.custody()?;
+        let custody = self.custody.clone();
         let evidence = Evidence {
             last_revision: lost.last_revision,
             outcome: &|operation| custody.storage.resolution(operation),
@@ -1393,7 +1387,7 @@ impl<'a> Instance<'a> {
     /// credential and is taken over with `recover_branch`.
     pub fn recover_lost(&mut self, now_ms: u64) -> Result<Vec<LostBranch>, KeepError> {
         self.detect_exit()?;
-        let custody = self.custody()?;
+        let custody = self.custody.clone();
         let settled = custody.storage.resolve()?;
         let listed = custody.store.branches()?;
         let lost: Vec<_> = (listed.iter())
@@ -1420,7 +1414,7 @@ impl<'a> Instance<'a> {
         now_ms: u64,
     ) -> Result<Option<SessionKey>, KeepError> {
         self.detect_exit()?;
-        let custody = self.custody()?;
+        let custody = self.custody.clone();
         let settled = custody.storage.resolve()?;
         let listed = custody.store.branches()?;
         let lost = (listed.iter())
@@ -1438,7 +1432,7 @@ impl<'a> Instance<'a> {
 
     /// Drop the records of finished commits, except those an undecided branch still depends on.
     fn forget_records(&self, settled: Vec<Lookup>) -> Result<(), KeepError> {
-        let custody = self.custody()?;
+        let custody = self.custody.clone();
         let branches = custody.store.branches()?;
         if (branches.iter()).any(|branch| matches!(branch.state, BranchState::Faulty(_))) {
             return Ok(());
@@ -1460,7 +1454,7 @@ impl<'a> Instance<'a> {
         let session = self.ensure_worker()?.open_session()?;
         let result = self.reopen(session, lost);
         if self.worker.as_mut().map(|w| w.exited()).transpose()? == Some(true) {
-            self.invalidate(None, None);
+            self.invalidate(None, false);
         }
         let (binding, kept) = match result {
             Ok(Some(opened)) => opened,
@@ -1498,7 +1492,7 @@ impl<'a> Instance<'a> {
     }
 
     /// Close a document and give up what is not saved, on the user's explicit decision.
-    pub fn discard(&mut self, key: SessionKey) -> Result<Vec<super::Ticket>, KeepError> {
+    pub fn discard(&mut self, key: SessionKey) -> Result<(), KeepError> {
         self.detect_exit()?;
         self.close_kept(key, true)?;
         Ok(self.release(key)?)

@@ -6,7 +6,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eoc::FileFormat;
-use eoc::model::tasks::{self, blocking};
+use eoc::desk::{Request, Update};
+use eoc::model::tasks::{self, TaskProgress, blocking};
 
 use eoc::Credential;
 
@@ -21,9 +22,8 @@ use crate::resident::Opening;
 use crate::resources::ResourceRef;
 use crate::wire::{Class, Frame, Lane, MAX_FRAME_BYTES, Op, Status, take};
 use crate::{
-    Checkpoint, Command, Delivery, DocumentState, Error, Failure, FrameInfo, FrameUpdate,
-    Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS, MAX_RESOURCE_BYTES, PlaybackState, Quota,
-    SessionSnapshot, Start, Subject, Surface, ViewRequest, launch, typed,
+    Delivery, Error, Failure, FrameInfo, FrameUpdate, Handshake, MAX_RESOURCE_BYTES, PlaybackState,
+    Quota, SessionSnapshot, Start, Subject, Surface, launch, typed,
 };
 
 const MAX_CREDENTIAL_BYTES: usize = 4096;
@@ -33,62 +33,7 @@ const MAX_CREDENTIAL_BYTES: usize = 4096;
 const LENGTHY_ROUNDS: usize =
     (Quota::TaskMillis.ceiling() / (TIMEOUT.as_secs() * 1000)) as usize + 1;
 
-pub(super) fn decode_state(mut bytes: &[u8]) -> Result<DocumentState, Error> {
-    let revision = u64::from_le_bytes(take(&mut bytes).map_err(|_| Error::Corrupt)?);
-    let count = usize::from(u16::from_le_bytes(
-        take(&mut bytes).map_err(|_| Error::Corrupt)?,
-    ));
-    if count > MAX_ATOMS || bytes.len() > MAX_ATOM_BYTES || (count == 0) != bytes.is_empty() {
-        return Err(Error::Corrupt);
-    }
-    let last = if bytes.is_empty() {
-        None
-    } else {
-        Some(
-            std::str::from_utf8(bytes)
-                .map_err(|_| Error::Corrupt)?
-                .to_owned(),
-        )
-    };
-    Ok(DocumentState {
-        revision,
-        count,
-        last,
-    })
-}
-
-pub(super) fn encode_checkpoint(snapshot: &Checkpoint) -> Result<Vec<u8>, Error> {
-    if snapshot.atoms.len() > MAX_ATOMS {
-        return Err(Error::ResourceLimit);
-    }
-    if snapshot.cursor > snapshot.atoms.len() {
-        return Err(Error::Corrupt);
-    }
-    let mut size = 12;
-    for atom in &snapshot.atoms {
-        if atom.is_empty() {
-            return Err(Error::Corrupt);
-        }
-        if atom.len() > MAX_ATOM_BYTES {
-            return Err(Error::ResourceLimit);
-        }
-        size += 2 + atom.len();
-    }
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(size)
-        .map_err(|_| Error::ResourceLimit)?;
-    bytes.extend_from_slice(&snapshot.revision.to_le_bytes());
-    bytes.extend_from_slice(&(snapshot.cursor as u16).to_le_bytes());
-    bytes.extend_from_slice(&(snapshot.atoms.len() as u16).to_le_bytes());
-    for atom in &snapshot.atoms {
-        bytes.extend_from_slice(&(atom.len() as u16).to_le_bytes());
-        bytes.extend_from_slice(atom.as_bytes());
-    }
-    Ok(bytes)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionHandle {
     generation: u128,
     token: u128,
@@ -107,21 +52,32 @@ impl DocumentHandle {
     }
 }
 
-/// One submitted write. It stays valid until the write is confirmed or the process ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WriteTicket {
+/// The number of one write in its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WriteNumber {
     generation: u128,
     session: u128,
     number: u64,
     serial: u64,
 }
 
+/// One submitted request. It stays valid until it is confirmed or the process ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteTicket {
+    write: WriteNumber,
+    session: SessionHandle,
+    document: u64,
+    revision: u64,
+    /// Holds a request that was too long for its frame.
+    shared: Option<ResourceRef>,
+}
+
 #[derive(Debug)]
 pub enum Outcome {
-    /// Accepted and not finished.
-    Pending,
-    /// The one result of this write, however often it was sent.
-    Finished(Result<DocumentState, Error>),
+    /// Accepted and not finished. Before the worker starts it, nothing is done.
+    Pending(TaskProgress),
+    /// The one result of this request, however often it was sent.
+    Finished(Result<Box<Update>, Failure>),
     /// The worker never accepted it, so nothing changed.
     NotReceived,
     /// The process restarted or the result was already confirmed. The write must not be repeated.
@@ -377,7 +333,7 @@ impl Worker {
                 continue;
             }
             match self.lookup(session, lane.request)?.1 {
-                Known::Pending => {}
+                Known::Pending(_) => {}
                 Known::Finished(reply) => {
                     let sent = &self.writes[&session].sent[&lane.request];
                     self.link.expect(&sent.frame, Some(reply))?;
@@ -400,7 +356,10 @@ impl Worker {
         let accepted = fields.u64()?;
         let known = match fields.u64()? {
             0 => Known::Missing,
-            1 => Known::Pending,
+            1 => Known::Pending(TaskProgress {
+                done: fields.u64()?,
+                total: fields.option()?,
+            }),
             2 => {
                 let status = u8::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
                 let sent = self
@@ -462,7 +421,7 @@ impl Worker {
         Ok(lane)
     }
 
-    pub(super) fn issue(&mut self, frame: Frame) -> Result<WriteTicket, Error> {
+    pub(super) fn issue(&mut self, frame: Frame) -> Result<WriteNumber, Error> {
         match self.enqueue(frame.clone()) {
             // The link broke after the last check. Nothing was queued, so this is no second attempt.
             Err(Error::Io(_)) => {
@@ -473,7 +432,7 @@ impl Worker {
         }
     }
 
-    fn enqueue(&mut self, mut frame: Frame) -> Result<WriteTicket, Error> {
+    fn enqueue(&mut self, mut frame: Frame) -> Result<WriteNumber, Error> {
         self.check_alive()?;
         let owner = frame.lane().session;
         let writes = self.writes.get_mut(&owner).ok_or(Error::InvalidHandle)?;
@@ -490,7 +449,7 @@ impl Worker {
         writes.issued = number;
         writes.sent.insert(number, Sent { serial, frame });
         self.last_serial = serial;
-        Ok(WriteTicket {
+        Ok(WriteNumber {
             generation: self.generation,
             session: owner,
             number,
@@ -498,7 +457,7 @@ impl Worker {
         })
     }
 
-    fn sent(&self, ticket: WriteTicket) -> Result<&Sent, Error> {
+    fn sent(&self, ticket: WriteNumber) -> Result<&Sent, Error> {
         if ticket.generation != self.generation || !self.alive {
             return Err(Error::CommitUnknown);
         }
@@ -509,7 +468,7 @@ impl Worker {
             .ok_or(Error::CommitUnknown)
     }
 
-    pub(super) fn unreceived(&self, ticket: WriteTicket) -> Option<&Frame> {
+    pub(super) fn unreceived(&self, ticket: WriteNumber) -> Option<&Frame> {
         if ticket.generation != self.generation {
             return None;
         }
@@ -531,7 +490,7 @@ impl Worker {
     }
 
     /// Waits for the answer of one write. A lost link is replaced once and then asked.
-    pub(super) fn collect(&mut self, ticket: WriteTicket) -> Result<Frame, Error> {
+    pub(super) fn collect(&mut self, ticket: WriteNumber) -> Result<Frame, Error> {
         let sent = self.sent(ticket)?;
         let (op, lane) = (sent.frame.op, sent.frame.lane());
         let error = match self.answer(op, lane) {
@@ -561,10 +520,7 @@ impl Worker {
         }
         eprintln!("stage=exchange op={op:?} request={request} error={error:?}");
         let changes_document = op.class() == Class::Session
-            && !matches!(
-                op,
-                Op::NewDocument | Op::CreateDocument | Op::CloseDocument | Op::SetLimits
-            );
+            && !matches!(op, Op::CreateDocument | Op::CloseDocument | Op::SetLimits);
         if changes_document {
             Error::CommitUnknown
         } else {
@@ -577,11 +533,7 @@ impl Worker {
         let creates = ok
             && matches!(
                 op,
-                Op::NewDocument
-                    | Op::CreateDocument
-                    | Op::OpenResource
-                    | Op::OpenFile
-                    | Op::Rebuild
+                Op::CreateDocument | Op::OpenResource | Op::OpenFile | Op::Rebuild
             );
         let valid = reply.op == op
             && reply.status != Status::VersionMismatch
@@ -629,7 +581,7 @@ impl Worker {
         }
     }
 
-    pub(super) fn settle(&mut self, ticket: WriteTicket) -> Result<(), Error> {
+    pub(super) fn settle(&mut self, ticket: WriteNumber) -> Result<(), Error> {
         let writes = self
             .writes
             .get_mut(&ticket.session)
@@ -701,12 +653,6 @@ impl Worker {
         Ok((self.authorize(session)?, document.document))
     }
 
-    pub fn new_document(&mut self, session: SessionHandle) -> Result<DocumentHandle, Error> {
-        let frame = self.frame(Op::NewDocument, self.authorize(session)?, 0, Vec::new());
-        let reply = self.write(frame).map_err(|refusal| refusal.error)?;
-        Ok(self.created(&reply))
-    }
-
     /// Starts an empty document that can be saved in this format.
     pub fn create_document(
         &mut self,
@@ -721,178 +667,122 @@ impl Worker {
         Ok(self.created(&reply))
     }
 
-    fn state(&mut self, op: Op, request: &Frame, reply: &Frame) -> Result<DocumentState, Error> {
-        let revision = Fields(&request.payload).u64()?;
-        let expected = if matches!(op, Op::Inspect | Op::Restore) {
-            Some(revision)
-        } else {
-            revision.checked_add(1)
-        };
-        decode_state(&reply.payload)
-            .and_then(|state| {
-                (Some(state.revision) == expected)
-                    .then_some(state)
-                    .ok_or(Error::Corrupt)
-            })
-            .map_err(|error| self.abandon(op, reply.request, error))
-    }
-
-    fn command_frame(
-        &self,
-        (session, document): (u128, u64),
-        expected: u64,
-        command: &Command,
-        inputs: Option<Inputs>,
-    ) -> Result<Frame, Error> {
-        let (op, atom) = match command {
-            Command::InsertAtom(atom) => (Op::InsertAtom, atom.as_str()),
-            Command::Undo => (Op::Undo, ""),
-            Command::Redo => (Op::Redo, ""),
-            Command::Inspect => (Op::Inspect, ""),
-        };
-        if atom.len() > MAX_ATOM_BYTES {
-            return Err(Error::ResourceLimit);
-        }
-        let payload = Body::default()
-            .u64(expected)
-            .u64(u64::from(inputs.is_some()))
-            .u64(inputs.map_or(0, |inputs| inputs.calculation))
-            .u64(inputs.map_or(0, |inputs| inputs.external))
-            .bytes(atom.as_bytes())
-            .finish();
-        Ok(self.frame(op, session, document, payload))
-    }
-
-    pub fn execute(
-        &mut self,
-        session: SessionHandle,
-        document: DocumentHandle,
-        expected: u64,
-        command: &Command,
-    ) -> Result<DocumentState, Error> {
-        let target = self.target(session, document)?;
-        let frame = self.command_frame(target, expected, command, None)?;
-        let request = frame.clone();
-        let reply = if *command == Command::Inspect {
-            self.read(frame, Bulk::None)
-        } else {
-            self.write(frame)
-        }
-        .map_err(|refusal| refusal.error)?;
-        self.state(request.op, &request, &reply)
-    }
-
-    /// Sends a write without waiting. `inputs` names the results it was computed from.
+    /// Sends a request without waiting. The requests of a session run in this order.
     pub fn submit(
         &mut self,
         session: SessionHandle,
         document: DocumentHandle,
-        expected: u64,
-        command: &Command,
-        inputs: Option<Inputs>,
-    ) -> Result<WriteTicket, Error> {
-        if *command == Command::Inspect {
-            return Err(Error::Unsupported);
+        request: &Request,
+    ) -> Result<WriteTicket, Failure> {
+        let (token, number) = self.target(session, document)?;
+        let (payload, shared) = self.message(session, typed::encode(request))?;
+        let frame = self.frame(Op::Apply, token, number, payload);
+        let sent = self.connected(frame.op).and_then(|()| self.issue(frame));
+        match sent {
+            Ok(write) => Ok(WriteTicket {
+                write,
+                session,
+                document: number,
+                revision: request.basis.revision,
+                shared,
+            }),
+            Err(error) => {
+                self.drop_message(session, shared);
+                Err(error.into())
+            }
         }
-        let target = self.target(session, document)?;
-        let frame = self.command_frame(target, expected, command, inputs)?;
-        self.connected(frame.op)?;
-        self.issue(frame)
     }
 
-    /// Waits for a submitted write. Its result stays available until it is confirmed.
-    pub fn wait(&mut self, ticket: WriteTicket) -> Result<DocumentState, Error> {
-        if self.unreceived(ticket).is_some() {
-            return Err(Error::Io(std::io::ErrorKind::ConnectionReset.into()));
-        }
-        let request = self.sent(ticket)?.frame.clone();
-        let reply = background(|| self.collect(ticket))?;
-        self.link.expect(&request, Some(reply.clone()))?;
-        reply.status.check()?;
-        self.state(request.op, &request, &reply)
+    fn updated(&mut self, ticket: &WriteTicket, reply: Frame) -> Result<Update, Failure> {
+        let subject = (Some(ticket.document), Some(ticket.revision));
+        let reply = refuse(reply).map_err(|refusal| locate(refusal, subject.0, subject.1))?;
+        typed::decode(&reply.payload)
+            .map_err(|error| self.abandon(Op::Apply, reply.request, error).into())
     }
 
-    /// Reports what the worker knows about a write. It never runs the write.
-    pub fn outcome(&mut self, ticket: WriteTicket) -> Result<Outcome, Error> {
-        background(|| self.ask_outcome(ticket))
-    }
-
-    fn ask_outcome(&mut self, ticket: WriteTicket) -> Result<Outcome, Error> {
-        if self.unreceived(ticket).is_some() {
-            return Ok(Outcome::NotReceived);
-        }
-        let request = match self.sent(ticket) {
-            Ok(sent) => sent.frame.clone(),
-            Err(_) => return Ok(Outcome::Unknown),
+    /// Waits for a submitted request. Its result stays available until it is confirmed.
+    pub fn wait(&mut self, ticket: &WriteTicket) -> Result<Update, Failure> {
+        let write = ticket.write;
+        let reply = if self.unreceived(write).is_some() {
+            Err(Error::Io(std::io::ErrorKind::ConnectionReset.into()))
+        } else {
+            self.sent(write)
+                .map(|sent| sent.frame.clone())
+                .and_then(|request| {
+                    let reply = background(|| self.collect(write))?;
+                    self.link.expect(&request, Some(reply.clone()))?;
+                    Ok(reply)
+                })
         };
-        let known = loop {
-            if self.connected(request.op).is_err() {
-                return Ok(Outcome::Unknown);
+        let subject = (Some(ticket.document), Some(ticket.revision));
+        let reply = reply.map_err(|error| locate(error.into(), subject.0, subject.1))?;
+        self.updated(ticket, reply)
+    }
+
+    /// Reports what the worker knows about a request. It never runs the request.
+    pub fn outcome(&mut self, ticket: &WriteTicket) -> Result<Outcome, Error> {
+        match background(|| self.ask_outcome(ticket.write))? {
+            Known::Pending(progress) => Ok(Outcome::Pending(progress)),
+            Known::Missing => Ok(Outcome::NotReceived),
+            Known::Expired => Ok(Outcome::Unknown),
+            Known::Finished(reply) => {
+                Ok(Outcome::Finished(self.updated(ticket, reply).map(Box::new)))
             }
-            if self.unreceived(ticket).is_some() {
-                return Ok(Outcome::NotReceived);
+        }
+    }
+
+    fn ask_outcome(&mut self, write: WriteNumber) -> Result<Known, Error> {
+        loop {
+            if self.unreceived(write).is_some() {
+                return Ok(Known::Missing);
             }
-            match self.lookup(ticket.session, ticket.number) {
-                Ok((_, known)) => break known,
+            if self.sent(write).is_err() || self.connected(Op::Outcome).is_err() {
+                return Ok(Known::Expired);
+            }
+            if self.unreceived(write).is_some() {
+                return Ok(Known::Missing);
+            }
+            match self.lookup(write.session, write.number) {
+                Ok((_, known)) => return Ok(known),
                 // The link broke during the question, so it is asked again on the next one.
                 Err(Error::Io(_)) => {}
                 Err(error) => return Err(error),
             }
-        };
-        Ok(match known {
-            Known::Missing => Outcome::NotReceived,
-            Known::Pending => Outcome::Pending,
-            Known::Expired => Outcome::Unknown,
-            Known::Finished(reply) => Outcome::Finished(match reply.status.check() {
-                Ok(()) => Ok(self.state(request.op, &request, &reply)?),
-                Err(error) => Err(error),
-            }),
-        })
-    }
-
-    /// Sends the same write again. Only one the worker never accepted gets a new ticket.
-    pub fn resend(&mut self, ticket: WriteTicket) -> Result<WriteTicket, Error> {
-        self.connected(Op::Outcome)?;
-        if let Some(frame) = self.unreceived(ticket).cloned() {
-            let next = self.issue(frame)?;
-            if let Some(writes) = self.writes.get_mut(&ticket.session) {
-                writes.unreceived.remove(&ticket.serial);
-            }
-            return Ok(next);
         }
-        let frame = self.sent(ticket)?.frame.clone();
-        self.link.take_answer(frame.lane())?;
-        self.link.begin(frame, Bulk::None)?;
-        Ok(ticket)
     }
 
-    /// Asks the worker to drop a write it has not started. Waiting tells how it ended.
-    pub fn cancel(&mut self, ticket: WriteTicket) -> Result<(), Error> {
-        let lane = self.sent(ticket)?.frame.lane();
+    /// Sends the same request again. Only one the worker never accepted gets a new number.
+    pub fn resend(&mut self, ticket: &mut WriteTicket) -> Result<(), Error> {
+        let write = ticket.write;
+        self.connected(Op::Outcome)?;
+        if let Some(frame) = self.unreceived(write).cloned() {
+            ticket.write = self.issue(frame)?;
+            if let Some(writes) = self.writes.get_mut(&write.session) {
+                writes.unreceived.remove(&write.serial);
+            }
+            return Ok(());
+        }
+        let frame = self.sent(write)?.frame.clone();
+        self.link.take_answer(frame.lane())?;
+        self.link.begin(frame, Bulk::None)
+    }
+
+    /// Asks the worker to drop or stop a request. Waiting tells how it ended.
+    pub fn cancel(&mut self, ticket: &WriteTicket) -> Result<(), Error> {
+        let lane = self.sent(ticket.write)?.frame.lane();
         self.link.notice(cancel_frame(self.generation, lane))
     }
 
     /// Lets the worker forget the result. The ticket expires and cannot be sent again.
-    pub fn confirm(&mut self, ticket: WriteTicket) -> Result<(), Error> {
-        let lane = self.sent(ticket)?.frame.lane();
+    pub fn confirm(&mut self, ticket: &WriteTicket) -> Result<(), Error> {
+        let lane = self.sent(ticket.write)?.frame.lane();
         if !self.link.answered(lane)? {
             return Err(Error::Conflict);
         }
         self.link.take_answer(lane)?;
-        self.settle(ticket)
-    }
-
-    pub fn restore(
-        &mut self,
-        session: SessionHandle,
-        document: DocumentHandle,
-        snapshot: &Checkpoint,
-    ) -> Result<DocumentState, Error> {
-        let (token, number) = self.target(session, document)?;
-        let frame = self.frame(Op::Restore, token, number, encode_checkpoint(snapshot)?);
-        let request = frame.clone();
-        let reply = self.write(frame).map_err(|refusal| refusal.error)?;
-        self.state(Op::Restore, &request, &reply)
+        self.settle(ticket.write)?;
+        self.drop_message(ticket.session, ticket.shared.clone());
+        Ok(())
     }
 
     pub fn close_document(
@@ -1019,39 +909,8 @@ impl Worker {
         Ok(())
     }
 
-    /// Asks for a picture of a view. `surface` says which picture the host already has.
-    pub fn render(
-        &mut self,
-        session: SessionHandle,
-        document: DocumentHandle,
-        request: &ViewRequest,
-        surface: &Surface,
-    ) -> Result<FrameUpdate, Failure> {
-        if self.handshake.pixel_formats & Handshake::RGBA8 == 0 {
-            return Err(Error::Unsupported.into());
-        }
-        let (token, number) = self.target(session, document)?;
-        let base = surface.base(&self.link, request.view);
-        let payload = Body::default()
-            .u64(request.view)
-            .u64(request.revision)
-            .option(base)
-            .u64(u64::from(request.width))
-            .u64(u64::from(request.height))
-            .u64(request.scale.to_bits())
-            .u64(u64::from(request.scroll))
-            .finish();
-        let size = Some((request.width, request.height));
-        self.picture(
-            (token, number),
-            (request.view, request.revision),
-            size,
-            payload,
-            base,
-        )
-    }
-
-    /// Asks for a picture of an attached view, as its commands left it.
+    /// Asks for a picture of an attached view, as its commands left it. `surface` says which
+    /// picture the host already has.
     pub fn paint(
         &mut self,
         session: SessionHandle,
@@ -1070,14 +929,13 @@ impl Worker {
             .u64(revision)
             .option(base)
             .finish();
-        self.picture(target, (view, revision), None, payload, base)
+        self.picture(target, (view, revision), payload, base)
     }
 
     fn picture(
         &mut self,
         (token, number): (u128, u64),
         (view, revision): (u64, u64),
-        size: Option<(u32, u32)>,
         payload: Vec<u8>,
         base: Option<u64>,
     ) -> Result<FrameUpdate, Failure> {
@@ -1089,7 +947,6 @@ impl Worker {
             .map_err(|error| self.abandon(Op::Render, reply.request, error))?;
         if info.view != view
             || info.revision != revision
-            || size.is_some_and(|size| size != (info.width, info.height))
             || info.base.is_some() && info.base != base
         {
             return Err(self
@@ -1109,10 +966,10 @@ impl Worker {
         &mut self,
         session: SessionHandle,
         document: DocumentHandle,
-        request: &ViewRequest,
+        (view, revision): (u64, u64),
         surface: &mut Surface,
     ) -> Result<(), Failure> {
-        let update = self.render(session, document, request, surface)?;
+        let update = self.paint(session, document, view, revision, surface)?;
         surface.apply(update)
     }
 
@@ -1278,7 +1135,7 @@ impl Worker {
 
 enum Known {
     Missing,
-    Pending,
+    Pending(TaskProgress),
     Finished(Frame),
     Expired,
 }
@@ -1434,33 +1291,6 @@ impl Drop for Worker {
             && let Err(error) = self.terminate()
         {
             eprintln!("stage=reap error={error:?}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn document_result_rejects_truncation_inconsistent_counts_and_invalid_text() {
-        for (count, text) in [
-            (0_u16, vec![1]),
-            (1, vec![]),
-            (1, vec![0xff]),
-            (1, vec![1; MAX_ATOM_BYTES + 1]),
-            (u16::MAX, vec![1]),
-        ] {
-            let mut data = 1_u64.to_le_bytes().to_vec();
-            data.extend_from_slice(&count.to_le_bytes());
-            data.extend(text);
-            assert!(matches!(decode_state(&data), Err(Error::Corrupt)));
-        }
-        for size in 0..10 {
-            assert!(matches!(
-                decode_state(&[0; 10][..size]),
-                Err(Error::Corrupt)
-            ));
         }
     }
 }

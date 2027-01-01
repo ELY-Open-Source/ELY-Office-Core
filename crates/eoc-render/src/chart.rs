@@ -1,6 +1,7 @@
 //! Chart geometry, hit testing and CPU painting from one immutable calculation snapshot.
 
 mod axes;
+mod buttons;
 mod ink;
 mod paint;
 mod part;
@@ -22,10 +23,18 @@ use std::mem::size_of;
 use tiny_skia::{Color, Pixmap, Transform};
 
 pub use axes::ChartAxes;
+pub use buttons::ChartButton;
 pub use ink::Gradient;
 pub use text::{ChartLabel, LabelKind};
 
 type Result<T> = std::result::Result<T, RenderError>;
+
+/// Field buttons of pivot charts look different on the screen and on paper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartForm {
+    Screen,
+    Print,
+}
 
 /// Series and point indices are zero-based source indices, including gaps in the source range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +68,8 @@ pub struct ChartLayout {
     /// Legend keys come first and stay with the frame.
     frame_marks: usize,
     white: bool,
+    complete: bool,
+    buttons: Vec<(Rect, ChartButton)>,
     layout_bytes: usize,
 }
 
@@ -66,6 +77,11 @@ impl ChartLayout {
     /// Whether the chart stands on white. A stored area fill is a mark instead.
     pub fn white(&self) -> bool {
         self.white
+    }
+
+    /// False when field buttons are missing because their pivot table is not known.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     pub fn data(&self) -> &ChartData {
@@ -103,6 +119,13 @@ impl ChartLayout {
         self.labels
             .iter()
             .flat_map(|label| label.issues.iter().map(move |issue| (label, issue)))
+    }
+
+    /// The button of a pivot chart under a point of the chart.
+    pub fn button_at(&self, x: f64, y: f64) -> Option<ChartButton> {
+        let mut buttons = self.buttons.iter().rev();
+        let found = buttons.find(|(area, _)| area.contains(Point { x, y }))?;
+        Some(found.1)
     }
 
     pub fn hit_test(&self, x: f64, y: f64) -> Option<ChartHit> {
@@ -198,6 +221,8 @@ struct Builder<'a> {
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,
     marks: Vec<Mark>,
+    buttons: Vec<(Rect, ChartButton)>,
+    form: ChartForm,
     remaining: usize,
 }
 
@@ -264,6 +289,9 @@ impl Builder<'_> {
     }
 }
 
+/// Text without a stored color.
+const INK: [u8; 4] = [36, 48, 64, 255];
+
 fn circular(kind: ChartKind) -> bool {
     matches!(kind, ChartKind::Pie | ChartKind::Doughnut)
 }
@@ -289,6 +317,7 @@ fn invalid() -> RenderError {
     ModelError::InvalidChart.into()
 }
 
+/// The chart as it is printed.
 pub fn layout(
     snapshot: &Snapshot,
     id: ObjectId,
@@ -297,18 +326,30 @@ pub fn layout(
     width: u32,
     height: u32,
 ) -> Result<ChartLayout> {
-    if width == 0 || height == 0 {
-        return Err(RenderError::InvalidGeometry);
-    }
-    image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+    layout_as(
+        ChartForm::Print,
+        snapshot,
+        id,
+        fonts,
+        style,
+        [width, height],
+    )
+}
+
+pub fn layout_as(
+    form: ChartForm,
+    snapshot: &Snapshot,
+    id: ObjectId,
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    size: [u32; 2],
+) -> Result<ChartLayout> {
     let model = snapshot.model();
     let Object::Chart(chart) = model.object(id)? else {
         return Err(RenderError::UnsupportedObject(id));
     };
-    chart.validate()?;
-    let data = snapshot.chart_data(id)?;
     let mut style = style.clone();
-    let mut color = [36, 48, 64, 255];
+    let mut color = INK;
     if let Some(style_id) = model.object_style(id)? {
         let format = model.resolve_style(style_id)?;
         if let Some([r, g, b]) = format.color_rgb {
@@ -326,12 +367,70 @@ pub fn layout(
             style = range.style;
         }
     }
+    let round = chart.series.first().is_some_and(|s| circular(s.kind));
+    if chart.series.iter().any(|s| circular(s.kind) != round) {
+        return Err(RenderError::UnsupportedObject(id));
+    }
+    let theme = model.chart_theme(id)?;
+    let source = Source {
+        form,
+        chart,
+        theme: theme.as_ref(),
+        color,
+    };
+    arrange(source, snapshot, fonts, style, size)
+}
+
+/// A chart above a worksheet, which is no object of its own. Its cells come from the snapshot.
+pub fn layout_drawing(
+    form: ChartForm,
+    snapshot: &Snapshot,
+    (chart, theme): (&Chart, Option<&Theme>),
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    size: [u32; 2],
+) -> Result<ChartLayout> {
+    let source = Source {
+        form,
+        chart,
+        theme: theme.or(snapshot.model().theme()),
+        color: INK,
+    };
+    arrange(source, snapshot, fonts, style.clone(), size)
+}
+
+struct Source<'a> {
+    form: ChartForm,
+    chart: &'a Chart,
+    theme: Option<&'a Theme>,
+    color: [u8; 4],
+}
+
+fn arrange(
+    source: Source<'_>,
+    snapshot: &Snapshot,
+    fonts: &mut Fonts,
+    style: TextStyle,
+    [width, height]: [u32; 2],
+) -> Result<ChartLayout> {
+    let Source {
+        form,
+        chart,
+        theme,
+        color,
+    } = source;
+    if width == 0 || height == 0 {
+        return Err(RenderError::InvalidGeometry);
+    }
+    image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
+    chart.validate()?;
+    let data = snapshot.chart_points(chart)?;
     if !(1..=i64::from(i32::MAX)).contains(&style.size_emu) {
         return Err(LayoutError::InvalidMetric.into());
     }
     let round = circular(chart.series.first().ok_or_else(invalid)?.kind);
     if chart.series.iter().any(|s| circular(s.kind) != round) {
-        return Err(RenderError::UnsupportedObject(id));
+        return Err(invalid());
     }
     let w = f64::from(width);
     let h = f64::from(height);
@@ -339,7 +438,6 @@ pub fn layout(
         .min(w / 19.)
         .min(h / 13.);
     let margin = em * 0.85;
-    let theme = model.chart_theme(id)?;
     let whole = Rect {
         left: 0.,
         top: 0.,
@@ -348,7 +446,7 @@ pub fn layout(
     };
     let locale = chart.look.language.as_deref();
     let mut builder = Builder {
-        theme: theme.as_ref(),
+        theme,
         locale: locale
             .map_or(Ok(Locale::EnUs), Locale::from_tag)
             .unwrap_or(Locale::EnUs),
@@ -376,12 +474,18 @@ pub fn layout(
         points: Vec::new(),
         labels: Vec::new(),
         marks: Vec::new(),
+        buttons: Vec::new(),
+        form,
         remaining: image::MAX_PIXEL_BYTES,
     };
     let radius = if chart.look.rounded { em * 0.7 } else { 0. };
     let framed = chart.look.area.line.is_some();
     builder.panel(whole, &chart.look.area, if framed { radius } else { 0. })?;
-    builder.heading_and_legend(round)?;
+    let known = buttons::Buttons::new(snapshot.model(), chart);
+    let complete = known.is_some();
+    let fields = known.unwrap_or_default();
+    builder.edge_buttons(&fields)?;
+    builder.heading_and_legend(round, &fields.columns)?;
     let frame_marks = builder.marks.len();
     if round {
         builder.sectors()?;
@@ -394,6 +498,7 @@ pub fn layout(
         points,
         labels,
         marks,
+        buttons,
         remaining,
         ..
     } = builder;
@@ -408,6 +513,8 @@ pub fn layout(
         marks,
         frame_marks,
         white: chart.look.area.fill.is_none(),
+        complete,
+        buttons,
         layout_bytes: image::MAX_PIXEL_BYTES - remaining,
     })
 }

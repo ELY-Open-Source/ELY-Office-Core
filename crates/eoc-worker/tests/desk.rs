@@ -1,7 +1,18 @@
 //! Runs the same cases in this process and through a worker and compares every answer.
 
+#[path = "desk/calculate.rs"]
+mod calculate;
 #[path = "desk/clipboard.rs"]
 mod clipboard;
+mod common;
+#[path = "desk/repaint.rs"]
+mod repaint;
+#[path = "desk/review.rs"]
+mod review;
+#[path = "desk/submit.rs"]
+mod submit;
+#[path = "desk/transfer.rs"]
+mod transfer;
 
 use std::collections::HashMap;
 use std::fmt::Debug;

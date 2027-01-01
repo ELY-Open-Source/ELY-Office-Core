@@ -1,4 +1,7 @@
 mod common;
+#[allow(dead_code)]
+#[path = "common/paper.rs"]
+mod paper;
 
 use std::path::Path;
 use std::sync::{Barrier, mpsc};
@@ -10,6 +13,7 @@ use eoc_worker::{
     DocumentApp::{self, Doc, Show, Table},
     Error, Handshake, IdlePool, IdleStart, Reclaim, Start, Worker, local_handshake,
 };
+use paper::create;
 
 const GIB: u64 = 1 << 30;
 
@@ -86,7 +90,7 @@ fn open_finishes_while_login_is_held_and_logout_cancels_it() -> Result<(), Error
     assert!(pool.login(Doc, offer)?.is_none());
     assert!(matches!(pool.open(Doc, offer), Err(Error::InvalidHandle)));
     let session = active.open_session()?;
-    active.new_document(session)?;
+    create(&mut active, session)?;
     active.shutdown()
 }
 
@@ -134,7 +138,7 @@ fn parallel_opens_take_one_idle_and_schedule_only_one_clean_successor() -> Resul
     assert!(b.timings().takeover.is_none());
     assert_eq!(pool.ready_pid(Doc)?, None);
     let old_session = a.open_session()?;
-    let old_doc = a.new_document(old_session)?;
+    let old_doc = create(&mut a, old_session)?;
     let foreign = IdlePool::new(program(), 9 * GIB, &[Doc], None)?;
     assert!(matches!(
         foreign.first_screen(&mut a),
@@ -155,14 +159,14 @@ fn parallel_opens_take_one_idle_and_schedule_only_one_clean_successor() -> Resul
     let own = successor.open_session()?;
     assert!(own != old_session);
     assert!(matches!(
-        successor.new_document(old_session),
+        create(&mut successor, old_session),
         Err(Error::InvalidHandle)
     ));
     assert!(matches!(
         successor.close_document(own, old_doc),
         Err(Error::InvalidHandle)
     ));
-    let document = successor.new_document(own)?;
+    let document = create(&mut successor, own)?;
     b.shutdown()?;
     successor.close_document(own, document)?;
     successor.close_session(own)?;
@@ -181,7 +185,7 @@ fn a_different_offer_requires_a_fresh_handshake() -> Result<(), Error> {
     assert!(worker.timings().takeover.is_none());
     assert_eq!(worker.handshake(), offer);
     let session = worker.open_session()?;
-    worker.new_document(session)?;
+    create(&mut worker, session)?;
     let pid = pool.first_screen(&mut worker)?.unwrap().run()?.unwrap();
     assert_eq!(pool.ready_pid(Doc)?, Some(pid));
     let mut stale = offer;
@@ -234,7 +238,7 @@ fn reclaim_is_scoped_and_late_jobs_cannot_displace_new_ones() -> Result<(), Erro
     assert_eq!(pool.ready_pid(Show)?, Some(show));
     pool.reclaim(Reclaim::Logout)?;
     assert_eq!(pool.ready_pid(Show)?, None);
-    independent.new_document(standalone)?;
+    create(&mut independent, standalone)?;
     independent.shutdown()
 }
 
@@ -313,7 +317,7 @@ fn an_idle_process_that_exited_after_self_check_is_never_adopted() -> Result<(),
     let mut cold = pool.open(Doc, local_handshake())?;
     assert!(cold.timings().takeover.is_none());
     let session = cold.open_session()?;
-    cold.new_document(session)?;
+    create(&mut cold, session)?;
     let replacement = pool.first_screen(&mut cold)?.unwrap().run()?.unwrap();
     assert_eq!(pool.ready_pid(Doc)?, Some(replacement));
     cold.shutdown()?;

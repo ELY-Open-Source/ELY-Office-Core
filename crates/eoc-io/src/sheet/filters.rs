@@ -143,6 +143,13 @@ pub(super) fn read(
     Ok(())
 }
 
+/// A line break or tab that stands in an attribute as it is counts as a space.
+fn attribute(value: &str) -> Result<String> {
+    Ok(encode_name(value)?
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;"))
+}
+
 fn encode(f: &AutoFilter, ns: &str) -> Result<String> {
     let a = reference(f.rows.start, f.columns.start);
     let b = reference(f.rows.end - 1, f.columns.end - 1);
@@ -157,7 +164,7 @@ fn encode(f: &AutoFilter, ns: &str) -> Result<String> {
                     "<filters>"
                 });
                 for item in items {
-                    s.push_str(&format!(r#"<filter val="{}"/>"#, encode_name(item)?));
+                    s.push_str(&format!(r#"<filter val="{}"/>"#, attribute(item)?));
                     if s.len() > crate::MAX_EXPANDED_BYTES {
                         return Err(Error::Limit);
                     }
@@ -177,7 +184,7 @@ fn encode(f: &AutoFilter, ns: &str) -> Result<String> {
                         .ok_or(Error::InvalidXml)?;
                     s.push_str(&format!(
                         r#"<customFilter operator="{op}" val="{}"/>"#,
-                        encode_name(&term.value)?
+                        attribute(&term.value)?
                     ));
                 }
                 s.push_str("</customFilters>");

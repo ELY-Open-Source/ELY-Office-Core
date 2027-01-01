@@ -14,8 +14,10 @@ use crate::opc::{Opc, picture};
 use crate::word::theme::{SLOTS, Scheme, Swatches};
 use crate::{Conformance, Error, Result, chart, xml};
 
+mod insert;
 mod links;
 mod write;
+pub(super) use insert::insert;
 pub(crate) use write::charts;
 pub(super) use write::write;
 

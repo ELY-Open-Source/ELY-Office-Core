@@ -29,6 +29,7 @@ pub(super) enum Function {
     PopulationVariance,
     And,
     Or,
+    Xor,
     Median,
     Mode,
     Rank(u8),
@@ -132,7 +133,7 @@ impl Accumulator {
             }
             return Ok(());
         }
-        if matches!(self.function, And | Or) {
+        if matches!(self.function, And | Or | Xor) {
             if !direct && matches!(value, Value::Blank | Value::Text(_)) {
                 return Ok(());
             }
@@ -204,9 +205,10 @@ impl Accumulator {
         match self.function {
             Count | CountA => Value::Number(self.count as f64),
             Average if self.count == 0 => scalar::error("#DIV/0!"),
-            And | Or if self.count == 0 => scalar::error("#VALUE!"),
+            And | Or | Xor if self.count == 0 => scalar::error("#VALUE!"),
             And => Value::Boolean(self.result == self.count as f64),
             Or => Value::Boolean(self.result > 0.0),
+            Xor => Value::Boolean(self.result % 2.0 == 1.0),
             Average => scalar::number((self.result + self.correction) / self.count as f64),
             Sum | Squares => scalar::number(self.result + self.correction),
             Min | Max | Product => scalar::number(self.result),
@@ -355,6 +357,7 @@ impl Engine<'_> {
         let function = match name {
             "AND" => And,
             "OR" => Or,
+            "XOR" => Xor,
             "SUMSQ" => Squares,
             "STDEV" | "STDEV.S" => SampleDeviation,
             "STDEVP" | "STDEV.P" => PopulationDeviation,

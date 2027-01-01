@@ -1,12 +1,15 @@
+mod levels;
 mod look;
 mod paint;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::format::{DateSystem, Locale, NumberFormat};
 use crate::{
     CalculatedValue, CellAddress, CellKind, CellRange, CellValue, DiagnosticKind, Location, Model,
     ModelError, Object, ObjectId, Relation, Snapshot, Theme, Version,
 };
+pub use levels::*;
 pub use look::*;
 pub use paint::*;
 
@@ -84,7 +87,9 @@ pub struct Series {
     pub name_cell: Option<CellAddress>,
     pub kind: ChartKind,
     pub values: CellRange,
+    /// Several columns or rows are levels, the innermost next to the values.
     pub categories: Option<CellRange>,
+    pub pivot: Option<Box<PivotSeries>>,
     pub secondary: bool,
     pub labels: DataLabels,
     pub trendline: Option<Trendline>,
@@ -101,6 +106,7 @@ impl Series {
             values,
             name_cell: None,
             categories: None,
+            pivot: None,
             secondary: false,
             labels: DataLabels::default(),
             trendline: None,
@@ -156,12 +162,14 @@ impl Chart {
             if same != common
                 || item.look.connected && item.kind != ChartKind::Scatter
                 || item.stacking != Stacking::None && !item.kind.stacks()
-                || !item.look.valid(count(item.values))
+                || !item.look.valid(item.point_count())
+                || !item.pivot.as_ref().is_none_or(|pivot| pivot.valid(item))
             {
                 return Err(ModelError::InvalidChart);
             }
+            let levels = item.category_levels().len();
             if let Some(categories) = item.categories
-                && count(categories) != count(item.values)
+                && (levels == 0 || levels > 1 && item.kind == ChartKind::Scatter)
             {
                 return Err(ModelError::InvalidRange(categories));
             }
@@ -192,7 +200,10 @@ pub struct ChartData {
 pub struct SeriesData {
     pub name: String,
     pub values: Vec<Option<f64>>,
+    /// The innermost level.
     pub categories: Option<Vec<Option<String>>>,
+    /// The levels above it, the nearest first.
+    pub outer: Vec<Vec<CategorySpan>>,
     /// The categories that are numbers. None when any of them is text.
     pub category_numbers: Option<Vec<Option<f64>>>,
     /// Number formats of the first source cell with one.
@@ -321,6 +332,39 @@ impl Snapshot {
             .transpose()
     }
 
+    /// The label in a cell as the worksheet shows it, which Excel stores for several levels.
+    fn chart_label(
+        &self,
+        addr: CellAddress,
+        bytes: &mut usize,
+        look: &ChartLook,
+    ) -> Result<Option<String>, ModelError> {
+        let table = self.chart_table(addr)?;
+        let code = table.number_format(addr.row, addr.column);
+        let (Some(value), Some(code)) = (self.chart_number(addr)?, code) else {
+            return self.chart_text(addr, bytes, false);
+        };
+        let tag = look.language.as_deref();
+        let locale = tag.and_then(|tag| Locale::from_tag(tag).ok());
+        let system = if look.dates_1904 {
+            DateSystem::Excel1904
+        } else {
+            DateSystem::Excel1900
+        };
+        let shown = NumberFormat::parse(code).and_then(|format| {
+            let value = CalculatedValue::Number(value);
+            format.render(&value, locale.unwrap_or(Locale::EnUs), system)
+        });
+        // A format that cannot show the number leaves the number itself.
+        let Ok(shown) = shown else {
+            return self.chart_text(addr, bytes, false);
+        };
+        *bytes = bytes
+            .checked_sub(shown.text.len())
+            .ok_or(ModelError::ResourceLimit)?;
+        Ok(Some(shown.text))
+    }
+
     fn chart_table(&self, addr: CellAddress) -> Result<&crate::Table, ModelError> {
         match self.model().object(addr.table)? {
             Object::Table(table) => Ok(table),
@@ -402,14 +446,28 @@ impl Snapshot {
     }
 
     pub fn chart_data(&self, id: ObjectId) -> Result<ChartData, ModelError> {
-        let Object::Chart(chart) = self.model().object(id)? else {
-            return Err(ModelError::InvalidLocation);
-        };
+        match self.model().object(id)? {
+            Object::Chart(chart) => self.chart_points(chart),
+            _ => Err(ModelError::InvalidLocation),
+        }
+    }
+
+    /// The data of a chart that is no object of its own, such as one above a worksheet.
+    pub fn chart_points(&self, chart: &Chart) -> Result<ChartData, ModelError> {
         self.model().check_complete()?;
         if chart.series.is_empty() {
             return Err(ModelError::InvalidChart);
         }
-        let mut bytes = 256 * 1024 * 1024;
+        for item in &chart.series {
+            for range in [Some(item.values), item.categories, item.name_range()] {
+                let Some(range) = range else { continue };
+                match self.model().object(range.table)? {
+                    Object::Table(table) if range.fits(table) => {}
+                    _ => return Err(ModelError::InvalidRange(range)),
+                }
+            }
+        }
+        let mut bytes: usize = 256 * 1024 * 1024;
         let mut remaining = POINT_LIMIT;
         let mut data = Vec::new();
         for item in &chart.series {
@@ -417,6 +475,23 @@ impl Snapshot {
                 .checked_sub(count(item.values))
                 .and_then(|n| n.checked_sub(item.categories.map_or(0, count)))
                 .ok_or(ModelError::ResourceLimit)?;
+            if let Some(pivot) = &item.pivot {
+                bytes = bytes
+                    .checked_sub(item.name.len() + pivot.bytes())
+                    .ok_or(ModelError::ResourceLimit)?;
+                data.push(SeriesData {
+                    name: item.name.clone(),
+                    values: pivot.values.iter().map(|v| v.map(Scalar::get)).collect(),
+                    categories: pivot.categories.clone(),
+                    outer: pivot.outer.clone(),
+                    category_numbers: None,
+                    value_format: pivot.value_format.clone(),
+                    category_format: None,
+                    hidden: Vec::new(),
+                });
+                continue;
+            }
+            let levels = item.category_levels();
             let name = if let Some(cell) = item.name_cell {
                 self.chart_text(cell, &mut bytes, false)?
                     .unwrap_or_default()
@@ -431,10 +506,13 @@ impl Snapshot {
                     .map(|s| number(&s, addr))
                     .transpose()
             })?;
-            let categories = item
-                .categories
-                .map(|range| {
+            let categories = levels
+                .first()
+                .map(|&range| {
                     self.chart_column(range, |addr| {
+                        if levels.len() > 1 {
+                            return self.chart_label(addr, &mut bytes, &chart.look);
+                        }
                         let text =
                             self.chart_text(addr, &mut bytes, item.kind == ChartKind::Scatter)?;
                         if item.kind == ChartKind::Scatter
@@ -446,6 +524,28 @@ impl Snapshot {
                     })
                 })
                 .transpose()?;
+            let hidden = if chart.look.plot_hidden {
+                Vec::new()
+            } else {
+                self.chart_hidden(item.values)?
+            };
+            let mut outer = Vec::new();
+            for &range in levels.iter().skip(1) {
+                let labels = self.chart_column(range, |addr| {
+                    self.chart_label(addr, &mut bytes, &chart.look)
+                })?;
+                // Excel reads visible cells only, so a hidden row takes its label along.
+                let visible = |index: &usize| !hidden.get(*index).copied().unwrap_or(false);
+                let labels = labels.into_iter().enumerate();
+                let labels = labels.filter(|(index, _)| visible(index));
+                let spans = labels.filter_map(|(first, label)| {
+                    Some(CategorySpan {
+                        first,
+                        label: label?,
+                    })
+                });
+                outer.push(spans.collect());
+            }
             let numbers = |range: CellRange| -> Result<Option<Vec<_>>, ModelError> {
                 let mut found = false;
                 let mut list = Vec::with_capacity(count(range) as usize);
@@ -461,6 +561,7 @@ impl Snapshot {
             };
             // A scatter chart takes numbers from text as well.
             let category_numbers = match &categories {
+                _ if levels.len() > 1 => None,
                 Some(list) if item.kind == ChartKind::Scatter => {
                     let parse = |text: &Option<String>| text.as_ref()?.trim().parse().ok();
                     Some(list.iter().map(parse).collect())
@@ -475,14 +576,11 @@ impl Snapshot {
                     .map(|range| self.chart_format(range))
                     .transpose()?
                     .flatten(),
-                hidden: if chart.look.plot_hidden {
-                    Vec::new()
-                } else {
-                    self.chart_hidden(item.values)?
-                },
+                hidden,
                 name,
                 values,
                 categories,
+                outer,
             });
         }
         Ok(ChartData {

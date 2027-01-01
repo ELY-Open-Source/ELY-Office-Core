@@ -1,9 +1,11 @@
 //! Runs the SDK's requests on one open document and names what a refusal was about.
 
 use std::cell::Cell;
+use std::sync::Arc;
 
 use eoc::desk::{Answer, Cause, Clipboard, Desk, Question, Refused, Request, Site, Update};
 use eoc::model::quota::{self, Limits, Quota, Report};
+use eoc::model::tasks::Watch;
 use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot};
 use eoc::render::RenderError;
 use eoc::{EditTarget, FileError, SaveTarget, Session};
@@ -59,6 +61,7 @@ fn refusal(refused: Refused, model: &Model) -> Refusal {
         }
         Cause::Render(_) | Cause::InvalidPattern | Cause::ViewInUse => Error::Conflict.into(),
         Cause::MissingView | Cause::MissingClip => Error::InvalidHandle.into(),
+        Cause::Calculation => Error::CalculationFailed.into(),
     };
     let place = || match site? {
         Site::Object(id) => object_place(model, id),
@@ -111,11 +114,11 @@ pub(super) fn encode(
 }
 
 /// Runs `task` with a check that notices a limit at once and measures only now and then.
-fn stoppable<T>(task: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+fn stoppable<T>(watch: &Watch, task: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
     let steps = Cell::new(0);
     task(&|| {
         steps.set((steps.get() + 1) % STEPS);
-        quota::tripped() || (steps.get() == 1 && quota::poll().is_err())
+        watch.cancelled() || quota::tripped() || (steps.get() == 1 && quota::poll().is_err())
     })
 }
 
@@ -127,8 +130,11 @@ pub(super) fn apply(
     request: &Request,
 ) -> Result<Update, Refusal> {
     quota::poll()?;
-    stoppable(|cancelled| desk.apply(session, id, clipboard, request, cancelled))
-        .map_err(|refused| refusal(refused, before.model()))
+    let watch = Arc::clone(&desk.watch);
+    stoppable(&watch, |cancelled| {
+        desk.apply(session, id, clipboard, request, cancelled)
+    })
+    .map_err(|refused| refusal(refused, before.model()))
 }
 
 pub(super) fn ask(
@@ -138,8 +144,11 @@ pub(super) fn ask(
     before: &Snapshot,
     question: &Question,
 ) -> Result<Answer, Refusal> {
-    let answer = stoppable(|cancelled| desk.ask(session, id, clipboard, question, cancelled))
-        .map_err(|refused| refusal(refused, before.model()))?;
+    let watch = Arc::clone(&desk.watch);
+    let answer = stoppable(&watch, |cancelled| {
+        desk.ask(session, id, clipboard, question, cancelled)
+    })
+    .map_err(|refused| refusal(refused, before.model()))?;
     quota::poll()?;
     Ok(answer)
 }
@@ -152,8 +161,11 @@ pub(super) fn paint(
     before: &Snapshot,
     (view, pixels): (u64, &mut [u8]),
 ) -> Result<bool, Refusal> {
-    let replaced = stoppable(|cancelled| desk.paint(session, id, view, pixels, cancelled))
-        .map_err(|refused| refusal(refused, before.model()))?;
+    let watch = Arc::clone(&desk.watch);
+    let replaced = stoppable(&watch, |cancelled| {
+        desk.paint(session, id, view, pixels, cancelled)
+    })
+    .map_err(|refused| refusal(refused, before.model()))?;
     quota::poll()?;
     Ok(replaced)
 }
@@ -210,6 +222,16 @@ pub(super) fn events(
         events.push(EventKind::Committed { from, to });
         events.push(EventKind::Invalidated { from, to });
     }
+    let (old, new) = (before.version().calculation, update.version.calculation);
+    if old != new {
+        let (from, to) = touched(after.changes(), before.model(), after.model());
+        events.push(EventKind::Calculated {
+            round: new,
+            from,
+            to,
+        });
+        events.push(EventKind::Invalidated { from, to });
+    }
     match request.command {
         BeginComposition | UpdateComposition { .. } => {
             events.push(EventKind::Composition { active: true });
@@ -255,7 +277,7 @@ impl<'a> Message<'a> {
 }
 
 impl Worker {
-    fn message(
+    pub(super) fn message(
         &mut self,
         session: SessionHandle,
         data: Vec<u8>,
@@ -273,6 +295,13 @@ impl Worker {
         shared.map_or(Ok(()), |shared| {
             self.withdraw(session, shared.id, shared.generation)
         })
+    }
+
+    /// Drops a request that has been answered. Until then the worker could still read it.
+    pub(super) fn drop_message(&mut self, session: SessionHandle, shared: Option<ResourceRef>) {
+        if let Err(error) = self.forget(session, shared) {
+            eprintln!("stage=withdraw error={error:?}");
+        }
     }
 
     /// Attaches a font that only this call shares.
@@ -319,9 +348,7 @@ impl Worker {
         let revision = Some(request.basis.revision);
         let (payload, shared) = self.message(session, typed::encode(request))?;
         let reply = self.write(self.frame(Op::Apply, token, number, payload));
-        if let Err(error) = self.forget(session, shared) {
-            eprintln!("stage=withdraw error={error:?}");
-        }
+        self.drop_message(session, shared);
         let reply = reply.map_err(|refusal| locate(refusal, Some(number), revision))?;
         typed::decode(&reply.payload)
             .map_err(|error| self.abandon(Op::Apply, reply.request, error).into())
@@ -347,5 +374,50 @@ impl Worker {
         let streamed = transfer.read_to_end()?;
         let data = if total == 0 { fields.0 } else { &streamed };
         typed::decode(data).map_err(|error| self.abandon(Op::Ask, reply.request, error).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eoc::desk::{Basis, Command, Operation};
+
+    #[test]
+    fn a_request_names_the_calculation_and_the_linked_book_it_read() {
+        let mut model = Model::default();
+        let key = model.record_external(None).unwrap();
+        let mut session = Session::default();
+        let id = session.add_document(model, None).unwrap();
+        let (mut desk, mut clipboard) = (Desk::default(), Clipboard::default());
+        let document = session.document(id).unwrap();
+        let mut insert = |basis| {
+            let before = document.snapshot().unwrap();
+            let request = Request {
+                basis,
+                view: None,
+                command: Command::Transaction(vec![Operation::InsertParagraph {
+                    before: None,
+                    text: "x".to_owned(),
+                }]),
+            };
+            let parts = (&mut desk, &mut clipboard);
+            apply(&session, id, parts, &before, &request).map_err(|refusal| refusal.error)
+        };
+        let first = document.snapshot().unwrap().version();
+        let linked = document
+            .update_external(first, &key, vec![1].into())
+            .unwrap()
+            .version();
+        let round = document.begin_calculation(linked).unwrap();
+        let computed = document.publish_calculation(round, []).unwrap().version();
+        for old in [first, linked] {
+            let basis = Basis {
+                revision: computed.revision,
+                ..eoc::desk::Revision::from(old).into()
+            };
+            assert!(matches!(insert(basis), Err(Error::StaleRevision)));
+        }
+        let read = insert(eoc::desk::Revision::from(computed).into()).unwrap();
+        insert(Basis::revision(read.version.revision)).unwrap();
     }
 }

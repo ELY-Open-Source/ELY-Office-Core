@@ -1,18 +1,21 @@
 mod common;
+#[allow(dead_code)]
+#[path = "common/paper.rs"]
+mod paper;
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command as Process, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::stop_own_child;
-use eoc_worker::Command::{InsertAtom, Inspect, Redo, Undo};
+use eoc::desk::{Command, Request};
 use eoc_worker::{
-    Checkpoint, DocumentState, Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS, Start, Worker,
-    local_handshake,
+    BATCH_REVISIONS, Error, ErrorCode, Failure, Handshake, Start, Worker, local_handshake,
 };
+use paper::{DOCX, create, objects, request, run, write};
 
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_eoc-worker"))
@@ -20,7 +23,7 @@ fn executable() -> &'static Path {
 
 #[test]
 fn a_direct_launch_without_the_authorized_channel_exits_before_ready() -> std::io::Result<()> {
-    let mut command = Command::new(executable());
+    let mut command = Process::new(executable());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -85,7 +88,7 @@ fn handshake_cannot_grant_features_or_limits_missing_on_either_side() -> Result<
     expected.features &= offer.features;
     assert_eq!(worker.handshake(), expected);
     let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
+    let document = create(&mut worker, session)?;
     worker.close_document(session, document)?;
     worker.close_session(session)?;
     worker.shutdown()
@@ -106,7 +109,7 @@ fn disabled_operations_leave_session_cleanup_and_shutdown_available() -> Result<
     assert_eq!(worker.handshake(), no_documents);
     let session = worker.open_session()?;
     assert!(matches!(
-        worker.new_document(session),
+        create(&mut worker, session),
         Err(Error::Unsupported)
     ));
     worker.close_session(session)?;
@@ -154,11 +157,11 @@ fn each_process_rejects_foreign_handles_and_survives_peer_shutdown() -> Result<(
     assert_ne!(first.pid(), second.pid());
     let a = first.open_session()?;
     let b = second.open_session()?;
-    let x = first.new_document(a)?;
-    let y = second.new_document(b)?;
+    let x = create(&mut first, a)?;
+    let y = create(&mut second, b)?;
     assert!(a != b);
     assert!(x != y);
-    assert!(matches!(first.new_document(b), Err(Error::InvalidHandle)));
+    assert!(matches!(create(&mut first, b), Err(Error::InvalidHandle)));
     assert!(matches!(second.close_session(a), Err(Error::InvalidHandle)));
     assert!(matches!(
         first.close_document(a, y),
@@ -171,7 +174,7 @@ fn each_process_rejects_foreign_handles_and_survives_peer_shutdown() -> Result<(
     first.close_document(a, x)?;
     first.close_session(a)?;
     first.shutdown()?;
-    let next = second.new_document(b)?;
+    let next = create(&mut second, b)?;
     second.close_document(b, y)?;
     second.close_document(b, next)?;
     second.close_session(b)?;
@@ -184,9 +187,9 @@ fn closing_sessions_and_documents_invalidates_only_their_handles() -> Result<(),
     let a = worker.open_session()?;
     let b = worker.open_session()?;
     assert!(a != b);
-    let x = worker.new_document(a)?;
-    let y = worker.new_document(a)?;
-    let z = worker.new_document(b)?;
+    let x = create(&mut worker, a)?;
+    let y = create(&mut worker, a)?;
+    let z = create(&mut worker, b)?;
     assert!(x != y && y != z && x != z);
     assert!(matches!(
         worker.close_document(a, z),
@@ -197,7 +200,7 @@ fn closing_sessions_and_documents_invalidates_only_their_handles() -> Result<(),
         Err(Error::InvalidHandle)
     ));
     worker.close_document(a, x)?;
-    let replacement = worker.new_document(a)?;
+    let replacement = create(&mut worker, a)?;
     assert!(replacement != x);
     assert!(matches!(
         worker.close_document(a, x),
@@ -207,7 +210,7 @@ fn closing_sessions_and_documents_invalidates_only_their_handles() -> Result<(),
     worker.close_session(a)?;
     let next = worker.open_session()?;
     assert!(next != a);
-    assert!(matches!(worker.new_document(a), Err(Error::InvalidHandle)));
+    assert!(matches!(create(&mut worker, a), Err(Error::InvalidHandle)));
     assert!(matches!(worker.close_session(a), Err(Error::InvalidHandle)));
     assert!(matches!(
         worker.close_document(a, replacement),
@@ -219,7 +222,7 @@ fn closing_sessions_and_documents_invalidates_only_their_handles() -> Result<(),
     ));
     worker.close_document(b, z)?;
     worker.close_session(b)?;
-    let document = worker.new_document(next)?;
+    let document = create(&mut worker, next)?;
     worker.close_document(next, document)?;
     worker.close_session(next)?;
     worker.shutdown()
@@ -254,7 +257,7 @@ fn idle_and_replenished_processes_record_one_takeover_each() -> Result<(), Error
         assert_eq!(after.replenishment, before.replenishment);
         assert_eq!(after.takeover, Some(takeover));
         let session = worker.open_session()?;
-        let document = worker.new_document(session)?;
+        let document = create(&mut worker, session)?;
         worker.close_document(session, document)?;
         worker.close_session(session)?;
         worker.shutdown()?;
@@ -271,7 +274,7 @@ fn idle_and_replenished_processes_record_one_takeover_each() -> Result<(), Error
 }
 
 #[test]
-fn batch_and_document_commands_require_their_negotiated_features() -> Result<(), Error> {
+fn batch_and_document_commands_require_their_negotiated_features() -> Result<(), Failure> {
     let mut offer = local_handshake();
     offer.features &= !Handshake::BATCH;
     assert!(matches!(
@@ -281,180 +284,166 @@ fn batch_and_document_commands_require_their_negotiated_features() -> Result<(),
     offer.features &= !Handshake::DOCUMENT_EDITS;
     let mut worker = Worker::start(executable(), Start::OnDemand, offer)?;
     let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
-    for command in [Inspect, Undo, Redo, InsertAtom("x".into())] {
-        assert!(matches!(
-            worker.execute(session, document, 0, &command),
-            Err(Error::Unsupported)
-        ));
+    let document = worker.create_document(session, DOCX)?;
+    for command in [write(0, "x"), request(0, Command::Undo)] {
+        let refused = worker.apply(session, document, &command).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
     }
-    assert!(matches!(
-        worker.restore(session, document, &Checkpoint::default()),
-        Err(Error::Unsupported)
-    ));
+    let asked = objects(&mut worker, session, document, 0);
+    assert_eq!(asked.unwrap_err().code, ErrorCode::Unsupported);
     worker.close_document(session, document)?;
     worker.close_session(session)?;
     worker.shutdown()?;
+    Ok(())
+}
 
-    let mut batch = Worker::start(executable(), Start::Batch, local_handshake())?;
+#[test]
+fn batch_quota_cannot_be_reset_by_closing_a_document_or_session() -> Result<(), Failure> {
+    let offer = local_handshake();
+    let mut batch = Worker::start(executable(), Start::Batch, offer)?;
+    let mut active = Worker::start(executable(), Start::OnDemand, offer)?;
+    assert_ne!(batch.pid(), active.pid());
+    assert!(matches!(batch.takeover(), Err(Error::Conflict)));
     let session = batch.open_session()?;
-    let document = batch.new_document(session)?;
+    assert!(matches!(batch.open_session(), Err(Error::ResourceLimit)));
+    let document = batch.create_document(session, DOCX)?;
     assert!(matches!(
-        batch.restore(session, document, &Checkpoint::default()),
-        Err(Error::Unsupported)
+        create(&mut batch, session),
+        Err(Error::ResourceLimit)
     ));
-    assert_eq!(batch.execute(session, document, 0, &Inspect)?.count, 0);
-    batch.shutdown()
+    let peer = active.open_session()?;
+    let external = active.create_document(peer, DOCX)?;
+    for foreign in [
+        objects(&mut batch, peer, document, 0),
+        objects(&mut batch, session, external, 0),
+        objects(&mut active, peer, document, 0),
+    ] {
+        assert_eq!(foreign.unwrap_err().code, ErrorCode::InvalidHandle);
+    }
+    let blank = objects(&mut batch, session, document, 0)?;
+    for revision in 0..BATCH_REVISIONS {
+        let command = match revision % 3 {
+            0 => write(revision, "line"),
+            1 => request(revision, Command::Undo),
+            _ => request(revision, Command::Redo),
+        };
+        let next = run(&mut batch, session, document, &command)?;
+        assert_eq!(next, revision + 1);
+        assert_eq!(run(&mut active, peer, external, &command)?, next);
+    }
+    let extra = write(BATCH_REVISIONS, "extra");
+    let full = run(&mut batch, session, document, &extra).unwrap_err();
+    assert_eq!(full.code, ErrorCode::ResourceLimit);
+    run(&mut active, peer, external, &extra)?;
+    let count = objects(&mut batch, session, document, BATCH_REVISIONS)?;
+    assert_eq!(count, blank + BATCH_REVISIONS.div_ceil(3));
+    batch.close_document(session, document)?;
+    assert!(matches!(
+        create(&mut batch, session),
+        Err(Error::ResourceLimit)
+    ));
+    batch.close_session(session)?;
+    assert!(matches!(batch.open_session(), Err(Error::ResourceLimit)));
+    batch.shutdown()?;
+    active.shutdown()?;
+    Ok(())
 }
 
 #[test]
 fn edits_reject_cross_session_and_expired_access_without_mutating_either_document()
--> Result<(), Error> {
+-> Result<(), Failure> {
     let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
     let a = worker.open_session()?;
     let b = worker.open_session()?;
-    let x = worker.new_document(a)?;
-    let y = worker.new_document(b)?;
-    let snapshot = Checkpoint {
-        revision: 1,
-        cursor: 1,
-        atoms: vec!["x".into()],
+    let x = worker.create_document(a, DOCX)?;
+    let y = worker.create_document(b, DOCX)?;
+    let blank = objects(&mut worker, a, x, 0)?;
+    let refused = |worker: &mut Worker, session, document, request: &Request| {
+        run(worker, session, document, request).unwrap_err().code
     };
-    assert!(matches!(
-        worker.restore(b, x, &snapshot),
-        Err(Error::InvalidHandle)
-    ));
-    assert!(matches!(
-        worker.execute(a, y, 0, &InsertAtom("y".into())),
-        Err(Error::InvalidHandle)
-    ));
-    assert!(matches!(
-        worker.execute(a, x, 0, &InsertAtom(String::new())),
-        Err(Error::Conflict)
-    ));
-    assert!(matches!(
-        worker.execute(a, x, 0, &InsertAtom("x".repeat(MAX_ATOM_BYTES + 1))),
-        Err(Error::ResourceLimit)
-    ));
-    let blank = DocumentState {
-        revision: 0,
-        count: 0,
-        last: None,
-    };
-    assert_eq!(worker.execute(a, x, 0, &Inspect)?, blank);
-    assert_eq!(worker.execute(b, y, 0, &Inspect)?, blank);
+    let insert = write(0, "x");
+    let empty = request(0, Command::Transaction(Vec::new()));
+    for (session, document, command, code) in [
+        (b, x, &insert, ErrorCode::InvalidHandle),
+        (a, y, &insert, ErrorCode::InvalidHandle),
+        (a, x, &empty, ErrorCode::Conflict),
+    ] {
+        assert_eq!(refused(&mut worker, session, document, command), code);
+    }
+    assert_eq!(objects(&mut worker, a, x, 0)?, blank);
+    assert_eq!(objects(&mut worker, b, y, 0)?, blank);
     worker.close_document(a, x)?;
-    assert!(matches!(
-        worker.restore(a, x, &snapshot),
-        Err(Error::InvalidHandle)
-    ));
-    worker.close_session(a)?;
-    assert!(matches!(
-        worker.execute(a, x, 0, &Inspect),
-        Err(Error::InvalidHandle)
-    ));
-    let changed = worker.execute(b, y, 0, &InsertAtom("y".into()))?;
-    assert!(matches!(
-        worker.execute(b, y, 0, &Undo),
-        Err(Error::StaleRevision)
-    ));
-    assert_eq!(worker.execute(b, y, 1, &Inspect)?, changed);
-    worker.shutdown()
-}
-
-#[test]
-fn a_bad_checkpoint_does_not_block_a_maximum_size_restore_or_its_history() -> Result<(), Error> {
-    let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
-    let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
-    let corrupt = Checkpoint {
-        revision: 2,
-        cursor: 1,
-        atoms: vec!["x".into()],
-    };
-    assert!(matches!(
-        worker.restore(session, document, &corrupt),
-        Err(Error::Corrupt)
-    ));
-    let text = "λ".repeat(MAX_ATOM_BYTES / 2);
-    assert_eq!(text.len(), MAX_ATOM_BYTES);
-    let mut checkpoint = Checkpoint {
-        revision: MAX_ATOMS as u64,
-        cursor: MAX_ATOMS,
-        atoms: vec![text.clone(); MAX_ATOMS],
-    };
-    checkpoint.atoms.push("x".into());
-    assert!(matches!(
-        worker.restore(session, document, &checkpoint),
-        Err(Error::ResourceLimit)
-    ));
-    checkpoint.atoms.pop();
-    let loaded = worker.restore(session, document, &checkpoint)?;
     assert_eq!(
-        loaded,
-        DocumentState {
-            revision: checkpoint.revision,
-            count: MAX_ATOMS,
-            last: Some(text)
-        }
+        refused(&mut worker, a, x, &insert),
+        ErrorCode::InvalidHandle
     );
-    assert!(matches!(
-        worker.restore(session, document, &checkpoint),
-        Err(Error::Conflict)
-    ));
-    let undone = worker.execute(session, document, loaded.revision, &Undo)?;
-    assert_eq!(undone.count, MAX_ATOMS - 1);
-    let again = worker.execute(session, document, undone.revision, &Redo)?;
-    assert_eq!(again.count, loaded.count);
-    assert_eq!(again.last, loaded.last);
-    worker.shutdown()
+    worker.close_session(a)?;
+    assert_eq!(
+        refused(&mut worker, a, x, &insert),
+        ErrorCode::InvalidHandle
+    );
+    assert_eq!(run(&mut worker, b, y, &insert)?, 1);
+    let old = request(0, Command::Undo);
+    assert_eq!(refused(&mut worker, b, y, &old), ErrorCode::StaleRevision);
+    assert_eq!(objects(&mut worker, b, y, 1)?, blank + 1);
+    worker.shutdown()?;
+    Ok(())
 }
 
 #[test]
 fn losing_the_worker_during_an_exchange_invalidates_the_transport_and_never_retries()
--> Result<(), Error> {
-    for command in [InsertAtom("x".into()), Undo, Redo, Inspect] {
+-> Result<(), Failure> {
+    let commands = [
+        Some(write(0, "x")),
+        Some(request(0, Command::Undo)),
+        Some(request(0, Command::Redo)),
+        None,
+    ];
+    for command in commands {
         let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
         let session = worker.open_session()?;
-        let document = worker.new_document(session)?;
-        stop_own_child(worker.pid())?;
-        let result = worker.execute(session, document, 0, &command);
-        if command == Inspect {
-            assert!(matches!(result, Err(Error::Io(_))));
-        } else {
-            assert!(matches!(result, Err(Error::CommitUnknown)));
-        }
-        assert!(matches!(
-            worker.execute(session, document, 0, &Inspect),
-            Err(Error::InvalidHandle)
-        ));
+        let document = worker.create_document(session, DOCX)?;
+        stop_own_child(worker.pid()).map_err(Error::from)?;
+        let (result, expected) = match &command {
+            Some(command) => (
+                run(&mut worker, session, document, command),
+                ErrorCode::CommitUnknown,
+            ),
+            None => (
+                objects(&mut worker, session, document, 0),
+                ErrorCode::IoError,
+            ),
+        };
+        assert_eq!(result.unwrap_err().code, expected);
+        let later = objects(&mut worker, session, document, 0);
+        assert_eq!(later.unwrap_err().code, ErrorCode::InvalidHandle);
     }
     Ok(())
 }
 
 #[test]
-fn the_interface_thread_is_refused_before_a_request_is_sent() -> Result<(), Error> {
+fn the_interface_thread_is_refused_before_a_request_is_sent() -> Result<(), Failure> {
     let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake())?;
     let session = worker.open_session()?;
-    let document = worker.new_document(session)?;
+    let document = worker.create_document(session, DOCX)?;
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 eoc::model::tasks::mark_interface_thread();
-                let write = worker.execute(session, document, 0, &InsertAtom("x".into()));
-                assert!(matches!(write, Err(Error::InterfaceThread)));
+                let edit = run(&mut worker, session, document, &write(0, "x"));
+                assert_eq!(edit.unwrap_err().code, ErrorCode::Conflict);
                 let file = std::fs::File::open(executable()).unwrap();
                 let lent = worker.open_file(session, &file);
-                assert_eq!(lent.err().unwrap().code, eoc_worker::ErrorCode::Conflict);
+                assert_eq!(lent.err().unwrap().code, ErrorCode::Conflict);
                 let start = Worker::start(executable(), Start::OnDemand, local_handshake());
                 assert!(matches!(start, Err(Error::InterfaceThread)));
             })
             .join()
             .unwrap();
     });
-    let state = worker.execute(session, document, 0, &Inspect)?;
-    assert_eq!((state.revision, state.count), (0, 0));
-    worker.shutdown()
+    objects(&mut worker, session, document, 0)?;
+    worker.shutdown()?;
+    Ok(())
 }
 
 const HOST: &str = "EOC_TEST_LOST_HOST";
@@ -468,12 +457,12 @@ fn lost_host() {
     }
     let mut worker = Worker::start(executable(), Start::OnDemand, local_handshake()).unwrap();
     let session = worker.open_session().unwrap();
-    let document = worker.new_document(session).unwrap();
+    let document = create(&mut worker, session).unwrap();
     worker.disconnect().unwrap();
     // The worker outlives the link with its document.
     worker.reconnect().unwrap();
     worker.close_document(session, document).unwrap();
-    worker.new_document(session).unwrap();
+    create(&mut worker, session).unwrap();
     worker.disconnect().unwrap();
     thread::sleep(Duration::from_millis(200));
     eprintln!("link=broken");
@@ -482,7 +471,7 @@ fn lost_host() {
 
 #[test]
 fn a_worker_whose_link_broke_ends_when_the_host_goes_away() -> std::io::Result<()> {
-    let mut host = Command::new(std::env::current_exe()?)
+    let mut host = Process::new(std::env::current_exe()?)
         .args(["lost_host", "--exact", "--ignored", "--nocapture"])
         .env(HOST, "1")
         .stdin(Stdio::null())

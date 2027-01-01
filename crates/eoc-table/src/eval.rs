@@ -4,7 +4,9 @@ mod array;
 pub(crate) mod block;
 mod call;
 pub(crate) use call::function as function_name;
+mod date;
 mod execute;
+mod information;
 mod lookup;
 mod mathematics;
 mod ordinary;
@@ -19,6 +21,7 @@ mod special;
 mod statistics;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,7 +30,7 @@ use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, Model, ModelError, Object, ObjectId, Table,
 };
 
-use crate::format::{Culture, Locale};
+use crate::format::{Culture, DateSystem, Locale};
 use crate::formula::{Binary, ExpressionKind as Expr, Formula, Unary};
 use array::{Grid, Operand, Shape};
 pub use reference::volatile;
@@ -100,7 +103,8 @@ pub(crate) fn locale(model: &Model) -> std::result::Result<Locale, ModelError> {
 }
 
 pub(crate) fn culture(model: &Model, context: &Context, locale: Locale) -> Culture {
-    let system = model.calculation_settings().date_system;
+    let settings = model.calculation_settings();
+    let system = settings.date_system;
     let year = system
         .date(context.now.floor() as i64)
         .map_or(1900, |(year, _, _)| year);
@@ -108,6 +112,7 @@ pub(crate) fn culture(model: &Model, context: &Context, locale: Locale) -> Cultu
         locale,
         system,
         year,
+        characters: settings.whole_characters || matches!(system, DateSystem::Odf { .. }),
     }
 }
 

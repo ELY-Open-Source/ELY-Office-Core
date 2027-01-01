@@ -474,3 +474,56 @@ fn office_display_settings_are_read_and_written_and_wrong_values_are_refused() -
     }
     Ok(())
 }
+
+#[test]
+fn category_levels_keep_their_groups_when_a_row_is_hidden() -> Result<()> {
+    let mut table = Table::new(5, 3)?;
+    for (row, [outer, inner, value]) in [
+        ["North", "a", "1"],
+        ["", "b", "2"],
+        ["South", "a", "3"],
+        ["", "b", "4"],
+        ["", "c", "5"],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, text) in [outer, inner, value].into_iter().enumerate() {
+            if !text.is_empty() {
+                table.set(row as u32, column as u32, cell(text))?;
+            }
+        }
+    }
+    table.grid_mut().rows.set_hidden(2..3, true)?;
+    let mut model = Model::default();
+    let source = model.insert(Object::Table(table))?;
+    let area = |first_column, column_count| CellRange {
+        table: source,
+        first_row: 0,
+        first_column,
+        row_count: 5,
+        column_count,
+    };
+    let mut item = Series::new("x".into(), Column, area(2, 1));
+    item.categories = Some(area(0, 2));
+    let mut chart = Chart::new(String::new(), vec![item.clone(), item]);
+    chart.look.title.automatic = true;
+    chart.primary.x.look.flat_levels = true;
+    let id = model.insert(Object::Chart(chart.clone()))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    let data = snapshot.chart_data(id)?;
+    let row = &data.series[0];
+    // The hidden row held the label of its group. Excel 16.0.20625 then names the group before it.
+    assert_eq!(row.outer_labels(4).collect::<Vec<_>>(), ["North"]);
+    assert_eq!(row.shown_spans(&row.outer[0]), [(0..4, "North")]);
+    let sheets = [(source, "Sheet1")];
+    for class in [Strict, Transitional] {
+        let xml = write_ooxml(&snapshot, id, &sheets, class, None)?;
+        assert!(xml.replace("&apos;", "'").contains(
+            r#"<c:cat><c:multiLvlStrRef><c:f>'Sheet1'!$A$1:$B$5</c:f><c:multiLvlStrCache><c:ptCount val="4"/><c:lvl><c:pt idx="0"><c:v>a</c:v></c:pt><c:pt idx="1"><c:v>b</c:v></c:pt><c:pt idx="2"><c:v>b</c:v></c:pt><c:pt idx="3"><c:v>c</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>North</c:v></c:pt></c:lvl>"#
+        ));
+        // An empty title element stays automatic with several series as well.
+        assert_eq!(read_ooxml(&xml, &sheets)?, chart);
+    }
+    Ok(())
+}

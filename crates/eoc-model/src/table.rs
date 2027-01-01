@@ -44,7 +44,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    fn is_merged(&self) -> bool {
+    pub fn is_merged(&self) -> bool {
         self.row_span > 1 || self.column_span > 1
     }
 }

@@ -28,7 +28,7 @@ pub(super) fn modelled(formula: Node<'_, '_>, c: &str) -> bool {
     matches!(
         (names.next(), names.next(), names.next()),
         (
-            Some("numRef" | "strRef"),
+            Some("numRef" | "strRef" | "multiLvlStrRef"),
             Some("cat" | "val" | "xVal" | "yVal" | "tx"),
             Some("ser")
         )

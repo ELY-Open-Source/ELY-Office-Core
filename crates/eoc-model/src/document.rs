@@ -25,8 +25,8 @@ use perennial::OrdMap;
 
 use crate::memory::{Category, Charge, Priority};
 use crate::{
-    CellAddress, CellMap, CellSet, ChangeSet, DiagnosticKind, ExternalKey, Location, Model,
-    ModelError, NEXT_ID, Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
+    CellAddress, CellMap, CellRange, CellSet, ChangeSet, DiagnosticKind, ExternalKey, Location,
+    Model, ModelError, NEXT_ID, Object, ObjectId, SlideId, SlideSettings, Style, StyleId, allocate,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -303,6 +303,22 @@ impl Transaction<'_> {
 
     pub fn set_style(&mut self, id: ObjectId, style: Option<StyleId>) -> Result<(), ModelError> {
         self.0.set_style(id, style)
+    }
+
+    /// Keeps the last answer of a formula that this document may be unable to calculate.
+    pub fn record_formula_cache(
+        &mut self,
+        cell: CellAddress,
+        value: CalculatedValue,
+    ) -> Result<(), ModelError> {
+        let range = CellRange {
+            table: cell.table,
+            first_row: cell.row,
+            first_column: cell.column,
+            row_count: 1,
+            column_count: 1,
+        };
+        self.0.record_formula_cache(range, Some(value))
     }
 
     pub fn insert_style(&mut self, style: Style) -> Result<StyleId, ModelError> {

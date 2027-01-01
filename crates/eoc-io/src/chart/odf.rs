@@ -51,6 +51,8 @@ impl Plot {
         let mut secondary = chart.secondary != Axes::default();
         for series in &chart.series {
             if (horizontal && series.kind == ChartKind::Column)
+                || series.pivot.is_some()
+                || series.level_count() > 1
                 || (series.kind == ChartKind::Pie && chart.series.len() > 1)
                 || (version == OdfVersion::V1_2
                     && (series.labels.series

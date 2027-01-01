@@ -55,7 +55,7 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
         _ => return false,
     };
     node.attributes()
-        .all(|a| a.namespace().is_none() && attrs.contains(&a.name()))
+        .all(|a| xml::is_space(&a) || a.namespace().is_none() && attrs.contains(&a.name()))
 }
 
 pub(super) fn removable(node: Node<'_, '_>) -> bool {
@@ -116,7 +116,9 @@ fn update_column(
         }
         match (child(node, key)?, to) {
             (Some(existing), Some((text, array))) if existing.children().all(|n| n.is_text()) => {
-                edits.set_inner(existing, body(&text)?)?;
+                let text = body(&text)?;
+                xml::keep_space(existing, &text, edits)?;
+                edits.set_inner(existing, text)?;
                 if from.is_some_and(|(_, was)| was != array) {
                     attribute(existing, "array", array.then(|| "1".to_owned()), edits);
                 }

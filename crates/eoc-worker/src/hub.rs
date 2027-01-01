@@ -4,7 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use eoc::model::memory::{self, Category, Charge, Priority};
 use eoc::model::quota::{COMMIT_RESERVE, Quota};
-use eoc::model::tasks::{self, Scheduler};
+use eoc::model::tasks::{self, Scheduler, TaskProgress, Watch};
 
 use crate::block::Block;
 use crate::codec::{Body, Fields};
@@ -19,6 +19,7 @@ pub(super) enum Job {
     Run {
         request: Arc<Frame>,
         link: u64,
+        watch: Arc<Watch>,
     },
     Release {
         frame: Frame,
@@ -59,6 +60,8 @@ struct State {
     /// Counts links. Answers to reads are dropped when their link is gone.
     link: u64,
     jobs: VecDeque<Job>,
+    /// The request that is being worked on.
+    running: Option<(Lane, Arc<Watch>)>,
     /// The requests in `jobs`, which are bounded by the window.
     queued: Charge,
     owed: BTreeSet<Lane>,
@@ -119,6 +122,7 @@ impl State {
         self.jobs.push_back(Job::Run {
             request,
             link: self.link,
+            watch: Arc::default(),
         });
         Ok(())
     }
@@ -162,7 +166,16 @@ impl State {
         let body = Body::default().u64(ledger.accepted());
         reply.payload = match ledger.lookup(number) {
             Lookup::Missing => body.u64(0),
-            Lookup::Pending => body.u64(1),
+            Lookup::Pending => {
+                let lane = Lane {
+                    write: true,
+                    session: frame.session,
+                    request: number,
+                };
+                let running = self.running.as_ref().filter(|(other, _)| *other == lane);
+                let progress = running.map_or_else(TaskProgress::default, |(_, w)| w.progress());
+                body.u64(1).u64(progress.done).option(progress.total)
+            }
             Lookup::Settled(first) => body
                 .u64(2)
                 .u64(first.status as u64)
@@ -201,7 +214,12 @@ impl State {
                     .settle(&reply)?;
             }
             self.reply(reply);
-        } else if !lane.write {
+            return Ok(());
+        }
+        if let Some((_, watch)) = self.running.as_ref().filter(|(other, _)| *other == lane) {
+            watch.cancel();
+        }
+        if !lane.write {
             let key = (lane.session, lane.request);
             if self.uploads.remove(&key).is_some() {
                 let mut reply = Frame::new(Op::Share, lane.request, self.generation);
@@ -240,6 +258,7 @@ impl Hub {
                 writing: false,
                 link: 0,
                 jobs: VecDeque::new(),
+                running: None,
                 queued: scope.record(Category::Queue, 0),
                 owed: BTreeSet::new(),
                 last_query: 0,
@@ -547,9 +566,11 @@ impl Hub {
                 });
             }
             if let Some(job) = state.jobs.pop_front() {
-                if let Job::Run { request, .. } = &job {
+                if let Job::Run { request, watch, .. } = &job {
                     let left = state.queued.bytes() - request.size() as u64;
+                    let lane = request.lane();
                     state.queued.adjust(left);
+                    state.running = Some((lane, Arc::clone(watch)));
                 }
                 return Ok(job);
             }
@@ -574,6 +595,7 @@ impl Hub {
     ) -> Result<Status, Error> {
         let mut guard = self.lock()?;
         let state = &mut *guard;
+        state.running = None;
         let lane = request.lane();
         if let Err(refusal) = result {
             refusal.answer(&mut reply);

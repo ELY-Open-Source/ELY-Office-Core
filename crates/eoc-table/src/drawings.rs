@@ -1,7 +1,7 @@
 //! Worksheet drawings at their anchors, shared by the grid and the printed page.
 use eoc_model::{
-    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, Fill, Object, ObjectId, Picture,
-    Segment, Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
+    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, Fill, ObjectId, Picture, Segment,
+    Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
 };
 use eoc_render::{DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart};
 use eoc_text::{FontIssue, Fonts, TextStyle};
@@ -112,6 +112,7 @@ pub struct Artwork(Ink);
 impl Artwork {
     /// `size` is the anchor's extent in sheet EMUs.
     pub fn new(
+        form: chart::ChartForm,
         snapshot: &Snapshot,
         drawing: &SheetDrawing,
         size: [f64; 2],
@@ -121,22 +122,22 @@ impl Artwork {
         Ok(Self(match &drawing.graphic {
             SheetGraphic::Shapes { extent, items } => Ink::Shapes(*extent, items.clone()),
             SheetGraphic::Chart(source) => {
-                // Charts read their cells from a snapshot, so a private one holds this chart too.
-                let mut id = None;
-                let state = snapshot.preview_edit(|tx| {
-                    id = Some(tx.insert(Object::Chart(source.clone()))?);
-                    if let Some(theme) = &drawing.theme {
-                        tx.set_theme(theme.as_ref().clone())?;
-                    }
-                    Ok(())
-                })?;
-                let id = id.ok_or(RenderError::InvalidGrid)?;
                 let [w, h] = size.map(|v| (v / EMU_PER_LOGICAL_PX as f64).round().max(1.) as u32);
-                let layout = chart::layout(&state, id, fonts, style, w, h)?;
+                let theme = drawing.theme.as_deref();
+                let layout =
+                    chart::layout_drawing(form, snapshot, (source, theme), fonts, style, [w, h])?;
                 Ink::Chart(Box::new(layout), [w, h])
             }
             SheetGraphic::Unsupported => return Err(RenderError::InvalidGrid),
         }))
+    }
+
+    /// Whether everything that the drawing asks for is drawn.
+    pub fn complete(&self) -> bool {
+        match &self.0 {
+            Ink::Chart(layout, _) => layout.complete(),
+            Ink::Shapes(..) => true,
+        }
     }
 
     /// Chart labels that miss a font or a character. The issue counts bytes of the label.

@@ -1,5 +1,6 @@
 //! Functions described by one row each: argument counts, hints and evaluation traits.
-use super::{Engine, Operand, Result, mathematics, statistics};
+use super::lookup::shapes;
+use super::{Engine, Operand, Result, date, information, mathematics, statistics, text};
 use crate::formula::Parameter;
 
 pub(crate) struct Signature {
@@ -82,9 +83,13 @@ impl Signature {
 type Evaluate = fn(&mut Engine<'_>, &str, Vec<Operand>, u64) -> Result<Operand>;
 
 /// Each table is sorted by name.
-const CATEGORIES: [(&[Signature], Evaluate); 2] = [
+const CATEGORIES: [(&[Signature], Evaluate); 6] = [
+    (date::SIGNATURES, date::evaluate),
+    (information::SIGNATURES, information::evaluate),
+    (shapes::SIGNATURES, shapes::evaluate),
     (mathematics::SIGNATURES, mathematics::evaluate),
     (statistics::SIGNATURES, statistics::evaluate),
+    (text::SIGNATURES, text::evaluate),
 ];
 
 fn entry(name: &str) -> Option<(&'static Signature, Evaluate)> {

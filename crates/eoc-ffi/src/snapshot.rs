@@ -146,7 +146,9 @@ pub unsafe extern "C" fn eoc_snapshot_text(
         let text = target.text(model)?;
         // The text of a formula cell is the value its file stored.
         let source = match (target, model.object(target.object())?) {
-            (EditTarget::Cell(cell), Object::Table(table)) => table.formula(cell.row, cell.column),
+            (EditTarget::Cell(cell), Object::Table(table)) if !model.conceals_formula(cell) => {
+                table.formula(cell.row, cell.column)
+            }
             _ => None,
         };
         output.write(lend(source.unwrap_or(text)));

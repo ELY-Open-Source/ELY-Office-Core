@@ -1,7 +1,6 @@
 use eoc_model::{Chart, Model, ModelError, Object, SeriesData, Snapshot, Table};
 
 use super::*;
-use crate::sheet::region;
 use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, escape};
 use crate::{MAX_EXPANDED_BYTES, Parts};
@@ -32,12 +31,7 @@ fn ranges(chart: &Chart) -> Vec<CellRange> {
     chart
         .series
         .iter()
-        .flat_map(|series| {
-            let name = series
-                .name_cell
-                .map(|at| region(at.table, at.row..at.row + 1, at.column..at.column + 1));
-            [Some(series.values), series.categories, name]
-        })
+        .flat_map(|series| [Some(series.values), series.categories, series.name_range()])
         .flatten()
         .collect()
 }
@@ -94,13 +88,7 @@ fn retarget(
 
 /// The points of a chart. None while a cell waits for its calculation or holds no number.
 fn points(state: &Snapshot, chart: &Chart) -> Result<Option<Vec<SeriesData>>> {
-    // Charts read their cells from a snapshot, so a private one holds this chart too.
-    let mut id = None;
-    let state = state.preview_edit(|tx| {
-        id = Some(tx.insert(Object::Chart(chart.clone()))?);
-        Ok(())
-    })?;
-    match state.chart_data(id.ok_or(Error::Unrepresentable)?) {
+    match state.chart_points(chart) {
         Ok(data) => Ok(Some(data.series)),
         Err(ModelError::UnconfirmedCell(_) | ModelError::InvalidNumber(_)) => Ok(None),
         Err(error) => Err(error.into()),
@@ -148,7 +136,7 @@ pub(crate) fn charts(
         let doc = xml::parse(book.xml(&part)?)?;
         let nodes = placed(root(&doc, x, "wsDr")?, x)?;
         let drawings = (first.drawings(), second.drawings());
-        if nodes.len() != drawings.0.len() || nodes.len() != drawings.1.len() {
+        if nodes.len() != drawings.0.len() || nodes.len() > drawings.1.len() {
             return Err(Error::Unrepresentable);
         }
         for ((_, _, object), (a, b)) in nodes.iter().zip(drawings.0.iter().zip(drawings.1)) {

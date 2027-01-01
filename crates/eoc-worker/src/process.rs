@@ -1,23 +1,21 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
-use eoc::desk::{self as shared, Clipboard, Desk, Question, Request};
+use eoc::desk::{self as shared, Answer, Clipboard, Desk, Question, Request};
 use eoc::model::memory::{self, Category, Priority};
 use eoc::model::quota::{self, Exceeded, Limits, Quota, Report};
-use eoc::model::tasks::Scheduler;
+use eoc::model::tasks::{Scheduler, Watch};
 use eoc::model::{
     CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, SlideId, Snapshot,
 };
-use eoc::render::{EMU_PER_LOGICAL_PX, ImageError, RenderError};
-use eoc::text::{LayoutError, TextStyle};
-use eoc::{FileError, Layout, Session};
+use eoc::render::ImageError;
+use eoc::text::LayoutError;
+use eoc::{FileError, Session};
 
 use crate::block::Block;
 use crate::codec::{Body, Cause, Fields, encode_cause};
 use crate::desk::{self, Message};
-use crate::edits::{self, model_error};
 use crate::events::{Event, EventKind, MAX_DOCUMENTS, Warning};
 use crate::frames::{
     CLOSE_VIEW, Change, DOCUMENT_VIEWS, FrameInfo, Frames, MAX_FRAME_PIXEL_BYTES, pixel_bytes,
@@ -31,8 +29,7 @@ use crate::sandbox::{self, Inbox};
 use crate::typed::Wire;
 use crate::wire::{Class, Frame, Op, Status};
 use crate::{
-    BATCH_REVISIONS, Checkpoint, Command, DocumentSummary, Error, Handshake, Inputs,
-    MAX_ATOM_BYTES, MAX_ATOMS, Phase, Place, SessionSnapshot, tasks, typed,
+    BATCH_REVISIONS, DocumentSummary, Error, Handshake, Phase, Place, SessionSnapshot, tasks, typed,
 };
 
 struct Opened {
@@ -91,6 +88,8 @@ pub(super) struct Process {
 /// What a request produces besides its answer.
 #[derive(Default)]
 pub(super) struct Output {
+    /// Stops this request and shows how far it is.
+    pub watch: Arc<Watch>,
     pub stream: Option<Arc<Block>>,
     pub events: Vec<Event>,
 }
@@ -149,6 +148,31 @@ pub(super) fn object_place(model: &Model, id: ObjectId) -> Option<Place> {
 pub(super) fn slide_place(model: &Model, id: SlideId) -> Option<Place> {
     let index = model.slides().iter().position(|&other| other == id)?;
     Some(Place::Slide(index as u64))
+}
+
+pub(super) fn model_error(error: ModelError) -> Error {
+    match error {
+        ModelError::StaleRevision { .. }
+        | ModelError::StaleCalculation { .. }
+        | ModelError::StaleExternal { .. } => Error::StaleRevision,
+        ModelError::Cancelled => Error::Cancelled,
+        ModelError::ReadOnly | ModelError::Restricted { .. } => Error::ReadOnly,
+        ModelError::UnconfirmedCell(_) => Error::CalculationFailed,
+        ModelError::WrongDocument
+        | ModelError::MissingObject(_)
+        | ModelError::MissingSlide(_)
+        | ModelError::MissingComment(_)
+        | ModelError::MissingStyle(_) => Error::InvalidHandle,
+        ModelError::NothingToUndo | ModelError::NothingToRedo => Error::Conflict,
+        ModelError::IdExhausted | ModelError::VersionExhausted | ModelError::ResourceLimit => {
+            Error::ResourceLimit
+        }
+        ModelError::Memory(error) => error.into(),
+        _ => {
+            eprintln!("stage=model error={error:?}");
+            Error::InternalError
+        }
+    }
 }
 
 pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal {
@@ -235,203 +259,6 @@ pub(super) fn font_error(error: LayoutError) -> Error {
         | LayoutError::InvalidMetric
         | LayoutError::InvalidStyle => Error::Corrupt,
     }
-}
-
-fn render_refusal(error: RenderError, model: &Model, object: ObjectId) -> Refusal {
-    let error = match error {
-        RenderError::Model(error) => return model_refusal(error, Some(model)),
-        RenderError::Layout(error) => font_error(error),
-        RenderError::ResourceLimit => Error::ResourceLimit,
-        RenderError::Memory(error) => error.into(),
-        RenderError::UnsupportedObject(_) | RenderError::UnsupportedGlyph(_) => Error::Unsupported,
-        RenderError::StaleFrame => Error::StaleRevision,
-        _ => {
-            eprintln!("stage=render error={error:?}");
-            Error::InternalError
-        }
-    };
-    Refusal {
-        place: object_place(model, object),
-        ..error.into()
-    }
-}
-
-fn atom(bytes: &[u8]) -> std::result::Result<String, Error> {
-    if bytes.len() > MAX_ATOM_BYTES {
-        return Err(Error::ResourceLimit);
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::Corrupt)?;
-    let mut value = String::new();
-    value
-        .try_reserve_exact(text.len())
-        .map_err(|_| Error::ResourceLimit)?;
-    value.push_str(text);
-    Ok(value)
-}
-
-fn read_size(bytes: &mut &[u8]) -> std::result::Result<usize, Error> {
-    let (size, rest) = bytes.split_first_chunk().ok_or(Error::Corrupt)?;
-    *bytes = rest;
-    Ok(usize::from(u16::from_le_bytes(*size)))
-}
-
-fn decode_checkpoint(revision: u64, mut bytes: &[u8]) -> std::result::Result<Checkpoint, Error> {
-    let cursor = read_size(&mut bytes)?;
-    let count = read_size(&mut bytes)?;
-    if count > MAX_ATOMS {
-        return Err(Error::ResourceLimit);
-    }
-    if cursor > count {
-        return Err(Error::Corrupt);
-    }
-    let mut atoms = Vec::new();
-    atoms
-        .try_reserve_exact(count)
-        .map_err(|_| Error::ResourceLimit)?;
-    for _ in 0..count {
-        let size = read_size(&mut bytes)?;
-        if size == 0 {
-            return Err(Error::Corrupt);
-        }
-        let (value, rest) = bytes.split_at_checked(size).ok_or(Error::Corrupt)?;
-        atoms.push(atom(value)?);
-        bytes = rest;
-    }
-    if !bytes.is_empty() {
-        return Err(Error::Corrupt);
-    }
-    Ok(Checkpoint {
-        revision,
-        cursor,
-        atoms,
-    })
-}
-
-fn edit(
-    access: &Access,
-    opened: &Opened,
-    frame: &Frame,
-    batch: bool,
-    output: &mut Output,
-) -> Result<Vec<u8>> {
-    let document = access
-        .session
-        .document(opened.id)
-        .map_err(|error| model_refusal(error, None))?;
-    let before = document.snapshot().map_err(model_error)?;
-    let mut fields = Fields(&frame.payload);
-    let revision = fields.u64()?;
-    let mut body = Vec::new();
-    body.try_reserve_exact(10 + MAX_ATOM_BYTES)
-        .map_err(|_| Error::ResourceLimit)?;
-    let state = if frame.op == Op::Restore {
-        if batch {
-            return Err(Error::Unsupported.into());
-        }
-        edits::restore(document, &decode_checkpoint(revision, fields.0)?)?
-    } else {
-        let inputs = match (fields.flag()?, fields.u64()?, fields.u64()?) {
-            (true, calculation, external) => Some(Inputs {
-                calculation,
-                external,
-            }),
-            (false, 0, 0) => None,
-            _ => return Err(Error::Corrupt.into()),
-        };
-        let rest = fields.0;
-        let command = match frame.op {
-            Op::InsertAtom => Command::InsertAtom(atom(rest)?),
-            Op::Undo if rest.is_empty() => Command::Undo,
-            Op::Redo if rest.is_empty() => Command::Redo,
-            Op::Inspect if rest.is_empty() => Command::Inspect,
-            _ => return Err(Error::Corrupt.into()),
-        };
-        edits::check_inputs(document, inputs)?;
-        edits::execute(document, revision, &command, batch)?
-    };
-    if frame.op != Op::Inspect {
-        let (old, new) = (before.model().order().len(), state.count);
-        let (from, to) = (old.min(new) as u64, old.max(new) as u64);
-        for kind in [
-            EventKind::Committed { from, to },
-            EventKind::Invalidated { from, to },
-        ] {
-            output.events.push(Event {
-                document: frame.document,
-                revision: state.revision,
-                kind,
-            });
-        }
-    }
-    body.extend_from_slice(&state.revision.to_le_bytes());
-    body.extend_from_slice(&(state.count as u16).to_le_bytes());
-    if let Some(last) = state.last {
-        body.extend_from_slice(last.as_bytes());
-    }
-    Ok(body)
-}
-
-/// Draws one equation per line, black on transparency, and reports substituted glyphs.
-fn paint(
-    session: &Session<'_>,
-    opened: &mut Opened,
-    snapshot: &Snapshot,
-    (width, height): (u32, u32),
-    scale: f64,
-    scroll: i64,
-    pixels: &mut [u8],
-) -> Result<bool> {
-    let side = |size: u32| {
-        NonZeroU64::new((f64::from(size) * EMU_PER_LOGICAL_PX as f64 / scale) as u64)
-            .ok_or(Error::Conflict)
-    };
-    let layout = Layout {
-        content_width_emu: side(width)?,
-        content_height_emu: side(height)?,
-    };
-    let bound = session.bind(opened.id, layout).map_err(model_error)?;
-    let style = TextStyle::default();
-    let mut substituted = false;
-    let mut top = -scroll;
-    for &id in snapshot.model().order() {
-        if top >= i64::from(height) {
-            break;
-        }
-        let refuse = |error| render_refusal(error, snapshot.model(), id);
-        let line = bound
-            .layout_equation(id, &mut opened.desk.fonts, &style)
-            .map_err(refuse)?;
-        let device = |emu: i64| (emu as f64 * scale / EMU_PER_LOGICAL_PX as f64).ceil();
-        let (columns, rows) = (device(line.width_emu()), device(line.height_emu()));
-        if columns < 1. || rows < 1. {
-            continue;
-        }
-        if columns > f64::from(u32::MAX) || rows > f64::from(u32::MAX) {
-            return Err(refuse(RenderError::ResourceLimit));
-        }
-        let start = top;
-        top += rows as i64;
-        if top <= 0 {
-            continue;
-        }
-        substituted |= !line.font_issues().is_empty();
-        let (image, _room) =
-            memory::collect(|| line.paint(columns as u32, rows as u32, [0, 0, 0, 255]));
-        let image = image.map_err(refuse)?;
-        let visible = width.min(image.width) as usize * 4;
-        for (row, source) in image
-            .rgba
-            .chunks_exact(image.width as usize * 4)
-            .enumerate()
-        {
-            let y = start + row as i64;
-            if (0..i64::from(height)).contains(&y) {
-                let at = y as usize * width as usize * 4;
-                pixels[at..at + visible].copy_from_slice(&source[..visible]);
-            }
-        }
-    }
-    Ok(substituted)
 }
 
 impl Process {
@@ -768,6 +595,7 @@ impl Process {
             .get_mut(&frame.document)
             .ok_or(Error::InvalidHandle)?;
         let (session, id) = (&access.session, opened.id);
+        opened.desk.watch = Arc::clone(&output.watch);
         let desk = (&mut opened.desk, &mut access.clipboard);
         let update = desk::apply(session, id, desk, &before, &request)?;
         if let (shared::Command::DetachView, Some(view)) = (&request.command, request.view) {
@@ -795,6 +623,7 @@ impl Process {
             .documents
             .get_mut(&frame.document)
             .ok_or(Error::InvalidHandle)?;
+        opened.desk.watch = Arc::clone(&output.watch);
         let answer = desk::ask(
             &access.session,
             opened.id,
@@ -802,6 +631,16 @@ impl Process {
             &before,
             &question,
         )?;
+        if let Answer::Pages(count) = &answer {
+            output.events.push(Event {
+                document: frame.document,
+                revision: before.version().revision,
+                kind: EventKind::Paginated {
+                    pages: u64::from(count.confirmed),
+                    stable: count.total.is_some(),
+                },
+            });
+        }
         let data = typed::encode(&answer);
         if data.len() <= desk::INLINE_BYTES {
             return Ok(Body::default().u64(0).bytes(&data).finish());
@@ -819,25 +658,10 @@ impl Process {
         let view = fields.u64()?;
         let revision = fields.u64()?;
         let base = fields.option()?;
-        // Without a window of its own the request shows the view as its commands left it.
-        let attached = fields.0.is_empty();
-        let (width, height, scale, scroll) = if attached {
-            let (access, before) = self.find(frame)?;
-            let desk = &access.documents[&frame.document].desk;
-            let (width, height) = desk::window(desk, &before, view)?;
-            (width, height, 1., 0)
-        } else {
-            (
-                u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
-                u32::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
-                f64::from_bits(fields.u64()?),
-                i64::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?,
-            )
-        };
         fields.end()?;
-        if !scale.is_finite() || !(0.01..=64.).contains(&scale) {
-            return Err(Error::Conflict.into());
-        }
+        let (access, before) = self.find(frame)?;
+        let desk = &access.documents[&frame.document].desk;
+        let (width, height) = desk::window(desk, &before, view)?;
         let pixels = u64::from(width) * u64::from(height);
         let bytes = pixel_bytes(width, height).map_err(|error| match error {
             Error::ResourceLimit => Exceeded {
@@ -871,19 +695,8 @@ impl Process {
             .or_insert_with(|| Frames::new(scope.clone()))
             .buffer(bytes)?;
         let painted = memory::on_behalf(scope.as_ref(), || {
-            if attached {
-                let (id, desk) = (opened.id, &mut opened.desk);
-                return desk::paint(session, id, desk, &snapshot, (view, &mut pixels));
-            }
-            paint(
-                session,
-                opened,
-                &snapshot,
-                (width, height),
-                scale,
-                scroll,
-                &mut pixels,
-            )
+            let (id, desk) = (opened.id, &mut opened.desk);
+            desk::paint(session, id, desk, &snapshot, (view, &mut pixels))
         });
         let resources = opened.font_changes;
         let frames = opened.views.get_mut(&view).ok_or(Error::InternalError)?;
@@ -1103,18 +916,6 @@ impl Process {
             Op::Export => reply.payload = self.export(frame, output)?,
             Op::Play => reply.payload = self.play(frame, output)?,
             Op::Media => reply.payload = self.media(frame, output)?,
-            op if op.edits() => {
-                self.require(Handshake::DOCUMENT_EDITS)?;
-                let access = self
-                    .sessions
-                    .get(&frame.session)
-                    .ok_or(Error::InvalidHandle)?;
-                let opened = access
-                    .documents
-                    .get(&frame.document)
-                    .ok_or(Error::InvalidHandle)?;
-                reply.payload = quota::commit(|| edit(access, opened, frame, self.batch, output))??;
-            }
             _ => return Err(Error::Corrupt.into()),
         }
         Ok(())
@@ -1191,7 +992,6 @@ impl Process {
                     .remove(&frame.session)
                     .ok_or(Error::InvalidHandle)?;
             }
-            Op::NewDocument => reply.document = self.open_document(frame, None, reply, output)?,
             Op::CloseDocument => {
                 self.require(Handshake::BLANK_DOCUMENTS)?;
                 let (access, _) = self.find(frame)?;
@@ -1204,7 +1004,7 @@ impl Process {
             Op::SetLimits | Op::Quotas => reply.payload = self.quotas(frame)?,
             #[cfg(feature = "isolation-probe")]
             Op::Probe => reply.payload = crate::probe::answer(&frame.payload)?,
-            op if op.measured() => self.measure(frame, granted, reply, output)?,
+            op if op.locates() => self.measure(frame, granted, reply, output)?,
             _ => return Err(Error::Corrupt.into()),
         }
         Ok(())

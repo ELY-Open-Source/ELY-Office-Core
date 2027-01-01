@@ -107,6 +107,20 @@ pub(crate) fn child<'a, 'i>(
     Ok(node)
 }
 
+// Excel writes an empty f with ca into every cell that a volatile array fills.
+fn spill_mark(node: Node<'_, '_>) -> bool {
+    node.has_tag_name("f")
+        && node.has_attribute("ca")
+        && node.attributes().len() == 1
+        && node.first_element_child().is_none()
+        && node.text().is_none_or(|text| text.trim().is_empty())
+}
+
+/// The formula element of a cell, without the mark of a volatile array above it.
+fn own_formula<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+    Ok(child(cell, "f")?.filter(|f| !spill_mark(*f)))
+}
+
 fn root<'a, 'i>(doc: &'a Document<'i>, ns: &str, name: &str) -> Result<Node<'a, 'i>> {
     let node = doc.root_element();
     if !node.has_tag_name((ns, name)) {
@@ -586,9 +600,7 @@ pub(crate) fn read_range(
     )
     .collect::<Vec<_>>();
     let start = range.start;
-    if start == 0 {
-        links::read(book, model)?;
-    }
+    links::read(book, model)?;
     let mut names = metadata::Names::default();
     for &tab in tabs.iter().take(start) {
         names.skip(&crate::conversion::sheets::xlsx_sheet(tab));
@@ -681,7 +693,7 @@ pub(crate) fn read_range(
         body.visit(path, sheet, |rows, first, place| {
             let block = (rows, first, place);
             report
-                .rows(model, block, entries, &formats, &mut available)
+                .rows(model, block, (entries, &metadata), &formats, &mut available)
                 .map_err(over_memory)
         })?;
         let marked = report.finish(model, sheet)?;
@@ -895,6 +907,7 @@ pub(crate) fn write_sheets(
         paths.iter().cloned().enumerate().collect()
     };
     let mut bytes_left = MAX_PACKAGE_BYTES;
+    let mut inserted = Vec::new();
     metadata::write_names(before, after, out, book.main)?;
     let original_xml = |owner| {
         let i = original
@@ -1001,13 +1014,27 @@ pub(crate) fn write_sheets(
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             let old = previous.map(Table::drawings).unwrap_or_default();
-            drawings::write(book, path, old, new.drawings(), out)?;
+            // Later drawings lie on top, so new ones follow those of the source.
+            let (kept, added) = new
+                .drawings()
+                .split_at_checked(old.len())
+                .ok_or(Error::Unrepresentable)?;
+            drawings::write(book, path, old, kept, out)?;
             out.set(path, xml)?;
-        } else if !new.drawings().is_empty() {
+            if !added.is_empty() {
+                inserted.push((path, added));
+            }
+        } else if *index != usize::MAX && !new.drawings().is_empty() {
             return Err(Error::Unrepresentable);
         } else {
             out.add(path, xml)?;
+            if !new.drawings().is_empty() {
+                inserted.push((path, new.drawings()));
+            }
         }
+    }
+    for (path, added) in inserted {
+        drawings::insert(path, added, out)?;
     }
     if counts_changed && let (Some(path), Some(strings)) = (source, strings) {
         let blocks = Blocks::split(strings, List::Root)?;

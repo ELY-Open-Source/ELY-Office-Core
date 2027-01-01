@@ -1035,6 +1035,72 @@ fn a_commit_gives_the_only_slot_to_other_work_while_it_waits_for_the_disk() -> O
     Ok(())
 }
 
+/// Keeps a file in use as the system sees it: an open writer on Linux, a lock on macOS.
+#[cfg(unix)]
+fn occupy(path: &Path) -> io::Result<File> {
+    let file = fs::OpenOptions::new().write(true).open(path)?;
+    #[cfg(target_os = "macos")]
+    file.lock()?;
+    Ok(file)
+}
+
+/// A process that is being started holds such a copy of a closed handle for a moment.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_in_use_for_a_moment_is_saved_and_a_real_writer_still_wins() -> Outcome {
+    let room = Room::new()?;
+    let storage = room.storage()?;
+    let path = room.file("report.docx");
+    for (held_ms, text, reason) in [
+        (60, None, None),
+        (60, Some(OTHER), Some(ConflictReason::Changed)),
+        (60_000, None, Some(ConflictReason::Busy)),
+    ] {
+        fs::write(&path, OLD)?;
+        let write = save(&path)?;
+        let target = path.clone();
+        let (ended, end) = mpsc::channel();
+        let (kept, keeper) = mpsc::channel();
+        once(Step::Hold, move || {
+            let mut file = occupy(&target)?;
+            kept.send(std::thread::spawn(move || {
+                end.recv_timeout(Duration::from_millis(held_ms)).ok();
+                let written = text.map_or(Ok(()), |text| {
+                    file.set_len(0)?;
+                    io::Write::write_all(&mut file, text)
+                });
+                drop(file);
+                written
+            }))
+            .unwrap();
+            Ok(())
+        });
+        let began = Instant::now();
+        let result = storage.commit(write, &NEVER);
+        let took = began.elapsed();
+        ended.send(()).ok();
+        keeper.recv()?.join().unwrap()?;
+        match reason {
+            None => {
+                result.map_err(debug)?;
+                assert!(fs::read(&path)? == new_bytes());
+            }
+            Some(reason) => {
+                assert_eq!(conflict(result).reason, reason, "{held_ms}");
+                assert_eq!(fs::read(&path)?, text.unwrap_or(OLD));
+            }
+        }
+        // A user who saves a file that is really in use is not kept waiting.
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(room.names()?, ["report.docx"]);
+        assert_eq!(room.records()?, usize::from(reason.is_none()));
+        for found in storage.resolve()? {
+            storage.acknowledge(settled(found).operation)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_result_can_be_acknowledged_while_other_threads_start_processes() -> Outcome {

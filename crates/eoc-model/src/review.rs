@@ -14,6 +14,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct RevisionId(u64);
 
+crate::numbered!(RevisionId);
+
 impl RevisionId {
     pub fn new() -> Result<Self, ModelError> {
         allocate(&NEXT_ID).map(Self)

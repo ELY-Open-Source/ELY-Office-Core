@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
 use roxmltree::Node;
 
+use super::dynamic::Metadata;
 use super::group_write::Layout;
 use super::{cells, child, children, root, strings, update, worksheets};
 use crate::opc::Opc;
@@ -32,26 +33,31 @@ pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     }
     Ok(matches!(strings::kind(cell), "n" | "b" | "str" | "e" | "d")
         && !cell.has_attribute("cm")
-        && !cell.has_attribute("vm")
+        && (!cell.has_attribute("vm") || strings::kind(cell) == "e")
         && f.parent() == Some(cell)
         && matches!(f.attribute("t"), None | Some("normal"))
-        && f.attributes()
-            .all(|a| a.namespace().is_none() && matches!(a.name(), "t" | "ca"))
+        && f.attributes().all(|a| {
+            xml::is_space(&a) || a.namespace().is_none() && matches!(a.name(), "t" | "ca")
+        })
         && f.children().all(|n| n.is_text())
         && f.text().is_some_and(|text| !text.trim().is_empty()))
 }
 
-pub(crate) fn cached(cell: Node<'_, '_>, system: DateSystem) -> Result<Option<CalculatedValue>> {
-    if !ordinary(cell)? {
-        return Ok(None);
-    }
-    raw_cached(cell, system)
-}
-
-pub(super) fn raw_cached(
+pub(super) fn cached(
     cell: Node<'_, '_>,
+    metadata: &Metadata,
     system: DateSystem,
 ) -> Result<Option<CalculatedValue>> {
+    if !metadata.plain(cell)? {
+        return Ok(None);
+    }
+    match metadata.error(cell)? {
+        Some(code) => Ok(Some(CalculatedValue::Error(code.to_owned()))),
+        None => raw_cached(cell, system),
+    }
+}
+
+fn raw_cached(cell: Node<'_, '_>, system: DateSystem) -> Result<Option<CalculatedValue>> {
     let Some(value) = child(cell, "v")? else {
         return Ok(None);
     };
@@ -104,7 +110,9 @@ fn set_cache(
     {
         return Err(Error::Unrepresentable);
     }
-    if raw_cached(cell, system)?.as_ref() == Some(result) {
+    if let Some(rich) = xml::unqualified(cell, "vm") {
+        edits.replace(rich.range(), String::new());
+    } else if raw_cached(cell, system)?.as_ref() == Some(result) {
         return Ok(());
     }
     let (kind, text, preserve) = match result {
@@ -218,10 +226,11 @@ fn set_sheet(
                             if f.is_some()
                                 || child(cell, "is")?.is_some()
                                 || cell.has_attribute("cm")
-                                || cell.has_attribute("vm")
                                 || !grouped
-                                    && child(cell, "v")?
-                                        .is_some_and(|v| v.text().is_some_and(|s| !s.is_empty()))
+                                    && (cell.has_attribute("vm")
+                                        || child(cell, "v")?.is_some_and(|v| {
+                                            v.text().is_some_and(|s| !s.is_empty())
+                                        }))
                             {
                                 return Err(Error::Unrepresentable);
                             }
@@ -272,6 +281,23 @@ pub(super) fn restore(
     )
 }
 
+/// Whether everything that a formula reads lies in other workbooks, so that no edit here can change
+/// the result that came with it.
+fn linked_only(model: &eoc_model::Model, at: eoc_model::CellAddress) -> bool {
+    let Ok(eoc_model::Object::Table(table)) = model.object(at.table) else {
+        return false;
+    };
+    let source = table.formula(at.row, at.column);
+    source
+        .filter(|source| source.contains('['))
+        .is_some_and(|source| {
+            eoc_table::formula::parse(source).is_ok_and(|formula| {
+                let references = formula.references();
+                !references.is_empty() && references.iter().all(|r| r.workbook.is_some())
+            })
+        })
+}
+
 pub(crate) fn write(
     parts: &mut Parts,
     before: &eoc_model::Model,
@@ -297,6 +323,21 @@ pub(crate) fn write(
             .or_default()
             .insert((at.row, at.column), value);
     }
+    let model = snapshot.model();
+    for (at, stored) in model.new_formula_caches(before) {
+        // A confirmed result that equals the stored one is not listed as calculated.
+        let value = match snapshot.confirmed_result(at) {
+            Some(value) => value,
+            None if linked_only(model, at) => stored,
+            None => continue,
+        };
+        if *value != CalculatedValue::Blank {
+            updates
+                .entry(at.table)
+                .or_default()
+                .insert((at.row, at.column), value);
+        }
+    }
     let book = Opc::open(parts)?;
     let (workbook, paths) = worksheets(&book)?;
     if paths.len() != order.len() {
@@ -316,6 +357,14 @@ pub(crate) fn write(
         }
         let ns = book.class.sheet();
         let original = book.xml(path)?;
+        let spilled = !layout.ranges.is_empty() || !layout.clear.is_empty();
+        let own;
+        let source = if spilled || !changes.is_empty() || !marks.is_empty() {
+            own = super::group_write::unmarked(original, ns, layout.sheet)?;
+            own.as_ref()
+        } else {
+            original
+        };
         let marked;
         let source = if !layout.ranges.is_empty()
             || !layout.clear.is_empty()
@@ -324,10 +373,10 @@ pub(crate) fn write(
             if layout.dynamic && cm.is_none() {
                 cm = Some(super::dynamic::ensure(&mut out)?);
             }
-            marked = layout.markup(original, ns, snapshot.model(), cm)?;
+            marked = layout.markup(source, ns, snapshot.model(), cm)?;
             marked.as_str()
         } else {
-            original
+            source
         };
         let extended;
         let source = if layout.followers.is_empty() {

@@ -1,3 +1,4 @@
+use super::buttons::Name;
 use super::{Builder, ChartHit, ChartKind, Point, Rect, RenderError, Result, Shape, ink, paint};
 use crate::{
     MAX_EMU, image,
@@ -11,10 +12,18 @@ use tiny_skia::{Pixmap, Transform};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelKind {
     Title,
-    AxisTitle { secondary: bool, x: bool },
-    Tick { secondary: bool, x: bool },
+    AxisTitle {
+        secondary: bool,
+        x: bool,
+    },
+    Tick {
+        secondary: bool,
+        x: bool,
+    },
     Legend(ChartHit),
     Data(ChartHit),
+    /// A field button of a pivot chart.
+    Field,
 }
 
 #[derive(Debug)]
@@ -315,7 +324,7 @@ impl Builder<'_> {
         entries
     }
 
-    pub(super) fn heading_and_legend(&mut self, round: bool) -> Result<()> {
+    pub(super) fn heading_and_legend(&mut self, round: bool, fields: &[Name]) -> Result<()> {
         self.heading()?;
         let chart = self.chart;
         let em = self.em;
@@ -344,7 +353,8 @@ impl Builder<'_> {
         } else {
             count.div_ceil((width / (unit * 5.)).floor().max(1.) as usize)
         };
-        let horizontal = (unit * (rows as f64 * 1.25 + 0.4)).min(height * 0.22);
+        let lead = self.legend_buttons_height(fields);
+        let horizontal = (unit * (rows as f64 * 1.25 + 0.4)).min(height * 0.22) + lead;
         let mut rest = self.plot;
         match position {
             LegendPosition::Left => {
@@ -369,18 +379,22 @@ impl Builder<'_> {
         }
         let columns = count.div_ceil(rows);
         let slot = (band.right - band.left) / columns as f64;
-        let step = ((band.bottom - band.top) / rows as f64).min(1.45 * unit);
+        let free = (band.bottom - band.top - lead).max(0.);
+        let step = (free / rows as f64).min(1.45 * unit);
+        let size = lead + rows as f64 * step;
         let top = if position == LegendPosition::TopRight {
             band.top
         } else {
-            band.center().y - rows as f64 * step * 0.5
+            band.center().y - size * 0.5
         };
         let frame = Rect {
             top,
-            bottom: top + rows as f64 * step,
+            bottom: top + size,
             ..band
         };
         self.panel(frame, &look.shape, 0.)?;
+        self.legend_buttons(fields, frame, !vertical)?;
+        let top = top + lead;
         for (index, entry) in entries.into_iter().enumerate() {
             let left = band.left + (index % columns) as f64 * slot;
             let y = top + ((index / columns) as f64 + 0.5) * step;

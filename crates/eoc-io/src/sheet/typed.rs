@@ -205,7 +205,11 @@ impl<'a> Value<'a> {
             }
             Self::Boolean(b) => ("b", format!(r#"<v xmlns="{ns}">{}</v>"#, u8::from(*b))),
             Self::Error(s) => ("e", format!(r#"<v xmlns="{ns}">{}</v>"#, xml::escape(s)?)),
-            Self::Formula(s) => ("n", format!(r#"<f xmlns="{ns}">{}</f>"#, formula_xml(s)?)),
+            Self::Formula(s) => {
+                let text = formula_xml(s)?;
+                let space = xml::space(&text);
+                ("n", format!(r#"<f xmlns="{ns}"{space}>{text}</f>"#))
+            }
         })
     }
 }

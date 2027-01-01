@@ -70,7 +70,10 @@ fn sequence(parent: &str) -> Option<&'static str> {
              hlinkClick hlinkMouseOver rtl extLst"
         }
         "numRef" | "strRef" => "f numCache strCache extLst",
+        "multiLvlStrRef" => "f multiLvlStrCache extLst",
         "numCache" | "strCache" => "formatCode ptCount pt extLst",
+        "multiLvlStrCache" => "ptCount lvl extLst",
+        "lvl" => "pt",
         "cat" | "val" | "xVal" | "yVal" => "multiLvlStrRef strLit strRef numRef numLit",
         "r" | "fld" => "rPr pPr t",
         "gradFill" => "gsLst lin path tileRect",

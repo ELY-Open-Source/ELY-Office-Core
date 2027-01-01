@@ -24,6 +24,8 @@ mod observe;
 mod odf;
 #[path = "robust/ooxml.rs"]
 mod ooxml;
+#[path = "robust/packages.rs"]
+mod packages;
 #[path = "robust/ranges.rs"]
 mod ranges;
 #[path = "robust/rng.rs"]

@@ -441,6 +441,7 @@ impl Round<'_> {
                 );
             }
             plan.finish(&ready);
+            self.report(done.len());
         }
         for (key, strip, masks) in reads {
             if let Some(run) = engine.formulas.run_mut(key) {

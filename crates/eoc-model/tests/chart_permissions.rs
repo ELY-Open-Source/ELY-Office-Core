@@ -115,6 +115,7 @@ fn a_formula_point_leaves_other_inputs_and_the_chart_editable() -> Result<(), Mo
             name: "形式".into(),
             categories: Some(vec![Some("5".into()), Some("2".into())]),
             values: vec![Some(7.), Some(8.)],
+            outer: Vec::new(),
             category_numbers: None,
             value_format: None,
             category_format: None,
@@ -194,22 +195,19 @@ fn a_separate_restriction_on_the_series_name_still_protects_the_chart() -> Resul
             column: 0,
             ..formula
         });
+        let refused = Some(ModelError::Restricted {
+            object: Some(formula.table),
+            level,
+            reason,
+        });
         for attempt in [
-            confirm(&doc, &base, formula, 4.),
             doc.edit(base.version(), |tx| tx.replace(id, renamed(&base, id)?)),
             doc.edit(base.version(), |tx| tx.duplicate(id).map(drop)),
             doc.edit(base.version(), |tx| {
                 tx.replace_utf8(category, &[(0..1, "5")])
             }),
         ] {
-            assert_eq!(
-                attempt.err(),
-                Some(ModelError::Restricted {
-                    object: Some(formula.table),
-                    level,
-                    reason
-                })
-            );
+            assert_eq!(attempt.err(), refused);
         }
         let after = doc.snapshot()?;
         assert_eq!(after.version(), base.version());
@@ -218,6 +216,19 @@ fn a_separate_restriction_on_the_series_name_still_protects_the_chart() -> Resul
         assert_eq!(category.text(after.model())?, "1");
         assert!(!doc.is_modified()?);
         assert!(!doc.can_undo(base.version())?);
+        let calculated = confirm(&doc, &base, formula, 4.);
+        if reason == DiagnosticKind::ProtectedRegion {
+            // A result is no edit. The locked name still keeps the chart from one.
+            let calculated = calculated?;
+            assert!(calculated.result(formula).is_some());
+            let rename = doc.edit(calculated.version(), |tx| {
+                tx.replace(id, renamed(&calculated, id)?)
+            });
+            assert_eq!(rename.err(), refused);
+        } else {
+            assert_eq!(calculated.err(), refused);
+            assert_eq!(doc.snapshot()?.version(), base.version());
+        }
     }
     Ok(())
 }

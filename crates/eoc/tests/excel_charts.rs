@@ -1,15 +1,18 @@
 //! Charts that Excel wrote, compared with what Excel says about them.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
-use eoc::Session;
 use eoc::model::{
-    CellRange, Chart, ChartKind, LegendPosition, Object, SheetGraphic, Snapshot, Stacking,
+    CellAddress, CellRange, CellValue, Chart, ChartKind, DocumentId, DrawingAnchor, LegendPosition,
+    Object, PivotAxis, PivotSeries, SheetGraphic, Snapshot, Stacking,
 };
-use eoc::render::chart::{self, ChartLayout, LabelKind};
-use eoc::table::workbook;
+use eoc::render::chart::{self, ChartButton, ChartForm, ChartLayout, LabelKind};
+use eoc::table::{edit, pivot, workbook};
 use eoc::text::{Fonts, TextStyle};
+use eoc::{SaveTarget, Session};
+use zip::ZipArchive;
 
 /// The file, the fact and the two answers.
 type Facts = BTreeMap<String, String>;
@@ -298,23 +301,431 @@ fn read(bytes: &[u8], [width, height]: [u32; 2]) -> Result<(Facts, bool), String
     let SheetGraphic::Chart(source) = &drawing.graphic else {
         return Err("not drawn".into());
     };
-    let mut id = None;
-    let drawn = state
-        .preview_edit(|tx| {
-            id = Some(tx.insert(Object::Chart(source.clone()))?);
-            if let Some(theme) = &drawing.theme {
-                tx.set_theme(theme.as_ref().clone())?;
-            }
-            Ok(())
-        })
-        .unwrap();
     let style = TextStyle {
         families: vec!["EOC-Latn".into(), "EOC-Hans".into()],
         ..TextStyle::default()
     };
-    let layout = chart::layout(&drawn, id.unwrap(), &mut fonts(), &style, width, height)
+    let shown = (source, drawing.theme.as_deref());
+    let form = ChartForm::Print;
+    let layout = chart::layout_drawing(form, &state, shown, &mut fonts(), &style, [width, height])
         .map_err(|error| format!("no layout: {error:?}"))?;
     Ok((own(&state, source, &layout), drawing.partial))
+}
+
+/// The chart of a file with one drawing on a worksheet, its data and its labels.
+fn plotted(state: &Snapshot) -> (Chart, ChartLayout) {
+    plotted_as(ChartForm::Print, state)
+}
+
+fn plotted_as(form: ChartForm, state: &Snapshot) -> (Chart, ChartLayout) {
+    let tables = state.model().order().iter();
+    let mut charts = tables
+        .flat_map(|&id| workbook::table(state.model(), id).unwrap().drawings())
+        .filter_map(|drawing| match &drawing.graphic {
+            SheetGraphic::Chart(chart) => Some(chart),
+            _ => None,
+        });
+    let chart = charts.next().expect("the chart is drawn").clone();
+    assert!(charts.next().is_none());
+    let style = TextStyle {
+        families: vec!["EOC-Latn".into(), "EOC-Hans".into()],
+        ..TextStyle::default()
+    };
+    let size = [533, 333];
+    let layout =
+        chart::layout_drawing(form, state, (&chart, None), &mut fonts(), &style, size).unwrap();
+    (chart, layout)
+}
+
+fn part(bytes: &[u8], path: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    archive
+        .by_name(path)
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+const PIVOTS: [(&str, ChartKind); 4] = [
+    ("pivotchart-column.xlsx", ChartKind::Column),
+    ("pivotchart-bar-stacked.xlsx", ChartKind::Bar),
+    ("pivotchart-line.xlsx", ChartKind::Line),
+    ("pivotchart-pie.xlsx", ChartKind::Pie),
+];
+
+#[test]
+fn pivot_charts_show_the_points_of_excel_without_totals() {
+    for (file, kind) in PIVOTS {
+        let bytes = std::fs::read(folder().join(file)).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let state = session.document(id).unwrap().snapshot().unwrap();
+        let (chart, layout) = plotted(&state);
+        assert_eq!(chart.series[0].kind, kind);
+        let [row] = &layout.data().series[..] else {
+            panic!("{file}");
+        };
+        // Excel 16.0.20625 names these in answers.tsv. The range has 16 rows.
+        let values: Vec<_> = row.values.iter().map(|v| v.unwrap()).collect();
+        assert_eq!(
+            values,
+            [
+                310., 91., 240., 15.25, 66., 325.5, 80., 37.25, 9.75, 54.5, 128.
+            ]
+        );
+        assert_eq!(
+            (chart.series[0].values.row_count, row.name.as_str()),
+            (16, "Total")
+        );
+        let texts = |wanted: &dyn Fn(LabelKind) -> bool| -> Vec<&str> {
+            let labels = layout.labels().iter().filter(|l| wanted(l.kind));
+            labels.map(|l| l.text.as_str()).collect()
+        };
+        assert_eq!(texts(&|kind| kind == LabelKind::Title), ["Total"]);
+        assert_eq!(
+            texts(&|kind| kind == LabelKind::Field),
+            ["Sum 金额", "Region", "产品"]
+        );
+        assert!(layout.complete());
+        let fields = layout.labels().iter();
+        for field in fields.filter(|label| label.kind == LabelKind::Field) {
+            let (plot, own) = (layout.plot(), field.bounds);
+            let beside = own.right <= plot.left || own.bottom <= plot.top || own.top >= plot.bottom;
+            assert!(
+                beside && own.left > 0. && own.bottom < 333.,
+                "{file} {}",
+                field.text
+            );
+        }
+        if kind == ChartKind::Pie {
+            let legend = texts(&|kind| matches!(kind, LabelKind::Legend(_)));
+            assert_eq!(
+                (legend.len(), legend[2], legend[10]),
+                (11, "East 钢笔", "West 钢笔")
+            );
+            continue;
+        }
+        let ticks = texts(&|kind| matches!(kind, LabelKind::Tick { .. }));
+        for region in ["East", "North", "South", "West"] {
+            assert_eq!(
+                ticks.iter().filter(|text| **text == region).count(),
+                1,
+                "{file}"
+            );
+        }
+        assert_eq!(ticks.iter().filter(|text| **text == "钢笔").count(), 4);
+        assert!(!ticks.contains(&"Grand Total"));
+    }
+}
+
+#[test]
+fn the_screen_adds_signs_to_the_buttons_of_the_print_at_the_same_places() {
+    for (file, kind) in PIVOTS {
+        let bytes = std::fs::read(folder().join(file)).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let state = session.document(id).unwrap().snapshot().unwrap();
+        let (_, print) = plotted_as(ChartForm::Print, &state);
+        let (_, screen) = plotted_as(ChartForm::Screen, &state);
+        let texts = |layout: &ChartLayout| -> Vec<_> {
+            let labels = layout.labels().iter();
+            labels.map(|l| (l.text.clone(), l.bounds)).collect()
+        };
+        assert_eq!(texts(&print), texts(&screen), "{file}");
+        assert_eq!(print.plot(), screen.plot());
+        for label in screen.labels() {
+            let b = label.bounds;
+            let (x, y) = (b.left.midpoint(b.right), b.top.midpoint(b.bottom));
+            let found = screen.button_at(x, y);
+            let field = |button| matches!(button, Some(ChartButton::Field { .. }));
+            let names = ["Region", "产品"];
+            let position = names.iter().position(|name| *name == label.text);
+            if let Some(position) = position.filter(|_| label.kind == LabelKind::Field) {
+                let axis = PivotAxis::Rows;
+                assert_eq!(found, Some(ChartButton::Field { axis, position }));
+            } else {
+                assert!(!field(found), "{}", label.text);
+            }
+        }
+        // 6 pt from the bottom and 9 pt from the right edge, or 6 pt from the left one, at 96 dpi.
+        let y = 333. - (6. + 6.9) * 96. / 72.;
+        let at = |points: f64| match kind {
+            ChartKind::Bar => (38.5 - points) * 96. / 72.,
+            _ => 533. - points * 96. / 72.,
+        };
+        assert_eq!(screen.button_at(at(27.), y), Some(ChartButton::Open));
+        assert_eq!(screen.button_at(at(15.), y), Some(ChartButton::Close));
+        assert_eq!(screen.button_at(at(36.), y), None);
+        assert_eq!(print.button_at(at(15.), y), None);
+    }
+}
+
+#[test]
+fn a_pivot_chart_names_its_series_from_two_heading_cells() {
+    let bytes = std::fs::read(folder().join("../pivot-columns.xlsx")).unwrap();
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let state = session.document(id).unwrap().snapshot().unwrap();
+    let (chart, layout) = plotted(&state);
+    let rows: Vec<_> = layout.data().series.iter().collect();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["墨水", "纸张", "钢笔"]);
+    assert_eq!(rows[0].values, [Some(310.), Some(15.25), Some(80.), None]);
+    let headings = chart.series[0].name_range().unwrap();
+    assert_eq!((headings.first_row, headings.row_count), (3, 2));
+}
+
+#[test]
+fn an_unchanged_or_moved_pivot_chart_stays_in_its_own_part() {
+    for (file, _) in PIVOTS {
+        let bytes = std::fs::read(folder().join(file)).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let state = document.snapshot().unwrap();
+        let sheets = state.model().order().iter().copied();
+        let drawn = |id: &_| {
+            !workbook::table(state.model(), *id)
+                .unwrap()
+                .drawings()
+                .is_empty()
+        };
+        let sheet = sheets.clone().find(drawn).unwrap();
+        let other = sheets.clone().find(|id| !drawn(id)).unwrap();
+        let at = CellAddress {
+            table: other,
+            row: 40,
+            column: 9,
+        };
+        // A change elsewhere, and a chart that moves down by two rows.
+        let typed = document
+            .edit(state.version(), |tx| {
+                edit::set_value(tx, at, CellValue::Number(1.))
+            })
+            .unwrap();
+        let mut table = workbook::table(typed.model(), sheet).unwrap().clone();
+        let mut drawings = table.drawings().to_vec();
+        let DrawingAnchor::Cells(ends) = &mut drawings[0].anchor else {
+            panic!("{file}");
+        };
+        ends.iter_mut().for_each(|end| end.row += 2);
+        let anchor = drawings[0].anchor;
+        table.set_drawings(drawings).unwrap();
+        let moved = document
+            .edit(typed.version(), |tx| {
+                tx.replace(sheet, Object::Table(table))
+            })
+            .unwrap();
+        for state in [&typed, &moved] {
+            let saved = session.encode(state, SaveTarget::NewFile).unwrap();
+            let path = "xl/charts/chart1.xml";
+            assert_eq!(part(&saved, path), part(&bytes, path), "{file}");
+        }
+        let saved = session.encode(&moved, SaveTarget::NewFile).unwrap();
+        let mut other = Session::default();
+        let id = other.open_bytes(&saved).unwrap();
+        let again = other.document(id).unwrap().snapshot().unwrap();
+        let read = again.model().order().iter();
+        let mut read = read.flat_map(|&id| workbook::table(again.model(), id).unwrap().drawings());
+        assert_eq!(read.next().unwrap().anchor, anchor);
+    }
+}
+
+#[test]
+fn an_edited_pivot_chart_keeps_its_link_and_its_points() {
+    let path = "xl/charts/chart1.xml";
+    for (file, _) in PIVOTS {
+        let bytes = std::fs::read(folder().join(file)).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let state = document.snapshot().unwrap();
+        let sheets = state.model().order().iter().copied();
+        let drawn = |id: &_| {
+            !workbook::table(state.model(), *id)
+                .unwrap()
+                .drawings()
+                .is_empty()
+        };
+        let sheet = sheets.clone().find(drawn).unwrap();
+        let mut table = workbook::table(state.model(), sheet).unwrap().clone();
+        let mut drawings = table.drawings().to_vec();
+        let SheetGraphic::Chart(chart) = &mut drawings[0].graphic else {
+            panic!("{file}");
+        };
+        chart.legend = Some(LegendPosition::Top);
+        let wanted = chart.clone();
+        table.set_drawings(drawings).unwrap();
+        let edited = document
+            .edit(state.version(), |tx| {
+                tx.replace(sheet, Object::Table(table))
+            })
+            .unwrap();
+        let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+        let (old, new) = (part(&bytes, path), part(&saved, path));
+        let inside = |xml: &str, tag: &str| {
+            let first = xml.find(&format!("<c:{tag}>")).unwrap();
+            let end = format!("</c:{tag}>");
+            xml[first..xml.find(&end).unwrap() + end.len()].to_owned()
+        };
+        for tag in ["pivotSource", "cat", "val", "pivotFmts"] {
+            assert_eq!(inside(&old, tag), inside(&new, tag), "{file} {tag}");
+        }
+        assert!(new.contains("pivotOptions") && new.contains(r#"<c:legendPos val="t"/>"#));
+        let mut other = Session::default();
+        let id = other.open_bytes(&saved).unwrap();
+        let again = other.document(id).unwrap().snapshot().unwrap();
+        let (read, _) = plotted(&again);
+        assert_eq!(read.legend, wanted.legend);
+        // The other document numbers its sheets anew.
+        let points = |chart: &Chart| {
+            let pivot = chart.series[0].pivot.as_deref().unwrap().clone();
+            (pivot.values, pivot.categories, pivot.outer)
+        };
+        assert_eq!(points(&read), points(&wanted));
+    }
+}
+
+type Cells = Option<[u32; 4]>;
+
+/// What a pivot chart shows, with the place of its cells.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    name: String,
+    cells: [Cells; 3],
+    points: PivotSeries,
+}
+
+fn pivot_charts(state: &Snapshot) -> BTreeMap<String, Vec<Shown>> {
+    let area = |range: CellRange| {
+        [
+            range.first_row,
+            range.first_column,
+            range.row_count,
+            range.column_count,
+        ]
+    };
+    let mut found = BTreeMap::new();
+    for &id in state.model().order() {
+        for drawing in workbook::table(state.model(), id).unwrap().drawings() {
+            let SheetGraphic::Chart(chart) = &drawing.graphic else {
+                continue;
+            };
+            let shown = chart.series.iter().map(|series| {
+                let pivot = series.pivot.as_deref().unwrap();
+                Shown {
+                    name: series.name.clone(),
+                    cells: [Some(series.values), series.categories, pivot.name_cells]
+                        .map(|range| range.map(area)),
+                    points: PivotSeries {
+                        name_cells: None,
+                        ..pivot.clone()
+                    },
+                }
+            });
+            let sheet = state.model().sheet(id).unwrap().name.clone();
+            found.insert(sheet, shown.collect());
+        }
+    }
+    found
+}
+
+fn open(session: &mut Session, name: &str) -> DocumentId {
+    let bytes = std::fs::read(folder().join("..").join(name)).unwrap();
+    session.open_bytes(&bytes).unwrap()
+}
+
+#[test]
+fn a_chart_is_drawn_from_its_stored_points_when_its_pivot_is_not_understood() {
+    let mut session = Session::default();
+    let file = open(&mut session, "pivot-before.xlsx");
+    let state = session.document(file).unwrap().snapshot().unwrap();
+    let style = TextStyle {
+        families: vec!["EOC-Latn".into()],
+        ..TextStyle::default()
+    };
+    let mut drawn = 0;
+    for &id in state.model().order() {
+        let table = workbook::table(state.model(), id).unwrap();
+        for drawing in table.drawings() {
+            let SheetGraphic::Chart(source) = &drawing.graphic else {
+                panic!();
+            };
+            let shown = (source, None);
+            let form = ChartForm::Screen;
+            let size = [640, 384];
+            let layout =
+                chart::layout_drawing(form, &state, shown, &mut fonts(), &style, size).unwrap();
+            let points = layout.data().series[0].values.iter().flatten().count();
+            assert!(points > 0 && !layout.points().is_empty());
+            // Buttons need the names of the fields, so their absence is reported.
+            assert_eq!(layout.complete(), !table.pivots().is_empty());
+            drawn += 1;
+        }
+    }
+    assert_eq!(drawn, 15);
+}
+
+#[test]
+fn refreshed_pivots_change_their_charts_as_excel_does() {
+    let mut session = Session::default();
+    let before = open(&mut session, "pivot-before.xlsx");
+    let after = open(&mut session, "pivot-after.xlsx");
+    let expected = pivot_charts(&session.document(after).unwrap().snapshot().unwrap());
+    assert_eq!(expected.len(), 15);
+    let document = session.document(before).unwrap();
+    let state = document.snapshot().unwrap();
+    let first = pivot_charts(&state);
+    let data = state.model().order()[0];
+    let at = |row, column| CellAddress {
+        table: data,
+        row,
+        column,
+    };
+    let mut state = document
+        .edit(state.version(), |tx| {
+            edit::set_value(tx, at(3, 1), CellValue::Text("Chalk".into()))?;
+            edit::set_value(tx, at(1, 3), CellValue::Number(100.))?;
+            edit::set_value(tx, at(5, 0), CellValue::Text("West".into()))
+        })
+        .unwrap();
+    let mut refreshed = BTreeSet::new();
+    for id in state.model().order().to_vec() {
+        let anchors = workbook::table(state.model(), id).unwrap().pivots();
+        let anchors: Vec<_> = anchors.iter().map(|pivot| pivot.layout.anchor).collect();
+        for anchor in anchors {
+            state = pivot::refresh(document, &state, anchor).unwrap();
+            refreshed.insert(state.model().sheet(id).unwrap().name.clone());
+        }
+    }
+    let mut shown = pivot_charts(&state);
+    // With several values the reader misses the word for blank items, so their names lack it.
+    for series in shown.get_mut("column-values").unwrap() {
+        if let Some(rest) = series.name.strip_prefix(" - ") {
+            series.name = format!("(blank) - {rest}");
+        }
+    }
+    for (sheet, expected) in &expected {
+        // A pivot with a layout that is not supported keeps the points that Excel stored.
+        let wanted = if refreshed.contains(sheet) {
+            expected
+        } else {
+            &first[sheet]
+        };
+        assert_eq!(&shown[sheet], wanted, "{sheet}");
+    }
+    let kept: Vec<_> = expected
+        .keys()
+        .filter(|sheet| !refreshed.contains(*sheet))
+        .collect();
+    assert_eq!(kept, ["collapsed", "no-rows", "values-in-rows"]);
+    let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
+    let mut other = Session::default();
+    let again = other.open_bytes(&saved).unwrap();
+    let again = other.document(again).unwrap().snapshot().unwrap();
+    assert_eq!(pivot_charts(&again), pivot_charts(&state));
 }
 
 #[test]

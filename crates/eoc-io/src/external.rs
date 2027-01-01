@@ -11,6 +11,12 @@ use eoc_model::{Document, ExternalId, ExternalKey, Model, ModelError, Snapshot, 
 
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Package, Parts, Result, odf, opc::Opc};
 
+/// Whether a workbook can store this address of another one: an encoded relative or absolute URI
+/// without credentials.
+pub fn check_workbook_address(address: &str) -> Result<()> {
+    crate::sheet::links::check_target(address)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExternalKind {
     Image,

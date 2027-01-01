@@ -1,7 +1,7 @@
 //! External workbook indices are one-based positions, independent of OPC relationship IDs.
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::Model;
+use eoc_model::{LinkedCells, Model};
 use roxmltree::Node;
 
 use super::{child, children};
@@ -11,12 +11,22 @@ use crate::xml::blocks::{Blocks, List};
 use crate::xml::{self, Edits, escape, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+mod cells;
+
 const TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml";
 
 pub(super) fn read(book: &Opc<'_>, model: &mut Model) -> Result<()> {
     for (index, entry) in workbook_sources(book)?.into_iter().enumerate() {
         if let Some(entry) = entry {
-            model.set_workbook_link(&(index + 1).to_string(), &entry.target)?;
+            let slot = (index + 1).to_string();
+            model.set_workbook_link(&slot, &entry.target)?;
+            match cells::read(book.xml(&entry.part)?, book.class) {
+                Ok(Some(cells)) => model.set_linked_cells(&slot, cells)?,
+                Ok(None) => {}
+                Err(error) if error.interrupted() => return Err(error),
+                // Another form of the copy stays in the file and only misses in later copies.
+                Err(error) => eprintln!("stage=linked_cells slot={slot} error={error:?}"),
+            }
         }
     }
     Ok(())
@@ -26,7 +36,7 @@ fn require(value: bool) -> Result<()> {
     value.then_some(()).ok_or(Error::Unrepresentable)
 }
 
-fn check_target(target: &str) -> Result<()> {
+pub(crate) fn check_target(target: &str) -> Result<()> {
     require(
         !target.is_empty()
             && !target.starts_with(['#', '?'])
@@ -376,16 +386,19 @@ fn remove(
 fn append<'a>(
     book: &Opc<'_>,
     out: &mut Parts,
-    targets: impl Iterator<Item = &'a str>,
+    targets: impl Iterator<Item = (&'a str, Option<&'a LinkedCells>)>,
 ) -> Result<()> {
     let ns = book.class.sheet();
     let rel = book.class.rel();
     let mut added = String::new();
-    for target in targets {
+    for (target, linked) in targets {
         check_target(target)?;
-        let data = format!(
+        let mut data = format!(
             r#"<externalLink xmlns="{ns}" xmlns:r="{rel}"><externalBook r:id="rId1"/></externalLink>"#
         );
+        if let Some(linked) = linked {
+            data = cells::write(&data, book.class, None, linked)?;
+        }
         let id = opc::attach_part(
             book,
             out,
@@ -435,7 +448,15 @@ pub(crate) fn write(
     after: &Model,
     out: &mut Parts,
 ) -> Result<()> {
-    if before.workbook_links().eq(after.workbook_links()) {
+    let grown = |index: usize| {
+        let slot = index.to_string();
+        let (old, new) = (before.linked_cells(&slot), after.linked_cells(&slot)?);
+        (old != Some(new)).then_some((old, new))
+    };
+    let mut slots = after
+        .workbook_links()
+        .filter_map(|(key, _)| key.parse().ok());
+    if before.workbook_links().eq(after.workbook_links()) && !slots.any(|i| grown(i).is_some()) {
         return Ok(());
     }
     let base = out.clone();
@@ -462,7 +483,7 @@ pub(crate) fn write(
     for (&index, &target) in &expected {
         if index > sources.len() {
             require(keep == sources.len() && index == keep + additional.len() + 1)?;
-            additional.push(target);
+            additional.push((target, after.linked_cells(&index.to_string())));
         } else {
             require(sources[index - 1].is_some())?;
         }
@@ -475,6 +496,11 @@ pub(crate) fn write(
         if *target != source.target {
             retarget(&book, source, target, &mut staged)?;
             changed.insert(index + 1);
+        }
+        if let Some((old, new)) = grown(index + 1) {
+            let old = old.filter(|_| *target == source.target);
+            let text = cells::write(staged.text(&source.part)?, book.class, old, new)?;
+            staged.set(&source.part, text)?;
         }
     }
     if keep != sources.len() {

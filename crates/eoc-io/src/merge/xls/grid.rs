@@ -11,6 +11,7 @@ pub(super) struct Format {
     pub ifmt: u16,
     style: bool,
     locked: bool,
+    concealed: bool,
     wrapped: bool,
     direction: Option<CellDirection>,
 }
@@ -30,6 +31,7 @@ impl Format {
             ifmt: word(data, 2)?,
             style: data[4] & 4 != 0,
             locked: data[4] & 1 != 0,
+            concealed: data[4] & 2 != 0,
             wrapped: data[6] & 8 != 0,
             direction,
         })
@@ -128,6 +130,11 @@ impl View {
             charge(remaining, 24)?;
             self.grid
                 .set_locked(rows.clone(), cols.clone(), format.locked)?;
+        }
+        if range || self.grid.is_concealed(r, c) != format.concealed {
+            charge(remaining, 24)?;
+            self.grid
+                .set_concealed(rows.clone(), cols.clone(), format.concealed)?;
         }
         if range || self.grid.is_wrapped(r, c) != format.wrapped {
             charge(remaining, 24)?;

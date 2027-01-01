@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Blanks, Chart, ChartKind, ChartLook, LegendLook, LegendPosition, ObjectId, Series, Stacking,
+    Blanks, Chart, ChartKind, ChartLook, LegendLook, LegendPosition, ObjectId, PivotButtons,
+    Series, Stacking,
 };
 use roxmltree::Node;
 
@@ -84,13 +85,17 @@ fn read_root(
         }
     }
     space.leave("clrMapOvr", true);
-    for tag in ["pivotSource", "protection"] {
-        space.leave(tag, false);
+    let pivot = space.take("pivotSource");
+    look.pivot_buttons = buttons(root, c);
+    if let Some(node) = pivot {
+        scope.note(node, false);
     }
+    space.leave("protection", false);
     let mut chart = scope.chart(space.require("chart")?);
     let title = shape::title(&mut chart, &mut language)?;
     let deleted = chart.flag("autoTitleDeleted")?.unwrap_or(false);
     let mut heading = String::new();
+    let stated = title.is_some();
     if let Some((text, props)) = title {
         look.title = props;
         look.title.automatic &= !deleted;
@@ -105,11 +110,13 @@ fn read_root(
         sheets,
         remaining: 4_194_304,
         scope,
+        pivot: pivot.is_some(),
     };
     let (series, [primary, secondary]) =
         reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
     look.language = language;
-    look.title.automatic &= series.len() == 1;
+    // Without the element only a single series gives the chart a title.
+    look.title.automatic &= stated || series.len() == 1;
     let legend = legend(&mut chart, &mut look.legend)?;
     look.plot_hidden = !chart.flag("plotVisOnly")?.unwrap_or(true);
     look.blanks = match chart.optional_val("dispBlanksAs", "zero")? {
@@ -158,10 +165,39 @@ fn read_root(
     Ok(result)
 }
 
+/// Without a pivot table the settings have no meaning, [MS-ODRAWXML] 2.7.1.2.
+fn buttons(root: Node<'_, '_>, c: &str) -> Option<PivotButtons> {
+    const C14: &str = "http://schemas.microsoft.com/office/drawing/2007/8/2/chart";
+    const C16: &str = "http://schemas.microsoft.com/office/drawing/2014/chart";
+    let mut children = root.children();
+    children.find(|n| n.has_tag_name((c, "pivotSource")))?;
+    let options = |space: &str, name: &str| {
+        let lists = root.children().filter(|n| n.has_tag_name((c, "extLst")));
+        let mut settings = lists.flat_map(|n| n.children()).flat_map(|n| n.children());
+        settings.find(|n| n.has_tag_name((space, name)))
+    };
+    let on = |options: Option<Node<'_, '_>>, name: &str| {
+        let mut nodes = options.into_iter().flat_map(|n| n.children());
+        let node = nodes.find(|n| n.is_element() && n.tag_name().name() == name);
+        node.is_some_and(|n| matches!(n.attribute("val"), Some("1" | "true")))
+    };
+    let parts = options(C14, "pivotOptions");
+    let groups = options(C16, "pivotOptions16");
+    on(parts, "dropZonesVisible").then(|| PivotButtons {
+        filters: on(parts, "dropZoneFilter"),
+        categories: on(parts, "dropZoneCategories"),
+        values: on(parts, "dropZoneData"),
+        series: on(parts, "dropZoneSeries"),
+        groups: on(groups, "showExpandCollapseFieldButtons"),
+    })
+}
+
 struct Reader<'a, 'n> {
     sheets: &'a [(ObjectId, &'a str)],
     remaining: u64,
     scope: Scope<'n>,
+    /// The series belong to a pivot table, whose stored points are shown.
+    pivot: bool,
 }
 
 fn legend(

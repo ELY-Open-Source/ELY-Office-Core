@@ -35,6 +35,36 @@ impl Engine<'_> {
         }
     }
 
+    /// Beside an array, some of these functions walk over a range: the first result is #VALUE!, the second one
+    /// takes the first cell, and every later one the last cell.
+    pub(super) fn walked_inputs(&mut self, args: Vec<Operand>) -> Result<Vec<Operand>> {
+        let mut shape = Shape::ONE;
+        for arg in &args {
+            if let Operand::Array(grid) = arg {
+                shape = shape.join(grid.shape);
+            }
+        }
+        let count = shape.rows as usize * shape.columns as usize;
+        let mut inputs = Vec::with_capacity(args.len());
+        for arg in args {
+            inputs.push(match &arg {
+                Operand::Areas(areas) if count > 1 && !arg.shape().single() => {
+                    let area = areas[0];
+                    let last = (area.row_count - 1, area.column_count - 1);
+                    let first = self.selected(&arg, 0, 0)?;
+                    let last = self.selected(&arg, last.0, last.1)?;
+                    let mut grid = self.grid(shape)?;
+                    grid.values.push(error("#VALUE!"));
+                    grid.values.push(first);
+                    grid.values.resize(count, last);
+                    Operand::Array(grid)
+                }
+                _ => arg,
+            });
+        }
+        self.toolpak_inputs(inputs)
+    }
+
     /// The arguments of a former Analysis ToolPak function that takes single values.
     pub(super) fn toolpak_inputs(&mut self, args: Vec<Operand>) -> Result<Vec<Operand>> {
         args.into_iter()
@@ -98,17 +128,23 @@ impl Engine<'_> {
                 {
                     continue;
                 }
-                Operand::Missing => Operand::error("#N/A"),
-                Operand::Areas(_) => Operand::Scalar(match self.scalar(arg)? {
-                    // Only text typed into the formula keeps its number in a 1904 workbook.
-                    text @ Value::Text(_) if name == "EDATE" => {
-                        numeric(&text, self.culture).map_or_else(|e| e, number)
+                // Only text typed into the formula keeps its number in a 1904 workbook.
+                Operand::Areas(_) if name == "EDATE" && arg.shape().single() => {
+                    match self.scalar(arg)? {
+                        text @ Value::Text(_) => {
+                            Operand::Scalar(numeric(&text, self.culture).map_or_else(|e| e, number))
+                        }
+                        other => Operand::Scalar(other),
                     }
-                    other => other,
-                }),
+                }
                 other => other,
             });
         }
+        let inputs = if matches!(name, "EDATE" | "DELTA" | "GESTEP") {
+            self.walked_inputs(inputs)?
+        } else {
+            self.toolpak_inputs(inputs)?
+        };
         let culture = self.culture;
         let typed = name == "EDATE" && matches!(inputs[0], Operand::Scalar(Value::Text(_)));
         let mut later = false;

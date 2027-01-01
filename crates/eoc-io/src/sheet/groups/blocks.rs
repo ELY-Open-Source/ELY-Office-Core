@@ -81,7 +81,7 @@ impl Blocks {
         if !block.safe || at.1 >= block.region.columns.end {
             return;
         }
-        if !direct || f.is_some() || !safe_cell(cell, None, false) {
+        if !direct || f.is_some() || !safe_cell(cell, None, &["vm"]) {
             block.safe = false;
         } else {
             block.cached.push(at);

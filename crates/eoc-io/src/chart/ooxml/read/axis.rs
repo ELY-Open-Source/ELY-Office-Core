@@ -181,7 +181,7 @@ pub(super) fn read(
             fields.leave("lblOffset", false);
             look.label_step = fields.optional_number("tickLblSkip")?;
             look.tick_step = fields.optional_number("tickMarkSkip")?;
-            fields.leave("noMultiLvlLbl", false);
+            look.flat_levels = fields.flag("noMultiLvlLbl")?.unwrap_or(false);
         }
     }
     fields.extensions();

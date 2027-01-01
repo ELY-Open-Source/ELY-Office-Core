@@ -7,6 +7,7 @@ use eoc_model::{
     ModelError, Object, ObjectId, PivotCache, PivotLayout, PivotTable, Snapshot, Table,
 };
 
+use super::charts::{self, Change};
 use super::{Error, Report, Result, cancelled, summarize_until};
 use crate::workbook::table;
 
@@ -211,6 +212,19 @@ pub(super) fn publish(
         let id = draft.layout.anchor.table;
         reports.entry(id).or_default().push((draft, report));
     }
+    let drawn = |id: &ObjectId| {
+        let sheet = table(model, *id);
+        sheet.is_ok_and(|sheet| !sheet.drawings().is_empty())
+    };
+    let mut plotted = Vec::new();
+    if model.order().iter().any(drawn) {
+        for (draft, report) in reports.values().flatten() {
+            plotted.extend(draft.old.map(|old| Change {
+                old,
+                report: report.clone(),
+            }));
+        }
+    }
     let mut changed = Vec::new();
     for (id, reports) in reports {
         let sheet = table(model, id)?;
@@ -227,6 +241,7 @@ pub(super) fn publish(
         for (id, next) in changed {
             tx.replace(id, Object::Table(next))?;
         }
+        charts::follow(tx, &plotted)?;
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
         }

@@ -309,9 +309,8 @@ pub(super) fn record_fonts(
 }
 
 pub(crate) fn plain_value(node: Node<'_, '_>) -> bool {
-    node.attributes().all(|attr| {
-        attr.namespace() == Some("http://www.w3.org/XML/1998/namespace") && attr.name() == "space"
-    }) && node.first_element_child().is_none()
+    node.attributes().all(|attr| xml::is_space(&attr))
+        && node.first_element_child().is_none()
         && xml::children(node).all(|part| part.is_text())
 }
 

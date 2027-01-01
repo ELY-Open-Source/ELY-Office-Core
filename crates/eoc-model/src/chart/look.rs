@@ -126,6 +126,8 @@ pub struct AxisLook {
     /// Every how many categories a label or a tick stands.
     pub label_step: Option<u32>,
     pub tick_step: Option<u32>,
+    /// Levels of categories share one label instead of standing below each other in groups.
+    pub flat_levels: bool,
     pub line: Option<ChartLine>,
     pub text: ChartText,
     pub title: TitleLook,
@@ -230,6 +232,18 @@ pub struct SeriesLook {
     pub trend_line: Option<ChartLine>,
 }
 
+/// The parts of a pivot table whose fields its chart shows as buttons, [MS-ODRAWXML] 2.7.3.4.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PivotButtons {
+    pub filters: bool,
+    pub categories: bool,
+    pub values: bool,
+    /// Above the legend.
+    pub series: bool,
+    /// Buttons that open and close groups, 2.22.3.10.
+    pub groups: bool,
+}
+
 /// Display settings of the whole chart. Index 0 is the primary axis pair, 1 the secondary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChartLook {
@@ -259,6 +273,7 @@ pub struct ChartLook {
     pub text: ChartText,
     pub title: TitleLook,
     pub legend: LegendLook,
+    pub pivot_buttons: Option<PivotButtons>,
 }
 
 fn valid_fill(fill: &Option<ChartFill>) -> bool {

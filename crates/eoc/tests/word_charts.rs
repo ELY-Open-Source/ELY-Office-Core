@@ -110,6 +110,7 @@ impl Sample {
                 .into_iter()
                 .map(|v| v.map(|n| n.parse().unwrap()))
                 .collect(),
+            outer: Vec::new(),
             category_numbers: None,
             value_format: None,
             category_format: None,

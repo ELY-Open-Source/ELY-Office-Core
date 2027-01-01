@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use eoc_model::{
-    CellAddress, CellRange, ChartKind, ChartMarker, DataLabels, LabelLook, LabelPosition,
-    MarkerSymbol, PointLabel, PointLook, Series, Trendline,
+    CategorySpan, CellAddress, CellRange, ChartKind, ChartMarker, DataLabels, LabelLook,
+    LabelPosition, MarkerSymbol, PivotSeries, PointLabel, PointLook, Scalar, Series, Trendline,
 };
 use roxmltree::Node;
 
@@ -268,32 +268,58 @@ fn trendline(scope: Scope<'_>, node: Node<'_, '_>, series: &mut Series) -> Resul
     fields.end()
 }
 
-// Only the cached series name enters the model. Rows hidden in the source may be left out.
-fn cache(
-    scope: Scope<'_>,
-    node: Node<'_, '_>,
-    numeric: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Name,
+    Numbers,
+    Text,
+    Levels,
+}
+
+impl Source {
+    fn cache(self) -> &'static str {
+        match self {
+            Self::Numbers => "numCache",
+            Self::Name | Self::Text => "strCache",
+            Self::Levels => "multiLvlStrCache",
+        }
+    }
+}
+
+/// The stored points of a reference, one list for every level.
+#[derive(Default)]
+struct Cache {
     count: u32,
-) -> Result<Option<String>> {
-    let mut fields = scope.chart(node);
-    if numeric {
-        fields.take("formatCode");
+    format: Option<String>,
+    levels: Vec<BTreeMap<u32, String>>,
+}
+
+impl Cache {
+    fn list(&self, points: usize) -> Vec<Option<String>> {
+        let mut list = vec![None; points];
+        for (&index, value) in self.levels.first().into_iter().flatten() {
+            if let Some(slot) = list.get_mut(index as usize) {
+                *slot = Some(value.clone());
+            }
+        }
+        list
     }
-    let stored = fields.optional_number::<u32>("ptCount")?.unwrap_or(count);
-    if stored > count {
-        return Err(Error::InvalidXml);
-    }
-    let mut seen = BTreeSet::new();
-    let mut first = None;
+}
+
+fn points(
+    fields: &mut Fields<'_, '_, '_>,
+    stored: u32,
+    numeric: bool,
+    keep: bool,
+) -> Result<BTreeMap<u32, String>> {
+    let scope = fields.scope;
+    let mut found = BTreeMap::new();
     while let Some(pt) = fields.take("pt") {
         let index = pt
             .attribute("idx")
             .ok_or(Error::InvalidXml)?
             .parse::<u32>()
             .map_err(|_| Error::InvalidXml)?;
-        if index >= stored || !seen.insert(index) {
-            return Err(Error::InvalidXml);
-        }
         let mut point = scope.data(pt);
         let node = point.peek().ok_or(Error::InvalidXml)?;
         point.advance();
@@ -303,52 +329,124 @@ fn cache(
         if numeric && !known(value.trim()) {
             return Err(Error::InvalidXml);
         }
-        if index == 0 && count == 1 {
-            first = Some(value);
+        let value = if keep { value } else { String::new() };
+        if index >= stored || found.insert(index, value).is_some() {
+            return Err(Error::InvalidXml);
         }
+    }
+    Ok(found)
+}
+
+// Rows hidden in the source may be left out.
+fn cache(
+    scope: Scope<'_>,
+    node: Node<'_, '_>,
+    source: Source,
+    most: u32,
+    keep: bool,
+) -> Result<Cache> {
+    let mut fields = scope.chart(node);
+    let numeric = source == Source::Numbers;
+    let format = if numeric {
+        fields.take("formatCode").map(content)
+    } else {
+        None
+    };
+    let count = fields.optional_number("ptCount")?.unwrap_or(most);
+    if count > most {
+        return Err(Error::InvalidXml);
+    }
+    let mut levels = Vec::new();
+    if source == Source::Levels {
+        while let Some(level) = fields.take("lvl") {
+            let mut inner = scope.chart(level);
+            levels.push(points(&mut inner, count, false, keep)?);
+            inner.end()?;
+        }
+    } else {
+        levels.push(points(&mut fields, count, numeric, keep)?);
     }
     fields.extensions();
     fields.end()?;
-    Ok(first)
+    Ok(Cache {
+        count,
+        format,
+        levels,
+    })
+}
+
+/// The points that Excel stored for a chart of a pivot table.
+fn stored(
+    name_cells: Option<CellRange>,
+    categories: Option<Cache>,
+    values: Cache,
+) -> Result<PivotSeries> {
+    let points = values.count as usize;
+    let number = |text: Option<String>| {
+        let number = text.and_then(|text| text.trim().parse().ok());
+        number.map(Scalar::new).transpose()
+    };
+    let numbers = values.list(points).into_iter().map(number);
+    let span = |(first, label): (u32, String)| CategorySpan {
+        first: first as usize,
+        label,
+    };
+    let names = categories.as_ref().map(|cache| cache.list(points));
+    let levels = categories
+        .into_iter()
+        .flat_map(|cache| cache.levels)
+        .skip(1);
+    Ok(PivotSeries {
+        name_cells,
+        values: numbers
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| Error::InvalidXml)?,
+        value_format: values.format,
+        categories: names,
+        outer: levels
+            .map(|level| {
+                let spans = level.into_iter().map(span);
+                spans.take_while(|span| span.first < points).collect()
+            })
+            .collect(),
+    })
 }
 
 impl Reader<'_, '_> {
-    fn reference(
-        &mut self,
-        node: Node<'_, '_>,
-        numeric: bool,
-        name: bool,
-    ) -> Result<(CellRange, Option<String>)> {
+    fn reference(&mut self, node: Node<'_, '_>, source: Source) -> Result<(CellRange, Cache)> {
         let scope = self.scope;
         let mut fields = scope.chart(node);
         let formula = scope.text(fields.require("f")?)?;
         let range = parse_reference(&formula, self.sheets, false)?;
-        if range.row_count > 1 && range.column_count > 1 {
+        let line = range.row_count == 1 || range.column_count == 1;
+        if !line && source != Source::Levels {
             return Err(Error::InvalidRange);
         }
         let count = range.row_count.max(range.column_count);
-        if name {
-            if count != 1 {
+        if source == Source::Name {
+            // Excel names the series of a pivot table itself and refers to all its headings.
+            if count != 1 && !self.pivot {
                 return Err(Error::InvalidRange);
             }
         } else {
-            self.remaining = self
-                .remaining
-                .checked_sub(u64::from(count))
-                .ok_or(Error::Limit)?;
+            let cells = u64::from(range.row_count) * u64::from(range.column_count);
+            self.remaining = self.remaining.checked_sub(cells).ok_or(Error::Limit)?;
         }
-        let tag = if numeric { "numCache" } else { "strCache" };
-        let value = fields
-            .take(tag)
-            .map(|n| cache(scope, n, numeric, count))
+        let keep = self.pivot || source == Source::Name;
+        let stored = fields.take(source.cache());
+        if stored.is_none() && self.pivot {
+            return Err(scope.refuse(node));
+        }
+        let cache = stored
+            .map(|n| cache(scope, n, source, count, keep))
             .transpose()?
-            .flatten();
+            .unwrap_or_default();
         fields.extensions();
         fields.end()?;
-        Ok((range, value))
+        Ok((range, cache))
     }
 
-    fn name(&mut self, parent: &mut Fields<'_, '_, '_>) -> Result<(String, Option<CellAddress>)> {
+    fn name(&mut self, parent: &mut Fields<'_, '_, '_>) -> Result<(String, Option<CellRange>)> {
         let Some(node) = parent.take("tx") else {
             return Ok((String::new(), None));
         };
@@ -356,28 +454,26 @@ impl Reader<'_, '_> {
         let result = if let Some(literal) = fields.take("v") {
             (decode_name(&self.scope.text(literal)?)?, None)
         } else {
-            let (range, cached) = self.reference(fields.require("strRef")?, false, true)?;
-            let addr = CellAddress {
-                table: range.table,
-                row: range.first_row,
-                column: range.first_column,
-            };
-            (cached.unwrap_or_default(), Some(addr))
+            let (range, mut cache) = self.reference(fields.require("strRef")?, Source::Name)?;
+            let text = cache.levels.first_mut().and_then(|level| level.remove(&0));
+            (text.unwrap_or_default(), Some(range))
         };
         fields.end()?;
         Ok(result)
     }
 
     /// Values are numbers. Categories may be either and follow the cells.
-    fn source(&mut self, node: Node<'_, '_>, values: bool) -> Result<CellRange> {
+    fn source(&mut self, node: Node<'_, '_>, values: bool) -> Result<(CellRange, Cache)> {
         let mut fields = self.scope.chart(node);
-        let text = if values { None } else { fields.take("strRef") };
-        let (source, numeric) = match text {
-            Some(source) => (source, false),
-            None => (fields.require("numRef")?, true),
+        let text = [("multiLvlStrRef", Source::Levels), ("strRef", Source::Text)];
+        let mut text = text.into_iter().filter(|_| !values);
+        let found = text.find_map(|(tag, source)| Some((fields.take(tag)?, source)));
+        let (node, source) = match found {
+            Some(found) => found,
+            None => (fields.require("numRef")?, Source::Numbers),
         };
         fields.end()?;
-        Ok(self.reference(source, numeric, false)?.0)
+        self.reference(node, source)
     }
 
     fn one(
@@ -389,7 +485,7 @@ impl Reader<'_, '_> {
         let mut fields = scope.chart(node);
         let index = fields.number("idx")?;
         let order = fields.number("order")?;
-        let (name, name_cell) = self.name(&mut fields)?;
+        let (name, name_cells) = self.name(&mut fields)?;
         let shape = scope.shape(fields.take("spPr"))?;
         let invert = fields.flag("invertIfNegative")?.unwrap_or(false);
         fields.leave("pictureOptions", true);
@@ -424,18 +520,28 @@ impl Reader<'_, '_> {
         fields.leave("shape", false);
         fields.extensions();
         fields.end()?;
-        let mut series = Series::new(name, kind, values);
-        series.name_cell = name_cell;
-        series.categories = categories;
+        let (area, values) = values;
+        let mut series = Series::new(name, kind, area);
+        series.categories = categories.as_ref().map(|(range, _)| *range);
+        if self.pivot {
+            let labels = categories.map(|(_, cache)| cache);
+            series.pivot = Some(Box::new(stored(name_cells, labels, values)?));
+        } else {
+            series.name_cell = name_cells.map(|range| CellAddress {
+                table: range.table,
+                row: range.first_row,
+                column: range.first_column,
+            });
+        }
         series.look.shape = shape;
         series.look.marker = marks;
         series.look.explosion = explosion;
         series.look.smooth = smooth;
         series.look.invert_negative = invert;
-        let count = values.row_count.max(values.column_count);
+        let count = series.point_count();
         for (index, (look, _)) in points {
             // A shorter range leaves formatting behind that Office ignores.
-            if index < count && look != PointLook::default() {
+            if u64::from(index) < count && look != PointLook::default() {
                 series.look.points.insert(index, look);
             }
         }
@@ -472,8 +578,9 @@ impl Reader<'_, '_> {
                 let shown = own.shown.within(group.shown);
                 series.labels = shown.resolve(round);
                 series.look.labels = own.look.or_else(|| group.look.clone()).unwrap_or_default();
-                let count = series.values.row_count.max(series.values.column_count);
-                for item in own.points.into_iter().filter(|item| item.index < count) {
+                let count = series.point_count();
+                let points = own.points.into_iter();
+                for item in points.filter(|item| u64::from(item.index) < count) {
                     let point = series.look.points.entry(item.index).or_default();
                     point.label = Some(PointLabel {
                         deleted: item.deleted,

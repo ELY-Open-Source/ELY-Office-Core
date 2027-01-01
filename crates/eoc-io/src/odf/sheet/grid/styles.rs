@@ -40,6 +40,7 @@ pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct CellStyle {
     pub unlocked: bool,
+    pub concealed: bool,
     pub wrap: bool,
     pub bold: bool,
     pub direction: CellDirection,
@@ -314,10 +315,9 @@ impl<'a, 'i> Catalog<'a, 'i> {
 
     fn resolve_cell(&self, name: Option<&str>) -> Result<(CellStyle, bool)> {
         let wrap = self.property(CELL, name, FO, "wrap-option")? == Some("wrap");
-        let unlocked = matches!(
-            self.property(CELL, name, STYLE, "cell-protect")?,
-            Some("none" | "formula-hidden")
-        );
+        let protect = self.property(CELL, name, STYLE, "cell-protect")?;
+        let unlocked = matches!(protect, Some("none" | "formula-hidden"));
+        let concealed = protect.is_some_and(|value| value.contains("hidden"));
         let direction = if self.property(CELL, name, STYLE, "direction")? == Some("ttb") {
             CellDirection::TopToBottom
         } else {
@@ -340,6 +340,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let style = CellStyle {
             bold,
             unlocked,
+            concealed,
             wrap,
             direction,
             look: self.share(look)?,
@@ -592,26 +593,23 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             let value = if new.wrap { "wrap" } else { "no-wrap" };
             changes.push((FO, "wrap-option", Some(value.into())));
         }
-        if old.unlocked != new.unlocked {
-            let value = match self.catalog.property(CELL, base, STYLE, "cell-protect")? {
-                Some("hidden-and-protected") => return Err(Error::Unrepresentable),
-                Some(
-                    "formula-hidden" | "protected formula-hidden" | "formula-hidden protected",
-                ) => {
-                    if new.unlocked {
-                        "formula-hidden"
-                    } else {
-                        "protected formula-hidden"
-                    }
-                }
-                None | Some("none" | "protected") => {
-                    if new.unlocked {
-                        "none"
-                    } else {
-                        "protected"
-                    }
-                }
+        if (old.unlocked, old.concealed) != (new.unlocked, new.concealed) {
+            match self.catalog.property(CELL, base, STYLE, "cell-protect")? {
+                None
+                | Some(
+                    "none"
+                    | "protected"
+                    | "formula-hidden"
+                    | "protected formula-hidden"
+                    | "formula-hidden protected",
+                ) => {}
                 _ => return Err(Error::Unrepresentable),
+            }
+            let value = match (new.unlocked, new.concealed) {
+                (true, true) => "formula-hidden",
+                (false, true) => "protected formula-hidden",
+                (true, false) => "none",
+                (false, false) => "protected",
             };
             changes.push((STYLE, "cell-protect", Some(value.into())));
         }

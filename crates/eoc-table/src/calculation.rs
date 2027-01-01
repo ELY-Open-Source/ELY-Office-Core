@@ -14,9 +14,11 @@ pub use scenario::DataTable;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_model::memory::Charge;
+use eoc_model::quota;
 use eoc_model::{
     BLOCK_ROWS, CalculatedValue as Value, CellAddress as Address, CellKind, CellRange, CellSet,
     Document, FormulaKind, Model, ModelError, Snapshot, Version, tasks,
@@ -127,6 +129,8 @@ pub struct Report {
 
 /// Cells per parallel block and per scheduler checkpoint.
 const WIDTH: usize = 64;
+/// Cells between two measurements of the task's time and memory.
+const POLL: usize = 4096;
 
 fn pause(cancel: &AtomicBool, step: usize) -> Result<(), Error> {
     if cancel.load(Ordering::Relaxed) {
@@ -134,6 +138,9 @@ fn pause(cancel: &AtomicBool, step: usize) -> Result<(), Error> {
     }
     if step.is_multiple_of(WIDTH) {
         tasks::checkpoint()?;
+    }
+    if step.is_multiple_of(POLL) && quota::poll().is_err() {
+        return Err(Error::Cancelled);
     }
     Ok(())
 }
@@ -179,6 +186,8 @@ pub struct Calculator {
     pub block_size: Option<std::num::NonZeroUsize>,
     pub iteration: Option<Iteration>,
     pub locale_override: Option<Locale>,
+    /// Shows how many of the planned formulas have a result.
+    pub watch: Option<Arc<tasks::Watch>>,
     locale: Locale,
     previous_iteration: Option<Iteration>,
     previous: Option<Snapshot>,

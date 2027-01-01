@@ -4,7 +4,6 @@ mod block;
 mod client;
 mod codec;
 mod desk;
-mod edits;
 mod events;
 mod failure;
 mod files;
@@ -58,10 +57,10 @@ pub use events::{
 pub use failure::{Action, CommitState, ErrorCode, Failure, Place, Subject};
 pub use files::{Quotas, Staged};
 pub use frames::{Area, DOCUMENT_VIEWS, FrameInfo, MAX_FRAME_PIXEL_BYTES, VIEW_FRAMES};
-pub use host::{Host, Picture};
+pub use host::{Host, HostTicket, Picture};
 pub use instance::{
-    Affected, Clocks, Completion, Custody, FileOpened, Instance, KeepError, KeptEvent, LostBranch,
-    QUEUE_LIMIT, Recovered, Restored, Saved, SessionKey, Settlement, Ticket,
+    Affected, Clocks, Custody, FileOpened, Instance, KeepError, KeptEvent, LostBranch, Recovered,
+    Restored, Saved, SessionKey, Settlement,
 };
 pub use link::Transfer;
 pub use persist::{FileStatus, Resumed};
@@ -71,9 +70,7 @@ pub use probe::{Attempt, Probe};
 pub use resident::{IdlePool, IdleStart, Reclaim};
 pub use resources::{MAX_RESOURCE_BYTES, ResourceRef};
 pub use server::run;
-pub use surface::{FrameUpdate, Surface, ViewRequest};
-
-pub(crate) use edits::model_error;
+pub use surface::{FrameUpdate, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Start {
@@ -83,43 +80,12 @@ pub enum Start {
     Batch,
 }
 
-pub const MAX_ATOM_BYTES: usize = 256;
-pub const MAX_ATOMS: usize = 256;
-pub const BATCH_ATOMS: usize = 16;
+/// Revisions that a batch worker gives to its one document.
 pub const BATCH_REVISIONS: u64 = 64;
 
 /// Requests the worker accepts without having answered them.
 pub const MAX_IN_FLIGHT: u32 = 32;
 const REQUEST_WINDOW: u64 = 4 * wire::MAX_FRAME_BYTES as u64;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Command {
-    InsertAtom(String),
-    Undo,
-    Redo,
-    Inspect,
-}
-
-/// The calculation and linked-book versions a write was derived from.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Inputs {
-    pub calculation: u64,
-    pub external: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DocumentState {
-    pub revision: u64,
-    pub count: usize,
-    pub last: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Checkpoint {
-    pub revision: u64,
-    pub cursor: usize,
-    pub atoms: Vec<String>,
-}
 
 #[derive(Debug)]
 pub enum Error {

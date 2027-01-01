@@ -262,6 +262,19 @@ impl From<ModelError> for PaginationError {
     }
 }
 
+impl PaginationError {
+    /// Names the object whose text could not be laid out.
+    fn of(self, object: ObjectId) -> Self {
+        match self {
+            Self::Layout(error) => Self::Render {
+                object,
+                reason: eoc_render::RenderError::Layout(error),
+            },
+            other => other,
+        }
+    }
+}
+
 impl From<LayoutError> for PaginationError {
     fn from(error: LayoutError) -> Self {
         Self::Layout(error)

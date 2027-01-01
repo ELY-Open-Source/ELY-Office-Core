@@ -227,6 +227,7 @@ fn field(
     if table.cell_kind(r, c) == CellKind::Formula {
         report.formula_cells += 1;
         if options.formulas == FormulaOutput::Source
+            && !snapshot.model().conceals_formula(at)
             && let CellValue::Formula(source) = table.value(r, c)
         {
             return Ok((source, true));

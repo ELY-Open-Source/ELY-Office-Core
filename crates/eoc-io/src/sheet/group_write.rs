@@ -22,6 +22,40 @@ fn retained(group: &FormulaRegion, old: &Table, new: &Table) -> bool {
         }
 }
 
+/// The sheet without the marks of volatile arrays. Excel writes them again after its own calculation.
+pub(super) fn unmarked<'a>(source: &'a str, ns: &str, table: &Table) -> Result<Cow<'a, str>> {
+    let groups = table
+        .formula_regions()
+        .iter()
+        .filter(|g| matches!(g.kind, FormulaKind::Array | FormulaKind::Dynamic))
+        .map(|g| g.rows.clone())
+        .collect::<Vec<_>>();
+    if groups.is_empty() || !source.contains("ca=") {
+        return Ok(Cow::Borrowed(source));
+    }
+    let body = Blocks::split(source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    let sheet = root(&doc, ns, "worksheet")?;
+    let mut edits = Edits::default();
+    body.edit(sheet, &mut edits, crosses(&groups), |block, edits| {
+        let data = child(block.sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+        let mut next = block.first;
+        for item in rows_from(data, block.first) {
+            let (r, row) = item?;
+            next = r + 1;
+            for item in cells(row, r) {
+                let (_, cell) = item?;
+                if let Some(mark) = child(cell, "f")?.filter(|f| super::spill_mark(*f)) {
+                    edits.replace(mark.range(), String::new());
+                }
+            }
+        }
+        Ok(next)
+    })?;
+    edits.apply(source).map(Cow::Owned)
+}
+
 pub(super) fn dissolve<'a>(
     source: &'a str,
     ns: &str,
@@ -66,7 +100,8 @@ pub(super) fn dissolve<'a>(
                 if let Some(f) = child(cell, "f")? {
                     let source = old.formula(r, c).ok_or(Error::Unrepresentable)?;
                     let body = typed::formula_xml(source)?;
-                    edits.replace(f.range(), format!(r#"<f xmlns="{ns}">{body}</f>"#));
+                    let space = xml::space(&body);
+                    edits.replace(f.range(), format!(r#"<f xmlns="{ns}"{space}>{body}</f>"#));
                     if group.kind == FormulaKind::Dynamic {
                         let cm = xml::unqualified(cell, "cm").ok_or(Error::Unrepresentable)?;
                         edits.replace(cm.range(), String::new());
@@ -96,6 +131,9 @@ pub(super) fn clear_cache(cell: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
             return Err(Error::Unrepresentable);
         }
         edits.replace(value.range(), String::new());
+    }
+    if let Some(rich) = xml::unqualified(cell, "vm") {
+        edits.replace(rich.range(), String::new());
     }
     if let Some(t) = xml::unqualified(cell, "t")
         && t.value() != "n"
@@ -340,7 +378,8 @@ impl<'a> Layout<'a> {
                             let text = typed::formula_xml(
                                 self.sheet.formula(r, c).ok_or(Error::Unrepresentable)?,
                             )?;
-                            format!(r#" ref="{start}:{end}">{text}</f>"#)
+                            let space = xml::space(&text);
+                            format!(r#" ref="{start}:{end}"{space}>{text}</f>"#)
                         } else {
                             "/>".into()
                         };

@@ -11,9 +11,8 @@ use eoc::{Credential, SaveTarget, Session, View};
 
 use crate::client::{Awaited, DocumentHandle, SessionHandle, Worker, locate, with_credential};
 use crate::codec::{Body, Fields};
-use crate::edits::model_error;
 use crate::link::Bulk;
-use crate::process::{Refusal, file_refusal};
+use crate::process::{Refusal, file_refusal, model_error};
 use crate::resources::ResourceRef;
 use crate::wire::{Frame, Op};
 use crate::{Error, Failure, MAX_RESOURCE_BYTES};

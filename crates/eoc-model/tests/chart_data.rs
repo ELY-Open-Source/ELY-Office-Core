@@ -58,6 +58,7 @@ fn cached_text_and_points_are_for_exactly_one_version_including_undo_and_redo()
             name: "A".into(),
             values: vec![Some(1.), None, Some(-720.)],
             categories: Some(vec![Some("1".into()), Some("2".into()), None]),
+            outer: Vec::new(),
             category_numbers: None,
             value_format: None,
             category_format: None,
@@ -143,26 +144,21 @@ fn cached_or_empty_formula_outputs_feed_charts_only_after_confirmation() -> Resu
             let doc = Document::new(model)?;
             let base = doc.snapshot()?;
             assert_eq!(base.chart_data(chart), Err(ModelError::UnconfirmedCell(at)));
-            let update = doc.publish_calculation(
+            // The lock of a sheet keeps neither the formula nor the chart from a new result.
+            let calculated = doc.publish_calculation(
                 doc.begin_calculation(base.version())?,
                 [(at, CalculatedValue::Number(3.))],
+            )?;
+            assert!(calculated.changes().invalidated.contains(&chart));
+            assert_eq!(
+                calculated.chart_data(chart)?.series[0].values,
+                [Some(3.), None, None]
             );
-            if restricted {
-                assert!(matches!(update, Err(ModelError::Restricted { .. })));
-                assert_eq!(doc.snapshot()?.version(), base.version());
-            } else {
-                let calculated = update?;
-                assert!(calculated.changes().invalidated.contains(&chart));
-                assert_eq!(
-                    calculated.chart_data(chart)?.series[0].values,
-                    [Some(3.), None, None]
-                );
-                assert!(matches!(
-                    doc.edit(calculated.version(), |tx| tx
-                        .replace(data, grid(&[(1, 1, "4")]))),
-                    Err(ModelError::Restricted { .. })
-                ));
-            }
+            assert!(matches!(
+                doc.edit(calculated.version(), |tx| tx
+                    .replace(data, grid(&[(1, 1, "4")]))),
+                Err(ModelError::Restricted { .. })
+            ));
         }
     }
     Ok(())

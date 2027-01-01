@@ -15,6 +15,7 @@ enum Attribute {
     Wrap,
     Bold,
     Unlocked,
+    Concealed,
     Direction(CellDirection),
     Look(Arc<CellLook>),
 }
@@ -41,6 +42,10 @@ fn attributes(
                 .map(move |(r, c)| (area(r, c), Attribute::Unlocked)),
         )
         .chain(
+            grid.concealed()
+                .map(move |(r, c)| (area(r, c), Attribute::Concealed)),
+        )
+        .chain(
             grid.directions()
                 .map(move |(r, c, v)| (area(r, c), Attribute::Direction(v))),
         )
@@ -58,6 +63,8 @@ fn clear_formats(table: &mut Table, area: CellRange) -> Result<()> {
     let r = area.first_row..area.first_row + area.row_count;
     let c = area.first_column..area.first_column + area.column_count;
     grid.set_locked(r.clone(), c.clone(), true).map_err(error)?;
+    grid.set_concealed(r.clone(), c.clone(), false)
+        .map_err(error)?;
     grid.set_bold(r.clone(), c.clone(), false).map_err(error)?;
     grid.set_wrap(r.clone(), c.clone(), false).map_err(error)?;
     grid.set_look(r.clone(), c.clone(), None).map_err(error)?;
@@ -72,6 +79,7 @@ fn set_format(grid: &mut WorksheetGrid, area: CellRange, attr: Attribute) -> Res
         Attribute::Bold => grid.set_bold(rows, columns, true),
         Attribute::Wrap => grid.set_wrap(rows, columns, true),
         Attribute::Unlocked => grid.set_locked(rows, columns, false),
+        Attribute::Concealed => grid.set_concealed(rows, columns, true),
         Attribute::Direction(dir) => grid.set_direction(rows, columns, dir),
         Attribute::Look(look) => grid.set_look(rows, columns, Some(look)),
     }

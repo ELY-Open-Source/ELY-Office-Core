@@ -9,6 +9,8 @@ pub struct Culture {
     pub system: DateSystem,
     /// The year of a date that names only its month and day.
     pub year: i32,
+    /// Lengths and positions count characters, not UTF-16 units.
+    pub characters: bool,
 }
 
 const LARGEST: f64 = 1e308;

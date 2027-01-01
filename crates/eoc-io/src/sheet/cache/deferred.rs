@@ -231,6 +231,11 @@ impl Writer {
                 pending.insert(at);
             }
         }
+        for (at, _) in model.new_formula_caches(before) {
+            if snapshot.confirmed_result(at).is_none() && super::linked_only(model, at) {
+                pending.remove(&at);
+            }
+        }
         let mut completing = false;
         for at in model.stale_formula_cells() {
             let owner = anchor(table(model, at.table)?, at);

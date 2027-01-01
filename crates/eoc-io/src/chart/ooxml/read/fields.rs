@@ -225,7 +225,7 @@ impl<'n, 'a, 'i> Fields<'n, 'a, 'i> {
 
     pub fn extensions(&mut self) {
         // Names, identities and settings that repeat what the chart already says.
-        const SILENT: [&str; 15] = [
+        const SILENT: [&str; 17] = [
             "uniqueId",
             "uniqueID",
             "creationId",
@@ -241,6 +241,9 @@ impl<'n, 'a, 'i> Fields<'n, 'a, 'i> {
             "invertIfNegative",
             "numRef",
             "strRef",
+            // `read_root` reads both.
+            "pivotOptions",
+            "pivotOptions16",
         ];
         while let Some(list) = self.take("extLst") {
             let loud = list

@@ -157,16 +157,9 @@ impl Object {
                     series
                         .categories
                         .map(|values| Relation::Categories { index, values }),
-                    series.name_cell.map(|cell| Relation::SeriesName {
-                        index,
-                        values: CellRange {
-                            table: cell.table,
-                            first_row: cell.row,
-                            first_column: cell.column,
-                            row_count: 1,
-                            column_count: 1,
-                        },
-                    }),
+                    series
+                        .name_range()
+                        .map(|values| Relation::SeriesName { index, values }),
                 ]
                 .into_iter()
                 .flatten()

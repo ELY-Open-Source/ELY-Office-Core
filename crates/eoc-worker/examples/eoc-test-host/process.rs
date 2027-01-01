@@ -2,6 +2,7 @@ use std::path::Path;
 
 use eoc_worker::{Error, Handshake, Start, Worker, local_handshake};
 
+use super::paper::create;
 use super::{Failure, Outcome, check};
 
 fn rejected<T>(
@@ -129,7 +130,7 @@ pub fn takeover(path: &Path) -> Outcome {
             "cost_changed",
         )?;
         let session = worker.open_session()?;
-        let document = worker.new_document(session)?;
+        let document = create(&mut worker, session)?;
         worker.close_document(session, document)?;
         worker.close_session(session)?;
         worker.shutdown()?;
@@ -145,9 +146,9 @@ pub fn sessions(path: &Path) -> Outcome {
     let mut worker = Worker::start(path, Start::OnDemand, local_handshake())?;
     let first = worker.open_session()?;
     let peer = worker.open_session()?;
-    let a = worker.new_document(first)?;
-    let b = worker.new_document(first)?;
-    let c = worker.new_document(peer)?;
+    let a = create(&mut worker, first)?;
+    let b = create(&mut worker, first)?;
+    let c = create(&mut worker, peer)?;
     check(
         first != peer && a != b && b != c && a != c,
         "open",
@@ -165,13 +166,13 @@ pub fn sessions(path: &Path) -> Outcome {
         invalid_handle,
     )?;
     worker.close_session(first)?;
-    rejected(worker.new_document(first), "closed_session", invalid_handle)?;
+    rejected(create(&mut worker, first), "closed_session", invalid_handle)?;
     rejected(
         worker.close_document(peer, b),
         "orphan_document",
         invalid_handle,
     )?;
-    let next = worker.new_document(peer)?;
+    let next = create(&mut worker, peer)?;
     check(![a, b, c].contains(&next), "open", "reused_handle")?;
     worker.close_document(peer, c)?;
     worker.close_document(peer, next)?;
@@ -185,14 +186,14 @@ pub fn generations(path: &Path) -> Outcome {
     let mut second = Worker::start(path, Start::OnDemand, local_handshake())?;
     let a = first.open_session()?;
     let b = second.open_session()?;
-    let x = first.new_document(a)?;
-    let y = second.new_document(b)?;
+    let x = create(&mut first, a)?;
+    let y = create(&mut second, b)?;
     check(
         first.pid() != second.pid() && a != b && x != y,
         "open",
         "generation",
     )?;
-    rejected(second.new_document(a), "foreign_session", invalid_handle)?;
+    rejected(create(&mut second, a), "foreign_session", invalid_handle)?;
     rejected(
         second.close_document(b, x),
         "foreign_document",
@@ -200,7 +201,7 @@ pub fn generations(path: &Path) -> Outcome {
     )?;
     first.shutdown()?;
     rejected(second.close_session(a), "expired_session", invalid_handle)?;
-    let next = second.new_document(b)?;
+    let next = create(&mut second, b)?;
     second.close_document(b, y)?;
     second.close_document(b, next)?;
     second.close_session(b)?;

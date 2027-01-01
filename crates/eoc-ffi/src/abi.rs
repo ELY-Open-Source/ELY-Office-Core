@@ -152,7 +152,7 @@ pub const EOC_OVERLAY_DRAG_HANDLE: u32 = 4;
 
 pub const EOC_PIXEL_RGBA8_SRGB: u32 = 1;
 
-pub const EOC_WORKER_INSERT_ATOM: u32 = 1;
+pub const EOC_WORKER_INSERT_PARAGRAPH: u32 = 1;
 pub const EOC_WORKER_UNDO: u32 = 2;
 pub const EOC_WORKER_REDO: u32 = 3;
 pub const EOC_WORKER_INSPECT: u32 = 4;
@@ -509,6 +509,8 @@ pub struct eoc_worker_options {
     pub version: u32,
     pub program: *const c_char,
     pub program_length: u64,
+    pub directory: *const c_char,
+    pub directory_length: u64,
     pub app: u32,
     pub reserved: u32,
 }
@@ -529,7 +531,5 @@ pub struct eoc_worker_state {
     pub version: u32,
     pub document: u64,
     pub revision: u64,
-    pub atom_count: u32,
-    pub text_length: u32,
-    pub text: [c_char; 256],
+    pub object_count: u64,
 }

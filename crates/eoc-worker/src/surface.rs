@@ -6,18 +6,6 @@ use crate::link::{Link, Transfer};
 use crate::wire::{Frame, Op};
 use crate::{Error, Failure};
 
-/// The part of a document to draw, in device pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewRequest {
-    pub view: u64,
-    pub revision: u64,
-    pub width: u32,
-    pub height: u32,
-    /// Device pixels per logical pixel, including the zoom.
-    pub scale: f64,
-    pub scroll: u32,
-}
-
 /// Holds one picture in the worker. Dropping it lets the worker reuse the memory.
 struct Hold {
     link: Arc<Link>,

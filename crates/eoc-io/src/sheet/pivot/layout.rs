@@ -302,6 +302,7 @@ pub(super) fn read(
             "colItems",
             "pageFields",
             "dataFields",
+            "chartFormats",
             "pivotTableStyleInfo",
             "filters",
             "extLst",

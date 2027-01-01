@@ -2,15 +2,17 @@
 
 use super::areas::Drawn;
 use super::row::{self, Quad, Row};
-use super::{Cause, Desk, Refused, Result, Revision, Site};
+use super::{Cause, Desk, PageCount, Refused, Result, Revision, Site};
 use crate::doc::{OutputPage, PaginationError, ReviewView};
 use crate::export::image::PageError;
-use crate::export::screen::{self, Window};
+use crate::export::screen::{self, Stage, Window};
 use crate::export::show;
+use crate::frame::redrawn;
 use crate::model::{
     DocumentId, EMU_PER_LOGICAL_PX, Model, ModelError, Object, ObjectId, Shape, SheetVisibility,
     SlideId, Snapshot, Version,
 };
+use crate::query::PAGE_STEP;
 use crate::render::{
     DevicePoint, DeviceRect, GlyphCanvas, RenderError, Rotation, SlideHitMap, SlideTextLine,
     Viewport, layout_slide_text,
@@ -33,6 +35,8 @@ pub(super) struct Seat {
     /// What the last picture showed.
     pub drawn: Option<Drawn>,
     pub review: ReviewView,
+    /// The last picture of a slide.
+    pub stage: Option<Stage>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -408,6 +412,40 @@ impl Desk {
         }
     }
 
+    /// Lays out pages up to this one, as the view shows them.
+    pub(super) fn count_pages(
+        &mut self,
+        session: &Session<'_>,
+        number: u64,
+        through: u32,
+        snapshot: Snapshot,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<PageCount> {
+        self.turn_to(number)?;
+        let (snapshot, _) = self.seen_by(session, number, snapshot)?;
+        let seat = self.views.get(&number).ok_or(Cause::MissingView)?;
+        if through == 0 || shown(snapshot.model(), seat).is_some() {
+            return Err(ModelError::InvalidLocation.into());
+        }
+        let (pages, fonts, options) = (&mut self.pages, &mut self.fonts, &self.options);
+        let mut next = PAGE_STEP.min(through);
+        loop {
+            if cancelled() {
+                return Err(ModelError::Cancelled.into());
+            }
+            let progress = pages.through(&snapshot, fonts, options, next)?;
+            let total = progress.total.unwrap_or(through);
+            (self.watch).advance(u64::from(progress.confirmed), Some(u64::from(total)));
+            if progress.total.is_some() || next == through {
+                return Ok(PageCount {
+                    confirmed: progress.confirmed,
+                    total: progress.total,
+                });
+            }
+            next = next.saturating_add(PAGE_STEP).min(through);
+        }
+    }
+
     /// Draws a view into cleared premultiplied RGBA pixels of its window size and reports whether
     /// a font had to be replaced. Everything beside the pages or the slide stays transparent.
     pub fn paint(
@@ -461,12 +499,20 @@ impl Desk {
                 straight(viewport)?;
                 let size = snapshot.model().slide_size();
                 let size = size.ok_or(RenderError::InvalidGeometry)?;
-                let (image, issues) =
-                    screen::slide(snapshot, slide, &mut self.fonts, scale, &mut || cancelled())?;
+                let seat = self.views.get_mut(&number).ok_or(Cause::MissingView)?;
+                let last = seat.stage.take();
+                let last =
+                    last.and_then(|last| redrawn(last.snapshot(), snapshot).map(|ids| (last, ids)));
+                let fonts = &mut self.fonts;
+                let stop = &mut || cancelled();
+                let stage = Stage::new(snapshot, slide, fonts, scale, last, stop)?;
                 let at = corner(viewport, size.width_emu as i64, 0);
+                let image = stage.image();
                 let source = (image.rgba.as_slice(), [image.width, image.height]);
                 copy(pixels, window, at, source);
-                Ok(!issues.is_empty())
+                let replaced = !stage.issues().is_empty();
+                seat.stage = Some(stage);
+                Ok(replaced)
             }
             None => {
                 let mut replaced = false;

@@ -1,13 +1,13 @@
 use super::{
-    Availability, Basis, Clipboard, Desk, Geometry, Hit, Refused, Result, SearchFor, ViewReport,
-    actions, describe,
+    Availability, Basis, Cause, Clipboard, Desk, Geometry, Hit, Refused, Result, SearchFor,
+    ViewReport, actions, describe,
 };
 use crate::model::{
     CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape, SlideId,
 };
 use crate::render::DevicePoint;
 use crate::{
-    Action, Boundary, CompositionId, EditTarget, Input, QueryError, Region, Search,
+    Action, Boundary, CompositionId, EditTarget, Input, QueryError, Region, ReviewItem, Search,
     SelectionFormat, Session, TextRange,
 };
 
@@ -30,11 +30,16 @@ pub enum Query {
     SelectionFormat(Vec<EditTarget>),
     Find(SearchFor),
     Region(CellRange),
+    /// Revisions in body order, followed by every comment thread.
+    ReviewItems,
     /// Where a candidate window belongs in the text of a view's composition.
     ImeAnchor {
         view: u64,
         id: CompositionId,
     },
+    /// A clip as bytes for the session of another process, up to `MAX_CLIP_BYTES`.
+    /// A clip does not change, so these three hold for every document version.
+    ClipPackage(u64),
     /// The plain text of a clip, with tabs between cells.
     ClipText(u64),
     /// The original bytes of one picture of a clip.
@@ -44,6 +49,11 @@ pub enum Query {
     },
     /// Carets and selections of a view in its window.
     Geometry(u64),
+    /// Lays out pages up to `through` and counts them. Short steps let typing go on in between.
+    Pages {
+        view: u64,
+        through: u32,
+    },
     /// What lies under a device pixel of a view's window.
     Hit {
         view: u64,
@@ -104,6 +114,15 @@ pub struct SlideInfo {
     pub notes: String,
 }
 
+/// How far the pages of a view are laid out.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PageCount {
+    /// Pages that later text cannot change.
+    pub confirmed: u32,
+    /// Known once the whole document is laid out.
+    pub total: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Info(Info),
@@ -121,6 +140,9 @@ pub enum Answer {
     Geometry(Geometry),
     Hit(Option<Hit>),
     Picture(Vec<u8>),
+    ClipPackage(Vec<u8>),
+    Pages(PageCount),
+    ReviewItems(Vec<ReviewItem>),
 }
 
 fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelError> {
@@ -158,7 +180,11 @@ impl Desk {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Answer> {
         let document = session.document(id)?;
-        let expected = question.basis.version(document.snapshot()?.version());
+        let current = document.snapshot()?.version();
+        let expected = match question.query {
+            Query::ClipPackage(_) | Query::ClipText(_) | Query::ClipPicture { .. } => current,
+            _ => question.basis.version(current),
+        };
         let snapshot = document.checked_snapshot(expected)?;
         let model = snapshot.model();
         Ok(match &question.query {
@@ -216,17 +242,16 @@ impl Desk {
                     cancelled,
                 )?)
             }
-            Query::Region(range) => match session.region(expected, *range) {
-                Ok(region) => Answer::Region(region.value),
-                Err(QueryError::Model(error)) => return Err(error.into()),
-                Err(
-                    QueryError::Pagination(_) | QueryError::Calculating | QueryError::NotCalculated,
-                ) => return Err(ModelError::InternalError.into()),
-            },
+            Query::Region(range) => Answer::Region(session.region(expected, *range)?.value),
+            Query::ReviewItems => Answer::ReviewItems(session.review_items(expected)?.value),
             Query::ImeAnchor { view, id } => {
                 let (target, at) = session.ime_anchor(self.view(*view)?, *id)?;
                 Answer::ImeAnchor { target, at }
             }
+            Query::Pages { view, through } => {
+                Answer::Pages(self.count_pages(session, *view, *through, snapshot, cancelled)?)
+            }
+            Query::ClipPackage(clip) => Answer::ClipPackage(clipboard.package(session, *clip)?),
             Query::ClipText(clip) => Answer::Text(session.clip_text(clipboard.clip(*clip)?)?),
             Query::ClipPicture { clip, index } => {
                 let pictures = session.clip_pictures(clipboard.clip(*clip)?)?;
@@ -240,6 +265,16 @@ impl Desk {
                 Answer::Hit(self.hit(session, id, *view, *point, cancelled)?)
             }
         })
+    }
+}
+
+impl From<QueryError> for Refused {
+    fn from(error: QueryError) -> Self {
+        match error {
+            QueryError::Model(error) => error.into(),
+            QueryError::Pagination(error) => error.into(),
+            QueryError::Calculating | QueryError::NotCalculated => Cause::Calculation.into(),
+        }
     }
 }
 

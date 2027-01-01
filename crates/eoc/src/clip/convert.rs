@@ -1,17 +1,21 @@
 use std::ops::Range;
 
 use super::MAX_CELLS;
-use crate::EditTarget;
+use crate::export::show::{self, cutout};
 use crate::model::{
     BoxDesign, BoxFit, BoxParagraph, BoxProperties, Cell, CellAddress, CellRange, Clip,
-    ClipContent, ClipPart, Document, Drawing, Format, Model, ModelError, Object, ObjectId,
-    ParagraphFlow, ParagraphFormat, Shape, SlideId, SlideRect, SlideSize, Snapshot, Table,
-    TextFormat, Transaction,
+    ClipContent, ClipPart, Crop, Document, Drawing, EMU_PER_TWIP, Format, Model, ModelError,
+    Object, ObjectId, ParagraphFlow, ParagraphFormat, Picture, PictureData, Section, Shape,
+    SlideId, SlideRect, SlideSize, Snapshot, Table, TextFormat, Transaction,
 };
 use crate::table::grid::shown_text;
-use crate::text::{Position, boundary};
+use crate::text::{Fonts, Position, boundary};
+use crate::{EditTarget, FileError};
 
 type Result<T> = std::result::Result<T, ModelError>;
+
+/// Twice the density of a screen, so that text in a picture stays readable in print.
+const CUTOUT_DPI: u32 = 192;
 
 /// Whether the text lies in a cell or on a slide, where paragraphs are lines of one string.
 pub(super) fn is_inner(model: &Model, target: EditTarget) -> Result<bool> {
@@ -136,44 +140,151 @@ fn whole(model: &Model, table: ObjectId) -> Result<CellRange> {
     })
 }
 
-/// Cells and slide objects as paragraphs, tables and pictures.
-pub(super) fn as_body(clip: &Clip) -> Result<Clip> {
+/// The room for a line of text in the section of a paragraph.
+pub(super) fn text_width(model: &Model, paragraph: ObjectId) -> Result<u64> {
+    let mut section = None;
+    for &id in model.order() {
+        if matches!(model.object(id)?, Object::Paragraph(_))
+            && let Some(found) = &model.paragraph_properties(id)?.section
+        {
+            section = Some(found.as_ref());
+        }
+        if id == paragraph {
+            break;
+        }
+    }
+    let standard = Section::default();
+    let section = section.unwrap_or(&standard);
+    let page = section.page;
+    let between = page
+        .width
+        .saturating_sub(page.left)
+        .saturating_sub(page.right)
+        .saturating_sub(page.gutter);
+    let columns = section.columns.iter().map(|column| column.width);
+    let twips = columns.min().filter(|&width| width > 0).unwrap_or(between);
+    Ok(u64::from(twips) * EMU_PER_TWIP as u64)
+}
+
+/// A form, a connector or a group, which only says something together with what is around it.
+fn is_shape(model: &Model, id: ObjectId) -> bool {
+    matches!(model.object(id), Ok(Object::Drawing(drawing))
+        if !matches!(drawing.shape, Shape::TextBox(_) | Shape::Picture(_)))
+}
+
+/// Draws objects together as one picture, for places that can hold no shapes or charts.
+fn drawn(
+    clip: &Clip,
+    slide: SlideId,
+    objects: &[ObjectId],
+    (fonts, cancelled): (&mut Fonts, &dyn Fn() -> bool),
+) -> std::result::Result<Drawing, FileError> {
+    let source = clip.source();
+    let cut = cutout(source, slide, objects, fonts, CUTOUT_DPI, &mut || {
+        cancelled()
+    });
+    let cut = cut.map_err(|error| match error {
+        show::Error::Model(error) => error.into(),
+        show::Error::Cancelled => ModelError::Cancelled.into(),
+        show::Error::Limit => FileError::Limit,
+        error => {
+            eprintln!("stage=clip_picture error={error:?}");
+            FileError::Unrepresentable
+        }
+    })?;
+    let mut words = Vec::new();
+    for &id in objects {
+        match source.model().object(id)? {
+            Object::Chart(chart) => words.push(chart.title.as_str()),
+            Object::Drawing(drawing) => match &drawing.shape {
+                Shape::TextBox(text) => words.push(text),
+                Shape::Picture(picture) => words.push(&picture.alt_text),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    words.retain(|text| !text.trim().is_empty());
+    let (width_px, height_px) = cut.size;
+    Ok(Drawing {
+        left_emu: 0,
+        top_emu: 0,
+        width_emu: cut.bounds.width_emu,
+        height_emu: cut.bounds.height_emu,
+        shape: Shape::Picture(Picture {
+            data: PictureData::new(cut.png.into(), width_px, height_px)?,
+            crop: Crop::default(),
+            alt_text: words.join("\n"),
+        }),
+    })
+}
+
+/// Cells as the only table of a body.
+pub(super) fn cells_as_body(clip: &Clip) -> Result<Clip> {
+    let ClipContent::Cells(range) = clip.content() else {
+        return Err(ModelError::InvalidLocation);
+    };
+    let mut body = Model::default();
+    body.insert(Object::Table(text_table(clip.source(), *range)?))?;
+    own(body)
+}
+
+/// Slide objects as paragraphs, tables and pictures. Shapes that belong together stay one
+/// picture with everything that was copied with them. No picture is wider than `width`.
+pub(super) fn as_body(
+    clip: &Clip,
+    width: u64,
+    (fonts, cancelled): (&mut Fonts, &dyn Fn() -> bool),
+) -> std::result::Result<Clip, FileError> {
     let source = clip.source();
     let model = source.model();
     let mut body = Model::default();
+    let add_picture = |body: &mut Model, drawing: Drawing| {
+        let scale = (width as f64 / drawing.width_emu.max(1) as f64).min(1.);
+        let side = |length: u64| ((length as f64 * scale).round() as u64).max(1);
+        body.insert(Object::Drawing(Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: side(drawing.width_emu),
+            height_emu: side(drawing.height_emu),
+            ..drawing
+        }))
+        .map(drop)
+    };
     match clip.content() {
-        ClipContent::Cells(range) => {
-            body.insert(Object::Table(text_table(source, *range)?))?;
-        }
-        ClipContent::Objects { objects, .. } => {
+        ClipContent::Cells(_) => return Ok(cells_as_body(clip)?),
+        ClipContent::Objects { slide, objects } => {
+            if objects.iter().any(|&id| is_shape(model, id)) {
+                let drawing = drawn(clip, *slide, objects, (fonts, cancelled))?;
+                add_picture(&mut body, drawing)?;
+                return Ok(own(body)?);
+            }
             for &id in objects {
                 match model.object(id)? {
                     Object::Table(_) => {
                         let table = text_table(source, whole(model, id)?)?;
                         body.insert(Object::Table(table))?;
                     }
+                    Object::Chart(_) => {
+                        let drawing = drawn(clip, *slide, &[id], (&mut *fonts, cancelled))?;
+                        add_picture(&mut body, drawing)?;
+                    }
                     Object::Drawing(drawing) => match &drawing.shape {
                         Shape::TextBox(text) => {
                             let bytes = 0..text.len();
                             add_lines(&mut body, model, EditTarget::Object(id), bytes)?;
                         }
-                        Shape::Picture(_) => {
-                            let inline = Drawing {
-                                left_emu: 0,
-                                top_emu: 0,
-                                ..drawing.clone()
-                            };
-                            body.insert(Object::Drawing(inline))?;
-                        }
-                        _ => return Err(ModelError::InvalidLocation),
+                        _ => add_picture(&mut body, drawing.clone())?,
                     },
-                    _ => return Err(ModelError::InvalidLocation),
+                    _ => return Err(ModelError::InvalidLocation.into()),
                 }
             }
         }
-        ClipContent::Body(_) | ClipContent::Slides(_) => return Err(ModelError::InvalidLocation),
+        ClipContent::Body(_) | ClipContent::Slides(_) => {
+            return Err(ModelError::InvalidLocation.into());
+        }
     }
-    own(body)
+    Ok(own(body)?)
 }
 
 fn rows_of(clip: &Clip) -> Result<Vec<Vec<String>>> {
@@ -245,8 +356,7 @@ pub(super) fn plain_text(clip: &Clip) -> Result<String> {
 }
 
 /// Lines become rows and tabs separate cells.
-pub(super) fn as_cells(clip: &Clip) -> Result<Clip> {
-    let rows = rows_of(clip)?;
+fn as_cells(rows: Vec<Vec<String>>) -> Result<Clip> {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     if rows.is_empty() || rows.len() * columns > MAX_CELLS {
         return Err(ModelError::InvalidLocation);
@@ -269,6 +379,67 @@ pub(super) fn as_cells(clip: &Clip) -> Result<Clip> {
     let source = Document::new(model)?.snapshot()?;
     let range = whole(source.model(), id)?;
     Clip::new(source, ClipContent::Cells(range))
+}
+
+/// What a sheet takes from text or a slide: lines and tables as cells, and the rest as pictures
+/// measured from the first cell.
+pub(super) fn for_sheet(
+    clip: &Clip,
+    (fonts, cancelled): (&mut Fonts, &dyn Fn() -> bool),
+) -> std::result::Result<(Option<Clip>, Vec<Drawing>), FileError> {
+    let model = clip.source().model();
+    let mut pictures = Vec::new();
+    match clip.content() {
+        ClipContent::Body(parts) => {
+            let mut top = 0;
+            for part in parts {
+                if let Object::Drawing(drawing) = model.object(part.object)?
+                    && matches!(drawing.shape, Shape::Picture(_))
+                {
+                    pictures.push(Drawing {
+                        left_emu: 0,
+                        top_emu: top,
+                        ..drawing.clone()
+                    });
+                    top = top.saturating_add_unsigned(drawing.height_emu);
+                }
+            }
+        }
+        ClipContent::Objects { slide, objects } => {
+            if objects.iter().any(|&id| is_shape(model, id)) {
+                let drawing = drawn(clip, *slide, objects, (fonts, cancelled))?;
+                return Ok((None, vec![drawing]));
+            }
+            let mut first = [i64::MAX; 2];
+            for &id in objects {
+                let bounds = model.slide_geometry(id)?.bounds;
+                first = [first[0].min(bounds.left_emu), first[1].min(bounds.top_emu)];
+                let drawing = match model.object(id)? {
+                    Object::Chart(_) => drawn(clip, *slide, &[id], (&mut *fonts, cancelled))?,
+                    Object::Drawing(drawing) if matches!(drawing.shape, Shape::Picture(_)) => {
+                        drawing.clone()
+                    }
+                    _ => continue,
+                };
+                pictures.push(Drawing {
+                    left_emu: bounds.left_emu,
+                    top_emu: bounds.top_emu,
+                    ..drawing
+                });
+            }
+            for picture in &mut pictures {
+                picture.left_emu -= first[0];
+                picture.top_emu -= first[1];
+            }
+        }
+        ClipContent::Cells(_) | ClipContent::Slides(_) => {}
+    }
+    let rows = rows_of(clip)?;
+    let empty = rows.iter().flatten().all(String::is_empty);
+    if empty && !pictures.is_empty() {
+        return Ok((None, pictures));
+    }
+    Ok((Some(as_cells(rows)?), pictures))
 }
 
 pub(super) fn pictures(clip: &Clip) -> Result<Vec<&[u8]>> {
@@ -310,6 +481,8 @@ struct Lines {
     text: String,
     formats: Vec<TextFormat>,
     paragraphs: Vec<(u32, BoxParagraph)>,
+    /// The last paragraph was copied with its end.
+    ended: bool,
 }
 
 fn lines(clip: &Clip, parts: &[ClipPart]) -> Result<Lines> {
@@ -318,6 +491,7 @@ fn lines(clip: &Clip, parts: &[ClipPart]) -> Result<Lines> {
         text: String::new(),
         formats: Vec::new(),
         paragraphs: Vec::new(),
+        ended: false,
     };
     let mut count = 0;
     for part in parts {
@@ -354,9 +528,36 @@ fn lines(clip: &Clip, parts: &[ClipPart]) -> Result<Lines> {
             };
             all.paragraphs.push((count, paragraph));
         }
+        all.ended = part.bytes.is_none();
         count += 1;
     }
     Ok(all)
+}
+
+/// Gives pasted paragraphs of a text box their bullets and alignment. As in PowerPoint, text before
+/// and behind the caret joins the first and the last of them.
+fn list(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    at: usize,
+    paragraphs: Vec<(u32, BoxParagraph)>,
+) -> Result<()> {
+    let model = tx.model();
+    let text = EditTarget::Object(id).text(model)?;
+    let mut design = model.box_design(id)?.cloned().unwrap_or_default();
+    let first = text[..at].matches('\n').count() as u32;
+    for (index, pasted) in paragraphs {
+        let mut index = first + index;
+        while design.soft_breaks.contains(&index) {
+            index -= 1;
+        }
+        let paragraph = design.paragraphs.entry(index).or_default();
+        paragraph.alignment = pasted.alignment.or(paragraph.alignment);
+        if pasted.flow.numbering.is_some() {
+            paragraph.flow.numbering = pasted.flow.numbering;
+        }
+    }
+    tx.set_box_design(id, design)
 }
 
 /// A frame of this size in the middle of the slide, made smaller if it does not fit.
@@ -388,7 +589,7 @@ pub(super) fn body_on_slide(
     };
     let source = clip.source();
     let size = tx.model().slide_size().ok_or(ModelError::InvalidLocation)?;
-    let lines = lines(clip, parts)?;
+    let mut lines = lines(clip, parts)?;
     let mut objects = Vec::new();
     let mut end = None;
     if !lines.text.is_empty() {
@@ -409,6 +610,10 @@ pub(super) fn body_on_slide(
             }
         };
         let at = bytes.start;
+        if lines.ended && bytes.end < target.text(tx.model())?.len() {
+            lines.text.push('\n');
+        }
+        let whole_lines = lines.text.contains('\n') || lines.ended;
         tx.replace_utf8(target, &[(bytes, &lines.text)])?;
         if let EditTarget::Object(id) = target {
             let whole = target.text(tx.model())?.to_owned();
@@ -430,6 +635,8 @@ pub(super) fn body_on_slide(
                     ..BoxDesign::default()
                 };
                 tx.set_box_design(id, design)?;
+            } else if whole_lines && !lines.paragraphs.is_empty() {
+                list(tx, id, at, lines.paragraphs)?;
             }
             end = Some((id, at + lines.text.len()));
         }

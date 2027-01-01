@@ -341,11 +341,19 @@ fn a_formula_cache_never_grants_edit_access_or_overrides_other_constraints()
             doc.begin_calculation(start.version())?,
             [(cell, Number(3.0))],
         );
-        if let Some(kind) = extra {
-            assert!(matches!(result, Err(ModelError::Restricted {reason,..}) if reason==kind));
+        if extra == Some(DiagnosticKind::UnsupportedObject) {
+            assert!(
+                matches!(result, Err(ModelError::Restricted {reason,..}) if Some(reason)==extra)
+            );
             assert_eq!(doc.snapshot()?.version(), start.version());
         } else {
-            assert_eq!(result?.result(cell), Some(&Number(3.0)));
+            // A sheet lock stops typing only. Its formulas follow their inputs as in Excel.
+            let after = result?;
+            assert_eq!(after.result(cell), Some(&Number(3.0)));
+            assert!(matches!(
+                doc.edit(after.version(), |change| change.replace(table, grid("9"))),
+                Err(ModelError::Restricted { .. })
+            ));
         }
     }
     Ok(())

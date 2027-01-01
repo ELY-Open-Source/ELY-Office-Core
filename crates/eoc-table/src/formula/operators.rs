@@ -1,5 +1,6 @@
 //! Excel stores explicit @ and # as functions. OpenFormula §5.7 permits prefixed extensions.
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::lexer::Syntax;
 use super::{Binary, ExpressionKind as Expr, Formula, Unary};
@@ -49,32 +50,7 @@ impl Operators {
             let end = node.bytes.end;
             let implicit = operator == Unary::ImplicitIntersection;
             if source == Syntax::Open {
-                // The A1 translator already groups unions. Preserve any other necessary grouping.
-                let group = match child.kind {
-                    Expr::Binary {
-                        operator: Binary::Union,
-                        ..
-                    } => false,
-                    Expr::Binary { operator, .. } => !implicit || !operator.reference(),
-                    Expr::Unary {
-                        operator: Unary::Percent,
-                        ..
-                    } => implicit,
-                    _ => false,
-                };
-                edits.replace.insert(start, if implicit { "@" } else { "" });
-                if !group {
-                    edits.replace.insert(start + open.len(), "");
-                }
-                edits.replace.insert(
-                    end - 1,
-                    match (group, implicit) {
-                        (false, true) => "",
-                        (false, false) => "#",
-                        (true, true) => ")",
-                        (true, false) => ")#",
-                    },
-                );
+                edits.symbol(node.bytes.clone(), &child.kind, implicit, open.len());
                 continue;
             }
             let name = if target == Syntax::Open { open } else { excel };
@@ -109,6 +85,61 @@ impl Operators {
             }
         }
         edits
+    }
+
+    /// The symbols Excel shows for its two storage calls. Symbols in the source stay as they are.
+    pub fn symbols(formula: &Formula) -> Self {
+        let mut edits = Self::default();
+        for node in formula.nodes() {
+            let Expr::Unary { operator, operand } = node.kind else {
+                continue;
+            };
+            let name = match operator {
+                Unary::ImplicitIntersection => SINGLE,
+                Unary::Spill => ANCHOR,
+                _ => continue,
+            };
+            let text = &formula.source()[node.bytes.clone()];
+            let called = text
+                .get(..name.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(name));
+            if called && text.ends_with(')') {
+                let child = &formula.nodes()[operand].kind;
+                let implicit = operator == Unary::ImplicitIntersection;
+                edits.symbol(node.bytes.clone(), child, implicit, name.len());
+            }
+        }
+        edits
+    }
+
+    fn symbol(&mut self, call: Range<usize>, child: &Expr, implicit: bool, name: usize) {
+        // The A1 translator already groups unions. Preserve any other necessary grouping.
+        let group = match child {
+            Expr::Binary {
+                operator: Binary::Union,
+                ..
+            } => false,
+            Expr::Binary { operator, .. } => !implicit || !operator.reference(),
+            Expr::Unary {
+                operator: Unary::Percent,
+                ..
+            } => implicit,
+            _ => false,
+        };
+        self.replace
+            .insert(call.start, if implicit { "@" } else { "" });
+        if !group {
+            self.replace.insert(call.start + name, "");
+        }
+        self.replace.insert(
+            call.end - 1,
+            match (group, implicit) {
+                (false, true) => "",
+                (false, false) => "#",
+                (true, true) => ")",
+                (true, false) => ")#",
+            },
+        );
     }
 
     pub fn changed(&self) -> bool {

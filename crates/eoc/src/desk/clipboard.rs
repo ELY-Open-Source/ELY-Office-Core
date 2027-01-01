@@ -1,7 +1,7 @@
 //! The clip that the documents of one session share, and the cut that waits for the host.
 
 use crate::model::{Clip, ModelError};
-use crate::{Copied, Session};
+use crate::{ClipNotes, Copied, Session, Unpacked};
 
 use super::{Cause, Result};
 
@@ -14,8 +14,10 @@ pub struct Clipboard {
 
 struct Held {
     number: u64,
-    copied: Copied,
-    cut: bool,
+    clip: Clip,
+    notes: ClipNotes,
+    /// Where the content came from while its cut is open.
+    cut: Option<Copied>,
 }
 
 /// What the host can offer to other applications.
@@ -24,6 +26,11 @@ pub struct CopyReport {
     /// Names the clip in later commands and queries, until the next copy.
     pub clip: u64,
     pub pictures: usize,
+    /// The source is encrypted, so the content belongs in no history and no other device.
+    pub confidential: bool,
+    /// Tracked changes in the copied text that no paste brings along. Removed text is missing, and
+    /// inserted or formatted text arrives as if it had been accepted.
+    pub lost_changes: u32,
 }
 
 impl Clipboard {
@@ -33,18 +40,52 @@ impl Clipboard {
         copied: Copied,
         cut: bool,
     ) -> Result<CopyReport> {
+        let (clip, source) = (copied.clip().clone(), copied.version().document);
+        // A document without a file has no package and no encryption.
+        let notes = ClipNotes {
+            confidential: matches!(session.encryption(source), Ok(Some(_))),
+            lost_changes: u32::try_from(clip.tracked_changes()?).unwrap_or(u32::MAX),
+        };
+        self.keep(session, clip, notes, cut.then_some(copied))
+    }
+
+    /// Takes the content that another process copied.
+    pub(super) fn receive(&mut self, session: &Session<'_>, data: &[u8]) -> Result<CopyReport> {
+        let Unpacked { clip, notes } = Session::unpack_clip(data)?;
+        self.keep(session, clip, notes, None)
+    }
+
+    fn keep(
+        &mut self,
+        session: &Session<'_>,
+        clip: Clip,
+        notes: ClipNotes,
+        cut: Option<Copied>,
+    ) -> Result<CopyReport> {
         let number = self.last.checked_add(1).ok_or(ModelError::ResourceLimit)?;
-        let pictures = session.clip_pictures(copied.clip())?.len();
+        let pictures = session.clip_pictures(&clip)?.len();
         self.last = number;
         self.held = Some(Held {
             number,
-            copied,
+            clip,
+            notes,
             cut,
         });
         Ok(CopyReport {
             clip: number,
             pictures,
+            confidential: notes.confidential,
+            lost_changes: notes.lost_changes,
         })
+    }
+
+    pub(super) fn package(&self, session: &Session<'_>, number: u64) -> Result<Vec<u8>> {
+        let held = self.held(number)?;
+        Ok(session.pack_clip(&held.clip, held.notes)?)
+    }
+
+    pub(super) fn lost_changes(&self, number: u64) -> Result<u32> {
+        Ok(self.held(number)?.notes.lost_changes)
     }
 
     fn held(&self, number: u64) -> Result<&Held> {
@@ -53,20 +94,19 @@ impl Clipboard {
     }
 
     pub(super) fn clip(&self, number: u64) -> Result<&Clip> {
-        Ok(self.held(number)?.copied.clip())
+        Ok(&self.held(number)?.clip)
     }
 
     /// The content of an open cut.
     pub(super) fn cut(&self, number: u64) -> Result<&Copied> {
-        let held = self.held(number)?;
-        Ok(held.cut.then_some(&held.copied).ok_or(Cause::MissingClip)?)
+        Ok(self.held(number)?.cut.as_ref().ok_or(Cause::MissingClip)?)
     }
 
     /// Ends a cut, whose clip can still be pasted.
     pub(super) fn settle(&mut self, number: u64) -> Result<()> {
         self.cut(number)?;
         if let Some(held) = &mut self.held {
-            held.cut = false;
+            held.cut = None;
         }
         Ok(())
     }

@@ -274,6 +274,23 @@ fn autofit_measures_new_calculated_text_and_remote_rows_without_publishing_a_rou
     let (mut fonts, style) = typography();
     let captured = capture(&base, id, &view).unwrap();
     assert_eq!(captured.cells()[1].formula.as_deref(), Some("=A1&A1&A1"));
+    let hidden = doc
+        .edit(base.version(), |tx| {
+            edit::configure(tx, id, |grid| grid.set_concealed(0..1, 1..2, true))?;
+            workbook::protect_sheet(tx, id, true)
+        })
+        .unwrap();
+    let calculate = |version| {
+        Calculator::default()
+            .calculate(&doc, version, Command::Full, view.calculation)
+            .unwrap()
+            .snapshot
+    };
+    let withheld = capture(&calculate(hidden.version()), id, &view).unwrap();
+    assert_eq!(withheld.cells()[1].formula.as_deref(), Some(""));
+    let base = doc.undo(doc.snapshot().unwrap().version()).unwrap();
+    let base = calculate(base.version());
+    let captured = capture(&base, id, &view).unwrap();
     let mut invalid = fill();
     invalid.writes.push((1, Value::Number(0.)));
     assert!(

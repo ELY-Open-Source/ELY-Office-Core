@@ -674,7 +674,8 @@ impl Model {
             let categories = chart
                 .series
                 .iter()
-                .find_map(|s| s.categories.filter(|range| range.table == id))
+                .filter_map(|s| s.category_levels().first().copied())
+                .find(|range| range.table == id)
                 .map(|range| (labels(old, range), labels(next, range)));
             let follow = |known: &Option<(Vec<CellValue>, Vec<CellValue>)>, at: u32| match known {
                 Some((old, new)) => relabel(old, new, at as usize).map(|at| at as u32),

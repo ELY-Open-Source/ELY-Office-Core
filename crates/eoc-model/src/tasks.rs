@@ -9,6 +9,7 @@ mod reservation;
 mod shares;
 mod spread;
 mod state;
+mod watch;
 
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
@@ -29,6 +30,7 @@ pub use reservation::Reservation;
 pub use shares::{ShareId, Shares};
 pub use spread::{Spread, SpreadError, spread};
 use state::{End, Job, Shared};
+pub use watch::Watch;
 
 use crate::memory::{Category, Charge, Ledger, Priority, Scope};
 use crate::{DocumentId, ModelError};

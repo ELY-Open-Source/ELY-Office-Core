@@ -22,7 +22,7 @@ pub(crate) fn clear_stale_value(
     cell: roxmltree::Node<'_, '_>,
     edits: &mut xml::Edits,
 ) -> Result<()> {
-    let f = super::child(cell, "f")?;
+    let f = super::own_formula(cell)?;
     let valid = match sheet.formula_region(at.0, at.1) {
         None => cache::ordinary(cell)?,
         Some(group) => match &group.kind {
@@ -31,10 +31,7 @@ pub(crate) fn clear_stale_value(
                     && formula.attribute("si").and_then(|s| s.parse::<u32>().ok()) == Some(*index)
             }),
             _ if at != group.anchor() => {
-                f.is_none()
-                    && super::child(cell, "is")?.is_none()
-                    && !cell.has_attribute("cm")
-                    && !cell.has_attribute("vm")
+                f.is_none() && super::child(cell, "is")?.is_none() && !cell.has_attribute("cm")
             }
             FormulaKind::Array | FormulaKind::Dynamic => f.is_some_and(|formula| {
                 formula.attribute("t") == Some("array")

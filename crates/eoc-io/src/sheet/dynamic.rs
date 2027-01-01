@@ -5,6 +5,7 @@ use super::{child, children, constraints::flag};
 use crate::opc::{self, Opc};
 use crate::{Conformance, Error, Parts, Result, xml};
 
+mod rich;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -206,19 +207,21 @@ impl Catalog {
 pub(super) struct Metadata {
     ns: &'static str,
     cells: Vec<bool>,
+    errors: Vec<Option<&'static str>>,
 }
 
 impl Metadata {
     pub(super) fn read(book: &Opc<'_>) -> Result<Self> {
         let ns = book.class.sheet();
-        let cells = match path(book)? {
+        let (cells, errors) = match path(book)? {
             Some(target) => {
                 let doc = xml::parse(book.xml(&target)?)?;
-                Catalog::parse(doc.root_element(), ns)?.cells
+                let root = doc.root_element();
+                (Catalog::parse(root, ns)?.cells, rich::errors(book, root)?)
             }
-            None => Vec::new(),
+            None => Default::default(),
         };
-        Ok(Self { ns, cells })
+        Ok(Self { ns, cells, errors })
     }
 
     // MS-OI29500 §2.1.590: Office uses a one-based cm. rc/@t is one-based and rc/@v is zero-based.
@@ -233,7 +236,23 @@ impl Metadata {
             .checked_sub(1)
             .ok_or(Error::InvalidXml)?;
         let dynamic = *self.cells.get(index as usize).ok_or(Error::InvalidXml)?;
-        Ok(dynamic && attr(cell, "vm").is_none())
+        Ok(dynamic && self.plain(cell)?)
+    }
+
+    /// The error behind a stored #VALUE!, for example #SPILL!.
+    pub(super) fn error(&self, cell: Node<'_, '_>) -> Result<Option<&'static str>> {
+        if attr(cell, "vm").is_none() || attr(cell, "t") != Some("e") {
+            return Ok(None);
+        }
+        let index = unsigned(cell, "vm")?
+            .checked_sub(1)
+            .ok_or(Error::InvalidXml)?;
+        Ok(self.errors.get(index as usize).copied().flatten())
+    }
+
+    /// False for rich content that is not an error, for example a picture.
+    pub(super) fn plain(&self, cell: Node<'_, '_>) -> Result<bool> {
+        Ok(attr(cell, "vm").is_none() || self.error(cell)?.is_some())
     }
 }
 

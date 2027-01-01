@@ -1,7 +1,7 @@
 use super::*;
 use eoc_model::{
     CalculatedValue, Cell, CellAddress, CellRange, Crossing, DataLabels, Document, Format,
-    LegendPosition, Model, Series, Style, Table, Trendline,
+    LegendPosition, Model, Series, Style, Table, TickMark, Trendline,
 };
 
 const LATN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
@@ -711,5 +711,60 @@ fn a_stored_gap_sets_the_width_of_bars_and_of_the_space_between_groups() -> Resu
     assert!((pair[4].left - pair[0].right).abs() < 1e-6);
     let plain = widths(None, 1)?;
     assert!((plain[0].right - plain[0].left - 0.6992).abs() < 1e-6);
+    Ok(())
+}
+
+// The pictures of Excel 16.0.20625 for two label columns with the region only on its first row.
+#[test]
+fn outer_levels_stand_below_their_points_between_dividers_or_in_the_label_itself() -> Result<()> {
+    let mut values = VALUES;
+    for (row, outer) in values.iter_mut().zip(["N", "", "S", ""]) {
+        row[2] = outer;
+    }
+    for (kind, x) in [(ChartKind::Column, true), (ChartKind::Bar, false)] {
+        for (flat, tick, dividers) in [
+            (false, TickMark::None, 3),
+            (false, TickMark::Outside, 8),
+            (true, TickMark::Outside, 0),
+        ] {
+            let (doc, id, _) = document(values, kind, |chart, source| {
+                chart.series[0].categories = Some(CellRange {
+                    column_count: 2,
+                    ..range(source, 2)
+                });
+                let axes = &mut chart.primary;
+                let axis = if x { &mut axes.x } else { &mut axes.y };
+                axis.look.flat_levels = flat;
+                axis.look.major_tick = tick;
+            });
+            let chart = draw(&doc, id)?;
+            let wanted = LabelKind::Tick {
+                secondary: false,
+                x,
+            };
+            let labels = chart.labels().iter().filter(|label| label.kind == wanted);
+            let labels: Vec<_> = labels
+                .map(|l| (l.text.as_str(), l.bounds.center()))
+                .collect();
+            let texts: Vec<_> = labels.iter().map(|(text, _)| *text).collect();
+            let strokes = chart.marks().iter().filter(|mark| match &mark.shape {
+                Shape::Stroke { points, .. } => points.len() == 2,
+                _ => false,
+            });
+            assert_eq!(strokes.count(), dividers, "{kind:?} {flat} {tick:?}");
+            if flat {
+                assert_eq!(texts, ["x\nN", "y", "z\nS", "n"]);
+                continue;
+            }
+            assert_eq!(texts, ["N", "S", "x", "y", "z", "n"]);
+            let along = |p: Point| if x { p.x } else { p.y };
+            let away = |p: Point| if x { p.y } else { -p.x };
+            for (outer, [first, second]) in [(0, [2, 3]), (1, [4, 5])] {
+                let middle = along(labels[first].1).midpoint(along(labels[second].1));
+                assert!((along(labels[outer].1) - middle).abs() < 1e-6);
+                assert!(away(labels[outer].1) > away(labels[first].1));
+            }
+        }
+    }
     Ok(())
 }

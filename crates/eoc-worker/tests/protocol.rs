@@ -1,19 +1,25 @@
 mod common;
+#[allow(dead_code)]
+#[path = "common/paper.rs"]
+mod paper;
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use common::stop_own_child;
-use eoc::model::{Drawing, MediaKind, MediaSource, MediaTrack, Shape, SlideMedia, SlideSize};
-use eoc::{Conformance, FileFormat, SaveTarget, Session};
-use eoc_worker::Command::{InsertAtom, Inspect, Undo};
+use eoc::desk::{Answer, Basis, Command, Inputs, Operation, Query, Question, Request, Scope};
+use eoc::model::{
+    CalculatedValue, CellAddress, CellRange, CellValue, Drawing, MediaKind, MediaSource,
+    MediaTrack, Shape, SlideMedia, SlideSize,
+};
+use eoc::{Conformance, EditTarget, FileFormat, SaveTarget, Session};
 use eoc_worker::{
     Action, CommitState, DOCUMENT_VIEWS, Delivery, DocumentHandle, Error, ErrorCode, EventKind,
-    Failure, Handshake, Inputs, MediaPhase, Outcome, Phase, Place, PlayCommand, PlaybackEvent,
-    ResourceRef, SessionHandle, SessionSnapshot, Start, Surface, VIEW_FRAMES, ViewRequest, Worker,
-    local_handshake,
+    Failure, Handshake, MediaPhase, Outcome, Phase, Place, PlayCommand, PlaybackEvent, ResourceRef,
+    SessionHandle, SessionSnapshot, Start, Surface, VIEW_FRAMES, Worker, local_handshake,
 };
+use paper::{attach, create, detach, objects, request, run, write};
 
 const LATN: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
 const SECOND: Duration = Duration::from_secs(1);
@@ -30,26 +36,11 @@ fn start() -> Result<Worker, Error> {
 
 fn open(worker: &mut Worker) -> Result<(SessionHandle, DocumentHandle), Error> {
     let session = worker.open_session()?;
-    Ok((session, worker.new_document(session)?))
+    Ok((session, create(worker, session)?))
 }
 
 fn code<T>(result: Result<T, Failure>) -> ErrorCode {
     result.err().expect("a refusal").code
-}
-
-fn insert(text: &str) -> eoc_worker::Command {
-    InsertAtom(text.into())
-}
-
-fn view(revision: u64, width: u32, height: u32) -> ViewRequest {
-    ViewRequest {
-        view: 1,
-        revision,
-        width,
-        height,
-        scale: 2.,
-        scroll: 0,
-    }
 }
 
 fn with_font(worker: &mut Worker) -> Result<(SessionHandle, DocumentHandle), Failure> {
@@ -92,174 +83,303 @@ fn snapshot(worker: &mut Worker, session: SessionHandle) -> SessionSnapshot {
 }
 
 #[test]
-fn an_applied_write_keeps_its_first_result_across_links_until_it_is_confirmed() -> Result<(), Error>
-{
+fn an_applied_write_keeps_its_first_result_across_links_until_it_is_confirmed()
+-> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
-    let ticket = worker.submit(session, document, 0, &insert("x"), None)?;
-    assert_eq!(committed(&mut worker, session), (0, 1));
+    let blank = objects(&mut worker, session, document, 0)?;
+    let mut ticket = worker.submit(session, document, &write(0, "x"))?;
+    let sent = ticket.clone();
+    assert_eq!(committed(&mut worker, session), (blank, blank + 1));
     worker.disconnect()?;
     worker.reconnect()?;
-    let Outcome::Finished(Ok(first)) = worker.outcome(ticket)? else {
+    let Outcome::Finished(Ok(first)) = worker.outcome(&ticket)? else {
         panic!("the write was applied");
     };
-    assert_eq!((first.revision, first.count), (1, 1));
+    assert_eq!(first.version.revision, 1);
+    assert_eq!(first.changes.as_ref().unwrap().inserted.len(), 1);
     for _ in 0..2 {
-        assert_eq!(worker.resend(ticket)?, ticket);
-        assert_eq!(worker.wait(ticket)?, first);
+        worker.resend(&mut ticket)?;
+        assert_eq!(ticket, sent);
+        assert_eq!(worker.wait(&ticket)?, *first);
     }
-    assert_eq!(worker.execute(session, document, 1, &Inspect)?, first);
-    worker.confirm(ticket)?;
-    assert!(matches!(worker.outcome(ticket)?, Outcome::Unknown));
+    assert_eq!(objects(&mut worker, session, document, 1)?, blank + 1);
+    worker.confirm(&ticket)?;
+    assert!(matches!(worker.outcome(&ticket)?, Outcome::Unknown));
     for result in [
-        worker.resend(ticket).map(|_| ()),
-        worker.wait(ticket).map(|_| ()),
-        worker.confirm(ticket),
-        worker.cancel(ticket),
+        worker.resend(&mut ticket),
+        worker.confirm(&ticket),
+        worker.cancel(&ticket),
     ] {
         assert!(matches!(result, Err(Error::CommitUnknown)));
     }
-    assert_eq!(worker.execute(session, document, 1, &Inspect)?, first);
-    worker.shutdown()
+    assert_eq!(code(worker.wait(&ticket)), ErrorCode::CommitUnknown);
+    assert_eq!(objects(&mut worker, session, document, 1)?, blank + 1);
+    worker.shutdown()?;
+    Ok(())
 }
 
 #[test]
-fn a_write_cut_off_at_any_point_is_applied_once_or_not_at_all() -> Result<(), Error> {
+fn a_write_cut_off_at_any_point_is_applied_once_or_not_at_all() -> Result<(), Failure> {
     let mut worker = start()?;
     let pid = worker.pid();
     let (session, document) = open(&mut worker)?;
-    let mut revision = 0;
+    let blank = objects(&mut worker, session, document, 0)?;
     let mut lost = 0;
     for round in 0..40 {
-        let text = round.to_string();
-        let mut ticket = worker.submit(session, document, revision, &insert(&text), None)?;
+        // Every fourth request is too long for a frame and travels apart.
+        let text = round
+            .to_string()
+            .repeat(if round % 4 == 3 { 40_000 } else { 1 });
+        let mut ticket = worker.submit(session, document, &write(round, &text))?;
         for _ in 0..round * 200 {
             std::hint::spin_loop();
         }
         worker.disconnect()?;
         worker.reconnect()?;
-        let applied = match worker.outcome(ticket)? {
+        let applied = match worker.outcome(&ticket)? {
             Outcome::NotReceived => {
                 lost += 1;
-                assert!(matches!(worker.wait(ticket), Err(Error::Io(_))));
-                let state = worker.execute(session, document, revision, &Inspect)?;
-                assert_eq!(state.count as u64, revision);
-                ticket = worker.resend(ticket)?;
-                worker.wait(ticket)?
+                assert_eq!(code(worker.wait(&ticket)), ErrorCode::IoError);
+                let count = objects(&mut worker, session, document, round)?;
+                assert_eq!(count, blank + round);
+                worker.resend(&mut ticket)?;
+                worker.wait(&ticket)?
             }
-            Outcome::Finished(result) => result?,
-            Outcome::Pending => worker.wait(ticket)?,
+            Outcome::Finished(result) => *result?,
+            Outcome::Pending(_) => worker.wait(&ticket)?,
             Outcome::Unknown => panic!("the process never stopped"),
         };
-        revision += 1;
-        assert_eq!(
-            (applied.revision, applied.count as u64),
-            (revision, revision)
-        );
-        assert_eq!(applied.last.as_deref(), Some(text.as_str()));
-        assert_eq!(
-            worker.execute(session, document, revision, &Inspect)?,
-            applied
-        );
-        assert_eq!(worker.wait(ticket)?, applied);
-        worker.confirm(ticket)?;
+        assert_eq!(applied.version.revision, round + 1);
+        let inserted = &applied.changes.as_ref().unwrap().inserted;
+        let id = *inserted.first().unwrap();
+        let question = Question {
+            basis: Basis::revision(round + 1),
+            query: Query::Text(EditTarget::Object(id)),
+        };
+        let stored = worker.ask(session, document, &question)?;
+        assert!(stored == Answer::Text(text), "round {round}");
+        let count = objects(&mut worker, session, document, round + 1)?;
+        assert_eq!(count, blank + round + 1);
+        assert_eq!(worker.wait(&ticket)?, applied);
+        worker.confirm(&ticket)?;
     }
     eprintln!("rounds=40 not_received={lost}");
     assert_eq!(worker.pid(), pid);
-    worker.shutdown()
+    worker.shutdown()?;
+    Ok(())
 }
 
 #[test]
-fn a_restarted_process_reports_unknown_and_repeats_nothing() -> Result<(), Error> {
+fn a_restarted_process_reports_unknown_and_repeats_nothing() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
-    let ticket = worker.submit(session, document, 0, &insert("x"), None)?;
-    stop_own_child(worker.pid())?;
+    let mut ticket = worker.submit(session, document, &write(0, "x"))?;
+    stop_own_child(worker.pid()).map_err(Error::from)?;
     // The answer may have arrived before the process stopped, but it cannot be asked for again.
-    assert!(matches!(worker.outcome(ticket)?, Outcome::Unknown));
-    assert!(matches!(worker.resend(ticket), Err(Error::InvalidHandle)));
+    assert!(matches!(worker.outcome(&ticket)?, Outcome::Unknown));
+    assert!(matches!(
+        worker.resend(&mut ticket),
+        Err(Error::InvalidHandle)
+    ));
     assert!(matches!(worker.reconnect(), Err(Error::InvalidHandle)));
 
     let mut next = start()?;
     let (session, document) = open(&mut next)?;
-    assert!(matches!(next.outcome(ticket)?, Outcome::Unknown));
-    let refused = next.wait(ticket).unwrap_err();
-    let failure = Failure::from(refused);
+    let blank = objects(&mut next, session, document, 0)?;
+    assert!(matches!(next.outcome(&ticket)?, Outcome::Unknown));
+    let failure = next.wait(&ticket).unwrap_err();
     assert_eq!(failure.code, ErrorCode::CommitUnknown);
     assert_eq!(failure.commit, CommitState::Unknown);
     assert!(!failure.retryable && failure.actions.contains(&Action::Recover));
-    assert_eq!(next.execute(session, document, 0, &Inspect)?.count, 0);
-    next.shutdown()
+    assert_eq!(objects(&mut next, session, document, 0)?, blank);
+    next.shutdown()?;
+    Ok(())
 }
 
 #[test]
-fn unconfirmed_writes_are_bounded_and_ordered_and_name_what_they_read() -> Result<(), Error> {
+fn unconfirmed_writes_are_bounded_and_ordered_and_name_what_they_read() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
     let (peer, other) = open(&mut worker)?;
+    let blank = objects(&mut worker, session, document, 0)?;
     let mut tickets = Vec::new();
     let refused = loop {
         let revision = tickets.len() as u64;
-        match worker.submit(session, document, revision, &insert("x"), None) {
+        match worker.submit(session, document, &write(revision, "x")) {
             Ok(ticket) => tickets.push(ticket),
-            Err(error) => break error,
+            Err(failure) => break failure,
         }
         if tickets.len().is_multiple_of(16) {
-            worker.wait(tickets[tickets.len() - 1])?;
+            worker.wait(&tickets[tickets.len() - 1])?;
         }
     };
-    assert!(matches!(refused, Error::ResourceLimit));
-    // Opening the document was the first write of this session and is already confirmed.
+    assert_eq!(refused.code, ErrorCode::ResourceLimit);
+    // Creating the document was the first write of this session and is already confirmed.
     assert_eq!(tickets.len(), 64);
-    assert_eq!(worker.execute(peer, other, 0, &insert("y"))?.revision, 1);
-    for (index, &ticket) in tickets.iter().enumerate().rev() {
-        assert_eq!(worker.wait(ticket)?.revision, index as u64 + 1);
+    let aside = worker.apply(peer, other, &write(0, "y"))?;
+    assert_eq!(aside.version.revision, 1);
+    for (index, ticket) in tickets.iter().enumerate().rev() {
+        assert_eq!(worker.wait(ticket)?.version.revision, index as u64 + 1);
     }
-    worker.confirm(tickets[1])?;
-    assert!(matches!(
-        worker.submit(session, document, 64, &Undo, None),
-        Err(Error::ResourceLimit)
-    ));
-    worker.confirm(tickets[0])?;
-    let stale = Inputs {
-        calculation: 3,
-        external: 0,
+    worker.confirm(&tickets[1])?;
+    let undo = |inputs| Request {
+        basis: Basis {
+            revision: 64,
+            inputs,
+        },
+        view: None,
+        command: Command::Undo,
     };
+    assert_eq!(
+        code(worker.submit(session, document, &undo(None))),
+        ErrorCode::ResourceLimit
+    );
+    worker.confirm(&tickets[0])?;
+    for (calculation, external) in [(3, 0), (0, 3)] {
+        let stale = Inputs {
+            calculation,
+            external,
+        };
+        let old = worker.submit(session, document, &undo(Some(stale)))?;
+        let failure = worker.wait(&old).unwrap_err();
+        assert_eq!(failure.code, ErrorCode::StaleRevision);
+        assert_eq!(failure.subject.document, Some(document.number()));
+        assert_eq!(failure.subject.revision, Some(64));
+        worker.confirm(&old)?;
+        worker.confirm(&tickets[if calculation == 3 { 2 } else { 3 }])?;
+    }
     let current = Inputs {
         calculation: 0,
         external: 0,
     };
-    let old = worker.submit(session, document, 64, &Undo, Some(stale))?;
-    assert!(matches!(worker.wait(old), Err(Error::StaleRevision)));
-    let undo = worker.submit(session, document, 64, &Undo, Some(current))?;
-    assert_eq!(worker.wait(undo)?.count, 63);
-    assert!(matches!(
-        worker.submit(session, document, 65, &Inspect, None),
-        Err(Error::Unsupported)
-    ));
-    worker.shutdown()
+    let last = worker.submit(session, document, &undo(Some(current)))?;
+    assert_eq!(worker.wait(&last)?.version.revision, 65);
+    assert_eq!(objects(&mut worker, session, document, 65)?, blank + 63);
+    worker.shutdown()?;
+    Ok(())
 }
 
 #[test]
-fn a_cancelled_write_reports_one_result_that_matches_the_document() -> Result<(), Error> {
+fn a_cancelled_write_reports_one_result_that_matches_the_document() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
+    let blank = objects(&mut worker, session, document, 0)?;
     let mut revision = 0;
     for _ in 0..20 {
-        let ticket = worker.submit(session, document, revision, &insert("x"), None)?;
-        worker.cancel(ticket)?;
-        match worker.wait(ticket) {
-            Ok(state) => {
+        let ticket = worker.submit(session, document, &write(revision, "x"))?;
+        worker.cancel(&ticket)?;
+        match worker.wait(&ticket) {
+            Ok(update) => {
                 revision += 1;
-                assert_eq!(state.revision, revision);
+                assert_eq!(update.version.revision, revision);
             }
-            Err(error) => assert!(matches!(error, Error::Cancelled)),
+            Err(failure) => {
+                assert_eq!(failure.code, ErrorCode::Cancelled);
+                assert_eq!(failure.commit, CommitState::NotCommitted);
+            }
         }
-        worker.confirm(ticket)?;
-        let state = worker.execute(session, document, revision, &Inspect)?;
-        assert_eq!(state.count as u64, revision);
+        worker.confirm(&ticket)?;
+        let count = objects(&mut worker, session, document, revision)?;
+        assert_eq!(count, blank + revision);
     }
-    worker.shutdown()
+    worker.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn a_running_calculation_shows_its_progress_and_stops_without_a_result() -> Result<(), Failure> {
+    const ROWS: u32 = 20_000;
+    let mut worker = start()?;
+    let session = worker.open_session()?;
+    let format = FileFormat::Xlsx(Conformance::Transitional);
+    let document = worker.create_document(session, format)?;
+    let first = Question {
+        basis: Basis::revision(0),
+        query: Query::Objects { first: 0, count: 1 },
+    };
+    let Answer::Objects(sheets) = worker.ask(session, document, &first)? else {
+        panic!("the sheet")
+    };
+    let table = sheets[0].id;
+    let column = |first_row, row_count| CellRange {
+        table,
+        first_row,
+        first_column: 0,
+        row_count,
+        column_count: 1,
+    };
+    let set = |row, value| Operation::SetCell {
+        cell: CellAddress {
+            table,
+            row,
+            column: 0,
+        },
+        value,
+    };
+    let run = |revision, command| Request {
+        basis: Basis::revision(revision),
+        view: None,
+        command,
+    };
+    // Each formula adds up a list that depends on the one above it, so there is time to watch and stop.
+    let chain = vec![
+        set(0, CellValue::Number(1.)),
+        set(
+            1,
+            CellValue::Formula("=A1+1+0*SUM(SEQUENCE(200,1,A1))".to_owned()),
+        ),
+        Operation::FillCells {
+            source: column(1, 1),
+            destination: column(1, ROWS - 1),
+        },
+    ];
+    worker.apply(session, document, &run(0, Command::Transaction(chain)))?;
+    let calculate = run(
+        1,
+        Command::Calculate {
+            scope: Scope::Edit,
+            now: 45_888.,
+            seed: 1,
+        },
+    );
+    let ticket = worker.submit(session, document, &calculate)?;
+    let seen = loop {
+        match worker.outcome(&ticket)? {
+            Outcome::Pending(progress) if progress.done > 0 => break progress,
+            Outcome::Pending(_) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(seen.total, Some(u64::from(ROWS) - 1));
+    assert!(seen.done < u64::from(ROWS) - 1);
+    worker.cancel(&ticket)?;
+    let stopped = worker.wait(&ticket).unwrap_err();
+    assert_eq!(stopped.code, ErrorCode::Cancelled);
+    assert_eq!(stopped.commit, CommitState::NotCommitted);
+    worker.confirm(&ticket)?;
+
+    let update = worker.apply(session, document, &calculate)?;
+    assert_eq!(update.version.revision, 1);
+    let report = update.calculated.unwrap();
+    assert_eq!(report.evaluated as u32, ROWS - 1);
+    assert_eq!((report.failed, report.pending), (0, 0));
+    let last = Question {
+        basis: update.version.into(),
+        query: Query::Region(column(ROWS - 1, 1)),
+    };
+    let Answer::Region(region) = worker.ask(session, document, &last)? else {
+        panic!("the last cell")
+    };
+    let expected = CalculatedValue::Number(f64::from(ROWS));
+    assert_eq!(region.cells[0].result, Some(expected));
+    let round = event(&mut worker, session, |kind| match kind {
+        EventKind::Calculated { round, .. } => Some(round),
+        _ => None,
+    });
+    assert_eq!(round, update.version.calculation);
+    worker.shutdown()?;
+    Ok(())
 }
 
 #[test]
@@ -267,25 +387,24 @@ fn a_reader_that_stops_holds_only_its_window_and_nobody_else() -> Result<(), Fai
     let mut worker = start()?;
     let (slow, book) = with_font(&mut worker)?;
     let (quick, page) = with_font(&mut worker)?;
-    worker.execute(slow, book, 0, &insert("s"))?;
-    worker.execute(quick, page, 0, &insert("q"))?;
-    let large = view(1, 2000, 2000);
-    let stopped = worker.render(slow, book, &large, &Surface::default())?;
-    let mut second = large;
-    second.view = 2;
-    let also = worker.render(slow, book, &second, &Surface::default())?;
-    second.view = 3;
+    run(&mut worker, slow, book, &write(0, "s"))?;
+    run(&mut worker, quick, page, &write(0, "q"))?;
+    for view in 1..=3 {
+        attach(&mut worker, slow, book, view, (2000, 2000))?;
+    }
+    attach(&mut worker, quick, page, 1, (2000, 2000))?;
+    let stopped = worker.paint(slow, book, 1, 1, &Surface::default())?;
+    let also = worker.paint(slow, book, 2, 1, &Surface::default())?;
     assert_eq!(
-        code(worker.render(slow, book, &second, &Surface::default())),
+        code(worker.paint(slow, book, 3, 1, &Surface::default())),
         ErrorCode::ResourceLimit
     );
     for revision in 1..12 {
-        worker.execute(quick, page, revision, &insert("q"))?;
-        worker.execute(slow, book, revision, &insert("s"))?;
+        run(&mut worker, quick, page, &write(revision, "q"))?;
+        run(&mut worker, slow, book, &write(revision, "s"))?;
     }
     let mut surface = Surface::default();
-    let mut shown = view(12, 2000, 2000);
-    worker.refresh(quick, page, &shown, &mut surface)?;
+    worker.refresh(quick, page, (1, 12), &mut surface)?;
     assert_eq!(surface.pixels().len(), 16_000_000);
     assert!(surface.pixels().iter().any(|&byte| byte != 0));
     for update in [&stopped, &also] {
@@ -297,8 +416,7 @@ fn a_reader_that_stops_holds_only_its_window_and_nobody_else() -> Result<(), Fai
     late.apply(stopped)?;
     assert_eq!(late.info().unwrap().revision, 1);
     // The cancelled stream gives its place back.
-    shown.view = 3;
-    worker.refresh(slow, book, &shown, &mut Surface::default())?;
+    worker.refresh(slow, book, (3, 12), &mut Surface::default())?;
     worker.shutdown()?;
     Ok(())
 }
@@ -308,49 +426,49 @@ fn changed_areas_rebuild_the_picture_and_a_lost_base_is_replaced_by_the_whole_vi
 -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = with_font(&mut worker)?;
-    worker.execute(session, document, 0, &insert("1"))?;
+    run(&mut worker, session, document, &write(0, "1"))?;
+    for view in [1, 2] {
+        attach(&mut worker, session, document, view, (400, 600))?;
+    }
     let mut surface = Surface::default();
-    worker.refresh(session, document, &view(1, 400, 600), &mut surface)?;
+    worker.refresh(session, document, (1, 1), &mut surface)?;
     assert_eq!(surface.info().unwrap().base, None);
     for revision in 1..8 {
-        worker.execute(session, document, revision, &insert("8"))?;
-        let request = view(revision + 1, 400, 600);
+        run(&mut worker, session, document, &write(revision, "8"))?;
         let before = surface.info().unwrap().frame;
-        worker.refresh(session, document, &request, &mut surface)?;
+        worker.refresh(session, document, (1, revision + 1), &mut surface)?;
         let info = surface.info().unwrap();
         assert_eq!(info.base, Some(before));
         assert!(!info.areas.is_empty());
         let sent: u32 = info.areas.iter().map(|area| area.width * area.height).sum();
         assert!(sent < 400 * 600 / 2);
         let mut whole = Surface::default();
-        let fresh = ViewRequest { view: 2, ..request };
-        worker.refresh(session, document, &fresh, &mut whole)?;
+        worker.refresh(session, document, (2, revision + 1), &mut whole)?;
         assert!(whole.pixels() == surface.pixels());
     }
-    let same = view(8, 400, 600);
-    worker.refresh(session, document, &same, &mut surface)?;
+    worker.refresh(session, document, (1, 8), &mut surface)?;
     assert!(surface.info().unwrap().areas.is_empty());
 
-    let change = worker.render(session, document, &same, &surface)?;
+    let change = worker.paint(session, document, 1, 8, &surface)?;
     let kept = surface.pixels().to_vec();
     surface.discard();
     assert_eq!(code(surface.apply(change)), ErrorCode::StaleRevision);
     assert!(surface.pixels().is_empty());
-    worker.refresh(session, document, &same, &mut surface)?;
+    worker.refresh(session, document, (1, 8), &mut surface)?;
     assert_eq!(surface.info().unwrap().base, None);
     assert!(surface.pixels() == kept);
 
-    let interrupted = worker.render(session, document, &same, &Surface::default())?;
+    let interrupted = worker.paint(session, document, 1, 8, &Surface::default())?;
     worker.disconnect()?;
     assert_eq!(
         code(Surface::default().apply(interrupted)),
         ErrorCode::IoError
     );
     worker.reconnect()?;
-    worker.refresh(session, document, &same, &mut surface)?;
+    worker.refresh(session, document, (1, 8), &mut surface)?;
     assert_eq!(surface.info().unwrap().base, None);
     assert!(surface.pixels() == kept);
-    let old = code(worker.refresh(session, document, &view(7, 400, 600), &mut surface));
+    let old = code(worker.refresh(session, document, (1, 7), &mut surface));
     assert_eq!(old, ErrorCode::StaleRevision);
     assert!(surface.pixels() == kept);
     worker.shutdown()?;
@@ -361,43 +479,40 @@ fn changed_areas_rebuild_the_picture_and_a_lost_base_is_replaced_by_the_whole_vi
 fn unreleased_pictures_are_counted_and_released_ones_make_room() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = with_font(&mut worker)?;
-    worker.execute(session, document, 0, &insert("1"))?;
-    let request = view(1, 64, 64);
+    run(&mut worker, session, document, &write(0, "1"))?;
+    attach(&mut worker, session, document, 1, (64, 64))?;
     let mut held = Vec::new();
     for _ in 0..VIEW_FRAMES {
         let mut surface = Surface::default();
-        worker.refresh(session, document, &request, &mut surface)?;
+        worker.refresh(session, document, (1, 1), &mut surface)?;
         held.push(surface);
     }
     let mut extra = Surface::default();
     assert_eq!(
-        code(worker.refresh(session, document, &request, &mut extra)),
+        code(worker.refresh(session, document, (1, 1), &mut extra)),
         ErrorCode::ResourceLimit
     );
     let frames: Vec<_> = held.iter().map(|s| s.info().unwrap().frame).collect();
     held.remove(1);
-    worker.refresh(session, document, &request, &mut extra)?;
+    worker.refresh(session, document, (1, 1), &mut extra)?;
     assert!(!frames.contains(&extra.info().unwrap().frame));
     assert!(held.iter().all(|s| s.pixels() == extra.pixels()));
 
     let mut views = Vec::new();
     for view in 2..=DOCUMENT_VIEWS as u64 {
+        attach(&mut worker, session, document, view, (64, 64))?;
         let mut surface = Surface::default();
-        let next = ViewRequest { view, ..request };
-        worker.refresh(session, document, &next, &mut surface)?;
+        worker.refresh(session, document, (view, 1), &mut surface)?;
         views.push(surface);
     }
-    let next = ViewRequest {
-        view: 99,
-        ..request
-    };
-    let mut late = Surface::default();
     assert_eq!(
-        code(worker.refresh(session, document, &next, &mut late)),
+        code(attach(&mut worker, session, document, 99, (64, 64))),
         ErrorCode::ResourceLimit
     );
-    worker.close_view(session, document, 1)?;
-    worker.refresh(session, document, &next, &mut late)?;
+    detach(&mut worker, session, document, 1)?;
+    attach(&mut worker, session, document, 99, (64, 64))?;
+    let mut late = Surface::default();
+    worker.refresh(session, document, (99, 1), &mut late)?;
     assert!(late.pixels() == extra.pixels());
     worker.shutdown()?;
     Ok(())
@@ -408,9 +523,10 @@ fn shared_bytes_belong_to_one_session_and_travel_once() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
     let (peer, foreign) = open(&mut worker)?;
-    worker.execute(session, document, 0, &insert("1"))?;
+    run(&mut worker, session, document, &write(0, "1"))?;
+    attach(&mut worker, session, document, 1, (64, 64))?;
     let missing = worker
-        .render(session, document, &view(1, 64, 64), &Surface::default())
+        .paint(session, document, 1, 1, &Surface::default())
         .err()
         .unwrap();
     assert_eq!(missing.code, ErrorCode::Unsupported);
@@ -444,7 +560,7 @@ fn shared_bytes_belong_to_one_session_and_travel_once() -> Result<(), Failure> {
     let decoy = Arc::new(vec![7; LATN.len() + 5]);
     assert_eq!(worker.share(session, 4, 1, &decoy)?, all);
     worker.attach_font(session, document, &font)?;
-    worker.refresh(session, document, &view(1, 64, 64), &mut Surface::default())?;
+    worker.refresh(session, document, (1, 1), &mut Surface::default())?;
     assert!(matches!(
         worker.share(session, 4, 1, &Arc::new(vec![1])),
         Err(Error::Conflict)
@@ -477,11 +593,12 @@ fn shared_bytes_belong_to_one_session_and_travel_once() -> Result<(), Failure> {
 }
 
 #[test]
-fn events_are_numbered_and_a_gap_is_closed_by_a_full_snapshot() -> Result<(), Error> {
+fn events_are_numbered_and_a_gap_is_closed_by_a_full_snapshot() -> Result<(), Failure> {
     let mut worker = start()?;
     let (session, document) = open(&mut worker)?;
     let (peer, other) = open(&mut worker)?;
-    worker.execute(session, document, 0, &insert("1"))?;
+    let blank = objects(&mut worker, peer, other, 0)?;
+    run(&mut worker, session, document, &write(0, "1"))?;
     let mut last = 0;
     for revision in 1..=2 {
         let Some(Delivery::Event { sequence, event }) = worker.next_event(session, SECOND)? else {
@@ -494,11 +611,12 @@ fn events_are_numbered_and_a_gap_is_closed_by_a_full_snapshot() -> Result<(), Er
     assert_eq!(worker.next_event(session, Duration::from_millis(20))?, None);
     // Nobody reads the session while more happens than the host keeps.
     for round in 0..100 {
-        worker.execute(session, document, 3 * round + 1, &insert("2"))?;
-        worker.execute(session, document, 3 * round + 2, &Undo)?;
-        worker.execute(session, document, 3 * round + 3, &insert("3"))?;
+        run(&mut worker, session, document, &write(3 * round + 1, "2"))?;
+        let undo = request(3 * round + 2, Command::Undo);
+        run(&mut worker, session, document, &undo)?;
+        run(&mut worker, session, document, &write(3 * round + 3, "3"))?;
     }
-    let state = worker.execute(session, document, 301, &Inspect)?;
+    let count = objects(&mut worker, session, document, 301)?;
     let current = loop {
         match worker.next_event(session, SECOND)?.unwrap() {
             Delivery::Event { sequence, .. } => {
@@ -513,8 +631,9 @@ fn events_are_numbered_and_a_gap_is_closed_by_a_full_snapshot() -> Result<(), Er
     assert_eq!(current.documents.len(), 1);
     let row = &current.documents[0];
     assert_eq!((row.document, row.revision), (document.number(), 301));
-    assert_eq!(row.objects, state.count as u64);
-    worker.execute(session, document, 301, &Undo)?;
+    assert_eq!(row.objects, count);
+    let undo = request(301, Command::Undo);
+    run(&mut worker, session, document, &undo)?;
     let Some(Delivery::Event { sequence, event }) = worker.next_event(session, SECOND)? else {
         panic!("events continue after the snapshot");
     };
@@ -539,10 +658,11 @@ fn events_are_numbered_and_a_gap_is_closed_by_a_full_snapshot() -> Result<(), Er
         snapshot(&mut worker, peer).documents[0].document,
         other.number()
     );
-    worker.execute(peer, other, 0, &insert("4"))?;
-    assert_eq!(committed(&mut worker, peer), (0, 1));
+    run(&mut worker, peer, other, &write(0, "4"))?;
+    assert_eq!(committed(&mut worker, peer), (blank, blank + 1));
     assert_eq!(worker.next_event(session, Duration::from_millis(20))?, None);
-    worker.shutdown()
+    worker.shutdown()?;
+    Ok(())
 }
 
 fn deck() -> Vec<u8> {
@@ -714,7 +834,7 @@ fn an_older_protocol_and_missing_features_are_refused_by_name() -> Result<(), Er
         Err(Error::Unsupported)
     ));
     assert_eq!(
-        code(worker.render(session, document, &view(0, 9, 9), &Surface::default())),
+        code(worker.paint(session, document, 0, 0, &Surface::default())),
         ErrorCode::Unsupported
     );
     assert_eq!(
@@ -725,12 +845,10 @@ fn an_older_protocol_and_missing_features_are_refused_by_name() -> Result<(), Er
         worker.next_event(session, SECOND),
         Err(Error::Unsupported)
     ));
-    worker.execute(session, document, 0, &insert("1"))?;
+    run(&mut worker, session, document, &write(0, "1")).unwrap();
     worker.disconnect()?;
     assert!(matches!(worker.reconnect(), Err(Error::Unsupported)));
-    assert!(matches!(
-        worker.execute(session, document, 1, &insert("2")),
-        Err(Error::CommitUnknown)
-    ));
+    let lost = code(run(&mut worker, session, document, &write(1, "2")));
+    assert_eq!(lost, ErrorCode::CommitUnknown);
     Ok(())
 }

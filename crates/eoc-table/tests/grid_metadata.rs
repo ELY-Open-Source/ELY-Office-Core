@@ -32,6 +32,7 @@ fn xfd_insertions_keep_continuous_formatting_on_both_sides_of_an_override() -> R
         };
         for (rows, columns) in regions {
             grid.set_locked(rows.clone(), columns.clone(), false)?;
+            grid.set_concealed(rows.clone(), columns.clone(), true)?;
             grid.set_wrap(rows.clone(), columns.clone(), true)?;
             grid.set_direction(rows, columns, CellDirection::RightToLeft)?;
         }
@@ -65,11 +66,13 @@ fn xfd_insertions_keep_continuous_formatting_on_both_sides_of_an_override() -> R
             (0, c + 1),
         ] {
             assert!(!grid.is_locked(row, column));
+            assert!(grid.is_concealed(row, column));
             assert!(grid.is_wrapped(row, column));
             assert_eq!(grid.direction(row, column), CellDirection::RightToLeft);
         }
         for (row, column) in [(r, c), (r + 1, c), (r, c + 1), (r + 1, c + 1)] {
             assert!(grid.is_locked(row, column));
+            assert!(!grid.is_concealed(row, column));
             assert!(!grid.is_wrapped(row, column));
             let expected = if row > r && column > c {
                 CellDirection::BottomToTop

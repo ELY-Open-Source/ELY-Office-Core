@@ -104,6 +104,11 @@ impl Change<'_> {
             if let Some(at) = &mut series.name_cell {
                 *at = first(self.shown_range(single(*at))?);
             }
+            if let Some(pivot) = &mut series.pivot
+                && let Some(range) = &mut pivot.name_cells
+            {
+                *range = self.shown_range(*range)?;
+            }
         }
         chart.validate()
     }

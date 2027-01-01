@@ -16,7 +16,7 @@ EXCLUDED = {
     "CUBEVALUE": "needs a server", "DDE": "needs another program",
     "TRANSLATE": "needs a server", "WEBSERVICE": "needs a server",
 }
-MODULES = ("excel_numeric",)
+MODULES = ("excel_numeric", "excel_words", "excel_places")
 ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A")
 
 # Input sheet D, by column from row 1. None leaves the cell empty.

@@ -11,6 +11,7 @@ const SHEET: &str = "xl/worksheets/sheet1.xml";
 const CLASSES: [Conformance; 2] = [Conformance::Strict, Conformance::Transitional];
 
 mod deferred;
+mod rich;
 
 fn workbook(class: Conformance, cells: &str, suffix: &str) -> Result<Parts> {
     let mut parts = opc::blank(DocumentApp::Table, class)?;
@@ -24,6 +25,17 @@ fn workbook(class: Conformance, cells: &str, suffix: &str) -> Result<Parts> {
         .replace("</workbook>", &format!("{suffix}</workbook>"));
     parts.set(MAIN, main)?;
     Ok(parts)
+}
+
+fn stored(cell: &str) -> Result<Option<CalculatedValue>> {
+    let parts = workbook(Conformance::Strict, "", "")?;
+    let metadata = Metadata::read(&Opc::open(&parts)?)?;
+    let doc = xml::parse(cell)?;
+    let cell = doc.root_element();
+    if !ordinary(cell)? {
+        return Ok(None);
+    }
+    cached(cell, &metadata, Default::default())
 }
 
 fn publish(
@@ -183,10 +195,7 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         ("<c t='b'><f>1</f><v>0</v></c>", Some(Boolean(false))),
         ("<c><f>1</f><v>-2.5E-1</v></c>", Some(Number(-0.25))),
     ] {
-        assert_eq!(
-            cached(xml::parse(xml)?.root_element(), Default::default())?,
-            expected
-        );
+        assert_eq!(stored(xml)?, expected);
     }
     for xml in [
         "<c><f>1</f><v>NaN</v></c>",
@@ -197,10 +206,7 @@ fn missing_unknown_empty_and_invalid_values_are_distinct() -> Result<()> {
         "<c><f>1</f><v><t/></v></c>",
         "<c t='str'><f>1</f><v>_xD800_</v></c>",
     ] {
-        assert_eq!(
-            cached(xml::parse(xml)?.root_element(), Default::default()),
-            Err(Error::InvalidXml)
-        );
+        assert_eq!(stored(xml), Err(Error::InvalidXml));
     }
     for suffix in ["<calcPr/><calcPr/>", "<calcPr fullCalcOnLoad='2'/>"] {
         let parts = workbook(Conformance::Strict, "", suffix)?;
@@ -314,61 +320,63 @@ fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
 
 #[test]
 fn a_locked_formula_refuses_typing_but_its_cache_follows_a_calculation() -> Result<()> {
-    let cells = "<c><f>1</f></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c>";
-    let mut parts = workbook(Conformance::Strict, cells, "")?;
-    let sheet = parts.text(SHEET)?.replace(
-        "</sheetData>",
-        concat!(
-            "</sheetData><sheetProtection sheet='1'/>",
-            "<protectedRanges><protectedRange name='open' sqref='A1'/></protectedRanges>",
-        ),
-    );
-    parts.set(SHEET, sheet)?;
-    let (package, doc) = Package::open(&parts.encode()?)?;
-    let before = doc.snapshot()?;
-    let table = before.model().order()[0];
-    let at = |column| CellAddress {
-        table,
-        row: 0,
-        column,
-    };
-    let cached = CalculatedValue::Error("#DIV/0!".into());
-    assert_eq!(before.model().formula_cache(at(1)), Some(&cached));
-    assert_eq!(before.model().cell_capability(at(1))?, Capability::ReadOnly);
-    let typed = doc.edit(before.version(), |tx| {
-        let value = eoc_model::CellValue::Number(5.0);
-        eoc_table::edit::set_value(tx, at(1), value)
-    });
-    assert_eq!(
-        typed.err(),
-        Some(ModelError::Restricted {
-            object: Some(table),
-            level: Capability::ReadOnly,
-            reason: DiagnosticKind::ProtectedRegion,
-        })
-    );
-    let after = doc.snapshot()?;
-    assert_eq!(after.version(), before.version());
-    assert!(!doc.needs_write(&after)?);
-    let error = CalculatedValue::Error("#N/A".into());
-    let changed = publish(&doc, [(0, cached.clone()), (1, error.clone())], None)?;
-    assert_eq!(changed.result(at(1)), Some(&error));
-    assert_eq!(
-        changed.model().cell_capability(at(1))?,
-        Capability::ReadOnly
-    );
-    let (_, reopened) = Package::open(&package.encode(&changed)?)?;
-    let saved = reopened.snapshot()?;
-    let table = saved.model().order()[0];
-    for (column, expected) in [cached, error].iter().enumerate() {
-        let cell = CellAddress {
+    for more in ["", " objects='1' scenarios='1'"] {
+        let cells = "<c><f>1</f></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c>";
+        let mut parts = workbook(Conformance::Strict, cells, "")?;
+        let sheet = parts.text(SHEET)?.replace(
+            "</sheetData>",
+            &format!(
+                "</sheetData><sheetProtection sheet='1'{more}/>{}",
+                "<protectedRanges><protectedRange name='open' sqref='A1'/></protectedRanges>",
+            ),
+        );
+        parts.set(SHEET, sheet)?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let before = doc.snapshot()?;
+        let table = before.model().order()[0];
+        let at = |column| CellAddress {
             table,
             row: 0,
-            column: column as u32,
+            column,
         };
-        assert_eq!(saved.model().formula_cache(cell), Some(expected));
-        let locked = saved.model().cell_capability(cell)? == Capability::ReadOnly;
-        assert_eq!(locked, column == 1);
+        let cached = CalculatedValue::Error("#DIV/0!".into());
+        assert_eq!(before.model().formula_cache(at(1)), Some(&cached));
+        assert_eq!(before.model().cell_capability(at(1))?, Capability::ReadOnly);
+        let typed = doc.edit(before.version(), |tx| {
+            let value = eoc_model::CellValue::Number(5.0);
+            eoc_table::edit::set_value(tx, at(1), value)
+        });
+        assert_eq!(
+            typed.err(),
+            Some(ModelError::Restricted {
+                object: Some(table),
+                level: Capability::ReadOnly,
+                reason: DiagnosticKind::ProtectedRegion,
+            })
+        );
+        let after = doc.snapshot()?;
+        assert_eq!(after.version(), before.version());
+        assert!(!doc.needs_write(&after)?);
+        let error = CalculatedValue::Error("#N/A".into());
+        let changed = publish(&doc, [(0, cached.clone()), (1, error.clone())], None)?;
+        assert_eq!(changed.result(at(1)), Some(&error));
+        assert_eq!(
+            changed.model().cell_capability(at(1))?,
+            Capability::ReadOnly
+        );
+        let (_, reopened) = Package::open(&package.encode(&changed)?)?;
+        let saved = reopened.snapshot()?;
+        let table = saved.model().order()[0];
+        for (column, expected) in [cached, error].iter().enumerate() {
+            let cell = CellAddress {
+                table,
+                row: 0,
+                column: column as u32,
+            };
+            assert_eq!(saved.model().formula_cache(cell), Some(expected));
+            let locked = saved.model().cell_capability(cell)? == Capability::ReadOnly;
+            assert_eq!(locked, column == 1);
+        }
     }
     Ok(())
 }

@@ -18,6 +18,41 @@ use eoc_render::simd::{Kernels, digits};
 pub const MAX_DEPTH: usize = Quota::XmlDepth.platform_default() as usize;
 pub(crate) const MAX_NODES: usize = 2_000_000;
 
+const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
+
+pub(crate) fn is_space(attr: &roxmltree::Attribute<'_, '_>) -> bool {
+    (attr.namespace(), attr.name()) == (Some(SPACE.0), SPACE.1)
+}
+
+/// The attribute without which Office drops the spaces at both ends of a text.
+pub(crate) fn space(text: &str) -> &'static str {
+    if text.trim() == text {
+        ""
+    } else {
+        r#" xml:space="preserve""#
+    }
+}
+
+/// The same for an element that stays and gets this text.
+pub(crate) fn keep_space(node: Node<'_, '_>, text: &str, edits: &mut Edits) -> Result<()> {
+    let kept = node.ancestors().find_map(|n| n.attribute(SPACE)) == Some("preserve");
+    if kept || space(text).is_empty() {
+        return Ok(());
+    }
+    if let Some(attr) = node.attribute_node(SPACE) {
+        edits.replace(attr.range_value(), "preserve".into());
+        return Ok(());
+    }
+    let range = node.range();
+    let source = &node.document().input_text()[range.clone()];
+    let end = source
+        .find([' ', '\t', '\r', '\n', '/', '>'])
+        .ok_or(Error::InvalidXml)?;
+    let at = range.start + end;
+    edits.replace(at..at, space(text).into());
+    Ok(())
+}
+
 pub(crate) fn unqualified<'a, 'i>(
     node: Node<'a, 'i>,
     name: &str,

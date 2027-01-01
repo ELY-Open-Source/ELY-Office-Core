@@ -126,7 +126,7 @@ fn check_sheet(
         if n.has_tag_name((book.class.sheet(), "f"))
             && (n.attribute("t").is_some_and(|kind| kind != "normal")
                 || n.attributes()
-                    .any(|a| !matches!(a.name(), "t" | "ca" | "bx"))
+                    .any(|a| !crate::xml::is_space(&a) && !matches!(a.name(), "t" | "ca" | "bx"))
                 || n.text().is_none_or(str::is_empty)
                 || n.children().any(|n| !n.is_text()))
         {
@@ -214,7 +214,7 @@ fn check_row_markup(book: &Opc<'_>, n: Node<'_, '_>) -> Result<()> {
     let formula = n.has_tag_name((book.class.sheet(), "f"))
         && (n.attribute("t").is_some_and(|kind| kind != "normal")
             || n.attributes()
-                .any(|a| !matches!(a.name(), "t" | "ca" | "bx"))
+                .any(|a| !crate::xml::is_space(&a) && !matches!(a.name(), "t" | "ca" | "bx"))
             || n.text().is_none_or(str::is_empty)
             || n.children().any(|n| !n.is_text()));
     let known = n.tag_name().namespace() == Some(book.class.sheet())
@@ -255,7 +255,7 @@ pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Resul
             next = r + 1;
             for cell in super::cells(row, r) {
                 let (c, cell) = cell?;
-                if let Some(f) = child(cell, "f")? {
+                if let Some(f) = super::own_formula(cell)? {
                     let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;
                     if expected.next() != Some((r, c))
                         || !(formula_matches(source, f.text())

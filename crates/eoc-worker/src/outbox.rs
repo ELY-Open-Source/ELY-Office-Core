@@ -284,10 +284,10 @@ mod tests {
         assert_eq!(order, [1, 2, 1, 2, 1, 2, 1, 2]);
         assert!(outbox.next().is_none());
         outbox.grant((2, 2), CHUNK_BYTES as u64).unwrap();
-        outbox.reply(Frame::new(Op::Undo, 7, 0));
+        outbox.reply(Frame::new(Op::Apply, 7, 0));
         outbox.notice(Frame::new(Op::Cancel, 7, 0));
         outbox.notice(credit_frame(0, (3, 9), 1));
-        for op in [Op::Credit, Op::Undo, Op::Cancel] {
+        for op in [Op::Credit, Op::Apply, Op::Cancel] {
             assert_eq!(outbox.next().unwrap().op, op);
         }
         let chunk = outbox.next().unwrap();

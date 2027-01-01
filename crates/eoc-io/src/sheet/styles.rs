@@ -71,6 +71,7 @@ fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Ad
     differences(actual.bold_ranges().chain(wanted.bold_ranges()), &mut keys)?;
     differences(actual.wrapped().chain(wanted.wrapped()), &mut keys)?;
     differences(actual.unlocked().chain(wanted.unlocked()), &mut keys)?;
+    differences(actual.concealed().chain(wanted.concealed()), &mut keys)?;
     for direction in [
         CellDirection::RightToLeft,
         CellDirection::TopToBottom,
@@ -108,6 +109,7 @@ struct Format {
     reading: u8,
     rotation: u8,
     locked: bool,
+    concealed: bool,
     number: u32,
     look: Option<Arc<CellLook>>,
 }
@@ -140,6 +142,7 @@ impl Format {
             reading,
             rotation,
             locked: grid.is_locked(r, c),
+            concealed: grid.is_concealed(r, c),
             look: grid.look(r, c).cloned().map(Arc::new),
         }
     }
@@ -155,6 +158,7 @@ impl Format {
             reading,
             rotation,
             locked: !formats.unlocked.contains(&index),
+            concealed: formats.concealed.contains(&index),
             look: formats.looks.get(index).cloned(),
         }
     }
@@ -232,16 +236,23 @@ impl Format {
                 }
             }
         }
-        if old.locked != self.locked {
+        if (old.locked, old.concealed) != (self.locked, self.concealed) {
             set_attribute(xf, "applyProtection", "1", &mut edits)?;
-            let locked = u8::from(self.locked);
+            let (locked, hidden) = (u8::from(self.locked), u8::from(self.concealed));
             if let Some(n) = protection {
                 if n.parent() != Some(xf) {
                     return Err(Error::Unrepresentable);
                 }
                 set_attribute(n, "locked", &locked.to_string(), &mut edits)?;
+                // It may say something that did not apply until now.
+                if self.concealed || n.has_attribute("hidden") {
+                    set_attribute(n, "hidden", &hidden.to_string(), &mut edits)?;
+                }
             } else {
-                extra.push_str(&format!(r#"<protection xmlns="{ns}" locked="{locked}"/>"#));
+                let hidden = if self.concealed { r#" hidden="1""# } else { "" };
+                extra.push_str(&format!(
+                    r#"<protection xmlns="{ns}" locked="{locked}"{hidden}/>"#
+                ));
             }
         }
         if !extra.is_empty() {
@@ -446,6 +457,7 @@ fn same_formats(source: &str, old: &Table, target: &Table) -> bool {
                         reading: 0,
                         rotation: 0,
                         locked: true,
+                        concealed: false,
                         look: None,
                     };
                 !styled && plain && target.number_format(r, c).is_none()

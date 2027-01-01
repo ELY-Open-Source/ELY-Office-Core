@@ -101,6 +101,7 @@ struct Runs {
     wrap: Vec<(Range<u32>, ())>,
     bold: Vec<(Range<u32>, ())>,
     unlock: Vec<(Range<u32>, ())>,
+    conceal: Vec<(Range<u32>, ())>,
     directions: Vec<(Range<u32>, CellDirection)>,
     looks: Vec<(Range<u32>, u32)>,
 }
@@ -115,6 +116,9 @@ impl Runs {
         }
         if value.unlocked {
             push(&mut self.unlock, span.clone(), ());
+        }
+        if value.concealed {
+            push(&mut self.conceal, span.clone(), ());
         }
         if value.look != 0 {
             push(&mut self.looks, span.clone(), value.look);
@@ -146,6 +150,10 @@ impl Runs {
         for (cols, ()) in self.unlock {
             charge(remaining)?;
             grid.set_locked(rows.clone(), cols, false)?;
+        }
+        for (cols, ()) in self.conceal {
+            charge(remaining)?;
+            grid.set_concealed(rows.clone(), cols, true)?;
         }
         for (cols, value) in self.directions {
             charge(remaining)?;

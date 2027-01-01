@@ -92,15 +92,10 @@ pub(super) fn insert_attr(edits: &mut Edits, node: Node<'_, '_>, attr: String) -
     Ok(())
 }
 
-fn inline(ns: &str, value: &str) -> Result<String> {
-    let text = encode(value)?;
-    Ok(format!(r#"<is xmlns="{ns}"><t>{text}</t></is>"#))
-}
-
 /// Takes the content out of a cell. What is left of it is its style, if it has one.
 fn empty_cell(edits: &mut Edits, cell: Node<'_, '_>, content: &[Node<'_, '_>]) -> Result<()> {
     let known = |a: &roxmltree::Attribute<'_, '_>| {
-        a.namespace().is_none() && matches!(a.name(), "r" | "t" | "s")
+        a.namespace().is_none() && matches!(a.name(), "r" | "t" | "s" | "vm")
     };
     if !cell.attributes().all(|a| known(&a)) {
         return Err(Error::Unrepresentable);
@@ -109,8 +104,10 @@ fn empty_cell(edits: &mut Edits, cell: Node<'_, '_>, content: &[Node<'_, '_>]) -
         edits.replace(cell.range(), String::new());
         return Ok(());
     }
-    if let Some(kind) = crate::xml::unqualified(cell, "t") {
-        edits.replace(kind.range(), String::new());
+    for name in ["t", "vm"] {
+        if let Some(old) = crate::xml::unqualified(cell, name) {
+            edits.replace(old.range(), String::new());
+        }
     }
     for node in content {
         edits.replace(node.range(), String::new());
@@ -141,8 +138,7 @@ fn replace_cell(
             n != formula
                 && Some(n) != cache
                 && !n.text().is_some_and(|s| n.is_text() && s.trim().is_empty())
-        }) || cache
-            .is_some_and(|v| v.attributes().len() != 0 || !v.children().all(|n| n.is_text()))
+        }) || cache.is_some_and(|v| !super::strings::plain_value(v))
         {
             return Err(Error::Unrepresentable);
         }
@@ -151,6 +147,9 @@ fn replace_cell(
             empty_cell(edits, cell, &content)?;
             return Ok(false);
         };
+        if let Some(rich) = crate::xml::unqualified(cell, "vm") {
+            edits.replace(rich.range(), String::new());
+        }
         let (ty, xml) = match &next {
             Value::Formula(source) => (
                 if kind == "d" { "d" } else { "n" },
@@ -165,6 +164,7 @@ fn replace_cell(
             edits.replace(node.range(), String::new());
         }
         if matches!(next, Value::Formula(_)) {
+            crate::xml::keep_space(formula, &xml, edits)?;
             edits.set_inner(formula, xml)?;
         } else {
             edits.replace(formula.range(), xml);
@@ -230,12 +230,7 @@ fn replace_cell(
         && let Some(item) = old
         && let Some(t) = child(item, "t")?
     {
-        if let Some(attr) = t.attribute_node(("http://www.w3.org/XML/1998/namespace", "space"))
-            && attr.value() == "default"
-            && text.trim() != text
-        {
-            edits.replace(attr.range(), r#"xml:space="preserve""#.into());
-        }
+        crate::xml::keep_space(t, text, edits)?;
         edits.set_inner(t, encode(text)?)?;
         return Ok(false);
     }
@@ -246,7 +241,7 @@ fn replace_cell(
             insert_attr(edits, cell, r#" t="inlineStr""#.into())?;
         }
     }
-    let value = inline(ns, text)?;
+    let (_, value) = Value::Text(text).encode(ns)?;
     if let Some(v) = old {
         edits.replace(v.range(), value);
     } else if let Some(first) = crate::xml::children(cell).find(Node::is_element) {
@@ -280,10 +275,7 @@ fn new_cells(changes: &mut Changes<'_>, ns: &str, row: u32, stop: u32) -> Result
             return Err(Error::Unrepresentable);
         };
         let addr = reference(row, col);
-        let (ty, value) = match text {
-            Value::Text(s) => ("inlineStr", inline(ns, s)?),
-            _ => text.encode(ns)?,
-        };
+        let (ty, value) = text.encode(ns)?;
         append(
             &mut cells,
             &format!(r#"<c xmlns="{ns}" r="{addr}" t="{ty}">{value}</c>"#),
@@ -356,7 +348,8 @@ pub(super) fn table(
     system: DateSystem,
 ) -> Result<(String, bool)> {
     let changes = changes(old, new)?;
-    let plain = super::group_write::dissolve(source, ns, old, new)?;
+    let unmarked = super::group_write::unmarked(source, ns, old)?;
+    let plain = super::group_write::dissolve(&unmarked, ns, old, new)?;
     let source = plain.as_ref();
     let body = Blocks::split(source, List::Rows)?;
     let frame = body.frame();

@@ -4,8 +4,11 @@ use std::ops::Range;
 use eoc_model::{CellAddress, CellRange, DiagnosticKind, Location, Model, ObjectId};
 use roxmltree::Node;
 
+use super::dynamic::Metadata;
 use super::strings::{Shared, editable_value, record_fonts};
-use super::{COLUMNS, ROWS, area, cells, child, children, formula, number, region, rows_from};
+use super::{
+    COLUMNS, ROWS, area, cells, child, children, formula, number, own_formula, region, rows_from,
+};
 use crate::opc::Opc;
 use crate::xml::blocks::Place;
 use crate::{Error, Result};
@@ -32,6 +35,7 @@ pub(super) struct Formats<'a> {
     font_values: BTreeMap<u32, (Option<&'a str>, bool)>,
     loaded: Vec<bool>,
     pub(super) unlocked: BTreeSet<u32>,
+    pub(super) concealed: BTreeSet<u32>,
     pub(super) wrapped: BTreeSet<u32>,
     pub(super) bold: BTreeSet<u32>,
     pub(super) faces: Vec<u32>,
@@ -103,9 +107,13 @@ impl Formats<'_> {
         self.numbers.load(key)?;
         if flag(format, "applyProtection")? == Some(true)
             && let Some(protection) = child(format, "protection")?
-            && flag(protection, "locked")? == Some(false)
         {
-            self.unlocked.insert(key);
+            if flag(protection, "locked")? == Some(false) {
+                self.unlocked.insert(key);
+            }
+            if flag(protection, "hidden")? == Some(true) {
+                self.concealed.insert(key);
+            }
         }
         let parent = format
             .attribute("xfId")
@@ -298,7 +306,7 @@ fn report_cell(
     cell: CellRange,
     place: Place<'_>,
     node: Node<'_, '_>,
-    shared: &[Shared],
+    (shared, metadata): (&[Shared], &Metadata),
 ) -> Result<bool> {
     let eoc_model::Object::Table(table) = model.object(cell.table)? else {
         return Err(Error::InvalidPackage);
@@ -310,17 +318,15 @@ fn report_cell(
         let expression = table
             .formula(cell.first_row, cell.first_column)
             .map(str::to_owned);
-        model.record_formula_cache(
-            cell,
-            super::cache::raw_cached(node, model.calculation_settings().date_system)?,
-        )?;
-        if let Some(f) = child(node, "f")? {
+        let system = model.calculation_settings().date_system;
+        model.record_formula_cache(cell, super::cache::cached(node, metadata, system)?)?;
+        if let Some(f) = own_formula(node)? {
             formula::report(model, place, f, cell, expression.as_deref(), false, true)?;
             return Ok(flag(f, "ca")? == Some(true));
         }
         return Ok(false);
     }
-    if let Some(f) = child(node, "f")? {
+    if let Some(f) = own_formula(node)? {
         let output = if let Some(reference) = f.attribute("ref") {
             let (rows, columns) = area(reference)?;
             if !rows.contains(&cell.first_row) || !columns.contains(&cell.first_column) {
@@ -330,12 +336,10 @@ fn report_cell(
         } else {
             cell
         };
-        let editable = super::cache::ordinary(node)?;
+        let editable = super::cache::ordinary(node)? && metadata.plain(node)?;
         if editable {
-            model.record_formula_cache(
-                output,
-                super::cache::cached(node, model.calculation_settings().date_system)?,
-            )?;
+            let system = model.calculation_settings().date_system;
+            model.record_formula_cache(output, super::cache::cached(node, metadata, system)?)?;
         } else {
             model.report(DiagnosticKind::UnsupportedObject, Location::Cells(output))?;
         }
@@ -394,7 +398,7 @@ impl Report {
         &mut self,
         model: &mut Model,
         (sheet, first, place): (Node<'_, '_>, u32, Place<'_>),
-        shared: &[Shared],
+        (shared, metadata): (&[Shared], &Metadata),
         formats: &Formats<'_>,
         remaining: &mut usize,
     ) -> Result<u32> {
@@ -422,7 +426,7 @@ impl Report {
                 };
                 record_fonts(model, at, node, shared, family, remaining)?;
                 let cell = region(self.id, r..r + 1, c..c + 1);
-                if report_cell(model, cell, place, node, shared)? {
+                if report_cell(model, cell, place, node, (shared, metadata))? {
                     self.marked.push(at);
                 }
             }

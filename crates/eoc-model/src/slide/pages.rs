@@ -454,17 +454,10 @@ impl Model {
                     Object::Drawing(draw) => arrange::remap_slide_shape(&mut draw.shape, &ids),
                     Object::Chart(chart) => {
                         for series in &mut chart.series {
-                            let rebind = |id: &mut ObjectId| {
+                            for id in series.tables_mut() {
                                 if let Some(copy) = ids.get(id) {
                                     *id = *copy;
                                 }
-                            };
-                            rebind(&mut series.values.table);
-                            if let Some(range) = &mut series.categories {
-                                rebind(&mut range.table);
-                            }
-                            if let Some(at) = &mut series.name_cell {
-                                rebind(&mut at.table);
                             }
                         }
                     }

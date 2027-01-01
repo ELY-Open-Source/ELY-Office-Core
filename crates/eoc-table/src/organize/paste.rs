@@ -38,6 +38,9 @@ pub(super) fn copy_style(
         let grid = to.grid_mut();
         grid.set_locked(row..row + 1, column..column + 1, source.is_locked(r, c))
             .map_err(error)?;
+        let concealed = source.is_concealed(r, c);
+        grid.set_concealed(row..row + 1, column..column + 1, concealed)
+            .map_err(error)?;
         grid.set_direction(row..row + 1, column..column + 1, source.direction(r, c))
             .map_err(error)?;
         grid.set_bold(row..row + 1, column..column + 1, source.is_bold(r, c))
@@ -116,6 +119,17 @@ pub fn paste_special(
                 } else {
                     let v = match options.paste {
                         Paste::Formulas | Paste::FormulasAndNumberFormats => match raw {
+                            CellValue::Formula(_) if source.model().conceals_formula(input) => {
+                                value(source, from, input)?
+                            }
+                            CellValue::Formula(formula) if options.transpose => {
+                                let moved = crate::formula::transpose(
+                                    &formula,
+                                    (input.row, input.column),
+                                    (at.row, at.column),
+                                );
+                                CellValue::Formula(moved.map_err(|_| ModelError::InvalidFormula)?)
+                            }
                             CellValue::Formula(formula) => CellValue::Formula(
                                 crate::formula::shift(
                                     &formula,

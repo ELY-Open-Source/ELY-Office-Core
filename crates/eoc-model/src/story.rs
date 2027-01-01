@@ -670,10 +670,7 @@ impl Model {
             return Err(ModelError::InternalError);
         };
         for series in &mut chart.series {
-            let ranges = [Some(&mut series.values), series.categories.as_mut()];
-            let ranges = ranges.into_iter().flatten().map(|range| &mut range.table);
-            let name = series.name_cell.as_mut().map(|cell| &mut cell.table);
-            for target in ranges.chain(name).filter(|target| **target == old) {
+            for target in series.tables_mut().filter(|target| **target == old) {
                 *target = table;
             }
         }

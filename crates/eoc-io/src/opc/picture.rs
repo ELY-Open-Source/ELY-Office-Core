@@ -63,7 +63,7 @@ pub(super) fn directory(book: &Opc<'_>) -> Result<&'static str> {
     match book.input.app() {
         DocumentApp::Show => Ok("ppt/media"),
         DocumentApp::Doc => Ok("word/media"),
-        DocumentApp::Table => Err(Error::Unrepresentable),
+        DocumentApp::Table => Ok("xl/media"),
     }
 }
 

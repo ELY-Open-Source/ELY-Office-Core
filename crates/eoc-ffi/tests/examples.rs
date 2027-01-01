@@ -99,7 +99,8 @@ fn the_presentation_example_edits_draws_and_saves() {
 
 #[test]
 fn the_worker_example_uses_the_worker_of_this_build() {
-    check("worker", |_, program| {
-        assert_eq!(output(program, &[&builds().worker]), "atoms 1 first\n");
+    check("worker", |folder, program| {
+        let printed = output(program, &[&builds().worker, &folder.join("kept")]);
+        assert_eq!(printed, "revision 1 objects 2\n");
     });
 }

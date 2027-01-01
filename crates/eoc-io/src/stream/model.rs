@@ -44,6 +44,7 @@ impl Count {
             self.records(axis.groups())?;
         }
         self.records(grid.unlocked())?;
+        self.records(grid.concealed())?;
         self.records(grid.bold_ranges())?;
         self.records(grid.wrapped())?;
         self.records(grid.directions())?;

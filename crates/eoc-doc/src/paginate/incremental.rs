@@ -219,13 +219,15 @@ impl Layout {
             }
             let end = next + pager.group_end(&ids[next..range.end])?;
             if let Object::Table(table) = pager.model.object(id)? {
-                pager.table_through(id, table, &mut self.table, limit)?;
+                let done = pager.table_through(id, table, &mut self.table, limit);
+                done.map_err(|error| error.of(id))?;
                 if self.table.is_some() {
                     break;
                 }
                 pager.unread_after(Some(id))?;
             } else if end == next + 1 && matches!(pager.model.object(id)?, Object::Paragraph(_)) {
-                pager.paragraph_through(id, &self.body, &mut self.paragraph, limit)?;
+                let done = pager.paragraph_through(id, &self.body, &mut self.paragraph, limit);
+                done.map_err(|error| error.of(id))?;
                 if self.paragraph.is_some() {
                     break;
                 }

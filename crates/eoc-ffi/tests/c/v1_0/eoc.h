@@ -225,7 +225,7 @@ enum {
 enum { EOC_PIXEL_RGBA8_SRGB = 1 };
 
 enum {
-    EOC_WORKER_INSERT_ATOM = 1,
+    EOC_WORKER_INSERT_PARAGRAPH = 1,
     EOC_WORKER_UNDO = 2,
     EOC_WORKER_REDO = 3,
     EOC_WORKER_INSPECT = 4
@@ -555,6 +555,8 @@ typedef struct eoc_worker_options {
     uint32_t version;
     const char *program;
     uint64_t program_length;
+    const char *directory;
+    uint64_t directory_length;
     uint32_t app;
     uint32_t reserved;
 } eoc_worker_options;
@@ -566,15 +568,12 @@ typedef struct eoc_worker_info {
     uint32_t running;
 } eoc_worker_info;
 
-/* text is the last inserted atom. */
 typedef struct eoc_worker_state {
     uint32_t size;
     uint32_t version;
     uint64_t document;
     uint64_t revision;
-    uint32_t atom_count;
-    uint32_t text_length;
-    char text[256];
+    uint64_t object_count;
 } eoc_worker_state;
 
 /* ---- Library ---- */
@@ -721,18 +720,22 @@ EOC_API eoc_status EOC_CALL eoc_frame_release(eoc_frame frame);
 /* ---- Worker process: closed by eoc_worker_close ---- */
 
 /*
- * Start the eoc-worker program of the same build and take ownership of the process. The documents of a
- * worker are lists of text atoms, and their numbers are only valid with that worker. When the process ends,
- * each document it held gives one EOC_EVENT_WORKER_EXITED within a second or at the next call.
+ * Start the eoc-worker program of the same build and take ownership of the process. The numbers of its documents
+ * are only valid with that worker. directory is a private local folder that is kept across restarts: recovery
+ * points of changed documents are written there about every 10 seconds. When the process ends, each document it
+ * held gives one EOC_EVENT_WORKER_EXITED within a second or at the next call.
  */
 EOC_API eoc_status EOC_CALL eoc_worker_start(eoc_engine engine, const eoc_worker_options *options, eoc_worker *worker);
 /* Read the process. running is 0 after it ended. */
 EOC_API eoc_status EOC_CALL eoc_worker_info_get(eoc_worker worker, eoc_worker_info *info);
-/* Create an empty document in the worker. Starts a new process when the previous one ended. */
+/* Create an empty document of the worker's application. Starts a new process when the previous one ended. */
 EOC_API eoc_status EOC_CALL eoc_worker_open(eoc_worker worker, uint64_t *document);
-/* Run EOC_WORKER_*. EOC_COMMIT_UNKNOWN when the process ended before it confirmed an edit. Nothing is repeated. */
+/*
+ * Run EOC_WORKER_*. text is the paragraph to add at the end and empty otherwise. EOC_COMMIT_UNKNOWN when the
+ * process ended before it confirmed an edit. Nothing is repeated.
+ */
 EOC_API eoc_status EOC_CALL eoc_worker_execute(eoc_worker worker, uint64_t document, uint64_t expected, uint32_t command, const char *text, uint64_t length, eoc_worker_state *state);
-/* Close a document in the worker. */
+/* Close a document in the worker and give up its changes and recovery points. */
 EOC_API eoc_status EOC_CALL eoc_worker_close_document(eoc_worker worker, uint64_t document);
 /*
  * End the process and release the handle, also when it reports that the process did not end cleanly.

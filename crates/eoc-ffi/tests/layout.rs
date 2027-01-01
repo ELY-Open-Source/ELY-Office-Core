@@ -109,9 +109,9 @@ fn rust_layout() -> BTreeSet<String> {
         }
         eoc_hit { size, version, object, kind, role, role_index, reserved }
         eoc_tile { size, version, area, stride, generation, pixel_format, premultiplied }
-        eoc_worker_options { size, version, program, program_length, app, reserved }
+        eoc_worker_options { size, version, program, program_length, directory, directory_length, app, reserved }
         eoc_worker_info { size, version, process_id, running }
-        eoc_worker_state { size, version, document, revision, atom_count, text_length, text }
+        eoc_worker_state { size, version, document, revision, object_count }
     }
 }
 

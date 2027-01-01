@@ -217,6 +217,7 @@ impl Delta {
         let new = after.calculation_settings();
         if old.date_system != new.date_system
             || old.full_precision != new.full_precision
+            || old.whole_characters != new.whole_characters
             || old.iterate != new.iterate
             || new.iterate
                 && (old.iterate_count != new.iterate_count

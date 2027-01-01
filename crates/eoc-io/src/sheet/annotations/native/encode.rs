@@ -140,10 +140,9 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
             } else {
                 "formula".to_owned()
             };
-            out.push_str(&format!(
-                r#"<{name} xmlns="{ns}">{}</{name}>"#,
-                escaped(text)?
-            ));
+            let text = escaped(text)?;
+            let space = xml::space(&text);
+            out.push_str(&format!(r#"<{name} xmlns="{ns}"{space}>{text}</{name}>"#));
         }
     }
     Ok(out)
@@ -162,7 +161,8 @@ fn simple(node: Node<'_, '_>) -> bool {
             return false;
         }
         match n.tag_name().name() {
-            "formula" | "formula1" | "formula2" | "colorScale" => n.attributes().len() == 0,
+            "formula" | "formula1" | "formula2" => n.attributes().all(|a| xml::is_space(&a)),
+            "colorScale" => n.attributes().len() == 0,
             "cfvo" => n
                 .attributes()
                 .all(|a| a.namespace().is_none() && matches!(a.name(), "type" | "val")),

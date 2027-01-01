@@ -4,15 +4,16 @@ use std::sync::{Arc, Mutex, TryLockError};
 use crate::doc::{Pagination, PaginationError, PaginationProgress, PrintOptions};
 use crate::model::tasks::{TaskSpec, lock};
 use crate::model::{
-    CalculatedValue, CalculationState, Capability, CellAddress, CellRange, Comment, CommentId,
-    CommentThread, Document, ModelError, Object, ObjectId, Revision, Snapshot, StyleId, Version,
+    CalculatedValue, CalculationState, Capability, CellAddress, CellRange, CellValue, Comment,
+    CommentId, CommentThread, Document, ModelError, Object, ObjectId, Revision, Snapshot, StyleId,
+    Version,
 };
 use crate::table::calculation::{self, Calculator, Command, Report};
 use crate::table::eval::Context;
 use crate::text::Fonts;
 use crate::{Engine, EngineError, Queue, Session, Task, TaskError};
 
-const PAGE_STEP: u32 = 8;
+pub(crate) const PAGE_STEP: u32 = 8;
 
 /// An answer and the document version it was read from.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +67,8 @@ pub struct PageBounds {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RegionCell {
     pub address: CellAddress,
-    pub value: crate::model::CellValue,
+    /// A formula that its sheet keeps from the user has no text.
+    pub value: CellValue,
     pub result: Option<CalculatedValue>,
     pub state: CalculationState,
     pub style: Option<StyleId>,
@@ -197,11 +199,13 @@ impl Session<'_> {
             let CellAddress { row, column, .. } = address;
             cells.push(RegionCell {
                 address,
-                value: table.value(row, column),
-                result: snapshot
-                    .result(address)
-                    .or_else(|| model.formula_cache(address))
-                    .cloned(),
+                value: match table.value(row, column) {
+                    CellValue::Formula(_) if model.conceals_formula(address) => {
+                        CellValue::Formula(String::new())
+                    }
+                    value => value,
+                },
+                result: snapshot.shown_result(address).cloned(),
                 state: document.calculation_state(expected, address)?,
                 style: table.cell(row, column).and_then(|cell| cell.style),
                 capability: model.cell_capability(address)?,

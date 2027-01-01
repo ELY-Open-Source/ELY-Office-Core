@@ -1,7 +1,7 @@
 // MS-XLSX §2.2.3. The XMATCH storage spelling is also documented by XlsxWriter.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::lexer::{self, Syntax};
+use super::lexer::{self, Kind, Syntax};
 use super::operators::Operators;
 use super::{
     ErrorKind, ExpressionKind as Expr, Formula, NodeId, Result, Target, error, microsoft_extension,
@@ -200,6 +200,47 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
     if result.encode_utf16().count() > super::MAX_UNITS {
         return Err(error(ErrorKind::TooLong, 0..source.len()));
     }
+    if operators.changed() {
+        super::parse(&result).map_err(|e| error(e.kind, 0..source.len()))?;
+    }
+    Ok(result)
+}
+
+fn without<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, tail) = name.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
+}
+
+/// The name Excel shows. It keeps the prefix of a function that it does not know.
+fn shown(name: &str) -> &str {
+    without(name, "_xlfn.")
+        .map(|bare| without(bare, "_xlws.").unwrap_or(bare))
+        .filter(|bare| future(&bare.to_ascii_uppercase()).is_some())
+        .unwrap_or(name)
+}
+
+/// The formula as Excel shows it: without storage prefixes, and with @ and # for their storage calls.
+pub fn from_excel_formula(source: &str) -> Result<String> {
+    let mut scan = lexer::scan(source, Syntax::A1)?;
+    let formula = parser::build(source, &mut scan, Syntax::A1)?;
+    let tagged = tagged_parameters(&formula)?;
+    let operators = Operators::symbols(&formula);
+    let mut result = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for token in scan.tokens {
+        let start = token.bytes.start;
+        let text = &source[token.bytes.clone()];
+        result.push_str(&source[cursor..start]);
+        let symbol = operators.begin(start, &mut result);
+        result.push_str(match symbol {
+            Some(symbol) => symbol,
+            None if tagged.contains(&start) => without(text, PARAM).unwrap_or(text),
+            None if token.kind == Kind::Function => shown(text),
+            None => text,
+        });
+        cursor = token.bytes.end;
+    }
+    result.push_str(&source[cursor..]);
     if operators.changed() {
         super::parse(&result).map_err(|e| error(e.kind, 0..source.len()))?;
     }

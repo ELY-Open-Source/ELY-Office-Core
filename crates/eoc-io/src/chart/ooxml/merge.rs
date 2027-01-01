@@ -80,6 +80,7 @@ fn placeholder(series: &Series, known: Option<&SeriesData>) -> SeriesData {
         name: series.name.clone(),
         values: Vec::new(),
         categories: Some(Vec::new()),
+        outer: vec![Vec::new(); series.level_count().saturating_sub(1)],
         category_numbers: (numeric || series.kind == ChartKind::Scatter).then(Vec::new),
         value_format: known.and_then(|data| data.value_format.clone()),
         category_format: known.and_then(|data| data.category_format.clone()),
@@ -98,6 +99,10 @@ pub(crate) fn patch(
     read_bound(original, target.before, link, &notes)?;
     let mut visible = notes.visible();
     let Found { ids, .. } = notes.into_inner();
+    // The canonical form does not hold these, so a change would be lost.
+    if before.look.pivot_buttons != after.look.pivot_buttons {
+        return Err(Error::Unrepresentable);
+    }
     let old_planes = planes(before, Error::Unrepresentable)?;
     let new_planes = planes(after, Error::Unrepresentable)?;
     let draw = |chart: &Chart, data: &[SeriesData], sheets, ids| {
@@ -507,6 +512,16 @@ impl Merge<'_> {
             .is_some_and(|n| formula(n) == formula(wanted))
             || formula(source) == formula(wanted);
         let numeric = |n: Node<'_, '_>| n.tag_name().name() == "numRef";
+        let layered = |n: Node<'_, '_>| n.tag_name().name() == "multiLvlStrRef";
+        if kept && layered(source) != layered(wanted) {
+            let stored = cache_of(source).map(points).transpose()?;
+            if stored == cache_of(wanted).map(points).transpose()? {
+                return Ok(());
+            }
+            self.edits
+                .replace(source.range(), self.fragment(wanted, node));
+            return Ok(());
+        }
         // Numbers may stay cached as text, but text cannot be cached as numbers.
         if !kept || numeric(source) && !numeric(wanted) || !part(wanted, "f") {
             self.edits
@@ -627,11 +642,21 @@ impl Merge<'_> {
     }
 }
 
-/// The count, the format and the points of a cache, with numbers compared by value.
-type Cached = (u32, String, Vec<(u32, String)>);
+/// The count, the format and the points of a cache by level, with numbers compared by value.
+type Cached = (u32, String, Vec<(usize, u32, String)>);
 
 fn points(cache: Node<'_, '_>) -> Result<Cached> {
     let mut result = (0, String::new(), Vec::new());
+    let point = |level: usize, node: Node<'_, '_>| -> Result<(usize, u32, String)> {
+        let index = node.attribute("idx").and_then(|v| v.parse().ok());
+        let value = elements(node).next().map(own_text).unwrap_or_default();
+        let value = match value.trim().parse::<f64>() {
+            Ok(number) => crate::xml::number(number),
+            Err(_) => decode_name(&value)?,
+        };
+        Ok((level, index.ok_or(Error::InvalidXml)?, value))
+    };
+    let mut levels = 0;
     for node in elements(cache) {
         match node.tag_name().name() {
             "formatCode" => result.1 = own_text(node),
@@ -639,14 +664,12 @@ fn points(cache: Node<'_, '_>) -> Result<Cached> {
                 let count = node.attribute("val").and_then(|v| v.parse().ok());
                 result.0 = count.ok_or(Error::InvalidXml)?;
             }
-            "pt" => {
-                let index = node.attribute("idx").and_then(|v| v.parse().ok());
-                let value = elements(node).next().map(own_text).unwrap_or_default();
-                let value = match value.trim().parse::<f64>() {
-                    Ok(number) => number.to_string(),
-                    Err(_) => decode_name(&value)?,
-                };
-                result.2.push((index.ok_or(Error::InvalidXml)?, value));
+            "pt" => result.2.push(point(0, node)?),
+            "lvl" => {
+                for node in elements(node) {
+                    result.2.push(point(levels, node)?);
+                }
+                levels += 1;
             }
             _ => {}
         }

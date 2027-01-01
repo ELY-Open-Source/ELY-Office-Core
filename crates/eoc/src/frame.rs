@@ -96,6 +96,16 @@ fn dirty(changes: &ChangeSet) -> BTreeSet<ObjectId> {
     found
 }
 
+/// What a new picture has to draw again after `base`, or `None` when a change can reach everything.
+pub(crate) fn redrawn(base: &Snapshot, next: &Snapshot) -> Option<BTreeSet<ObjectId>> {
+    if base.origin() != next.origin() {
+        return None;
+    }
+    let changes = ChangeSet::between(base.model(), next.model());
+    let shared = shared_change(base.version(), next.version(), &changes);
+    shared.is_none().then(|| dirty(&changes))
+}
+
 impl Frame {
     pub fn key(&self) -> FrameKey {
         self.list.key()
@@ -402,18 +412,14 @@ impl Session<'_> {
         let bound = self.bind_view(view)?;
         let snapshot = bound.snapshot();
         let old = base.key();
-        let same = old.version.document == snapshot.version().document
-            && old.viewport == viewport
+        let same = old.viewport == viewport
             && old.layout == view.layout()
             && old.resources == bound.resources()
             && base.fonts == fonts.environment();
-        let changes = same.then(|| ChangeSet::between(base.snapshot.model(), snapshot.model()));
-        let Some(changes) = changes
-            .filter(|changes| shared_change(old.version, snapshot.version(), changes).is_none())
-        else {
+        let dirty = same.then(|| redrawn(&base.snapshot, snapshot)).flatten();
+        let Some(dirty) = dirty else {
             return self.view_frame(view, draws, fonts);
         };
-        let dirty = dirty(&changes);
         let list = self.work(view.document(), || {
             DisplayList::next(&base.list, snapshot, draws, fonts, |id| {
                 !dirty.contains(&id)

@@ -337,6 +337,80 @@ pub fn shift(source: &str, rows: i64, columns: i64) -> Result<String> {
     parse(source)?.shifted(rows, columns)
 }
 
+/// A formula whose cell went from one place to another while rows became columns. Relative
+/// references turn around the cell, and Excel leaves every reference with a fixed part as it is.
+pub fn transpose(source: &str, from: (u32, u32), to: (u32, u32)) -> Result<String> {
+    let formula = parse(source)?;
+    let mut out = String::with_capacity(source.len());
+    let mut copied = 0;
+    for reference in formula.references() {
+        let Target::Cells { first, last } = reference.target else {
+            continue;
+        };
+        let end = last.unwrap_or(first);
+        let fixed = |point: Endpoint| point.absolute_row || point.absolute_column;
+        if fixed(first) || fixed(end) {
+            continue;
+        }
+        if let Some(text) = turned(first, last, from, to) {
+            out.push_str(&source[copied..reference.target_bytes().start]);
+            out.push_str(&text);
+        } else {
+            out.push_str(&source[copied..reference.bytes.start]);
+            out.push_str("#REF!");
+        }
+        copied = reference.bytes.end;
+    }
+    out.push_str(&source[copied..]);
+    limit(&out)?;
+    Ok(out)
+}
+
+fn turned(
+    first: Endpoint,
+    last: Option<Endpoint>,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> Option<String> {
+    let end = last.unwrap_or(first);
+    // The place on one axis comes from the distance on the other.
+    let turn = |a: Option<u32>, b: Option<u32>, old: u32, new: u32, length: u32, size: u32| {
+        let (low, high) = match (a, b) {
+            (Some(a), Some(b)) => (a.min(b), a.max(b)),
+            _ => (0, length - 1),
+        };
+        let place = |at: u32| i64::from(new) + i64::from(at) - i64::from(old);
+        let whole = a.is_none() || b.is_none();
+        let high = if whole {
+            i64::from(size) - 1
+        } else {
+            place(high)
+        };
+        let valid = |at: i64| u32::try_from(at).ok().filter(|&at| at < size);
+        Some((valid(place(low))?, valid(high)?, whole))
+    };
+    let (top, bottom, cut_rows) = turn(first.column, end.column, from.1, to.0, COLUMNS, ROWS)?;
+    let (left, right, cut_columns) = turn(first.row, end.row, from.0, to.1, ROWS, COLUMNS)?;
+    let corner = |row, column| Endpoint {
+        row,
+        column,
+        // What is left of a whole line keeps its end in place from now on.
+        absolute_row: cut_rows && row.is_some(),
+        absolute_column: cut_columns && column.is_some(),
+    };
+    let (rows, columns) = (
+        !(cut_rows && top == 0 && bottom == ROWS - 1),
+        !(cut_columns && left == 0 && right == COLUMNS - 1),
+    );
+    let mut out = String::new();
+    corner(rows.then_some(top), columns.then_some(left)).write(&mut out);
+    if last.is_some() {
+        out.push(':');
+        corner(rows.then_some(bottom), columns.then_some(right)).write(&mut out);
+    }
+    Some(out)
+}
+
 pub(super) fn shifted(formula: &Formula, rows: i64, columns: i64) -> Result<String> {
     let mut out = String::with_capacity(formula.source().len());
     write_shifted(formula, rows, columns, &mut out);

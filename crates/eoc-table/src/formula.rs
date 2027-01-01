@@ -2,13 +2,14 @@
 mod bar;
 mod lexer;
 pub(crate) mod names;
+mod notation;
 mod open;
 mod operators;
 mod parser;
 mod reference;
 mod storage;
 mod structured;
-pub use storage::to_excel_formula;
+pub use storage::{from_excel_formula, to_excel_formula};
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,8 +17,9 @@ use std::sync::Arc;
 pub use bar::{AddressMode, FormulaBar, Highlight, Parameter, ParameterHint};
 pub use eoc_model::valid_sheet_name;
 use eoc_model::{WORKSHEET_COLUMNS as COLUMNS, WORKSHEET_ROWS as ROWS};
+pub use notation::Notation;
 pub use open::{from_open_formula, to_open_formula};
-pub use reference::{Endpoint, Reference, Target, quote_sheet, shift, valid_name};
+pub use reference::{Endpoint, Reference, Target, quote_sheet, shift, transpose, valid_name};
 pub use structured::{Item, Structured};
 
 pub(crate) fn microsoft_extension(name: &str) -> bool {

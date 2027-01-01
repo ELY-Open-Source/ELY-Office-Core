@@ -10,14 +10,18 @@ mod screen;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::doc::{Pagination, PrintOptions, ReviewView};
+use crate::model::tasks::Watch;
 use crate::model::{
-    BatchEdit, CellAddress, ChangeSet, DocumentId, ModelError, ObjectId, SlideId, Snapshot,
-    StyleId, Version,
+    BatchEdit, CellAddress, ChangeSet, Document, DocumentId, Format, ModelError, ObjectId,
+    ReviewDecision, RevisionId, SlideId, Snapshot, StyleId, Version,
 };
 use crate::recovery::{Rebuilt, RecordedSelection};
 use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport};
+use crate::table::calculation::{self, Calculator};
+use crate::table::eval::Context;
 use crate::text::{Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
@@ -31,12 +35,15 @@ pub use row::Quad;
 pub use screen::{Geometry, Hit, PAGE_GAP_EMU};
 use screen::{Seat, Shown};
 
-pub use query::{Answer, Info, ObjectInfo, ObjectKind, Query, Question, SlideInfo};
+pub use crate::table::calculation::Command as Scope;
+pub use query::{Answer, Info, ObjectInfo, ObjectKind, PageCount, Query, Question, SlideInfo};
 
 /// Views one document may have at a time.
 pub const MAX_VIEWS: usize = 8;
 /// Changed items or selected places an update names itself. A query returns longer lists.
 pub const UPDATE_ITEMS: usize = 512;
+/// Cells one formula may read and one array may hold.
+const CALCULATION_CELLS: usize = 16 * 1024 * 1024;
 /// Composition text an update repeats. A query returns longer text.
 const UPDATE_TEXT: usize = 4096;
 
@@ -106,6 +113,27 @@ impl Basis {
             external: self.inputs.map_or(current.external, |i| i.external),
         }
     }
+}
+
+/// A change of [`Command::Track`]. Byte ranges refer to the text before it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TrackedEdit {
+    Text {
+        object: ObjectId,
+        bytes: std::ops::Range<usize>,
+        text: String,
+    },
+    Format {
+        object: ObjectId,
+        bytes: std::ops::Range<usize>,
+        format: Format,
+    },
+    Move {
+        object: ObjectId,
+        bytes: std::ops::Range<usize>,
+        to: ObjectId,
+        at: usize,
+    },
 }
 
 /// One change of a [`Command::Batch`], relative to the version the request names.
@@ -221,8 +249,34 @@ pub enum Command {
     FinishCut(u64),
     /// The host could not store it, so nothing is removed.
     AbandonCut(u64),
+    /// Holds a clip from another process as the clip of this session. See [`Query::ClipPackage`].
+    HoldClip(Vec<u8>),
+    /// The address by which other workbooks can link to this one, as an encoded URI. It is not
+    /// stored and goes along with copied cells whose formulas read other sheets.
+    SetAddress(Option<String>),
+    /// Words that this library writes or shows in the user's language. It invents none itself.
+    SetWords(Words),
     /// Pastes a clip at the selection as one undo step.
     PasteClip(u64),
+    /// Calculates formulas and confirms their results. Everything else stays as it is.
+    /// The date and the seed come from the host, so the same request gives the same results.
+    Calculate {
+        scope: Scope,
+        /// Serial date and fractional day in the workbook's date system.
+        now: f64,
+        seed: u64,
+    },
+    /// Accepts or rejects these revisions as one step, or all of them without a list.
+    Review {
+        revisions: Option<Vec<RevisionId>>,
+        decision: ReviewDecision,
+    },
+    /// Edits a paragraph and records the change, so that it can be accepted or rejected later.
+    Track {
+        edit: TrackedEdit,
+        author: String,
+        created_unix_ms: Option<i64>,
+    },
     Undo,
     Redo,
     ReplaceAll {
@@ -253,6 +307,8 @@ impl Command {
                 | Self::PasteClip(_)
                 | Self::Batch(_)
                 | Self::Transaction(_)
+                | Self::Review { .. }
+                | Self::Track { .. }
                 | Self::Undo
                 | Self::Redo
                 | Self::ReplaceAll { .. }
@@ -277,6 +333,9 @@ impl Command {
                 | Self::SetReview(_)
                 | Self::SetDate(_)
                 | Self::AbandonCut(_)
+                | Self::HoldClip(_)
+                | Self::SetAddress(_)
+                | Self::SetWords(_)
                 | Self::CancelComposition(_)
         )
     }
@@ -351,6 +410,30 @@ pub struct Update {
     pub replaced: u64,
     /// The clip of a copy or a cut.
     pub copied: Option<CopyReport>,
+    /// Pictures of a paste that the format of this document cannot store.
+    pub left_out: usize,
+    /// Tracked changes of the copied text that a paste did not bring along.
+    pub lost_changes: u32,
+    pub calculated: Option<CalculationReport>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Words {
+    /// The title of a chart that has none of its own.
+    pub chart_title: String,
+    /// The name of a picture, before its number.
+    pub picture: String,
+}
+
+/// Formulas by what a calculation found for them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CalculationReport {
+    pub evaluated: usize,
+    /// Syntax, an unknown function, a limit, or an input that has no result itself.
+    pub failed: usize,
+    pub cycles: usize,
+    /// Still to be calculated, because the scope left them out.
+    pub pending: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -363,6 +446,8 @@ pub enum Cause {
     ViewInUse,
     /// The clip was replaced by a later copy, or its cut has ended.
     MissingClip,
+    /// The calculation could not run or found no stable result.
+    Calculation,
 }
 
 /// The part of the document an operation was meant for.
@@ -530,6 +615,11 @@ pub struct Desk {
     /// A font of the document could not be used, so its text shows another one.
     fonts_failed: bool,
     pub fonts: Fonts,
+    calculator: Calculator,
+    address: Option<String>,
+    words: Words,
+    /// Shows how far the running call is and can stop it. Replace it before each call.
+    pub watch: Arc<Watch>,
     /// The view a request named last.
     recent: Option<u64>,
     /// The selection of a recovered document, for the first view that shows it.
@@ -607,7 +697,8 @@ impl Desk {
         {
             self.view(number)?;
         }
-        let mut copied = None;
+        let (mut copied, mut calculated, mut left_out) = (None, None, 0);
+        let mut lost_changes = 0;
         let (snapshot, replaced) = match request.command {
             Command::Copy | Command::Cut => {
                 let number = request.view.ok_or(Cause::MissingView)?;
@@ -616,6 +707,7 @@ impl Desk {
                     return Err(ModelError::ReadOnly.into());
                 }
                 let content = session.copy_selection(self.view(number)?, expected)?;
+                let content = content.with_address(self.address.clone());
                 copied = Some(clipboard.hold(session, content, cut)?);
                 (None, 0)
             }
@@ -632,8 +724,26 @@ impl Desk {
                 clipboard.settle(number)?;
                 (None, 0)
             }
+            Command::HoldClip(ref data) => {
+                copied = Some(clipboard.receive(session, data)?);
+                (None, 0)
+            }
+            Command::SetWords(ref words) => {
+                self.fonts.set_chart_title(&words.chart_title);
+                self.words.clone_from(words);
+                self.forget();
+                (None, 0)
+            }
+            Command::SetAddress(ref address) => {
+                if let Some(address) = address {
+                    eoc_io::check_workbook_address(address)?;
+                }
+                self.address.clone_from(address);
+                (None, 0)
+            }
             Command::PasteClip(number) => {
                 let clip = clipboard.clip(number)?;
+                self.load_fonts(session, id);
                 let seat = request.view.and_then(|view| self.views.get_mut(&view));
                 let seat = seat.ok_or(Cause::MissingView)?;
                 let current = document.snapshot()?;
@@ -641,8 +751,32 @@ impl Desk {
                     Some(Shown::Slide(slide)) => Some(slide),
                     _ => None,
                 };
-                let snapshot = session.paste_clip(&mut seat.view, expected, clip, slide)?;
-                (Some(snapshot), 0)
+                let pasted = session.paste_clip(
+                    &mut seat.view,
+                    expected,
+                    clip,
+                    slide,
+                    (&mut self.fonts, &self.words.picture, cancelled),
+                )?;
+                left_out = pasted.left_out;
+                lost_changes = clipboard.lost_changes(number)?;
+                (Some(pasted.snapshot), 0)
+            }
+            Command::Calculate { scope, now, seed } => {
+                let context = Context {
+                    now,
+                    seed,
+                    cell_limit: CALCULATION_CELLS,
+                };
+                let report = self.calculate(document, expected, scope, context)?;
+                calculated = Some(CalculationReport {
+                    evaluated: report.evaluated.len(),
+                    failed: report.failures.len(),
+                    cycles: report.cycles.len(),
+                    pending: self.calculator.pending().len(),
+                });
+                let next = report.snapshot;
+                ((next.version() != current).then_some(next), 0)
             }
             _ => self.run(session, id, expected, request, cancelled)?,
         };
@@ -650,7 +784,31 @@ impl Desk {
         let version = snapshot.as_ref().map_or(current, Snapshot::version);
         Ok(Update {
             copied,
+            calculated,
+            left_out,
+            lost_changes,
             ..self.update(session, request.view, version, snapshot.as_ref(), replaced)
+        })
+    }
+
+    fn calculate(
+        &mut self,
+        document: &Document,
+        expected: Version,
+        scope: Scope,
+        context: Context,
+    ) -> Result<calculation::Report> {
+        let watch = Arc::clone(&self.watch);
+        self.calculator.watch = Some(Arc::clone(&watch));
+        let flag = watch.cancel_flag();
+        let report = (self.calculator).calculate_until(document, expected, scope, context, flag);
+        report.map_err(|error| match error {
+            calculation::Error::Model(error) => error.into(),
+            calculation::Error::Cancelled => ModelError::Cancelled.into(),
+            error => {
+                eprintln!("stage=calculate error={error:?}");
+                Cause::Calculation.into()
+            }
         })
     }
 
@@ -673,6 +831,35 @@ impl Desk {
                 document.edit_batch_until(expected, &batch, cancelled)?
             }
             Command::Transaction(operations) => transact(session, expected, operations, cancelled)?,
+            Command::Review {
+                revisions,
+                decision,
+            } => match revisions {
+                Some(ids) => document.review_selected(expected, ids, *decision)?,
+                None => document.review(expected, None, *decision)?,
+            },
+            Command::Track {
+                edit,
+                author,
+                created_unix_ms: time,
+            } => match edit.clone() {
+                TrackedEdit::Text {
+                    object,
+                    bytes,
+                    text,
+                } => document.track_text(expected, object, bytes, &text, author, *time)?,
+                TrackedEdit::Format {
+                    object,
+                    bytes,
+                    format,
+                } => document.track_format(expected, object, bytes, format, author, *time)?,
+                TrackedEdit::Move {
+                    object,
+                    bytes,
+                    to,
+                    at,
+                } => document.track_move(expected, object, bytes, (to, at), author, *time)?,
+            },
             Command::Undo => document.undo(expected)?,
             Command::Redo => document.redo(expected)?,
             Command::ReplaceAll {
@@ -714,6 +901,7 @@ impl Desk {
                         caret: 0,
                         drawn: None,
                         review: ReviewView::Final,
+                        stage: None,
                     },
                 );
                 return Ok((None, 0));
@@ -799,6 +987,9 @@ impl Desk {
             areas: None,
             replaced,
             copied: None,
+            left_out: 0,
+            lost_changes: 0,
+            calculated: None,
         };
         let Some((number, view)) =
             number.and_then(|number| Some((number, &mut self.views.get_mut(&number)?.view)))
@@ -948,9 +1139,15 @@ fn change_view(
         | Command::Cut
         | Command::FinishCut(_)
         | Command::AbandonCut(_)
+        | Command::HoldClip(_)
+        | Command::SetAddress(_)
+        | Command::SetWords(_)
         | Command::PasteClip(_)
+        | Command::Calculate { .. }
         | Command::Batch(_)
         | Command::Transaction(_)
+        | Command::Review { .. }
+        | Command::Track { .. }
         | Command::Undo
         | Command::Redo
         | Command::ReplaceAll { .. }

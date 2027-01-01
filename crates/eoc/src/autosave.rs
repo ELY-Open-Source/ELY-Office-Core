@@ -155,6 +155,8 @@ struct Lane {
     saving: Option<Cut>,
     running: Option<Running>,
     retry_at_ms: u64,
+    /// The next one does not wait for its interval.
+    hurried: bool,
 }
 
 impl Lane {
@@ -209,6 +211,9 @@ impl Lane {
             return None;
         }
         let since = self.since?;
+        if self.hurried {
+            return Some(since.at_ms);
+        }
         Some(since.at_ms.saturating_add(interval).max(self.retry_at_ms))
     }
 
@@ -237,6 +242,7 @@ impl Lane {
             deadline_ms: since.at_ms.saturating_add(interval),
             urgent,
         };
+        self.hurried = false;
         self.running = Some(Running {
             request,
             requested_at_ms: now,
@@ -414,6 +420,11 @@ impl Autosave {
         original.paused = None;
         self.save.retry_at_ms = 0;
         Ok(())
+    }
+
+    /// Makes the recovery point of work that no point holds yet due at the next poll.
+    pub fn hasten_recovery(&mut self, hurried: bool) {
+        self.recovery.hurried = hurried;
     }
 
     /// Request recovery points again after secure storage has returned.

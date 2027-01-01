@@ -29,6 +29,10 @@ pub fn write_ooxml(
         return Err(Error::Unrepresentable);
     }
     chart.validate()?;
+    // Only the part that Excel wrote holds the link to the pivot table.
+    if chart.series.iter().any(|series| series.pivot.is_some()) {
+        return Err(Error::Unrepresentable);
+    }
     planes(chart, Error::Unrepresentable)?;
     let data = snapshot.chart_data(id)?;
     canonical(
@@ -356,6 +360,9 @@ impl Xml {
                     self.value(name, value)?;
                 }
             }
+            if look.flat_levels {
+                self.flag("noMultiLvlLbl", true)?;
+            }
         }
         self.add(&format!("</c:{tag}>"))
     }
@@ -465,14 +472,7 @@ impl Xml {
         let shown: Vec<_> = (0..data.values.len())
             .filter(|&i| !data.is_hidden(i))
             .collect();
-        if let Some(cell) = series.name_cell {
-            let range = CellRange {
-                table: cell.table,
-                first_row: cell.row,
-                first_column: cell.column,
-                row_count: 1,
-                column_count: 1,
-            };
+        if let Some(range) = series.name_range() {
             self.source("tx", range, (Points::Name(&data.name), None), &[0], sheets)?;
         } else if !series.name.is_empty() {
             self.add("<c:tx><c:v>")?;
@@ -496,7 +496,11 @@ impl Xml {
             self.trendline(trend, series)?;
         }
         let scatter = series.kind == ChartKind::Scatter;
-        if let Some(range) = series.categories {
+        if let Some(range) = series.categories
+            && !data.outer.is_empty()
+        {
+            self.levels(range, data, &shown, sheets)?;
+        } else if let Some(range) = series.categories {
             let format = data.category_format.as_deref();
             let points = match (&data.category_numbers, &data.categories) {
                 (Some(numbers), _) => Points::Numbers(numbers),
@@ -621,6 +625,40 @@ impl Xml {
             _ => {}
         }
         self.add("</c:trendline>")
+    }
+
+    fn levels(
+        &mut self,
+        range: CellRange,
+        data: &SeriesData,
+        shown: &[usize],
+        sheets: &[(ObjectId, &str)],
+    ) -> Result<()> {
+        let formula = escape(&reference(range, sheets, false)?)?;
+        self.add(&format!(
+            "<c:cat><c:multiLvlStrRef><c:f>{formula}</c:f><c:multiLvlStrCache>"
+        ))?;
+        self.value("ptCount", shown.len())?;
+        let inner = data.categories.as_deref().ok_or(Error::Unrepresentable)?;
+        let inner = shown.iter().enumerate().filter_map(|(place, &index)| {
+            let label = inner.get(index)?.as_deref()?;
+            Some((place, label))
+        });
+        self.level(inner)?;
+        for level in &data.outer {
+            let spans = data.shown_spans(level).into_iter();
+            self.level(spans.map(|(places, label)| (places.start, label)))?;
+        }
+        self.add("</c:multiLvlStrCache></c:multiLvlStrRef></c:cat>")
+    }
+
+    fn level<'a>(&mut self, labels: impl Iterator<Item = (usize, &'a str)>) -> Result<()> {
+        self.add("<c:lvl>")?;
+        for (place, label) in labels {
+            let label = encode_name(label)?;
+            self.add(&format!(r#"<c:pt idx="{place}"><c:v>{label}</c:v></c:pt>"#))?;
+        }
+        self.add("</c:lvl>")
     }
 
     fn source(

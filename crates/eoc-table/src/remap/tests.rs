@@ -197,6 +197,7 @@ fn every_moved_row_carries_the_same_cells_formats_and_formulas_as_a_move_cell_by
             grid.set_bold(70..80, 2..6, true).unwrap();
             grid.set_wrap(100..101, 0..9, true).unwrap();
             grid.set_locked(20..200, 3..4, false).unwrap();
+            grid.set_concealed(150..250, 2..4, true).unwrap();
             for (rows, columns, red) in [(0..300, 0..1, 1), (50..61, 0..4, 2), (120..121, 2..9, 3)]
             {
                 let look = CellLook {
@@ -251,6 +252,10 @@ fn every_moved_row_carries_the_same_cells_formats_and_formulas_as_a_move_cell_by
                 assert_eq!(new.is_bold(row, column), grid.is_bold(old, column));
                 assert_eq!(new.is_wrapped(row, column), grid.is_wrapped(old, column));
                 assert_eq!(new.is_locked(row, column), grid.is_locked(old, column));
+                assert_eq!(
+                    new.is_concealed(row, column),
+                    grid.is_concealed(old, column)
+                );
                 assert_eq!(new.look(row, column), grid.look(old, column), "{place:?}");
             }
         }

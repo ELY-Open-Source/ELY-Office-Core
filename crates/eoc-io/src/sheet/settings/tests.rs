@@ -31,6 +31,7 @@ fn missing_settings_and_explicit_defaults_do_not_touch_the_workbook() -> Result<
         iterate_count: 100,
         iterate_delta: 0.001,
         full_precision: true,
+        whole_characters: false,
     };
     assert_eq!(CalculationSettings::default(), defaults);
     for class in CLASSES {
@@ -66,6 +67,7 @@ fn missing_elements_follow_the_workbook_sequence_and_all_fields_round_trip() -> 
         iterate_count: 37,
         iterate_delta: 0.000_000_125,
         full_precision: false,
+        whole_characters: true,
     };
     for class in CLASSES {
         let mut parts = fixture(

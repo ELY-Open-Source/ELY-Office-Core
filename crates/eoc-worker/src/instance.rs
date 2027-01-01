@@ -12,23 +12,13 @@ pub use custody::{
 use eoc::recovery::{BranchId, Listed};
 
 use crate::{
-    Checkpoint, Command, DocumentApp, DocumentHandle, DocumentState, Error, IdlePool, IdleStart,
-    MAX_ATOM_BYTES, MAX_ATOMS, SessionHandle, Worker, local_handshake,
+    DocumentApp, DocumentHandle, Error, IdlePool, IdleStart, SessionHandle, Worker, local_handshake,
 };
-
-pub const QUEUE_LIMIT: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionKey {
     instance: u128,
     number: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct Ticket {
-    session: SessionKey,
-    generation: u128,
-    sequence: u64,
 }
 
 impl SessionKey {
@@ -37,29 +27,17 @@ impl SessionKey {
     }
 }
 
-impl Ticket {
-    pub fn session(self) -> SessionKey {
-        self.session
-    }
-}
-
-#[derive(Debug)]
-pub struct Completion {
-    pub ticket: Ticket,
-    /// The revision the request named.
-    pub expected: u64,
-    pub result: Result<DocumentState, Error>,
-}
-
+/// A document that its worker took down with it.
 #[derive(Debug)]
 pub struct Affected {
     pub session: SessionKey,
+    /// The last revision the worker confirmed.
     pub revision: u64,
-    pub cancelled: Vec<Ticket>,
-    pub unknown: Option<Ticket>,
+    /// The worker was lost during an edit of this document, which may or may not have run.
+    pub unknown: bool,
     pub isolated: bool,
-    /// Where the persistent recovery points of this session are.
-    pub recovery: Option<BranchId>,
+    /// Where the persistent recovery points of this document are.
+    pub recovery: BranchId,
 }
 
 #[derive(Clone, Copy)]
@@ -75,10 +53,6 @@ fn release(worker: &mut Worker, session: SessionHandle) {
 }
 
 impl Binding {
-    fn create(worker: &mut Worker) -> Result<Self, Error> {
-        Self::with(worker, Worker::new_document)
-    }
-
     fn with<E: From<Error>>(
         worker: &mut Worker,
         open: impl FnOnce(&mut Worker, SessionHandle) -> Result<DocumentHandle, E>,
@@ -98,18 +72,11 @@ impl Binding {
     }
 }
 
-/// The session a lost document is being reopened in. A kept document is opened when it is finished.
+/// The session a lost document is being reopened in.
 #[derive(Clone, Copy)]
 struct Restoring {
     key: SessionKey,
     session: SessionHandle,
-    document: Option<DocumentHandle>,
-}
-
-struct Request {
-    ticket: Ticket,
-    expected: u64,
-    command: Command,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,87 +88,15 @@ enum Interruption {
     Isolated,
 }
 
-#[derive(Default)]
 struct Record {
     binding: Option<Binding>,
-    checkpoint: Checkpoint,
-    committed: Option<Ticket>,
-    queue: VecDeque<Request>,
-    issued: u64,
+    /// The last revision the worker confirmed.
+    revision: u64,
     interruption: Interruption,
-    recovery: Option<BranchId>,
-    kept: Option<Box<Kept>>,
+    kept: Box<Kept>,
 }
 
-impl Record {
-    fn cancel(&mut self) -> Vec<Ticket> {
-        self.queue.drain(..).map(|request| request.ticket).collect()
-    }
-
-    fn prepare(&mut self, request: &Request) -> Result<(), Error> {
-        let checkpoint = &mut self.checkpoint;
-        if request.expected != checkpoint.revision {
-            return Err(Error::StaleRevision);
-        }
-        if self.kept.is_some() {
-            return Ok(());
-        }
-        if let Command::InsertAtom(atom) = &request.command {
-            crate::edits::check_insert(atom, checkpoint.cursor, MAX_ATOMS)?;
-            if checkpoint.cursor == checkpoint.atoms.len() {
-                checkpoint
-                    .atoms
-                    .try_reserve(1)
-                    .map_err(|_| Error::ResourceLimit)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn accept(&mut self, request: Request, state: &DocumentState) -> Result<(), Error> {
-        if self.kept.is_some() {
-            // The client has compared the revision with the one the request named.
-            if state.revision != request.expected {
-                self.checkpoint.revision = state.revision;
-                self.committed = Some(request.ticket);
-            }
-            self.interruption = Interruption::None;
-            return Ok(());
-        }
-        let checkpoint = &mut self.checkpoint;
-        let next = match &request.command {
-            Command::InsertAtom(_) => Some(checkpoint.cursor + 1),
-            Command::Undo => checkpoint.cursor.checked_sub(1),
-            Command::Redo => Some(checkpoint.cursor + 1),
-            Command::Inspect => Some(checkpoint.cursor),
-        }
-        .ok_or(Error::Corrupt)?;
-        let write = request.command != Command::Inspect;
-        let revision = request
-            .expected
-            .checked_add(u64::from(write))
-            .ok_or(Error::Corrupt)?;
-        let last = match &request.command {
-            Command::InsertAtom(atom) => Some(atom),
-            _ => checkpoint.atoms.get(..next).ok_or(Error::Corrupt)?.last(),
-        };
-        if state.revision != revision || state.count != next || state.last.as_ref() != last {
-            return Err(Error::Corrupt);
-        }
-        if let Command::InsertAtom(atom) = request.command {
-            checkpoint.atoms.truncate(checkpoint.cursor);
-            checkpoint.atoms.push(atom);
-        }
-        if write {
-            checkpoint.cursor = next;
-            checkpoint.revision = revision;
-            self.committed = Some(request.ticket);
-        }
-        self.interruption = Interruption::None;
-        Ok(())
-    }
-}
-
+/// The documents of one application, which share a worker and outlive it.
 pub struct Instance<'a> {
     pool: &'a IdlePool,
     app: DocumentApp,
@@ -209,19 +104,19 @@ pub struct Instance<'a> {
     identity: u128,
     opened: u64,
     sessions: BTreeMap<SessionKey, Record>,
-    ready: VecDeque<SessionKey>,
     pending: VecDeque<SessionKey>,
     restoring: Option<Restoring>,
     affected: Vec<Affected>,
     events: Vec<(SessionKey, KeptEvent)>,
-    custody: Option<Custody>,
+    custody: Custody,
     slots: Option<NonZeroUsize>,
     /// The branches found after the last loss, which every document compares itself with.
     listed: Option<Vec<Listed>>,
 }
 
 impl<'a> Instance<'a> {
-    pub fn start(pool: &'a IdlePool, app: DocumentApp) -> Result<Self, Error> {
+    /// Starts an instance that keeps the files and recovery points of its documents.
+    pub fn start(pool: &'a IdlePool, app: DocumentApp, custody: Custody) -> Result<Self, Error> {
         let worker = pool.open(app, local_handshake())?;
         Ok(Self {
             pool,
@@ -230,12 +125,11 @@ impl<'a> Instance<'a> {
             worker: Some(worker),
             opened: 0,
             sessions: BTreeMap::new(),
-            ready: VecDeque::new(),
             pending: VecDeque::new(),
             restoring: None,
             affected: Vec::new(),
             events: Vec::new(),
-            custody: None,
+            custody,
             slots: None,
             listed: None,
         })
@@ -272,193 +166,36 @@ impl<'a> Instance<'a> {
         self.worker.as_mut().ok_or(Error::InternalError)
     }
 
-    pub fn open(&mut self) -> Result<SessionKey, Error> {
-        self.detect_exit()?;
-        let number = self.opened.checked_add(1).ok_or(Error::ResourceLimit)?;
-        let binding = Binding::create(self.ensure_worker()?)?;
-        self.opened = number;
-        let key = SessionKey {
-            instance: self.identity,
-            number,
-        };
-        self.sessions.insert(
-            key,
-            Record {
-                binding: Some(binding),
-                ..Record::default()
-            },
-        );
-        Ok(key)
-    }
-
     fn record(&self, key: SessionKey) -> Result<&Record, Error> {
         self.sessions.get(&key).ok_or(Error::InvalidHandle)
     }
 
-    pub fn checkpoint(&self, key: SessionKey) -> Result<&Checkpoint, Error> {
-        Ok(&self.record(key)?.checkpoint)
+    /// The last revision of a document that its worker confirmed.
+    pub fn revision(&self, key: SessionKey) -> Result<u64, Error> {
+        Ok(self.record(key)?.revision)
     }
 
-    pub fn last_commit(&self, key: SessionKey) -> Result<Option<Ticket>, Error> {
-        Ok(self.record(key)?.committed)
-    }
-
-    /// Keep the branch of a session's recovery points here, where a lost process cannot take it along.
-    pub fn bind_recovery(&mut self, key: SessionKey, branch: BranchId) -> Result<(), Error> {
-        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
-        record.recovery = Some(branch);
-        Ok(())
-    }
-
-    pub fn enqueue(
-        &mut self,
-        key: SessionKey,
-        expected: u64,
-        mut command: Command,
-    ) -> Result<Ticket, Error> {
+    /// Whether a worker holds the document now.
+    pub fn is_open(&mut self, key: SessionKey) -> Result<bool, Error> {
         self.detect_exit()?;
-        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
-        record.binding.ok_or(Error::InvalidHandle)?;
-        let generation = self
-            .worker
-            .as_ref()
-            .ok_or(Error::InvalidHandle)?
-            .generation();
-        if record.queue.len() >= QUEUE_LIMIT {
-            return Err(Error::ResourceLimit);
-        }
-        if let Command::InsertAtom(atom) = &mut command {
-            if atom.len() > MAX_ATOM_BYTES {
-                return Err(Error::ResourceLimit);
-            }
-            if atom.capacity() > MAX_ATOM_BYTES {
-                atom.shrink_to_fit();
-            }
-        }
-        let sequence = record.issued.checked_add(1).ok_or(Error::ResourceLimit)?;
-        let ticket = Ticket {
-            session: key,
-            generation,
-            sequence,
-        };
-        record
-            .queue
-            .try_reserve(1)
-            .map_err(|_| Error::ResourceLimit)?;
-        if record.queue.is_empty() {
-            self.ready
-                .try_reserve(1)
-                .map_err(|_| Error::ResourceLimit)?;
-            self.ready.push_back(key);
-        }
-        record.queue.push_back(Request {
-            ticket,
-            expected,
-            command,
-        });
-        record.issued = sequence;
-        Ok(ticket)
-    }
-
-    pub fn is_current(&mut self, ticket: Ticket) -> Result<bool, Error> {
-        self.detect_exit()?;
-        Ok(self
-            .worker
-            .as_ref()
-            .is_some_and(|w| w.generation() == ticket.generation)
-            && self
-                .sessions
-                .get(&ticket.session)
-                .is_some_and(|r| r.binding.is_some()))
-    }
-
-    pub fn run_next(&mut self) -> Result<Option<Completion>, Error> {
-        self.detect_exit()?;
-        let Some(key) = self.ready.pop_front() else {
-            return Ok(None);
-        };
-        let record = self.sessions.get_mut(&key).ok_or(Error::InternalError)?;
-        let request = record.queue.pop_front().ok_or(Error::InternalError)?;
-        if !record.queue.is_empty() {
-            self.ready.push_back(key);
-        }
-        let (ticket, expected) = (request.ticket, request.expected);
-        let result = self.dispatch(request);
-        Ok(Some(Completion {
-            ticket,
-            expected,
-            result,
-        }))
-    }
-
-    fn dispatch(&mut self, request: Request) -> Result<DocumentState, Error> {
-        let key = request.ticket.session;
-        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
-        let binding = record.binding.ok_or(Error::InvalidHandle)?;
-        let worker = self.worker.as_mut().ok_or(Error::InvalidHandle)?;
-        if request.ticket.generation != worker.generation() {
-            return Err(Error::InvalidHandle);
-        }
-        record.prepare(&request)?;
-        let write = request.command != Command::Inspect;
-        let result = worker.execute(
-            binding.session,
-            binding.document,
-            request.expected,
-            &request.command,
-        );
-        let unknown = write.then_some(request.ticket);
-        if matches!(result, Err(Error::CommitUnknown)) {
-            self.invalidate(Some(key), unknown);
-            return result;
-        }
-        match worker.exited() {
-            Ok(false) => {}
-            Ok(true) => {
-                let interrupted = matches!(
-                    result,
-                    Err(Error::Io(_) | Error::Timeout | Error::InternalError)
-                );
-                self.invalidate(
-                    interrupted.then_some(key),
-                    unknown.filter(|_| result.is_ok()),
-                );
-                return result.and(Err(if write {
-                    Error::CommitUnknown
-                } else {
-                    Error::InvalidHandle
-                }));
-            }
-            Err(error) => {
-                eprintln!("stage=verify_process error={error:?}");
-                self.invalidate(None, unknown);
-                return Err(if write { Error::CommitUnknown } else { error });
-            }
-        }
-        let state = result?;
-        if let Err(error) = record.accept(request, &state) {
-            eprintln!("stage=verify_result session={} error={error:?}", key.number);
-            self.invalidate(Some(key), unknown);
-            return Err(if write { Error::CommitUnknown } else { error });
-        }
-        Ok(state)
+        Ok(self.record(key)?.binding.is_some())
     }
 
     fn detect_exit(&mut self) -> Result<(), Error> {
         if let Some(worker) = &mut self.worker
             && worker.exited()?
         {
-            self.invalidate(self.restoring.map(|r| r.key), None);
+            self.invalidate(self.restoring.map(|r| r.key), false);
         }
         Ok(())
     }
 
-    fn invalidate(&mut self, cause: Option<SessionKey>, unknown: Option<Ticket>) {
+    /// Notes the loss of the worker. `unknown` says that it was lost during an edit of `cause`.
+    fn invalidate(&mut self, cause: Option<SessionKey>, unknown: bool) {
         let Some(worker) = self.worker.take() else {
             return;
         };
         let restoring = self.restoring.take().map(|r| r.key);
-        self.ready.clear();
         self.listed = None;
         let start = self.affected.len();
         for (&key, record) in &mut self.sessions {
@@ -476,11 +213,10 @@ impl<'a> Instance<'a> {
             }
             self.affected.push(Affected {
                 session: key,
-                revision: record.checkpoint.revision,
-                cancelled: record.cancel(),
-                unknown: unknown.filter(|ticket| ticket.session == key),
+                revision: record.revision,
+                unknown: unknown && Some(key) == cause,
                 isolated: record.interruption == Interruption::Isolated,
-                recovery: record.recovery,
+                recovery: record.kept.branch(),
             });
         }
         if let Some(key) = cause
@@ -513,109 +249,39 @@ impl<'a> Instance<'a> {
         self.finish_saves();
         // A document whose commit has not reported yet waits, and the others go first.
         let next = self.pending.iter().position(|key| {
-            let kept = self.sessions.get(key).and_then(|r| r.kept.as_ref());
-            !kept.is_some_and(|kept| kept.awaits_result())
+            let record = self.sessions.get(key);
+            !record.is_some_and(|record| record.kept.awaits_result())
         });
         let index = next.ok_or(Error::Conflict)?;
         let key = self.pending[index];
-        let kept = self.record(key)?.kept.is_some();
-        let worker = self.ensure_worker()?;
-        let started = if kept {
-            worker.open_session().map(|session| (session, None))
-        } else {
-            Binding::create(worker).map(|binding| (binding.session, Some(binding.document)))
-        };
-        let (session, document) = started.inspect_err(|error| {
+        let started = self.ensure_worker()?.open_session();
+        let session = started.inspect_err(|error| {
             eprintln!(
                 "stage=recovery_start session={} error={error:?}",
                 key.number
             );
         })?;
         self.pending.remove(index);
-        self.restoring = Some(Restoring {
-            key,
-            session,
-            document,
-        });
+        self.restoring = Some(Restoring { key, session });
         Ok(Some(key))
     }
 
-    pub fn finish_recovery(&mut self) -> Result<DocumentState, Error> {
+    /// Reopens the document that `begin_recovery` named and returns its revision.
+    pub fn finish_recovery(&mut self) -> Result<u64, Error> {
         self.detect_exit()?;
-        let restoring = self.restoring.ok_or(Error::InvalidHandle)?;
-        let (key, session) = (restoring.key, restoring.session);
-        let Some(document) = restoring.document else {
-            return self.finish_kept(key, session);
-        };
-        let binding = Binding { session, document };
-        let worker = self.worker.as_mut().ok_or(Error::InvalidHandle)?;
-        let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
-        let snapshot = &record.checkpoint;
-        let result = worker.restore(binding.session, binding.document, snapshot);
-        if matches!(result, Err(Error::CommitUnknown)) || worker.exited()? {
-            self.invalidate(Some(key), None);
-            return result.and(Err(Error::InvalidHandle));
-        }
-        self.restoring = None;
-        let result = result.and_then(|state| {
-            if state.revision != snapshot.revision
-                || state.count != snapshot.cursor
-                || state.last.as_ref()
-                    != snapshot
-                        .atoms
-                        .get(..snapshot.cursor)
-                        .ok_or(Error::Corrupt)?
-                        .last()
-            {
-                return Err(Error::Corrupt);
-            }
-            Ok(state)
-        });
-        match result {
-            Ok(state) => {
-                record.binding = Some(binding);
-                if record.interruption == Interruption::Recovery {
-                    record.interruption = Interruption::None;
-                }
-                eprintln!(
-                    "stage=recovered session={} revision={}",
-                    key.number, state.revision
-                );
-                Ok(state)
-            }
-            Err(error) => {
-                eprintln!(
-                    "stage=recovery_failed session={} error={error:?}",
-                    key.number
-                );
-                if let Err(cleanup) = worker.close_session(binding.session) {
-                    eprintln!(
-                        "stage=recovery_release session={} error={cleanup:?}",
-                        key.number
-                    );
-                }
-                Err(error)
-            }
-        }
-    }
-
-    fn finish_kept(
-        &mut self,
-        key: SessionKey,
-        session: SessionHandle,
-    ) -> Result<DocumentState, Error> {
+        let Restoring { key, session } = self.restoring.ok_or(Error::InvalidHandle)?;
         let result = self.restore_kept(key, session);
         if self
             .worker
             .as_mut()
             .is_none_or(|w| w.exited().is_ok_and(|e| e))
         {
-            self.invalidate(Some(key), None);
+            self.invalidate(Some(key), false);
             return Err(result.err().map_or(Error::InvalidHandle, Into::into));
         }
         self.restoring = None;
         match result {
-            Ok((binding, state)) => {
+            Ok(binding) => {
                 let record = self.sessions.get_mut(&key).ok_or(Error::InvalidHandle)?;
                 record.binding = Some(binding);
                 if record.interruption == Interruption::Recovery {
@@ -623,9 +289,9 @@ impl<'a> Instance<'a> {
                 }
                 eprintln!(
                     "stage=recovered session={} revision={}",
-                    key.number, state.revision
+                    key.number, record.revision
                 );
-                Ok(state)
+                Ok(record.revision)
             }
             Err(error) => {
                 eprintln!(
@@ -661,16 +327,14 @@ impl<'a> Instance<'a> {
         Ok(())
     }
 
-    /// A document with a file closes only when everything is saved. See `discard`.
-    pub fn close(&mut self, key: SessionKey) -> Result<Vec<Ticket>, Error> {
+    /// Closes a document whose work is saved. See `discard`.
+    pub fn close(&mut self, key: SessionKey) -> Result<(), KeepError> {
         self.detect_exit()?;
-        if self.record(key)?.kept.is_some() {
-            self.close_kept(key, false)?;
-        }
-        self.release(key)
+        self.close_kept(key, false)?;
+        Ok(self.release(key)?)
     }
 
-    fn release(&mut self, key: SessionKey) -> Result<Vec<Ticket>, Error> {
+    fn release(&mut self, key: SessionKey) -> Result<(), Error> {
         let restoring = self.restoring.filter(|r| r.key == key);
         let bound = self.record(key)?.binding.map(|binding| binding.session);
         if let Some(session) = bound.or(restoring.map(|r| r.session)) {
@@ -681,12 +345,8 @@ impl<'a> Instance<'a> {
             self.restoring = None;
         }
         self.pending.retain(|&session| session != key);
-        self.ready.retain(|&session| session != key);
-        Ok(self
-            .sessions
-            .remove(&key)
-            .ok_or(Error::InvalidHandle)?
-            .cancel())
+        self.sessions.remove(&key);
+        Ok(())
     }
 
     pub fn shutdown(mut self) -> Result<(), Error> {

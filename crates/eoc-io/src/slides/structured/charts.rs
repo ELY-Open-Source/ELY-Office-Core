@@ -47,7 +47,7 @@ fn references(chart: &Chart) -> impl Iterator<Item = ObjectId> + '_ {
         [
             Some(series.values.table),
             series.categories.map(|v| v.table),
-            series.name_cell.map(|v| v.table),
+            series.name_range().map(|v| v.table),
         ]
         .into_iter()
         .flatten()
@@ -62,12 +62,8 @@ pub(crate) fn rebind(chart: &Chart, mapping: &BTreeMap<ObjectId, ObjectId>) -> R
     let mapped = |id: &ObjectId| mapping.get(id).copied().ok_or(Error::Unrepresentable);
     let mut bound = chart.clone();
     for series in &mut bound.series {
-        series.values.table = mapped(&series.values.table)?;
-        if let Some(area) = &mut series.categories {
-            area.table = mapped(&area.table)?;
-        }
-        if let Some(name) = &mut series.name_cell {
-            name.table = mapped(&name.table)?;
+        for table in series.tables_mut() {
+            *table = mapped(table)?;
         }
     }
     Ok(bound)

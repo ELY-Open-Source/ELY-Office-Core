@@ -482,7 +482,9 @@ pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Check
     let wanted = queries(engine, next(&mut args)?)?;
     let data = next(&mut args)?;
     let culture = engine.culture;
-    let table = name == "VLOOKUP";
+    // HLOOKUP is VLOOKUP with rows and columns exchanged.
+    let across = name == "HLOOKUP";
+    let table = across || name == "VLOOKUP";
     let modern = name == "XMATCH";
     let mut columns = if table {
         engine.materialize(next(&mut args)?)?
@@ -499,7 +501,7 @@ pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Check
     let line = shape.rows == 1 || shape.columns == 1;
     // Only the modern functions search a single value that is not a cell.
     let loose = matches!(data, Operand::Scalar(_)) && !modern;
-    let mut search = Search::new(&data, !table && shape.rows == 1);
+    let mut search = Search::new(&data, across || !table && shape.rows == 1);
     // One wanted value fails as a whole, not once for each column. Several values share the first column.
     let whole = table && wanted.shape.single() && kinds.shape.single();
     if table && !whole {
@@ -539,9 +541,12 @@ pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Check
             match search.find(engine, query, mode)? {
                 Hit::Position(at) if !table => Ok(Value::Number(f64::from(at + 1))),
                 Hit::Position(_) if column < 1 => Err(invalid().into()),
-                Hit::Position(_) if column > i64::from(shape.columns) => {
+                Hit::Position(_)
+                    if column > i64::from(if across { shape.rows } else { shape.columns }) =>
+                {
                     Err(scalar::error("#REF!").into())
                 }
+                Hit::Position(at) if across => Ok(engine.selected(&data, column as u32 - 1, at)?),
                 Hit::Position(at) => Ok(engine.selected(&data, at, column as u32 - 1)?),
                 Hit::Error(error) => Err(error.into()),
                 Hit::Missing => Err(unavailable().into()),
@@ -551,6 +556,72 @@ pub(super) fn find(engine: &mut Engine<'_>, name: &str, mut args: Args) -> Check
             Ok(value) => value,
             Err(Failure::Cell(error)) if !whole => error,
             Err(error) => return Err(error),
+        };
+        store(engine, &mut grid, value)?;
+    }
+    Ok(grid.result())
+}
+
+/// The value at a position of a result vector. A reference goes on behind its last cell.
+fn beside(engine: &mut Engine<'_>, result: &Operand, at: u32, across: bool) -> Checked<Value> {
+    let shape = result.shape();
+    let across = if shape.single() {
+        across
+    } else {
+        shape.rows == 1
+    };
+    let (row, column) = if across { (0, at) } else { (at, 0) };
+    if let Operand::Areas(areas) = result {
+        let area = areas[0];
+        let cell = CellRange {
+            first_row: area.first_row + row,
+            first_column: area.first_column + column,
+            row_count: 1,
+            column_count: 1,
+            ..area
+        };
+        if !cell.fits(engine.sheet_values(area.table)?) {
+            return Err(unavailable().into());
+        }
+        return Ok(engine.selected(&Operand::area(cell), 0, 0)?);
+    }
+    if row >= shape.rows || column >= shape.columns {
+        return Err(unavailable().into());
+    }
+    Ok(engine.selected(result, row, column)?)
+}
+
+/// LOOKUP halves a sorted vector. Without a second one it returns from the last line of the first.
+pub(super) fn lookup(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
+    let wanted = queries(engine, next(&mut args)?)?;
+    let data = next(&mut args)?;
+    let result = args.next();
+    let shape = data.shape();
+    let across = shape.columns > shape.rows;
+    let refused = unusable(&data)
+        .or_else(|| result.as_ref().and_then(unusable))
+        .or_else(|| {
+            let shape = result.as_ref()?.shape();
+            (shape.rows != 1 && shape.columns != 1).then(unavailable)
+        });
+    let mut search = refused.is_none().then(|| Search::new(&data, across));
+    let mut grid = engine.grid(wanted.shape)?;
+    for query in &wanted.values {
+        let value = match (query, &mut search) {
+            (Value::Error(_), _) => query.clone(),
+            (_, None) => refused.clone().unwrap_or_else(unavailable),
+            (query, Some(search)) => match search.find(engine, query, Mode::legacy(1))? {
+                Hit::Missing => unavailable(),
+                Hit::Error(error) => error,
+                Hit::Position(at) => match &result {
+                    Some(result) => match beside(engine, result, at, across) {
+                        Err(Failure::Cell(error)) => error,
+                        value => value?,
+                    },
+                    None if across => engine.selected(&data, shape.rows - 1, at)?,
+                    None => engine.selected(&data, at, shape.columns - 1)?,
+                },
+            },
         };
         store(engine, &mut grid, value)?;
     }

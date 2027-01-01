@@ -458,13 +458,7 @@ impl Copy<'_> {
                     return Err(ModelError::InternalError);
                 };
                 for series in &mut chart.series {
-                    lookup(&mut series.values.table)?;
-                    if let Some(range) = &mut series.categories {
-                        lookup(&mut range.table)?;
-                    }
-                    if let Some(cell) = &mut series.name_cell {
-                        lookup(&mut cell.table)?;
-                    }
+                    series.tables_mut().try_for_each(lookup)?;
                 }
             }
             Object::Table(table) => {

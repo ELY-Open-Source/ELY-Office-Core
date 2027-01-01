@@ -164,7 +164,7 @@ fn elapsed(tokens: &[Token], value: f64, out: &mut Formatted) -> Result<()> {
         out.text.push('-');
     }
     for token in tokens {
-        if let Token::Elapsed(unit, _) = token {
+        if let Token::Elapsed(unit, _) | Token::Date(unit, _) = token {
             let units = match unit {
                 'h' => DAY / HOUR,
                 'm' => DAY / MINUTE,
@@ -181,7 +181,8 @@ fn elapsed(tokens: &[Token], value: f64, out: &mut Formatted) -> Result<()> {
 #[derive(Clone, Debug)]
 pub(super) struct Calendar {
     date: bool,
-    elapsed: bool,
+    /// The unit that counts on beyond its usual limit.
+    elapsed: Option<char>,
     period: bool,
     subsecond: Option<(usize, usize)>,
     precision: i64,
@@ -194,18 +195,25 @@ fn unit(t: &Token) -> Option<char> {
     }
 }
 
+/// Hours or seconds may follow their own total, which they repeat. Behind another unit Excel shows stray numbers.
+fn repeated(tokens: &[Token], total: char) -> bool {
+    let units: Vec<_> = tokens.iter().filter_map(unit).collect();
+    let leading = units.iter().take_while(|&&u| u == total).count();
+    let all = units.iter().filter(|&&u| u == total).count();
+    all == 1 || total != 'm' && leading == all
+}
+
 impl Calendar {
     pub fn parse(tokens: &mut [Token]) -> Result<Self> {
         let mut result = Self {
             date: false,
-            elapsed: false,
+            elapsed: None,
             period: false,
             subsecond: None,
             precision: DAY,
         };
         let invalid = FormatError::InvalidFormat;
         let mut previous = None;
-        let mut absolute = None;
         for i in 0..tokens.len() {
             if let Token::Date('m', count) = tokens[i] {
                 let next = tokens[i + 1..].iter().find_map(unit);
@@ -215,10 +223,9 @@ impl Calendar {
             }
             match tokens[i] {
                 Token::Elapsed(u, _) => {
-                    if absolute.replace(u).is_some() {
+                    if result.elapsed.replace(u).is_some() {
                         return Err(invalid);
                     }
-                    result.elapsed = true;
                 }
                 Token::Date('y' | 'M' | 'd' | 'e' | 'b' | 'g', _) => result.date = true,
                 Token::Date('h' | 'm' | 's', _) => {}
@@ -257,13 +264,9 @@ impl Calendar {
             }
         }
         if previous.is_none() && !result.period
-            || absolute.is_some_and(|u| {
-                result.period
-                    || result.date
-                    || tokens
-                        .iter()
-                        .any(|t| matches!(t, Token::Date(c, _) if *c == u))
-            })
+            || result
+                .elapsed
+                .is_some_and(|u| result.period || result.date || !repeated(tokens, u))
         {
             return Err(invalid);
         }
@@ -278,15 +281,17 @@ impl Calendar {
         system: DateSystem,
         out: &mut Formatted,
     ) -> Result<()> {
-        // A lone elapsed unit is a plain count, without a calendar behind it.
-        let count =
-            self.elapsed && tokens.iter().filter_map(unit).count() == 1 && self.subsecond.is_none();
+        // A total alone is a plain count, without a calendar behind it.
+        let count = self.subsecond.is_none()
+            && self
+                .elapsed
+                .is_some_and(|total| tokens.iter().filter_map(unit).all(|u| u == total));
         let odf = matches!(system, DateSystem::Odf { .. });
         if count && value.abs() > LONGEST {
             return elapsed(tokens, value, out);
         }
         let mut value = value;
-        if value < 0.0 && (self.elapsed || system == DateSystem::Excel1904) {
+        if value < 0.0 && (self.elapsed.is_some() || system == DateSystem::Excel1904) {
             if !count && system == DateSystem::Excel1900 {
                 return Err(FormatError::InvalidDate);
             }
@@ -343,6 +348,17 @@ impl Calendar {
                 Token::Date('d', count @ 3..) => {
                     out.append(named.day(system.weekday(day)?, count == 3))?
                 }
+                Token::Elapsed(field, count) | Token::Date(field, count)
+                    if self.elapsed == Some(field) =>
+                {
+                    let divisor = match field {
+                        'h' => HOUR,
+                        'm' => MINUTE,
+                        _ => SECOND,
+                    };
+                    let value = (day * DAY + time) / divisor;
+                    write!(out.text, "{value:0width$}", width = usize::from(count)).unwrap();
+                }
                 Token::Date(field, count) => {
                     let value = match field {
                         'M' => i64::from(month),
@@ -359,15 +375,6 @@ impl Calendar {
                         width = usize::from(count.min(2))
                     )
                     .unwrap();
-                }
-                Token::Elapsed(u, count) => {
-                    let divisor = match u {
-                        'h' => HOUR,
-                        'm' => MINUTE,
-                        _ => SECOND,
-                    };
-                    let value = (day * DAY + time) / divisor;
-                    write!(out.text, "{value:0width$}", width = usize::from(count)).unwrap();
                 }
                 Token::Period { short, lower } => {
                     let text = if short {

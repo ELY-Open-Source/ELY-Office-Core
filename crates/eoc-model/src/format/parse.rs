@@ -68,11 +68,31 @@ impl Condition {
         .into_iter()
         .find_map(|(prefix, op)| s.strip_prefix(prefix).map(|rest| (op, rest)))
         .ok_or(InvalidFormat)?;
-        let value = rest.parse::<f64>().map_err(|_| InvalidFormat)?;
+        // A missing limit is zero.
+        let value = match rest {
+            "" => 0.0,
+            rest => rest.parse::<f64>().map_err(|_| InvalidFormat)?,
+        };
         if !value.is_finite() {
             return Err(InvalidFormat);
         }
         Ok(Self(op, value))
+    }
+
+    pub const NEGATIVE: Self = Self(Comparison::Lt, 0.0);
+
+    /// Excel shows a number without its sign where only negative ones come.
+    pub fn negative_only(self) -> bool {
+        match self.0 {
+            Comparison::Lt => self.1 <= 0.0,
+            Comparison::Le | Comparison::Eq => self.1 < 0.0,
+            _ => false,
+        }
+    }
+
+    /// Whether the section for all other numbers shows no sign, as measured in Excel.
+    pub fn leaves_no_sign(self) -> bool {
+        !matches!(self.0, Comparison::Eq) && self.1 <= 0.0
     }
 
     pub fn matches(self, value: f64) -> bool {
@@ -225,8 +245,10 @@ impl Section {
                 '\\' => Token::Literal(chars.next().ok_or(InvalidFormat)?.to_string()),
                 '_' => Token::Space(chars.next().ok_or(InvalidFormat)?),
                 '*' => {
+                    // Only the first fill counts.
                     if fill {
-                        return Err(InvalidFormat);
+                        chars.next().ok_or(InvalidFormat)?;
+                        continue;
                     }
                     fill = true;
                     Token::Fill(chars.next().ok_or(InvalidFormat)?)

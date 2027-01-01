@@ -3,7 +3,7 @@ mod filter;
 mod paste;
 mod text;
 
-pub use clip::paste_cells;
+pub use clip::{Arriving, CopiedCells, PasteLimits, paste_cells, paste_pictures};
 pub use filter::{
     FILTER_DATABASE, apply_filter, clear_filter, filter_database, read_filter_visibility,
     reapply_filters,
@@ -53,13 +53,17 @@ fn value(s: &Snapshot, t: &Table, at: CellAddress) -> Result<CellValue> {
     let Some(result) = s.checked_result(at)? else {
         return Ok(v);
     };
-    Ok(match result {
+    Ok(settled(result))
+}
+
+fn settled(result: &CalculatedValue) -> CellValue {
+    match result {
         CalculatedValue::Blank => CellValue::Blank,
         CalculatedValue::Number(x) => CellValue::Number(*x),
         CalculatedValue::Text(x) => CellValue::Text(x.clone()),
         CalculatedValue::Error(x) => CellValue::Error(x.clone()),
         CalculatedValue::Boolean(x) => CellValue::Boolean(*x),
-    })
+    }
 }
 
 fn check_target(s: &Snapshot, t: &Table, at: CellAddress) -> Result<()> {
@@ -68,13 +72,19 @@ fn check_target(s: &Snapshot, t: &Table, at: CellAddress) -> Result<()> {
         || !t.is_anchor(at.row, at.column)
         || t.cell(at.row, at.column)
             .is_some_and(|c| c.row_span > 1 || c.column_span > 1)
-        || s.spills().any(|(owner, r)| {
-            owner != at
-                && r.table == at.table
-                && (r.first_row..r.first_row + r.row_count).contains(&at.row)
-                && (r.first_column..r.first_column + r.column_count).contains(&at.column)
-        })
     {
+        return Err(ModelError::InvalidCell(at));
+    }
+    check_cell(s, at)
+}
+
+fn check_cell(s: &Snapshot, at: CellAddress) -> Result<()> {
+    if s.spills().any(|(owner, r)| {
+        owner != at
+            && r.table == at.table
+            && (r.first_row..r.first_row + r.row_count).contains(&at.row)
+            && (r.first_column..r.first_column + r.column_count).contains(&at.column)
+    }) {
         return Err(ModelError::InvalidCell(at));
     }
     s.model().check_edit_target(EditTarget::Cell(at))

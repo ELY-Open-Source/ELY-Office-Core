@@ -44,7 +44,7 @@ fn only_supported_future_functions_get_their_storage_prefixes() {
     for unchanged in [
         "=SUM(A1,A2)+IFERROR(A1/B1,-1)+STDEV(C1:C2)",
         "=IF(TRUE,INDEX(A:A,2),VLOOKUP(2,A1:B4,2,0))",
-        "=_xlfn._xlws.SORT(A1:B4)+_Xt.Unknown(2)+DROP(A1:A2,1)",
+        "=_xlfn._xlws.SORT(A1:B4)+_Xt.Unknown(2)+NOSUCH(A1:A2,1)",
         "=_XLFN.FILTER(A:A,B:B)+_xlfn.XMATCH(2,A1:A3)",
         "=_xlws.SORT(A1:A3)+COM.MICROSOFT.XLOOKUP(2,A1:A3,B1:B3)",
         "=XMATCH+SORT+LET+FILTER+LAMBDA",

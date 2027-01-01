@@ -629,8 +629,15 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         }
         assert_eq!(session.clip_losses(host, &clip).unwrap(), lost);
         let pasted = session
-            .paste_clip(&mut view, before.version(), &clip, slide)
-            .unwrap();
+            .paste_clip(
+                &mut view,
+                before.version(),
+                &clip,
+                slide,
+                (&mut eoc::text::Fonts::default(), "", &|| false),
+            )
+            .unwrap()
+            .snapshot;
         let bytes = session.encode(&pasted, SaveTarget::NewFile).unwrap();
         assert_eq!(
             first(&mut session, &bytes).script,

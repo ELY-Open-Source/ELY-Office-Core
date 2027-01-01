@@ -47,7 +47,9 @@ pub use encryption::Encryption;
 use eoc_model::memory::MemoryError;
 use eoc_model::quota::{self, Quota};
 use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, TableError};
-pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
+pub use external::{
+    ExternalGrant, ExternalKind, ExternalLink, ExternalNotice, check_workbook_address,
+};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
 pub use graft::SlidePasteTarget;
 pub use held::hold;
