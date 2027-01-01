@@ -55,6 +55,7 @@ pub use graft::SlidePasteTarget;
 pub use held::hold;
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
 pub use merge::MergeData;
+pub use opc::fonts::FontEntry;
 pub use parts::PartInfo;
 use parts::Parts;
 pub use probe::{Probe, probe, probe_file};
@@ -358,6 +359,14 @@ impl Package {
             }
             opc::Opc::open(&self.parts)?.embedded_fonts()
         }
+    }
+
+    /// The fonts that an Office file describes. Nothing for other files.
+    pub fn font_entries(&self) -> Result<Option<Vec<FontEntry>>> {
+        if self.imported.is_some() || self.parts.contains("mimetype") {
+            return Ok(None);
+        }
+        opc::Opc::open(&self.parts)?.font_entries().map(Some)
     }
 
     pub fn input(&self) -> Input {

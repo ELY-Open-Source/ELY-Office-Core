@@ -1,0 +1,241 @@
+//! The font Microsoft Office takes for one that is not installed, or that lacks a character.
+//! Measured with Microsoft 365 16.0.20625 on Windows 11. The answers are in `tests/office_fonts.tsv`.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::face::name_key;
+
+/// The program whose choice of fonts a document follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfficeApp {
+    Word,
+    Excel,
+    PowerPoint,
+}
+
+/// The kind of letters, as the font table of a file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontKind {
+    Serif,
+    Sans,
+    Fixed,
+    Other,
+}
+
+/// What a file says about a font that it names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredFont {
+    /// The Windows character set.
+    pub charset: Option<u8>,
+    pub kind: Option<FontKind>,
+}
+
+/// How a document picks fonts that it names and that are missing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfficeFonts {
+    app: OfficeApp,
+    declared: BTreeMap<String, DeclaredFont>,
+}
+
+const SHIFT_JIS: u8 = 128;
+const HANGUL: u8 = 129;
+const SIMPLIFIED: u8 = 134;
+const TRADITIONAL: u8 = 136;
+
+/// Chinese characters and kana.
+fn cjk(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}')
+}
+
+fn hangul(c: char) -> bool {
+    matches!(c, '\u{ac00}'..='\u{d7a3}')
+}
+
+impl OfficeFonts {
+    /// Of several declarations of one name the first that says something counts.
+    pub fn new(app: OfficeApp, declared: impl IntoIterator<Item = (String, DeclaredFont)>) -> Self {
+        let mut fonts = BTreeMap::new();
+        for (name, font) in declared {
+            if font != DeclaredFont::default() || app == OfficeApp::Word {
+                fonts.entry(name_key(&name)).or_insert(font);
+            }
+        }
+        Self {
+            app,
+            declared: fonts,
+        }
+    }
+
+    /// Excel asks Windows for its fonts, and Windows also replaces installed ones that its list of
+    /// substitutes names. Word and PowerPoint find installed fonts by themselves.
+    pub(super) fn replaces_installed(&self) -> bool {
+        self.app == OfficeApp::Excel
+    }
+
+    /// Whether the program finds an installed font by its name. Without a character set in the file
+    /// Excel asks Windows for the western one, and Windows then passes over a font of East Asian
+    /// pages that does not declare the western page.
+    pub(super) fn finds(&self, key: &str, pages: u32) -> bool {
+        const WESTERN: u32 = 1;
+        const EAST_ASIAN: u32 = 0x3e_0000;
+        let charset = self.declared.get(key).and_then(|font| font.charset);
+        self.app != OfficeApp::Excel
+            || charset.unwrap_or(0) != 0
+            || pages & WESTERN != 0
+            || pages & EAST_ASIAN == 0
+    }
+
+    /// The family that stands in for a missing one. `key` is the name as `name_key` writes it.
+    pub(super) fn stand_in(&self, key: &str) -> &'static str {
+        use FontKind::{Fixed, Serif};
+        let entry = self.declared.get(key).copied();
+        let DeclaredFont { charset, kind } = entry.unwrap_or_default();
+        if self.app == OfficeApp::Excel {
+            return match (key, charset, kind) {
+                (_, Some(2), _) => "Wingdings",
+                (_, Some(222), _) => "Leelawadee UI",
+                // Windows looks for these on its own, so they are not the fonts of the language.
+                (_, Some(SHIFT_JIS | HANGUL | SIMPLIFIED | TRADITIONAL), Some(Serif)) => {
+                    "MingLiU-ExtB"
+                }
+                (_, Some(SIMPLIFIED), Some(Fixed)) => "NSimSun",
+                (_, Some(SIMPLIFIED), _) => "SimSun",
+                (_, Some(SHIFT_JIS | HANGUL | TRADITIONAL), Some(Fixed)) => "MS Gothic",
+                (_, Some(SHIFT_JIS), _) => "MS PGothic",
+                (_, Some(HANGUL | TRADITIONAL), Some(_)) => "Gadugi",
+                (_, Some(HANGUL | TRADITIONAL), None) => "Ebrima",
+                (_, _, Some(Serif)) => "Times New Roman",
+                (_, _, Some(Fixed)) => "Courier New",
+                _ => "Arial",
+            };
+        }
+        let word = self.app == OfficeApp::Word;
+        match key {
+            "helvetica neue" | "geneva" | "liberation sans" | "arial unicode ms" => {
+                return "Arial";
+            }
+            "liberation serif" => return "Times New Roman",
+            "courier" => return "Courier New",
+            "dejavu sans" => return "Verdana",
+            _ => {}
+        }
+        match charset {
+            Some(2) if word => return "Wingdings",
+            Some(SHIFT_JIS) => return "Yu Gothic",
+            Some(HANGUL) => return "Malgun Gothic",
+            Some(SIMPLIFIED) if word && kind == Some(Serif) => return "SimSun",
+            Some(SIMPLIFIED) => return "Microsoft YaHei",
+            Some(TRADITIONAL) if key == "標楷體" => return "Microsoft YaHei",
+            Some(TRADITIONAL) => return "Microsoft JhengHei",
+            Some(177 | 178) => return "Arial",
+            Some(222) => return "Leelawadee UI",
+            _ => {}
+        }
+        if !word {
+            return match key {
+                // PowerPoint knows some names without a character set.
+                "隶书" | "lisu" | "fzshuti" | "fzyaoti" => "Microsoft YaHei",
+                "나눔고딕" => "Malgun Gothic",
+                _ if key.starts_with("方正") => "Microsoft YaHei",
+                _ => "Calibri",
+            };
+        }
+        match (key, entry) {
+            (_, Some(font)) if font.kind != Some(Serif) => "Calibri",
+            (_, Some(_)) => "Cambria",
+            // Word knows the kind of these without an entry in the file.
+            ("aptos" | "aptos narrow" | "aptos display" | "aptos mono" | "aptos serif", _) => {
+                "Calibri"
+            }
+            ("ms mincho", _) => "Yu Gothic",
+            ("batang" | "gulim" | "dotum", _) => "Malgun Gothic",
+            ("angsana new", _) => "Leelawadee UI",
+            ("新細明體" | "pmingliu", _) => "Microsoft JhengHei",
+            ("標楷體", _) => "Microsoft YaHei",
+            ("ｍｓ 明朝" | "ｍｓ ｐ明朝" | "游明朝" | "メイリオ", _) => "Yu Gothic",
+            _ if key.chars().any(hangul) => "Malgun Gothic",
+            _ if key.chars().any(cjk) => "SimSun",
+            _ => "Cambria",
+        }
+    }
+
+    /// The kind of an installed font, which decides who helps out for a missing character.
+    fn kind(&self, names: &BTreeSet<String>, panose: [u8; 10]) -> FontKind {
+        let [letters, serif, _, proportion, ..] = panose;
+        if letters == 2 && proportion == 9 {
+            return FontKind::Fixed;
+        }
+        if self.app == OfficeApp::Word {
+            let sans = [
+                "arial",
+                "leelawadee ui",
+                "malgun gothic",
+                "microsoft jhenghei",
+                "microsoft yahei",
+            ];
+            return if sans.iter().any(|name| names.contains(*name)) {
+                FontKind::Sans
+            } else {
+                FontKind::Serif
+            };
+        }
+        let sans = ["dengxian", "dengxian light", "stxihei"];
+        if self.app == OfficeApp::PowerPoint && sans.iter().any(|name| names.contains(*name)) {
+            return FontKind::Sans;
+        }
+        match (self.app, serif) {
+            (_, 11..=15) | (OfficeApp::PowerPoint, 0) => FontKind::Sans,
+            _ => FontKind::Serif,
+        }
+    }
+
+    /// The families to try, in this order, for a script that the font of the text lacks.
+    /// Only the first one was measured, the others are an assumption for systems without it.
+    /// No list or call of Windows names Noto Sans SC here, so that choice is Office's own.
+    pub(super) fn helpers(
+        &self,
+        script: [u8; 4],
+        names: &BTreeSet<String>,
+        panose: [u8; 10],
+    ) -> &'static [&'static str] {
+        let word = self.app == OfficeApp::Word;
+        let kind = self.kind(names, panose);
+        match &script {
+            b"Hani" | b"Hira" | b"Kana" | b"Bopo" => {
+                let chinese = [
+                    "fangsong",
+                    "fangsong_gb2312",
+                    "kaiti",
+                    "kaiti_gb2312",
+                    "malgun gothic",
+                    "microsoft jhenghei",
+                ];
+                if !word {
+                    &["Noto Sans SC", "Microsoft YaHei", "SimSun"]
+                } else if chinese.iter().any(|name| names.contains(*name)) {
+                    &["Microsoft YaHei", "SimSun"]
+                } else {
+                    &["SimSun", "Microsoft YaHei"]
+                }
+            }
+            b"Hang" => &["Malgun Gothic"],
+            b"Thai" if self.app == OfficeApp::Excel => &["Tahoma", "Leelawadee UI"],
+            b"Thai" => &["Leelawadee UI", "Tahoma"],
+            b"Deva" => &["Nirmala UI"],
+            b"Arab" | b"Hebr" => match kind {
+                FontKind::Serif => &["Times New Roman"],
+                FontKind::Fixed => &["Courier New"],
+                FontKind::Sans | FontKind::Other => &["Arial"],
+            },
+            b"Grek" | b"Cyrl" => match kind {
+                FontKind::Serif => &["Cambria", "Times New Roman"],
+                FontKind::Fixed => &["Courier New"],
+                FontKind::Sans | FontKind::Other => &["Calibri", "Arial"],
+            },
+            _ => match kind {
+                FontKind::Serif => &["Times New Roman", "Segoe UI Symbol"],
+                FontKind::Fixed => &["Courier New", "Segoe UI Symbol"],
+                FontKind::Sans | FontKind::Other => &["Arial", "Segoe UI Symbol"],
+            },
+        }
+    }
+}

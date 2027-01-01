@@ -9,6 +9,8 @@ pub(super) struct Installed {
     /// Whether a root may be missing without a report.
     pub optional: bool,
     pub failures: Vec<(PathBuf, LayoutError)>,
+    /// Names that the system replaces, each with the name it takes instead.
+    pub substitutes: Vec<(String, String)>,
 }
 
 /// Windows offers the files that its registry lists, for everybody and for the user alone.
@@ -19,10 +21,12 @@ pub(super) fn installed() -> Installed {
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
     const LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+    const SUBSTITUTES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes";
     let mut result = Installed {
         roots: Vec::new(),
         optional: false,
         failures: Vec::new(),
+        substitutes: Vec::new(),
     };
     let Some(windows) = std::env::var_os("SystemRoot") else {
         let missing = LayoutError::Io(ErrorKind::NotFound);
@@ -62,6 +66,24 @@ pub(super) fn installed() -> Installed {
             }
         }
     }
+    match LOCAL_MACHINE.open(SUBSTITUTES).and_then(|key| {
+        let names = key.values()?;
+        Ok(names.collect::<Vec<_>>())
+    }) {
+        // Names with a number hold for one character set only.
+        Ok(names) => result.substitutes.extend(
+            names
+                .into_iter()
+                .filter(|(name, _)| !name.contains(','))
+                .filter_map(|(name, other)| Some((name, String::try_from(other).ok()?))),
+        ),
+        Err(error) => {
+            let kind = Error::from_raw_os_error(error.code().0 & 0xffff).kind();
+            result
+                .failures
+                .push((PathBuf::from("FontSubstitutes"), LayoutError::Io(kind)));
+        }
+    }
     result
 }
 
@@ -71,6 +93,7 @@ pub(super) fn installed() -> Installed {
         roots: folders(),
         optional: true,
         failures: Vec::new(),
+        substitutes: Vec::new(),
     }
 }
 

@@ -1,0 +1,192 @@
+//! The fonts that Microsoft Office took for missing ones, as frozen in `office_fonts.tsv`.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use eoc_text::{DeclaredFont, FontKind, Fonts, OfficeApp, OfficeFonts, Paragraph, TextStyle};
+
+const ANSWERS: &str = include_str!("office_fonts.tsv");
+const LATIN: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+const HANS: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf");
+const HEBREW: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hebr/font.ttf");
+
+/// What Windows 11 lists under FontSubstitutes for names in the answers.
+const SUBSTITUTES: [(&str, &str); 4] = [
+    ("Helvetica", "Arial"),
+    ("Times", "Times New Roman"),
+    ("FangSong_GB2312", "FangSong"),
+    ("KaiTi_GB2312", "KaiTi"),
+];
+
+fn substitutes() -> impl Iterator<Item = (String, String)> {
+    let names = SUBSTITUTES.into_iter();
+    names.map(|(name, other)| (name.to_owned(), other.to_owned()))
+}
+
+type Row = BTreeMap<&'static str, &'static str>;
+
+fn rows() -> Vec<Row> {
+    let mut lines = ANSWERS.lines().skip(1);
+    let heads: Vec<_> = lines.next().unwrap().split('\t').collect();
+    let rows = lines.map(|line| heads.iter().copied().zip(line.split('\t')).collect());
+    rows.collect()
+}
+
+fn rule(row: &Row) -> OfficeFonts {
+    let kind = match row["family"] {
+        "" => None,
+        "roman" => Some(FontKind::Serif),
+        "swiss" => Some(FontKind::Sans),
+        "modern" => Some(FontKind::Fixed),
+        _ => Some(FontKind::Other),
+    };
+    let charset = row["charset"].parse().ok();
+    let app = match row["app"] {
+        "word" => OfficeApp::Word,
+        "excel" => OfficeApp::Excel,
+        _ => OfficeApp::PowerPoint,
+    };
+    // Word keeps an entry for a font in its table, Excel has no place for the panose numbers.
+    let entry = kind.is_some() || charset.is_some() || !row["panose"].is_empty();
+    let font = DeclaredFont { charset, kind };
+    OfficeFonts::new(app, entry.then(|| (row["font"].to_owned(), font)))
+}
+
+/// A copy of a test font of its own content, with the code pages of another font.
+fn copy(font: &[u8], name: &str, pages: u32) -> Arc<[u8]> {
+    let mut data = font.to_vec();
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let record = (0..count)
+        .map(|index| 12 + 16 * index)
+        .find(|&at| &data[at..at + 4] == b"OS/2")
+        .unwrap();
+    let start = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+    data[start + 78..start + 82].copy_from_slice(&pages.to_be_bytes());
+    data.extend_from_slice(name.as_bytes());
+    data.into()
+}
+
+/// The family that EOC draws Latin text with on a computer that has the font asked for, if Office
+/// had it, and the one that Office took.
+fn drawn(row: &Row, office: &str) -> Option<String> {
+    let mut fonts = Fonts::default();
+    let (asked, own) = (row["font"], row["installed"]);
+    if !own.is_empty() {
+        let pages = u32::from_str_radix(row["pages"], 16).unwrap();
+        let data = copy(LATIN, own, pages);
+        fonts.add_embedded_as(asked, data.clone()).unwrap();
+        fonts.add_embedded_as(own, data).unwrap();
+    }
+    if own != office {
+        fonts
+            .add_embedded_as(office, copy(LATIN, office, 1))
+            .unwrap();
+    }
+    fonts.add_embedded_as("Other", HEBREW.into()).unwrap();
+    fonts.follow_office(rule(row));
+    fonts.set_substitutes(substitutes());
+    let style = TextStyle {
+        families: vec![asked.to_owned()],
+        ..TextStyle::default()
+    };
+    let &(id, place) = fonts.candidates(&style.families, style.style).first()?;
+    // Without a place in the list the face came by chance.
+    place?;
+    let layout = fonts
+        .layout(
+            "fonts",
+            &style,
+            &[],
+            &Paragraph::new(i64::from(i32::MAX), 200_000),
+        )
+        .unwrap();
+    let names = &fonts.info(id).unwrap().names;
+    let same = names.iter().any(|name| name == asked);
+    assert_eq!(layout.issues.is_empty(), same, "{} {asked}", row["app"]);
+    if !same {
+        assert_eq!(layout.issues[0].used, id);
+        assert_eq!(layout.issues[0].requested.as_deref(), Some(asked));
+    }
+    names.iter().find(|name| *name == office).cloned()
+}
+
+#[test]
+fn missing_fonts_are_replaced_as_each_office_program_replaces_them() {
+    let rows = rows();
+    assert_eq!(rows.len(), 804);
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let (office, _) = row["latin"].rsplit_once(':').unwrap();
+        if drawn(row, office).as_deref() != Some(office) {
+            wrong.push(format!("{} {} {office}", row["app"], row["font"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn chinese_text_in_a_latin_font_takes_the_helper_of_each_program() {
+    for (app, helper) in [
+        (OfficeApp::Word, "SimSun"),
+        (OfficeApp::Excel, "Noto Sans SC"),
+        (OfficeApp::PowerPoint, "Noto Sans SC"),
+    ] {
+        let mut fonts = Fonts::default();
+        for name in ["SimSun", "Noto Sans SC", "Aaa"] {
+            // Three files that differ only behind their last table.
+            let mut data = HANS.to_vec();
+            data.extend_from_slice(name.as_bytes());
+            fonts.add_embedded_as(name, data.into()).unwrap();
+        }
+        fonts.add_embedded_as("Calibri", LATIN.into()).unwrap();
+        fonts.follow_office(OfficeFonts::new(app, []));
+        let style = TextStyle {
+            families: vec!["Calibri".into()],
+            ..TextStyle::default()
+        };
+        let layout = fonts
+            .layout(
+                "中",
+                &style,
+                &[],
+                &Paragraph::new(i64::from(i32::MAX), 200_000),
+            )
+            .unwrap();
+        let used = fonts.info(layout.issues[0].used).unwrap();
+        assert!(
+            used.names.iter().any(|name| name == helper),
+            "{app:?} {:?}",
+            used.names
+        );
+    }
+}
+
+/// Word draws an accented Greek letter that SimSun lacks with Cambria and leaves the others alone.
+#[test]
+fn only_the_missing_letters_of_a_word_change_the_font() {
+    // The character table of the font with its second range from U+00F0 on, so without an acute e.
+    let ranges = [0, 0, 0, 0x20, 0, 0xa0, 1, 0x31];
+    let at = LATIN.windows(8).position(|part| part == ranges).unwrap();
+    let mut plain = LATIN.to_vec();
+    plain[at + 5] = 0xf0;
+    let mut fonts = Fonts::default();
+    fonts.add_embedded_as("KaiTi", plain.into()).unwrap();
+    fonts
+        .add_embedded_as("Times New Roman", LATIN.into())
+        .unwrap();
+    let style = TextStyle {
+        families: vec!["KaiTi".into()],
+        ..TextStyle::default()
+    };
+    let paragraph = Paragraph::new(i64::from(i32::MAX), 200_000);
+    let drawn = |fonts: &mut Fonts| {
+        let layout = fonts.layout("caf\u{e9}s", &style, &[], &paragraph).unwrap();
+        let clusters = layout.lines[0].clusters.iter();
+        let names = clusters.map(|c| fonts.info(c.font).unwrap().names.last().unwrap().clone());
+        names.collect::<Vec<_>>()
+    };
+    let helper = "Times New Roman";
+    assert_eq!(drawn(&mut fonts), [helper; 5]);
+    fonts.follow_office(OfficeFonts::new(OfficeApp::Word, []));
+    let own = "KaiTi";
+    assert_eq!(drawn(&mut fonts), [own, own, own, helper, own]);
+}

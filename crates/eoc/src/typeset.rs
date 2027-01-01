@@ -6,7 +6,10 @@ use crate::render::{
     CaretLine, DevicePoint, DisplayList, EMU_PER_LOGICAL_PX, Flow, FrameKey, Point, Rect,
     RenderError, styled_ranges,
 };
-use crate::text::{Cluster, Fonts, LayoutError, Paragraph, TextLayout, TextStyle};
+use crate::text::{
+    Cluster, DeclaredFont, FontKind, Fonts, LayoutError, OfficeApp, OfficeFonts, Paragraph,
+    TextLayout, TextStyle,
+};
 use crate::{
     Boundary, CompositionId, EditTarget, Position, SelectMode, Session, TextLine, View, text,
 };
@@ -40,6 +43,27 @@ impl From<RenderError> for TypesetError {
     }
 }
 
+/// The fonts of a file in the terms of the program that made it.
+fn office_fonts(app: crate::DocumentApp, entries: Vec<crate::FontEntry>) -> OfficeFonts {
+    let app = match app {
+        crate::DocumentApp::Doc => OfficeApp::Word,
+        crate::DocumentApp::Table => OfficeApp::Excel,
+        crate::DocumentApp::Show => OfficeApp::PowerPoint,
+    };
+    let declared = entries.into_iter().map(|entry| {
+        let kind = entry.family.and_then(|family| match family {
+            1 => Some(FontKind::Serif),
+            2 => Some(FontKind::Sans),
+            3 => Some(FontKind::Fixed),
+            4 | 5 => Some(FontKind::Other),
+            _ => None,
+        });
+        let charset = entry.charset;
+        (entry.name, DeclaredFont { charset, kind })
+    });
+    OfficeFonts::new(app, declared)
+}
+
 /// The immutable layout of one editing target on a particular frame.
 #[derive(Debug)]
 pub struct Typeset {
@@ -68,6 +92,9 @@ impl Session<'_> {
             if let Some(package) = &opened.package {
                 for (family, data) in package.embedded_fonts().map_err(TypesetError::File)? {
                     fonts.add_embedded_as(&family, data.into())?;
+                }
+                if let Some(entries) = package.font_entries().map_err(TypesetError::File)? {
+                    fonts.follow_office(office_fonts(package.input().app(), entries));
                 }
             }
             Ok(())

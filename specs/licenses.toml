@@ -255,6 +255,12 @@ license = "MIT"
 shipped = false
 
 [[data]]
+files = "crates/eoc-text/tests/office_*.tsv"
+source = "ELY Office Core, fonts that Microsoft Office used for files from bench/office/font_cases.py"
+license = "MIT"
+shipped = false
+
+[[data]]
 files = "crates/eoc-render/tests/powerpoint_*.tsv"
 source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
 license = "MIT"

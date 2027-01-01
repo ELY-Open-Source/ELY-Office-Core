@@ -14,7 +14,9 @@ mod shape;
 
 pub use breaks::hard as is_hard_break;
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
-pub use fonts::{Discovery, FontEnvironment, FontId, Fonts};
+pub use fonts::{
+    DeclaredFont, Discovery, FontEnvironment, FontId, FontKind, Fonts, OfficeApp, OfficeFonts,
+};
 pub use layout::{
     Baseline, Caps, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Glyphs, InlineBox,
     Justification, LayoutError, LineBox, LineEnding, LineMetrics, Paragraph, Ruby, RubyBox, Shift,

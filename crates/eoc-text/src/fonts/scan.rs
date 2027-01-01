@@ -92,6 +92,7 @@ impl Fonts {
     /// Loads the fonts that the system offers to its programs.
     pub fn discover_system(&mut self) -> Discovery {
         let installed = system::installed();
+        self.set_substitutes(installed.substitutes);
         let mut found = self.scan(installed.roots, installed.optional);
         found.failures.extend(installed.failures);
         found.failures.sort_by(|a, b| a.0.cmp(&b.0));

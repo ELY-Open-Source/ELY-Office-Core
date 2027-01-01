@@ -1,3 +1,4 @@
+use super::FontEntry;
 use eoc_model::{Drawing, Object, Shape};
 
 use crate::Conformance::{self, Strict, Transitional};
@@ -254,5 +255,26 @@ fn opaque_or_protected_fonts_are_unsupported_and_preserved_on_save() -> Result<(
         Opc::open(&broken)?.embedded_fonts(),
         Err(Error::InvalidPackage)
     );
+    Ok(())
+}
+
+#[test]
+fn files_describe_their_fonts_in_the_numbers_of_windows() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let inner =
+            r#"<w:charset w:val="86"/><w:family w:val="roman"/><w:pitch w:val="variable"/>"#;
+        let entries = Opc::open(&docx(class, inner)?)?.font_entries()?;
+        let expected = FontEntry {
+            name: "Word Family".into(),
+            charset: Some(134),
+            family: Some(1),
+        };
+        assert_eq!(entries, [expected]);
+        // A value that is no number, and a font without any.
+        for inner in [r#"<w:charset w:val="x"/>"#, ""] {
+            let entries = Opc::open(&docx(class, inner)?)?.font_entries()?;
+            assert_eq!((entries[0].charset, entries[0].family), (None, None));
+        }
+    }
     Ok(())
 }

@@ -1,6 +1,9 @@
 mod notdef;
+mod office;
 mod scan;
 mod system;
+
+pub use office::{DeclaredFont, FontKind, OfficeApp, OfficeFonts};
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
@@ -35,6 +38,8 @@ pub struct FontEnvironment {
     faces: RegisteredFaces,
     aliases: Arc<HashMap<String, String>>,
     chart_title: Arc<str>,
+    office: Option<Arc<OfficeFonts>>,
+    substitutes: Arc<HashMap<String, String>>,
 }
 
 impl fmt::Debug for FontEnvironment {
@@ -69,6 +74,8 @@ pub struct Fonts {
     registered: OnceLock<RegisteredFaces>,
     aliases: Arc<HashMap<String, String>>,
     chart_title: Arc<str>,
+    office: Option<Arc<OfficeFonts>>,
+    substitutes: Arc<HashMap<String, String>>,
     pub(crate) cache: Arc<Store>,
     pub(crate) home: OnceLock<Scope>,
 }
@@ -223,6 +230,8 @@ impl Fonts {
             registered: self.registered.clone(),
             aliases: self.aliases.clone(),
             chart_title: self.chart_title.clone(),
+            office: self.office.clone(),
+            substitutes: self.substitutes.clone(),
             cache: Arc::default(),
             home: OnceLock::new(),
         }
@@ -240,6 +249,8 @@ impl Fonts {
             faces: faces.clone(),
             aliases: self.aliases.clone(),
             chart_title: self.chart_title.clone(),
+            office: self.office.clone(),
+            substitutes: self.substitutes.clone(),
         }
     }
 
@@ -448,6 +459,69 @@ impl Fonts {
         Ok(())
     }
 
+    /// Replaces missing fonts from now on as an Office program does.
+    pub fn follow_office(&mut self, fonts: OfficeFonts) {
+        self.office = Some(Arc::new(fonts));
+        self.faces_changed();
+    }
+
+    /// The names that the system replaces by others, in place of those known so far.
+    /// `discover_system` sets them on Windows.
+    pub fn set_substitutes(&mut self, names: impl IntoIterator<Item = (String, String)>) {
+        let keys = names
+            .into_iter()
+            .map(|(name, other)| (name_key(&name), name_key(&other)));
+        self.substitutes = Arc::new(keys.collect());
+        self.faces_changed();
+    }
+
+    /// What stands in for a family, and whether it does so although the family is installed.
+    fn stand_in(&self, key: &str) -> Option<(String, bool)> {
+        let office = self.office.as_ref()?;
+        let installed = |key: &str| self.records.values().any(|r| r.names.contains(key));
+        let mut named = self.records.values().filter(|r| r.names.contains(key));
+        let present = named.any(|r| office.finds(key, r.info.pages));
+        let substitute = self
+            .substitutes
+            .get(key)
+            .filter(|other| (!present || office.replaces_installed()) && installed(other));
+        match substitute {
+            Some(other) => Some((other.clone(), installed(key))),
+            None if present => None,
+            None => Some((name_key(office.stand_in(key)), installed(key))),
+        }
+    }
+
+    /// The faces that Office takes when the face of a text lacks characters of a script.
+    pub(crate) fn helpers(&self, font: FontId, script: [u8; 4], style: FontStyle) -> Vec<FontId> {
+        let (Some(office), Some(record)) = (&self.office, self.records.get(&font)) else {
+            return Vec::new();
+        };
+        let families = office.helpers(script, &record.names, record.info.panose);
+        let best = |family: &&str| {
+            let key = name_key(family);
+            let named = self.records.iter().filter(|(_, r)| r.names.contains(&key));
+            named
+                .min_by_key(|(id, r)| {
+                    (
+                        !id.embedded,
+                        r.info.rank(style),
+                        Reverse(r.info.revision),
+                        **id,
+                    )
+                })
+                .map(|(&id, _)| id)
+        };
+        families.iter().filter_map(best).collect()
+    }
+
+    /// Whether missing fonts and characters are replaced as an Office program does.
+    pub(crate) fn follows_office(&self) -> bool {
+        self.office.is_some()
+    }
+
+    /// Faces for `families`, each with the place of its family in the list, the best one first.
+    /// A face that stands in for a missing first family has the place after the last one.
     pub fn candidates(
         &self,
         families: &[String],
@@ -471,11 +545,25 @@ impl Fonts {
                 key
             })
             .collect();
+        let stand_in = keys.first().and_then(|key| self.stand_in(key));
         let mut matches: Vec<_> = self
             .records
             .iter()
             .filter_map(|(&id, record)| {
-                let family = keys.iter().position(|key| record.names.contains(key));
+                let replaced = stand_in.as_ref().is_some_and(|(_, present)| *present);
+                let skipped = usize::from(replaced);
+                let named = keys
+                    .iter()
+                    .skip(skipped)
+                    .position(|key| record.names.contains(key));
+                let stands_in = stand_in
+                    .as_ref()
+                    .is_some_and(|(key, _)| record.names.contains(key));
+                let family = if stands_in {
+                    Some(keys.len())
+                } else {
+                    named.map(|at| at + skipped)
+                };
                 // Of two installed versions of a font the newer one counts.
                 let age = family
                     .filter(|_| !id.embedded)
@@ -484,8 +572,11 @@ impl Fonts {
                     .then(|| (id, family, (record.info.rank(style), age)))
             })
             .collect();
-        matches
-            .sort_by_key(|(id, family, rank)| (family.unwrap_or(usize::MAX), !id.embedded, *rank));
+        matches.sort_by_key(|(id, family, rank)| {
+            // What stands in for the first family comes before the second one.
+            let place = family.map_or(usize::MAX, |at| if at == keys.len() { 0 } else { at });
+            (place, !id.embedded, *rank)
+        });
         matches
             .into_iter()
             .map(|(id, family, _)| (id, family))

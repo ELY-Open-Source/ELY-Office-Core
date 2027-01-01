@@ -2,6 +2,7 @@ use super::{
     Analysis, FontId, FontIssueKind, Fonts, InlineBox, LayoutError, Paragraph, Range, StyledRange,
     TextStyle, caps, special,
 };
+use crate::FontStyle;
 use crate::itemize::Item;
 use crate::shape::{Candidates, Request};
 use unicode_segmentation::UnicodeSegmentation;
@@ -39,22 +40,42 @@ fn matches(fonts: &Fonts, id: FontId, span: &str) -> Result<bool, LayoutError> {
 struct Choice {
     candidates: Candidates,
     named: bool,
+    style: FontStyle,
 }
 
 impl Choice {
     /// Without a named face that covers the text, `previous` goes on if it does.
+    /// After that come the faces that Office takes for the script. Office replaces only the
+    /// characters that are missing, so a `word` that no named face covers gets no common face.
     fn select(
         &self,
         fonts: &Fonts,
         text: &str,
+        script: [u8; 4],
+        word: bool,
         mut previous: Option<FontId>,
     ) -> Result<Option<(FontId, Option<FontIssueKind>)>, LayoutError> {
+        let office = fonts.follows_office();
+        let mut helpers = None;
+        let mut family = None;
         for &(mut id, name) in &*self.candidates {
+            // Office does not look for a missing character in another weight of the same family.
+            if office && name.is_some() && family.replace(name) == Some(name) {
+                continue;
+            }
+            if office && word && name.is_none() {
+                return Ok(None);
+            }
             let kept = previous.take_if(|_| name.is_none());
             if let Some(font) = kept
                 && matches(fonts, font, text)?
             {
                 id = font;
+            } else if name.is_none()
+                && helpers.is_none()
+                && let Some(font) = helpers.insert(self.helper(fonts, text, script)?)
+            {
+                id = *font;
             } else if !matches(fonts, id, text)? {
                 continue;
             }
@@ -66,6 +87,24 @@ impl Choice {
                 Some(FontIssueKind::MissingFont)
             };
             return Ok(Some((id, issue)));
+        }
+        Ok(None)
+    }
+
+    /// The face that Office takes for characters that no named face has.
+    fn helper(
+        &self,
+        fonts: &Fonts,
+        text: &str,
+        script: [u8; 4],
+    ) -> Result<Option<FontId>, LayoutError> {
+        let Some(&(primary, Some(_))) = self.candidates.first() else {
+            return Ok(None);
+        };
+        for id in fonts.helpers(primary, script, self.style) {
+            if matches(fonts, id, text)? {
+                return Ok(Some(id));
+            }
         }
         Ok(None)
     }
@@ -205,6 +244,7 @@ pub(super) fn resolve<'a>(
     let mut choice = Choice {
         candidates: Candidates::default(),
         named: false,
+        style: FontStyle::default(),
     };
     let mut active = None;
     while index < items.len() {
@@ -214,6 +254,7 @@ pub(super) fn resolve<'a>(
             choice = Choice {
                 candidates: fonts.ranked(&style.families, style.style),
                 named: !style.families.is_empty(),
+                style: style.style,
             };
             active = Some(style);
         }
@@ -250,7 +291,13 @@ pub(super) fn resolve<'a>(
         let shared = if inline_box.is_some() {
             Some((primary, None))
         } else {
-            choice.select(fonts, &caps::shown(group, style), previous)?
+            choice.select(
+                fonts,
+                &caps::shown(group, style),
+                script,
+                end - index > 1,
+                previous,
+            )?
         };
         for (at, item) in items.iter().enumerate().take(end).skip(index) {
             let (font, issue) = match shared {
@@ -259,6 +306,8 @@ pub(super) fn resolve<'a>(
                     .select(
                         fonts,
                         &caps::shown(&text[item.bytes.clone()], style),
+                        script,
+                        false,
                         previous,
                     )?
                     .unwrap_or((primary, Some(FontIssueKind::MissingGlyph))),

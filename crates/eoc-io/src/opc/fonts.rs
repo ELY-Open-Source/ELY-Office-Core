@@ -14,6 +14,15 @@ const FONT_TABLE: &str =
 const FONT: &str = "application/x-font-ttf";
 const EMPTY_KEY: &str = "00000000-0000-0000-0000-000000000000";
 
+/// What a file says about a font it names, in the numbers of Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontEntry {
+    pub name: String,
+    pub charset: Option<u8>,
+    /// 1 roman, 2 swiss, 3 modern, 4 script, 5 decorative.
+    pub family: Option<u8>,
+}
+
 fn type_of<'a>(types: Node<'a, '_>, name: &str) -> Result<&'a str> {
     declaration(types, name)?
         .attribute("ContentType")
@@ -33,6 +42,97 @@ pub(crate) fn possible(parts: &Parts, app: DocumentApp) -> Result<bool> {
 }
 
 impl<'a> Opc<'a> {
+    /// The fonts that the file describes. A value that is no number says nothing about the font.
+    pub(crate) fn font_entries(&self) -> Result<Vec<FontEntry>> {
+        match self.input.app() {
+            DocumentApp::Doc => self.word_entries(),
+            DocumentApp::Table => self.sheet_entries(),
+            DocumentApp::Show => self.slide_entries(),
+        }
+    }
+
+    fn word_entries(&self) -> Result<Vec<FontEntry>> {
+        let Some(table) = self.single_related(self.main, "fontTable")? else {
+            return Ok(Vec::new());
+        };
+        let xml = parse(self.xml(&table)?)?;
+        let w = self.class.word();
+        let value = |font: Node<'_, 'a>, tag| -> Option<String> {
+            let node = children(font).find(|n| n.has_tag_name((w, tag)))?;
+            node.attribute((w, "val")).map(str::to_owned)
+        };
+        let fonts = children(xml.root_element()).filter(|n| n.has_tag_name((w, "font")));
+        Ok(fonts
+            .filter_map(|font| {
+                Some(FontEntry {
+                    name: font.attribute((w, "name"))?.to_owned(),
+                    charset: value(font, "charset").and_then(|v| u8::from_str_radix(&v, 16).ok()),
+                    family: value(font, "family").and_then(|v| {
+                        let names = ["roman", "swiss", "modern", "script", "decorative"];
+                        let at = names.iter().position(|name| *name == v)?;
+                        Some(at as u8 + 1)
+                    }),
+                })
+            })
+            .collect())
+    }
+
+    fn sheet_entries(&self) -> Result<Vec<FontEntry>> {
+        let Some(styles) = self.single_related(self.main, "styles")? else {
+            return Ok(Vec::new());
+        };
+        let xml = parse(self.xml(&styles)?)?;
+        let s = self.class.sheet();
+        let value = |font: Node<'_, 'a>, tag| -> Option<String> {
+            let node = children(font).find(|n| n.has_tag_name((s, tag)))?;
+            node.attribute("val").map(str::to_owned)
+        };
+        let fonts = xml.descendants().filter(|n| n.has_tag_name((s, "font")));
+        Ok(fonts
+            .filter_map(|font| {
+                Some(FontEntry {
+                    name: value(font, "name")?,
+                    charset: value(font, "charset").and_then(|v| v.parse().ok()),
+                    family: value(font, "family").and_then(|v| v.parse().ok()),
+                })
+            })
+            .collect())
+    }
+
+    /// PowerPoint describes a font wherever it names it, and only the character set counts there.
+    fn slide_entries(&self) -> Result<Vec<FontEntry>> {
+        let a = self.class.drawing();
+        let mut entries: Vec<FontEntry> = Vec::new();
+        for part in self.parts.names().filter(|name| name.ends_with(".xml")) {
+            let marked = self.parts.peek(part, |bytes| {
+                bytes.windows(9).any(|window| window == b" charset=")
+            })?;
+            if !marked {
+                continue;
+            }
+            let xml = parse(self.xml(part)?)?;
+            for font in xml.descendants() {
+                let tags = ["latin", "ea", "cs", "sym", "buFont", "font"];
+                if !tags.iter().any(|&tag| font.has_tag_name((a, tag))) {
+                    continue;
+                }
+                let charset = font.attribute("charset").and_then(|v| v.parse::<i8>().ok());
+                let (Some(name), Some(charset)) = (font.attribute("typeface"), charset) else {
+                    continue;
+                };
+                let entry = FontEntry {
+                    name: name.to_owned(),
+                    charset: Some(charset.cast_unsigned()),
+                    family: None,
+                };
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
+            }
+        }
+        Ok(entries)
+    }
+
     /// Names only. PowerPoint stores the files in an encoding that is not supported.
     pub(crate) fn embedded_families(&self) -> Result<BTreeSet<String>> {
         let p = self.class.presentation();

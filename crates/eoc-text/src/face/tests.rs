@@ -16,6 +16,8 @@ fn face(style: FontStyle, axes: &[AxisRange]) -> FaceInfo {
         width: f32::from(style.width),
         oblique: None,
         revision: 0,
+        panose: [0; 10],
+        pages: 0,
         identity: None,
         word: [0, 0, 1],
     }

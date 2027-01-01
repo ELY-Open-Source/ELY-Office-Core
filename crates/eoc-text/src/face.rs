@@ -70,6 +70,10 @@ pub struct FaceInfo {
     oblique: Option<f32>,
     /// The version of the font in 65536ths, `fontRevision` of the head table.
     pub revision: i32,
+    /// The class of the design that the OS/2 table declares, zeros without one.
+    pub(crate) panose: [u8; 10],
+    /// The code pages that the OS/2 table declares, zero without one.
+    pub(crate) pages: u32,
     /// The PostScript name, which tells one face from all others but its own versions.
     pub(crate) identity: Option<String>,
     /// What Word adds to the ascent and descent of this face, and the units of its em.
@@ -243,6 +247,13 @@ impl FaceInfo {
             .table(Tag::from_bytes(b"head"))
             .and_then(|head| head.get(4..8)?.try_into().ok())
             .map_or(0, i32::from_be_bytes);
+        let os2 = face.raw_face().table(Tag::from_bytes(b"OS/2"));
+        let panose = os2
+            .and_then(|table| table.get(32..42)?.try_into().ok())
+            .unwrap_or_default();
+        let pages = os2
+            .and_then(|table| table.get(78..82)?.try_into().ok())
+            .map_or(0, u32::from_be_bytes);
         let identity = (0..records.len())
             .filter_map(|index| records.get(index))
             .filter(|record| record.name_id == name_id::POST_SCRIPT_NAME)
@@ -259,6 +270,8 @@ impl FaceInfo {
             width,
             oblique,
             revision,
+            panose,
+            pages,
             identity,
             word: {
                 let [above, below] = word_line(face);
