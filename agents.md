@@ -116,6 +116,10 @@
 - 大工作表经 `xml::blocks::Blocks` 读取。行以外的内容用 `frame()`，不对整张工作表调用 `xml::parse`。
 - 场景用 `eoc-bench replay` 逐项核对，该命令不记录耗时。Office 对照用 `bench/office` 下的脚本，只在互斥脚本下运行。
 - 发行包用 `python -B scripts/package.py build <新目录>` 生成并验证，参数与版本见 [release.toml](specs/release.toml)。改 C ABI、进程协议或恢复格式时同步该文件。
+- 整包大小用 `MAX_PACKAGE_BYTES` 检查，`MAX_EXPANDED_BYTES` 只限单个部件或单棵 XML 树。
+- 临时文件不存在不等于已删除。先核对目录标识，磁盘不在时保留提交记录。`Instance::poll` 只启动任务，退出前调 `finish_work`。
+- 文档输出遇未读入的内容返回 `OutputError::Unread`，调用方设 `PageSelection.allow_omissions` 才继续。幻灯片输出会绘制溢出的文字，发布前读取 `Output::overflowing_text` 和 `font_issues`。
+- 写出文件的功能须由 Office 打开且不提示修复，才算完成。
 
 ## 构建环境
 
