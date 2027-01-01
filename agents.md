@@ -111,6 +111,7 @@
 - 改计算或数值格式后运行 `cargo test -p eoc --test inputs`。`tests/excel` 只由 `bench/office/excel_answers.py` 更新。
 - 工作进程启动前先受限，文件经 `open_file` 借用句柄。文档的文件、保存与恢复点由 `Instance::start_keeping` 和 `Custody` 保管。结果未知时调 `settle`，不重写。宿主重启后先调 `recover_lost`。
 - 放映用 `Surface::scene` 生成观众画面，经 `Show::release` 交给 `Presenter::request`，交付时再用 `Show::admit` 核对。宿主用 `Engine::use_gpu` 登记设备。
+- 改动 `eoc-render` 的 `gpu`、`eoc-show` 或切换效果时，在有显卡的机器上运行 `cargo test -p eoc-render --features gpu` 和 `cargo test -p eoc-show --features gpu`。无显卡时测试只打印 `NOT RUN`，不算通过。
 - 取消组合只用 `split_groups`。连接线用 `attach_connector` 指定连接点，用 `resolved_connection` 查询实际连接点。Excel 版式的透视表设 `PivotLayout.report`。
 - 用 `edit::update_look` 和 `set_borders` 改填充、边框与对齐。页眉页脚所需日期、文件和文件夹由 `SheetOptions.values` 传入。无法绘制的图形查 `GridTile::undrawn` 和 `SheetPages::omissions`。
 - 大工作表经 `xml::blocks::Blocks` 读取。行以外的内容用 `frame()`，不对整张工作表调用 `xml::parse`。
