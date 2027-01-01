@@ -3,9 +3,9 @@ use std::io::{Cursor, Read, Write};
 
 use eoc::export::show::{Options, Output};
 use eoc::model::{
-    Capability, DiagnosticKind, Drawing, EditTarget, Format, FormatProperty, Impact, ModelError,
-    Object, Script, Shape, SlideLossKind, SlideResize, SlideSize, SlideThemeMode, Snapshot, Strike,
-    Underline,
+    BoxDesign, BoxFont, Capability, DiagnosticKind, Drawing, EditTarget, Format, FormatProperty,
+    Impact, ModelError, Object, Script, Shape, SlideLossKind, SlideResize, SlideSize,
+    SlideThemeMode, Snapshot, Strike, Underline,
 };
 use eoc::show::timeline::{Part, Timeline};
 use eoc::{
@@ -422,6 +422,57 @@ fn print_decks() {
 
 /// Text properties that a file format does not hold never stop a conversion, a range or a paste.
 /// Each loss has a name, and OpenDocument slides keep the second language.
+/// The Latin font of Chinese text decides only where the last line stands. A format that does not
+/// hold it must not refuse the text.
+#[test]
+fn chinese_text_with_a_latin_font_converts_and_pastes() {
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Pptx(Conformance::Transitional))
+        .unwrap();
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let page = start.model().slides()[0];
+    let edited = document
+        .edit(start.version(), |tx| {
+            let drawing = Drawing {
+                left_emu: 360_000,
+                top_emu: 360_000,
+                width_emu: 3_600_000,
+                height_emu: 720_000,
+                shape: Shape::TextBox("中文".into()),
+            };
+            let id = tx.insert_on_slide(page, drawing)?;
+            let mut design = BoxDesign::default();
+            design.properties.paragraph.format.font_family = Some("Calibri".into());
+            design.properties.paragraph.east_asian = Some(BoxFont::Named("SimSun".into()));
+            tx.set_box_design(id, design)
+        })
+        .unwrap();
+    for target in [
+        FileFormat::Odp(OdfVersion::default()),
+        FileFormat::Pptx(Conformance::Strict),
+    ] {
+        let plan = session.plan_conversion(&edited, target).unwrap();
+        plan.encode_confirmed().unwrap();
+        let host = session.create(target).unwrap();
+        let before = session.document(host).unwrap().snapshot().unwrap();
+        let place = SlidePasteTarget::Slides {
+            slides: vec![page],
+            at: 1,
+        };
+        let (pasted, _) = session
+            .paste_slides(
+                before.version(),
+                &edited,
+                &place,
+                SlideThemeMode::UseDestination,
+            )
+            .unwrap();
+        session.encode(&pasted, SaveTarget::NewFile).unwrap();
+    }
+}
+
 #[test]
 fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() {
     let mut session = Session::default();

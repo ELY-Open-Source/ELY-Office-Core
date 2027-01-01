@@ -10,6 +10,7 @@ pub(super) struct Decoder {
     pub(super) master_mapping: Option<SlideColorMap>,
     pub(super) effective_mapping: Option<SlideColorMap>,
     pub(super) fills: Arc<BTreeMap<u32, Option<SlidePaint>>>,
+    pub(super) styles: Arc<style::Styles>,
 }
 
 /// Attributes of a run that are read and written.
@@ -58,6 +59,7 @@ impl Decoder {
             master_mapping: None,
             effective_mapping: None,
             fills: Arc::default(),
+            styles: Arc::default(),
         }
     }
 
@@ -67,9 +69,15 @@ impl Decoder {
         let Some(color) = children.next() else {
             return Err(Error::InvalidXml);
         };
-        if children.next().is_some() || xml::children(color).any(|n| n.is_element()) {
+        if children.next().is_some() {
             self.complete = false;
             return Ok(None);
+        }
+        let named = ["srgbClr", "schemeClr"].contains(&color.tag_name().name());
+        if !named || xml::children(color).any(|n| n.is_element()) {
+            let paint = self.changed(parent)?.map(Fill::Solid).map(SlidePaint::Fill);
+            self.complete &= paint.is_some();
+            return Ok(paint);
         }
         let paint = match color.tag_name().name() {
             "srgbClr" => {
@@ -193,7 +201,11 @@ impl Decoder {
         self.complete &= child(props, a, "sym")?.is_none();
         self.lines(props, format);
         match self.paint(props)? {
-            Some(SlidePaint::Fill(Fill::Solid([r, g, b, _]))) => format.color_rgb = Some([r, g, b]),
+            Some(SlidePaint::Fill(Fill::Solid([r, g, b, alpha]))) => {
+                // Text is drawn opaque.
+                self.complete &= alpha == 255;
+                format.color_rgb = Some([r, g, b]);
+            }
             Some(SlidePaint::Theme(slot)) => out.theme_color = Some(slot),
             Some(_) => self.complete = false,
             None => {}

@@ -3,9 +3,9 @@ use std::sync::OnceLock;
 
 use eoc_model::{
     Alignment, BoxDesign, BoxOverflow, BoxParagraph, BoxProperties, ConnectionSite, Drawing,
-    Format, Location, Model, Object, ObjectId, PageDesign, ParagraphFlow, ResolvedParagraph, Shape,
-    SlideDesign, SlideId, SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat,
-    Theme, ThemeColor,
+    Format, Location, Model, Object, ObjectId, PageDesign, ParagraphFlow, ResolvedBox,
+    ResolvedParagraph, Shape, SlideDesign, SlideId, SlideLayout, SlideMaster, SlidePaint,
+    SlidePaper, SlideRect, Snapshot, TextFormat, Theme, ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -289,7 +289,12 @@ fn carried(model: &Model, id: ObjectId, odp: bool) -> Result<Option<BoxDesign>> 
     };
     let mut design = inherited.or(model.box_design(id)?.cloned());
     if odp && let Some(local) = &mut design {
+        let color = local.style_color.take();
         let p = &mut local.properties;
+        // ODF has no shape styles, so the text states the color itself.
+        if p.paragraph.theme_color.is_none() && p.paragraph.format.color_rgb.is_none() {
+            p.paragraph.format.color_rgb = color;
+        }
         unstated(&mut p.paragraph.flow);
         for paragraph in p.levels.values_mut().chain(local.paragraphs.values_mut()) {
             unstated(&mut paragraph.flow);
@@ -321,6 +326,7 @@ fn carry(source: &Snapshot, target: Snapshot, odp: bool) -> Result<Snapshot> {
     } else {
         slides::TEXT_INSETS.map(Some)
     };
+    design.own_fields = !odp;
     let mut boxes = Vec::new();
     for &id in source.model().order() {
         if is_text(source.model(), id)? {
@@ -619,7 +625,7 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
         )?;
         require(
             old.slide_display(source)? == new.slide_display(saved)?
-                && old.slide_fields(source)? == new.slide_fields(saved)?,
+                && fields(old, source)? == fields(new, saved)?,
         )?;
         let old_bg = old.page_design(source)?.layer.background.as_ref();
         let new_bg = new.page_design(saved)?.layer.background.as_ref();
@@ -635,6 +641,13 @@ fn navigation(old: &Model, new: &Model, pages: &BTreeMap<SlideId, SlideId>) -> R
         }
     }
     Ok(())
+}
+
+fn fields(model: &Model, page: SlideId) -> Result<Vec<(SlideRect, ResolvedBox)>> {
+    let fields = model.slide_fields(page)?.into_iter();
+    Ok(fields
+        .map(|(rect, content)| (rect, content.without_marks()))
+        .collect())
 }
 
 fn same_points(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
@@ -681,8 +694,8 @@ impl Frames<'_> {
     fn text(&self, id: ObjectId, copy: ObjectId) -> Result<()> {
         let old = self.before;
         let new = self.after;
-        let mut left = old.effective_box(id)?;
-        let mut right = new.effective_box(copy)?;
+        let mut left = old.effective_box(id)?.without_marks();
+        let mut right = new.effective_box(copy)?.without_marks();
         if self.odp {
             for paragraph in &mut left.paragraphs {
                 unstated(&mut paragraph.flow);

@@ -85,31 +85,48 @@ fn largest(runs: &[(Range<usize>, i64)], bytes: &Range<usize>, base: i64) -> i64
     }
 }
 
-/// The largest Windows ascent and descent among the faces of a line.
-fn windows_metrics(fonts: &Fonts, line: &LineBox) -> Result<Option<(i64, i64)>> {
+/// The Windows ascent and descent of a face as shares of their sum.
+fn windows_shares(fonts: &Fonts, font: FontId) -> Result<[f64; 2]> {
+    let face = Face::parse(fonts.bytes(font)?, font.index).map_err(|_| LayoutError::InvalidFont)?;
+    let (above, below) = match face.tables().os2 {
+        Some(os2) => (os2.windows_ascender(), os2.windows_descender()),
+        None => (face.ascender(), face.descender()),
+    };
+    let (above, below) = (f64::from(above).max(0.), -f64::from(below).min(0.));
+    let sum = above + below;
+    Ok(if sum > 0. {
+        [above / sum, below / sum]
+    } else {
+        [0., 0.]
+    })
+}
+
+/// The largest ascent and descent among the faces of a line, each face scaled to its type size.
+/// The mark that ends a line counts with its face and size as well.
+fn windows_metrics(
+    fonts: &Fonts,
+    line: &LineBox,
+    mark: Option<(FontId, i64)>,
+) -> Result<Option<(i64, i64)>> {
     let mut known: Vec<(FontId, [f64; 2])> = Vec::new();
     let mut found = None;
-    for cluster in line.clusters.iter().filter(|c| !c.glyphs.is_empty()) {
-        let [above, below] = match known.iter().find(|(id, _)| *id == cluster.font) {
+    let shown = line.clusters.iter().filter(|c| !c.glyphs.is_empty());
+    let mut shown = shown.map(|c| (c.font, c.size_emu)).peekable();
+    let mark = mark.filter(|_| shown.peek().is_some());
+    for (font, size) in shown.chain(mark) {
+        let [above, below] = match known.iter().find(|(id, _)| *id == font) {
             Some((_, values)) => *values,
             None => {
-                let face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
-                    .map_err(|_| LayoutError::InvalidFont)?;
-                let (above, below) = match face.tables().os2 {
-                    Some(os2) => (os2.windows_ascender(), os2.windows_descender()),
-                    None => (face.ascender(), face.descender()),
-                };
-                let em = f64::from(face.units_per_em());
-                let values = [f64::from(above) / em, -f64::from(below) / em];
-                known.push((cluster.font, values));
+                let values = windows_shares(fonts, font)?;
+                known.push((font, values));
                 values
             }
         };
         let (ascent, descent) = found.unwrap_or_default();
-        let size = cluster.size_emu as f64;
+        let size = size as f64;
         found = Some((
-            (above * size).round().max(0.).max(ascent as f64) as i64,
-            (below * size).round().max(0.).max(descent as f64) as i64,
+            ((above * size).round() as i64).max(ascent),
+            ((below * size).round() as i64).max(descent),
         ));
     }
     Ok(found)
@@ -121,6 +138,7 @@ fn single_line(
     fonts: &Fonts,
     line: &mut LineBox,
     size: i64,
+    mark: Option<(FontId, i64)>,
     [vertical, stacked]: [bool; 2],
 ) -> Result<i64> {
     if stacked {
@@ -133,7 +151,7 @@ fn single_line(
         return Ok(width);
     }
     let natural = size.checked_mul(6).ok_or(RenderError::ResourceLimit)? / 5;
-    if !vertical && let Some((ascent, descent)) = windows_metrics(fonts, line)? {
+    if !vertical && let Some((ascent, descent)) = windows_metrics(fonts, line, mark)? {
         (line.metrics.ascent, line.metrics.descent) = (ascent, descent);
     }
     let metrics = &mut line.metrics;
@@ -234,6 +252,14 @@ fn measure(
         .iter()
         .map(|span| (span.bytes.clone(), shown_size(&span.style)))
         .collect();
+    let last = ranges.last().filter(|span| span.bytes.end == text.len());
+    let mut mark = last.map_or(&style, |span| &span.style).clone();
+    let mark_size = shown_size(&mark);
+    if let Some(family) = &paragraph.mark_family {
+        mark.families.insert(0, family.clone());
+    }
+    let mark = fonts.candidates(&mark.families, mark.style);
+    let mark = mark.first().map(|&(font, _)| (font, mark_size));
     let rule = flow
         .numbering
         .as_ref()
@@ -390,7 +416,15 @@ fn measure(
         for cluster in label.iter().flat_map(|label| &label.clusters) {
             size = size.max(cluster.size_emu);
         }
-        let natural = single_line(fonts, &mut line, size, [options.vertical, options.upright])?;
+        // A line that only wraps has no mark.
+        let mark = mark.filter(|_| line.bytes.end == text.len());
+        let natural = single_line(
+            fonts,
+            &mut line,
+            size,
+            mark,
+            [options.vertical, options.upright],
+        )?;
         let height = line_height(flow.line, natural)?;
         result.push(MeasuredLine {
             bytes: line.bytes.clone(),

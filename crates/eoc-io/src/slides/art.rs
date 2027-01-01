@@ -265,7 +265,22 @@ pub(super) struct Read {
     styles: Vec<(ObjectId, DrawingStyle, SlideObjectSettings)>,
 }
 
+pub(super) fn is_text(model: &Model, id: ObjectId) -> Result<bool> {
+    Ok(matches!(
+        model.object(id)?,
+        Object::Drawing(Drawing {
+            shape: Shape::TextBox(_),
+            ..
+        })
+    ))
+}
+
 impl Read {
+    /// The object read from the shape that starts at a byte.
+    pub(super) fn members(&self) -> &BTreeMap<usize, ObjectId> {
+        &self.members
+    }
+
     pub(super) fn insert(
         &mut self,
         shape: Node<'_, '_>,

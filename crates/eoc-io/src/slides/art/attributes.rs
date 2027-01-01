@@ -8,6 +8,11 @@ use crate::{Conformance, Error, Parts, Result, slides};
 use eoc_model::{DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings};
 use roxmltree::Node;
 
+/// What follows the fill of a line.
+const LINE_TAIL: &[&str] = &[
+    "prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst",
+];
+
 fn old_id(before: &Model, after: &Model, id: ObjectId) -> Option<ObjectId> {
     if before.object(id).is_ok() {
         Some(id)
@@ -172,28 +177,29 @@ fn paint(
                         }
                         edits.replace(fill.range(), text);
                     } else {
-                        insert_before(
-                            line,
-                            a,
-                            &[
-                                "prstDash", "custDash", "round", "bevel", "miter", "headEnd",
-                                "tailEnd", "extLst",
-                            ],
-                            text,
-                            edits,
-                        )?;
+                        insert_before(line, a, LINE_TAIL, text, edits)?;
                     }
                 }
                 None => {
-                    let fill = required(line, a, "solidFill")?;
-                    edits.replace(fill.range(), format!(r#"<a:noFill xmlns:a="{a}"/>"#));
+                    let none = format!(r#"<a:noFill xmlns:a="{a}"/>"#);
+                    if let Some(fill) = child(line, a, "solidFill")? {
+                        edits.replace(fill.range(), none);
+                    } else {
+                        // The color came from the shape's style.
+                        insert_before(line, a, LINE_TAIL, none, edits)?;
+                    }
                 }
             }
-        } else if let Some(stroke) = new.stroke {
-            let text = format!(
-                r#"<a:ln xmlns:a="{a}" w="{}">{}</a:ln>"#,
-                stroke.width_emu,
-                solid(class, stroke.rgba)
+        } else {
+            let text = new.stroke.map_or_else(
+                || format!(r#"<a:ln xmlns:a="{a}"><a:noFill/></a:ln>"#),
+                |stroke| {
+                    format!(
+                        r#"<a:ln xmlns:a="{a}" w="{}">{}</a:ln>"#,
+                        stroke.width_emu,
+                        solid(class, stroke.rgba)
+                    )
+                },
             );
             insert_before(
                 props,

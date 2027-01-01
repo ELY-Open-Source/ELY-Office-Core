@@ -66,7 +66,8 @@ pub(super) fn local_fill(
             .map(|fill| child(fill, a, "schemeClr"))
             .transpose()?
             .flatten()
-            .is_some()
+            // A changed theme color is resolved with the shape's look.
+            .is_some_and(|color| color.first_element_child().is_none())
     {
         return reader.paint(props);
     }
@@ -238,7 +239,12 @@ pub(super) fn local(
         props,
         has_placeholder || desired.properties.fill.is_some(),
     )?;
-    if desired.properties.fill != previous {
+    // Without its own noFill the shape would take the fill of its style again.
+    let removed = !has_placeholder
+        && matches!(previous, Some(SlidePaint::None))
+        && desired.properties.fill.is_none()
+        && model.drawing_style(id)?.is_none_or(|s| s.fill.is_none());
+    if desired.properties.fill != previous && !removed {
         if matches!(desired.properties.fill, Some(SlidePaint::Fill(_)))
             || desired.properties.fill.is_some()
                 && model.drawing_style(id)?.is_some_and(|s| s.fill.is_some())

@@ -136,6 +136,28 @@ impl Model {
         Ok(self.entry(id)?.drawing_style.as_deref())
     }
 
+    /// Stores what a file states, also for an object that is locked or kept as it is.
+    pub fn record_drawing_style(
+        &mut self,
+        id: ObjectId,
+        style: DrawingStyle,
+    ) -> Result<(), ModelError> {
+        if !matches!(self.object(id)?, Object::Drawing(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        style.validate()?;
+        self.check_slide_rotation(id, &style)?;
+        self.keep_drawing_style(id, style)
+    }
+
+    fn keep_drawing_style(&mut self, id: ObjectId, style: DrawingStyle) -> Result<(), ModelError> {
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .drawing_style = (style != DrawingStyle::default()).then(|| Arc::new(style));
+        Ok(())
+    }
+
     pub fn set_drawing_style(
         &mut self,
         id: ObjectId,
@@ -147,11 +169,7 @@ impl Model {
         style.validate()?;
         self.check_slide_rotation(id, &style)?;
         self.check_edit_target(EditTarget::Object(id))?;
-        self.objects
-            .get_mut(&id)
-            .ok_or(ModelError::MissingObject(id))?
-            .drawing_style = (style != DrawingStyle::default()).then(|| Arc::new(style));
-        Ok(())
+        self.keep_drawing_style(id, style)
     }
 
     pub(super) fn check_graphic(

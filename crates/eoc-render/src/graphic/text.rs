@@ -413,11 +413,7 @@ fn draw_line(
                     let transform = Transform::from_row(a, c, b, d, x, y);
                     canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
                 }
-            } else if face
-                .glyph_raster_image(GlyphId(glyph.id), u16::MAX)
-                .is_some()
-                || face.glyph_svg_image(GlyphId(glyph.id)).is_some()
-            {
+            } else if colored(&face, GlyphId(glyph.id)) {
                 return Err(RenderError::UnsupportedGlyph(glyph.id));
             }
             x += glyph.x_advance as f64;
@@ -449,6 +445,18 @@ fn draw_line(
         canvas.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
     Ok(())
+}
+
+/// A glyph whose ink is a picture. A font with outlines may also hold black and white bitmaps of
+/// them for small sizes. There a glyph without an outline, such as the space, has no ink.
+fn colored(face: &Face<'_>, glyph: GlyphId) -> bool {
+    use ttf_parser::RasterImageFormat::{BitmapPremulBgra32, PNG};
+    face.glyph_svg_image(glyph).is_some()
+        || face
+            .glyph_raster_image(glyph, u16::MAX)
+            .is_some_and(|image| {
+                matches!(image.format, PNG | BitmapPremulBgra32) || face.tables().glyf.is_none()
+            })
 }
 
 /// Rasterises a glyph uncut at its place on the page and copies the part the canvas shows.

@@ -289,8 +289,8 @@ impl Copy<'_> {
         {
             return Ok(());
         }
-        let expected = self.source.effective_box(old)?;
-        if same_look(&expected, &model.effective_box(new)?) {
+        let expected = self.source.effective_box(old)?.without_marks();
+        if same_look(&expected, &model.effective_box(new)?.without_marks()) {
             return Ok(());
         }
         let themed = !model.slide_design().themes.is_empty();

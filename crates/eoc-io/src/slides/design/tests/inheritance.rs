@@ -633,8 +633,17 @@ fn header_switches_and_hidden_shapes_are_independent_and_field_style_does_not_fo
         assert!(raw.text(MASTER)?.contains(r#"u:n="4" b="0" sz="1500""#));
         assert_eq!(raw.text(LAYOUT)?, parts.text(LAYOUT)?);
         let snap = Package::open(&output)?.1.snapshot()?;
+        let page = snap.model().slides()[0];
+        // PowerPoint shows a footer only on a slide that has the placeholder itself.
+        assert!(snap.model().slide_display(page)?.show_footer);
+        assert!(snap.model().slide_fields(page)?.is_empty());
+        let snap = snap.preview_edit(|tx| {
+            let mut design = tx.model().slide_design().clone();
+            design.own_fields = false;
+            tx.set_slide_design(design)
+        })?;
         let model = snap.model();
-        let fields = model.slide_fields(model.slides()[0])?;
+        let fields = model.slide_fields(page)?;
         assert_eq!(fields.len(), 1);
         let (frame, visible) = &fields[0];
         assert_eq!(frame.left_emu, 2);

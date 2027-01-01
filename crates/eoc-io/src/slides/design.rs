@@ -33,6 +33,7 @@ mod overrides;
 pub(super) mod paper;
 mod patch;
 mod save;
+mod style;
 #[cfg(test)]
 mod tests;
 
@@ -176,13 +177,19 @@ fn text_ids(model: &Model, ids: &[ObjectId]) -> Result<Vec<ObjectId>> {
     Ok(result)
 }
 
-pub(super) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
+/// `members` names the object read from the shape that starts at a byte of each slide.
+pub(super) fn read(
+    book: &Opc<'_>,
+    model: &mut Model,
+    start: usize,
+    members: &[BTreeMap<usize, ObjectId>],
+) -> Result<()> {
     let active: Vec<_> = paths(book)?
         .into_iter()
         .skip(start)
         .take(model.slides().len())
         .collect();
-    if active.len() != model.slides().len() {
+    if active.len() != model.slides().len() || active.len() != members.len() {
         return Err(Error::InvalidSlideIndex);
     }
     let mut catalog = catalog::Catalog::load(book, &active)?;
@@ -256,6 +263,13 @@ pub(super) fn read(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()
             model.record_text_formats(id, &formats)?;
             model.record_box_design(id, design)?;
         }
+        style::apply(
+            model,
+            &decoder,
+            path,
+            tree(&doc, p, "sld")?,
+            &members[index],
+        )?;
     }
     Ok(())
 }

@@ -65,6 +65,7 @@ fn source(rgb: [u8; 3]) -> SlideDesign {
         masters: BTreeMap::from([("1".into(), master)]),
         layouts: BTreeMap::from([("1".into(), layout)]),
         defaults,
+        own_fields: false,
     }
 }
 

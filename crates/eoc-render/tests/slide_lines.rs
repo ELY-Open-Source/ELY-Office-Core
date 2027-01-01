@@ -3,14 +3,15 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use eoc_model::{
-    BoxDesign, BoxFit, BoxFont, BoxLayout, Drawing, Format, LineSpacing, Model, Shape, Strike,
-    TextFormat, Underline,
+    BoxDesign, BoxFit, BoxFont, BoxLayout, BoxThemeRun, Drawing, Format, LineSpacing, Model, Shape,
+    Strike, TextFormat, Underline,
 };
 use eoc_render::{EMU_PER_PT, LineRules, SlideTextLine, layout_slide_text, text_rules};
 use eoc_text::Fonts;
 
 const ANSWERS: &str = include_str!("powerpoint_lines.tsv");
 const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+const HANS: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf");
 const SIZE: i64 = 40 * EMU_PER_PT;
 
 fn rows(kinds: &[&str]) -> Vec<Vec<&'static str>> {
@@ -43,7 +44,11 @@ fn embed(data: Vec<u8>) -> Fonts {
 
 /// The test font, which has 1000 units per em, with other Windows metrics.
 fn metrics(ascent: u16, descent: u16) -> Vec<u8> {
-    let mut data = FONT.to_vec();
+    windows(FONT, ascent, descent)
+}
+
+fn windows(font: &[u8], ascent: u16, descent: u16) -> Vec<u8> {
+    let mut data = font.to_vec();
     let start = table(&data, b"OS/2");
     put(&mut data, start + 74, ascent);
     put(&mut data, start + 76, descent);
@@ -124,6 +129,77 @@ fn line_heights_and_baselines_match_powerpoint_for_every_measured_font_and_spaci
         let baseline = result.lines[0].payload.line.ascent as f64 / SIZE as f64;
         let measured = number(3) + number(6) / 1_000.;
         assert!((baseline - measured).abs() < 0.007, "{row:?} {baseline}");
+    }
+}
+
+/// Every face counts by the shares of its ascent and descent. The mark at the end of a line has the
+/// Latin font and the size of the text before it, and a line that only wraps has none.
+#[test]
+fn lines_of_several_fonts_have_the_baselines_of_powerpoint() {
+    let known = rows(&["font"]);
+    let rows = rows(&["mixed"]);
+    assert_eq!(rows.len(), 23);
+    for row in rows {
+        let mut fonts = Fonts::default();
+        let (mut text, mut runs, mut largest) = (String::new(), Vec::new(), 0);
+        for part in row[1].split(" + ") {
+            let (rest, letters) = part.rsplit_once(' ').unwrap();
+            let (names, size) = rest.rsplit_once(' ').unwrap();
+            let (latin, asian) = names.split_once('/').unwrap();
+            let size: u32 = size.parse().unwrap();
+            // The east asian font is a second file under its own name.
+            let asian_name = format!("{asian} ea");
+            for (font, name, data) in [(latin, latin, FONT), (asian, &*asian_name, HANS)] {
+                let row = known.iter().find(|row| row[1] == font).unwrap();
+                let data = windows(data, row[4].parse().unwrap(), row[5].parse().unwrap());
+                fonts.add_embedded_as(name, data.into()).unwrap();
+            }
+            let start = text.len();
+            let wrapped = row[2] == "wrapped";
+            let count = if wrapped { 60 } else { 2 };
+            text += &match letters {
+                "han" => "汉".repeat(count),
+                _ if wrapped => "AA ".repeat(count),
+                _ => "A".repeat(count),
+            };
+            runs.push((start..text.len(), latin, asian_name, size));
+            largest = largest.max(size);
+        }
+        let mut model = Model::default();
+        let page = model.begin_slide().unwrap();
+        let drawing = Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 9_144_000,
+            height_emu: 6_858_000,
+            shape: Shape::TextBox(text),
+        };
+        let id = model.insert_on_slide(page, drawing).unwrap();
+        let mut design = BoxDesign::default();
+        for (bytes, latin, asian, size) in runs {
+            let format = Format {
+                font_family: Some(latin.into()),
+                font_size_hundredths_pt: NonZeroU32::new(size * 100),
+                ..Format::default()
+            };
+            model.set_text_format(id, bytes.clone(), format).unwrap();
+            design.theme_runs.push(BoxThemeRun {
+                bytes,
+                font: None,
+                east_asian: Some(BoxFont::Named(asian)),
+                complex: None,
+                color: None,
+            });
+        }
+        model.set_box_design(id, design).unwrap();
+        let result = layout_slide_text(&mut fonts, &model.effective_box(id).unwrap()).unwrap();
+        assert_eq!(result.lines.len() > 1, row[2] == "wrapped", "{row:?}");
+        let size = (i64::from(largest) * EMU_PER_PT) as f64;
+        let line = &result.lines[0];
+        assert!((line.height as f64 / size - 1.2).abs() < 1e-4, "{row:?}");
+        let baseline = line.payload.line.ascent as f64 / size;
+        let measured: f64 = row[4].parse().unwrap();
+        assert!((baseline - measured).abs() < 0.003, "{row:?} {baseline}");
     }
 }
 

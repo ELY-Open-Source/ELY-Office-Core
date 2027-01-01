@@ -3,6 +3,7 @@ use crate::{DocumentApp, Package};
 use eoc_model::{EditTarget, ModelError};
 
 mod inheritance;
+mod style;
 mod themes;
 
 const MASTER: &str = "ppt/slideMasters/slideMaster1.xml";

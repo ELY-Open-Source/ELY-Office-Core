@@ -24,6 +24,9 @@ pub struct SlideDesign {
     pub masters: BTreeMap<String, SlideMaster>,
     pub layouts: BTreeMap<String, SlideLayout>,
     pub defaults: SlideLayer,
+    /// PresentationML: a slide shows a date, footer or number only in a placeholder of its own.
+    /// In OpenDocument the master page supplies them.
+    pub own_fields: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,6 +153,8 @@ pub struct BoxDesign {
     /// LF-delimited segments continuing the preceding paragraph after a manual break.
     pub soft_breaks: BTreeSet<u32>,
     pub theme_runs: Vec<BoxThemeRun>,
+    /// Color that the style of the shape supplies, below everything its text states.
+    pub style_color: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +269,8 @@ pub struct ResolvedParagraph {
     pub format: Format,
     /// Effective run formats relative to this paragraph.
     pub formats: Vec<TextFormat>,
+    /// The Latin family of the last run, which the mark at the end has whatever the script before it.
+    pub mark_family: Option<String>,
     pub alignment: Alignment,
     pub flow: ParagraphFlow,
     pub level: u8,
@@ -292,6 +299,15 @@ pub struct ResolvedBox {
 impl ResolvedBox {
     pub fn text(&self) -> &str {
         crate::diagnostics::text(&self.source).unwrap_or_default()
+    }
+
+    /// For comparisons across files. A format may not keep the Latin family of text without Latin
+    /// letters, and only the baseline of its last line depends on that.
+    pub fn without_marks(mut self) -> Self {
+        for paragraph in &mut self.paragraphs {
+            paragraph.mark_family = None;
+        }
+        self
     }
 }
 
@@ -373,6 +389,12 @@ impl Model {
         if self.box_design(id)?.is_some() {
             return Err(ModelError::InvalidLocation);
         }
+        self.assign_box_design(id, design)
+    }
+
+    pub fn record_style_color(&mut self, id: ObjectId, color: [u8; 3]) -> Result<(), ModelError> {
+        let mut design = self.box_design(id)?.cloned().unwrap_or_default();
+        design.style_color = Some(color);
         self.assign_box_design(id, design)
     }
 

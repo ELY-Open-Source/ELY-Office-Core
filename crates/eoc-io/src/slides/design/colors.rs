@@ -125,6 +125,7 @@ impl Decoder {
             }
         }
         self.fills = Arc::new(fills);
+        self.styles = Arc::new(style::Styles::read(root, self.class)?);
         Ok(())
     }
 
@@ -136,8 +137,9 @@ impl Decoder {
                 Some(None) => self.color(node),
                 Some(Some(paint)) => Ok(Some(paint.clone())),
                 None => {
-                    self.complete = false;
-                    Ok(None)
+                    let paint = self.listed(index, node)?;
+                    self.complete &= paint.is_some();
+                    Ok(paint)
                 }
             },
         }

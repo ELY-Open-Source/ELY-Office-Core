@@ -593,11 +593,13 @@ impl Model {
             .bound(Some(design))
             .ok_or(ModelError::InvalidLocation)?
             .kind;
-        let value = if design.edit_prompt || !self.slide_display(page)?.visible(role) {
+        // In PresentationML a placeholder on the slide shows whatever the master switches off.
+        let own = self.slide_design().own_fields;
+        let value = if design.edit_prompt || !own && !self.slide_display(page)?.visible(role) {
             String::new()
         } else if role == PlaceholderKind::SlideNumber {
             self.slide_number(page)?.to_string()
-        } else if role.is_slide_field() && content.text().is_empty() {
+        } else if !own && role.is_slide_field() && content.text().is_empty() {
             self.slide_field(page, role)?.unwrap_or_default().to_owned()
         } else {
             return Ok(content);
@@ -635,6 +637,9 @@ impl Model {
         objects: impl IntoIterator<Item = ObjectId>,
     ) -> Result<BTreeMap<Placeholder, SlideField<'_>>> {
         let display = self.slide_display(page)?;
+        if self.slide_design().own_fields {
+            return Ok(BTreeMap::new());
+        }
         let chain = self.slide_chain(page)?;
         let mut fields = BTreeMap::new();
         for layer in chain.layers() {
@@ -752,6 +757,15 @@ impl Model {
         };
         let chain = self.slide_chain(page)?;
         let mut layers = chain.properties(design);
+        let supplied = design.and_then(|d| d.style_color).map(|rgb| {
+            let mut layer = BoxProperties::default();
+            layer.paragraph.format.color_rgb = Some(rgb);
+            layer
+        });
+        if let Some(layer) = &supplied {
+            // The last layer is what the box states itself.
+            layers.insert(layers.len() - 1, layer);
+        }
         let theme = chain.mapped_theme();
         let role = chain.bound(design).map(|p| p.kind.master_kind());
         let mut style = id

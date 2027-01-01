@@ -74,3 +74,27 @@ fit	32	70	22
 fit	32	77.5	25
 fit	32	85	27
 fit	32	92.5	30
+# mixed: runs as latin/east asian font, size and letters; whether the line ends with a mark or only wraps; line height and baseline over the largest size (PDF, +-0.003)
+mixed	Arial/Arial 40 latin + Arial/Arial 20 latin	ended	1.2	0.9731
+mixed	Calibri/Calibri 40 latin + Arial/Arial 36 latin	ended	1.2	0.9371
+mixed	Calibri/SimSun 40 latin + Calibri/SimSun 20 han	ended	1.2	0.9371
+mixed	Calibri/SimSun 20 latin + Calibri/SimSun 40 han	ended	1.2	0.9551
+mixed	Calibri/SimSun 40 latin + Calibri/SimSun 40 han	ended	1.2	0.9551
+mixed	Calibri/SimSun 40 han	ended	1.2	0.9551
+mixed	SimSun/SimSun 40 han + Calibri/Calibri 20 latin	ended	1.2	1.0331
+mixed	SimSun/SimSun 20 han + Calibri/Calibri 40 latin	ended	1.2	0.9371
+mixed	Times New Roman/SimSun 40 han + Times New Roman/SimSun 20 latin	ended	1.2	1.0331
+mixed	Arial/Microsoft YaHei 20 han + Arial/Microsoft YaHei 40 latin	ended	1.2	0.9731
+mixed	Segoe UI/SimSun 36 han + Calibri/DengXian 40 latin	ended	1.2	0.9371
+mixed	SimSun/SimSun 40 latin + Microsoft YaHei/Microsoft YaHei 40 latin	ended	1.2	0.9761
+mixed	SimSun/SimSun 30 latin + Microsoft YaHei/Microsoft YaHei 40 latin	ended	1.2	0.9641
+mixed	Calibri/SimSun 40 latin	ended	1.2	0.9366
+mixed	Calibri/SimSun 40 han	ended	1.2	0.9546
+mixed	Calibri/DengXian 40 latin	ended	1.2	0.9366
+mixed	Calibri/DengXian 40 han	ended	1.2	0.9336
+mixed	Arial/Microsoft YaHei 40 latin	ended	1.2	0.9726
+mixed	Arial/Microsoft YaHei 40 han	ended	1.2	0.9636
+mixed	Times New Roman/SimSun 40 latin	ended	1.2	0.9666
+mixed	Times New Roman/SimSun 40 han	ended	1.2	0.9786
+mixed	Calibri/SimSun 40 han	wrapped	1.2	1.0326
+mixed	Calibri/SimSun 40 latin	wrapped	1.2	0.9366

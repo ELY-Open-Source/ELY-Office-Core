@@ -391,6 +391,7 @@ pub(crate) fn read(
     let mut layouts = BTreeMap::new();
     let mut masters = BTreeSet::new();
     let mut images = BTreeMap::new();
+    let mut members = Vec::new();
     for path in paths.iter().take(range.end).skip(range.start) {
         let xml = parse(book.xml(path)?)?;
         let slide = tree(&xml, p, "sld")?;
@@ -479,6 +480,7 @@ pub(crate) fn read(
             graphics.record(shape, book.class, model, Some(id))?;
             checks.push((shape, Some(id)));
         }
+        members.push(graphics.members().clone());
         graphics.finish(model)?;
         for (id, bytes) in protected {
             model.report_kept_text(Location::Source {
@@ -510,7 +512,7 @@ pub(crate) fn read(
             }
         }
     }
-    design::read(book, model, range.start)?;
+    design::read(book, model, range.start, &members)?;
     Ok(total)
 }
 

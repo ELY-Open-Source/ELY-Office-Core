@@ -80,6 +80,7 @@ pub(super) fn read(
     }
     if value.formats {
         reader.fills = Arc::default();
+        reader.styles = Arc::default();
     }
     Ok(Some(value))
 }

@@ -123,7 +123,10 @@ pub(super) fn layer(root: Node<'_, '_>, reader: &mut Decoder) -> Result<SlideLay
 impl Catalog {
     pub fn load(book: &Opc<'_>, active: &[String]) -> Result<Self> {
         let mut result = Self {
-            design: SlideDesign::default(),
+            design: SlideDesign {
+                own_fields: true,
+                ..Default::default()
+            },
             readers: BTreeMap::new(),
             incomplete: BTreeSet::new(),
         };

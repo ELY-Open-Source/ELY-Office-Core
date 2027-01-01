@@ -14,9 +14,10 @@ fn runs(
     mut symbolic: &[BoxThemeRun],
     theme: Option<&Theme>,
     inherited: Faces<'_>,
-) -> Result<Vec<TextFormat>, ModelError> {
+) -> Result<(Vec<TextFormat>, Option<String>), ModelError> {
     let bytes = &paragraph.bytes;
     let mut result = Vec::new();
+    let mut mark = paragraph.format.font_family.clone();
     let mut cursor = bytes.start;
     while cursor < bytes.end {
         let mut value = paragraph.format.clone();
@@ -58,6 +59,7 @@ fn runs(
         let range = cursor - bytes.start..end - bytes.start;
         let segment = text.get(range.clone()).ok_or(ModelError::InvalidLocation)?;
         faces.append(&mut result, range, segment, &value);
+        mark = value.font_family;
         if direct.first().is_some_and(|r| r.bytes.end == end) {
             direct = &direct[1..];
         }
@@ -66,7 +68,7 @@ fn runs(
         }
         cursor = end;
     }
-    Ok(result)
+    Ok((result, mark))
 }
 
 impl BoxParagraph {
@@ -134,6 +136,7 @@ pub(super) fn resolve(
             bytes: start..end,
             format: base.clone(),
             formats: Vec::new(),
+            mark_family: None,
             alignment: Alignment::Start,
             flow: ParagraphFlow::default(),
             level,
@@ -168,7 +171,8 @@ pub(super) fn resolve(
         while symbolic.first().is_some_and(|run| run.bytes.end <= start) {
             symbolic = &symbolic[1..];
         }
-        resolved.formats = runs(&resolved, paragraph, direct, symbolic, theme, faces)?;
+        (resolved.formats, resolved.mark_family) =
+            runs(&resolved, paragraph, direct, symbolic, theme, faces)?;
         paragraphs.push(resolved);
         start = end + 1;
     }
