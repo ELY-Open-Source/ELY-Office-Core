@@ -297,6 +297,11 @@ fn emphasis(format: &Format) -> Format {
         script: format.script,
         color_rgb: format.color_rgb,
         highlight_rgb: format.highlight_rgb,
+        underline: format.underline,
+        strike: format.strike,
+        caps: format.caps,
+        small_caps: format.small_caps,
+        baseline: format.baseline,
         ..Format::default()
     }
 }

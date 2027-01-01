@@ -162,10 +162,13 @@ impl Look {
             [rect.width_emu, rect.height_emu] = size;
         }
         let style = &content.style;
-        let effects = content
-            .paragraphs
-            .iter()
-            .any(|p| p.formats.iter().any(|f| f.format.highlight_rgb.is_some()));
+        let effects = content.paragraphs.iter().any(|p| {
+            p.formats.iter().any(|f| {
+                f.format.highlight_rgb.is_some()
+                    || f.format.underline.is_some()
+                    || f.format.strike.is_some()
+            })
+        });
         let mut look = Self::plain(rect, Body::Rectangle);
         look.content = size.map(|v| v as f64);
         look.fill = style.fill.clone().unwrap_or(CLEAR);

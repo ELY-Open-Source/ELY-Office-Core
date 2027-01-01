@@ -114,24 +114,13 @@ impl Transform {
     }
 
     /// Where content of the given resting area can appear.
-    /// Only a mask ends at the bounds, as text and members may overhang them.
+    /// Text and members may overhang the bounds of their object.
     fn extent(&self, mut area: Rect, viewport: Viewport) -> Result<Option<DeviceRect>> {
         for Layered { pose, bounds: b } in self.poses.iter().rev() {
-            let rect = Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
+            Rect::from_emu(b.left_emu, b.top_emu, b.width_emu, b.height_emu)
                 .map_err(|_| Error::InvalidGeometry)?;
             if pose.hidden() {
                 return Ok(None);
-            }
-            if pose.mask.is_some() {
-                area = Rect {
-                    left: area.left.max(rect.left),
-                    top: area.top.max(rect.top),
-                    right: area.right.min(rect.right),
-                    bottom: area.bottom.min(rect.bottom),
-                };
-                if area.left >= area.right || area.top >= area.bottom {
-                    return Ok(None);
-                }
             }
             let corners = [
                 [area.left, area.top],

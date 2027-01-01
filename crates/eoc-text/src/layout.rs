@@ -1,4 +1,5 @@
 mod adjust;
+mod caps;
 mod compose;
 mod leaders;
 mod resolve;
@@ -41,8 +42,27 @@ pub struct Feature {
 pub enum Baseline {
     #[default]
     Normal,
+    /// Placed by `TextStyle::scripts`, or by the metrics of the font without it.
     Super,
     Sub,
+    Shifted(Shift),
+}
+
+/// Size and rise of raised or lowered text, in 1/100000 of the type size around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shift {
+    pub size: u32,
+    pub rise: i32,
+}
+
+/// How letters appear. The text and its positions stay as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Caps {
+    #[default]
+    Plain,
+    All,
+    /// Small letters become capitals of 4/5 of the size, as in Word and PowerPoint.
+    Small,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +71,9 @@ pub struct TextStyle {
     pub style: FontStyle,
     pub size_emu: i64,
     pub baseline: Baseline,
+    /// What superscript and subscript mean to the application, in this order.
+    pub scripts: Option<[Shift; 2]>,
+    pub caps: Caps,
     /// Additional advance after a character. This does not stretch its outline.
     pub spacing_emu: i64,
     /// Geometric horizontal scaling after selecting the font and its width axis.
@@ -72,6 +95,8 @@ impl Default for TextStyle {
             style: FontStyle::default(),
             size_emu: 152_400,
             baseline: Baseline::Normal,
+            scripts: None,
+            caps: Caps::Plain,
             spacing_emu: 0,
             width_percent: 100,
             rise_emu: 0,
@@ -298,6 +323,12 @@ pub struct Cluster {
     /// An inline object records the surrounding style's primary face and has no glyphs.
     pub font: FontId,
     pub printer_fallback: bool,
+    /// Height of its baseline above that of the line, by superscript, subscript or a stated rise.
+    pub rise_emu: i64,
+    /// Type size before superscript, subscript or small capitals made it smaller.
+    pub plain_size_emu: i64,
+    /// Drawn as a small capital.
+    pub small: bool,
     /// Effective vertical em after script adjustments, or an inline object's height.
     pub size_emu: i64,
     /// Effective horizontal em before sideways rotation, or an inline object's advance.

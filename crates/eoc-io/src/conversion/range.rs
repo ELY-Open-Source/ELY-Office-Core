@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, held};
 use eoc_model::{
-    CommentTarget, DiagnosticKind, MediaSource, MediaTrack, Model, ModelError, Object, ObjectId,
-    Shape, ShowAction, SlideId, SlideRect, SlideSettings, SlideTransition, Snapshot,
-    TransitionEffect, TransitionSound,
+    CommentTarget, DiagnosticKind, FormatProperty, MediaSource, MediaTrack, Model, ModelError,
+    Object, ObjectId, Shape, ShowAction, SlideId, SlideRect, SlideSettings, SlideTransition,
+    Snapshot, TransitionEffect, TransitionSound,
 };
 
 use super::presentation;
@@ -67,6 +67,11 @@ pub enum SlideOmission {
     Sections,
     CustomShows,
     ShowSetup,
+    /// A text property that the target format does not hold, stated by the object or by the design.
+    TextProperty {
+        object: Option<ObjectId>,
+        property: FormatProperty,
+    },
 }
 
 pub struct SlideRange<'a> {
@@ -439,9 +444,20 @@ impl Package {
         target: FileFormat,
         slides: Vec<SlideId>,
         options: SlideRangeOptions,
-        omitted: Vec<SlideOmission>,
+        mut omitted: Vec<SlideOmission>,
         widened: bool,
     ) -> Result<SlideRange<'_>> {
+        if let Some((held, losses)) = held::project(snapshot, target)? {
+            for (object, property) in losses {
+                let page = object
+                    .map(|id| held.model().slide_of(id))
+                    .transpose()?
+                    .flatten();
+                if object.is_none() || page.is_some_and(|page| slides.contains(&page)) {
+                    omitted.push(SlideOmission::TextProperty { object, property });
+                }
+            }
+        }
         let deps = dependencies(snapshot.model(), &slides, target, options)?;
         let (accepted, dependencies): (Vec<_>, Vec<_>) = deps
             .into_iter()
@@ -742,6 +758,10 @@ impl SlideRange<'_> {
 
     fn write(&self, source: &Snapshot, comments: bool) -> Result<Vec<u8>> {
         let filtered = self.selected(source, comments)?;
+        let filtered = match held::project(&filtered, self.target)? {
+            Some((held, _)) => held,
+            None => filtered,
+        };
         let model = filtered.model();
         let out = presentation::build(&filtered, self.target)?;
         let bytes = out.encode()?;

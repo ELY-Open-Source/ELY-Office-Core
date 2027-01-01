@@ -7,7 +7,7 @@ use crate::{
 
 use super::{Revision, RevisionId, RevisionKind, install, metadata, overlaps, paragraph};
 
-fn copy_formats(
+pub(super) fn copy_formats(
     result: &mut Vec<TextFormat>,
     formats: &[TextFormat],
     source: Range<usize>,
@@ -34,6 +34,26 @@ fn selected_formats(
     Ok(result)
 }
 
+/// Puts saved runs in place of the formats that text of this length has in the patched ranges.
+pub(super) fn patched(
+    old: &[TextFormat],
+    len: usize,
+    patches: &[(Range<usize>, &[TextFormat])],
+) -> Result<Vec<TextFormat>, ModelError> {
+    let mut cursor = 0;
+    let mut restored = Vec::new();
+    for (range, saved) in patches {
+        if range.start < cursor || range.end > len {
+            return Err(ModelError::InvalidLocation);
+        }
+        copy_formats(&mut restored, old, cursor..range.start, cursor);
+        copy_formats(&mut restored, saved, 0..range.len(), range.start);
+        cursor = range.end;
+    }
+    copy_formats(&mut restored, old, cursor..len, cursor);
+    Ok(restored)
+}
+
 // Replace the exact saved runs, including gaps and imported splits inside graphemes.
 pub(super) fn restore_formats(
     tx: &mut Transaction<'_>,
@@ -47,19 +67,13 @@ pub(super) fn restore_formats(
     model.check_edit_target(EditTarget::Object(id))?;
     let props = model.paragraph_properties(id)?;
     let text = paragraph(model, id)?;
-    let old = model.text_formats(id)?;
-    let mut cursor = 0;
-    let mut restored = Vec::new();
-    for (range, saved) in patches {
-        if range.start < cursor || text.get(range.clone()).is_none() {
+    for (range, _) in patches {
+        if text.get(range.clone()).is_none() {
             return Err(ModelError::InvalidLocation);
         }
         props.check_content(id, range)?;
-        copy_formats(&mut restored, old, cursor..range.start, cursor);
-        copy_formats(&mut restored, saved, 0..range.len(), range.start);
-        cursor = range.end;
     }
-    copy_formats(&mut restored, old, cursor..text.len(), cursor);
+    let restored = patched(model.text_formats(id)?, text.len(), patches)?;
     tx.0.objects
         .get_mut(&id)
         .ok_or(ModelError::MissingObject(id))?
@@ -79,7 +93,10 @@ fn check_removal(
     let revisions = model.revisions(id)?;
     let hidden = |at| {
         let first = revisions.partition_point(|r| r.bytes.start < at);
-        revisions.get(first).is_some_and(|r| r.bytes == (at..at))
+        revisions[first..]
+            .iter()
+            .take_while(|r| r.bytes == (at..at))
+            .any(|r| r.kind.removed_text().is_some())
     };
     let affected = |range: &Range<usize>| {
         overlaps(bytes, range) || bytes.start == 0 && bytes.end == range.start
@@ -110,9 +127,11 @@ fn check_removal(
 }
 
 fn position(model: &Model, id: ObjectId, byte: usize) -> Result<usize, ModelError> {
-    Ok(model
-        .revisions(id)?
-        .partition_point(|r| r.bytes.end <= byte))
+    let revisions = model.revisions(id)?;
+    let next = revisions
+        .iter()
+        .position(|r| r.bytes.end > byte || r.only_mark());
+    Ok(next.unwrap_or(revisions.len()))
 }
 
 fn insert(
@@ -223,7 +242,7 @@ impl Document {
                     bytes,
                     author: author.to_owned(),
                     created_unix_ms,
-                    kind: RevisionKind::Formatting { previous },
+                    kind: RevisionKind::formatting(previous),
                 },
             )
         })

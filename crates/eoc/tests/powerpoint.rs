@@ -3,11 +3,15 @@ use std::io::{Cursor, Read, Write};
 
 use eoc::export::show::{Options, Output};
 use eoc::model::{
-    Capability, DiagnosticKind, Drawing, Impact, ModelError, Object, Shape, SlideResize, SlideSize,
-    Snapshot,
+    Capability, DiagnosticKind, Drawing, EditTarget, Format, FormatProperty, Impact, ModelError,
+    Object, Script, Shape, SlideLossKind, SlideResize, SlideSize, SlideThemeMode, Snapshot, Strike,
+    Underline,
 };
 use eoc::show::timeline::{Part, Timeline};
-use eoc::{Conformance, FileFormat, SaveTarget, Session};
+use eoc::{
+    Conformance, ConversionSubject, FileFormat, Layout, OdfVersion, Position, SaveTarget,
+    SelectMode, Session, SlideOmission, SlidePasteTarget,
+};
 use zip::{ZipArchive, write::SimpleFileOptions};
 
 #[path = "powerpoint/decks.rs"]
@@ -222,13 +226,13 @@ fn unstated_insets_have_the_size_of_powerpoint_and_follow_a_resized_slide() {
     }
 }
 
-/// PowerPoint writes a second language on almost every run, which EOC keeps without reading it.
+/// PowerPoint writes settings such as kumimoji that EOC keeps without reading them.
 /// Such text is drawn and exported, its source stays as it is, and a lossy rewrite is refused.
 #[test]
 fn text_with_unread_settings_is_exported_and_kept() {
     let bytes = rewrite(decks::text(), |name, text| {
         if name.starts_with("ppt/slides/slide") {
-            let run = r#"<a:r><a:rPr lang="en-US" altLang="zh-CN"/><a:t>"#;
+            let run = r#"<a:r><a:rPr lang="en-US" dirty="0" kumimoji="1"/><a:t>"#;
             text.replace("<a:r><a:t>", run)
         } else {
             text
@@ -259,7 +263,7 @@ fn text_with_unread_settings_is_exported_and_kept() {
     let output = Output::new(&state, model.slides(), &mut fonts, &Options::default()).unwrap();
     assert_eq!(output.pages().len(), model.slides().len());
     assert!(!output.pdf(&mut || false).unwrap().is_empty());
-    assert_eq!(output.unread().collect::<Vec<_>>(), kept);
+    assert_eq!(output.unfinished().collect::<Vec<_>>(), kept);
     let refused = state.preview_edit(|tx| {
         let Object::Drawing(mut drawing) = tx.model().object(text)?.clone() else {
             return Err(ModelError::InvalidLocation);
@@ -299,6 +303,106 @@ fn rewrite(bytes: Vec<u8>, mut change: impl FnMut(&str, String) -> String) -> Ve
     out.finish().unwrap().into_inner()
 }
 
+/// Underline, strike, capitals, rise and second language are read, inherited, drawn and written.
+#[test]
+fn lines_capitals_and_raised_text_survive_an_edit_and_are_drawn() {
+    let old = r#"<a:r><a:rPr b="1"></a:rPr><a:t>"#;
+    let new = r#"<a:r><a:rPr u="wavyHeavy" strike="dblStrike" cap="small" baseline="-25000" altLang="zh-CN"/><a:t>"#;
+    let bytes = rewrite(decks::text(), |name, text| {
+        if name == "ppt/slides/slide4.xml" {
+            assert_eq!(text.matches(old).count(), 1);
+            text.replace(old, new)
+        } else {
+            text
+        }
+    });
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let document = session.document(id).unwrap();
+    let state = document.snapshot().unwrap();
+    let page = state.model().slides()[3];
+    let text = state.model().slide_layers(page).unwrap()[0].id;
+    let expected = Format {
+        underline: Some(Underline::WavyHeavy),
+        strike: Some(Strike::Double),
+        caps: Some(false),
+        small_caps: Some(true),
+        baseline: Some(-25_000),
+        alt_language: Some("zh-CN".into()),
+        ..Format::default()
+    };
+    assert_eq!(
+        state.model().text_formats(text).unwrap()[0].format,
+        expected
+    );
+    assert_eq!(
+        state.model().capability(text).unwrap(),
+        Capability::Editable
+    );
+    // A new format for the last word rewrites the body, and the first run keeps its own.
+    let length = match state.model().object(text).unwrap() {
+        Object::Drawing(Drawing {
+            shape: Shape::TextBox(text),
+            ..
+        }) => text.len(),
+        _ => unreachable!(),
+    };
+    let edited = document
+        .edit(state.version(), |tx| {
+            let italic = Format {
+                italic: Some(true),
+                underline: Some(Underline::None),
+                ..Format::default()
+            };
+            tx.set_text_format(text, length - 3..length, italic)
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let id = session.open_bytes(&saved).unwrap();
+    let again = session.document(id).unwrap().snapshot().unwrap();
+    let model = again.model();
+    let text = model.slide_layers(model.slides()[3]).unwrap()[0].id;
+    let formats = model.text_formats(text).unwrap();
+    assert_eq!(formats[0].format, expected);
+    assert_eq!(
+        formats.last().unwrap().format.underline,
+        Some(Underline::None)
+    );
+
+    let mut fonts = eoc::text::Fonts::default();
+    let latin = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf").as_slice();
+    let hans = include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf").as_slice();
+    for data in [latin, hans] {
+        fonts.add_embedded(data.into()).unwrap();
+    }
+    // The same page without the lines differs from the page with them, in the PDF as well.
+    let plain = again
+        .preview_edit(|tx| {
+            for run in tx.model().text_formats(text)?.to_vec() {
+                let bare = Format {
+                    underline: Some(Underline::None),
+                    strike: Some(Strike::None),
+                    ..Format::default()
+                };
+                tx.set_text_format(text, run.bytes, bare)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut drawn = |state: &Snapshot| {
+        let pages = [state.model().slides()[3]];
+        let mut output = Output::new(state, &pages, &mut fonts, &Options::default()).unwrap();
+        let pdf = output.pdf(&mut || false).unwrap();
+        let image = output.image(0, 96, [255; 4], &mut || false).unwrap();
+        (image.rgba.to_vec(), pdf.len())
+    };
+    let (with, without) = (drawn(&again), drawn(&plain));
+    assert!(with.0.len() == without.0.len() && with.0 != without.0);
+    let dark = |pixels: &[u8]| pixels.iter().filter(|value| **value < 128).count();
+    assert!(dark(&with.0) > dark(&without.0));
+    assert!(with.1 > without.1);
+}
+
 /// Prints every deck for `bench/office/powerpoint_decks.py`, which stores them for the driver.
 #[test]
 #[ignore = "prints input for the PowerPoint driver"]
@@ -314,4 +418,197 @@ fn print_decks() {
         println!("\ndeck {name} {hex}");
     }
     assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// Text properties that a file format does not hold never stop a conversion, a range or a paste.
+/// Each loss has a name, and OpenDocument slides keep the second language.
+#[test]
+fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() {
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Pptx(Conformance::Transitional))
+        .unwrap();
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let page = start.model().slides()[0];
+    let rich = Format {
+        language: Some("zh-CN".into()),
+        alt_language: Some("en-US".into()),
+        underline: Some(Underline::Wavy),
+        baseline: Some(30_000),
+        kern: Some(36),
+        ..Format::default()
+    };
+    let mut text = None;
+    let edited = document
+        .edit(start.version(), |tx| {
+            let drawing = Drawing {
+                left_emu: 360_000,
+                top_emu: 360_000,
+                width_emu: 3_600_000,
+                height_emu: 720_000,
+                shape: Shape::TextBox("中文 text".into()),
+            };
+            let id = tx.insert_on_slide(page, drawing)?;
+            text = Some(id);
+            tx.set_text_format(id, 0..6, rich.clone())
+        })
+        .unwrap();
+    let text = text.unwrap();
+    let odp = FileFormat::Odp(OdfVersion::default());
+    let odt = FileFormat::Odt(OdfVersion::default());
+    let docx = FileFormat::Docx(Conformance::Transitional);
+    let kept = Format {
+        language: Some("en-US".into()),
+        alt_language: Some("zh-CN".into()),
+        script: Some(Script::Superscript),
+        ..Format::default()
+    };
+    let first = |session: &mut Session<'_>, bytes: &[u8]| {
+        let id = session.open_bytes(bytes).unwrap();
+        let state = session.document(id).unwrap().snapshot().unwrap();
+        let model = state.model();
+        let object = model
+            .order()
+            .iter()
+            .find(|&&id| !model.text_formats(id).unwrap().is_empty());
+        model.text_formats(*object.unwrap()).unwrap()[0]
+            .format
+            .clone()
+    };
+
+    let plan = session.plan_conversion(&edited, odp).unwrap();
+    let lost: Vec<_> = plan
+        .differences()
+        .iter()
+        .filter_map(|change| match change.subject {
+            ConversionSubject::TextProperty { object, property } => Some((object, property)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lost,
+        [
+            (Some(text), FormatProperty::Kern),
+            (Some(text), FormatProperty::Underline)
+        ]
+    );
+    let bytes = plan.encode_confirmed().unwrap();
+    assert_eq!(first(&mut session, &bytes), kept);
+
+    let range = session
+        .plan_slide_range(&edited, &[page], odp, Default::default())
+        .unwrap();
+    for property in [FormatProperty::Kern, FormatProperty::Underline] {
+        assert!(range.omitted().contains(&SlideOmission::TextProperty {
+            object: Some(text),
+            property
+        }));
+    }
+    let bytes = range.encode().unwrap();
+    assert_eq!(first(&mut session, &bytes), kept);
+
+    // A whole slide into OpenDocument.
+    let host = session.create(odp).unwrap();
+    let before = session.document(host).unwrap().snapshot().unwrap();
+    let target = SlidePasteTarget::Slides {
+        slides: vec![page],
+        at: 1,
+    };
+    let (pasted, report) = session
+        .paste_slides(
+            before.version(),
+            &edited,
+            &target,
+            SlideThemeMode::UseDestination,
+        )
+        .unwrap();
+    assert!(report.losses.iter().any(|loss| loss.object == Some(text)
+        && loss.kind == SlideLossKind::TextProperty(FormatProperty::Underline)));
+    session.encode(&pasted, SaveTarget::NewFile).unwrap();
+
+    // The words alone into documents and into a slide. Each result can be saved.
+    let side = std::num::NonZeroU64::new(9_525_000).unwrap();
+    let layout = Layout {
+        content_width_emu: side,
+        content_height_emu: side,
+    };
+    let mut view = session.attach_view(id, layout).unwrap();
+    let whole = EditTarget::Object(text);
+    for (at, mode) in [(0, SelectMode::Replace), (11, SelectMode::Extend)] {
+        let at = Position::Utf8(at);
+        session
+            .select_text(&mut view, edited.version(), whole, at, mode)
+            .unwrap();
+    }
+    let clip = session
+        .copy_selection(&view, edited.version())
+        .unwrap()
+        .into_clip();
+    for (format, lost) in [
+        (
+            docx,
+            &[FormatProperty::Underline, FormatProperty::AltLanguage][..],
+        ),
+        (
+            odt,
+            &[
+                FormatProperty::Kern,
+                FormatProperty::Underline,
+                FormatProperty::AltLanguage,
+            ],
+        ),
+        (odp, &[FormatProperty::Kern, FormatProperty::Underline]),
+    ] {
+        let host = session.create(format).unwrap();
+        let before = session.document(host).unwrap().snapshot().unwrap();
+        let mut view = session.attach_view(host, layout).unwrap();
+        let slide = before.model().slides().first().copied();
+        if slide.is_none() {
+            let paragraph = EditTarget::Object(before.model().order()[0]);
+            session
+                .select_text(
+                    &mut view,
+                    before.version(),
+                    paragraph,
+                    Position::Utf8(0),
+                    SelectMode::Replace,
+                )
+                .unwrap();
+        }
+        assert_eq!(session.clip_losses(host, &clip).unwrap(), lost);
+        let pasted = session
+            .paste_clip(&mut view, before.version(), &clip, slide)
+            .unwrap();
+        let bytes = session.encode(&pasted, SaveTarget::NewFile).unwrap();
+        assert_eq!(
+            first(&mut session, &bytes).script,
+            Some(Script::Superscript),
+            "{format:?}"
+        );
+    }
+
+    // An edit that the file cannot hold is still refused when it is saved.
+    let host = session.create(odp).unwrap();
+    let document = session.document(host).unwrap();
+    let before = document.snapshot().unwrap();
+    let page = before.model().slides()[0];
+    let underlined = document
+        .edit(before.version(), |tx| {
+            let drawing = Drawing {
+                left_emu: 0,
+                top_emu: 0,
+                width_emu: 3_600_000,
+                height_emu: 720_000,
+                shape: Shape::TextBox("text".into()),
+            };
+            let id = tx.insert_on_slide(page, drawing)?;
+            let format = Format {
+                underline: Some(Underline::Single),
+                ..Format::default()
+            };
+            tx.set_text_format(id, 0..4, format)
+        })
+        .unwrap();
+    assert!(session.encode(&underlined, SaveTarget::NewFile).is_err());
 }

@@ -23,9 +23,9 @@ mod widths;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{DiagnosticKind, Location, Model, ObjectId, Snapshot};
+use eoc_model::{DiagnosticKind, FormatProperty, Location, Model, ObjectId, Snapshot};
 
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, odf, sheet};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Parts, Result, held, odf, sheet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversionEffect {
@@ -64,8 +64,16 @@ pub enum ConversionSubject {
     SheetBanners(ObjectId),
     /// The effect into this slide. Its duration and advance rules are kept.
     Transition(eoc_model::SlideId),
+    /// A text property that the target format does not hold, in one object or, without an object,
+    /// in styles, masters, layouts and defaults.
+    TextProperty {
+        object: Option<ObjectId>,
+        property: FormatProperty,
+    },
     CalculationSetting(&'static str),
     Recalculation,
+    /// The title that an application gives a chart with several series.
+    AutomaticTitle(ObjectId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +261,7 @@ impl Package {
             None
         };
         let materialized = if matches!(target, FileFormat::Odp(_)) {
+            show::chart_titles(model, &mut differences)?;
             show::without_foreign_transitions(snapshot, materialized, &mut differences)?
         } else if matches!(target, FileFormat::Odt(_)) {
             widths::settle(snapshot, materialized, &mut differences)?
@@ -264,6 +273,7 @@ impl Package {
         } else {
             materialized
         };
+        let materialized = formats(snapshot, materialized, target, &mut differences)?;
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
             let output = materialized.as_ref().unwrap_or(snapshot).model();
@@ -416,6 +426,44 @@ impl Conversion<'_> {
             }
         }
     }
+}
+
+/// Text that the target holds. The differences name objects of the source.
+fn formats(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    target: FileFormat,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    if held::missing(target).is_empty() {
+        return Ok(materialized);
+    }
+    let base = materialized.as_ref().unwrap_or(source);
+    let Some((output, losses)) = held::project(base, target)? else {
+        return Ok(materialized);
+    };
+    let origins: std::collections::BTreeMap<_, _> = base
+        .model()
+        .order()
+        .iter()
+        .copied()
+        .zip(source.model().order().iter().copied())
+        .collect();
+    differences.extend(
+        losses
+            .into_iter()
+            .map(|(object, property)| ConversionDifference {
+                subject: ConversionSubject::TextProperty {
+                    object: object.map(|id| origins.get(&id).copied().unwrap_or(id)),
+                    property,
+                },
+                effect: match property {
+                    FormatProperty::Baseline => ConversionEffect::Flatten,
+                    _ => ConversionEffect::Discard,
+                },
+            }),
+    );
+    Ok(Some(output))
 }
 
 fn same_objects(before: &Model, after: &Model) -> Result<bool> {

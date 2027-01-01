@@ -31,8 +31,13 @@ pub(in crate::odf) fn checked_text(
 }
 
 fn read_value(props: Node<'_, '_>, named_scripts: bool) -> Result<Local> {
+    let (second, slot) = named_scripts
+        .then(|| language::read_other(props))
+        .flatten()
+        .unzip();
     let mut format = Format {
         language: language::read(props)?,
+        alt_language: second,
         ..Format::default()
     };
     let mut removable = true;
@@ -110,6 +115,7 @@ fn read_value(props: Node<'_, '_>, named_scripts: bool) -> Result<Local> {
             (Some(STYLE), "font-family-asian" | "font-family-complex") if named_scripts => {
                 text::family(value).is_some_and(|f| !f.trim().is_empty())
             }
+            (Some(STYLE), key) if slot.is_some_and(|slot| language::in_slot(key, slot)) => true,
             (Some(STYLE), key) => key
                 .strip_suffix("-asian")
                 .or_else(|| key.strip_suffix("-complex"))

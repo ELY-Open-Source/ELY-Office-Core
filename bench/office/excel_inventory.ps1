@@ -18,6 +18,8 @@ function Add-Runs([string]$Kind, $Sheet, [int]$Last, [scriptblock]$Test) {
     if (-not $hit -and $from) { Add-Fact $Kind, $Sheet.Name, "${from}:$($row - 1)"; $from = 0 }
   }
 }
+# A part that Excel cannot state is named, and the others still count.
+function Add-Part([string]$Name, $Sheet, [scriptblock]$Read) { try { & $Read $Sheet } catch { Add-Fact 'unread', $Sheet.Name, $Name, $_.Exception.Message } }
 function Add-Validations($Sheet) {
   try { $all = $Sheet.Cells.SpecialCells(-4174) } catch { return }
   $seen = @{}
@@ -41,8 +43,9 @@ function Add-Conditions($Sheet) {
       Add-Fact 'scale', $Sheet.Name, $place, "priority=$($rule.Priority)", ($stops -join '|')
       continue
     }
+    if ($rule.Type -in 4, 6) { Add-Fact 'condition', $Sheet.Name, $place, "priority=$($rule.Priority)", "type=$($rule.Type)"; continue }
     Add-Fact 'condition', $Sheet.Name, $place, "priority=$($rule.Priority)", "type=$($rule.Type)", "operator=$(Get-Property $rule 'Operator')",
-      "stop=$($rule.StopIfTrue)", $rule.Formula1, (Get-Property $rule 'Formula2'), "fill=$(Get-Rgb $rule.Interior.Color)", "font=$(Get-Rgb $rule.Font.Color)", "bold=$($rule.Font.Bold)"
+      "stop=$($rule.StopIfTrue)", (Get-Property $rule 'Formula1'), (Get-Property $rule 'Formula2'), "fill=$(Get-Rgb $rule.Interior.Color)", "font=$(Get-Rgb $rule.Font.Color)", "bold=$($rule.Font.Bold)"
   }
 }
 function Add-Tables($Sheet) {
@@ -60,7 +63,7 @@ function Add-Tables($Sheet) {
       $filter = $Sheet.AutoFilter.Filters.Item($i)
       if ($filter.On) {
         $second = if ($filter.Operator -in 1, 2) { $filter.Criteria2 } else { '' }
-        Add-Fact 'filter', $Sheet.Name, $place, $i, $filter.Operator, (@($filter.Criteria1) -join '|'), $second
+        Add-Fact 'filter', $Sheet.Name, $place, $i, $filter.Operator, ((@($filter.Criteria1) | ForEach-Object { if ($_ -is [__ComObject]) { "color=$(Get-Rgb (Get-Property $_ 'Color'))" } else { $_ } }) -join '|'), $second
       }
     }
   }
@@ -75,6 +78,8 @@ function Add-Pivots($Sheet) {
   }
 }
 function Add-Cells($Sheet) {
+  # Each cell costs several calls. Values and formulas of large sheets are still read in blocks.
+  if ($Sheet.UsedRange.Cells.CountLarge -gt 5000) { Add-Fact 'unread', $Sheet.Name, 'cells', 'large sheet'; return }
   $done = @{}
   foreach ($cell in $Sheet.UsedRange.Cells) {
     $place = Get-Place $cell
@@ -115,7 +120,8 @@ foreach ($sheet in $Book.Worksheets) {
     $line = $sheet.Rows.Item($row)
     if (-not $line.Hidden -and [Math]::Abs($line.RowHeight - $sheet.StandardHeight) -gt 12) { Add-Fact 'height', $sheet.Name, $row, $line.RowHeight }
   }
-  Add-Cells $sheet; Add-Tables $sheet; Add-Validations $sheet; Add-Conditions $sheet; Add-Pivots $sheet; Add-Page $sheet
+  Add-Part 'cells' $sheet ${function:Add-Cells}; Add-Part 'tables' $sheet ${function:Add-Tables}; Add-Part 'validations' $sheet ${function:Add-Validations}
+  Add-Part 'conditions' $sheet ${function:Add-Conditions}; Add-Part 'pivots' $sheet ${function:Add-Pivots}; Add-Part 'page' $sheet ${function:Add-Page}
   foreach ($note in $sheet.Comments) { Add-Fact 'note', $sheet.Name, (Get-Place $note.Parent), $note.Author, "visible=$($note.Visible)", $note.Text() }
   foreach ($thread in $sheet.CommentsThreaded) { Add-Fact 'thread', $sheet.Name, (Get-Place $thread.Parent), $thread.Author.Name, $thread.Replies.Count, $thread.Text() }
   foreach ($group in $sheet.Cells.SparklineGroups) {

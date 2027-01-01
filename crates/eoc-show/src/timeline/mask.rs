@@ -129,11 +129,10 @@ impl Mask {
             )
     }
 
-    /// The share that shows of a position, given in fractions of the painted area.
+    /// The share that shows of a position, given in fractions of the painted area. What hangs
+    /// over its edge shows like the edge.
     pub fn share(&self, at: [f64; 2]) -> f64 {
-        if at.iter().any(|v| !(0.0..1.0).contains(v)) {
-            return 0.;
-        }
+        let at = at.map(|v| v.clamp(0., 1. - f64::EPSILON));
         let back = self.reversed();
         let t = if back {
             1. - self.progress

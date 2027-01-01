@@ -28,8 +28,8 @@ mod surface;
 mod text;
 pub(crate) use text::Outline;
 pub use text::{
-    GlyphCanvas, PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text,
-    styled_ranges, text_style,
+    GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
+    layout_slide_text, styled_ranges, text_rules, text_style,
 };
 
 type Result<T> = std::result::Result<T, RenderError>;

@@ -361,6 +361,14 @@ pub fn paginate(
     paginate_sections(snapshot, fonts, options).map(|(pages, _)| pages)
 }
 
+/// The original view lays out paragraphs with the format from before their open changes.
+fn earlier(snapshot: &Snapshot, options: &PrintOptions) -> Result<Option<Model>> {
+    Ok(match options.review_view() {
+        ReviewView::Original => snapshot.model().with_earlier_paragraphs()?,
+        ReviewView::Final | ReviewView::Markup => None,
+    })
+}
+
 pub(crate) type SectionPages = (Vec<OutputPage>, BTreeMap<ObjectId, u32>);
 
 pub(crate) fn paginate_sections(
@@ -369,7 +377,9 @@ pub(crate) fn paginate_sections(
     options: &PrintOptions,
 ) -> std::result::Result<SectionPages, PaginationError> {
     let options = &crate::metrics::effective(options, snapshot.model());
-    let mut pager = Pager::new(snapshot.model(), fonts, options)?;
+    let earlier = earlier(snapshot, options)?;
+    let model = earlier.as_ref().unwrap_or(snapshot.model());
+    let mut pager = Pager::new(model, fonts, options)?;
     pager.body()?;
     pager.close_region(true)?;
     pager.flush_notes(true)?;

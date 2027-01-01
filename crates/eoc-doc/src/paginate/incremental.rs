@@ -449,7 +449,9 @@ impl Pagination {
         let previous = self.current.take();
         let mut reuse = self.reuse.take();
         let effective = crate::metrics::effective(options, snapshot.model());
-        let mut pager = Pager::new(snapshot.model(), fonts, &effective)?;
+        let earlier = super::earlier(snapshot, &effective)?;
+        let model = earlier.as_ref().unwrap_or(snapshot.model());
+        let mut pager = Pager::new(model, fonts, &effective)?;
         let mut current = if let Some(old) = previous
             && old.compatible(snapshot, options, &pager)?
         {

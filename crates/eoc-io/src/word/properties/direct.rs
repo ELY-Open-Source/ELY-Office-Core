@@ -145,6 +145,7 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         color_rgb,
         script,
         highlight_rgb,
+        ..Format::default()
     })
 }
 
@@ -181,8 +182,8 @@ pub(in crate::word) fn record(
     budget: &mut usize,
 ) -> Result<()> {
     let paragraph = match child(p, w, "pPr") {
-        Some(pr) if child(pr, w, "pStyle").is_some() => style(model, pr, w, StyleKind::Paragraph)?,
-        _ => default,
+        Some(pr) => paragraph_style(model, pr, w, default)?,
+        None => default,
     };
     if paragraph.is_some() {
         model.set_style(id, paragraph)?;

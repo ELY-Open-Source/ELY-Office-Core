@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::Strike;
 
 pub(super) fn attribute(s: &str) -> Result<String> {
     Ok(escape(s)?.replace('\n', "&#10;").replace('\t', "&#9;"))
@@ -32,6 +33,7 @@ fn run_properties(
     font: Option<ThemeFont>,
     color: Option<ThemeColor>,
     extra: [Option<&BoxFont>; 2],
+    class: Conformance,
 ) -> Result<String> {
     if *format == Format::default() && font.is_none() && color.is_none() && extra == [None, None] {
         return Ok(String::new());
@@ -49,6 +51,35 @@ fn run_properties(
     let mut attrs = String::new();
     if let Some(lang) = &format.language {
         attr(&mut attrs, "lang", attribute(lang)?);
+    }
+    if let Some(lang) = &format.alt_language {
+        attr(&mut attrs, "altLang", attribute(lang)?);
+    }
+    if let Some(line) = format.underline {
+        let known = super::decode::UNDERLINES.iter().find(|(_, l)| *l == line);
+        attr(&mut attrs, "u", known.ok_or(Error::Unrepresentable)?.0);
+    }
+    if let Some(strike) = format.strike {
+        let name = match strike {
+            Strike::None => "noStrike",
+            Strike::Single => "sngStrike",
+            Strike::Double => "dblStrike",
+        };
+        attr(&mut attrs, "strike", name);
+    }
+    if format.caps.is_some() || format.small_caps.is_some() {
+        // DrawingML has one attribute for both, so a run states them together.
+        let name = match (format.caps, format.small_caps) {
+            (Some(true), _) => "all",
+            (_, Some(true)) => "small",
+            _ => "none",
+        };
+        attr(&mut attrs, "cap", name);
+    }
+    if let Some(rise) = format.baseline {
+        let sign = if rise < 0 { "-" } else { "" };
+        let size = measure(class, rise.unsigned_abs());
+        attr(&mut attrs, "baseline", format!("{sign}{size}"));
     }
     if let Some(size) = format.font_size_hundredths_pt {
         if !(100..=400_000).contains(&size.get()) {
@@ -247,6 +278,7 @@ pub(super) fn paragraph(
         p.theme_font,
         p.theme_color,
         [p.east_asian.as_ref(), p.complex.as_ref()],
+        class,
     )?);
     Ok(format!("<a:{name}{attrs}>{inner}</a:{name}>"))
 }
@@ -414,7 +446,7 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                 }
             }
             out.push_str("<a:r>");
-            out.push_str(&run_properties("rPr", format, font, color, extra)?);
+            out.push_str(&run_properties("rPr", format, font, color, extra, class)?);
             out.push_str("<a:t>");
             out.push_str(&escape(
                 text.get(cursor..to).ok_or(Error::Unrepresentable)?,
@@ -450,6 +482,7 @@ pub(super) fn body(class: Conformance, model: &Model, id: ObjectId) -> Result<St
                     theme.and_then(|r| r.east_asian.as_ref()),
                     theme.and_then(|r| r.complex.as_ref()),
                 ],
+                class,
             )?;
             if soft {
                 if style.is_empty() {

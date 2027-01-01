@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use ttf_parser::{Face, PlatformId, Style, name::Name, name_id};
+use ttf_parser::{Face, PlatformId, Style, Tag, name::Name, name_id};
 
 use crate::LayoutError;
 
@@ -68,6 +68,10 @@ pub struct FaceInfo {
     // Keep the half-percent OS/2 widths when matching an integer request.
     width: f32,
     oblique: Option<f32>,
+    /// The version of the font in 65536ths, `fontRevision` of the head table.
+    pub revision: i32,
+    /// The PostScript name, which tells one face from all others but its own versions.
+    pub(crate) identity: Option<String>,
 }
 
 pub(crate) fn name_key(name: &str) -> String {
@@ -197,6 +201,16 @@ impl FaceInfo {
                 angle => angle,
             });
         let records = face.names();
+        let revision = face
+            .raw_face()
+            .table(Tag::from_bytes(b"head"))
+            .and_then(|head| head.get(4..8)?.try_into().ok())
+            .map_or(0, i32::from_be_bytes);
+        let identity = (0..records.len())
+            .filter_map(|index| records.get(index))
+            .filter(|record| record.name_id == name_id::POST_SCRIPT_NAME)
+            .find_map(decode_name)
+            .map(|name| name_key(&name));
         Ok(Self {
             names: names((0..records.len()).filter_map(|i| records.get(i)))?,
             style: FontStyle {
@@ -207,6 +221,8 @@ impl FaceInfo {
             axes,
             width,
             oblique,
+            revision,
+            identity,
         })
     }
 

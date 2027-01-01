@@ -2,16 +2,30 @@ use std::collections::{BTreeMap, HashMap};
 use std::mem::discriminant;
 
 use eoc_model::{
-    CellAddress, Comment, CommentId, CommentTarget, CommentThread, EditTarget, ModelError,
-    ObjectId, Revision, Snapshot,
+    CellAddress, Comment, CommentId, CommentTarget, CommentThread, EditTarget, Model, ModelError,
+    ObjectId, Revision, RevisionKind, Snapshot,
 };
 
-use super::{Difference, DifferenceKind, DifferenceSite};
+use super::{Difference, DifferenceKind, DifferenceSite, objects::same_style};
 
 fn revision(site: &DifferenceSite, mark: &Revision) -> DifferenceSite {
     let mut site = site.at(mark.bytes.clone());
     site.revision = Some(mark.id);
     site
+}
+
+/// Styles have other numbers in another document.
+fn same_kind(
+    left: &Model,
+    a: &RevisionKind,
+    right: &Model,
+    b: &RevisionKind,
+) -> Result<bool, ModelError> {
+    let (RevisionKind::Paragraph { previous: a }, RevisionKind::Paragraph { previous: b }) = (a, b)
+    else {
+        return Ok(a == b);
+    };
+    Ok(a.format == b.format && a.flow == b.flow && same_style(left, right, a.style, b.style)?)
 }
 
 pub(super) fn revisions(
@@ -41,12 +55,12 @@ pub(super) fn revisions(
         .collect();
     for (i, a) in left.iter().enumerate() {
         let matched = by_key.remove(&key(i, a));
-        if matched.is_some_and(|b| {
-            a.bytes == b.bytes
-                && a.author == b.author
-                && a.created_unix_ms == b.created_unix_ms
-                && a.kind == b.kind
-        }) {
+        if let Some(b) = matched
+            && a.bytes == b.bytes
+            && a.author == b.author
+            && a.created_unix_ms == b.created_unix_ms
+            && same_kind(before.model(), &a.kind, after.model(), &b.kind)?
+        {
             continue;
         }
         result.push(Difference {

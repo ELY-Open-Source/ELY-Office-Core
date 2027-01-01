@@ -165,7 +165,10 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
             }
             states.push(moment.state);
         }
-        json!({ "font_failures": typeface.failures })
+        json!({
+            "font_versions": typeface.versions(),
+            "font_failures": typeface.failures,
+        })
     } else {
         let settings = Settings::read(args)?;
         let ranges = ranges.unwrap_or_default();

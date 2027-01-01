@@ -17,3 +17,6 @@ unicode-vo.workspace = true
 sha2.workspace = true
 regex.workspace = true
 unicode-segmentation.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true

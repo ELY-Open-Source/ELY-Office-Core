@@ -673,3 +673,72 @@ fn windows_symbol_cmap_maps_low_bytes_only_for_an_explicit_family() {
     );
     assert_eq!(single(&mut fonts, "A", &named).font, symbol);
 }
+
+/// Of two installed files of one font the newer version is used, and both can be named.
+#[test]
+fn the_newer_of_two_installed_versions_of_a_font_is_used_and_both_are_named() {
+    let head = RawFace::parse(LATIN, 0)
+        .unwrap()
+        .table_records
+        .into_iter()
+        .find(|record| record.tag == Tag::from_bytes(b"head"))
+        .unwrap();
+    let version = |revision: f64| {
+        let mut data = LATIN.to_vec();
+        let at = head.offset as usize + 4;
+        data[at..at + 4].copy_from_slice(&((revision * 65_536.) as i32).to_be_bytes());
+        data
+    };
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = std::env::current_exe().unwrap();
+    let folder = Folder(root.with_extension(format!("{}.versions", std::process::id())));
+    fs::create_dir_all(&folder.0).unwrap();
+    for (old, new) in [(6.31, 11.31), (9.5, 10.25)] {
+        fs::write(folder.0.join("a.ttf"), version(old)).unwrap();
+        fs::write(folder.0.join("b.ttf"), version(new)).unwrap();
+        let mut fonts = Fonts::default();
+        assert_eq!(fonts.discover(&folder.0).faces.len(), 2);
+        let found = fonts.candidates(&["EOC-Latn".into()], Default::default());
+        let name = |id| fonts.file(id).unwrap().file_name().unwrap().to_owned();
+        assert_eq!(name(found[0].0), "b.ttf");
+        let versions = fonts.versions();
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0], [found[0].0, found[1].0]);
+        let revision = fonts.info(versions[0][1]).unwrap().revision;
+        assert_eq!(revision, (old * 65_536.) as i32);
+    }
+}
+
+/// The fonts folder of Windows can hold files that the system itself no longer uses.
+#[cfg(windows)]
+#[test]
+fn every_system_font_of_windows_is_listed_in_the_registry() {
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+    let listed: Vec<_> = [LOCAL_MACHINE, CURRENT_USER]
+        .into_iter()
+        .filter_map(|hive| {
+            hive.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts")
+                .ok()
+        })
+        .flat_map(|key| {
+            let files = key.values().unwrap();
+            files
+                .map(|(_, file)| String::try_from(file).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|file| Some(Path::new(&file).file_name()?.to_ascii_lowercase()))
+        .collect();
+    let mut fonts = Fonts::default();
+    let found = fonts.discover_system();
+    assert!(!found.faces.is_empty());
+    for id in found.faces {
+        let file = fonts.file(id).unwrap();
+        let name = file.file_name().unwrap().to_ascii_lowercase();
+        assert!(listed.contains(&name), "{}", file.display());
+    }
+}

@@ -1,6 +1,6 @@
 # Read workbooks as Excel sees them: first as stored, then after CalculateFullRebuild.
-# Run through .tools/office.py. $Jobs is a JSON array of { path, out, formulas, probe }.
-param([Parameter(Mandatory)][string]$Jobs)
+# Run through .tools/office.py. $Jobs is a JSON array of { path, out, formulas, probe, detail, shown, pdf }. With -Skip, files read before are left out.
+param([Parameter(Mandatory)][string]$Jobs, [switch]$Skip, [int]$Seconds = 86400)
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Globalization; using System.IO; using System.Text;
@@ -47,8 +47,18 @@ function Export-Cells($Book, [string]$Path, [string]$Kind) {
   } finally { $to.Dispose() }
   $count
 }
-$list = Get-Content -Raw -LiteralPath $Jobs | ConvertFrom-Json
-$inventory = Join-Path $PSScriptRoot 'excel_inventory.ps1'
+function Export-Shown($Book, [string]$Path) {
+  $lines = [Collections.Generic.List[string]]::new()
+  foreach ($sheet in $Book.Worksheets) {
+    $used = $sheet.UsedRange
+    if ($used.Cells.CountLarge -gt 5000) { continue }
+    foreach ($cell in $used.Cells) { $text = $cell.Text; if ($text -ne '') { $lines.Add("$($sheet.Name)`t$($cell.Row)`t$($cell.Column)`t$([Dump]::Show($text))") } }
+  }
+  [IO.File]::WriteAllText($Path, (($lines -join "`n") + "`n")); $lines.Count
+}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$list = Get-Content -Raw -LiteralPath $Jobs | ConvertFrom-Json | Where-Object { -not ($Skip -and (Test-Path -LiteralPath "$($_.out).json")) }
+$inventory = Join-Path $PSScriptRoot 'excel_inventory.ps1'; $detail = Join-Path $PSScriptRoot 'excel_detail.ps1'
 $excel = New-Object -ComObject Excel.Application
 try {
   $excel.Visible = $false; $excel.DisplayAlerts = $false; $excel.AutomationSecurity = 3; $excel.AskToUpdateLinks = $false
@@ -56,6 +66,7 @@ try {
   $blank = $excel.Workbooks.Add()
   $excel.Calculation = -4135; $excel.CalculateBeforeSave = $false
   foreach ($job in $list) {
+    if ($clock.Elapsed.TotalSeconds -gt $Seconds) { 'time is up, run the command again'; break }
     $watch = [Diagnostics.Stopwatch]::StartNew(); $book = $null
     $fact = [ordered]@{ path = Split-Path -Leaf $job.path; version = $excel.Version; build = $excel.Build
       calculation_version = $excel.CalculationVersion; language = $excel.International(1); region = $excel.International(2)
@@ -71,7 +82,11 @@ try {
       if ($job.probe) { $fact.content = & $inventory -Book $book }
       $excel.CalculateFullRebuild()
       if ($excel.CalculationState -ne 0) { throw "calculation state $($excel.CalculationState)" }
+      $fact.now = [DateTime]::Now.ToOADate()
       $fact.after = Export-Cells $book "$($job.out).after.tsv" 'values'
+      if ($job.shown) { $fact.shown = Export-Shown $book "$($job.out).shown.tsv" }
+      if ($job.detail) { $fact.detail = & $detail -Book $book }
+      if ($job.pdf) { try { $book.ExportAsFixedFormat(0, "$($job.out).pdf", 0, $true, $false) } catch { $fact.pdf_error = $_.Exception.Message } }
     } catch { $fact.error = "$($_.Exception.Message) @ $($_.InvocationInfo.ScriptLineNumber)" }
     finally { if ($book) { $book.Close($false) } }
     $fact.seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 1)

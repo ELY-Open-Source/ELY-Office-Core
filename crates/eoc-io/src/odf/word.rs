@@ -9,6 +9,7 @@ mod sections;
 mod styles;
 pub(in crate::odf) mod table;
 mod unread;
+pub(crate) use properties::valid_language;
 
 use std::ops::Range;
 use std::sync::Arc;

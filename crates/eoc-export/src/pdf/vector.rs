@@ -175,6 +175,7 @@ impl Brush<'_, '_, '_> {
                     baseline: 0,
                     color: [r, g, b],
                     formats: &[],
+                    rules: eoc_render::LineRules::SLIDE,
                     issues: &issues,
                 };
                 if line.clusters.is_empty() {

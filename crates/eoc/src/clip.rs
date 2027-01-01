@@ -2,15 +2,20 @@
 
 mod convert;
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::doc::paste_body;
 use crate::model::{
-    CellAddress, CellRange, CellValue, Clip, ClipContent, ClipPart, Model, ModelError, Object,
-    ObjectId, Shape, SlideId, SlideThemeMode, Snapshot, Transaction, Version,
+    CellAddress, CellRange, CellValue, Clip, ClipContent, ClipPart, DocumentId, FormatProperty,
+    Model, ModelError, Object, ObjectId, Shape, SlideId, SlideThemeMode, Snapshot, Transaction,
+    Version,
 };
 use crate::table::{edit, organize};
-use crate::{EditTarget, FileError, Position, SelectMode, Session, SlidePasteTarget, View};
+use crate::{
+    EditTarget, FileError, Input, Position, SelectMode, Session, SlidePasteTarget, View, hold,
+};
 
 /// Cells one copy or paste may hold.
 const MAX_CELLS: usize = 1_048_576;
@@ -213,6 +218,43 @@ impl Session<'_> {
         })
     }
 
+    /// The text properties that a paste of this clip into the document loses, because its file
+    /// format does not hold them. `paste_slides` names its own losses.
+    pub fn clip_losses(
+        &self,
+        document: DocumentId,
+        clip: &Clip,
+    ) -> Result<Vec<FormatProperty>, FileError> {
+        Ok(self.held(document, clip)?.1.into_iter().collect())
+    }
+
+    /// Body text with the properties that the document's file format holds, and the others by name.
+    fn held<'c>(
+        &self,
+        document: DocumentId,
+        clip: &'c Clip,
+    ) -> Result<(Cow<'c, Clip>, BTreeSet<FormatProperty>), FileError> {
+        let mut lost = BTreeSet::new();
+        let (Ok(Input::Document(format) | Input::Template(format)), ClipContent::Body(_)) =
+            (self.input(document), clip.content())
+        else {
+            return Ok((Cow::Borrowed(clip), lost));
+        };
+        let mut changed = false;
+        let source = clip.source().preview_edit(|tx| {
+            tx.change_formats(|_, text| {
+                let old = text.clone();
+                lost.extend(hold(text, format));
+                changed |= old != *text;
+            })
+        })?;
+        if !changed {
+            return Ok((Cow::Borrowed(clip), lost));
+        }
+        let clip = Clip::new(source, clip.content().clone())?;
+        Ok((Cow::Owned(clip), lost))
+    }
+
     /// Pastes a clip where a view stands, as one undo step, and moves the selection behind it.
     /// `slide` is the slide that the view shows.
     pub fn paste_clip(
@@ -251,9 +293,10 @@ impl Session<'_> {
                         &body
                     }
                 };
+                let (clip, _) = self.held(expected.document, clip)?;
                 let mut end = None;
                 let next = self.document(expected.document)?.edit(expected, |tx| {
-                    end = Some(paste_body(tx, clip, local, (id, bytes))?.end);
+                    end = Some(paste_body(tx, &clip, local, (id, bytes))?.end);
                     Ok(())
                 })?;
                 let (id, byte) = end.ok_or(ModelError::InternalError)?;
@@ -337,9 +380,10 @@ impl Session<'_> {
                         &body
                     }
                 };
+                let (clip, _) = self.held(expected.document, clip)?;
                 let mut done = None;
                 let next = self.document(expected.document)?.edit(expected, |tx| {
-                    done = Some(convert::body_on_slide(tx, clip, slide, caret)?);
+                    done = Some(convert::body_on_slide(tx, &clip, slide, caret)?);
                     Ok(())
                 })?;
                 let (objects, end) = done.ok_or(ModelError::InternalError)?;

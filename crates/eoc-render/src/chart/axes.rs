@@ -2,7 +2,9 @@ use super::{
     Builder, ChartKind, LabelKind, Point, Rect, RenderError, Result, Shape, ink, invalid,
     series::Prepared, text,
 };
+use crate::MAX_EMU;
 use eoc_model::format::DateSystem;
+use eoc_text::Paragraph;
 use std::mem::size_of;
 
 use eoc_model::{Axis, AxisScale, Crossing, SeriesData, Stacking, TickLabels, TickMark, TimeUnit};
@@ -174,36 +176,123 @@ pub(super) struct Field {
     pub category_series: usize,
 }
 
-fn range(mut lo: f64, mut hi: f64, zero: bool) -> Result<(f64, f64, usize)> {
-    if lo > hi {
-        return Ok((0., 1., 0));
+/// Space that an automatic axis leaves around its values.
+#[derive(Clone, Copy, PartialEq)]
+enum Padding {
+    None,
+    Scatter,
+    Plain,
+}
+
+// Microsoft KB 214075, corrected by the answers of Excel 16.0.20625 in tests/fixtures/charts/axes.tsv.
+/// Where an automatic axis has to reach before its ends are rounded.
+fn reach(low: f64, high: f64, padding: Padding) -> (f64, f64) {
+    if padding == Padding::None {
+        return (low.min(0.), high.max(0.));
     }
-    if zero {
-        lo = lo.min(0.);
-        hi = hi.max(0.);
+    if low == 0. && high == 0. {
+        return (0., 1.);
     }
-    if lo == hi {
-        let padding = if lo == 0. { 1. } else { lo.abs() * 0.1 };
-        lo -= padding;
-        hi += padding;
+    let spread = high - low;
+    if high <= 0. {
+        let (from, to) = reach(-high, -low, padding);
+        return (-to, -from);
     }
-    let step = (hi - lo) / 5.;
-    if !step.is_finite() || step <= 0. {
+    if low < 0. {
+        return (low - spread * 0.05, high + spread * 0.05);
+    }
+    // Zero leaves the axis only when the values lie close together.
+    if spread == 0. || spread > high / 6. * (1. + 1e-12) {
+        return (0., high * 1.05);
+    }
+    let below = if padding == Padding::Scatter {
+        0.05
+    } else {
+        0.5
+    };
+    (low - spread * below, high + spread * 0.05)
+}
+
+/// The distance between two ticks.
+#[derive(Clone, Copy)]
+struct Step {
+    size: f64,
+    /// Whole number of steps in one, so that multiples of 0.1 are exact.
+    parts: Option<f64>,
+}
+
+impl Step {
+    fn decimal(digit: f64, power: i32) -> Self {
+        let size = digit * 10_f64.powi(power);
+        let parts = (power < 0).then(|| 10_f64.powi(-power) / digit);
+        Self { size, parts }
+    }
+
+    fn times(self, count: f64) -> f64 {
+        self.parts.map_or(count * self.size, |parts| count / parts)
+    }
+
+    /// Places between the ends, where an end that lies on a step stays there.
+    fn around(self, from: f64, to: f64) -> (f64, f64) {
+        let first = (from / self.size + 1e-7).floor();
+        let last = (to / self.size - 1e-7).ceil();
+        (first, last.max(first + 1.))
+    }
+}
+
+/// How many steps fit, for a distance and the values at both ends.
+type Fits<'f> = &'f mut dyn FnMut(f64, [f64; 2]) -> Result<f64>;
+
+/// The finest of 1, 2 and 5 times a power of ten with at most ten steps and room for the labels.
+fn automatic_step(from: f64, to: f64, fits: Fits<'_>) -> Result<Step> {
+    let span = to - from;
+    if !span.is_finite() || span <= 0. {
         return Err(RenderError::InvalidGeometry);
     }
-    let unit = 10_f64.powf(step.log10().floor());
-    let spacing = [1., 2., 2.5, 5., 10.]
-        .into_iter()
-        .map(|n| n * unit)
-        .find(|&n| n >= step)
-        .ok_or(RenderError::InvalidGeometry)?;
-    let min = (lo / spacing).floor() * spacing;
-    let max = (hi / spacing).ceil() * spacing;
-    let count = ((max - min) / spacing).round() as usize;
-    if !(1..=10).contains(&count) || !(max - min).is_finite() {
-        return Err(RenderError::InvalidGeometry);
+    let first = (span / 10.).log10().floor() as i32;
+    for power in first..first + 4 {
+        for digit in [1., 2., 5.] {
+            let step = Step::decimal(digit, power);
+            let count = span / step.size;
+            if count > 10. * (1. + 1e-9) {
+                continue;
+            }
+            let (low, high) = step.around(from, to);
+            let most = fits(step.size, [step.times(low), step.times(high)])?;
+            if count <= most.floor().max(1.) * (1. + 1e-9) {
+                return Ok(step);
+            }
+        }
     }
-    Ok((min, max, count))
+    Err(RenderError::InvalidGeometry)
+}
+
+/// The length of an axis and the font of its labels.
+struct Room {
+    length: f64,
+    /// Size of the font.
+    em: f64,
+    /// Length of one point.
+    point: f64,
+    /// Line spacing and the width of a digit in ems.
+    spacing: f64,
+    digit: f64,
+    across: bool,
+}
+
+impl Room {
+    // Measured in Excel 16.0.20625. The margin of a vertical axis is a fit and not explained.
+    /// How many steps fit, for the widths of the labels at both ends in ems.
+    fn steps(&self, [first, last]: [f64; 2]) -> f64 {
+        if self.across {
+            let label = first.max(last).max(6. * self.digit) * self.em;
+            let beyond = (last * 0.5 + 2.8 * self.digit) * self.em - 4.6 * self.point;
+            (self.length + beyond) / (1.25 * label)
+        } else {
+            let margin = (4. * self.point + 0.65 * self.em).min(10. * self.point);
+            (self.length - margin) / (self.spacing * self.em)
+        }
+    }
 }
 
 pub(super) fn number(value: f64, span: f64) -> String {
@@ -225,12 +314,6 @@ pub(super) fn number(value: f64, span: f64) -> String {
         .to_owned()
 }
 
-fn nice(span: f64) -> Result<f64> {
-    let (_, _, count) = range(0., span, true)?;
-    let (_, high, _) = range(0., span, true)?;
-    Ok(high / count as f64)
-}
-
 fn steps(low: f64, high: f64, step: f64) -> Vec<f64> {
     let count = ((high - low) / step + 1e-9).floor();
     if !(0. ..TICKS as f64).contains(&count) {
@@ -248,7 +331,13 @@ struct Scale {
     minor: Vec<f64>,
 }
 
-fn scale(low: f64, high: f64, zero: bool, stored: &AxisScale) -> Result<Scale> {
+fn scale(
+    low: f64,
+    high: f64,
+    padding: Padding,
+    stored: &AxisScale,
+    fits: Fits<'_>,
+) -> Result<Scale> {
     let fixed = [stored.minimum, stored.maximum].map(|v| v.map(|v| v.get()));
     if let Some(base) = stored.log_base.map(|v| v.get()) {
         let (low, high) = if low > high { (1., base) } else { (low, high) };
@@ -276,39 +365,62 @@ fn scale(low: f64, high: f64, zero: bool, stored: &AxisScale) -> Result<Scale> {
             minor,
         });
     }
-    let step = stored.major.map(|v| v.get());
-    let (mut from, mut to, count) = range(low, high, zero)?;
-    let mut size = (to - from) / count.max(1) as f64;
-    let major = if fixed == [None; 2] && step.is_none() {
-        (0..=count)
-            .filter(|_| count > 0)
-            .map(|i| from + (to - from) * (i as f64 / count as f64))
-            .collect()
-    } else {
-        from = fixed[0].unwrap_or(from);
-        to = fixed[1].unwrap_or(to);
-        if to <= from {
-            to = from + size;
-        }
-        size = match step {
-            Some(step) => step,
-            None => nice(to - from)?,
-        };
-        while (to - from) / size > 200. {
-            size *= 10.;
-        }
-        if fixed[0].is_none() {
-            from = (from / size + 1e-9).floor() * size;
-        }
-        if fixed[1].is_none() {
-            to = from + ((to - from) / size - 1e-9).ceil() * size;
-        }
-        steps(from, to, size)
+    let empty = low > high;
+    let (low, high) = if empty { (0., 0.) } else { (low, high) };
+    let values = match reach(low, high, padding) {
+        (from, to) if from < to => (from, to),
+        _ => (0., 1.),
     };
+    let (mut from, mut to) = match fixed {
+        [Some(from), Some(to)] => (from, to),
+        [Some(from), None] if padding == Padding::None => (from, high.max(0.)),
+        // Zero ends an axis of negative values also when its minimum is fixed.
+        [Some(from), None] if from < high && high <= 0. => (from, reach(from, high, padding).1),
+        [Some(from), None] => (from, high + (high - from) * 0.05),
+        [None, Some(to)] => (reach(low.min(to), to, padding).0, to),
+        [None, None] => values,
+    };
+    // A fixed end beyond all values leaves one step.
+    let beyond = to <= from;
+    let mut step = match stored.major.map(|v| v.get()) {
+        Some(size) => Step { size, parts: None },
+        None if beyond => automatic_step(values.0, values.1, fits)?,
+        None => automatic_step(from, to, fits)?,
+    };
+    while !beyond && (to - from) / step.size > 200. {
+        step = Step {
+            size: step.size * 10.,
+            parts: None,
+        };
+    }
+    let count = |span: f64| (span / step.size - 1e-7).ceil().max(1.);
+    let mut first = None;
+    match fixed {
+        [None, None] => {
+            let (low, high) = step.around(from, to);
+            first = Some(low);
+            (from, to) = (step.times(low), step.times(high));
+        }
+        [Some(_), None] => to = from + step.times(count(to - from)),
+        [None, Some(_)] => from = to - step.times(count(to - from)),
+        [Some(_), Some(_)] if beyond => to = from + step.size,
+        [Some(_), Some(_)] => {}
+    }
     if !(to - from).is_finite() || to <= from {
         return Err(RenderError::InvalidGeometry);
     }
-    let small = stored.minor.map_or(size / 5., |v| v.get());
+    let ticks = ((to - from) / step.size + 1e-7).floor();
+    let major = if empty && fixed == [None; 2] || ticks >= TICKS as f64 {
+        Vec::new()
+    } else {
+        (0..=ticks as usize)
+            .map(|i| match first {
+                Some(first) => step.times(first + i as f64),
+                None => from + step.times(i as f64),
+            })
+            .collect()
+    };
+    let small = stored.minor.map_or(step.size / 5., |v| v.get());
     Ok(Scale {
         low: from,
         high: to,
@@ -392,7 +504,7 @@ impl Builder<'_> {
         Ok((domain, *named.unwrap_or(&first)))
     }
 
-    pub(super) fn scales(&mut self, series: &[Prepared]) -> Result<()> {
+    fn choose(&mut self, series: &[Prepared], room: Rect) -> Result<()> {
         let chart = self.chart;
         for secondary in [false, true] {
             let settings = if secondary {
@@ -446,9 +558,18 @@ impl Builder<'_> {
                 (&settings.x, &settings.y)
             };
             between |= along.look.between.unwrap_or(true);
-            let values = scale(low, high, categories != 0, &along.look.scale)?;
+            let slot = usize::from(secondary);
+            let padding = match (percent, categories) {
+                (true, _) => Padding::None,
+                (false, 0) => Padding::Scatter,
+                (false, _) => Padding::Plain,
+            };
+            let values = self.values(slot, along, [low, high], padding, horizontal, room)?;
             let place = match domain {
-                Domain::Numbers => scale(left, right, false, &across.look.scale)?,
+                Domain::Numbers => {
+                    let ends = [left, right];
+                    self.values(slot, across, ends, Padding::Scatter, !horizontal, room)?
+                }
                 Domain::Ordinal => {
                     let last = categories.max(1) as f64;
                     let (from, to) = if between || last < 2. {
@@ -493,6 +614,70 @@ impl Builder<'_> {
             });
             self.reserve(size_of::<Field>())?;
         }
+        Ok(())
+    }
+
+    fn values(
+        &mut self,
+        slot: usize,
+        axis: &Axis,
+        [low, high]: [f64; 2],
+        padding: Padding,
+        across: bool,
+        area: Rect,
+    ) -> Result<Scale> {
+        let font = self.font(&axis.look.text, self.em * 0.8);
+        // An axis without labels needs no font, so usual proportions stand in.
+        let labelled = !axis.hidden && axis.look.labels != TickLabels::None;
+        let (digit, spacing) = if labelled {
+            self.measure("0", &font)?
+        } else {
+            (0.5, 1.2)
+        };
+        let room = Room {
+            length: if across {
+                area.right - area.left
+            } else {
+                area.bottom - area.top
+            },
+            em: font.em,
+            point: ink::PX_PER_PT,
+            spacing,
+            digit,
+            across,
+        };
+        let percent = padding == Padding::None;
+        scale(low, high, padding, &axis.look.scale, &mut |size, ends| {
+            let mut widths = [0.; 2];
+            if across && labelled {
+                let span = (ends[1] - ends[0]).max(size);
+                for (width, value) in widths.iter_mut().zip(ends) {
+                    let text = self.value_text(axis, slot, percent, value, span);
+                    *width = self.measure(&text, &font)?.0;
+                }
+            }
+            Ok(room.steps(widths))
+        })
+    }
+
+    /// Width and line spacing of one line in ems.
+    fn measure(&mut self, text: &str, font: &ink::Font) -> Result<(f64, f64)> {
+        let size = font.style.size_emu;
+        let mut paragraph = Paragraph::new(MAX_EMU as i64, size);
+        paragraph.compress = false;
+        let shaped = self.fonts.layout(text, &font.style, &[], &paragraph)?;
+        let line = shaped.lines.first().ok_or_else(invalid)?;
+        let height = line.metrics.ascent + line.metrics.descent + line.metrics.line_gap;
+        Ok((
+            line.advance as f64 / size as f64,
+            height as f64 / size as f64,
+        ))
+    }
+
+    /// Takes the space for labels and titles from the plot. The result is the room for the steps.
+    fn surround(&mut self) -> Result<Rect> {
+        let chart = self.chart;
+        let mut room = self.plot;
         for (i, axes) in self.axes.into_iter().enumerate() {
             let Some(axes) = axes else {
                 continue;
@@ -513,21 +698,39 @@ impl Builder<'_> {
                     field.extents[usize::from(!x)] = extent;
                 }
                 let place = side(axes, axis, x, i != 0);
-                let mut size = if place.labels.is_some_and(at_edge) {
-                    extent
+                let title = if !axis.title.is_empty() && !axis.look.title.overlay {
+                    1.25 * self.font(&axis.look.title.text, self.em).em
                 } else {
                     0.
                 };
-                if !axis.title.is_empty() && !axis.look.title.overlay {
-                    size += 1.25 * self.font(&axis.look.title.text, self.em).em;
-                }
-                match (x, place.far) {
-                    (true, false) => self.plot.bottom -= size,
-                    (true, true) => self.plot.top += size,
-                    (false, false) => self.plot.left += size,
-                    (false, true) => self.plot.right -= size,
+                // Labels inside the plot take no space, but Excel's steps count them.
+                let taken = place
+                    .labels
+                    .filter(|&at| at_edge(at))
+                    .map_or(0., |_| extent);
+                let counted = place.labels.map_or(0., |_| extent);
+                for (area, size) in [(&mut self.plot, taken), (&mut room, counted)] {
+                    match (x, place.far) {
+                        (true, false) => area.bottom -= size + title,
+                        (true, true) => area.top += size + title,
+                        (false, false) => area.left += size + title,
+                        (false, true) => area.right -= size + title,
+                    }
                 }
             }
+        }
+        Ok(room)
+    }
+
+    pub(super) fn scales(&mut self, series: &[Prepared]) -> Result<()> {
+        let chart = self.chart;
+        let whole = self.plot;
+        let mut room = whole;
+        // The labels of the first pass show how long the axes really are.
+        for _ in 0..2 {
+            self.plot = whole;
+            self.choose(series, room)?;
+            room = self.surround()?;
         }
         self.plot.validate()?;
         self.panel(self.plot, &chart.look.plot, 0.)?;
@@ -608,6 +811,29 @@ impl Builder<'_> {
             .unwrap_or_else(|| text::category(row, point))
     }
 
+    /// A value as the axis writes it, where the axis is `span` long.
+    fn value_text(&self, axis: &Axis, slot: usize, percent: bool, value: f64, span: f64) -> String {
+        let stored = axis.look.number_format.as_ref();
+        let source = self.data.series.iter().zip(&self.chart.series);
+        let mut own = source.filter(|(_, s)| usize::from(s.secondary) == slot);
+        let from_cells = own.find_map(|(row, _)| row.value_format.as_deref());
+        let code = match stored {
+            Some(format) if !format.linked => Some(format.code.as_str()),
+            _ if percent => Some("0%"),
+            _ => from_cells.or(stored.map(|format| format.code.as_str())),
+        }
+        .filter(|&code| code != "General");
+        let unit = axis.look.scale.unit.map_or(1., |v| v.get());
+        let (shown, span) = (value / unit, span / unit);
+        let clean = if shown.abs() < span * 1e-12 {
+            0.
+        } else {
+            shown
+        };
+        code.and_then(|code| ink::formatted(clean, code, self.locale, self.system))
+            .unwrap_or_else(|| number(shown, span))
+    }
+
     fn tick_labels(
         &mut self,
         slot: usize,
@@ -628,32 +854,10 @@ impl Builder<'_> {
             } else {
                 (axes.y_min, axes.y_max)
             };
-            let source = self.data.series.iter().zip(&self.chart.series);
-            let mut own = source.filter(|(_, s)| usize::from(s.secondary) == slot);
-            let from_cells = own.find_map(|(row, _)| row.value_format.as_deref());
-            let code = match stored {
-                Some(format) if !format.linked => Some(format.code.as_str()),
-                _ if field.percent => Some("0%"),
-                _ => from_cells.or(stored.map(|format| format.code.as_str())),
-            }
-            .filter(|&code| code != "General");
-            let unit = axis.look.scale.unit.map_or(1., |v| v.get());
+            let text = |value| self.value_text(axis, slot, field.percent, value, high - low);
             return Ok(field.major[usize::from(!x)]
                 .iter()
-                .map(|&value| {
-                    let shown = value / unit;
-                    let text = code
-                        .and_then(|code| {
-                            let clean = if shown.abs() < (high - low) / unit * 1e-12 {
-                                0.
-                            } else {
-                                shown
-                            };
-                            ink::formatted(clean, code, self.locale, self.system)
-                        })
-                        .unwrap_or_else(|| number(shown, (high - low) / unit));
-                    (value, text)
-                })
+                .map(|&value| (value, text(value)))
                 .collect());
         }
         let row = &self.data.series[owner];
@@ -924,3 +1128,6 @@ fn dates(domain: Domain, stored: &AxisScale, [left, right]: [f64; 2], between: b
         minor: ticks(stored.minor.map(|v| v.get()), settings.minor),
     }
 }
+
+#[cfg(test)]
+mod tests;

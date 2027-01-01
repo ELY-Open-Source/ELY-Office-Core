@@ -1,3 +1,5 @@
+pub(crate) mod property;
+
 use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
@@ -47,6 +49,14 @@ impl Format {
         self.color_rgb = changes.color_rgb.or(self.color_rgb);
         self.script = changes.script.or(self.script);
         self.highlight_rgb = changes.highlight_rgb.or(self.highlight_rgb);
+        self.underline = changes.underline.or(self.underline);
+        self.strike = changes.strike.or(self.strike);
+        self.caps = changes.caps.or(self.caps);
+        self.small_caps = changes.small_caps.or(self.small_caps);
+        self.baseline = changes.baseline.or(self.baseline);
+        if changes.alt_language.is_some() {
+            self.alt_language.clone_from(&changes.alt_language);
+        }
     }
 }
 

@@ -1,0 +1,963 @@
+# Excel [('16.0', 20625)]
+chart-area-3d-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area-3d-stacked.xlsx	series	Sheet1	Chart 1	1	type=78	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area-3d-stacked.xlsx	series	Sheet1	Chart 1	2	type=78	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area-3d-stacked.xlsx	series	Sheet1	Chart 1	3	type=78	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area-3d-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area-3d-stacked.xlsx	chartmore	Sheet1	Chart 1	type=78	style=276	legend=-4107	table=False	turn=20,15
+chart-area-3d-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area-3d-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-area-3d-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-area-3d-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area-3d-stacked100.xlsx	series	Sheet1	Chart 1	1	type=79	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area-3d-stacked100.xlsx	series	Sheet1	Chart 1	2	type=79	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area-3d-stacked100.xlsx	series	Sheet1	Chart 1	3	type=79	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area-3d-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area-3d-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=79	style=276	legend=-4107	table=False	turn=20,15
+chart-area-3d-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area-3d-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.2	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-area-3d-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-area-3d.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area-3d.xlsx	series	Sheet1	Chart 1	1	type=-4098	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area-3d.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area-3d.xlsx	series	Sheet1	Chart 1	2	type=-4098	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area-3d.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area-3d.xlsx	series	Sheet1	Chart 1	3	type=-4098	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area-3d.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area-3d.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area-3d.xlsx	chartmore	Sheet1	Chart 1	type=-4098	style=276	legend=-4107	table=False	turn=20,15
+chart-area-3d.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area-3d.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-area-3d.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-area-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area-stacked.xlsx	series	Sheet1	Chart 1	1	type=76	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area-stacked.xlsx	series	Sheet1	Chart 1	2	type=76	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area-stacked.xlsx	series	Sheet1	Chart 1	3	type=76	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area-stacked.xlsx	chartmore	Sheet1	Chart 1	type=76	style=276	legend=-4107	table=False	turn=20,15
+chart-area-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-area-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-area-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area-stacked100.xlsx	series	Sheet1	Chart 1	1	type=77	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area-stacked100.xlsx	series	Sheet1	Chart 1	2	type=77	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area-stacked100.xlsx	series	Sheet1	Chart 1	3	type=77	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=77	style=276	legend=-4107	table=False	turn=20,15
+chart-area-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-area-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-area.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-area.xlsx	series	Sheet1	Chart 1	1	type=1	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-area.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=42,55,38,61
+chart-area.xlsx	series	Sheet1	Chart 1	2	type=1	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-area.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chart-area.xlsx	series	Sheet1	Chart 1	3	type=1	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-area.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=2386713	values=18,27,33,40
+chart-area.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-area.xlsx	chartmore	Sheet1	Chart 1	type=1	style=276	legend=-4107	table=False	turn=20,15
+chart-area.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-area.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-area.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-3d-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-3d-clustered.xlsx	series	Sheet1	Chart 1	1	type=60	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-3d-clustered.xlsx	series	Sheet1	Chart 1	2	type=60	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-3d-clustered.xlsx	series	Sheet1	Chart 1	3	type=60	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-3d-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-3d-clustered.xlsx	chartmore	Sheet1	Chart 1	type=60	style=286	legend=-4107	table=False	turn=20,15
+chart-bar-3d-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-3d-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bar-3d-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-3d-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-3d-stacked.xlsx	series	Sheet1	Chart 1	1	type=61	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-3d-stacked.xlsx	series	Sheet1	Chart 1	2	type=61	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-3d-stacked.xlsx	series	Sheet1	Chart 1	3	type=61	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-3d-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-3d-stacked.xlsx	chartmore	Sheet1	Chart 1	type=61	style=286	legend=-4107	table=False	turn=20,15
+chart-bar-3d-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-3d-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bar-3d-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-3d-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-3d-stacked100.xlsx	series	Sheet1	Chart 1	1	type=62	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-3d-stacked100.xlsx	series	Sheet1	Chart 1	2	type=62	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-3d-stacked100.xlsx	series	Sheet1	Chart 1	3	type=62	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-3d-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-3d-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=62	style=286	legend=-4107	table=False	turn=20,15
+chart-bar-3d-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-3d-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-bar-3d-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-clustered.xlsx	series	Sheet1	Chart 1	1	type=57	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-clustered.xlsx	series	Sheet1	Chart 1	2	type=57	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-clustered.xlsx	series	Sheet1	Chart 1	3	type=57	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-clustered.xlsx	chartmore	Sheet1	Chart 1	type=57	style=216	legend=-4107	table=False	turn=20,15
+chart-bar-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bar-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=182	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-of-pie.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-of-pie.xlsx	series	Sheet1	Chart 1	1	type=71	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-of-pie.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61,99
+chart-bar-of-pie.xlsx	series	Sheet1	Chart 1	2	type=71	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-of-pie.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52,96
+chart-bar-of-pie.xlsx	series	Sheet1	Chart 1	3	type=71	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-of-pie.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40,73
+chart-bar-of-pie.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-of-pie.xlsx	chartmore	Sheet1	Chart 1	type=71	style=333	legend=-4107	table=False	turn=0,75
+chart-bar-of-pie.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=True	hole=0	bubble=100
+chart-bar-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-stacked.xlsx	series	Sheet1	Chart 1	1	type=58	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-stacked.xlsx	series	Sheet1	Chart 1	2	type=58	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-stacked.xlsx	series	Sheet1	Chart 1	3	type=58	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-stacked.xlsx	chartmore	Sheet1	Chart 1	type=58	style=297	legend=-4107	table=False	turn=20,15
+chart-bar-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bar-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bar-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bar-stacked100.xlsx	series	Sheet1	Chart 1	1	type=59	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-bar-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-bar-stacked100.xlsx	series	Sheet1	Chart 1	2	type=59	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-bar-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-bar-stacked100.xlsx	series	Sheet1	Chart 1	3	type=59	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-bar-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-bar-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-bar-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=59	style=297	legend=-4107	table=False	turn=20,15
+chart-bar-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-bar-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-bar-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bubble-3d.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bubble-3d.xlsx	series	Sheet1	Chart 1	1	type=87	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-bubble-3d.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=4.2,5.1,2.4,7.7,6.1
+chart-bubble-3d.xlsx	title	Sheet1	Chart 1	Bubbles 3D
+chart-bubble-3d.xlsx	chartmore	Sheet1	Chart 1	type=87	style=269	legend=	table=False	turn=20,15
+chart-bubble-3d.xlsx	axis	Sheet1	Chart 1	1,1	scale=-1..8:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bubble-3d.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bubble-3d.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-bubble.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-bubble.xlsx	series	Sheet1	Chart 1	1	type=15	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-bubble.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=8544277	values=4.2,5.1,2.4,7.7,6.1
+chart-bubble.xlsx	title	Sheet1	Chart 1	气泡 Bubbles
+chart-bubble.xlsx	chartmore	Sheet1	Chart 1	type=15	style=269	legend=	table=False	turn=20,15
+chart-bubble.xlsx	axis	Sheet1	Chart 1	1,1	scale=-1..8:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bubble.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-bubble.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-3d-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-3d-clustered.xlsx	series	Sheet1	Chart 1	1	type=54	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-3d-clustered.xlsx	series	Sheet1	Chart 1	2	type=54	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-3d-clustered.xlsx	series	Sheet1	Chart 1	3	type=54	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-3d-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-3d-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-3d-clustered.xlsx	chartmore	Sheet1	Chart 1	type=54	style=286	legend=-4107	table=False	turn=20,15
+chart-column-3d-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-3d-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-column-3d-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-3d-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-3d-stacked.xlsx	series	Sheet1	Chart 1	1	type=55	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-3d-stacked.xlsx	series	Sheet1	Chart 1	2	type=55	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-3d-stacked.xlsx	series	Sheet1	Chart 1	3	type=55	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-3d-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-3d-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-3d-stacked.xlsx	chartmore	Sheet1	Chart 1	type=55	style=286	legend=-4107	table=False	turn=20,15
+chart-column-3d-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-3d-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-column-3d-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-3d-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-3d-stacked100.xlsx	series	Sheet1	Chart 1	1	type=56	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-3d-stacked100.xlsx	series	Sheet1	Chart 1	2	type=56	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-3d-stacked100.xlsx	series	Sheet1	Chart 1	3	type=56	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-3d-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-3d-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-3d-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=56	style=286	legend=-4107	table=False	turn=20,15
+chart-column-3d-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-3d-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-column-3d-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-3d.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-3d.xlsx	series	Sheet1	Chart 1	1	type=-4100	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-3d.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-3d.xlsx	series	Sheet1	Chart 1	2	type=-4100	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-3d.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-3d.xlsx	series	Sheet1	Chart 1	3	type=-4100	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-3d.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-3d.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-3d.xlsx	chartmore	Sheet1	Chart 1	type=-4100	style=286	legend=-4107	table=False	turn=20,15
+chart-column-3d.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-3d.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-column-3d.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-clustered.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-clustered.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-clustered.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-clustered.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chart-column-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-column-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-stacked.xlsx	series	Sheet1	Chart 1	1	type=52	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-stacked.xlsx	series	Sheet1	Chart 1	2	type=52	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-stacked.xlsx	series	Sheet1	Chart 1	3	type=52	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-stacked.xlsx	chartmore	Sheet1	Chart 1	type=52	style=297	legend=-4107	table=False	turn=20,15
+chart-column-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-column-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-column-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-column-stacked100.xlsx	series	Sheet1	Chart 1	1	type=53	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-column-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-column-stacked100.xlsx	series	Sheet1	Chart 1	2	type=53	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-column-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-column-stacked100.xlsx	series	Sheet1	Chart 1	3	type=53	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-column-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-column-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-column-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=53	style=297	legend=-4107	table=False	turn=20,15
+chart-column-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-column-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-column-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-cone-bar-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-cone-bar-stacked.xlsx	series	Sheet1	Chart 1	1	type=103	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-cone-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-cone-bar-stacked.xlsx	series	Sheet1	Chart 1	2	type=103	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-cone-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-cone-bar-stacked.xlsx	series	Sheet1	Chart 1	3	type=103	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-cone-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-cone-bar-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-cone-bar-stacked.xlsx	chartmore	Sheet1	Chart 1	type=103	style=286	legend=-4107	table=False	turn=20,15
+chart-cone-bar-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-cone-bar-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-cone-bar-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-cone-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-cone-clustered.xlsx	series	Sheet1	Chart 1	1	type=99	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-cone-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-cone-clustered.xlsx	series	Sheet1	Chart 1	2	type=99	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-cone-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-cone-clustered.xlsx	series	Sheet1	Chart 1	3	type=99	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-cone-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-cone-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-cone-clustered.xlsx	chartmore	Sheet1	Chart 1	type=99	style=286	legend=-4107	table=False	turn=20,15
+chart-cone-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-cone-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-cone-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-cylinder-bar-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-cylinder-bar-stacked.xlsx	series	Sheet1	Chart 1	1	type=96	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-cylinder-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-cylinder-bar-stacked.xlsx	series	Sheet1	Chart 1	2	type=96	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-cylinder-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-cylinder-bar-stacked.xlsx	series	Sheet1	Chart 1	3	type=96	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-cylinder-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-cylinder-bar-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-cylinder-bar-stacked.xlsx	chartmore	Sheet1	Chart 1	type=96	style=286	legend=-4107	table=False	turn=20,15
+chart-cylinder-bar-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-cylinder-bar-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-cylinder-bar-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-cylinder-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-cylinder-clustered.xlsx	series	Sheet1	Chart 1	1	type=92	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-cylinder-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-cylinder-clustered.xlsx	series	Sheet1	Chart 1	2	type=92	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-cylinder-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-cylinder-clustered.xlsx	series	Sheet1	Chart 1	3	type=92	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-cylinder-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-cylinder-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-cylinder-clustered.xlsx	chartmore	Sheet1	Chart 1	type=92	style=286	legend=-4107	table=False	turn=20,15
+chart-cylinder-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-cylinder-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-cylinder-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-doughnut-exploded.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-doughnut-exploded.xlsx	series	Sheet1	Chart 1	1	type=80	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-doughnut-exploded.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=8544277	values=42,55,38,61
+chart-doughnut-exploded.xlsx	series	Sheet1	Chart 1	2	type=80	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-doughnut-exploded.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=3305961	values=31,28,44,52
+chart-doughnut-exploded.xlsx	series	Sheet1	Chart 1	3	type=80	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-doughnut-exploded.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=2386713	values=18,27,33,40
+chart-doughnut-exploded.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-doughnut-exploded.xlsx	chartmore	Sheet1	Chart 1	type=80	style=251	legend=-4107	table=False	turn=0,75
+chart-doughnut-exploded.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=75	bubble=100
+chart-doughnut.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-doughnut.xlsx	series	Sheet1	Chart 1	1	type=-4120	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-doughnut.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-doughnut.xlsx	series	Sheet1	Chart 1	2	type=-4120	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-doughnut.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-doughnut.xlsx	series	Sheet1	Chart 1	3	type=-4120	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-doughnut.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-doughnut.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-doughnut.xlsx	chartmore	Sheet1	Chart 1	type=-4120	style=251	legend=-4107	table=False	turn=0,75
+chart-doughnut.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=75	bubble=100
+chart-line-3d.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-3d.xlsx	series	Sheet1	Chart 1	1	type=-4101	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-3d.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=8544277	values=42,55,38,61
+chart-line-3d.xlsx	series	Sheet1	Chart 1	2	type=-4101	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-3d.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=3305961	values=31,28,44,52
+chart-line-3d.xlsx	series	Sheet1	Chart 1	3	type=-4101	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-3d.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=2386713	values=18,27,33,40
+chart-line-3d.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-3d.xlsx	chartmore	Sheet1	Chart 1	type=-4101	style=307	legend=-4107	table=False	turn=20,15
+chart-line-3d.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-3d.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-line-3d.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line-markers-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-markers-stacked.xlsx	series	Sheet1	Chart 1	1	type=66	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-markers-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line-markers-stacked.xlsx	series	Sheet1	Chart 1	2	type=66	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-markers-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line-markers-stacked.xlsx	series	Sheet1	Chart 1	3	type=66	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-markers-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line-markers-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-markers-stacked.xlsx	chartmore	Sheet1	Chart 1	type=66	style=332	legend=-4107	table=False	turn=20,15
+chart-line-markers-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-markers-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-line-markers-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line-markers-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-markers-stacked100.xlsx	series	Sheet1	Chart 1	1	type=67	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-markers-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line-markers-stacked100.xlsx	series	Sheet1	Chart 1	2	type=67	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-markers-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line-markers-stacked100.xlsx	series	Sheet1	Chart 1	3	type=67	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-markers-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line-markers-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-markers-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=67	style=332	legend=-4107	table=False	turn=20,15
+chart-line-markers-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-markers-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-line-markers-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line-markers.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-markers.xlsx	series	Sheet1	Chart 1	1	type=65	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-markers.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line-markers.xlsx	series	Sheet1	Chart 1	2	type=65	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-markers.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line-markers.xlsx	series	Sheet1	Chart 1	3	type=65	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-markers.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line-markers.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-markers.xlsx	chartmore	Sheet1	Chart 1	type=65	style=332	legend=-4107	table=False	turn=20,15
+chart-line-markers.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-markers.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-line-markers.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-stacked.xlsx	series	Sheet1	Chart 1	1	type=63	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line-stacked.xlsx	series	Sheet1	Chart 1	2	type=63	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line-stacked.xlsx	series	Sheet1	Chart 1	3	type=63	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-stacked.xlsx	chartmore	Sheet1	Chart 1	type=63	style=227	legend=-4107	table=False	turn=20,15
+chart-line-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-line-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line-stacked100.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line-stacked100.xlsx	series	Sheet1	Chart 1	1	type=64	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line-stacked100.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line-stacked100.xlsx	series	Sheet1	Chart 1	2	type=64	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line-stacked100.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line-stacked100.xlsx	series	Sheet1	Chart 1	3	type=64	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line-stacked100.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line-stacked100.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line-stacked100.xlsx	chartmore	Sheet1	Chart 1	type=64	style=227	legend=-4107	table=False	turn=20,15
+chart-line-stacked100.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line-stacked100.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:0.1	log=-4132	reversed=False	grid=True,False	format=0%	
+chart-line-stacked100.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-line.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-line.xlsx	series	Sheet1	Chart 1	1	type=4	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-line.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chart-line.xlsx	series	Sheet1	Chart 1	2	type=4	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-line.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chart-line.xlsx	series	Sheet1	Chart 1	3	type=4	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-line.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chart-line.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-line.xlsx	chartmore	Sheet1	Chart 1	type=4	style=227	legend=-4107	table=False	turn=20,15
+chart-line.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-line.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-line.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pie-3d-exploded.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pie-3d-exploded.xlsx	series	Sheet1	Chart 1	1	type=70	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pie-3d-exploded.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=8544277	values=42,55,38,61
+chart-pie-3d-exploded.xlsx	series	Sheet1	Chart 1	2	type=70	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pie-3d-exploded.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=3305961	values=31,28,44,52
+chart-pie-3d-exploded.xlsx	series	Sheet1	Chart 1	3	type=70	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pie-3d-exploded.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=2386713	values=18,27,33,40
+chart-pie-3d-exploded.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pie-3d-exploded.xlsx	chartmore	Sheet1	Chart 1	type=70	style=262	legend=-4107	table=False	turn=0,30
+chart-pie-3d-exploded.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pie-3d.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pie-3d.xlsx	series	Sheet1	Chart 1	1	type=-4102	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pie-3d.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-pie-3d.xlsx	series	Sheet1	Chart 1	2	type=-4102	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pie-3d.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-pie-3d.xlsx	series	Sheet1	Chart 1	3	type=-4102	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pie-3d.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-pie-3d.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pie-3d.xlsx	chartmore	Sheet1	Chart 1	type=-4102	style=262	legend=-4107	table=False	turn=0,30
+chart-pie-3d.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pie-exploded.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pie-exploded.xlsx	series	Sheet1	Chart 1	1	type=69	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pie-exploded.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=8544277	values=42,55,38,61
+chart-pie-exploded.xlsx	series	Sheet1	Chart 1	2	type=69	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pie-exploded.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=3305961	values=31,28,44,52
+chart-pie-exploded.xlsx	series	Sheet1	Chart 1	3	type=69	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pie-exploded.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=25	fill=2386713	values=18,27,33,40
+chart-pie-exploded.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pie-exploded.xlsx	chartmore	Sheet1	Chart 1	type=69	style=251	legend=-4107	table=False	turn=0,75
+chart-pie-exploded.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pie-of-pie.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pie-of-pie.xlsx	series	Sheet1	Chart 1	1	type=68	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pie-of-pie.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61,99
+chart-pie-of-pie.xlsx	series	Sheet1	Chart 1	2	type=68	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pie-of-pie.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52,96
+chart-pie-of-pie.xlsx	series	Sheet1	Chart 1	3	type=68	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pie-of-pie.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40,73
+chart-pie-of-pie.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pie-of-pie.xlsx	chartmore	Sheet1	Chart 1	type=68	style=333	legend=-4107	table=False	turn=0,75
+chart-pie-of-pie.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=True	hole=0	bubble=100
+chart-pie.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pie.xlsx	series	Sheet1	Chart 1	1	type=5	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pie.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-pie.xlsx	series	Sheet1	Chart 1	2	type=5	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pie.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-pie.xlsx	series	Sheet1	Chart 1	3	type=5	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pie.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-pie.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pie.xlsx	chartmore	Sheet1	Chart 1	type=5	style=251	legend=-4107	table=False	turn=0,75
+chart-pie.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pyramid-bar-stacked.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pyramid-bar-stacked.xlsx	series	Sheet1	Chart 1	1	type=110	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pyramid-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-pyramid-bar-stacked.xlsx	series	Sheet1	Chart 1	2	type=110	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pyramid-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-pyramid-bar-stacked.xlsx	series	Sheet1	Chart 1	3	type=110	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pyramid-bar-stacked.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-pyramid-bar-stacked.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pyramid-bar-stacked.xlsx	chartmore	Sheet1	Chart 1	type=110	style=286	legend=-4107	table=False	turn=20,15
+chart-pyramid-bar-stacked.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-pyramid-bar-stacked.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-pyramid-bar-stacked.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-pyramid-clustered.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-pyramid-clustered.xlsx	series	Sheet1	Chart 1	1	type=106	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-pyramid-clustered.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-pyramid-clustered.xlsx	series	Sheet1	Chart 1	2	type=106	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-pyramid-clustered.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-pyramid-clustered.xlsx	series	Sheet1	Chart 1	3	type=106	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-pyramid-clustered.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-pyramid-clustered.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-pyramid-clustered.xlsx	chartmore	Sheet1	Chart 1	type=106	style=286	legend=-4107	table=False	turn=20,15
+chart-pyramid-clustered.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-pyramid-clustered.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-pyramid-clustered.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-radar-filled.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-radar-filled.xlsx	series	Sheet1	Chart 1	1	type=82	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-radar-filled.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-radar-filled.xlsx	series	Sheet1	Chart 1	2	type=82	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-radar-filled.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-radar-filled.xlsx	series	Sheet1	Chart 1	3	type=82	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-radar-filled.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-radar-filled.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-radar-filled.xlsx	chartmore	Sheet1	Chart 1	type=82	style=317	legend=-4160	table=False	turn=20,15
+chart-radar-filled.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-radar-filled.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-radar-markers.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-radar-markers.xlsx	series	Sheet1	Chart 1	1	type=81	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-radar-markers.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=	explosion=0	fill=0	values=42,55,38,61
+chart-radar-markers.xlsx	series	Sheet1	Chart 1	2	type=81	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-radar-markers.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=8	smooth=	explosion=0	fill=0	values=31,28,44,52
+chart-radar-markers.xlsx	series	Sheet1	Chart 1	3	type=81	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-radar-markers.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=	explosion=0	fill=0	values=18,27,33,40
+chart-radar-markers.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-radar-markers.xlsx	chartmore	Sheet1	Chart 1	type=81	style=317	legend=-4160	table=False	turn=20,15
+chart-radar-markers.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-radar-markers.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-radar.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-radar.xlsx	series	Sheet1	Chart 1	1	type=-4151	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-radar.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=42,55,38,61
+chart-radar.xlsx	series	Sheet1	Chart 1	2	type=-4151	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-radar.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=31,28,44,52
+chart-radar.xlsx	series	Sheet1	Chart 1	3	type=-4151	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-radar.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=18,27,33,40
+chart-radar.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-radar.xlsx	chartmore	Sheet1	Chart 1	type=-4151	style=317	legend=-4160	table=False	turn=20,15
+chart-radar.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-radar.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-scatter-lines-plain.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-scatter-lines-plain.xlsx	series	Sheet1	Chart 1	1	type=75	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-scatter-lines-plain.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chart-scatter-lines-plain.xlsx	title	Sheet1	Chart 1	散点 Points
+chart-scatter-lines-plain.xlsx	chartmore	Sheet1	Chart 1	type=75	style=240	legend=	table=False	turn=20,15
+chart-scatter-lines-plain.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-lines-plain.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-lines-plain.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-scatter-lines.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-scatter-lines.xlsx	series	Sheet1	Chart 1	1	type=74	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-scatter-lines.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chart-scatter-lines.xlsx	title	Sheet1	Chart 1	散点 Points
+chart-scatter-lines.xlsx	chartmore	Sheet1	Chart 1	type=74	style=240	legend=	table=False	turn=20,15
+chart-scatter-lines.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-lines.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-lines.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-scatter-smooth-plain.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-scatter-smooth-plain.xlsx	series	Sheet1	Chart 1	1	type=73	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-scatter-smooth-plain.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chart-scatter-smooth-plain.xlsx	title	Sheet1	Chart 1	散点 Points
+chart-scatter-smooth-plain.xlsx	chartmore	Sheet1	Chart 1	type=73	style=240	legend=	table=False	turn=20,15
+chart-scatter-smooth-plain.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-smooth-plain.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-smooth-plain.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-scatter-smooth.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-scatter-smooth.xlsx	series	Sheet1	Chart 1	1	type=72	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-scatter-smooth.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=True	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chart-scatter-smooth.xlsx	title	Sheet1	Chart 1	散点 Points
+chart-scatter-smooth.xlsx	chartmore	Sheet1	Chart 1	type=72	style=240	legend=	table=False	turn=20,15
+chart-scatter-smooth.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-smooth.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter-smooth.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-scatter.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-scatter.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chart-scatter.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chart-scatter.xlsx	title	Sheet1	Chart 1	散点 Points
+chart-scatter.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chart-scatter.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chart-scatter.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-stock-hlc.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-stock-hlc.xlsx	series	Sheet1	Chart 1	1	type=88	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	High
+chart-stock-hlc.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=12.5,13,12.5,14,13.75
+chart-stock-hlc.xlsx	series	Sheet1	Chart 1	2	type=88	axes=1	values=Sheet1!C2:C6	categories=Sheet1!A2:A6	Low
+chart-stock-hlc.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=9.5,10.5,10,10.25,12
+chart-stock-hlc.xlsx	series	Sheet1	Chart 1	3	type=88	axes=1	values=Sheet1!D2:D6	categories=Sheet1!A2:A6	Close
+chart-stock-hlc.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4118	smooth=False	explosion=0	fill=0	values=11,12.25,10.5,13.5,12.75
+chart-stock-hlc.xlsx	title	Sheet1	Chart 1	Chart Title
+chart-stock-hlc.xlsx	chartmore	Sheet1	Chart 1	type=88	style=322	legend=-4107	table=False	turn=20,15
+chart-stock-hlc.xlsx	axis	Sheet1	Chart 1	1,1	scale=45292..45296:1	log=	reversed=False	grid=False,False	format=yyyy-mm-dd	
+chart-stock-hlc.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..16:2	log=-4132	reversed=False	grid=True,False	format=General	
+chart-stock-hlc.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=True	drop=False	lines=False	hole=0	bubble=100
+chart-stock-ohlc.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-stock-ohlc.xlsx	series	Sheet1	Chart 1	1	type=89	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Open
+chart-stock-ohlc.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=10,11,12.25,10.5,13.5
+chart-stock-ohlc.xlsx	series	Sheet1	Chart 1	2	type=89	axes=1	values=Sheet1!C2:C6	categories=Sheet1!A2:A6	High
+chart-stock-ohlc.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=12.5,13,12.5,14,13.75
+chart-stock-ohlc.xlsx	series	Sheet1	Chart 1	3	type=89	axes=1	values=Sheet1!D2:D6	categories=Sheet1!A2:A6	Low
+chart-stock-ohlc.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=9.5,10.5,10,10.25,12
+chart-stock-ohlc.xlsx	series	Sheet1	Chart 1	4	type=89	axes=1	values=Sheet1!E2:E6	categories=Sheet1!A2:A6	Close
+chart-stock-ohlc.xlsx	seriesmore	Sheet1	Chart 1	4	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=11,12.25,10.5,13.5,12.75
+chart-stock-ohlc.xlsx	title	Sheet1	Chart 1	Chart Title
+chart-stock-ohlc.xlsx	chartmore	Sheet1	Chart 1	type=89	style=322	legend=-4107	table=False	turn=20,15
+chart-stock-ohlc.xlsx	axis	Sheet1	Chart 1	1,1	scale=45292..45296:1	log=	reversed=False	grid=False,False	format=yyyy-mm-dd	
+chart-stock-ohlc.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..16:2	log=-4132	reversed=False	grid=True,False	format=General	
+chart-stock-ohlc.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=True	highlow=True	drop=False	lines=False	hole=0	bubble=100
+chart-stock-vhlc.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-stock-vhlc.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Volume
+chart-stock-vhlc.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=1200,1500,900,2100,1700
+chart-stock-vhlc.xlsx	series	Sheet1	Chart 1	2	type=88	axes=2	values=Sheet1!C2:C6	categories=Sheet1!A2:A6	High
+chart-stock-vhlc.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=12.5,13,12.5,14,13.75
+chart-stock-vhlc.xlsx	series	Sheet1	Chart 1	3	type=88	axes=2	values=Sheet1!D2:D6	categories=Sheet1!A2:A6	Low
+chart-stock-vhlc.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=9.5,10.5,10,10.25,12
+chart-stock-vhlc.xlsx	series	Sheet1	Chart 1	4	type=88	axes=2	values=Sheet1!E2:E6	categories=Sheet1!A2:A6	Close
+chart-stock-vhlc.xlsx	seriesmore	Sheet1	Chart 1	4	labels=False	errors=False	trend=	marker=-4118	smooth=False	explosion=0	fill=0	values=11,12.25,10.5,13.5,12.75
+chart-stock-vhlc.xlsx	title	Sheet1	Chart 1	Chart Title
+chart-stock-vhlc.xlsx	chartmore	Sheet1	Chart 1	type=90	style=322	legend=-4107	table=False	turn=20,15
+chart-stock-vhlc.xlsx	axis	Sheet1	Chart 1	1,1	scale=45292..45296:1	log=	reversed=False	grid=False,False	format=yyyy-mm-dd	
+chart-stock-vhlc.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..2500:500	log=-4132	reversed=False	grid=True,False	format=General	
+chart-stock-vhlc.xlsx	axis	Sheet1	Chart 1	2,2	scale=0..16:2	log=-4132	reversed=False	grid=True,False	format=General	
+chart-stock-vhlc.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-stock-vhlc.xlsx	chartgroup	Sheet1	Chart 1	2	gap=150	overlap=0	updown=False	highlow=True	drop=False	lines=False	hole=0	bubble=100
+chart-stock-vohlc.xlsx	frame	Sheet1	Chart 1	267.5,15,420,260	turn=0	placement=1	
+chart-stock-vohlc.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!A2:F2	categories=Sheet1!A1:F1	Series1
+chart-stock-vohlc.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=45292,1200,10,12.5,9.5,11
+chart-stock-vohlc.xlsx	series	Sheet1	Chart 1	2	type=89	axes=2	values=Sheet1!A3:F3	categories=Sheet1!A1:F1	Series2
+chart-stock-vohlc.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=45293,1500,11,13,10.5,12.25
+chart-stock-vohlc.xlsx	series	Sheet1	Chart 1	3	type=89	axes=2	values=Sheet1!A4:F4	categories=Sheet1!A1:F1	Series3
+chart-stock-vohlc.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=45294,900,12.25,12.5,10,10.5
+chart-stock-vohlc.xlsx	series	Sheet1	Chart 1	4	type=89	axes=2	values=Sheet1!A5:F5	categories=Sheet1!A1:F1	Series4
+chart-stock-vohlc.xlsx	seriesmore	Sheet1	Chart 1	4	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=45295,2100,10.5,14,10.25,13.5
+chart-stock-vohlc.xlsx	series	Sheet1	Chart 1	5	type=89	axes=2	values=Sheet1!A6:F6	categories=Sheet1!A1:F1	Series5
+chart-stock-vohlc.xlsx	seriesmore	Sheet1	Chart 1	5	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=45296,1700,13.5,13.75,12,12.75
+chart-stock-vohlc.xlsx	title	Sheet1	Chart 1	股价 Stock
+chart-stock-vohlc.xlsx	chartmore	Sheet1	Chart 1	type=91	style=322	legend=-4107	table=False	turn=20,15
+chart-stock-vohlc.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-stock-vohlc.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..50000:5000	log=-4132	reversed=False	grid=True,False	format=yyyy-mm-dd	
+chart-stock-vohlc.xlsx	axis	Sheet1	Chart 1	2,2	scale=0..50000:5000	log=-4132	reversed=False	grid=True,False	format=yyyy-mm-dd	
+chart-stock-vohlc.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-stock-vohlc.xlsx	chartgroup	Sheet1	Chart 1	2	gap=150	overlap=0	updown=True	highlow=True	drop=False	lines=False	hole=0	bubble=100
+chart-surface-top-wireframe.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-surface-top-wireframe.xlsx	series	Sheet1	Chart 1	1	type=86	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-surface-top-wireframe.xlsx	seriesmore	Sheet1	Chart 1	1	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=42,55,38,61
+chart-surface-top-wireframe.xlsx	series	Sheet1	Chart 1	2	type=86	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-surface-top-wireframe.xlsx	seriesmore	Sheet1	Chart 1	2	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=31,28,44,52
+chart-surface-top-wireframe.xlsx	series	Sheet1	Chart 1	3	type=86	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-surface-top-wireframe.xlsx	seriesmore	Sheet1	Chart 1	3	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=18,27,33,40
+chart-surface-top-wireframe.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-surface-top-wireframe.xlsx	chartmore	Sheet1	Chart 1	type=86	style=2	legend=-4107	table=False	turn=0,90
+chart-surface-top-wireframe.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-surface-top-wireframe.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..80:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-surface-top-wireframe.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-surface-top.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-surface-top.xlsx	series	Sheet1	Chart 1	1	type=85	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-surface-top.xlsx	seriesmore	Sheet1	Chart 1	1	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-surface-top.xlsx	series	Sheet1	Chart 1	2	type=85	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-surface-top.xlsx	seriesmore	Sheet1	Chart 1	2	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-surface-top.xlsx	series	Sheet1	Chart 1	3	type=85	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-surface-top.xlsx	seriesmore	Sheet1	Chart 1	3	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-surface-top.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-surface-top.xlsx	chartmore	Sheet1	Chart 1	type=85	style=2	legend=-4107	table=False	turn=0,90
+chart-surface-top.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-surface-top.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..80:20	log=-4132	reversed=False	grid=True,False	format=General	
+chart-surface-top.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-surface-wireframe.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-surface-wireframe.xlsx	series	Sheet1	Chart 1	1	type=84	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-surface-wireframe.xlsx	seriesmore	Sheet1	Chart 1	1	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=42,55,38,61
+chart-surface-wireframe.xlsx	series	Sheet1	Chart 1	2	type=84	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-surface-wireframe.xlsx	seriesmore	Sheet1	Chart 1	2	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=31,28,44,52
+chart-surface-wireframe.xlsx	series	Sheet1	Chart 1	3	type=84	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-surface-wireframe.xlsx	seriesmore	Sheet1	Chart 1	3	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=0	values=18,27,33,40
+chart-surface-wireframe.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-surface-wireframe.xlsx	chartmore	Sheet1	Chart 1	type=84	style=2	legend=-4107	table=False	turn=20,15
+chart-surface-wireframe.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-surface-wireframe.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-surface-wireframe.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chart-surface.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chart-surface.xlsx	series	Sheet1	Chart 1	1	type=83	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chart-surface.xlsx	seriesmore	Sheet1	Chart 1	1	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chart-surface.xlsx	series	Sheet1	Chart 1	2	type=83	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chart-surface.xlsx	seriesmore	Sheet1	Chart 1	2	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chart-surface.xlsx	series	Sheet1	Chart 1	3	type=83	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chart-surface.xlsx	seriesmore	Sheet1	Chart 1	3	labels=	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chart-surface.xlsx	title	Sheet1	Chart 1	各地区销售 Sales
+chart-surface.xlsx	chartmore	Sheet1	Chart 1	type=83	style=2	legend=-4107	table=False	turn=20,15
+chart-surface.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chart-surface.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chart-surface.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-axis-settings.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-axis-settings.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-axis-settings.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-axis-settings.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-axis-settings.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-axis-settings.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-axis-settings.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-axis-settings.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-axis-settings.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-axis-settings.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=True	grid=False,False	format=General	
+chartpart-axis-settings.xlsx	axis	Sheet1	Chart 1	2,1	scale=10..70:15	log=-4132	reversed=False	grid=True,False	format=0"万"	金额 Amount
+chartpart-axis-settings.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-combo-secondary.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-combo-secondary.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-combo-secondary.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-combo-secondary.xlsx	series	Sheet1	Chart 1	2	type=1	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-combo-secondary.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=True	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-combo-secondary.xlsx	series	Sheet1	Chart 1	3	type=65	axes=2	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-combo-secondary.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chartpart-combo-secondary.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-combo-secondary.xlsx	chartmore	Sheet1	Chart 1	type=-4111	style=201	legend=-4107	table=False	turn=20,15
+chartpart-combo-secondary.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-combo-secondary.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-combo-secondary.xlsx	axis	Sheet1	Chart 1	2,2	scale=0..45:5	log=-4132	reversed=False	grid=False,False	format=General	
+chartpart-combo-secondary.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-combo-secondary.xlsx	chartgroup	Sheet1	Chart 1	2	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-combo-secondary.xlsx	chartgroup	Sheet1	Chart 1	3	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-data-table.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-data-table.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-data-table.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-data-table.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-data-table.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-data-table.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-data-table.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-data-table.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-data-table.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=True	turn=20,15
+chartpart-data-table.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-data-table.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-data-table.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-drop-lines.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-drop-lines.xlsx	series	Sheet1	Chart 1	1	type=4	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-drop-lines.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chartpart-drop-lines.xlsx	series	Sheet1	Chart 1	2	type=4	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-drop-lines.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chartpart-drop-lines.xlsx	series	Sheet1	Chart 1	3	type=4	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-drop-lines.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chartpart-drop-lines.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-drop-lines.xlsx	chartmore	Sheet1	Chart 1	type=4	style=201	legend=-4107	table=False	turn=20,15
+chartpart-drop-lines.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-drop-lines.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-drop-lines.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=True	lines=False	hole=0	bubble=100
+chartpart-errorbars.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-errorbars.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-errorbars.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=True	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-errorbars.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-errorbars.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=True	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-errorbars.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-errorbars.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=True	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-errorbars.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-errorbars.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-errorbars.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-errorbars.xlsx	axis	Sheet1	Chart 1	2,1	scale=-100..150:50	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-errorbars.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-formats.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-formats.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-formats.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3368652	values=42,55,38,61
+chartpart-formats.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-formats.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-formats.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-formats.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-formats.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-formats.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-formats.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-formats.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-formats.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-gaps-overlap.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-gaps-overlap.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-gaps-overlap.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-gaps-overlap.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-gaps-overlap.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-gaps-overlap.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-gaps-overlap.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-gaps-overlap.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-gaps-overlap.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-gaps-overlap.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-gaps-overlap.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-gaps-overlap.xlsx	chartgroup	Sheet1	Chart 1	1	gap=40	overlap=60	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-highlow-lines.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-highlow-lines.xlsx	series	Sheet1	Chart 1	1	type=4	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-highlow-lines.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chartpart-highlow-lines.xlsx	series	Sheet1	Chart 1	2	type=4	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-highlow-lines.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chartpart-highlow-lines.xlsx	series	Sheet1	Chart 1	3	type=4	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-highlow-lines.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chartpart-highlow-lines.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-highlow-lines.xlsx	chartmore	Sheet1	Chart 1	type=4	style=201	legend=-4107	table=False	turn=20,15
+chartpart-highlow-lines.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-highlow-lines.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-highlow-lines.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=True	drop=False	lines=False	hole=0	bubble=100
+chartpart-labels.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-labels.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-labels.xlsx	seriesmore	Sheet1	Chart 1	1	labels=True	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-labels.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-labels.xlsx	seriesmore	Sheet1	Chart 1	2	labels=True	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-labels.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-labels.xlsx	seriesmore	Sheet1	Chart 1	3	labels=True	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-labels.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-labels.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-labels.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-labels.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-labels.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-legend-top.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-legend-top.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-legend-top.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-legend-top.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-legend-top.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-legend-top.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-legend-top.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-legend-top.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-legend-top.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4160	table=False	turn=20,15
+chartpart-legend-top.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-legend-top.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-legend-top.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-log-axis.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-log-axis.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-log-axis.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-log-axis.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-log-axis.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-log-axis.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-log-axis.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-log-axis.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-log-axis.xlsx	chartmore	Sheet1	Chart 1	type=51	style=201	legend=-4107	table=False	turn=20,15
+chartpart-log-axis.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-log-axis.xlsx	axis	Sheet1	Chart 1	2,1	scale=1..1000:10	log=-4133	reversed=False	grid=True,True	format=General	
+chartpart-log-axis.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-series-lines.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-series-lines.xlsx	series	Sheet1	Chart 1	1	type=52	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-series-lines.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=42,55,38,61
+chartpart-series-lines.xlsx	series	Sheet1	Chart 1	2	type=52	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-series-lines.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=3305961	values=31,28,44,52
+chartpart-series-lines.xlsx	series	Sheet1	Chart 1	3	type=52	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-series-lines.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=2386713	values=18,27,33,40
+chartpart-series-lines.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-series-lines.xlsx	chartmore	Sheet1	Chart 1	type=52	style=201	legend=-4107	table=False	turn=20,15
+chartpart-series-lines.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-series-lines.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..180:20	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-series-lines.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=100	updown=False	highlow=False	drop=False	lines=True	hole=0	bubble=100
+chartpart-style-201-dark.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-style-201-dark.xlsx	series	Sheet1	Chart 1	1	type=51	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-style-201-dark.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=9532489	values=42,55,38,61
+chartpart-style-201-dark.xlsx	series	Sheet1	Chart 1	2	type=51	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-style-201-dark.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=5669613	values=31,28,44,52
+chartpart-style-201-dark.xlsx	series	Sheet1	Chart 1	3	type=51	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-style-201-dark.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=5144138	values=18,27,33,40
+chartpart-style-201-dark.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-style-201-dark.xlsx	chartmore	Sheet1	Chart 1	type=51	style=209	legend=-4107	table=False	turn=20,15
+chartpart-style-201-dark.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-style-201-dark.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-style-201-dark.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=-24	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-exponential.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-exponential.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-exponential.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=5:True	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-exponential.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-exponential.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-exponential.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-exponential.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-exponential.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-linear.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-linear.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-linear.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=-4132:True	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-linear.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-linear.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-linear.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-linear.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-linear.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-logarithmic.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-logarithmic.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-logarithmic.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=-4133:True	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-logarithmic.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-logarithmic.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-logarithmic.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-logarithmic.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-logarithmic.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-moving-average.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-moving-average.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-moving-average.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=6:False	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-moving-average.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-moving-average.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-moving-average.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-moving-average.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-moving-average.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-polynomial.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-polynomial.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-polynomial.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=3:False	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-polynomial.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-polynomial.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-polynomial.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-polynomial.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-polynomial.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-trend-power.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-trend-power.xlsx	series	Sheet1	Chart 1	1	type=-4169	axes=1	values=Sheet1!B2:B6	categories=Sheet1!A2:A6	Y
+chartpart-trend-power.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=4:True	marker=8	smooth=False	explosion=0	fill=0	values=4.2,5.1,2.4,7.7,6.1
+chartpart-trend-power.xlsx	title	Sheet1	Chart 1	趋势 Trend
+chartpart-trend-power.xlsx	chartmore	Sheet1	Chart 1	type=-4169	style=240	legend=	table=False	turn=20,15
+chartpart-trend-power.xlsx	axis	Sheet1	Chart 1	1,1	scale=0..7:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-power.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..9:1	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-trend-power.xlsx	chartgroup	Sheet1	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartpart-updownbars.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartpart-updownbars.xlsx	series	Sheet1	Chart 1	1	type=65	axes=1	values=Sheet1!B2:B5	categories=Sheet1!A2:A5	华北
+chartpart-updownbars.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=42,55,38,61
+chartpart-updownbars.xlsx	series	Sheet1	Chart 1	2	type=65	axes=1	values=Sheet1!C2:C5	categories=Sheet1!A2:A5	East
+chartpart-updownbars.xlsx	seriesmore	Sheet1	Chart 1	2	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=31,28,44,52
+chartpart-updownbars.xlsx	series	Sheet1	Chart 1	3	type=65	axes=1	values=Sheet1!D2:D5	categories=Sheet1!A2:A5	华南
+chartpart-updownbars.xlsx	seriesmore	Sheet1	Chart 1	3	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=18,27,33,40
+chartpart-updownbars.xlsx	title	Sheet1	Chart 1	图表部件 Parts
+chartpart-updownbars.xlsx	chartmore	Sheet1	Chart 1	type=65	style=201	legend=-4107	table=False	turn=20,15
+chartpart-updownbars.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+chartpart-updownbars.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..70:10	log=-4132	reversed=False	grid=True,False	format=General	
+chartpart-updownbars.xlsx	chartgroup	Sheet1	Chart 1	1	gap=219	overlap=0	updown=True	highlow=False	drop=False	lines=False	hole=0	bubble=100
+chartx-boxwhisker.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-boxwhisker.xlsx	series	Sheet1	Chart 1	1	type=121	axes=	values=	categories=	一班
+chartx-boxwhisker.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-boxwhisker.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-boxwhisker.xlsx	chartmore	Sheet1	Chart 1	type=121	style=406	legend=	table=False	turn=,
+chartx-boxwhisker.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=	grid=False,False	format=	
+chartx-boxwhisker.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1:	log=	reversed=	grid=True,False	format=	
+chartx-boxwhisker.xlsx	chartgroup	Sheet1	Chart 1	1	gap=100	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-funnel.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-funnel.xlsx	series	Sheet1	Chart 1	1	type=123	axes=	values=	categories=	Amount
+chartx-funnel.xlsx	seriesmore	Sheet1	Chart 1	1	labels=True	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-funnel.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-funnel.xlsx	chartmore	Sheet1	Chart 1	type=123	style=419	legend=	table=False	turn=,
+chartx-funnel.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=	grid=False,False	format=	
+chartx-funnel.xlsx	chartgroup	Sheet1	Chart 1	1	gap=6	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-histogram.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-histogram.xlsx	series	Sheet1	Chart 1	1	type=118	axes=	values=	categories=	一班
+chartx-histogram.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-histogram.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-histogram.xlsx	chartmore	Sheet1	Chart 1	type=118	style=366	legend=	table=False	turn=,
+chartx-histogram.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=	grid=False,False	format=	
+chartx-histogram.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..1.2:	log=	reversed=	grid=True,False	format=	
+chartx-histogram.xlsx	chartgroup	Sheet1	Chart 1	1	gap=0	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-pareto.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-pareto.xlsx	series	Sheet1	Chart 1	1	type=122	axes=	values=	categories=	Amount
+chartx-pareto.xlsx	seriesmore	Sheet1	Chart 1	1	labels=False	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-pareto.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-pareto.xlsx	chartmore	Sheet1	Chart 1	type=122	style=366	legend=	table=False	turn=,
+chartx-pareto.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=	grid=False,False	format=	
+chartx-pareto.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..120:	log=	reversed=	grid=True,False	format=	
+chartx-pareto.xlsx	axis	Sheet1	Chart 1	2,2	scale=0..1:	log=	reversed=	grid=False,False	format=	
+chartx-pareto.xlsx	chartgroup	Sheet1	Chart 1	1	gap=0	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-sunburst.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-sunburst.xlsx	series	Sheet1	Chart 1	1	type=120	axes=	values=	categories=	Value
+chartx-sunburst.xlsx	seriesmore	Sheet1	Chart 1	1	labels=True	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-sunburst.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-sunburst.xlsx	chartmore	Sheet1	Chart 1	type=120	style=381	legend=	table=False	turn=,
+chartx-sunburst.xlsx	chartgroup	Sheet1	Chart 1	1	gap=	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-treemap.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-treemap.xlsx	series	Sheet1	Chart 1	1	type=117	axes=	values=	categories=	Value
+chartx-treemap.xlsx	seriesmore	Sheet1	Chart 1	1	labels=True	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-treemap.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-treemap.xlsx	chartmore	Sheet1	Chart 1	type=117	style=410	legend=-4160	table=False	turn=,
+chartx-treemap.xlsx	chartgroup	Sheet1	Chart 1	1	gap=	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+chartx-waterfall.xlsx	frame	Sheet1	Chart 1	260,15,420,260	turn=0	placement=1	
+chartx-waterfall.xlsx	series	Sheet1	Chart 1	1	type=119	axes=	values=	categories=	Amount
+chartx-waterfall.xlsx	seriesmore	Sheet1	Chart 1	1	labels=True	errors=	trend=	marker=	smooth=False	explosion=	fill=0	values=
+chartx-waterfall.xlsx	title	Sheet1	Chart 1	Chart Title
+chartx-waterfall.xlsx	chartmore	Sheet1	Chart 1	type=119	style=395	legend=-4160	table=False	turn=,
+chartx-waterfall.xlsx	axis	Sheet1	Chart 1	1,1	scale=..:	log=	reversed=	grid=False,False	format=	
+chartx-waterfall.xlsx	axis	Sheet1	Chart 1	2,1	scale=0..160:	log=	reversed=	grid=True,False	format=	
+chartx-waterfall.xlsx	chartgroup	Sheet1	Chart 1	1	gap=50	overlap=	updown=False	highlow=False	drop=False	lines=False	hole=	bubble=
+pivotchart-bar-stacked.xlsx	frame	Pivot	Chart 1	300,20,400,250	turn=0	placement=1	
+pivotchart-bar-stacked.xlsx	series	Pivot	Chart 1	1	type=58	axes=1	values=Pivot!C5:C20	categories=Pivot!B5:B20	Total
+pivotchart-bar-stacked.xlsx	seriesmore	Pivot	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=310,91,240,15.25,66,325.5,80,37.25,9.75,54.5,128
+pivotchart-bar-stacked.xlsx	title	Pivot	Chart 1	Total
+pivotchart-bar-stacked.xlsx	chartmore	Pivot	Chart 1	type=58	style=297	legend=	table=False	turn=20,15
+pivotchart-bar-stacked.xlsx	axis	Pivot	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+pivotchart-bar-stacked.xlsx	axis	Pivot	Chart 1	2,1	scale=0..400:100	log=-4132	reversed=False	grid=True,False	format=General	
+pivotchart-bar-stacked.xlsx	chartgroup	Pivot	Chart 1	1	gap=150	overlap=100	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+pivotchart-column.xlsx	frame	Pivot	Chart 1	300,20,400,250	turn=0	placement=1	
+pivotchart-column.xlsx	series	Pivot	Chart 1	1	type=51	axes=1	values=Pivot!C5:C20	categories=Pivot!B5:B20	Total
+pivotchart-column.xlsx	seriesmore	Pivot	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=310,91,240,15.25,66,325.5,80,37.25,9.75,54.5,128
+pivotchart-column.xlsx	title	Pivot	Chart 1	Total
+pivotchart-column.xlsx	chartmore	Pivot	Chart 1	type=51	style=201	legend=	table=False	turn=20,15
+pivotchart-column.xlsx	axis	Pivot	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+pivotchart-column.xlsx	axis	Pivot	Chart 1	2,1	scale=0..350:50	log=-4132	reversed=False	grid=True,False	format=General	
+pivotchart-column.xlsx	chartgroup	Pivot	Chart 1	1	gap=219	overlap=-27	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+pivotchart-line.xlsx	frame	Pivot	Chart 1	300,20,400,250	turn=0	placement=1	
+pivotchart-line.xlsx	series	Pivot	Chart 1	1	type=65	axes=1	values=Pivot!C5:C20	categories=Pivot!B5:B20	Total
+pivotchart-line.xlsx	seriesmore	Pivot	Chart 1	1	labels=False	errors=False	trend=	marker=8	smooth=False	explosion=0	fill=0	values=310,91,240,15.25,66,325.5,80,37.25,9.75,54.5,128
+pivotchart-line.xlsx	title	Pivot	Chart 1	Total
+pivotchart-line.xlsx	chartmore	Pivot	Chart 1	type=65	style=332	legend=	table=False	turn=20,15
+pivotchart-line.xlsx	axis	Pivot	Chart 1	1,1	scale=..:	log=	reversed=False	grid=False,False	format=General	
+pivotchart-line.xlsx	axis	Pivot	Chart 1	2,1	scale=0..350:50	log=-4132	reversed=False	grid=True,False	format=General	
+pivotchart-line.xlsx	chartgroup	Pivot	Chart 1	1	gap=150	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100
+pivotchart-pie.xlsx	frame	Pivot	Chart 1	300,20,400,250	turn=0	placement=1	
+pivotchart-pie.xlsx	series	Pivot	Chart 1	1	type=5	axes=1	values=Pivot!C5:C20	categories=Pivot!B5:B20	Total
+pivotchart-pie.xlsx	seriesmore	Pivot	Chart 1	1	labels=False	errors=False	trend=	marker=-4142	smooth=	explosion=0	fill=8544277	values=310,91,240,15.25,66,325.5,80,37.25,9.75,54.5,128
+pivotchart-pie.xlsx	title	Pivot	Chart 1	Total
+pivotchart-pie.xlsx	chartmore	Pivot	Chart 1	type=5	style=251	legend=-4107	table=False	turn=0,75
+pivotchart-pie.xlsx	chartgroup	Pivot	Chart 1	1	gap=100	overlap=0	updown=False	highlow=False	drop=False	lines=False	hole=0	bubble=100

@@ -226,32 +226,61 @@ fn readable(p: Node<'_, '_>, w: &str) -> Result<()> {
     }
     for n in p.descendants().filter(|n| tracked(*n, w)) {
         let tag = n.tag_name().name();
-        let known = match tag {
-            "ins" | "del" | "moveFrom" | "moveTo" => {
-                grouped(n, p, w)
-                    && n.children().all(|child| {
-                        whitespace(child)
-                            || child.has_tag_name((w, "proofErr"))
-                            || matches!(tag, "ins" | "moveTo")
-                                && comments::mark(child, w)
-                                && !child.has_tag_name((w, "commentReference"))
-                            || changed_run(child, w, tag)
-                    })
-            }
-            "rPrChange" => n
-                .parent_element()
-                .and_then(|pr| pr.parent_element())
-                .is_some_and(|run| run.has_tag_name((w, "r")) && grouped(run, p, w)),
-            "moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd" => {
-                n.parent_element() == Some(p)
-            }
-            _ => false,
-        };
+        let role = role(n, p, w).ok_or(Error::Unsupported)?;
+        let known = role != Role::Runs
+            || n.children().all(|child| {
+                whitespace(child)
+                    || child.has_tag_name((w, "proofErr"))
+                    || matches!(tag, "ins" | "moveTo")
+                        && comments::mark(child, w)
+                        && !child.has_tag_name((w, "commentReference"))
+                    || changed_run(child, w, tag)
+            });
         if !known {
             return Err(Error::Unsupported);
         }
     }
     Ok(())
+}
+
+/// What a tracked element stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role<'a, 'i> {
+    /// Inserted, removed or moved runs.
+    Runs,
+    /// The start or end of moved text.
+    Range,
+    /// The earlier format of this run, which can lie in any other change.
+    Format(Node<'a, 'i>),
+    /// The earlier format of the paragraph mark.
+    Mark,
+    /// The earlier format of the paragraph.
+    Paragraph,
+}
+
+pub(super) fn role<'a, 'i>(n: Node<'a, 'i>, p: Node<'a, 'i>, w: &str) -> Option<Role<'a, 'i>> {
+    let parent = n.parent_element()?;
+    let own = |pr: Node<'a, 'i>| pr.has_tag_name((w, "pPr")) && pr.parent_element() == Some(p);
+    match n.tag_name().name() {
+        "ins" | "del" | "moveFrom" | "moveTo" => grouped(n, p, w).then_some(Role::Runs),
+        "pPrChange" => own(parent).then_some(Role::Paragraph),
+        "rPrChange" => {
+            let holder = parent.parent_element()?;
+            if own(holder) {
+                return Some(Role::Mark);
+            }
+            if !holder.has_tag_name((w, "r")) {
+                return None;
+            }
+            let around = holder.parent_element()?;
+            let outer = if tracked(around, w) { around } else { holder };
+            grouped(outer, p, w).then_some(Role::Format(holder))
+        }
+        "moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd" => {
+            (parent == p).then_some(Role::Range)
+        }
+        _ => None,
+    }
 }
 
 fn push_format(
@@ -427,19 +456,83 @@ impl Moves {
     }
 }
 
+/// A change of format without the values that it replaced.
+#[derive(PartialEq, Eq)]
+struct Delta<'a> {
+    set: Vec<&'a str>,
+    cleared: Vec<&'a str>,
+}
+
+fn delta<'a, 'i>(pr: Node<'a, 'i>, change: Node<'a, 'i>, prior: Node<'a, 'i>) -> Delta<'a> {
+    let raw = |n: Node<'a, 'i>| &n.document().input_text()[n.range()];
+    let items = |parent: Node<'a, 'i>| -> Vec<(&'a str, &'a str)> {
+        parent
+            .children()
+            .filter(|n| n.is_element() && *n != change)
+            .map(|n| (n.tag_name().name(), raw(n)))
+            .collect()
+    };
+    let (new, old) = (items(pr), items(prior));
+    let mut set: Vec<_> = new
+        .iter()
+        .filter(|n| !old.contains(n))
+        .map(|n| n.1)
+        .collect();
+    let mut cleared: Vec<_> = old
+        .iter()
+        .filter(|(name, _)| new.iter().all(|(other, _)| other != name))
+        .map(|n| n.0)
+        .collect();
+    set.sort_unstable();
+    cleared.sort_unstable();
+    Delta { set, cleared }
+}
+
+/// The removal around a run, with the place of the run in the removed text.
+pub(super) fn removed_place<'a, 'i>(
+    run: Node<'a, 'i>,
+    w: &str,
+) -> Result<Option<(Node<'a, 'i>, Range<usize>)>> {
+    let Some(around) = run
+        .parent_element()
+        .filter(|n| n.has_tag_name((w, "del")) || n.has_tag_name((w, "moveFrom")))
+    else {
+        return Ok(None);
+    };
+    let mut start = 0;
+    for before in around.children().filter(|n| n.has_tag_name((w, "r"))) {
+        if before == run {
+            break;
+        }
+        start += run_text(before)?.len();
+    }
+    Ok(Some((around, start..start + run_text(run)?.len())))
+}
+
+/// Length of the text that one element removes.
+fn removed_len(around: Node<'_, '_>, w: &str) -> Result<usize> {
+    let runs = around.children().filter(|n| n.has_tag_name((w, "r")));
+    runs.map(|run| run_text(run).map(|text| text.len())).sum()
+}
+
 pub(super) fn read(
     book: &Opc<'_>,
     p: Node<'_, '_>,
     segments: &[Segment<'_, '_>],
+    (model, default): (&Model, Option<StyleId>),
     moves: &mut Option<Moves>,
     budget: &mut usize,
 ) -> Result<Vec<Revision>> {
     let w = book.class.word();
     readable(p, w)?;
     let mut revisions: Vec<Revision> = Vec::new();
-    let mut last_format = None;
+    // The latest change of format, where it ends in the text with everything removed, and what it did.
+    let mut latest: Option<(usize, usize, Delta<'_>)> = None;
+    let mut mark = None;
+    let mut removed = 0;
     for n in p.descendants().filter(|n| tracked(*n, w)) {
         let tag = n.tag_name().name();
+        let role = role(n, p, w).ok_or(Error::Unsupported)?;
         let id = if tag.starts_with("move") {
             if moves.is_none() {
                 *moves = Some(Moves::load(book, p)?);
@@ -449,7 +542,7 @@ pub(super) fn read(
                 .and_then(|m| m.0.get(&n.range().start))
                 .copied()
                 .ok_or(Error::Unsupported)?;
-            if !matches!(tag, "moveFrom" | "moveTo") {
+            if role == Role::Range {
                 continue;
             }
             id
@@ -459,54 +552,117 @@ pub(super) fn read(
         number(n, w)?;
         let (author, created_unix_ms) = metadata(n, w)?;
         let mut bytes = span(n, segments);
-        let kind = match tag {
-            "ins" => RevisionKind::Insertion,
-            "moveTo" => RevisionKind::MoveTo,
-            "del" | "moveFrom" => {
-                let (text, formats) = contents(n, w, budget)?;
-                if tag == "del" {
-                    RevisionKind::Deletion { text, formats }
-                } else {
-                    RevisionKind::MoveFrom { text, formats }
-                }
-            }
-            "rPrChange" => {
-                let run = n
-                    .parent_element()
-                    .and_then(|pr| pr.parent_element())
-                    .ok_or(Error::Unsupported)?;
-                bytes = span(run, segments);
-                if bytes.is_empty() {
-                    continue;
-                }
-                let current = one(run, w, "rPr")?.ok_or(Error::Unsupported)?;
-                let current = properties::read_format(current, w)?;
-                let prior = one(n, w, "rPr")?.ok_or(Error::Unsupported)?;
-                let mut previous = Vec::new();
-                push_format(
-                    &mut previous,
-                    0..bytes.len(),
-                    properties::read_format(prior, w)?,
-                    budget,
-                )?;
-                // Word divides one change of format at every run and shows it as one.
-                if last_format.replace(current.clone()) == Some(current)
-                    && let Some(last) = revisions.last_mut()
-                    && last.bytes.end == bytes.start
-                    && (last.author.as_str(), last.created_unix_ms) == (author, created_unix_ms)
-                    && let RevisionKind::Formatting { previous: runs } = &mut last.kind
-                    && runs.first().map(|run| &run.format)
-                        == previous.first().map(|run| &run.format)
-                {
-                    last.bytes.end = bytes.end;
-                    if let Some(run) = runs.last_mut() {
-                        run.bytes.end = last.bytes.len();
+        let kind = match role {
+            Role::Range => return Err(Error::Unsupported),
+            Role::Runs => match tag {
+                "ins" => RevisionKind::Insertion,
+                "moveTo" => RevisionKind::MoveTo,
+                _ => {
+                    let (text, formats) = contents(n, w, budget)?;
+                    removed += text.len();
+                    if tag == "del" {
+                        RevisionKind::Deletion { text, formats }
+                    } else {
+                        RevisionKind::MoveFrom { text, formats }
                     }
+                }
+            },
+            Role::Paragraph => {
+                let prior = one(n, w, "pPr")?.ok_or(Error::Unsupported)?;
+                let flow = crate::word::flow::read_style(prior, w);
+                bytes = 0..0;
+                RevisionKind::Paragraph {
+                    previous: Box::new(PriorParagraph {
+                        style: properties::paragraph_style(model, prior, w, default)?,
+                        format: properties::paragraph_format(prior, w),
+                        flow: flow.map_err(|_| Error::Unsupported)?,
+                    }),
+                }
+            }
+            Role::Mark | Role::Format(_) => {
+                let pr = n.parent_element().ok_or(Error::Unsupported)?;
+                let prior = one(n, w, "rPr")?.ok_or(Error::Unsupported)?;
+                let format = properties::read_format(prior, w)?;
+                let delta = delta(pr, n, prior);
+                let Role::Format(run) = role else {
+                    mark = Some((id, author, created_unix_ms, format, delta));
+                    continue;
+                };
+                bytes = span(run, segments);
+                let inside = removed_place(run, w)?;
+                let (from, len) = match &inside {
+                    Some((around, place)) => {
+                        let whole = removed_len(*around, w)?;
+                        (bytes.start + removed - whole + place.start, place.len())
+                    }
+                    None => (bytes.start + removed, bytes.len()),
+                };
+                if len == 0 {
                     continue;
                 }
-                RevisionKind::Formatting { previous }
+                let holder = revisions
+                    .iter()
+                    .rev()
+                    .find(|r| r.kind.removed_text().is_some());
+                let holder = holder.map(|r| r.id);
+                // Word divides a change of format at every run and lists what one author did as one,
+                // with the time of its first part.
+                let open = latest.take().filter(|(index, to, known)| {
+                    let last = &revisions[*index];
+                    *to == from && *known == delta && last.author == author
+                });
+                let index = match open {
+                    Some((index, _, _)) => index,
+                    None => {
+                        charge(budget, size_of::<Revision>() + author.len())?;
+                        revisions.push(Revision {
+                            id,
+                            bytes: bytes.start..bytes.start,
+                            kind: RevisionKind::formatting(Vec::new()),
+                            author: author.into(),
+                            created_unix_ms,
+                        });
+                        revisions.len() - 1
+                    }
+                };
+                latest = Some((index, from + len, delta));
+                let entry = &mut revisions[index];
+                let RevisionKind::Formatting {
+                    previous, removed, ..
+                } = &mut entry.kind
+                else {
+                    return Err(Error::Unsupported);
+                };
+                match inside {
+                    Some((_, place)) => {
+                        let holder = holder.ok_or(Error::Unsupported)?;
+                        if removed.last().is_none_or(|part| part.revision != holder) {
+                            charge(budget, size_of::<RemovedFormat>())?;
+                            removed.push(RemovedFormat {
+                                revision: holder,
+                                bytes: place.start..place.start,
+                                previous: Vec::new(),
+                            });
+                        }
+                        let part = removed.last_mut().ok_or(Error::Unsupported)?;
+                        let start = part.bytes.start;
+                        part.bytes.end = place.end;
+                        let range = place.start - start..place.end - start;
+                        push_format(&mut part.previous, range, format, budget)?;
+                    }
+                    None => {
+                        let start = entry.bytes.start;
+                        entry.bytes.end = bytes.end;
+                        push_format(
+                            previous,
+                            bytes.start - start..bytes.end - start,
+                            format,
+                            budget,
+                        )?;
+                    }
+                }
+                continue;
             }
-            _ => return Err(Error::Unsupported),
         };
         charge(budget, size_of::<Revision>() + author.len())?;
         revisions.push(Revision {
@@ -517,5 +673,31 @@ pub(super) fn read(
             created_unix_ms,
         });
     }
+    if let Some((id, author, created_unix_ms, format, delta)) = mark {
+        let end = segments.last().map_or(0, |s| s.bytes.end);
+        // The mark belongs to a change that reaches the end of the paragraph.
+        let open = latest.filter(|(index, to, known)| {
+            let last = &revisions[*index];
+            *to == end + removed && *known == delta && last.author == author
+        });
+        let index = match open {
+            Some((index, _, _)) => index,
+            None => {
+                charge(budget, size_of::<Revision>() + author.len())?;
+                revisions.push(Revision {
+                    id,
+                    bytes: end..end,
+                    kind: RevisionKind::formatting(Vec::new()),
+                    author: author.into(),
+                    created_unix_ms,
+                });
+                revisions.len() - 1
+            }
+        };
+        if let RevisionKind::Formatting { mark, .. } = &mut revisions[index].kind {
+            *mark = Some(format);
+        }
+    }
+    revisions.sort_by_key(|r| (r.bytes.start, !r.bytes.is_empty()));
     Ok(revisions)
 }

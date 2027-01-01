@@ -190,7 +190,7 @@ impl Reader {
     }
 }
 
-fn special(word: &str) -> Option<&'static str> {
+pub(crate) fn special(word: &str) -> Option<&'static str> {
     Some(match word {
         "tab" => "\t",
         "line" => "\n",

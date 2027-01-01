@@ -2,13 +2,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Model, SlideGuide, SlideId, SlideLimits, SlideLossKind, SlidePaste, SlideReviewSupport,
-    SlideSelection, SlideThemeMode, SlideTransfer, Snapshot, Transaction,
+    Model, SlideGuide, SlideId, SlideLimits, SlideLoss, SlideLossKind, SlidePaste,
+    SlideReviewSupport, SlideSelection, SlideThemeMode, SlideTransfer, Snapshot, Transaction,
 };
 
 use crate::{
-    DocumentApp, Error, FileFormat, Input, OdfVersion, Package, Parts, Result, conversion, odf,
-    opc, slides,
+    DocumentApp, Error, FileFormat, Input, OdfVersion, Package, Parts, Result, conversion, held,
+    odf, opc, slides,
 };
 
 mod import;
@@ -24,6 +24,38 @@ pub(crate) struct Graft {
     design: BTreeMap<String, String>,
     unbind: bool,
     copies: BTreeMap<SlideId, SlideId>,
+}
+
+/// Adds the text properties that the copies lost. Those of a design that stays behind do not count.
+fn lost_text(
+    losses: &held::Losses,
+    input: &Model,
+    target: &SlidePasteTarget,
+    theme: SlideThemeMode,
+    result: &mut SlidePaste,
+) -> Result<()> {
+    let first = match target {
+        SlidePasteTarget::Slides { slides, .. } => slides.first().copied(),
+        SlidePasteTarget::Objects { selection, .. } => match selection.objects().iter().next() {
+            Some(&id) => input.slide_of(id)?,
+            None => None,
+        },
+    };
+    for &(object, property) in losses {
+        let slide = match object {
+            Some(id) if result.objects.contains_key(&id) => input.slide_of(id)?,
+            None if theme == SlideThemeMode::KeepSource => first,
+            _ => None,
+        };
+        if let Some(slide) = slide {
+            result.losses.push(SlideLoss {
+                slide,
+                object,
+                kind: SlideLossKind::TextProperty(property),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Where the copied slides or objects go.
@@ -264,7 +296,15 @@ impl Package {
             .map(|donor| donor.materialize_media(source))
             .transpose()?
             .flatten();
-        let input = media.as_ref().unwrap_or(source).model();
+        let base = media.as_ref().unwrap_or(source);
+        // Native pages keep their own markup, so no text is written from the model.
+        let text = match self.input {
+            Input::Document(format) | Input::Template(format) if graft.is_none() => {
+                held::project(base, format)?
+            }
+            _ => None,
+        };
+        let input = text.as_ref().map_or(base, |(held, _)| held).model();
         let how = SlideTransfer {
             theme,
             review: self.review_support(),
@@ -306,6 +346,9 @@ impl Package {
                         theme == SlideThemeMode::KeepSource,
                         &mut result,
                     )?;
+                }
+                if let Some((_, losses)) = &text {
+                    lost_text(losses, input, target, theme, &mut result)?;
                 }
                 // The complete writer decides whether this file format can hold the result.
                 self.check_paste(tx.model(), &grafts)

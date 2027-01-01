@@ -84,6 +84,11 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-io/src/chart/ooxml/read.rs::read_ooxml",
         Targets(&["chart-ooxml"]),
     ),
+    (
+        "eoc-io/src/clipboard.rs::read_html",
+        Targets(&["clip-html"]),
+    ),
+    ("eoc-io/src/clipboard.rs::read_rtf", Targets(&["clip-rtf"])),
     ("eoc-io/src/delimited.rs::detect", Targets(&["csv", "tsv"])),
     ("eoc-io/src/delimited.rs::preview", Targets(&["csv", "tsv"])),
     (
@@ -368,6 +373,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     (
         "eoc-ffi/src/document.rs::eoc_document_add_font",
         Exempt("passes the bytes to Fonts::add_embedded, which has a target"),
+    ),
+    (
+        "eoc-ffi/src/document.rs::eoc_document_set_chart_title",
+        Exempt("keeps a checked text and reads nothing from it"),
     ),
     ("eoc-ffi/src/snapshot.rs::eoc_snapshot_cell", FFI),
     ("eoc-ffi/src/view.rs::eoc_view_select", FFI),

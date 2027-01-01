@@ -1,10 +1,10 @@
 //! MSFT-RTF 1.9.1. Only the visible text stream is eligible for import.
 mod controls;
 mod destinations;
-mod encoding;
+pub(crate) mod encoding;
 mod output;
-mod scan;
-mod tables;
+pub(crate) mod scan;
+pub(crate) mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +12,8 @@ use std::ops::Range;
 
 use eoc_model::{Model, ParagraphFormat};
 
+pub(crate) use self::controls::special;
+pub(crate) use self::destinations::discard;
 use self::output::{Characters, Output};
 use self::scan::{Scanner, Token};
 use self::tables::Tables;
@@ -52,7 +54,7 @@ pub(super) fn read(
     }
 }
 
-fn number<T: TryFrom<i32>>(value: Option<i32>) -> Result<T> {
+pub(crate) fn number<T: TryFrom<i32>>(value: Option<i32>) -> Result<T> {
     T::try_from(value.ok_or(Error::InvalidPackage)?).map_err(|_| Error::InvalidPackage)
 }
 
@@ -244,7 +246,7 @@ impl Reader {
                 self.flush()?;
                 self.symbol(b, span)?;
             }
-            Token::Binary => {
+            Token::Binary(_) => {
                 self.flush()?;
                 self.output.note("bin", span, ConversionEffect::Discard)?;
             }
@@ -353,7 +355,9 @@ impl Reader {
             return Err(Error::InvalidPackage);
         }
         match self.group.destination {
-            Destination::Fonts => self.tables.font_text(text, &mut self.output),
+            Destination::Fonts => self
+                .tables
+                .font_text(text, |bytes| self.output.spend(bytes)),
             Destination::Colors => self.tables.color_text(text),
             Destination::Body if !self.group.hidden && !self.group.deleted => {
                 let chars = self.group.chars;

@@ -547,6 +547,71 @@ fn unconfirmed_cells_and_bad_domains_are_errors_and_a_missing_glyph_is_reported(
 }
 
 #[test]
+fn a_pie_draws_its_first_series_over_the_whole_plot() -> Result<()> {
+    let (doc, one, _) = document(VALUES, ChartKind::Pie, |_, _| {});
+    let alone = draw(&doc, one)?;
+    let (doc, id, _) = document(VALUES, ChartKind::Pie, |chart, source| {
+        chart
+            .series
+            .push(Series::new("a".into(), ChartKind::Pie, range(source, 2)));
+    });
+    let chart = draw(&doc, id)?;
+    assert_eq!(chart.data().series.len(), 2);
+    assert!(!chart.points().is_empty() && chart.points().iter().all(|p| p.series == 0));
+    let sectors = |chart: &ChartLayout| {
+        let marks = chart.marks().iter();
+        marks
+            .filter(|mark| matches!(mark.shape, Shape::Sector { .. }))
+            .map(|mark| format!("{:?}", mark.shape))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sectors(&chart), sectors(&alone));
+    Ok(())
+}
+
+// Titles of Excel 16.0.20625, which takes "Chart Title" from the language of its user.
+#[test]
+fn an_automatic_title_is_the_only_shown_series_or_the_word_of_the_host() -> Result<()> {
+    for (kind, several) in [
+        (ChartKind::Column, "Word"),
+        (ChartKind::Scatter, "Word"),
+        (ChartKind::Doughnut, "Word"),
+        (ChartKind::Pie, "a"),
+    ] {
+        for (count, expected) in [(1, "a"), (2, several)] {
+            let (doc, id, _) = document(VALUES, kind, |chart, source| {
+                chart.title.clear();
+                chart.look.title.automatic = true;
+                if count == 2 {
+                    let mut second = chart.series[0].clone();
+                    second.name = "b".into();
+                    second.values = range(source, 2);
+                    chart.series.push(second);
+                }
+            });
+            let title = |word: &str| -> Result<Option<String>> {
+                let mut fonts = fonts();
+                fonts.set_chart_title(word);
+                let style = TextStyle::default();
+                let chart = layout(&doc.snapshot()?, id, &mut fonts, &style, 680, 416)?;
+                let mut labels = chart.labels().iter();
+                let title = labels.find(|label| label.kind == LabelKind::Title);
+                Ok(title.map(|label| label.text.clone()))
+            };
+            assert_eq!(
+                title("Word")?.as_deref(),
+                Some(expected),
+                "{kind:?} {count}"
+            );
+            // No word is invented when the host gives none.
+            let own = Some(expected).filter(|&text| text != "Word");
+            assert_eq!(title("")?.as_deref(), own, "{kind:?} {count}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn empty_sources_have_no_synthetic_points_and_hidden_text_needs_no_font() -> Result<()> {
     for kind in [ChartKind::Line, ChartKind::Scatter, ChartKind::Doughnut] {
         let (doc, id, _) = document([[""; 4]; 4], kind, |chart, _| {

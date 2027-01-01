@@ -11,7 +11,7 @@ use roxmltree::Node;
 use super::{CONTENT, OFFICE, TEXT, flow, paragraph, protected, runs, text, units};
 use crate::odf::{self, STYLE, STYLES, SVG};
 use crate::xml::{self, Edits};
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{DocumentApp, Error, FileFormat, MAX_EXPANDED_BYTES, Parts, Result, held};
 use text::FO;
 
 mod direct;
@@ -19,6 +19,7 @@ pub(super) mod language;
 mod lists;
 pub(super) use direct::Direct;
 pub(in crate::odf) use direct::checked_text;
+pub(crate) use language::valid as valid_language;
 
 pub(super) fn text_properties(props: Node<'_, '_>) -> Result<Format> {
     Ok(checked_text(props, false)?.0)
@@ -295,12 +296,7 @@ pub(in crate::odf) fn quoted_family(family: &str) -> Result<String> {
 }
 
 pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes> {
-    if format.spacing.is_some()
-        || format.width_percent.is_some()
-        || format.position.is_some()
-        || format.kern.is_some()
-        || format.snap_to_grid.is_some()
-    {
+    if held::refuses(format, FileFormat::Odt(Default::default())) {
         return Err(Error::Unrepresentable);
     }
     let mut attributes = BTreeMap::new();
@@ -348,6 +344,20 @@ pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes>
     }
     if let Some(tag) = format.language.as_deref() {
         language::write(tag, &mut attributes)?;
+    }
+    Ok(attributes)
+}
+
+/// Attributes of slide text, which also holds a second language.
+pub(in crate::odf) fn slide_attributes(format: &Format) -> Result<TextAttributes> {
+    let (first, second) =
+        held::languages(format.language.as_deref(), format.alt_language.as_deref());
+    let mut attributes = text_attributes(&Format {
+        language: first.map(str::to_owned),
+        ..format.clone()
+    })?;
+    if let Some(tag) = second {
+        language::write_other(tag, &mut attributes)?;
     }
     Ok(attributes)
 }

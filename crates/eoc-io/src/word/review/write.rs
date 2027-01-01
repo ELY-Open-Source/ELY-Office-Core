@@ -1,3 +1,5 @@
+use eoc_model::ReviewDecision;
+
 use super::*;
 
 fn changes_across_mark(
@@ -54,10 +56,23 @@ pub(in crate::word) fn defer(
     {
         return Ok(false);
     }
-    if source != id
-        || before.object_style(source)? != after.object_style(id)?
-        || before.paragraph_format(source)? != after.paragraph_format(id)?
-    {
+    let rejected = |key| {
+        after
+            .decided_revisions(id)
+            .is_ok_and(|all| all.contains(&(key, ReviewDecision::Reject)))
+    };
+    let restored = old.iter().find_map(|r| match &r.kind {
+        RevisionKind::Paragraph { previous } if rejected(r.id) => Some(previous),
+        _ => None,
+    });
+    let expected = match restored {
+        Some(previous) => (previous.style, previous.format),
+        None => (
+            before.object_style(source)?,
+            before.paragraph_format(source)?,
+        ),
+    };
+    if source != id || expected != (after.object_style(id)?, after.paragraph_format(id)?) {
         return Err(Error::Unrepresentable);
     }
     Ok(true)

@@ -136,7 +136,7 @@ fn paragraph(p: &BoxParagraph) -> Result<String> {
 }
 
 fn font(f: &Format, asian: Option<&BoxFont>, complex: Option<&BoxFont>) -> Result<String> {
-    let mut attrs = properties::text_attributes(f)?;
+    let mut attrs = properties::slide_attributes(f)?;
     for (key, face) in [
         ("style:font-family-asian", asian),
         ("style:font-family-complex", complex),

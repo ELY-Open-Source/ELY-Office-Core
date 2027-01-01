@@ -1,4 +1,5 @@
 mod foreign;
+mod office;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
@@ -99,10 +100,9 @@ fn replacements_preserve_deleted_format_and_restore_the_original_text_on_rejecti
 }
 
 #[test]
-fn format_edits_split_at_previous_run_boundaries_and_each_native_change_can_be_decided()
--> Result<()> {
+fn one_format_edit_over_different_runs_is_one_change_beside_another_one() -> Result<()> {
     for class in [Strict, Transitional] {
-        let text = "1234";
+        let text = "123456";
         let bold = Format {
             bold: Some(true),
             ..Format::default()
@@ -123,11 +123,19 @@ fn format_edits_split_at_previous_run_boundaries_and_each_native_change_can_be_d
             tx.set_text_format(id, 0..2, bold.clone())?;
             tx.set_text_format(id, 2..4, italic.clone())
         })?;
-        let tracked = doc.track_format(
+        let coloured = doc.track_format(
             original.version(),
             id,
             0..4,
             red.clone(),
+            AUTHOR,
+            Some(TIME),
+        )?;
+        let tracked = doc.track_format(
+            coloured.version(),
+            id,
+            4..6,
+            bold.clone(),
             AUTHOR,
             Some(TIME),
         )?;
@@ -137,7 +145,7 @@ fn format_edits_split_at_previous_run_boundaries_and_each_native_change_can_be_d
             .descendants()
             .filter(|n| n.has_tag_name((class.word(), "rPrChange")))
             .collect();
-        assert_eq!(markers.len(), 2);
+        assert_eq!(markers.len(), 3);
         assert_ne!(
             number(markers[0], class.word())?,
             number(markers[1], class.word())?
@@ -146,19 +154,19 @@ fn format_edits_split_at_previous_run_boundaries_and_each_native_change_can_be_d
         let id = check.model().order()[0];
         let entries = check.model().revisions(id)?;
         assert_eq!(entries.len(), 2);
-        for (index, prior) in [bold.clone(), italic.clone()].into_iter().enumerate() {
-            assert_eq!(entries[index].bytes, 2 * index..2 * index + 2);
-            assert_eq!(entries[index].created_unix_ms, Some(TIME));
-            assert_eq!(entries[index].author, AUTHOR);
-            assert_eq!(
-                entries[index].kind,
-                RevisionKind::Formatting {
-                    previous: vec![TextFormat {
-                        bytes: 0..2,
-                        format: prior
-                    }]
-                }
-            );
+        // Word shows one entry here, although the runs had different formats before.
+        let previous = [(0..2, &bold), (2..4, &italic)].map(|(bytes, format)| TextFormat {
+            bytes,
+            format: format.clone(),
+        });
+        for (entry, bytes, previous) in [
+            (&entries[0], 0..4, previous.to_vec()),
+            (&entries[1], 4..6, Vec::new()),
+        ] {
+            assert_eq!(entry.bytes, bytes);
+            assert_eq!(entry.created_unix_ms, Some(TIME));
+            assert_eq!(entry.author, AUTHOR);
+            assert_eq!(entry.kind, RevisionKind::formatting(previous));
         }
         let accepted =
             opened.review(check.version(), Some(entries[0].id), ReviewDecision::Accept)?;
@@ -183,7 +191,10 @@ fn format_edits_split_at_previous_run_boundaries_and_each_native_change_can_be_d
                 },
                 TextFormat {
                     bytes: 2..4,
-                    format: italic
+                    format: Format {
+                        color_rgb: red.color_rgb,
+                        ..italic
+                    }
                 }
             ]
         );

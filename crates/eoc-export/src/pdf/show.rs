@@ -133,6 +133,7 @@ impl Painter<'_, '_> {
             color: data.color,
             formats,
             issues: &issues,
+            rules: eoc_render::LineRules::SLIDE,
         };
         let Some(value) = shaped.value()? else {
             return Ok(());

@@ -1,4 +1,5 @@
 use super::*;
+use eoc_model::{Strike, Underline};
 
 #[derive(Clone)]
 pub(super) struct Decoder {
@@ -10,6 +11,32 @@ pub(super) struct Decoder {
     pub(super) effective_mapping: Option<SlideColorMap>,
     pub(super) fills: Arc<BTreeMap<u32, Option<SlidePaint>>>,
 }
+
+/// Attributes of a run that are read and written.
+const RUN: &[&str] = &[
+    "lang", "altLang", "sz", "b", "i", "u", "strike", "cap", "baseline", "spc", "kern",
+];
+
+pub(super) const UNDERLINES: [(&str, Underline); 18] = [
+    ("none", Underline::None),
+    ("words", Underline::Words),
+    ("sng", Underline::Single),
+    ("dbl", Underline::Double),
+    ("heavy", Underline::Heavy),
+    ("dotted", Underline::Dotted),
+    ("dottedHeavy", Underline::DottedHeavy),
+    ("dash", Underline::Dash),
+    ("dashHeavy", Underline::DashHeavy),
+    ("dashLong", Underline::DashLong),
+    ("dashLongHeavy", Underline::DashLongHeavy),
+    ("dotDash", Underline::DotDash),
+    ("dotDashHeavy", Underline::DotDashHeavy),
+    ("dotDotDash", Underline::DotDotDash),
+    ("dotDotDashHeavy", Underline::DotDotDashHeavy),
+    ("wavy", Underline::Wavy),
+    ("wavyHeavy", Underline::WavyHeavy),
+    ("wavyDbl", Underline::WavyDouble),
+];
 
 fn rgb(node: Node<'_, '_>) -> Result<[u8; 3]> {
     let value = value(node)?;
@@ -164,6 +191,7 @@ impl Decoder {
             }
         }
         self.complete &= child(props, a, "sym")?.is_none();
+        self.lines(props, format);
         match self.paint(props)? {
             Some(SlidePaint::Fill(Fill::Solid([r, g, b, _]))) => format.color_rgb = Some([r, g, b]),
             Some(SlidePaint::Theme(slot)) => out.theme_color = Some(slot),
@@ -178,6 +206,51 @@ impl Decoder {
             }
         }
         Ok(out)
+    }
+
+    /// Underline, strike, capitals, rise and second language. An unknown value is kept unread.
+    fn lines(&mut self, props: Node<'_, '_>, format: &mut Format) {
+        let mut unknown = false;
+        if let Some(name) = props.attribute("u") {
+            format.underline = UNDERLINES
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, line)| *line);
+            unknown |= format.underline.is_none();
+        }
+        if let Some(name) = props.attribute("strike") {
+            format.strike = match name {
+                "noStrike" => Some(Strike::None),
+                "sngStrike" => Some(Strike::Single),
+                "dblStrike" => Some(Strike::Double),
+                _ => None,
+            };
+            unknown |= format.strike.is_none();
+        }
+        if let Some(name) = props.attribute("cap") {
+            match name {
+                "none" | "small" | "all" => {
+                    format.caps = Some(name == "all");
+                    format.small_caps = Some(name == "small");
+                }
+                _ => unknown = true,
+            }
+        }
+        if let Some(rise) = props.attribute("baseline") {
+            let (sign, size) = match rise.trim().strip_prefix('-') {
+                Some(size) => (-1, size),
+                None => (1, rise),
+            };
+            format.baseline = crate::opc::picture::percentage(size)
+                .ok()
+                .and_then(|value| i32::try_from(value).ok())
+                .map(|value| sign * value);
+            unknown |= format.baseline.is_none();
+        }
+        if let Some(tag) = props.attribute("altLang") {
+            format.alt_language = (!tag.trim().is_empty()).then(|| tag.to_owned());
+        }
+        self.complete &= !unknown;
     }
 
     pub fn levels(&mut self, list: Node<'_, '_>, out: &mut BoxProperties) -> Result<()> {
@@ -460,13 +533,13 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
                     "eaLnBrk",
                     "hangingPunct",
                 ],
-                "rPr" | "defRPr" => &["lang", "sz", "b", "i", "spc", "kern"],
+                "rPr" | "defRPr" => RUN,
                 "endParaRPr"
                     if n.parent_element().is_some_and(|p| {
                         p.next_siblings().skip(1).any(|s| s.has_tag_name((a, "p")))
                     }) =>
                 {
-                    &["lang", "sz", "b", "i", "spc", "kern"]
+                    RUN
                 }
                 "endParaRPr" if n.first_element_child().is_none() => &[],
                 "latin" | "buFont" | "ea" | "cs" => &["typeface"],

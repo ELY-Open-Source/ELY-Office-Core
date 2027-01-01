@@ -11,7 +11,8 @@ use ttf_parser::Tag;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    Axis, Baseline, Feature, FontId, Fonts, Glyph, Glyphs, LayoutError, LineMetrics, TextStyle,
+    Axis, Baseline, Feature, FontId, Fonts, Glyph, Glyphs, LayoutError, LineMetrics, Shift,
+    TextStyle,
 };
 
 mod reuse;
@@ -32,6 +33,7 @@ pub(crate) struct Shaped {
     pub size_emu: i64,
     pub x_size_emu: i64,
     pub metrics: LineMetrics,
+    pub rise_emu: i64,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +157,12 @@ impl Key {
                 direction,
             },
             size_emu: req.style.size_emu,
-            baseline: req.style.baseline,
+            baseline: match (req.style.baseline, req.style.scripts) {
+                (Baseline::Super, Some([shift, _])) | (Baseline::Sub, Some([_, shift])) => {
+                    Baseline::Shifted(shift)
+                }
+                (baseline, _) => baseline,
+            },
             width_percent: req.style.width_percent,
             rise_emu: req.style.rise_emu,
         })
@@ -194,6 +201,14 @@ impl Key {
         let scale = |value: i16| scale_metric(i32::from(value), self.size_emu, units);
         let (x, y_size, inset, shift) = if self.baseline == Baseline::Normal {
             (self.size_emu, self.size_emu, 0, 0)
+        } else if let Baseline::Shifted(Shift { size, rise }) = self.baseline {
+            let part = |share: i64| {
+                let value = i128::from(self.size_emu) * i128::from(share);
+                i64::try_from((value + value.signum() * 50_000) / 100_000)
+                    .map_err(|_| LayoutError::InvalidMetric)
+            };
+            let size = part(i64::from(size))?;
+            (size, size, 0, part(i64::from(rise))?)
         } else {
             let script = if self.baseline == Baseline::Super {
                 face.superscript_metrics()
@@ -261,6 +276,7 @@ impl Key {
             x_offset,
             y_offset,
             line,
+            rise: shift,
         })
     }
 
@@ -310,6 +326,7 @@ impl Key {
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
                 metrics: metrics.line,
+                rise_emu: metrics.rise,
             });
         }
         // Restore logical order without reversing the glyphs inside an RTL cluster.
@@ -336,6 +353,7 @@ impl Key {
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
                 metrics: metrics.line,
+                rise_emu: metrics.rise,
             });
         }
         Ok(result.into())
@@ -366,6 +384,7 @@ pub(crate) struct Metrics {
     x_offset: i64,
     y_offset: i64,
     pub(crate) line: LineMetrics,
+    pub(crate) rise: i64,
 }
 
 // Round signed design coordinates symmetrically, with a wide intermediate for large EMU sizes.

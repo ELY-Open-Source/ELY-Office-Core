@@ -81,7 +81,8 @@ class Changes(unittest.TestCase):
         for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "LICENSE"):
             shutil.copyfile(ROOT / name, cls.root / name)
         tables = tomllib.loads((ROOT / "specs/licenses.toml").read_text("utf-8"))["data"]
-        folders = {Path(row["files"]).parent.as_posix() for row in tables} - {"specs", "tests/fixtures/entries"}
+        folders = {Path(row["files"]).parent.as_posix() for row in tables} - {"specs"}
+        folders = {name for name in folders if not name.startswith("tests/fixtures/")}
         for name in ("licenses", "specs", "tests/fixtures", "crates/eoc-doc/resources",
                      "crates/eoc/tests/robust/corpus", *sorted(folders)):
             shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"))

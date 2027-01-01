@@ -12,7 +12,7 @@ pub(super) use fonts::{embedded_families, embedded_fonts};
 pub(crate) use text::{FO, paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;
-pub(crate) use word::{protected as section_protected, runs};
+pub(crate) use word::{protected as section_protected, runs, valid_language};
 
 use std::collections::BTreeSet;
 use std::ops::Range;

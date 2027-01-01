@@ -884,7 +884,15 @@ impl Builder<'_> {
         let data = self.data;
         let rings = chart.series.iter().all(|s| s.kind == ChartKind::Doughnut);
         let count = chart.series.len();
-        let panels = if rings { 1 } else { count };
+        // A pie shows its first series, as in Excel. The others stay in the chart.
+        let pie = chart.series.iter().position(|s| s.kind == ChartKind::Pie);
+        let shown =
+            |series: usize| chart.series[series].kind != ChartKind::Pie || pie == Some(series);
+        let panels = if rings {
+            1
+        } else {
+            (0..count).filter(|&series| shown(series)).count()
+        };
         let cols = (panels as f64).sqrt().ceil() as usize;
         let rows = panels.div_ceil(cols);
         let w = (self.plot.right - self.plot.left) / cols as f64;
@@ -895,7 +903,8 @@ impl Builder<'_> {
             let own = s.look.labels.position == Some(LabelPosition::OutsideEnd);
             own && s.labels != Default::default()
         });
-        for (series, row) in data.series.iter().enumerate() {
+        let drawn = data.series.iter().enumerate();
+        for (place, (series, row)) in drawn.filter(|(i, _)| shown(*i)).enumerate() {
             let source = &chart.series[series];
             let distance = |point: usize| {
                 let own = source.look.points.get(&(point as u32));
@@ -905,7 +914,7 @@ impl Builder<'_> {
             let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
             let room = if outside { 0.38 } else { 0.47 };
             let radius = w.min(h) * room / (1. + furthest);
-            let panel = if rings { 0 } else { series };
+            let panel = if rings { 0 } else { place };
             let middle = Point {
                 x: self.plot.left + w * ((panel % cols) as f64 + 0.5),
                 y: self.plot.top + h * ((panel / cols) as f64 + 0.5),

@@ -72,11 +72,7 @@ fn planes(chart: &Chart, invalid: Error) -> Result<[Option<Plane>; 2]> {
         return Err(invalid);
     }
     let mut planes = [None; 2];
-    let mut pie = false;
     for series in &chart.series {
-        if series.kind == ChartKind::Pie && std::mem::replace(&mut pie, true) {
-            return Err(invalid);
-        }
         if let Some(plane) = Plane::for_kind(series.kind) {
             let slot = &mut planes[usize::from(series.secondary)];
             if slot.is_some_and(|old| old != plane) {

@@ -617,3 +617,101 @@ fn hidden_box_runs_cannot_change_the_original_bytes_reported_for_real_overflow()
     assert_eq!(printed(&paginate(&snap, &mut fonts, &opts)?, id), "AX\nBC");
     Ok(())
 }
+
+/// A list item that became an indented, centred paragraph, and the next item of its list.
+fn reformatted() -> Result<(Document, ObjectId, ObjectId)> {
+    let level = ListLevel {
+        marker: Marker::Number(NumberFormat::Decimal),
+        pattern: "%1.".into(),
+        start: 1,
+        restart_after: None,
+        suffix: ListSuffix::Space,
+        alignment: None,
+        tab: None,
+        format: Format::default(),
+        indent: 300,
+        first_line: 0,
+    };
+    let list = ParagraphFlow {
+        numbering: Some(Numbering {
+            instance: "1".into(),
+            levels: vec![level].into(),
+            level: 0,
+            restart: None,
+        }),
+        ..ParagraphFlow::default()
+    };
+    let mut model = Model::default();
+    let first = model.insert(Object::Paragraph("AB".into()))?;
+    let second = model.insert(Object::Paragraph("AB".into()))?;
+    properties(&mut model, second, list.clone())?;
+    let moved = ParagraphFlow {
+        start: Some(900),
+        ..ParagraphFlow::default()
+    };
+    properties(&mut model, first, moved)?;
+    let centred = ParagraphFormat {
+        alignment: Some(Alignment::Center),
+        ..ParagraphFormat::default()
+    };
+    model.set_paragraph_format(first, centred)?;
+    let previous = Box::new(eoc_model::PriorParagraph {
+        flow: list,
+        ..Default::default()
+    });
+    model.record_revisions(
+        first,
+        vec![eoc_model::Revision {
+            id: eoc_model::RevisionId::new()?,
+            bytes: 0..0,
+            author: "A".into(),
+            created_unix_ms: None,
+            kind: eoc_model::RevisionKind::Paragraph { previous },
+        }],
+    )?;
+    Ok((Document::new(model)?, first, second))
+}
+
+#[test]
+fn the_original_view_lays_out_paragraphs_with_their_earlier_format_and_list() -> Result<()> {
+    let (doc, first, _) = reformatted()?;
+    let mut fonts = fonts();
+    let last = options();
+    let original = PrintOptions {
+        review: ReviewView::Original,
+        ..options()
+    };
+    let start = doc.snapshot()?;
+    let mut kept = eoc_doc::Pagination::default();
+    for view in [&original, &last] {
+        assert_eq!(
+            kept.finish(&start, &mut fonts, view)?,
+            paginate(&start, &mut fonts, view)?
+        );
+    }
+    let before = paginate(&start, &mut fonts, &original)?;
+    let after = paginate(&start, &mut fonts, &last)?;
+    assert_ne!(before, after);
+    // Both decisions give the page that one of the views showed.
+    let rejected = doc.review(start.version(), None, eoc_model::ReviewDecision::Reject)?;
+    assert_eq!(paginate(&rejected, &mut fonts, &last)?, before);
+    let undone = doc.undo(rejected.version())?;
+    let accepted = doc.review(undone.version(), None, eoc_model::ReviewDecision::Accept)?;
+    assert_eq!(paginate(&accepted, &mut fonts, &last)?, after);
+    // Typing and deciding in the original view reuses pages without mixing the two formats.
+    let undone = doc.undo(accepted.version())?;
+    kept.finish(&undone, &mut fonts, &original)?;
+    let typed = doc.edit(undone.version(), |tx| {
+        tx.replace_utf8(eoc_model::EditTarget::Object(first), &[(1..1, "A")])
+    })?;
+    assert_eq!(
+        kept.finish(&typed, &mut fonts, &original)?,
+        paginate(&typed, &mut fonts, &original)?
+    );
+    let accepted = doc.review(typed.version(), None, eoc_model::ReviewDecision::Accept)?;
+    assert_eq!(
+        kept.finish(&accepted, &mut fonts, &original)?,
+        paginate(&accepted, &mut fonts, &original)?
+    );
+    Ok(())
+}

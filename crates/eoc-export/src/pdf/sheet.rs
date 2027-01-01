@@ -180,6 +180,7 @@ impl Painter<'_, '_> {
                 color: item.color,
                 formats: &item.runs,
                 issues,
+                rules: eoc_render::LineRules::SHEET,
             };
             let Some(value) = shaped.value()? else {
                 continue;
@@ -236,6 +237,7 @@ impl Painter<'_, '_> {
                 color: [0; 3],
                 formats: &mark.runs,
                 issues: &mark.issues,
+                rules: eoc_render::LineRules::SHEET,
             };
             let Some(value) = shaped.value()? else {
                 continue;

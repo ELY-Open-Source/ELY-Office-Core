@@ -14,6 +14,7 @@ mod show;
 mod structured;
 mod transfer;
 mod transition;
+mod visit;
 pub use animation::*;
 pub use arrange::*;
 pub use design::*;

@@ -15,6 +15,8 @@ fn face(style: FontStyle, axes: &[AxisRange]) -> FaceInfo {
         axes: axes.to_vec(),
         width: f32::from(style.width),
         oblique: None,
+        revision: 0,
+        identity: None,
     }
 }
 

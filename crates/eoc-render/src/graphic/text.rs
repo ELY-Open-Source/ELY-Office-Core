@@ -5,11 +5,15 @@ use super::{
 use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::memory::{Category, Charge, reserve};
 use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
-use eoc_text::{Baseline, Fonts, LayoutError, LineBox, Paragraph, StyledRange, TextStyle};
+use eoc_text::{
+    Baseline, Caps, Fonts, LayoutError, LineBox, Paragraph, Shift, StyledRange, TextStyle,
+};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
+mod rules;
 mod slide;
+pub use rules::{LineRules, TextRule, text_rules};
 pub(super) use slide::paint as paint_slide;
 pub use slide::{PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text};
 
@@ -32,6 +36,20 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
             Script::Subscript => Baseline::Sub,
         };
     }
+    if let Some(rise) = format.baseline {
+        // PowerPoint 16.0.20625 draws raised and lowered text at 2/3 of its size.
+        style.baseline = match rise {
+            0 => Baseline::Normal,
+            rise => Baseline::Shifted(Shift { size: 66_667, rise }),
+        };
+    }
+    let all = format.caps.unwrap_or(style.caps == Caps::All);
+    let small = format.small_caps.unwrap_or(style.caps == Caps::Small);
+    style.caps = match (all, small) {
+        (true, _) => Caps::All,
+        (false, true) => Caps::Small,
+        (false, false) => Caps::Plain,
+    };
     if let Some(bold) = format.bold {
         style.style.weight = if bold { 700 } else { 400 };
         style.axes.retain(|axis| axis.tag != *b"wght");
@@ -198,6 +216,7 @@ pub(super) fn draw(
                 formats: &formats,
                 base,
                 window: None,
+                rules: LineRules::SLIDE,
             },
         )?;
     }
@@ -210,6 +229,7 @@ pub struct GlyphCanvas(
     pub(super) Charge,
     /// The page pixel at the top left, when marks are placed on a page that this canvas shows in part.
     pub(super) Option<[i64; 2]>,
+    pub(super) LineRules,
 );
 
 /// An empty surface for one whole mark, with its top left page pixel. `None` when the canvas does
@@ -251,7 +271,13 @@ impl GlyphCanvas {
         }
         let room = reserve(Category::Tiles, u64::from(width) * u64::from(height) * 4)?;
         let pixels = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
-        Ok(Self(pixels, room, None))
+        Ok(Self(pixels, room, None, LineRules::default()))
+    }
+
+    /// Draw underlines and strikes as the given application does.
+    pub fn with_line_rules(mut self, rules: LineRules) -> Self {
+        self.3 = rules;
+        self
     }
 
     /// The baseline is in device pixels, the scale in pixels per EMU and the angle in 1/60000 degrees.
@@ -309,6 +335,7 @@ impl GlyphCanvas {
                 formats,
                 base,
                 window: self.2,
+                rules: self.3,
             },
         )
     }
@@ -325,6 +352,7 @@ struct LinePaint<'a> {
     formats: &'a [TextFormat],
     base: [u8; 4],
     window: Option<[i64; 2]>,
+    rules: LineRules,
 }
 
 fn draw_line(
@@ -395,6 +423,30 @@ fn draw_line(
             x += glyph.x_advance as f64;
             y += glyph.y_advance as f64;
         }
+    }
+    let [left, top] = brush.window.map_or([0.; 2], |at| at.map(|v| v as f64));
+    let transform = Transform::from_row(
+        ux as f32,
+        uy as f32,
+        vx as f32,
+        vy as f32,
+        (brush.origin.x - left) as f32,
+        (brush.origin.y - top) as f32,
+    );
+    for rule in text_rules(fonts, line, formats, brush.rules)? {
+        let mut path = PathBuilder::new();
+        for (index, [x, y]) in rule.corners.iter().enumerate() {
+            let (x, y) = ((x * sx) as f32, (-y * sy) as f32);
+            if index == 0 {
+                path.move_to(x, y);
+            } else {
+                path.line_to(x, y);
+            }
+        }
+        path.close();
+        let path = path.finish().ok_or(RenderError::InvalidGeometry)?;
+        let paint = color(rule.rgb.map_or(brush.base, |[r, g, b]| [r, g, b, 255]));
+        canvas.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
     Ok(())
 }

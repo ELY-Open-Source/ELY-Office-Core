@@ -25,6 +25,9 @@ HOST = "crates/eoc-worker/examples/eoc-test-host/"
 BENCH = "crates/eoc-worker/examples/eoc-bench/"
 SLIDES = "crates/eoc-worker/examples/eoc-slides/"
 WORD = "crates/eoc-worker/examples/eoc-word/"
+SHEET = "crates/eoc-worker/examples/eoc-sheet/"
+RESAVE = "crates/eoc-worker/examples/eoc-resave/"
+DUMPS = (SLIDES, WORD, SHEET, RESAVE)
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 FFI = "crates/eoc-ffi/src/"
 CLI = "crates/eoc-cli/src/"
@@ -190,9 +193,9 @@ class WorkspaceBoundary(unittest.TestCase):
         crates = ROOT / "crates"
         paths = [*crates.glob("*/build.rs"), *crates.glob("*/src/**/*.rs"), *crates.glob("*/examples/**/*.rs")]
         files = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8") for p in paths}
-        for host in (HOST, BENCH, SLIDES, WORD):
+        for host in (HOST, BENCH, *DUMPS):
             self.assertIn(host + "main.rs", files)
-        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH, SLIDES, WORD))}))
+        product = dict(product_sources({p: text for p, text in files.items() if not p.startswith((HOST, BENCH, *DUMPS))}))
         self.assertTrue({LAUNCH, SPAWN, CLIENT, "crates/eoc-worker/build.rs", CLI + "main.rs"} <= product.keys())
         # The probe deliberately tries forbidden actions, so it must never reach a default build.
         self.assertIn("eoc-isolation-probe", product.pop(PROBE))

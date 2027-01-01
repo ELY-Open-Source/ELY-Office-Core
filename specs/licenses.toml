@@ -273,6 +273,18 @@ license = "MIT"
 shipped = false
 
 [[data]]
+files = "tests/fixtures/charts/*.tsv"
+source = "ELY Office Core, answers of Microsoft Excel for workbooks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/fixtures/charts/excel/*.tsv"
+source = "ELY Office Core, answers of Microsoft Excel for workbooks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
 files = "bench/office/*.tsv"
 source = "ELY Office Core"
 license = "MIT"
@@ -1899,6 +1911,896 @@ file = "tests/fixtures/powerpoint_effects.pptx"
 sha256 = "960381430655647e9b49370566c5720ba1c7342b4b656144bd3cf44616b32be5"
 generator = "bench/office/powerpoint_effects.py"
 source = "ELY Office Core, saved by Microsoft PowerPoint"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area-3d-stacked.xlsx"
+sha256 = "91d53e6ff3e7fb20b0dd02da37b408a9b3140c82e28cf4544eb3c0b5c73cd4a8"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area-3d-stacked100.xlsx"
+sha256 = "7c1cde08083c530d0a9f4a60c2669fc4d1496896c826113436b8d5bb97f14dff"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area-3d.xlsx"
+sha256 = "52d2af1f12a1789de72f98962b2d3b854467fdcd5e64d01a3e53e4971adca46d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area-stacked.xlsx"
+sha256 = "c0efdc0ebb6efb8ec97e06bcb6cf3de3b23fa8adde021a1f4fad9aee966e36d9"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area-stacked100.xlsx"
+sha256 = "7ed49f50cd3331d562cd3324ea51e56b4db2ac3dbd2a49471da1f25719087f29"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-area.xlsx"
+sha256 = "f276f54474aa18e11c91ddce590b49670c30f870b6cf4abb4464a337bcb6a1d3"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-3d-clustered.xlsx"
+sha256 = "ef6148bb38c049ac849000932f0e81f3d3016e289cd733c4bf44166d0c9da67b"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-3d-stacked.xlsx"
+sha256 = "8134449484901dc6bcc70aadc7d0ff5f3e2203a01b3fc7ffac340873b1f2b645"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-3d-stacked100.xlsx"
+sha256 = "4bd9c1effb8b3152146e2be3c041e54ebf9742643d3943aaff9b7b420bf00e03"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-clustered.xlsx"
+sha256 = "737a82d01dc5d9aab3e080bfadbdcef9c1be6fab9806981fb20f09dcfaf28408"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-of-pie.xlsx"
+sha256 = "5d9e8e32cc31a2116a371c79012de8dd2d5cf8aa3902461e0443a2bf1b08dcf6"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-stacked.xlsx"
+sha256 = "55bcf7eae58082518885b0d07019bcf631386103dd3dbaabd1e042b67a1f693d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bar-stacked100.xlsx"
+sha256 = "01da8266ac3f9d00f6773fab731e64deb9c6801bd2cb4e98f4540a801dae059a"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bubble-3d.xlsx"
+sha256 = "8382578269abc8d2cb64ec0c35afb70e7b07a3a2e39c501a1a8309495d4982a5"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-bubble.xlsx"
+sha256 = "21280d5290e2190c003bf100772c39096591b75733b5fd39422bdb061198ac44"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-3d-clustered.xlsx"
+sha256 = "d37a5dad5a337d52a6180724e5ccd5bf0c2f994545dd6e14196a61e83bddfcc3"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-3d-stacked.xlsx"
+sha256 = "9e9d9e3faa4b450b2d4f1f6ee2cd71b5b8e4bd4c68ba0f742b87621516ba978e"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-3d-stacked100.xlsx"
+sha256 = "8b162b6630a260a91a4aaa7dff101ab58eaf117678bfa55a31162acc94c3565b"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-3d.xlsx"
+sha256 = "67c37bc4cf089d063c288b2cd56109192cbe46920110d3e714f696eb55befce0"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-clustered.xlsx"
+sha256 = "f5efc207a786ecc0346b7f7d5d9492aaa18a2e63636aef8730dd8ce84c2be3f3"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-stacked.xlsx"
+sha256 = "828081af5330d3f5f3dc99845a5a36bbab63684407ce681d5f0b6ca34a239655"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-column-stacked100.xlsx"
+sha256 = "72f112f9c2f47880f75174186929459018a441a60abee9be7acf1ac7be38d64a"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-cone-bar-stacked.xlsx"
+sha256 = "159e288c29efdcabb5a199837b09f09b187ab7285904af6177f8a33ffb5437cd"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-cone-clustered.xlsx"
+sha256 = "216ba905cb6ee1ee66226eae107b2153a84a74b4e9be6a8fd40740adf2aec96d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-cylinder-bar-stacked.xlsx"
+sha256 = "67bde3051ceb8074d1535b87f4028517f9a1695a89ad0fe15d690254c67f2e57"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-cylinder-clustered.xlsx"
+sha256 = "191dc9b67d17ae8787540c981c2eeacb8bd497aab1a36b43a2b10f1a6b254baa"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-doughnut-exploded.xlsx"
+sha256 = "1d7bace469a66939d0faf13d9afa116200c569a5922981a1798f92a726cf7412"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-doughnut.xlsx"
+sha256 = "9d21a7dca3a88c7dd274faa72ebf0ce5be3b28d745467f7a9a92fe64a05c10ef"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-3d.xlsx"
+sha256 = "4c94370a9f91ed0445f0a673b5ab18d4f797096ddbe9587e55569f2eef5e521d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-markers-stacked.xlsx"
+sha256 = "ad290a949dfc869f4bafdabac07d9953b6ead71d2c597ef9023a64993c305f2f"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-markers-stacked100.xlsx"
+sha256 = "ed7ff7ab1dc43911faa101b44f072e79a56574b44074d9166da7b3cc2719d675"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-markers.xlsx"
+sha256 = "721eaa660962fcb320fdeaaea32710b1afdbb1aac95ec9e65cba22dae3695e0f"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-stacked.xlsx"
+sha256 = "2c3fd933703f18d8a06a693c63dc00535df743d477c8661facdaa1df539355bf"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line-stacked100.xlsx"
+sha256 = "b70754add47b35c5da1c8a8e3ba7925147e2101f7926d9e3c74965ecd78abb38"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-line.xlsx"
+sha256 = "9cf27e240d13740916c4c4d52db4a0ff8f197fb3ec49c93b9c1cbe33ca312ba0"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pie-3d-exploded.xlsx"
+sha256 = "0fef25abd07a92200184d180a98a5cc1c46fb94b982fdeb47ec9efed3530cd20"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pie-3d.xlsx"
+sha256 = "8f7e5aac0cf6158cac06aa172870a886cc5cb123cf9eef68d790223d483e0dee"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pie-exploded.xlsx"
+sha256 = "22f89c9affa8468565242c8e90b13693b793a8b66e5a35084181f28f24884774"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pie-of-pie.xlsx"
+sha256 = "ee6230b856c20b8b6a3a79fe1434752601c3d229a0231bea6c3f168d296c786d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pie.xlsx"
+sha256 = "04d305d5559501240d2a95fc3c97f0e57bb52844717a89af112ca24b5213c8ac"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pyramid-bar-stacked.xlsx"
+sha256 = "4b38b52e79ab4ccfa7566c1d5eb9eb5bdf06d81554770a579b130e14e4b318b5"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-pyramid-clustered.xlsx"
+sha256 = "6d9a8debb55428e3b2b011518813562f4575c55edb7b3f773324ea8d914f3746"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-radar-filled.xlsx"
+sha256 = "f92aaed85dec7b7de1744c1961a4c524cd514fdb158811e66a66f92c404fd0d4"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-radar-markers.xlsx"
+sha256 = "140d81079f6255d7af9e9537b9272603741af57a04bd1e880efbd7f32dd4caae"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-radar.xlsx"
+sha256 = "4b9f4f7875fdc18835c6607c01a178b88cd9ed1d1655348983fc6057f0f962b1"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-scatter-lines-plain.xlsx"
+sha256 = "b5866eee4fb5b3daa718ab91e05239e1099d9f261d2b5181e52587c3bbe15afd"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-scatter-lines.xlsx"
+sha256 = "feb2c601abb42908659a5add38bb52cb7365a4319df501ddf2e8be0880f99d53"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-scatter-smooth-plain.xlsx"
+sha256 = "9baf64dd8661bea282fcdcd03bfe663f22764c0e152564b4e4c88c586871c615"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-scatter-smooth.xlsx"
+sha256 = "996a7c3cac80d24b4fa751bf367f9b58adf988cc6afdec4ea98fe9dfeed45b4d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-scatter.xlsx"
+sha256 = "c7e3b7801579111feca4639ece900ee55117597aa16c995e00050768036d12c6"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-stock-hlc.xlsx"
+sha256 = "1cffcb57da7d4e4e5512f2564c01ac6ffbfc3c101ee567e09cfdde144b38e9c7"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-stock-ohlc.xlsx"
+sha256 = "e31c25be123fff261795046ce2f37e7605ab13e7a4e1a2f3c3505b939bdc4837"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-stock-vhlc.xlsx"
+sha256 = "ecd0ce637419262b6e7d9648461773764790421830b41a9738e416ff674ed690"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-stock-vohlc.xlsx"
+sha256 = "ae9dfbda81e8e295ca226f8dcaf85834ee992e5ce82ac1533eff28c9df912439"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-surface-top-wireframe.xlsx"
+sha256 = "8e6837b238e5a70289cafc7765b83c2fa07db14eaeb0fa3fe02ab7468ac4b33b"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-surface-top.xlsx"
+sha256 = "76c61bc532b43d13e39196886b9b0386247ca1c651995461b69f1ba89755de86"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-surface-wireframe.xlsx"
+sha256 = "a69d23ba5c640f0b522142eda6c34ca8aba6da03466fcc1963115f4e877f6a40"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chart-surface.xlsx"
+sha256 = "6cab980f05ee152d2ebbacd56c435d2d5b0254eff4a7098cbe402f8f1155d9bc"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-axis-settings.xlsx"
+sha256 = "369ef31ee09007e6f0aff8a14310a3df6dc71f9323ecf480fe75dafd76749e8f"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-combo-secondary.xlsx"
+sha256 = "0f79c6bc8faccc09427d4c7bbcc73c6bc13463449e422f9a3ba33dea75503eb1"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-data-table.xlsx"
+sha256 = "e04195a97658f7372975427f60efccec4e6d8c68911f0c04c12859d3835f989c"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-drop-lines.xlsx"
+sha256 = "311a6bcfaafcc1d2cee55ba2ab16b591c4419ab1442b2ffcf823c5cfc9d4f54d"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-errorbars.xlsx"
+sha256 = "e34173fe96d94a6ac7120b695eb023a8576fea5fe09e44ced6ef103905d2ace1"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-formats.xlsx"
+sha256 = "143c7fe1cd8b0b6da402365c33f2007466ec9ed25b781102aac279e7f547c7f5"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-gaps-overlap.xlsx"
+sha256 = "57b6418481d6e4b65b2fcc5ce5fd2261c23df4be81c5ad923c6695243bce9b6a"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-highlow-lines.xlsx"
+sha256 = "e7597bfff1ec90a5991f05db81ebf4cef252afcac393d39dc8e2d09c601edb93"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-labels.xlsx"
+sha256 = "93a63dc72cc140187b7a0ff59fc7e54da6d4746504d89d0fa1c4306d3e594b90"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-legend-top.xlsx"
+sha256 = "ac05ebe52404bc7de3e9d73c46904dd406015d3b7511b3bfd2e691f3a5f8a5e7"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-log-axis.xlsx"
+sha256 = "e801dbbeb3f52092cd5852070080d97f6ffe0b5239a1130db4218385e04399bf"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-series-lines.xlsx"
+sha256 = "d47b50cf19b705b6685eb63485a3de5eedc31b3bfe48d8a1abdc8c90193750fe"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-style-201-dark.xlsx"
+sha256 = "270b73a7a70c6006379d5e99fa1596bf92335cd8d362ccf1affd3eb668d60287"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-exponential.xlsx"
+sha256 = "c1263b94f5e108960dbb8febe5ce124eec9859d3d3ab46d6b1642fdb7a5d108f"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-linear.xlsx"
+sha256 = "43163affc271bda2c88574054620884efe481e67553002db7a1f97ce8d348675"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-logarithmic.xlsx"
+sha256 = "7aa3a9adf3a2e5709165b602478249cf07ccff3da736ffe65b6fadef588b8563"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-moving-average.xlsx"
+sha256 = "9b75a76d1ebdf12c831895d0fc2247771e0e396592fc3981414b1f05a801d0da"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-polynomial.xlsx"
+sha256 = "1e052e15606500219558ab0fbd407ebb5d1704b6dda873956cfb233a5ba71196"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-trend-power.xlsx"
+sha256 = "40c571acbbdee0c3172111c9f1ebdabbf036b1aba542c1fdbbf64fd5d0d3bee4"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartpart-updownbars.xlsx"
+sha256 = "4ede1b7dfc38f70efeee4742c5549d87f89872be45fac3c0d04b4d89e6884c08"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-boxwhisker.xlsx"
+sha256 = "1b1c6d6478b9ab2f0d9baca5a71b70dac789d562ea246be86f694596b20539e0"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-funnel.xlsx"
+sha256 = "5ad05e1561759a6b2474064974fd6e09b56524678c1a81fa228f4fc0d305afcb"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-histogram.xlsx"
+sha256 = "270ce66ca72e4a2d7e404053c8729d8e012298d45cd74e05f382b684cb925b8e"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-pareto.xlsx"
+sha256 = "aafce8fce2ed0cc151a8064b390be9ccf48847ec78382307dae56ae9bc994899"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-sunburst.xlsx"
+sha256 = "6fe541b31231842e9ae9b8713e082925cdd0d011d2e23cc74503cf958af1d135"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-treemap.xlsx"
+sha256 = "5f548dd226a49e26d1c74cc1671318fd0395c6561859028e136bc139c44743eb"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/chartx-waterfall.xlsx"
+sha256 = "8ebc27b59f266087ac1706029cff721d9cc57296cc193d9e42ce3c0fe7885ee4"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/pivotchart-bar-stacked.xlsx"
+sha256 = "b98c1d6fb2ec97d8f73298369dca582f0f6eb10f26391196a40798c39b98956b"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/pivotchart-column.xlsx"
+sha256 = "61c87f9d65f262fc77466491099ffd7a5514672c7d83ac80403cb4b2d0fa469f"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/pivotchart-line.xlsx"
+sha256 = "f7b8cb422b0d867cd417509e27185f661e7407a6fa8399f595660ff635005024"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/charts/excel/pivotchart-pie.xlsx"
+sha256 = "df8ea59b60c500d1d2babcaa9c92040e05345dc111f5bffae226677378751600"
+generator = "bench/office/excel_make.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"

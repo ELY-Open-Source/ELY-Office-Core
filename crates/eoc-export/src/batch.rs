@@ -160,7 +160,7 @@ pub enum Notice {
     /// A link of this object leads outside the output.
     OmittedLink(ObjectId),
     /// Shown without some settings of the file, such as an effect that cannot be played.
-    Unread(Diagnostic),
+    Unfinished(Diagnostic),
     /// Text of this object leaves its box or its slide.
     OverflowingText(ObjectId),
 }
@@ -469,7 +469,7 @@ impl<S: Sink> Job<'_, '_, S> {
                     });
                 }
                 notices.extend(output.omitted_links().map(Notice::OmittedLink));
-                notices.extend(output.unread().cloned().map(Notice::Unread));
+                notices.extend(output.unfinished().cloned().map(Notice::Unfinished));
                 notices.extend(output.overflowing_text().map(Notice::OverflowingText));
                 self.pages(PageSet::slides(output, &selection)?, &target)
             }

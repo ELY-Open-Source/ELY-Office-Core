@@ -1,11 +1,13 @@
 mod notdef;
 mod scan;
+mod system;
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
 use crate::{FaceInfo, FontStyle, LayoutError};
 use eoc_model::memory::{Category, Charge, Scope};
 use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
@@ -32,6 +34,7 @@ type RegisteredFaces = Arc<[(FontId, FamilyNames)]>;
 pub struct FontEnvironment {
     faces: RegisteredFaces,
     aliases: Arc<HashMap<String, String>>,
+    chart_title: Arc<str>,
 }
 
 impl fmt::Debug for FontEnvironment {
@@ -65,6 +68,7 @@ pub struct Fonts {
     records: BTreeMap<FontId, Record>,
     registered: OnceLock<RegisteredFaces>,
     aliases: Arc<HashMap<String, String>>,
+    chart_title: Arc<str>,
     pub(crate) cache: Arc<Store>,
     pub(crate) home: OnceLock<Scope>,
 }
@@ -218,6 +222,7 @@ impl Fonts {
             records: self.records.clone(),
             registered: self.registered.clone(),
             aliases: self.aliases.clone(),
+            chart_title: self.chart_title.clone(),
             cache: Arc::default(),
             home: OnceLock::new(),
         }
@@ -234,7 +239,18 @@ impl Fonts {
         FontEnvironment {
             faces: faces.clone(),
             aliases: self.aliases.clone(),
+            chart_title: self.chart_title.clone(),
         }
+    }
+
+    /// Automatic title of a chart with several series, in the language of the user.
+    /// Without it such a chart shows no title.
+    pub fn set_chart_title(&mut self, title: &str) {
+        self.chart_title = title.into();
+    }
+
+    pub fn chart_title(&self) -> &str {
+        &self.chart_title
     }
 
     pub fn add_embedded(&mut self, bytes: Arc<[u8]>) -> Result<Vec<FontId>, LayoutError> {
@@ -371,6 +387,31 @@ impl Fonts {
         self.records.iter().map(|(&id, record)| (id, &record.info))
     }
 
+    /// The file that a face was read from. An embedded face has none.
+    pub fn file(&self, id: FontId) -> Option<&Path> {
+        self.records.get(&id)?.source.path.as_deref()
+    }
+
+    /// Faces of which several files were loaded, each with the one in use first.
+    pub fn versions(&self) -> Vec<Vec<FontId>> {
+        let mut named = BTreeMap::<_, Vec<_>>::new();
+        for (&id, record) in self.records.iter().filter(|(id, _)| !id.embedded) {
+            if let Some(name) = &record.info.identity {
+                named
+                    .entry(name)
+                    .or_default()
+                    .push((Reverse(record.info.revision), id));
+            }
+        }
+        let several = named.into_values().filter(|files| files.len() > 1);
+        several
+            .map(|mut files| {
+                files.sort_unstable();
+                files.into_iter().map(|(_, id)| id).collect()
+            })
+            .collect()
+    }
+
     pub fn remove(&mut self, id: FontId) -> bool {
         if self.records.remove(&id).is_none() {
             return false;
@@ -435,7 +476,12 @@ impl Fonts {
             .iter()
             .filter_map(|(&id, record)| {
                 let family = keys.iter().position(|key| record.names.contains(key));
-                (!record.symbol || family.is_some()).then(|| (id, family, record.info.rank(style)))
+                // Of two installed versions of a font the newer one counts.
+                let age = family
+                    .filter(|_| !id.embedded)
+                    .map(|_| Reverse(record.info.revision));
+                (!record.symbol || family.is_some())
+                    .then(|| (id, family, (record.info.rank(style), age)))
             })
             .collect();
         matches

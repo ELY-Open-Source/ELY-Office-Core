@@ -70,6 +70,10 @@ fn read_properties(pr: Option<Node<'_, '_>>, w: &str) -> Result<ParagraphFlow> {
         .map(Option::unwrap_or_default)
 }
 
+fn is_paragraph_change(revision: &eoc_model::Revision) -> bool {
+    matches!(revision.kind, eoc_model::RevisionKind::Paragraph { .. })
+}
+
 pub(super) fn read(
     book: &Opc<'_>,
     body: Node<'_, '_>,
@@ -110,6 +114,28 @@ pub(super) fn read(
         if let (Some(node), Some(key)) = (num, key) {
             match catalog.bind(key) {
                 Ok(number) => flow.numbering = Some(number),
+                Err(Error::Unsupported) => model.report(
+                    DiagnosticKind::UnsupportedObject,
+                    Location::Source {
+                        part: Arc::clone(&part),
+                        bytes: node.range(),
+                        object: Some(id),
+                    },
+                )?,
+                Err(error) => return Err(error),
+            }
+        }
+        let prior = match pr.map(|pr| one(pr, w, "pPrChange")).transpose()?.flatten() {
+            Some(change) if model.revisions(id)?.iter().any(is_paragraph_change) => {
+                one(change, w, "pPr")?
+            }
+            _ => None,
+        };
+        if let Some(node) = prior.map(|pr| one(pr, w, "numPr")).transpose()?.flatten()
+            && let Some(key) = numbering::key(node, w)?
+        {
+            match catalog.peek(key) {
+                Ok(number) => model.record_prior_numbering(id, number)?,
                 Err(Error::Unsupported) => model.report(
                     DiagnosticKind::UnsupportedObject,
                     Location::Source {

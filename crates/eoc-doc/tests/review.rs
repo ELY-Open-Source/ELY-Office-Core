@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use eoc_doc::{ReviewSpan, ReviewText, ReviewView, review_text};
 use eoc_model::{
-    Affinity, Document, Format, Model, ModelError, Object, ReviewDecision, RevisionId, TextFormat,
+    Affinity, Document, Format, Model, ModelError, Object, ReviewDecision, RevisionId,
+    RevisionKind, TextFormat,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -16,6 +17,7 @@ fn span(bytes: Range<usize>, source: Range<usize>, revision: Option<RevisionId>)
         bytes,
         source,
         revision,
+        format: None,
     }
 }
 
@@ -98,7 +100,11 @@ fn formatting_projection_clips_current_runs_and_restores_imported_splits_inside_
     assert_eq!(markup.formats, [run(0..1, italic), run(4..5, color)]);
     assert_eq!(markup.formats, final_text.formats);
     let key = next.model().revisions(p)?[0].id;
-    assert_eq!(markup.spans[1], span(1..4, 1..4, Some(key)));
+    let changed = ReviewSpan {
+        format: Some(key),
+        ..span(1..4, 1..4, None)
+    };
+    assert_eq!(markup.spans[1], changed);
     let restored = doc.review(next.version(), Some(key), ReviewDecision::Reject)?;
     let explicit = review_text(restored.model(), p, ReviewView::Final)?;
     assert_eq!(original.text, explicit.text);
@@ -176,5 +182,89 @@ fn original_projection_equals_bulk_rejection_for_multiple_replacements_moves_and
             expected
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_format_change_shows_through_deleted_and_inserted_text_in_every_view() -> Result<()> {
+    let bold = Format {
+        bold: Some(true),
+        ..Format::default()
+    };
+    let italic = Format {
+        italic: Some(true),
+        ..Format::default()
+    };
+    let mut model = Model::default();
+    let p = model.insert(Object::Paragraph("Fit oabcne".into()))?;
+    model.record_text_formats(p, &[run(0..3, bold.clone()), run(4..7, italic.clone())])?;
+    let [wide, deleted, narrow, inserted] = [(); 4].map(|()| RevisionId::new().unwrap());
+    let removed = eoc_model::RemovedFormat {
+        revision: deleted,
+        bytes: 0..2,
+        previous: Vec::new(),
+    };
+    let changes = [
+        (
+            wide,
+            0..3,
+            RevisionKind::Formatting {
+                previous: Vec::new(),
+                removed: vec![removed],
+                mark: None,
+            },
+        ),
+        (
+            deleted,
+            2..2,
+            RevisionKind::Deletion {
+                text: "rs".into(),
+                formats: vec![run(0..2, bold.clone())],
+            },
+        ),
+        (narrow, 4..7, RevisionKind::formatting(Vec::new())),
+        (inserted, 5..8, RevisionKind::Insertion),
+    ];
+    let changes = changes.map(|(id, bytes, kind)| eoc_model::Revision {
+        id,
+        bytes,
+        author: "A".into(),
+        created_unix_ms: None,
+        kind,
+    });
+    model.record_revisions(p, changes.into())?;
+    let original = review_text(&model, p, ReviewView::Original)?;
+    assert_eq!(
+        (original.text.as_str(), original.formats.len()),
+        ("First one", 0)
+    );
+    let last = review_text(&model, p, ReviewView::Final)?;
+    assert_eq!(last.text, "Fit oabcne");
+    assert_eq!(
+        last.formats,
+        [run(0..3, bold.clone()), run(4..7, italic.clone())]
+    );
+    let markup = review_text(&model, p, ReviewView::Markup)?;
+    assert_eq!(markup.text, "First oabcne");
+    assert_eq!(markup.formats, [run(0..5, bold), run(6..9, italic)]);
+    let spans: Vec<_> = markup
+        .spans
+        .iter()
+        .map(|s| (s.bytes.clone(), s.source.clone(), s.revision, s.format))
+        .collect();
+    assert_eq!(
+        spans,
+        [
+            (0..2, 0..2, None, Some(wide)),
+            (2..4, 2..2, Some(deleted), Some(wide)),
+            (4..5, 2..3, None, Some(wide)),
+            (5..6, 3..4, None, None),
+            (6..7, 4..5, None, Some(narrow)),
+            (7..9, 5..7, Some(inserted), Some(narrow)),
+            (9..10, 7..8, Some(inserted), None),
+            (10..12, 8..10, None, None),
+        ]
+    );
+    assert_eq!(markup.source_byte(8, Affinity::After)?, 6);
     Ok(())
 }

@@ -169,18 +169,8 @@ impl Content {
         let mut result = Self::plain(id, &value);
         let mut formats = Vec::new();
         let props = model.paragraph_properties(id)?;
-        let mut revisions = model.revisions(id)?.iter();
+        let revisions = model.revisions(id)?;
         for span in &projected.spans {
-            let kind = if span.revision.is_some() {
-                Some(
-                    &revisions
-                        .next()
-                        .ok_or(PaginationError::InvalidGeometry)?
-                        .kind,
-                )
-            } else {
-                None
-            };
             if span.bytes.is_empty() {
                 continue;
             }
@@ -204,16 +194,20 @@ impl Content {
                 );
             }
             let mark = if view == ReviewView::Markup {
-                kind.map(|kind| match kind {
-                    RevisionKind::MoveTo | RevisionKind::Insertion => Mark::Insert,
-                    RevisionKind::MoveFrom { .. } | RevisionKind::Deletion { .. } => Mark::Delete,
-                    RevisionKind::Formatting { .. } => Mark::Format,
-                })
+                let change = span
+                    .revision
+                    .and_then(|id| revisions.iter().find(|r| r.id == id));
+                match change.map(|r| r.kind.removed_text().is_some()) {
+                    Some(true) => Some(Mark::Delete),
+                    Some(false) => Some(Mark::Insert),
+                    None => span.format.map(|_| Mark::Format),
+                }
             } else {
                 None
             };
             let revision = span
                 .revision
+                .or(span.format)
                 .filter(|_| mark.is_some() || source.is_none())
                 .map(|id| (id, span.source.start));
             if let Some(start) = source {

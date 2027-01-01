@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
     ChangeSet, CommentTarget, HeaderRun, Model, ModelError, NoteParagraph, Object, ObjectId,
-    ParagraphProperties, ReferenceKind, Section, Snapshot, StyleId, TextReference,
+    ParagraphProperties, ReferenceKind, RevisionKind, Section, Snapshot, StyleId, TextReference,
 };
 
 use super::{PaginationError, PrintOptions, Result, runs::Content};
@@ -25,8 +25,9 @@ pub(super) fn changed(
     if previous.origin() != next.origin() {
         return Err(ModelError::WrongDocument.into());
     }
-    let before = previous.model();
-    let after = next.model();
+    let earlier = (super::earlier(previous, old)?, super::earlier(next, new)?);
+    let before = earlier.0.as_ref().unwrap_or(previous.model());
+    let after = earlier.1.as_ref().unwrap_or(next.model());
     let combined;
     let changes =
         if previous.version() != next.version() && previous.version() == next.previous_version() {
@@ -51,6 +52,15 @@ pub(super) fn changed(
     };
     if !changes.styles.is_empty() && after.has_word_settings() {
         character_styles(left, right, &changes.styles, &mut affected)?;
+    }
+    if !changes.styles.is_empty() && earlier.1.is_some() {
+        // The style that a paragraph had before its change is not among the ones it uses now.
+        for &id in after.order() {
+            let mut open = after.revisions(id)?.iter();
+            if open.any(|r| matches!(r.kind, RevisionKind::Paragraph { .. })) {
+                affected.insert(id);
+            }
+        }
     }
     let mut lists = false;
     let mut links = Links::default();

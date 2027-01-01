@@ -1,0 +1,205 @@
+//! The list table, its overrides, and the marks that older programs write instead of both.
+
+use std::collections::HashMap;
+
+use eoc_model::{Marker, NumberFormat};
+
+use super::super::lists::{Level, Lists, from_text};
+
+const LEVELS: usize = 9;
+const MAX_TEXT: usize = 256;
+
+#[derive(Clone, Debug)]
+struct Rule {
+    format: i32,
+    start: u32,
+    /// The length of the mark, then its text with a control character for every number.
+    text: String,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Definition {
+    id: i32,
+    levels: Vec<Rule>,
+}
+
+#[derive(Debug, Default)]
+struct Override {
+    number: i32,
+    list: i32,
+    levels: usize,
+    starts: [Option<u32>; LEVELS],
+}
+
+#[derive(Default)]
+pub(super) struct Definitions {
+    lists: Vec<Definition>,
+    overrides: Vec<Override>,
+    /// The words belong to an override, or else to a list.
+    overriding: bool,
+    /// The list of the builder for a definition, or for an override that starts anew.
+    made: HashMap<(bool, i32), usize>,
+}
+
+/// The list of paragraphs that have only a mark, whose levels show in their indents.
+#[derive(Default)]
+pub(super) struct Plain {
+    list: Option<usize>,
+    indents: Vec<i32>,
+}
+
+impl Plain {
+    /// The list and the level of the next paragraph.
+    pub(super) fn item(&mut self, mark: &str, indent: i32, lists: &mut Lists) -> (usize, usize) {
+        while self.indents.last().is_some_and(|last| *last > indent) {
+            self.indents.pop();
+        }
+        if self.indents.last() != Some(&indent) && self.indents.len() < LEVELS {
+            self.indents.push(indent);
+        }
+        let level = self.indents.len() - 1;
+        let list = lists.define(self.list, level, from_text(mark, level));
+        self.list = Some(list);
+        (list, level)
+    }
+}
+
+impl Definitions {
+    pub(super) fn open(&mut self, word: &str) {
+        match word {
+            "list" => {
+                self.overriding = false;
+                self.lists.push(Definition::default());
+            }
+            "listoverride" => {
+                self.overriding = true;
+                self.overrides.push(Override::default());
+            }
+            "lfolevel" => {
+                if let Some(last) = self.overrides.last_mut() {
+                    last.levels += 1;
+                }
+            }
+            _ => {
+                if !self.overriding
+                    && let Some(list) = self.lists.last_mut()
+                    && list.levels.len() < LEVELS
+                {
+                    list.levels.push(Rule {
+                        format: 0,
+                        start: 1,
+                        text: String::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn word(&mut self, word: &str, value: Option<i32>) {
+        let value = value.unwrap_or(0);
+        if self.overriding {
+            let Some(last) = self.overrides.last_mut() else {
+                return;
+            };
+            match word {
+                "listid" => last.list = value,
+                "ls" => last.number = value,
+                "levelstartat" => {
+                    let level = last.levels.wrapping_sub(1);
+                    if let Some(start) = last.starts.get_mut(level) {
+                        *start = u32::try_from(value).ok();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let Some(list) = self.lists.last_mut() else {
+            return;
+        };
+        if word == "listid" {
+            list.id = value;
+        } else if let Some(level) = list.levels.last_mut() {
+            match word {
+                "levelnfc" | "levelnfcn" => level.format = value,
+                "levelstartat" => level.start = u32::try_from(value).unwrap_or(1),
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn text(&mut self, text: &str) {
+        if !self.overriding
+            && let Some(level) = self
+                .lists
+                .last_mut()
+                .and_then(|list| list.levels.last_mut())
+            && level.text.len() + text.len() <= MAX_TEXT
+        {
+            level.text.push_str(text);
+        }
+    }
+
+    /// The list behind `\ls`. Nothing when it is not defined or shows no mark at this level.
+    pub(super) fn list(&mut self, number: i32, level: usize, lists: &mut Lists) -> Option<usize> {
+        let over = self.overrides.iter().find(|over| over.number == number)?;
+        let list = self.lists.iter().find(|list| list.id == over.list)?;
+        if list.levels.get(level).is_none_or(|rule| rule.format == 255) {
+            return None;
+        }
+        // Overrides of one list count together unless one of them starts again.
+        let anew = over.starts.iter().any(Option::is_some);
+        let key = (anew, if anew { number } else { list.id });
+        if let Some(&known) = self.made.get(&key) {
+            return Some(known);
+        }
+        let levels = list.levels.iter().enumerate().map(|(depth, rule)| {
+            let mut level = rule.level(depth);
+            if let Some(start) = over.starts[depth] {
+                level.start = start;
+            }
+            level
+        });
+        let made = lists.add(levels);
+        self.made.insert(key, made);
+        Some(made)
+    }
+}
+
+impl Rule {
+    fn level(&self, depth: usize) -> Level {
+        let mut chars = self.text.chars();
+        let length = chars.next().map_or(0, |c| c as usize);
+        let mut pattern = String::new();
+        for c in chars.take(length) {
+            match u32::from(c) {
+                number @ 0..=8 => pattern.push_str(&format!("%{}", number + 1)),
+                _ if c.is_control() => {}
+                _ => pattern.push(c),
+            }
+        }
+        let format = match self.format {
+            1 => NumberFormat::UpperRoman,
+            2 => NumberFormat::LowerRoman,
+            3 => NumberFormat::UpperLetter,
+            4 => NumberFormat::LowerLetter,
+            23 => {
+                let bullet = from_text(&pattern, depth);
+                return match bullet.marker {
+                    Marker::Bullet => bullet,
+                    Marker::Number(_) => Level {
+                        marker: Marker::Bullet,
+                        pattern,
+                        start: 1,
+                    },
+                };
+            }
+            _ => NumberFormat::Decimal,
+        };
+        Level {
+            marker: Marker::Number(format),
+            pattern,
+            start: self.start,
+        }
+    }
+}

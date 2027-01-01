@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CellAddress, CommentId, CommentTarget, DiagnosticKind, Model, Object, ObjectId, Shape,
-    Snapshot, UnreadContent, UnreadPlace, Version,
+    CellAddress, CommentId, CommentTarget, DiagnosticKind, FormatProperty, Model, Object, ObjectId,
+    Shape, Snapshot, UnreadContent, UnreadPlace, Version,
 };
 
 use crate::conversion::{same_objects, text};
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, review};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, held, review};
 
 mod build;
 
@@ -119,6 +119,11 @@ pub enum DocumentOmission {
     /// Anchored in the selected text, but printed on another page.
     Picture(ObjectId),
     PageNumbers(ObjectId),
+    /// A text property that the target format does not hold, stated by the object or by a style.
+    TextProperty {
+        object: Option<ObjectId>,
+        property: FormatProperty,
+    },
 }
 
 pub struct DocumentRange<'a> {
@@ -258,6 +263,17 @@ impl DocumentRange<'_> {
             .into_iter()
             .partition(|item| widened && accepts(&item.kind));
         self.omitted = draft.omitted;
+        if let Some((_, losses)) = held::project(&self.snapshot, self.target)? {
+            let chosen = |(object, _): &(Option<ObjectId>, FormatProperty)| {
+                object.is_none_or(|id| chosen.contains(&id))
+            };
+            self.omitted.extend(
+                losses
+                    .into_iter()
+                    .filter(chosen)
+                    .map(|(object, property)| DocumentOmission::TextProperty { object, property }),
+            );
+        }
         eprintln!(
             "stage=document_range_plan revision={} target={:?} parts={} dependencies={} omitted={}",
             self.snapshot.version().revision,
@@ -402,7 +418,7 @@ impl DocumentRange<'_> {
     }
 
     fn write(&self, flat: bool) -> Result<Vec<u8>> {
-        let model = build::Draft::new(
+        let mut model = build::Draft::new(
             self.snapshot.model(),
             &self.selection,
             self.options,
@@ -410,6 +426,7 @@ impl DocumentRange<'_> {
             flat,
         )?
         .out;
+        held::hold_all(&mut model, self.target);
         let bytes = text::build(&model, self.target)?.encode()?;
         let (package, document) = Package::open(&bytes)?;
         if package.input() != Input::Document(self.target)

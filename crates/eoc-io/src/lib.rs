@@ -2,6 +2,7 @@
 
 pub mod chart;
 mod clean;
+pub mod clipboard;
 mod conversion;
 mod deck;
 pub mod delimited;
@@ -9,6 +10,7 @@ mod encryption;
 mod external;
 mod format;
 mod graft;
+mod held;
 mod keep;
 mod legacy;
 mod loading;
@@ -48,6 +50,7 @@ use eoc_model::{Document, Model, ModelError, Object, ObjectId, Shape, Snapshot, 
 pub use external::{ExternalGrant, ExternalKind, ExternalLink, ExternalNotice};
 pub use format::{Conformance, DocumentApp, FileFormat, ImportFormat, Input, OdfVersion};
 pub use graft::SlidePasteTarget;
+pub use held::hold;
 pub use loading::{CheckProgress, LoadBatch, LoadProgress, Progress};
 pub use merge::MergeData;
 pub use parts::PartInfo;

@@ -6,12 +6,12 @@ use eoc_model::{
     Alignment, BoxLayout, BoxWriting, EMU_PER_TWIP, Format, LineSpacing, ListSuffix, MeasuredLine,
     ResolvedBox, ResolvedParagraph, SLIDE_TEXT_SIZE,
 };
-use eoc_text::{Feature, FontId, Justification, LayoutError};
+use eoc_text::{Baseline, Feature, FontId, Justification, LayoutError};
 use ttf_parser::Face;
 
 use super::{
-    DevicePoint, EMU_PER_PT, Fonts, LineBox, LinePaint, Pixmap, RenderError, Result, Rotation,
-    Scale, TextStyle, draw_line, highlights, styled_ranges, text_style,
+    DevicePoint, EMU_PER_PT, Fonts, LineBox, LinePaint, LineRules, Pixmap, RenderError, Result,
+    Rotation, Scale, TextStyle, draw_line, highlights, styled_ranges, text_style,
 };
 
 mod ink;
@@ -148,6 +148,16 @@ fn single_line(
     Ok(natural.max(1))
 }
 
+/// The size that decides the height of a line, which is smaller for raised and lowered text.
+fn shown_size(style: &TextStyle) -> i64 {
+    match style.baseline {
+        Baseline::Shifted(shift) => {
+            (i128::from(style.size_emu) * i128::from(shift.size) / 100_000) as i64
+        }
+        _ => style.size_emu,
+    }
+}
+
 fn east_asian(language: &str) -> bool {
     let primary = language.split('-').next().unwrap_or_default();
     ["zh", "ja", "ko"]
@@ -222,7 +232,7 @@ fn measure(
     }
     let sizes: Vec<_> = ranges
         .iter()
-        .map(|span| (span.bytes.clone(), span.style.size_emu))
+        .map(|span| (span.bytes.clone(), shown_size(&span.style)))
         .collect();
     let rule = flow
         .numbering
@@ -284,10 +294,16 @@ fn measure(
     options.auto_space_latin = flow.auto_space_de.unwrap_or(false);
     options.auto_space_digits = flow.auto_space_dn.unwrap_or(false);
     // PowerPoint keeps marks off the line edges, and lets one hang, only in East Asian text.
-    let covered: usize = ranges.iter().map(|span| span.bytes.len()).sum();
-    let plain = (covered < text.len()).then_some(&style.language);
-    let mut languages = ranges.iter().map(|span| &span.style.language).chain(plain);
-    let asian = languages.any(|tag| east_asian(tag));
+    let covered: usize = paragraph.formats.iter().map(|run| run.bytes.len()).sum();
+    let plain = (covered < text.len()).then_some(&paragraph.format);
+    let asian = paragraph
+        .formats
+        .iter()
+        .map(|run| &run.format)
+        .chain(plain)
+        .flat_map(|format| [&format.language, &format.alt_language])
+        .flatten()
+        .any(|tag| east_asian(tag));
     options.kinsoku = asian && flow.kinsoku.unwrap_or(true);
     options.hanging = asian && flow.overflow_punct.unwrap_or(true);
     // PowerPoint moves a mark to the next line rather than narrowing it.
@@ -370,7 +386,7 @@ fn measure(
                 c.start += at - x;
             }
         }
-        let mut size = largest(&sizes, &line.bytes, style.size_emu);
+        let mut size = largest(&sizes, &line.bytes, shown_size(&style));
         for cluster in label.iter().flat_map(|label| &label.clusters) {
             size = size.max(cluster.size_emu);
         }
@@ -511,6 +527,7 @@ pub(in crate::graphic) fn paint(
             formats: &p.formats,
             base,
             window: None,
+            rules: LineRules::SLIDE,
         };
         if row.label {
             brush.formats = &[];

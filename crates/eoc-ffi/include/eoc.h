@@ -663,6 +663,11 @@ EOC_API eoc_status EOC_CALL eoc_document_redo(eoc_document document, const eoc_r
  * running recalculation or save. Since 1.1.
  */
 EOC_API eoc_status EOC_CALL eoc_document_add_font(eoc_document document, const uint8_t *data, uint64_t length);
+/*
+ * Set the UTF-8 title that charts with several series show when the file asks for an automatic one, in the language of
+ * the user. It is empty at first, and such charts then have no title. Frames made earlier become stale. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_document_set_chart_title(eoc_document document, const char *title, uint64_t length);
 /* Recalculate a workbook on a task thread. The edit is published only if expected is still current. */
 EOC_API eoc_status EOC_CALL eoc_document_recalculate_async(eoc_document document, const eoc_recalculate_options *options, eoc_task *task);
 /* Encode a snapshot of this document. buffer is 0 when EOC_SAVE_ORIGINAL needs no write. Writes no file. */

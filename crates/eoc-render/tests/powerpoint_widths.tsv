@@ -1,5 +1,7 @@
 # Microsoft PowerPoint 16.0.20625.20254 on Windows, 2026-12-31.
 # width, font, size, letter spacing (both in 1/100 pt), advances of H n o and blank in 1/2048 em, width of "HHHH nnnn oooo" in pt
+# form, font, size, format, advances of H x g blank t w o X G T W O in 1/2048 em, width of "Hxg two" in pt
+# rule, font, format, underline position and thickness, strike size and position in 1/2048 em, middle/thickness of each line in em at 18 pt (PDF export)
 # stacked, font, size, number of H, Windows ascent and descent in 1/2048 em, width and length of the column in pt
 width	Arial	2400	0	1479	1139	1139	569	189.755
 width	Arial	2400	300	1479	1139	1139	569	231.755
@@ -32,3 +34,33 @@ stacked	Times New Roman	2400	4	1825	443	31.0	124.005
 stacked	Verdana	2400	1	2059	430	34.03	34.035
 stacked	Verdana	2400	2	2059	430	34.03	68.065
 stacked	Verdana	2400	4	2059	430	34.03	136.125
+form	Arial	1050	plain	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	38.005
+form	Arial	1050	super	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	25.255
+form	Arial	1050	small	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	42.13
+form	Arial	1050	caps	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	50.005
+form	Arial	1800	plain	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	65.005
+form	Arial	1800	super	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	43.255
+form	Arial	3200	plain	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	115.505
+form	Arial	3200	super	1479	1024	1139	569	569	1479	1139	1366	1593	1251	1933	1593	76.88
+form	Times New Roman	1050	plain	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	36.505
+form	Times New Roman	1050	super	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	24.255
+form	Times New Roman	1050	small	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	41.63
+form	Times New Roman	1050	caps	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	49.38
+form	Times New Roman	1800	plain	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	62.505
+form	Times New Roman	1800	super	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	41.63
+form	Times New Roman	3200	plain	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	111.13
+form	Times New Roman	3200	super	1479	1024	1024	512	569	1479	1024	1479	1479	1251	1933	1479	73.88
+rule	Arial	single	-217	150	102	530	-0.1411/0.0733
+rule	Arial	double	-217	150	102	530	-0.1578/0.04 -0.0511/0.04
+rule	Arial	heavy	-217	150	102	530	-0.0878/0.1133
+rule	Arial	strike	-217	150	102	530	0.24/0.0467
+rule	Arial	dstrike	-217	150	102	530	0.1933/0.0467 0.2867/0.0467
+rule	Arial	supersingle	-217	150	102	530	0.2072/0.0467
+rule	Arial	smallsingle	-217	150	102	530	-0.1394/0.0733
+rule	Times New Roman	single	-223	100	102	530	-0.1261/0.0467
+rule	Times New Roman	double	-223	100	102	530	-0.1361/0.0267 -0.0694/0.0267
+rule	Times New Roman	heavy	-223	100	102	530	-0.0917/0.0733
+rule	Times New Roman	strike	-223	100	102	530	0.2429/0.0467
+rule	Times New Roman	dstrike	-223	100	102	530	0.1962/0.0467 0.2896/0.0467
+rule	Times New Roman	supersingle	-223	100	102	530	0.216/0.0333
+rule	Times New Roman	smallsingle	-223	100	102	530	-0.124/0.0467

@@ -860,6 +860,29 @@ pub unsafe extern "C" fn eoc_document_add_font(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_document_set_chart_title(
+    document: eoc_document,
+    title: *const c_char,
+    length: u64,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a readable range.
+        let title = unsafe { text(title, length)? };
+        let cell = registry::get::<DocumentCell>(document)?;
+        cell.engine().limits.check_input(length)?;
+        cell.read(|session| {
+            cell.with_fonts(session, |fonts| {
+                fonts.set_chart_title(title);
+                Ok(())
+            })
+        })?;
+        let mut session = cell.session.write().map_err(Failure::poisoned)?;
+        session.resources_changed()?;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn eoc_document_recalculate_async(
     document: eoc_document,
     options: *const eoc_recalculate_options,

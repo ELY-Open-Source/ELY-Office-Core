@@ -16,8 +16,8 @@ use eoc::model::{
     CommentReply, CommentTarget, Crop, CustomShow, ExternalId, Format, LayerOrder, MatchSize,
     MorphMode, ObjectId, PageMove, ParagraphFormat, RevealPattern, Script, Segment,
     SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId,
-    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Style, StyleId,
-    TransitionEffect, TransitionSpeed, VectorPath,
+    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style,
+    StyleId, TransitionEffect, TransitionSpeed, Underline, VectorPath,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -444,7 +444,8 @@ records! {
     SearchFor { pattern, options, scope }
     Format {
         spacing, width_percent, position, kern, snap_to_grid, bold, italic, hidden, language,
-        font_family, font_size_hundredths_pt, color_rgb, script, highlight_rgb
+        font_family, font_size_hundredths_pt, color_rgb, script, highlight_rgb, underline, strike,
+        caps, small_caps, baseline, alt_language
     }
     Inputs { calculation, external }
     Basis { revision, inputs }
@@ -504,6 +505,13 @@ choices! {
         2 => Range { target: target, positions: positions }
     }
     Script { 0 => Baseline, 1 => Subscript, 2 => Superscript }
+    Strike { 0 => None, 1 => Single, 2 => Double }
+    Underline {
+        0 => None, 1 => Single, 2 => Double, 3 => Words, 4 => Heavy, 5 => Dotted,
+        6 => DottedHeavy, 7 => Dash, 8 => DashHeavy, 9 => DashLong, 10 => DashLongHeavy,
+        11 => DotDash, 12 => DotDashHeavy, 13 => DotDotDash, 14 => DotDotDashHeavy, 15 => Wavy,
+        16 => WavyHeavy, 17 => WavyDouble
+    }
     CellValue {
         0 => Blank,
         1 => Text { 0: text },

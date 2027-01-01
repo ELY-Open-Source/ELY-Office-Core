@@ -1,7 +1,8 @@
-use super::{Page, PdfError, Result, Subsets, Writer, color, pt, unicode};
+use super::{Page, PdfError, Result, Subsets, Writer, color, pt, real, unicode};
 use crate::show::scene::format_at;
 use crate::structure::language;
-use eoc_model::TextFormat;
+use eoc_model::{EMU_PER_PT, TextFormat};
+use eoc_render::{LineRules, text_rules};
 use eoc_text::{FontIssue, LineBox};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -15,6 +16,7 @@ pub(super) struct Shaped<'a> {
     pub(super) color: [u8; 3],
     pub(super) formats: &'a [TextFormat],
     pub(super) issues: &'a [FontIssue],
+    pub(super) rules: LineRules,
 }
 
 pub(super) fn spoken(formats: &[TextFormat], at: usize) -> Option<Arc<str>> {
@@ -103,7 +105,21 @@ impl Shaped<'_> {
         if current.is_some() {
             page.content.push_str("EMC\n");
         }
-        page.content.push_str("ET\nEMC\n");
+        page.content.push_str("ET\n");
+        let lines = text_rules(subsets.fonts(), self.line, self.formats, self.rules)
+            .map_err(|_| PdfError::InvalidStructure)?;
+        for rule in lines {
+            page.content
+                .push_str(&color(rule.rgb.unwrap_or(self.color)));
+            for (index, [x, height]) in rule.corners.iter().enumerate() {
+                let [x, y] = [self.x as f64 + x, self.baseline as f64 - height]
+                    .map(|v| real(v / EMU_PER_PT as f64));
+                let step = if index == 0 { "m" } else { "l" };
+                writeln!(page.content, "{x} {y} {step}")?;
+            }
+            page.content.push_str("h f\n");
+        }
+        page.content.push_str("EMC\n");
         Ok(())
     }
 }

@@ -210,8 +210,8 @@ fn rules(
         let mut heights = Vec::new();
         match run.style.underline {
             Underline::None => {}
-            Underline::Single => heights.push(em / 10),
             Underline::Double => heights.extend([em / 12, em / 5]),
+            _ => heights.push(em / 10),
         }
         if run.style.strike {
             heights.push(-em * 3 / 10);

@@ -1,6 +1,6 @@
 use super::{
     Analysis, FontId, FontIssueKind, Fonts, InlineBox, LayoutError, Paragraph, Range, StyledRange,
-    TextStyle, special,
+    TextStyle, caps, special,
 };
 use crate::itemize::Item;
 use crate::shape::{Candidates, Request};
@@ -19,6 +19,7 @@ pub(super) struct Run<'a> {
     pub control: bool,
     pub inline_box: Option<&'a InlineBox>,
     pub issue: Option<FontIssueKind>,
+    pub small: bool,
 }
 
 fn ignored(c: char) -> bool {
@@ -249,13 +250,17 @@ pub(super) fn resolve<'a>(
         let shared = if inline_box.is_some() {
             Some((primary, None))
         } else {
-            choice.select(fonts, group, previous)?
+            choice.select(fonts, &caps::shown(group, style), previous)?
         };
         for (at, item) in items.iter().enumerate().take(end).skip(index) {
             let (font, issue) = match shared {
                 Some(pair) => pair,
                 None => choice
-                    .select(fonts, &text[item.bytes.clone()], previous)?
+                    .select(
+                        fonts,
+                        &caps::shown(&text[item.bytes.clone()], style),
+                        previous,
+                    )?
                     .unwrap_or((primary, Some(FontIssueKind::MissingGlyph))),
             };
             let mut run = Run {
@@ -269,6 +274,7 @@ pub(super) fn resolve<'a>(
                 control,
                 inline_box,
                 issue: if control { None } else { issue },
+                small: !control && caps::small(&text[item.bytes.clone()], style),
             };
             if &text[run.bytes.clone()] == "\u{ad}"
                 && let Some(previous) = runs.last()
@@ -296,6 +302,7 @@ pub(super) fn resolve<'a>(
                 && run.sideways == prev.sideways
                 && run.style == prev.style
                 && run.issue == prev.issue
+                && run.small == prev.small
             {
                 prev.bytes.end = run.bytes.end;
                 prev.items.end = run.items.end;

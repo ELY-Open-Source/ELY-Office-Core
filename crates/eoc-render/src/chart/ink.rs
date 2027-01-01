@@ -7,7 +7,7 @@ use eoc_model::{
 };
 use eoc_text::TextStyle;
 
-const PX_PER_PT: f64 = 96. / 72.;
+pub(super) const PX_PER_PT: f64 = 96. / 72.;
 
 /// A linear gradient between two points of the output image.
 #[derive(Clone, Debug, PartialEq)]

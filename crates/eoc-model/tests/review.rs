@@ -2,8 +2,9 @@ use std::ops::Range;
 
 use eoc_model::{
     Affinity, Comment, CommentTarget, CommentThread, ContentControl, Document, EditTarget, Format,
-    Model, ModelError, Object, ObjectId, ParagraphProperties, ReferenceKind, ReviewDecision,
-    Revision, RevisionId, RevisionKind, Snapshot, TextFormat, TextReference,
+    Model, ModelError, Object, ObjectId, ParagraphProperties, PriorParagraph, ReferenceKind,
+    RemovedFormat, ReviewDecision, Revision, RevisionId, RevisionKind, Snapshot, TextFormat,
+    TextReference,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -85,9 +86,7 @@ fn input_rejects_invalid_ranges_metadata_and_relative_runs_without_installing_an
         vec![mark(
             key,
             3..6,
-            RevisionKind::Formatting {
-                previous: vec![run(0..1, bold())],
-            },
+            RevisionKind::formatting(vec![run(0..1, bold())]),
         )],
         vec![mark(
             key,
@@ -394,9 +393,7 @@ fn rejecting_format_changes_restores_gaps_and_subgrapheme_runs_after_neighboring
     let key = pending.model().revisions(p)?[0].id;
     assert_eq!(
         pending.model().revisions(p)?[0].kind,
-        RevisionKind::Formatting {
-            previous: vec![run(1..3, italic())],
-        }
+        RevisionKind::formatting(vec![run(1..3, italic())])
     );
     assert_eq!(
         doc.track_format(pending.version(), p, 4..5, italic(), "B", None)
@@ -1017,6 +1014,235 @@ fn selected_marks_are_decided_together_and_leave_older_marks_in_the_same_paragra
         );
         let undone = doc.undo(decided.version())?;
         assert_eq!(undone.content_id(), edited.content_id());
+    }
+    Ok(())
+}
+
+/// The first paragraph of tests/fixtures/review/format-and-text.docx: bold over "Fi[rs]t", then
+/// italic over "o" and the first two letters of the inserted "abc".
+fn overlapping() -> Result<(Document, ObjectId, [RevisionId; 4])> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "Fit oabcne")?;
+    model.record_text_formats(p, &[run(0..3, bold()), run(4..7, italic())])?;
+    let keys = [
+        RevisionId::new()?,
+        RevisionId::new()?,
+        RevisionId::new()?,
+        RevisionId::new()?,
+    ];
+    let removed = RemovedFormat {
+        revision: keys[1],
+        bytes: 0..2,
+        previous: Vec::new(),
+    };
+    let wide = RevisionKind::Formatting {
+        previous: Vec::new(),
+        removed: vec![removed],
+        mark: None,
+    };
+    let deletion = RevisionKind::Deletion {
+        text: "rs".into(),
+        formats: vec![run(0..2, bold())],
+    };
+    model.record_revisions(
+        p,
+        vec![
+            mark(keys[0], 0..3, wide),
+            mark(keys[1], 2..2, deletion),
+            mark(keys[2], 4..7, RevisionKind::formatting(Vec::new())),
+            mark(keys[3], 5..8, RevisionKind::Insertion),
+        ],
+    )?;
+    Ok((Document::new(model)?, p, keys))
+}
+
+#[test]
+fn overlapping_changes_are_decided_one_by_one_as_word_does() -> Result<()> {
+    use ReviewDecision::{Accept, Reject};
+    let (b, i) = (bold(), italic());
+    let before = [(0, 0..3), (1, 2..2), (2, 4..7), (3, 5..8)];
+    let without = |index: usize| {
+        let mut left = before.to_vec();
+        left.retain(|(i, _)| *i != index);
+        left
+    };
+    let plain = "Fit oabcne";
+    let both = vec![run(0..3, b.clone()), run(4..7, i.clone())];
+    for (index, decision, expected, left, formats) in [
+        (0, Accept, plain, without(0), both.clone()),
+        (1, Accept, plain, without(1), both.clone()),
+        (2, Accept, plain, without(2), both.clone()),
+        (3, Accept, plain, without(3), both.clone()),
+        (0, Reject, plain, without(0), vec![run(4..7, i.clone())]),
+        (
+            1,
+            Reject,
+            "First oabcne",
+            vec![(0, 0..5), (2, 6..9), (3, 7..10)],
+            vec![run(0..5, b.clone()), run(6..9, i.clone())],
+        ),
+        (2, Reject, plain, without(2), vec![run(0..3, b.clone())]),
+        (
+            3,
+            Reject,
+            "Fit one",
+            vec![(0, 0..3), (1, 2..2), (2, 4..5)],
+            vec![run(0..3, b.clone()), run(4..5, i.clone())],
+        ),
+    ] {
+        let (doc, p, keys) = overlapping()?;
+        let start = doc.snapshot()?;
+        let next = doc.review(start.version(), Some(keys[index]), decision)?;
+        let model = next.model();
+        assert_eq!(text(&next, p)?, expected, "{index} {decision:?}");
+        assert_eq!(model.text_formats(p)?, formats, "{index} {decision:?}");
+        let found: Vec<_> = model
+            .revisions(p)?
+            .iter()
+            .map(|r| {
+                (
+                    keys.iter().position(|key| *key == r.id).unwrap(),
+                    r.bytes.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(found, left, "{index} {decision:?}");
+        assert_eq!(model.decided_revisions(p)?, [(keys[index], decision)]);
+        for revision in model.revisions(p)? {
+            match &revision.kind {
+                // The deleted text lost its bold together with the text around it.
+                RevisionKind::Deletion { formats, .. } => {
+                    let gone = index == 0 && decision == Reject;
+                    assert_eq!(formats.is_empty(), gone);
+                }
+                RevisionKind::Formatting { removed, .. } if revision.id == keys[0] => {
+                    assert_eq!(removed.len(), usize::from(index != 1));
+                }
+                _ => {}
+            }
+        }
+        // What is left can still be rejected as a whole.
+        let plain = doc.review(next.version(), None, Reject)?;
+        assert!(plain.model().revisions(p)?.is_empty());
+        let kept = match (index, decision) {
+            (1, Accept) => "Fit one",
+            (3, Accept) => "First oabcne",
+            _ => "First one",
+        };
+        assert_eq!(text(&plain, p)?, kept);
+        let formats = match (index, decision) {
+            (0, Accept) => vec![run(0..5, b.clone())],
+            (2, Accept) => vec![run(6..7, i.clone())],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            plain.model().text_formats(p)?,
+            formats,
+            "{index} {decision:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_paragraph_and_its_mark_wait_while_text_is_typed() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "AB")?;
+    let centred = eoc_model::ParagraphFormat {
+        alignment: Some(eoc_model::Alignment::Center),
+        ..Default::default()
+    };
+    model.set_paragraph_format(p, centred)?;
+    let mut props = ParagraphProperties {
+        mark: bold(),
+        ..Default::default()
+    };
+    props.flow.start = Some(720);
+    model.set_paragraph_properties(p, props)?;
+    let previous = Box::<PriorParagraph>::default();
+    let only_mark = RevisionKind::Formatting {
+        previous: Vec::new(),
+        removed: Vec::new(),
+        mark: Some(italic()),
+    };
+    let changes = vec![
+        mark(
+            RevisionId::new()?,
+            0..0,
+            RevisionKind::Paragraph { previous },
+        ),
+        mark(RevisionId::new()?, 2..2, only_mark),
+    ];
+    model.record_revisions(p, changes)?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let typed = doc.edit(start.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(p), &[(0..0, "1"), (2..2, "2")])
+    })?;
+    let tracked = doc.track_text(typed.version(), p, 4..4, "3", "B", None)?;
+    let ranges: Vec<_> = (tracked.model().revisions(p)?.iter())
+        .map(|r| r.bytes.clone())
+        .collect();
+    assert_eq!(ranges, [0..0, 4..5, 5..5]);
+    let accepted = doc.review(tracked.version(), None, ReviewDecision::Accept)?;
+    assert_eq!(accepted.model().paragraph_format(p)?, centred);
+    assert_eq!(accepted.model().paragraph_properties(p)?.mark, bold());
+    let undone = doc.undo(accepted.version())?;
+    let rejected = doc.review(undone.version(), None, ReviewDecision::Reject)?;
+    assert_eq!(text(&rejected, p)?, "1AB2");
+    assert_eq!(rejected.model().paragraph_format(p)?, Default::default());
+    let props = rejected.model().paragraph_properties(p)?;
+    assert_eq!((&props.mark, props.flow.start), (&italic(), None));
+    Ok(())
+}
+
+#[test]
+fn one_pass_over_all_formats_reaches_every_earlier_format_of_a_change() -> Result<()> {
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "ABCD")?;
+    let deletion = RevisionId::new()?;
+    let part = RemovedFormat {
+        revision: deletion,
+        bytes: 0..2,
+        previous: vec![run(0..2, italic())],
+    };
+    let changed = RevisionKind::Formatting {
+        previous: vec![run(0..4, italic())],
+        removed: vec![part],
+        mark: Some(italic()),
+    };
+    let removed = RevisionKind::Deletion {
+        text: "xy".into(),
+        formats: vec![run(0..2, italic())],
+    };
+    model.record_revisions(
+        p,
+        vec![
+            mark(RevisionId::new()?, 0..4, changed),
+            mark(deletion, 2..2, removed),
+        ],
+    )?;
+    model.change_formats(|_, format| {
+        if *format == italic() {
+            *format = bold();
+        }
+    });
+    let changes = model.revisions(p)?;
+    assert_eq!(changes.len(), 2);
+    for change in changes {
+        match &change.kind {
+            RevisionKind::Formatting {
+                previous,
+                removed,
+                mark,
+            } => {
+                assert_eq!(*previous, [run(0..4, bold())]);
+                assert_eq!(removed[0].previous, [run(0..2, bold())]);
+                assert_eq!(*mark, Some(bold()));
+            }
+            RevisionKind::Deletion { formats, .. } => assert_eq!(*formats, [run(0..2, bold())]),
+            other => panic!("{other:?}"),
+        }
     }
     Ok(())
 }

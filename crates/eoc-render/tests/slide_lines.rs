@@ -2,8 +2,11 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use eoc_model::{BoxDesign, BoxFit, BoxFont, BoxLayout, Drawing, LineSpacing, Model, Shape};
-use eoc_render::{EMU_PER_PT, SlideTextLine, layout_slide_text};
+use eoc_model::{
+    BoxDesign, BoxFit, BoxFont, BoxLayout, Drawing, Format, LineSpacing, Model, Shape, Strike,
+    TextFormat, Underline,
+};
+use eoc_render::{EMU_PER_PT, LineRules, SlideTextLine, layout_slide_text, text_rules};
 use eoc_text::Fonts;
 
 const ANSWERS: &str = include_str!("powerpoint_lines.tsv");
@@ -230,10 +233,6 @@ fn marks_at_line_edges_follow_the_language_as_in_powerpoint() {
     assert_eq!(rows.len(), 48);
     let mut checked = 0;
     for row in rows {
-        // The model has no second language yet.
-        if row[0] == "en-US" && row[1] != "-" {
-            continue;
-        }
         let answer = row[4].replace('（', "「");
         let answer: String = answer
             .chars()
@@ -243,6 +242,7 @@ fn marks_at_line_edges_follow_the_language_as_in_powerpoint() {
         design.properties.margins = [Some(0), Some(0), Some(0), Some(520 * EMU_PER_PT as u64)];
         let paragraph = &mut design.properties.paragraph;
         paragraph.format.language = (row[0] != "-").then(|| row[0].to_owned());
+        paragraph.format.alt_language = (row[1] != "-").then(|| row[1].to_owned());
         let rule = |at: usize| (row[at] != "-").then(|| row[at] == "1");
         paragraph.flow.kinsoku = rule(2);
         paragraph.flow.overflow_punct = rule(3);
@@ -256,7 +256,7 @@ fn marks_at_line_edges_follow_the_language_as_in_powerpoint() {
         assert_eq!(lines.join("|"), answer, "{row:?}");
         checked += 1;
     }
-    assert_eq!(checked, 45);
+    assert_eq!(checked, 48);
 }
 
 const WIDTHS: &str = include_str!("powerpoint_widths.tsv");
@@ -351,4 +351,148 @@ fn kerning_starts_at_twelve_points_and_letters_are_not_joined() {
     }
     let apart = width("f", 2_000, Some(0)) + width("i", 2_000, Some(0));
     assert!(width("fi", 2_000, Some(0)).abs_diff(apart) <= 1);
+}
+
+fn format_named(name: &str) -> Format {
+    let mut format = Format::default();
+    match name {
+        "super" | "supersingle" => format.baseline = Some(30_000),
+        "small" | "smallsingle" => format.small_caps = Some(true),
+        "caps" => format.caps = Some(true),
+        _ => {}
+    }
+    match name {
+        "single" | "supersingle" | "smallsingle" => format.underline = Some(Underline::Single),
+        "double" => format.underline = Some(Underline::Double),
+        "heavy" => format.underline = Some(Underline::Heavy),
+        "strike" => format.strike = Some(Strike::Single),
+        "dstrike" => format.strike = Some(Strike::Double),
+        _ => {}
+    }
+    format
+}
+
+#[test]
+fn raised_text_and_capitals_have_the_widths_of_powerpoint_and_keep_their_letters() {
+    let rows = measured("form");
+    assert_eq!(rows.len(), 16);
+    for row in rows {
+        let widths: Vec<_> = "Hxg twoXGTWO"
+            .chars()
+            .zip(&row[4..16])
+            .map(|(ch, width)| (ch, width.parse().unwrap()))
+            .collect();
+        let mut fonts = advances(1_854, 434, &widths);
+        let size = hundredths(&row, 2);
+        let mut design = BoxDesign::default();
+        design.properties.paragraph.format = Format {
+            font_size_hundredths_pt: NonZeroU32::new(size),
+            kern: Some(0),
+            ..format_named(row[3])
+        };
+        let result = textbox(&mut fonts, "Hxg two", design);
+        let line = &result.lines[0];
+        let width = line.width as f64 / EMU_PER_PT as f64;
+        let answer: f64 = row[16].parse().unwrap();
+        assert!((width - answer).abs() < 0.02, "{row:?} {width}");
+        let clusters = &line.payload.line.clusters;
+        assert_eq!(clusters.len(), 7);
+        assert!(
+            clusters
+                .iter()
+                .enumerate()
+                .all(|(at, c)| c.bytes == (at..at + 1))
+        );
+        let rise = i64::from(size) * EMU_PER_PT / 100 * 3 / 10;
+        let raised = if row[3] == "super" { rise } else { 0 };
+        assert!(clusters.iter().all(|c| (c.rise_emu - raised).abs() <= 1));
+        let small: Vec<_> = clusters.iter().map(|c| c.small).collect();
+        let lower = [false, true, true, false, true, true, true];
+        assert_eq!(small, lower.map(|low| low && row[3] == "small"));
+    }
+}
+
+/// Position and thickness come from the font, by rules that also fit Times New Roman.
+#[test]
+fn underlines_and_strikes_lie_where_powerpoint_draws_them() {
+    let rows = measured("rule");
+    assert_eq!(rows.len(), 14);
+    for row in rows {
+        let unit = |at: usize| row[at].parse::<i16>().unwrap().to_be_bytes();
+        let mut data = FONT.to_vec();
+        let (head, post) = (table(&data, b"head"), table(&data, b"post"));
+        let os2 = table(&data, b"OS/2");
+        data[head + 18..head + 20].copy_from_slice(&2048_u16.to_be_bytes());
+        for (start, at) in [(post + 8, 3), (post + 10, 4), (os2 + 26, 5), (os2 + 28, 6)] {
+            data[start..start + 2].copy_from_slice(&unit(at));
+        }
+        let mut fonts = embed(data);
+        let mut design = BoxDesign::default();
+        let format = Format {
+            font_size_hundredths_pt: NonZeroU32::new(1_800),
+            ..format_named(row[2])
+        };
+        design.properties.paragraph.format = format.clone();
+        let result = textbox(&mut fonts, "Hxg two", design);
+        let line = &result.lines[0].payload.line;
+        let formats = [TextFormat {
+            bytes: 0..7,
+            format,
+        }];
+        let rules = text_rules(&fonts, line, &formats, LineRules::SLIDE).unwrap();
+        let em = 18. * EMU_PER_PT as f64;
+        let mut own: Vec<_> = rules
+            .iter()
+            .map(|rule| {
+                let [top, bottom] = [0, 2].map(|at| rule.corners[at][1] / em);
+                ((top + bottom) / 2., top - bottom)
+            })
+            .collect();
+        own.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let answers: Vec<Vec<f64>> = row[7]
+            .split(' ')
+            .map(|pair| pair.split('/').map(|v| v.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(own.len(), answers.len(), "{row:?}");
+        // PowerPoint's PDF puts these lines on a grid of 600 dpi, as every thickness here shows.
+        // Place and thickness round on their own, so a middle can be two steps away.
+        let step = 0.12 / 18.;
+        for ((middle, thickness), answer) in own.iter().zip(&answers) {
+            let steps = answer[1] / step;
+            assert!((steps - steps.round()).abs() < 0.01, "{row:?}");
+            assert!((middle - answer[0]).abs() < 2. * step, "{row:?} {own:?}");
+            assert!((thickness - answer[1]).abs() < step, "{row:?} {own:?}");
+        }
+    }
+}
+
+#[test]
+fn dashes_leave_gaps_and_only_word_leaves_blanks_out() {
+    let mut fonts = fonts(905, 212);
+    let rules = |fonts: &mut Fonts, underline, rules| {
+        let format = Format {
+            underline: Some(underline),
+            ..Format::default()
+        };
+        let mut design = BoxDesign::default();
+        design.properties.paragraph.format = format.clone();
+        let result = textbox(fonts, "AA AA", design);
+        let formats = [TextFormat {
+            bytes: 0..5,
+            format,
+        }];
+        text_rules(fonts, &result.lines[0].payload.line, &formats, rules).unwrap()
+    };
+    let (slide, word) = (LineRules::SLIDE, LineRules::default());
+    assert_eq!(rules(&mut fonts, Underline::Words, slide).len(), 1);
+    assert_eq!(rules(&mut fonts, Underline::Words, word).len(), 2);
+    assert_eq!(rules(&mut fonts, Underline::Single, word).len(), 1);
+    assert!(rules(&mut fonts, Underline::None, slide).is_empty());
+    let dotted = rules(&mut fonts, Underline::Dotted, slide);
+    assert!(dotted.len() > 5);
+    assert!(
+        dotted
+            .windows(2)
+            .all(|pair| pair[0].corners[1][0] < pair[1].corners[0][0])
+    );
 }

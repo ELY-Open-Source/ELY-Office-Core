@@ -3,6 +3,7 @@ use super::{
     Analysis, Cluster, FontIssue, FontIssueKind, Fonts, Glyphs, LayoutError, LineBox, LineMetrics,
     Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
+use super::{Caps, caps};
 use crate::breaks::{self, Hints, Unit};
 use crate::shape::{Request, Shaped};
 use std::sync::Arc;
@@ -87,6 +88,9 @@ fn measure(
                 x_size_emu: object.advance,
                 axes: Arc::default(),
                 glyphs: Glyphs::default(),
+                rise_emu: 0,
+                plain_size_emu: run.style.size_emu,
+                small: false,
             });
             result.metrics.push(LineMetrics {
                 ascent: object.ascent,
@@ -125,20 +129,31 @@ fn measure(
                 advance: 0,
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
+                rise_emu: metrics.rise,
             }])
         } else {
             let first = hidden.partition_point(|&at| at <= run.bytes.start);
             let split = hidden.get(first).is_some_and(|&at| at < run.bytes.end);
-            fonts.shape(Request {
-                text: data,
+            let mut style = adjust::style(run.style, p, split);
+            if run.small {
+                style.to_mut().size_emu = (run.style.size_emu * 4 / 5).max(1);
+            }
+            let shown = caps::shown(data, run.style);
+            let shaped = fonts.shape(Request {
+                text: &shown,
                 before: &text[..run.bytes.start],
                 after: &text[run.bytes.end..],
                 font: run.font,
-                style: &adjust::style(run.style, p, split),
+                style: &style,
                 script: run.script,
                 rtl,
                 upright: p.vertical && !run.sideways,
-            })?
+            })?;
+            if run.style.caps == Caps::Plain {
+                shaped
+            } else {
+                caps::restore(data, run.style, shaped, rtl)
+            }
         };
         for part in shaped.iter() {
             let bytes = run.bytes.start + part.bytes.start..run.bytes.start + part.bytes.end;
@@ -173,6 +188,9 @@ fn measure(
                 x_size_emu: part.x_size_emu,
                 axes: axes.clone(),
                 glyphs: part.glyphs.clone(),
+                rise_emu: part.rise_emu,
+                plain_size_emu: run.style.size_emu,
+                small: run.small,
             };
             let mut metrics = part.metrics;
             adjust::printer(&mut cluster, &mut metrics, p)?;

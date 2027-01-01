@@ -1,6 +1,8 @@
 #![allow(unexpected_cfgs)]
 #![cfg_attr(fuzzing, no_main, allow(dead_code, unused_imports))]
 
+#[path = "robust/clips.rs"]
+mod clips;
 #[path = "robust/container.rs"]
 mod container;
 #[path = "robust/entries.rs"]

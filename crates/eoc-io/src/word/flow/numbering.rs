@@ -387,6 +387,16 @@ impl<'a, 'i> Catalog<'a, 'i> {
         )))
     }
 
+    /// The list of a paragraph that is no longer in it, which does not count as a use.
+    pub fn peek(&mut self, key: Key) -> Result<Numbering> {
+        let first = !self.seen.contains(&key);
+        let found = self.bind(key);
+        if first {
+            self.seen.remove(&key);
+        }
+        found
+    }
+
     pub fn bind(&mut self, key: Key) -> Result<Numbering> {
         self.load(key.id)?;
         let source = self

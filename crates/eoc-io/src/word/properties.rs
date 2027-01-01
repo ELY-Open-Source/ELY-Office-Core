@@ -18,9 +18,13 @@ use crate::xml::{self, Edits};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
 pub(super) fn paragraph(p: Node<'_, '_>, w: &str) -> ParagraphFormat {
-    let Some(pr) = xml::children(p).find(|n| n.has_tag_name((w, "pPr"))) else {
-        return ParagraphFormat::default();
-    };
+    xml::children(p)
+        .find(|n| n.has_tag_name((w, "pPr")))
+        .map(|pr| paragraph_format(pr, w))
+        .unwrap_or_default()
+}
+
+pub(super) fn paragraph_format(pr: Node<'_, '_>, w: &str) -> ParagraphFormat {
     let value = |name: &str| {
         xml::children(pr)
             .find(|n| n.has_tag_name((w, name)))
@@ -42,6 +46,19 @@ pub(super) fn paragraph(p: Node<'_, '_>, w: &str) -> ParagraphFormat {
         heading_level,
         alignment,
     }
+}
+
+/// The style that these properties name, or the default one when they name none.
+pub(super) fn paragraph_style(
+    model: &Model,
+    pr: Node<'_, '_>,
+    w: &str,
+    default: Option<StyleId>,
+) -> Result<Option<StyleId>> {
+    if direct::child(pr, w, "pStyle").is_none() {
+        return Ok(default);
+    }
+    direct::style(model, pr, w, StyleKind::Paragraph)
 }
 
 fn raw<'a>(node: Node<'a, '_>) -> &'a str {
@@ -459,6 +476,12 @@ pub(super) fn render_format(parent: Node<'_, '_>, w: &str, format: &Format) -> R
 }
 
 fn run_properties(format: &Format) -> Result<Vec<Property>> {
+    if crate::held::refuses(
+        format,
+        crate::FileFormat::Docx(crate::Conformance::Transitional),
+    ) {
+        return Err(Error::Unrepresentable);
+    }
     let mut changes = Vec::new();
     if let Some(family) = &format.font_family {
         if family.trim().is_empty() || family.contains(['\t', '\n', '\r']) {

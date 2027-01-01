@@ -54,6 +54,7 @@ const FONTS: &[Opt] = &[
     list("--font-dir", "DIR", "cli.option.font_dir"),
     list("--font", "FAMILY", "cli.option.font"),
     switch("--no-system-fonts", "cli.option.no_system_fonts"),
+    option("--chart-title", "TEXT", "cli.option.chart_title"),
 ];
 const OUTPUT: &[Opt] = &[
     option("--out", "FILE", "cli.option.out"),

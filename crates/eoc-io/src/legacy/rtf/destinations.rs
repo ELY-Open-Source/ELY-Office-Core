@@ -1,5 +1,5 @@
 // Non-body destinations in MSFT-RTF 1.9.1 Appendix B may occur without the ignorable marker.
-pub(super) fn discard(word: &str) -> bool {
+pub(crate) fn discard(word: &str) -> bool {
     matches!(
         word,
         "aftncn"

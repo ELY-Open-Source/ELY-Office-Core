@@ -1,7 +1,7 @@
 use eoc_model::{
-    AnimationBuild, AnimationEffect, AnimationStart, DiagnosticKind, Location, MediaCall,
-    MediaSource, Model, MotionOrigin, ObjectId, ShowAction, ShowKind, ShowPages, SlideAnimation,
-    SlideId, SlideTransition, Snapshot, TransitionEffect,
+    AnimationBuild, AnimationEffect, AnimationStart, ChartKind, DiagnosticKind, Location,
+    MediaCall, MediaSource, Model, MotionOrigin, Object, ObjectId, ShowAction, ShowKind, ShowPages,
+    SlideAnimation, SlideId, SlideTransition, Snapshot, TransitionEffect,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -213,6 +213,27 @@ pub(super) fn without_foreign_transitions(
         Ok(())
     })?;
     Ok(Some(output))
+}
+
+/// ODF stores the text of a title. That of a chart with several series is not in the file.
+pub(super) fn chart_titles(
+    model: &Model,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<()> {
+    for &id in model.order() {
+        if let Object::Chart(chart) = model.object(id)?
+            && chart.look.title.automatic
+            && chart.title.is_empty()
+            && chart.series.len() > 1
+            && chart.series[0].kind != ChartKind::Pie
+        {
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::AutomaticTitle(id),
+                effect: ConversionEffect::Discard,
+            });
+        }
+    }
+    Ok(())
 }
 
 impl Package {

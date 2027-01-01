@@ -60,6 +60,7 @@ pub use document::{
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;
+pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
 pub use notes::*;
@@ -72,7 +73,9 @@ pub use review::*;
 pub use settings::*;
 pub use slide::*;
 pub use story::{Place, Walk};
-pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
+pub use style::{
+    Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont, Underline,
+};
 pub use table::*;
 pub use unread::*;
 pub use word::{CharacterSpacingControl, WordSettings};

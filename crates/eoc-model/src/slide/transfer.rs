@@ -6,9 +6,9 @@ use super::{
     BoxOverflow, BoxProperties, Placeholder, PlaceholderKind, SlideId, SlideSelection, arrange,
 };
 use crate::{
-    CellAddress, CommentId, CommentTarget, Diagnostic, DiagnosticKind, Drawing, Entry, Location,
-    MediaSource, Model, ModelError, NEXT_ID, Object, ObjectId, Shape, ShowAction, SlideTransition,
-    Transaction, TransitionEffect, TransitionSound, allocate,
+    CellAddress, CommentId, CommentTarget, Diagnostic, DiagnosticKind, Drawing, Entry,
+    FormatProperty, Location, MediaSource, Model, ModelError, NEXT_ID, Object, ObjectId, Shape,
+    ShowAction, SlideTransition, Transaction, TransitionEffect, TransitionSound, allocate,
 };
 
 mod effects;
@@ -89,6 +89,9 @@ pub enum SlideLossKind {
     Section(String),
     CustomShow(String),
     EmbeddedFont(String),
+    /// A text property that the destination format does not hold. Without an object it was stated
+    /// by the design that the page keeps.
+    TextProperty(FormatProperty),
     Transition(TransitionEffect),
     Comment(CommentId),
     CommentReplies(CommentId),

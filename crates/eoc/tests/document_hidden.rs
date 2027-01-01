@@ -439,9 +439,7 @@ fn tracked_word_visibility_round_trips_previous_and_current_declarations() -> Re
         assert_eq!(revision.bytes, 1..4);
         assert_eq!(
             revision.kind,
-            RevisionKind::Formatting {
-                previous: vec![span(0..3, true)]
-            }
+            RevisionKind::formatting(vec![span(0..3, true)])
         );
         assert_eq!(state.model().text_formats(id)?, [span(1..4, false)]);
         for (decision, prior) in [

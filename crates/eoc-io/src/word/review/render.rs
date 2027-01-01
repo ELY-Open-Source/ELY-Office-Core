@@ -36,6 +36,7 @@ impl Batch {
             RevisionKind::MoveFrom { .. } => "moveFrom",
             RevisionKind::MoveTo => "moveTo",
             RevisionKind::Formatting { .. } => return Ok(Default::default()),
+            RevisionKind::Paragraph { .. } => return Err(Error::Unrepresentable),
         };
         let data = attributes(item)?;
         let mut head = String::new();
@@ -172,6 +173,61 @@ fn attributes(revision: &Revision) -> Result<String> {
     Ok(data)
 }
 
+/// Where a change of format lies in final text or in the text that one change removed.
+pub(super) struct Cover<'a> {
+    bytes: Range<usize>,
+    change: &'a Revision,
+    previous: &'a [TextFormat],
+}
+
+pub(super) fn covers(revisions: &[Revision], holder: Option<RevisionId>) -> Vec<Cover<'_>> {
+    let mut found = Vec::new();
+    for change in revisions {
+        let RevisionKind::Formatting {
+            previous, removed, ..
+        } = &change.kind
+        else {
+            continue;
+        };
+        if let Some(holder) = holder {
+            let parts = removed.iter().filter(|part| part.revision == holder);
+            found.extend(parts.map(|part| Cover {
+                bytes: part.bytes.clone(),
+                change,
+                previous: &part.previous,
+            }));
+        } else if !change.bytes.is_empty() {
+            found.push(Cover {
+                bytes: change.bytes.clone(),
+                change,
+                previous,
+            });
+        }
+    }
+    found.sort_by_key(|cover| cover.bytes.start);
+    found
+}
+
+/// The change of format at this byte with the format from before, and how far both reach.
+pub(super) fn cover_at<'a>(
+    covers: &[Cover<'a>],
+    at: usize,
+    limit: usize,
+) -> (Option<(&'a Revision, Format)>, usize) {
+    let index = covers.partition_point(|cover| cover.bytes.end <= at);
+    match covers.get(index) {
+        Some(cover) if cover.bytes.start <= at => {
+            let start = cover.bytes.start;
+            let limit = limit.min(cover.bytes.end) - start;
+            let (format, end) = format_at(cover.previous, at - start, limit);
+            let format = format.cloned().unwrap_or_default();
+            (Some((cover.change, format)), start + end)
+        }
+        Some(cover) => (None, limit.min(cover.bytes.start)),
+        None => (None, limit),
+    }
+}
+
 pub(super) fn format_at(
     formats: &[TextFormat],
     at: usize,
@@ -202,22 +258,16 @@ impl Writer<'_, '_, '_> {
         text: &str,
         bytes: Range<usize>,
         formats: &[TextFormat],
+        covers: &[Cover<'_>],
         revision: Option<&Revision>,
     ) -> Result<()> {
         let mut cursor = bytes.start;
         while cursor < bytes.end {
-            let (current, mut end) = format_at(formats, cursor, bytes.end);
+            let (current, end) = format_at(formats, cursor, bytes.end);
+            let (cover, end) = cover_at(covers, cursor, end);
             let mut properties = self.format(current)?;
-            if let Some(change) = revision
-                && let RevisionKind::Formatting { previous } = &change.kind
-            {
-                let (old, stop) = format_at(
-                    previous,
-                    cursor - change.bytes.start,
-                    end - change.bytes.start,
-                );
-                end = change.bytes.start + stop;
-                let prior = self.format(old)?;
+            if let Some((change, old)) = cover {
+                let prior = self.format(Some(&old))?;
                 properties.push_str(&self.batch.prior(change, "", &prior)?);
             }
             if end <= cursor {
@@ -266,7 +316,17 @@ impl Writer<'_, '_, '_> {
                 .push(mark.key);
             cuts.entry(mark.bytes.end).or_default().close.push(mark.key);
         }
-        for item in model.revisions(id)? {
+        let revisions = model.revisions(id)?;
+        let over = covers(revisions, None);
+        for item in revisions {
+            match &item.kind {
+                // The format of the paragraph and of its mark stands outside the runs.
+                RevisionKind::Paragraph { .. } | RevisionKind::Formatting { mark: Some(_), .. } => {
+                    return Err(Error::Unrepresentable);
+                }
+                RevisionKind::Formatting { .. } => continue,
+                _ => {}
+            }
             cuts.entry(item.bytes.start)
                 .or_default()
                 .revisions
@@ -283,6 +343,7 @@ impl Writer<'_, '_, '_> {
                 text,
                 cursor..at,
                 formats,
+                &over,
                 active.as_ref().map(|(item, _)| *item),
             )?;
             if let Some((_, tail)) = active.take_if(|(item, _)| item.bytes.end == at) {
@@ -312,14 +373,15 @@ impl Writer<'_, '_, '_> {
                 match &item.kind {
                     RevisionKind::Deletion { text, formats }
                     | RevisionKind::MoveFrom { text, formats } => {
-                        self.runs(text, 0..text.len(), formats, Some(item))?;
+                        let over = covers(revisions, Some(item.id));
+                        self.runs(text, 0..text.len(), formats, &over, Some(item))?;
                         self.push(&tail)?;
                     }
                     _ => active = Some((item, tail)),
                 }
             }
         }
-        self.runs(text, cursor..text.len(), formats, None)
+        self.runs(text, cursor..text.len(), formats, &over, None)
     }
 }
 

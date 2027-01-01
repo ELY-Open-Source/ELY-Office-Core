@@ -113,8 +113,13 @@ fn difference(places: &Places<'_>, change: &ConversionDifference) -> Value {
         SheetVisibility(id) | PreferredWidths(id) => places.object(*id),
         PivotCache(at) => places.cell(*at),
         CellLook(range) => places.location(&Location::Cells(*range)),
-        SheetBanners(id) => places.object(*id),
+        SheetBanners(id) | AutomaticTitle(id) => places.object(*id),
         Transition(slide) => json!({ "slide": places.slide(*slide) }),
+        TextProperty { object, property } => {
+            let mut value = object.map_or_else(|| json!({}), |id| places.object(id));
+            value["property"] = json!(format!("{property:?}"));
+            value
+        }
         CalculationSetting(name) => json!({ "name": name }),
     };
     json!({

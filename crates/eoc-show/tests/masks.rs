@@ -91,6 +91,19 @@ fn every_filter_covers_an_object_as_powerpoint_does() {
     assert_eq!(rows, 186);
 }
 
+/// Ink on the border of an object, or beyond it, belongs to the object as well.
+#[test]
+fn what_hangs_over_the_edge_shows_like_the_edge() {
+    let mask = Mask {
+        pattern: Wipe(Left),
+        entering: true,
+        progress: 0.5,
+    };
+    assert_eq!(mask.share([-0.1, 0.5]), 1.);
+    assert_eq!(mask.share([1.1, 0.5]), 0.);
+    assert_eq!(mask.share([0.1, 1.2]), mask.share([0.1, 0.5]));
+}
+
 #[test]
 fn a_mask_hides_everything_before_it_enters_and_after_it_left() {
     for (entering, ends) in [(true, [0., 1.]), (false, [1., 0.])] {

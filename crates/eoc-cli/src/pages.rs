@@ -52,6 +52,12 @@ impl Typeface {
                 "reason": format!("{error:?}"),
             }));
         }
+        for title in args.all("--chart-title") {
+            let title = title
+                .to_str()
+                .ok_or_else(|| Failure::argument("InvalidValue").with("option", "--chart-title"))?;
+            fonts.set_chart_title(title);
+        }
         let mut families = Vec::new();
         for family in args.all("--font") {
             let name = family
@@ -68,6 +74,24 @@ impl Typeface {
             failures,
         })
     }
+
+    /// Fonts that are installed in several versions, each with the file in use first.
+    pub fn versions(&self) -> Vec<Value> {
+        let file = |&id: &FontId| {
+            let path = self.fonts.file(id)?;
+            let info = self.fonts.info(id).ok()?;
+            Some(json!({
+                "font": info.names.first(),
+                "file": path.file_name().unwrap_or_default().to_string_lossy(),
+                "version": (f64::from(info.revision) / 65.536).round() / 1000.,
+            }))
+        };
+        let versions = self.fonts.versions();
+        versions
+            .iter()
+            .map(|files| files.iter().filter_map(file).collect())
+            .collect()
+    }
 }
 
 /// What a report needs after the item has been consumed.
@@ -75,6 +99,7 @@ struct Names {
     snapshot: Snapshot,
     families: BTreeMap<FontId, String>,
     failures: Vec<Value>,
+    versions: Vec<Value>,
     /// Slide number of each physical page.
     slides: Option<Vec<u32>>,
 }
@@ -146,6 +171,7 @@ pub fn prepare<T>(
     cancel: &Cancel,
 ) -> Result<Prepared<T>> {
     let typeface = Typeface::load(args, opened)?;
+    let versions = typeface.versions();
     let app = opened.session.input(opened.id)?.app();
     if app == DocumentApp::Table {
         evaluate(opened, settings, cancel)?;
@@ -210,6 +236,7 @@ pub fn prepare<T>(
             snapshot: snapshot.clone(),
             families,
             failures: typeface.failures,
+            versions,
             slides: numbers,
         },
         item: Item {
@@ -246,7 +273,7 @@ impl Names {
         let mut metrics = "document";
         let mut fonts: Vec<Value> = Vec::new();
         let (mut links, mut truncated, mut omitted) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut unread, mut overflowing) = (Vec::new(), Vec::new());
+        let (mut unfinished, mut overflowing) = (Vec::new(), Vec::new());
         for notice in &receipt.notices {
             let font = match notice {
                 Notice::Metrics(found) => {
@@ -276,8 +303,8 @@ impl Names {
                     links.push(places.object(*id));
                     continue;
                 }
-                Notice::Unread(issue) => {
-                    unread.push(places.diagnostic(issue));
+                Notice::Unfinished(issue) => {
+                    unfinished.push(places.diagnostic(issue));
                     continue;
                 }
                 Notice::OverflowingText(id) => {
@@ -341,10 +368,11 @@ impl Names {
             "metrics": metrics,
             "font_issues": fonts,
             "font_failures": self.failures,
+            "font_versions": self.versions,
             "omitted_links": links,
             "truncated_cells": truncated,
             "omitted": omitted,
-            "unread": unread,
+            "unfinished": unfinished,
             "overflowing_text": overflowing,
         }))
     }

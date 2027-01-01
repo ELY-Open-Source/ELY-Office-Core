@@ -1,7 +1,7 @@
 mod doc;
 mod plain;
 mod ppt;
-mod rtf;
+pub(crate) mod rtf;
 mod xls;
 
 use std::io::Cursor;

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use eoc_model::parallel;
 use eoc_model::tasks::{self, SpreadError};
 
-use super::{Discovery, Fonts, LayoutError, Parsed};
+use super::{Discovery, Fonts, LayoutError, Parsed, system};
 
 /// Why no file of a scan was read.
 fn refused(error: SpreadError<Infallible>) -> LayoutError {
@@ -89,8 +89,13 @@ impl Fonts {
         self.scan(vec![dir.to_owned()], false)
     }
 
+    /// Loads the fonts that the system offers to its programs.
     pub fn discover_system(&mut self) -> Discovery {
-        self.scan(system_dirs(), true)
+        let installed = system::installed();
+        let mut found = self.scan(installed.roots, installed.optional);
+        found.failures.extend(installed.failures);
+        found.failures.sort_by(|a, b| a.0.cmp(&b.0));
+        found
     }
 
     fn scan(&mut self, roots: Vec<PathBuf>, optional: bool) -> Discovery {
@@ -133,58 +138,35 @@ impl Fonts {
     }
 }
 
-#[cfg(windows)]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(dir) = std::env::var_os("SystemRoot") {
-        paths.push(PathBuf::from(dir).join("Fonts"))
-    }
-    for name in ["LOCALAPPDATA", "APPDATA"] {
-        if let Some(dir) = std::env::var_os(name) {
-            paths.push(PathBuf::from(dir).join(r"Microsoft\Windows\Fonts"))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LATIN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+    const HEBREW: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Hebr/font.ttf");
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
-    paths
-}
 
-#[cfg(target_os = "macos")]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = vec![
-        PathBuf::from("/Library/Fonts"),
-        PathBuf::from("/System/Library/Fonts"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(PathBuf::from(home).join("Library/Fonts"))
+    /// Windows keeps files in its folder that it no longer lists, such as older versions.
+    #[test]
+    fn a_file_that_the_system_does_not_list_is_no_system_font() {
+        let root = std::env::current_exe().unwrap();
+        let folder = Folder(root.with_extension(format!("{}.listed", std::process::id())));
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::write(folder.0.join("used.ttf"), LATIN).unwrap();
+        fs::write(folder.0.join("left.ttf"), HEBREW).unwrap();
+        let listed = ["used.ttf", "gone.ttf", "old.fon"].map(|name| folder.0.join(name));
+        let mut fonts = Fonts::default();
+        let found = fonts.scan(listed.to_vec(), false);
+        assert_eq!(found.faces.len(), 1);
+        assert_eq!(fonts.info(found.faces[0]).unwrap().names[0], "EOC-Latn");
+        let missing = |name| (folder.0.join(name), LayoutError::Io(ErrorKind::NotFound));
+        assert_eq!(found.failures, [missing("gone.ttf"), missing("old.fon")]);
     }
-    paths
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn system_dirs() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(value) = std::env::var_os("XDG_DATA_DIRS").filter(|s| !s.is_empty()) {
-        paths.extend(
-            std::env::split_paths(&value)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join("fonts")),
-        );
-    } else {
-        paths.extend([
-            PathBuf::from("/usr/local/share/fonts"),
-            PathBuf::from("/usr/share/fonts"),
-        ]);
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if let Some(path) = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
-        paths.push(path.join("fonts"));
-    } else if let Some(home) = &home {
-        paths.push(home.join(".local/share/fonts"));
-    }
-    if let Some(home) = home {
-        paths.push(home.join(".fonts"))
-    }
-    paths
 }

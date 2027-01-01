@@ -106,8 +106,8 @@ pub use eoc_io::{
     SectionPages, SheetDependency, SheetDependencyKind, SheetOmission, SheetRange,
     SheetRangeOptions, ShowConflict, ShowConflictKind, SignatureImpact, SlideDependency,
     SlideDependencyKind, SlideOmission, SlidePasteTarget, SlideRange, SlideRangeOptions, SplitCell,
-    StreamPeaks, StreamPhase, StreamProgress, chart, delimited, math, probe, probe_file,
-    repair_copy,
+    StreamPeaks, StreamPhase, StreamProgress, chart, clipboard, delimited, hold, math, probe,
+    probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

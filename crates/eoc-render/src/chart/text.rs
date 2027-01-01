@@ -236,10 +236,13 @@ impl Builder<'_> {
     fn heading(&mut self) -> Result<()> {
         let chart = self.chart;
         let look = &chart.look.title;
-        let text = if chart.title.is_empty() && look.automatic {
-            self.data.series[0].name.clone()
-        } else {
-            chart.title.clone()
+        let text = match self.data.series.as_slice() {
+            _ if !chart.title.is_empty() || !look.automatic => chart.title.clone(),
+            // A pie shows only its first series. Excel 16.0.20625 names it after that one.
+            [first, rest @ ..] if rest.is_empty() || chart.series[0].kind == ChartKind::Pie => {
+                first.name.clone()
+            }
+            _ => self.fonts.chart_title().to_owned(),
         };
         if text.is_empty() {
             return Ok(());

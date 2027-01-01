@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{encoding, number, output::Output};
+use super::{encoding, number};
 use crate::{Error, Result};
 
 #[derive(Default)]
@@ -17,7 +17,7 @@ impl Font {
 }
 
 #[derive(Default)]
-pub(super) struct Tables {
+pub(crate) struct Tables {
     fonts: BTreeMap<u16, Font>,
     colors: Vec<Option<[u8; 3]>>,
     font: Option<(u16, Font)>,
@@ -25,19 +25,19 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    pub(super) fn family(&self, id: Option<u16>) -> Option<&str> {
+    pub(crate) fn family(&self, id: Option<u16>) -> Option<&str> {
         self.fonts.get(&id?).map(|font| font.name.as_str())
     }
 
-    pub(super) fn page(&self, id: Option<u16>) -> Option<u16> {
+    pub(crate) fn page(&self, id: Option<u16>) -> Option<u16> {
         self.fonts.get(&id?).and_then(Font::page)
     }
 
-    pub(super) fn name_page(&self) -> Option<u16> {
+    pub(crate) fn name_page(&self) -> Option<u16> {
         self.font.as_ref()?.1.page()
     }
 
-    pub(super) fn color(&self, index: u16) -> Result<Option<[u8; 3]>> {
+    pub(crate) fn color(&self, index: u16) -> Result<Option<[u8; 3]>> {
         if index == 0 && self.colors.is_empty() {
             return Ok(None);
         }
@@ -47,7 +47,7 @@ impl Tables {
             .ok_or(Error::InvalidPackage)
     }
 
-    pub(super) fn font_control(&mut self, word: &str, value: Option<i32>) -> Result<bool> {
+    pub(crate) fn font_control(&mut self, word: &str, value: Option<i32>) -> Result<bool> {
         match word {
             "f" => {
                 let id = number(value)?;
@@ -70,7 +70,11 @@ impl Tables {
         Ok(true)
     }
 
-    pub(super) fn font_text(&mut self, text: &str, output: &mut Output) -> Result<()> {
+    pub(crate) fn font_text(
+        &mut self,
+        text: &str,
+        spend: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<()> {
         let Some((_, font)) = &mut self.font else {
             return if text.trim().is_empty() {
                 Ok(())
@@ -93,14 +97,14 @@ impl Tables {
             if trimmed.is_empty() {
                 return Err(Error::InvalidPackage);
             }
-            output.spend(size_of::<Font>() + trimmed.len())?;
+            spend(size_of::<Font>() + trimmed.len())?;
             font.name = trimmed.to_owned();
             self.fonts.insert(index, font);
         }
         Ok(())
     }
 
-    pub(super) fn component(&mut self, word: &str, value: Option<i32>) -> Result<bool> {
+    pub(crate) fn component(&mut self, word: &str, value: Option<i32>) -> Result<bool> {
         let index = match word {
             "red" => 0,
             "green" => 1,
@@ -111,7 +115,7 @@ impl Tables {
         Ok(true)
     }
 
-    pub(super) fn color_text(&mut self, text: &str) -> Result<()> {
+    pub(crate) fn color_text(&mut self, text: &str) -> Result<()> {
         for c in text.chars() {
             if c == ';' {
                 if self.colors.len() > usize::from(u16::MAX) {
@@ -125,7 +129,12 @@ impl Tables {
         Ok(())
     }
 
-    pub(super) fn check_closed(&self) -> Result<()> {
+    /// Forget an entry that never ended.
+    pub(crate) fn abandon(&mut self) {
+        (self.font, self.color) = (None, None);
+    }
+
+    pub(crate) fn check_closed(&self) -> Result<()> {
         if self.color.is_some() || self.font.is_some() {
             return Err(Error::InvalidPackage);
         }

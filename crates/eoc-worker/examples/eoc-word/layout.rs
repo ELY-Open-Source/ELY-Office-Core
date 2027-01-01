@@ -3,7 +3,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use eoc::Session;
-use eoc::doc::{OutputPage, PrintOptions, paginate};
+use eoc::doc::{OutputPage, PrintOptions, PrintedLine, paginate};
 use eoc::model::{CellAddress, Model, Object, ObjectId};
 use eoc::text::Fonts;
 use serde_json::{Value, json};
@@ -21,10 +21,24 @@ fn cell(address: Option<CellAddress>) -> Option<(u32, u32)> {
     address.map(|a| (a.row, a.column))
 }
 
-fn record(model: &Model, pages: &[OutputPage]) -> Result<Vec<Value>, String> {
+/// The stored text a line belongs to, unless it is a header, a note or something else beside the body.
+fn body<'a>(model: &'a Model, line: &PrintedLine) -> Option<&'a str> {
+    match (model.object(line.object).ok()?, line.cell) {
+        (Object::Paragraph(text), _) => Some(text),
+        (Object::Table(table), Some(at)) => Some(&table.cell(at.row, at.column)?.text),
+        _ => None,
+    }
+}
+
+fn record(model: &Model, pages: &[OutputPage]) -> Result<(Vec<Value>, usize), String> {
     let mut found: BTreeMap<Key, Lines> = BTreeMap::new();
+    let mut beside = 0;
     for page in pages {
         for line in page.lines.iter().filter(|line| !line.repeated) {
+            if line.source.is_none() && body(model, line) != Some(&*line.text) {
+                beside += 1;
+                continue;
+            }
             let entry = found
                 .entry((line.object, cell(line.cell), line.path.clone()))
                 .or_default();
@@ -56,7 +70,7 @@ fn record(model: &Model, pages: &[OutputPage]) -> Result<Vec<Value>, String> {
             _ => {}
         }
     }
-    Ok(rows)
+    Ok((rows, beside))
 }
 
 pub fn write(file: &Path, out: &Path) -> Result<(), String> {
@@ -72,9 +86,10 @@ pub fn write(file: &Path, out: &Path) -> Result<(), String> {
     let started = Instant::now();
     let pages = paginate(&snapshot, &mut fonts, &PrintOptions::default()).map_err(debug)?;
     let seconds = started.elapsed().as_secs_f64();
+    let (paragraphs, beside) = record(snapshot.model(), &pages)?;
     let value = json!({
-        "pages": pages.len(), "seconds": seconds,
-        "paragraphs": record(snapshot.model(), &pages)?,
+        "pages": pages.len(), "seconds": seconds, "paragraphs": paragraphs,
+        "lines_beside_the_body": beside,
     });
     std::fs::create_dir_all(out).map_err(debug)?;
     let name = file.file_name().ok_or("no file name")?.to_string_lossy();

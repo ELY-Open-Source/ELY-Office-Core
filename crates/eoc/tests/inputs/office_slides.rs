@@ -216,3 +216,68 @@ fn an_opaque_object_blocks_only_what_depends_on_it() -> Result<()> {
     })));
     Ok(())
 }
+
+#[test]
+fn a_pie_keeps_every_series_in_its_file() -> Result<()> {
+    let bytes = deck()?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let start = document.snapshot()?;
+    let charts = |state: &Snapshot| -> Vec<(ObjectId, Chart)> {
+        let model = state.model();
+        let found = model
+            .order()
+            .iter()
+            .filter_map(|&id| match model.object(id) {
+                Ok(Object::Chart(chart)) => Some((id, chart.clone())),
+                _ => None,
+            });
+        found.collect()
+    };
+    let (chart, mut pie) = charts(&start).remove(0);
+    pie.primary = Default::default();
+    pie.look = Default::default();
+    pie.series[0].kind = ChartKind::Pie;
+    pie.series[0].look = Default::default();
+    let mut second = pie.series[0].clone();
+    second.name = "BC".into();
+    pie.series.push(second);
+    let state = document.edit(start.version(), |tx| tx.replace(chart, Object::Chart(pie)))?;
+    let saved = session.encode(&state, SaveTarget::NewFile)?;
+    let mut reader = Session::default();
+    let id = reader.open_bytes(&saved)?;
+    let reopened = reader.document(id)?.snapshot()?;
+    let (_, pie) = charts(&reopened).remove(0);
+    let names: Vec<_> = pie.series.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["AB", "BC"]);
+
+    Ok(())
+}
+
+#[test]
+fn an_automatic_title_without_a_text_is_a_named_loss_in_odp() -> Result<()> {
+    for (several, lost) in [(false, 0), (true, 1)] {
+        let mut session = Session::default();
+        let id = session.open_bytes(&deck()?)?;
+        let document = session.document(id)?;
+        let start = document.snapshot()?;
+        let chart = *start.model().order().last().unwrap();
+        let Object::Chart(mut value) = start.model().object(chart)?.clone() else {
+            panic!()
+        };
+        value.title.clear();
+        value.look.title.automatic = true;
+        if several {
+            value.series.push(value.series[0].clone());
+        }
+        let state = document.edit(start.version(), |tx| {
+            tx.replace(chart, Object::Chart(value))
+        })?;
+        let plan = session.plan_conversion(&state, FileFormat::Odp(OdfVersion::V1_4Extended))?;
+        let subject = eoc::ConversionSubject::AutomaticTitle(chart);
+        let found = plan.differences().iter().filter(|d| d.subject == subject);
+        assert_eq!(found.count(), lost);
+    }
+    Ok(())
+}

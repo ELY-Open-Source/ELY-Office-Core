@@ -2737,6 +2737,17 @@
    "license-apache-2.0": "alternative"
   }
  },
+ "windows-registry-0.6.1": {
+  "checksum": "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720",
+  "declared": "MIT OR Apache-2.0",
+  "concluded": "MIT",
+  "texts": {
+   "license-mit": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+  },
+  "others": {
+   "license-apache-2.0": "alternative"
+  }
+ },
  "windows-result-0.4.1": {
   "checksum": "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5",
   "declared": "MIT OR Apache-2.0",

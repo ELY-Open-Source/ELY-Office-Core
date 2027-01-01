@@ -4,7 +4,7 @@ use crate::legacy::code_page as encoding;
 use crate::{Error, Result};
 
 // MSFT-RTF 1.9.1, Font Table. An explicit cpg overrides fcharset.
-pub(super) fn charset(value: u8) -> Option<u16> {
+pub(crate) fn charset(value: u8) -> Option<u16> {
     Some(match value {
         0 => 1252,
         1 => return None,
@@ -30,7 +30,7 @@ pub(super) fn charset(value: u8) -> Option<u16> {
     })
 }
 
-pub(super) fn is_lead(page: u16, b: u8) -> bool {
+pub(crate) fn is_lead(page: u16, b: u8) -> bool {
     match page {
         932 => matches!(b, 0x81..=0x9f | 0xe0..=0xfc),
         936 | 949 | 950 | 54936 => (0x81..=0xfe).contains(&b),
@@ -39,7 +39,7 @@ pub(super) fn is_lead(page: u16, b: u8) -> bool {
 }
 
 // Return the complete characters before a buffer boundary, including escaped DBCS pairs.
-pub(super) fn complete_prefix(page: u16, bytes: &[u8]) -> Result<usize> {
+pub(crate) fn complete_prefix(page: u16, bytes: &[u8]) -> Result<usize> {
     if page == 65001 {
         return match str::from_utf8(bytes) {
             Ok(_) => Ok(bytes.len()),
@@ -67,14 +67,14 @@ pub(super) fn complete_prefix(page: u16, bytes: &[u8]) -> Result<usize> {
     Ok(offset)
 }
 
-pub(super) fn document_page(page: u16) -> Result<u16> {
+pub(crate) fn document_page(page: u16) -> Result<u16> {
     if !matches!(page, 437 | 850 | 28591) {
         encoding(page)?;
     }
     Ok(page)
 }
 
-pub(super) fn decode(page: u16, data: &[u8]) -> Result<Cow<'_, str>> {
+pub(crate) fn decode(page: u16, data: &[u8]) -> Result<Cow<'_, str>> {
     if matches!(page, 437 | 850 | 28591) {
         let text: String = data
             .iter()

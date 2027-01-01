@@ -354,8 +354,8 @@ impl Pose {
         std::array::from_fn(|axis| shown[axis] + center[axis] + self.offset_emu[axis])
     }
 
-    /// Like `unproject`, with the share that the mask leaves of the point. Only a mask limits
-    /// the result, as members of a group can move outside its resting bounds.
+    /// Like `unproject`, with the share that the mask leaves of the point, and without an end at
+    /// the resting bounds, which members of a group can leave.
     pub(crate) fn reach(&self, bounds: SlideRect, point: [f64; 2]) -> Option<([f64; 2], f64)> {
         let at = self.locate(bounds, point)?;
         let share = self.share(bounds, at);

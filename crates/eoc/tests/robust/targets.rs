@@ -19,7 +19,7 @@ use super::ooxml::{self, Kind, TRANSITIONAL};
 use super::rng::{Rng, digest};
 use super::run::Case;
 use super::snippets::{self, CHART_LINK};
-use super::{images, legacy, observe, odf, ranges, shows, streams};
+use super::{clips, images, legacy, observe, odf, ranges, shows, streams};
 
 pub type Verdict = Result<u64, String>;
 
@@ -35,7 +35,7 @@ const BOOK: &[u8] = include_bytes!("corpus/xlsx/seed-analysis.xlsx");
 const SEALED_OFFICE: &[u8] = include_bytes!("corpus/encrypted-ooxml/seed-agile.docx");
 const SEALED_ODF: &[u8] = include_bytes!("corpus/encrypted-odf/seed-argon2.odt");
 
-fn code(error: impl std::fmt::Debug) -> String {
+pub fn code(error: impl std::fmt::Debug) -> String {
     let text = format!("{error:?}");
     text.split(['(', ' ', '{']).next().unwrap().to_owned()
 }
@@ -1335,6 +1335,8 @@ targets! {
     "encrypted-odf": |_| sealed(SEALED_ODF) => document,
     "repair": damaged => repair,
     "external-cache": external_cache => external,
+    "clip-html": clips::html => clips::read_markup,
+    "clip-rtf": snippets::rtf => clips::read_rich_text,
     "merge-text": |rng| snippets::delimited(rng, ',').uncertain() => merge_records,
     "merge-sheet": merge_book => merge_sheet,
     "formula": snippets::formula => formula,

@@ -1,5 +1,6 @@
-//! ODF 1.2 §§20.181, 20.195, 20.215 and 20.335. Only the Latin language slot belongs to Format.
-use super::{BTreeMap, BTreeSet, Error, FO, Node, OFFICE, Result, STYLE, TextAttributes};
+//! ODF 1.2 §§20.181, 20.195, 20.215 and 20.335. The Latin slot is the language of a
+//! Format. Slides read and write the Asian or the complex slot as its second language.
+use super::{BTreeMap, BTreeSet, Error, FO, Node, OFFICE, Result, STYLE, TextAttributes, held};
 
 #[cfg(test)]
 mod tests;
@@ -124,6 +125,52 @@ pub(in crate::odf::word) fn read(props: Node<'_, '_>) -> Result<Option<String>> 
         tag.push_str(part);
     }
     Ok(Some(tag))
+}
+
+pub(crate) fn valid(value: &str) -> bool {
+    Tag::parse(value).is_some()
+}
+
+const PARTS: [&str; 4] = ["language", "script", "country", "rfc-language-tag"];
+
+/// The second language and the slot it comes from. Two filled slots leave the complex one unread.
+pub(super) fn read_other(props: Node<'_, '_>) -> Option<(String, &'static str)> {
+    ["asian", "complex"].into_iter().find_map(|slot| {
+        let part = |name: &str| {
+            props
+                .attribute((STYLE, format!("{name}-{slot}").as_str()))
+                .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"))
+        };
+        let [language, script, country, whole] = PARTS.map(part);
+        let tag = match (whole, language) {
+            (Some(tag), _) => tag.to_owned(),
+            (None, Some(language)) => [Some(language), script, country]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join("-"),
+            (None, None) => return None,
+        };
+        (valid(&tag) && held::slot(&tag) == Some(slot)).then_some((tag, slot))
+    })
+}
+
+/// Whether the attribute belongs to the slot.
+pub(super) fn in_slot(name: &str, slot: &str) -> bool {
+    name.strip_suffix(slot)
+        .and_then(|name| name.strip_suffix('-'))
+        .is_some_and(|name| PARTS.contains(&name))
+}
+
+pub(super) fn write_other(value: &str, attrs: &mut TextAttributes) -> Result<()> {
+    let slot = held::slot(value).ok_or(Error::Unrepresentable)?;
+    let mut latin = BTreeMap::new();
+    write(value, &mut latin)?;
+    attrs.extend(latin.into_iter().filter_map(|(key, value)| {
+        let (_, name) = key.split_once(':')?;
+        Some((format!("style:{name}-{slot}"), value))
+    }));
+    Ok(())
 }
 
 pub(super) fn write(value: &str, attrs: &mut TextAttributes) -> Result<()> {

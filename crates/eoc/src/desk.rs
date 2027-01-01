@@ -562,6 +562,12 @@ impl Desk {
         Ok(())
     }
 
+    /// See `Fonts::set_chart_title`.
+    pub fn set_chart_title(&mut self, title: &str) {
+        self.fonts.set_chart_title(title);
+        self.forget();
+    }
+
     /// Reads the fonts embedded in the file when its first view needs them.
     fn load_fonts(&mut self, session: &Session<'_>, id: DocumentId) {
         if std::mem::replace(&mut self.fonts_loaded, true) {

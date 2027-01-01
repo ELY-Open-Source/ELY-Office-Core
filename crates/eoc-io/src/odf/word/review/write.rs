@@ -219,7 +219,10 @@ fn declare(
     let (tag, removed) = match &rev.kind {
         RevisionKind::Insertion => ("insertion", String::new()),
         RevisionKind::Deletion { text, formats } => ("deletion", deleted(text, formats, styles)?),
-        RevisionKind::MoveFrom { .. } | RevisionKind::MoveTo | RevisionKind::Formatting { .. } => {
+        RevisionKind::MoveFrom { .. }
+        | RevisionKind::MoveTo
+        | RevisionKind::Formatting { .. }
+        | RevisionKind::Paragraph { .. } => {
             return Err(Error::Unrepresentable);
         }
     };

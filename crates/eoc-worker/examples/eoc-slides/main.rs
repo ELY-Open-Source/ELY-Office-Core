@@ -1,12 +1,13 @@
-//! eoc-slides <out-dir> [NAME=FAMILY...] <file...>: text lines in slide points as JSON and every slide as a
-//! 144 DPI PNG. NAME=FAMILY draws an absent font with an installed one.
+//! eoc-slides <out-dir> [NAME=FAMILY...] <file...>: text lines in slide points as JSON and every slide as an
+//! editing view draws it at 144 DPI. NAME=FAMILY draws an absent font with an installed one.
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
 
-use eoc::export::PageSelection;
-use eoc::export::image::{Format, ImageOptions, PageSet};
+use eoc::export::image::{Format, PageImage, PixelLayout};
+use eoc::export::screen;
 use eoc::export::show::{Options, Output};
+use eoc::model::memory::Room;
 use eoc::model::{Drawing, Model, Object, ObjectId, Shape, Snapshot};
 use eoc::render::layout_slide_text;
 use eoc::text::{Fonts, LineBox};
@@ -14,6 +15,9 @@ use eoc::{DocumentApp, Session};
 use serde_json::{Value, json};
 
 const POINT: f64 = 12_700.;
+const DPI: u32 = 144;
+/// Pixels per EMU.
+const SCALE: f64 = DPI as f64 / 914_400.;
 
 fn debug(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
@@ -90,7 +94,7 @@ fn slides(snapshot: &Snapshot, fonts: &mut Fonts) -> Result<Vec<Value>, String> 
                 "name": model.slide_object_settings(id).map_err(debug)?.name,
                 "depth": layer.depth,
                 "corners": geometry.corners_emu.map(points),
-                "text": if written { text(model, fonts, id)? } else { Value::Null },
+                "text": if written { text(model, fonts, id).unwrap_or_else(|error| json!({ "error": error })) } else { Value::Null },
             }));
         }
         pages.push(json!({ "shapes": shapes }));
@@ -115,23 +119,35 @@ fn write(file: &Path, out: &Path, aliases: &[(&str, &str)]) -> Result<(), String
     let stem = file.file_stem().ok_or("no file name")?.to_string_lossy();
     let folder = out.join(stem.as_ref());
     std::fs::create_dir_all(&folder).map_err(debug)?;
-    let record = json!({ "slides": slides(&snapshot, &mut fonts)? });
-    std::fs::write(out.join(format!("{stem}.json")), record.to_string()).map_err(debug)?;
     let mut never = || false;
     let pages = snapshot.model().slides();
     let options = Options {
         hidden: true,
         ..Options::default()
     };
-    let output =
-        Output::new_until(&snapshot, pages, &mut fonts, &options, &mut never).map_err(debug)?;
-    let mut set = PageSet::slides(output, &PageSelection::default()).map_err(debug)?;
-    let picture = ImageOptions {
-        dpi: 144,
-        ..ImageOptions::default()
-    };
-    for index in 0..pages.len() {
-        let image = set.image(index, &picture, &mut never).map_err(debug)?;
+    // An export refuses the whole deck for one object, so its reason is a fact of its own.
+    let export = Output::new_until(&snapshot, pages, &mut fonts, &options, &mut never)
+        .map(drop)
+        .map_err(debug);
+    let mut refused = Vec::new();
+    for (index, &slide) in pages.iter().enumerate() {
+        let drawn = screen::slide(&snapshot, slide, &mut fonts, SCALE, &mut never);
+        let (image, _) = match drawn {
+            Ok(drawn) => drawn,
+            Err(error) => {
+                refused.push(json!([index + 1, debug(error)]));
+                continue;
+            }
+        };
+        let image = PageImage {
+            width: image.width,
+            height: image.height,
+            dpi: DPI,
+            background: [255; 4],
+            layout: PixelLayout::Rgba,
+            pixels: image.rgba,
+            room: Room::default(),
+        };
         let mut bytes = Vec::new();
         image
             .encode(Format::Png, &mut bytes, &mut never)
@@ -139,6 +155,12 @@ fn write(file: &Path, out: &Path, aliases: &[(&str, &str)]) -> Result<(), String
         let name = folder.join(format!("{:03}.png", index + 1));
         std::fs::write(name, bytes).map_err(debug)?;
     }
+    let record = json!({
+        "slides": slides(&snapshot, &mut fonts)?,
+        "export_refused": export.err(),
+        "not_drawn": refused,
+    });
+    std::fs::write(out.join(format!("{stem}.json")), record.to_string()).map_err(debug)?;
     println!("{stem} {} slides", pages.len());
     Ok(())
 }

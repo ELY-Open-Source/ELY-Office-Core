@@ -18,6 +18,39 @@ pub enum Script {
     Superscript,
 }
 
+/// The line under text, with the kinds of DrawingML and WordprocessingML.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Underline {
+    #[default]
+    None,
+    Single,
+    Double,
+    /// Single. Whether blanks are left out depends on the application.
+    Words,
+    Heavy,
+    Dotted,
+    DottedHeavy,
+    Dash,
+    DashHeavy,
+    DashLong,
+    DashLongHeavy,
+    DotDash,
+    DotDashHeavy,
+    DotDotDash,
+    DotDotDashHeavy,
+    Wavy,
+    WavyHeavy,
+    WavyDouble,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Strike {
+    #[default]
+    None,
+    Single,
+    Double,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Format {
     pub spacing: Option<i32>,
@@ -34,6 +67,17 @@ pub struct Format {
     pub color_rgb: Option<[u8; 3]>,
     pub script: Option<Script>,
     pub highlight_rgb: Option<[u8; 3]>,
+    pub underline: Option<Underline>,
+    pub strike: Option<Strike>,
+    /// Show small letters as capitals. The text keeps its letters.
+    pub caps: Option<bool>,
+    /// Show small letters as smaller capitals, unless `caps` is set.
+    pub small_caps: Option<bool>,
+    /// Rise of raised or lowered text in 1/100000 of the type size, as DrawingML states it.
+    /// `script` names the positions of Word and Excel instead.
+    pub baseline: Option<i32>,
+    /// The language of characters that `language` does not cover, such as altLang of DrawingML.
+    pub alt_language: Option<String>,
 }
 
 impl Model {
@@ -153,6 +197,14 @@ impl Model {
             resolved.color_rgb = resolved.color_rgb.or(format.color_rgb);
             resolved.script = resolved.script.or(format.script);
             resolved.highlight_rgb = resolved.highlight_rgb.or(format.highlight_rgb);
+            resolved.underline = resolved.underline.or(format.underline);
+            resolved.strike = resolved.strike.or(format.strike);
+            resolved.caps = resolved.caps.or(format.caps);
+            resolved.small_caps = resolved.small_caps.or(format.small_caps);
+            resolved.baseline = resolved.baseline.or(format.baseline);
+            if resolved.alt_language.is_none() {
+                resolved.alt_language.clone_from(&format.alt_language);
+            }
             current = style.parent;
         }
         Ok(resolved)

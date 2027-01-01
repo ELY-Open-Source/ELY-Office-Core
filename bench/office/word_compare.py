@@ -13,7 +13,7 @@ MARKS = re.compile("[\x01\x02\x05\x07\x08\x13\x14\x15\r]")
 
 def plain(text):
     # A section break ends its paragraph with a form feed instead of a carriage return.
-    return MARKS.sub("", text.removesuffix("\x0c")).replace("\x0b", "\n").replace("\x0c", "\n")
+    return MARKS.sub("", text.removesuffix("\x0c")).replace("\x0b", "\n").replace("\x0c", "\n").replace("\x0e", "\n")
 
 
 def word(record):

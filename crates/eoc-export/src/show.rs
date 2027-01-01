@@ -176,7 +176,7 @@ pub struct Output<'a> {
 }
 
 /// Text with settings that are not read still shows all its words, and an effect that cannot be
-/// played leaves nothing out of a still page. `Output::unread` names both.
+/// played leaves nothing out of a still page. `Output::unfinished` names both.
 fn shown(issue: &Diagnostic) -> bool {
     issue.impact == Impact::LayoutMayDiffer || issue.effect.is_some()
 }
@@ -433,7 +433,7 @@ impl<'a> Output<'a> {
 
     /// What the exported slides show, but not with every setting of the file: text with settings
     /// that are not read, and effects that cannot be played.
-    pub fn unread(&self) -> impl Iterator<Item = &Diagnostic> {
+    pub fn unfinished(&self) -> impl Iterator<Item = &Diagnostic> {
         let model = self.snapshot.model();
         model.diagnostics().filter(move |issue| {
             let object = issue.location.object();

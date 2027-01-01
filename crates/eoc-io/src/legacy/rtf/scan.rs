@@ -4,23 +4,23 @@ use super::encoding;
 use crate::{Error, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Token<'a> {
+pub(crate) enum Token<'a> {
     Open,
     Close,
     Raw(&'a [u8]),
     Hex(u8),
     Symbol(u8),
     Word(&'a str, Option<i32>),
-    Binary,
+    Binary(&'a [u8]),
 }
 
-pub(super) struct Scanner<'a> {
+pub(crate) struct Scanner<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Scanner<'a> {
-    pub(super) fn start(data: &'a [u8]) -> Result<Self> {
+    pub(crate) fn start(data: &'a [u8]) -> Result<Self> {
         if !data.starts_with(br"{\rtf") {
             return Err(Error::InvalidPackage);
         }
@@ -32,11 +32,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    pub(super) fn finished(&self) -> bool {
+    pub(crate) fn position(&self) -> usize {
+        self.pos
+    }
+
+    pub(crate) fn finished(&self) -> bool {
         self.data[self.pos..].iter().all(u8::is_ascii_whitespace)
     }
 
-    pub(super) fn next(&mut self, page: u16) -> Result<(Range<usize>, Token<'a>)> {
+    pub(crate) fn next(&mut self, page: u16) -> Result<(Range<usize>, Token<'a>)> {
         while matches!(self.data.get(self.pos), Some(b'\r' | b'\n')) {
             self.pos += 1;
         }
@@ -115,8 +119,9 @@ impl<'a> Scanner<'a> {
             if len > self.data.len() - self.pos {
                 return Err(Error::InvalidPackage);
             }
+            let start = self.pos;
             self.pos += len;
-            return Ok(Token::Binary);
+            return Ok(Token::Binary(&self.data[start..self.pos]));
         }
         Ok(Token::Word(name, value))
     }

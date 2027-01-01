@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use eoc_model::{CharacterStyle, ReviewDecision, StyleId, text_change};
 use roxmltree::NodeId;
 
-use super::render::{Batch, declaration, format_at};
+use super::changes::Role;
+use super::render::{Batch, Cover, cover_at, covers, declaration, format_at};
 use super::*;
 use crate::word::{content, prefix, runs::Span};
 
@@ -29,6 +30,8 @@ struct Weaver<'a, 'i, 'm, 'b> {
     text: &'m str,
     formats: &'m [TextFormat],
     revisions: &'m [Revision],
+    /// Changes of format over the final text.
+    covers: Vec<Cover<'m>>,
     styles: &'m [CharacterStyle],
     decided: BTreeMap<RevisionId, ReviewDecision>,
     segments: Vec<&'b Segment<'a, 'i>>,
@@ -108,6 +111,13 @@ fn hidden(revision: &Revision) -> Option<(&str, &[TextFormat])> {
     }
 }
 
+fn holds_text(revision: &Revision) -> bool {
+    !matches!(
+        revision.kind,
+        RevisionKind::Formatting { .. } | RevisionKind::Paragraph { .. }
+    )
+}
+
 /// Assigns the tracked elements to the changes that were read from them, in the same order.
 fn bind(
     p: Node<'_, '_>,
@@ -116,32 +126,37 @@ fn bind(
     revisions: &[Revision],
 ) -> Result<HashMap<NodeId, RevisionId>> {
     let mut bound = HashMap::new();
-    let mut next = revisions.iter().peekable();
-    for node in p
-        .descendants()
-        .filter(|n| changes::tracked(*n, w) && !is_range_mark(*n, w))
-    {
-        let formatting = node.has_tag_name((w, "rPrChange"));
-        let bytes = match node.parent_element().and_then(|pr| pr.parent_element()) {
-            Some(run) if formatting => span(run, segments),
-            _ => span(node, segments),
+    let mut texts = revisions.iter().filter(|r| holds_text(r));
+    for node in p.descendants().filter(|n| changes::tracked(*n, w)) {
+        let found = match changes::role(node, p, w).ok_or(Error::Unrepresentable)? {
+            Role::Range => continue,
+            Role::Runs => texts.next().filter(|r| r.bytes == span(node, segments)),
+            Role::Paragraph => revisions
+                .iter()
+                .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. })),
+            Role::Mark => revisions
+                .iter()
+                .find(|r| matches!(r.kind, RevisionKind::Formatting { mark: Some(_), .. })),
+            Role::Format(run) => {
+                let inside = changes::removed_place(run, w).map_err(|_| Error::Unrepresentable)?;
+                let (holder, bytes) = match inside {
+                    Some((around, bytes)) => {
+                        let holder = bound.get(&around.id()).ok_or(Error::Unrepresentable)?;
+                        (Some(*holder), bytes)
+                    }
+                    None => (None, span(run, segments)),
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                let over = covers(revisions, holder);
+                let (cover, _) = cover_at(&over, bytes.start, bytes.end);
+                cover.map(|(change, _)| change)
+            }
         };
-        if formatting && bytes.is_empty() {
-            continue;
-        }
-        let revision = next.peek().ok_or(Error::Unrepresentable)?;
-        if formatting != matches!(revision.kind, RevisionKind::Formatting { .. })
-            || bytes.start < revision.bytes.start
-            || bytes.end > revision.bytes.end
-        {
-            return Err(Error::Unrepresentable);
-        }
-        bound.insert(node.id(), revision.id);
-        if bytes.end == revision.bytes.end {
-            next.next();
-        }
+        bound.insert(node.id(), found.ok_or(Error::Unrepresentable)?.id);
     }
-    if next.next().is_some() {
+    if texts.next().is_some() {
         return Err(Error::Unrepresentable);
     }
     Ok(bound)
@@ -237,22 +252,87 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         }
     }
 
+    /// The change that an earlier format belongs to, and what was decided about it.
+    fn fate(&self, mark: Node<'a, 'i>) -> (Option<RevisionId>, Option<ReviewDecision>) {
+        let id = self.bound.get(&mark.id()).copied();
+        (id, id.and_then(|id| self.decided.get(&id)).copied())
+    }
+
+    /// Properties of a run or a paragraph mark after the decision about their change.
+    fn settled(&self, pr: Node<'a, 'i>) -> Result<String> {
+        let one = |parent: Node<'a, 'i>, tag: &str| {
+            changes::one(parent, self.w, tag).map_err(|_| Error::Unrepresentable)
+        };
+        let Some(change) = one(pr, "rPrChange")? else {
+            return Ok(raw(pr).to_owned());
+        };
+        let text = match self.fate(change).1 {
+            Some(ReviewDecision::Accept) => raw(pr).replacen(raw(change), "", 1),
+            Some(ReviewDecision::Reject) => {
+                raw(one(change, "rPr")?.ok_or(Error::Unrepresentable)?).to_owned()
+            }
+            None => return Ok(raw(pr).to_owned()),
+        };
+        Ok(if inner(&text).is_empty() {
+            String::new()
+        } else {
+            text
+        })
+    }
+
+    /// The properties of the paragraph after the decisions about them.
+    fn paragraph_properties(&self, pr: Node<'a, 'i>) -> Result<String> {
+        let child = |parent: Node<'a, 'i>, tag: &str| {
+            changes::one(parent, self.w, tag).map_err(|_| Error::Unrepresentable)
+        };
+        let mark = child(pr, "rPr")?;
+        let text = mark.map(|mark| self.settled(mark)).transpose()?;
+        let text = text.unwrap_or_default();
+        let change = child(pr, "pPrChange")?;
+        let decision = change.and_then(|n| self.fate(n).1);
+        let xml = if let Some(change) = change
+            && decision == Some(ReviewDecision::Reject)
+        {
+            // The earlier properties leave out the mark and the section, which did not change.
+            let (head, tail) = tags(pr)?;
+            let section = child(pr, "sectPr")?.map(raw).unwrap_or_default();
+            let earlier = child(change, "pPr")?.ok_or(Error::Unrepresentable)?;
+            [head, inner(raw(earlier)), &text, section, tail].concat()
+        } else {
+            let mut edits = Edits::default();
+            if let Some(mark) = mark.filter(|mark| raw(*mark) != text) {
+                edits.replace(mark.range(), text);
+            }
+            if let Some(change) = change.filter(|_| decision.is_some()) {
+                edits.replace(change.range(), String::new());
+            }
+            edits.apply_node(pr)?
+        };
+        Ok(if inner(&xml).is_empty() && xml != raw(pr) {
+            String::new()
+        } else {
+            xml
+        })
+    }
+
     /// The properties of a source run, changed from the format it had to the one that is wanted.
     fn properties(
         &mut self,
         run: Node<'a, 'i>,
         format: &Format,
         target: &Format,
-        cover: Option<(&Revision, usize)>,
+        cover: Option<&(&Revision, Format)>,
     ) -> Result<String> {
         let pr = changes::one(run, self.w, "rPr").map_err(|_| Error::Unrepresentable)?;
         let mark = pr.and_then(|pr| {
             pr.children()
                 .find(|n| n.has_tag_name((self.w, "rPrChange")))
         });
-        let id = mark.and_then(|n| self.bound.get(&n.id())).copied();
-        let keep = mark.is_some() && (id.is_none() || id == cover.map(|(r, _)| r.id));
-        let rejected = id.is_some_and(|id| self.decided.get(&id) == Some(&ReviewDecision::Reject));
+        let (id, decision) = mark.map(|n| self.fate(n)).unwrap_or_default();
+        let keep = mark.is_some()
+            && decision.is_none()
+            && (id.is_none() || id == cover.map(|(r, _)| r.id));
+        let rejected = decision == Some(ReviewDecision::Reject);
         let prior = mark
             .map(|n| changes::one(n, self.w, "rPr").map_err(|_| Error::Unrepresentable))
             .transpose()?
@@ -277,14 +357,13 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             Ok(xml)
         };
         let mut xml = build(target)?;
-        if let Some((revision, at)) = cover
+        if let Some((revision, previous)) = cover
             && Some(revision.id) != id
-            && let RevisionKind::Formatting { previous } = &revision.kind
         {
             if keep {
                 return Err(Error::Unrepresentable);
             }
-            let old = build(&format_of(previous, at - revision.bytes.start))?;
+            let old = build(previous)?;
             let prior = self.batch.prior(revision, &self.ns, inner(&old))?;
             let name = &self.prefix;
             xml = format!("<{name}rPr>{}{prior}</{name}rPr>", inner(&xml));
@@ -310,32 +389,26 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             self.flush(at)?;
             let (target, mut end) = format_at(self.formats, at, piece.bytes.end);
             let target = target.cloned().unwrap_or_default();
-            let revisions = self.revisions;
-            let index = revisions.partition_point(|r| r.bytes.end <= at);
-            let cover = revisions.get(index).filter(|r| r.bytes.start <= at);
-            if let Some(next) = revisions.get(index) {
-                end = end.min(if cover.is_some() {
-                    next.bytes.end
-                } else {
-                    next.bytes.start
-                });
-            }
-            let mut properties_end = end;
-            if let Some(revision) = cover
-                && let RevisionKind::Formatting { previous } = &revision.kind
-            {
-                let start = revision.bytes.start;
-                properties_end = start + format_at(previous, at - start, end - start).1;
-            }
-            end = end.min(properties_end);
+            let (cover, covered) = cover_at(&self.covers, at, end);
+            end = covered;
+            let mut texts = self
+                .revisions
+                .iter()
+                .filter(|r| holds_text(r) && r.bytes.end > at && !r.bytes.is_empty());
+            let around = match texts.next() {
+                Some(next) if next.bytes.start <= at => {
+                    end = end.min(next.bytes.end);
+                    Some(next.id)
+                }
+                Some(next) => {
+                    end = end.min(next.bytes.start);
+                    None
+                }
+                None => None,
+            };
             let value = self.text.get(at..end).ok_or(Error::Unrepresentable)?;
-            let properties =
-                self.properties(piece.run, &piece.format, &target, cover.map(|r| (r, at)))?;
-            self.enter(
-                cover
-                    .filter(|r| !matches!(r.kind, RevisionKind::Formatting { .. }))
-                    .map(|r| r.id),
-            )?;
+            let properties = self.properties(piece.run, &piece.format, &target, cover.as_ref())?;
+            self.enter(around)?;
             self.open_run(piece.run, properties)?;
             match piece.node.filter(|_| (at..end) == piece.bytes) {
                 Some(node) => self.push(raw(node))?,
@@ -350,15 +423,11 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
     /// Removed text that stands at this place and has not been written yet.
     fn flush(&mut self, at: usize) -> Result<()> {
         let revisions = self.revisions;
-        let first = revisions.partition_point(|r| r.bytes.end < at);
-        for revision in revisions[first..]
-            .iter()
-            .take_while(|r| r.bytes.start <= at)
-        {
+        for revision in revisions.iter().filter(|r| r.bytes == (at..at)) {
             let Some((text, formats)) = hidden(revision) else {
                 continue;
             };
-            if revision.bytes.start != at || !self.used.insert(revision.id) {
+            if !self.used.insert(revision.id) {
                 continue;
             }
             self.close()?;
@@ -373,7 +442,8 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 } else {
                     node.range()
                 };
-                self.push(&self.p.document().input_text()[range])?;
+                let xml = self.removed_markup(node, range)?;
+                self.push(&xml)?;
                 continue;
             }
             let (head, tail) = self.batch.wrap(revision, &self.ns)?;
@@ -398,6 +468,29 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             self.push(&tail)?;
         }
         Ok(())
+    }
+
+    /// Text that stays removed, with the decided changes of its format.
+    fn removed_markup(&self, node: Node<'a, 'i>, range: Range<usize>) -> Result<String> {
+        let mut edits = Edits::default();
+        for run in node.children().filter(|n| n.has_tag_name((self.w, "r"))) {
+            let pr = changes::one(run, self.w, "rPr").map_err(|_| Error::Unrepresentable)?;
+            if let Some(pr) = pr {
+                let text = self.settled(pr)?;
+                if text != raw(pr) {
+                    edits.replace(pr.range(), text);
+                }
+            }
+        }
+        let source = self.p.document().input_text();
+        let own = node.range();
+        let xml = edits.apply_node(node)?;
+        Ok([
+            &source[range.start..own.start],
+            &xml,
+            &source[own.end..range.end],
+        ]
+        .concat())
     }
 
     /// The source runs of removed text. Text that was typed and removed again follows its neighbour.
@@ -528,13 +621,11 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         // All text of this run went away, but not what stands beside it.
         let start = self.segments[first].bytes.start;
         let format = format_of(self.old_formats, start);
-        let revisions = self.revisions;
-        let cover = self.old_revisions.iter().find(|r| {
-            r.bytes.contains(&start) && matches!(r.kind, RevisionKind::Formatting { .. })
-        });
-        let cover = cover.and_then(|old| revisions.iter().find(|r| r.id == old.id));
-        let properties =
-            self.properties(run, &format, &format, cover.map(|r| (r, r.bytes.start)))?;
+        let old = covers(self.old_revisions, None);
+        let cover = cover_at(&old, start, start + 1)
+            .0
+            .filter(|(change, _)| self.kept(change.id).is_some());
+        let properties = self.properties(run, &format, &format, cover.as_ref())?;
         self.enter(inside)?;
         self.open_run(run, properties)
     }
@@ -543,6 +634,11 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         for node in parent.children() {
             if node.has_tag_name((self.w, "r")) {
                 self.run(node, inside)?;
+                continue;
+            }
+            if node.has_tag_name((self.w, "pPr")) && parent == self.p {
+                let xml = self.paragraph_properties(node)?;
+                self.push(&xml)?;
                 continue;
             }
             if let Some(&id) = self.bound.get(&node.id()) {
@@ -660,7 +756,12 @@ pub(super) fn paragraph<'a, 'i>(
     let decided: BTreeMap<_, _> = after.decided_revisions(id)?.iter().copied().collect();
     let mut gaps = BTreeMap::<usize, Vec<_>>::new();
     for (key, change) in &bound {
-        if revisions.iter().any(|r| r.id == *change) {
+        let open = revisions.iter().any(|r| r.id == *change);
+        if open
+            || !old_revisions
+                .iter()
+                .any(|r| r.id == *change && holds_text(r))
+        {
             continue;
         }
         let decision = decided.get(change).ok_or(Error::Unrepresentable)?;
@@ -695,6 +796,7 @@ pub(super) fn paragraph<'a, 'i>(
         text,
         formats: after.text_formats(id)?,
         revisions,
+        covers: covers(revisions, None),
         styles: &after.paragraph_properties(id)?.characters,
         decided,
         segments,

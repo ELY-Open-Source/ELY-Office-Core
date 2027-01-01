@@ -857,6 +857,10 @@ static void objects(const char *path) {
     free(font);
     CHECK(eoc_view_hit(view, frame, 5, 5, &hit) == EOC_STALE_REVISION);
     OK(eoc_view_frame(view, &viewport, NULL, 0, &frame));
+    OK(eoc_document_set_chart_title(document, "Title", 5));
+    CHECK(eoc_view_hit(view, frame, 5, 5, &hit) == EOC_STALE_REVISION);
+    CHECK(eoc_document_set_chart_title(document, "\xff", 1) != EOC_OK);
+    OK(eoc_view_frame(view, &viewport, NULL, 0, &frame));
     OK(eoc_view_hit(view, frame, 5, 5, &hit));
     OK(eoc_engine_close(engine));
 }

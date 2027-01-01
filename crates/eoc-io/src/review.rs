@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
-use eoc_model::{CommentTarget, CommentThread, Model, Object, Revision, RevisionKind, TextFormat};
+use eoc_model::{
+    CommentTarget, CommentThread, Format, Model, Object, ObjectId, ParagraphFlow, Revision,
+    RevisionKind, StyleId, TextFormat,
+};
 
 use crate::{Error, Result};
 
@@ -51,53 +55,134 @@ fn discussions(model: &Model) -> Result<Vec<Discussion<'_>>> {
     Ok(all)
 }
 
-/// Changes of format that touch and belong together, whatever runs the file divides them into.
-fn joined(revisions: &[Revision]) -> Vec<Revision> {
-    let mut all: Vec<Revision> = Vec::new();
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Spot {
+    Text,
+    /// Text of this removal, counted within the paragraph.
+    Removed(usize),
+    Mark,
+}
+
+/// Text or a paragraph mark with the format it had before a change.
+#[derive(PartialEq, Eq)]
+struct Prior<'a> {
+    spot: Spot,
+    bytes: Range<usize>,
+    format: Format,
+    author: &'a str,
+    time: Option<i64>,
+}
+
+fn holds_text(revision: &Revision) -> bool {
+    !matches!(revision.kind, RevisionKind::Formatting { .. })
+}
+
+/// What the changes of format cover, whatever entries and runs they are divided into.
+fn priors(revisions: &[Revision]) -> Result<Vec<Prior<'_>>> {
+    let mut all: Vec<Prior<'_>> = Vec::new();
     for revision in revisions {
-        let RevisionKind::Formatting { previous } = &revision.kind else {
-            all.push(revision.clone());
+        let RevisionKind::Formatting {
+            previous,
+            removed,
+            mark,
+        } = &revision.kind
+        else {
             continue;
         };
-        let offset = match all.last() {
-            Some(last)
-                if matches!(last.kind, RevisionKind::Formatting { .. })
-                    && last.bytes.end == revision.bytes.start
-                    && last.author == revision.author
-                    && last.created_unix_ms == revision.created_unix_ms =>
-            {
-                last.bytes.len()
-            }
-            _ => {
-                all.push(Revision {
-                    bytes: revision.bytes.start..revision.bytes.start,
-                    kind: RevisionKind::Formatting {
-                        previous: Vec::new(),
-                    },
-                    ..revision.clone()
-                });
-                0
-            }
-        };
-        let Some(last) = all.last_mut() else { continue };
-        last.bytes.end = revision.bytes.end;
-        let RevisionKind::Formatting { previous: runs } = &mut last.kind else {
-            continue;
-        };
-        for run in previous {
-            let bytes = offset + run.bytes.start..offset + run.bytes.end;
-            match runs.last_mut() {
-                Some(last) if last.bytes.end == bytes.start && last.format == run.format => {
-                    last.bytes.end = bytes.end;
-                }
-                _ => runs.push(TextFormat {
+        let mut add = |spot, bytes: Range<usize>, format: &Format| {
+            if !bytes.is_empty() {
+                all.push(Prior {
+                    spot,
                     bytes,
-                    format: run.format.clone(),
-                }),
+                    format: format.clone(),
+                    author: &revision.author,
+                    time: revision.created_unix_ms,
+                });
             }
+        };
+        let mut spread = |spot, bytes: &Range<usize>, previous: &[TextFormat]| {
+            let mut at = bytes.start;
+            for run in previous {
+                let start = bytes.start + run.bytes.start;
+                add(spot, at..start, &Format::default());
+                at = bytes.start + run.bytes.end;
+                add(spot, start..at, &run.format);
+            }
+            add(spot, at..bytes.end, &Format::default());
+        };
+        spread(Spot::Text, &revision.bytes, previous);
+        for part in removed {
+            let mut holders = revisions.iter().filter(|r| r.kind.removed_text().is_some());
+            let index = holders.position(|r| r.id == part.revision);
+            let index = index.ok_or(Error::Unrepresentable)?;
+            spread(Spot::Removed(index), &part.bytes, &part.previous);
+        }
+        if let Some(format) = mark {
+            add(Spot::Mark, 0..1, format);
         }
     }
-    all
+    all.sort_by_key(|prior| (prior.spot, prior.bytes.start));
+    // Touching changes of one author become one entry with the time of the first.
+    for index in 1..all.len() {
+        let (before, after) = all.split_at_mut(index);
+        let (last, next) = (&before[index - 1], &mut after[0]);
+        if (last.spot, last.bytes.end, last.author) == (next.spot, next.bytes.start, next.author) {
+            next.time = last.time;
+        }
+    }
+    all.dedup_by(|next, last| {
+        let same = last.spot == next.spot
+            && last.bytes.end == next.bytes.start
+            && last.format == next.format
+            && last.author == next.author
+            && last.time == next.time;
+        if same {
+            last.bytes.end = next.bytes.end;
+        }
+        same
+    });
+    Ok(all)
+}
+
+fn style_key(model: &Model, style: Option<StyleId>) -> Result<Option<&str>> {
+    let Some(id) = style else { return Ok(None) };
+    Ok(model.named_style(id)?.map(|style| style.key.as_str()))
+}
+
+/// Lists get another name when they are written, so only what they look like counts.
+fn same_flow(left: &ParagraphFlow, right: &ParagraphFlow) -> bool {
+    let look = |flow: &ParagraphFlow| {
+        let list = flow.numbering.as_ref();
+        list.map(|n| (n.levels.clone(), n.level, n.restart))
+    };
+    let rest = |flow: &ParagraphFlow| ParagraphFlow {
+        numbering: None,
+        ..flow.clone()
+    };
+    look(left) == look(right) && rest(left) == rest(right)
+}
+
+fn same_kind(expected: &Model, a: &RevisionKind, actual: &Model, b: &RevisionKind) -> Result<bool> {
+    let (RevisionKind::Paragraph { previous: a }, RevisionKind::Paragraph { previous: b }) = (a, b)
+    else {
+        return Ok(a == b);
+    };
+    Ok(a.format == b.format
+        && same_flow(&a.flow, &b.flow)
+        && style_key(expected, a.style)? == style_key(actual, b.style)?)
+}
+
+/// Whether a paragraph with decided changes came back with the format that was decided.
+fn same_paragraph(expected: &Model, a: ObjectId, actual: &Model, b: ObjectId) -> Result<bool> {
+    let (left, right) = (
+        expected.paragraph_properties(a)?,
+        actual.paragraph_properties(b)?,
+    );
+    Ok(left.mark == right.mark
+        && same_flow(&left.flow, &right.flow)
+        && expected.paragraph_format(a)? == actual.paragraph_format(b)?
+        && style_key(expected, expected.object_style(a)?)?
+            == style_key(actual, actual.object_style(b)?)?)
 }
 
 pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
@@ -120,11 +205,13 @@ pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
         }
         let left = expected.revisions(a)?;
         let right = actual.revisions(b)?;
-        if left.is_empty() && right.is_empty() {
+        let decided = !expected.decided_revisions(a)?.is_empty();
+        if left.is_empty() && right.is_empty() && !decided {
             continue;
         }
         if expected.object(a)? != actual.object(b)?
             || expected.text_formats(a)? != actual.text_formats(b)?
+            || decided && !same_paragraph(expected, a, actual, b)?
         {
             eprintln!(
                 "stage=word_revision_verify paragraph={a:?} expected={} actual={}",
@@ -133,11 +220,14 @@ pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
             );
             return Err(Error::Unrepresentable);
         }
-        let (left, right) = (joined(left), joined(right));
-        let mut parts = right.iter();
-        for change in &left {
+        if priors(left)? != priors(right)? {
+            eprintln!("stage=word_revision_format paragraph={a:?}");
+            return Err(Error::Unrepresentable);
+        }
+        let mut parts = right.iter().filter(|r| holds_text(r));
+        for change in left.iter().filter(|r| holds_text(r)) {
             let found = parts.next().ok_or(Error::Unrepresentable)?;
-            if change.kind != found.kind
+            if !same_kind(expected, &change.kind, actual, &found.kind)?
                 || change.bytes != found.bytes
                 || change.author != found.author
                 || change.created_unix_ms != found.created_unix_ms

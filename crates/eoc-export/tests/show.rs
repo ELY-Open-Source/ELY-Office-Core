@@ -845,7 +845,7 @@ fn an_effect_that_cannot_be_played_does_not_stop_still_pages() {
     let mut fonts = fonts();
     let output = Output::new(&snap, &[animated], &mut fonts, &Options::default()).unwrap();
     assert!(pdf(&output).contains(&unicode("EOC")));
-    let named: Vec<_> = output.unread().map(|d| d.effect.as_deref()).collect();
+    let named: Vec<_> = output.unfinished().map(|d| d.effect.as_deref()).collect();
     assert_eq!(named, [Some("emph 27")]);
     assert!(matches!(
         Output::new(&snap, &[unread], &mut fonts, &Options::default()),
@@ -885,7 +885,7 @@ fn source_that_is_not_on_the_slide_stops_only_the_output_that_would_print_it() {
     let snap = snapshot(model);
     let mut fonts = fonts();
     let mut try_with = |page, options: &Options| {
-        Output::new(&snap, &[page], &mut fonts, options).map(|output| output.unread().count())
+        Output::new(&snap, &[page], &mut fonts, options).map(|output| output.unfinished().count())
     };
     let notes = Options {
         mode: Mode::Notes,

@@ -1,15 +1,7 @@
 //! Printed headers and footers of a worksheet.
 use std::num::NonZeroU32;
 
-use crate::{Format, Script};
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub enum Underline {
-    #[default]
-    None,
-    Single,
-    Double,
-}
+use crate::{Format, Script, Underline};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
 pub struct BannerStyle {

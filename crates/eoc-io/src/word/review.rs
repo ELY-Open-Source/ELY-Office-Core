@@ -11,7 +11,8 @@ use std::ops::Range;
 
 use eoc_model::{
     Comment, CommentId, CommentReply, CommentTarget, CommentThread, DiagnosticKind, Format,
-    Location, Model, ModelError, Object, ObjectId, Revision, RevisionId, RevisionKind, TextFormat,
+    Location, Model, ModelError, Object, ObjectId, PriorParagraph, RemovedFormat, Revision,
+    RevisionId, RevisionKind, StyleId, TextFormat,
 };
 use roxmltree::Node;
 
@@ -97,9 +98,18 @@ impl Ids {
 pub(super) struct Reader<'a> {
     comments: comments::Reader<'a>,
     moves: Option<changes::Moves>,
+    style: Option<StyleId>,
 }
 
 impl<'a> Reader<'a> {
+    /// The style is the one of paragraphs that name none.
+    pub(super) fn new(style: Option<StyleId>) -> Self {
+        Self {
+            style,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn read(
         &mut self,
         book: &Opc<'a>,
@@ -134,7 +144,8 @@ impl<'a> Reader<'a> {
         if p.descendants()
             .any(|n| changes::tracked(n, w) && xml::selected(n))
         {
-            let revisions = changes::read(book, p, segments, &mut self.moves, remaining)?;
+            let source = (&*model, self.style);
+            let revisions = changes::read(book, p, segments, source, &mut self.moves, remaining)?;
             model.record_revisions(id, revisions)?;
         }
         self.comments.read(book, p, segments, id, model, remaining)
