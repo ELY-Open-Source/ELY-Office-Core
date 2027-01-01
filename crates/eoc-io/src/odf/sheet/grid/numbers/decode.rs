@@ -375,7 +375,7 @@ fn canonical(node: Node<'_, '_>) -> Option<String> {
     Some(out)
 }
 
-pub(in crate::odf::sheet::grid) fn decode(node: Node<'_, '_>) -> Option<String> {
+pub(crate) fn decode(node: Node<'_, '_>) -> Option<String> {
     if node.range().len() > 65536 {
         return None;
     }

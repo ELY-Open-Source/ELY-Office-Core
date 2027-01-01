@@ -1,10 +1,15 @@
 //! ODF drawing frames containing a native table or a local chart subdocument.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use eoc_model::{CellKind, Model, Object, ObjectId, SheetPrintSettings, SlideRect, Table};
+use eoc_model::{
+    CellKind, DiagnosticKind, Location, Model, Object, ObjectId, SheetPrintSettings, SlideRect,
+    Table,
+};
 use roxmltree::Node;
 
 use super::{cm, geometry};
+use crate::chart::Notes;
 use crate::odf::{self, DRAW, OFFICE, STYLES, SVG, TABLE, XLINK, pages::attribute, picture, word};
 use crate::slides::structured::rebind;
 use crate::xml::{Edits, escape};
@@ -83,7 +88,7 @@ pub(in crate::odf) fn kind(frame: Node<'_, '_>, parts: &Parts) -> Result<bool> {
             native_table(source, parts, &mut remaining)?;
         } else {
             let path = package::content(parts, source)?;
-            charts::load(parts.text(&path)?, &mut remaining)?;
+            charts::load(parts.text(&path)?, &mut remaining, &Notes::default())?;
         }
         Ok(())
     };
@@ -103,15 +108,27 @@ pub(in crate::odf) fn read(
     let page = *model.slides().last().ok_or(Error::InvalidPackage)?;
     let rect = bounds(frame)?;
     let source = payload(frame)?;
+    let notes = Notes::default();
+    let mut part: Arc<str> = Arc::from("");
     let object = if source.has_tag_name((TABLE, "table")) {
         Object::Table(native_table(source, parts, remaining)?)
     } else {
         let path = package::content(parts, source)?;
-        let (table, old, chart) = charts::load(parts.text(&path)?, remaining)?;
+        let (table, old, chart) = charts::load(parts.text(&path)?, remaining, &notes)?;
         let data = model.insert(Object::Table(table))?;
+        part = path.into();
         Object::Chart(rebind(&chart, &BTreeMap::from([(old, data)]))?)
     };
-    Ok(model.insert_slide_structure(page, rect, object)?)
+    let id = model.insert_slide_structure(page, rect, object)?;
+    for bytes in notes.visible() {
+        let place = Location::Source {
+            part: part.clone(),
+            bytes,
+            object: Some(id),
+        };
+        model.report(DiagnosticKind::UnknownLayoutOption, place)?;
+    }
+    Ok(id)
 }
 
 fn plain(table: &Table) -> Result<()> {
@@ -175,7 +192,7 @@ fn create(
     let body = match after.object(id)? {
         Object::Table(table) => table_xml(table, None, writer)?,
         Object::Chart(chart) => {
-            let xml = charts::create(after, chart, odf::version(writer.root, writer.parts())?)?;
+            let xml = charts::create(after, id, chart, odf::version(writer.root, writer.parts())?)?;
             let href = package::insert(writer, None, xml)?;
             let body = format!(
                 r#"<draw:object xmlns:xlink="{XLINK}" xlink:type="simple" xlink:href="{href}" xlink:show="embed" xlink:actuate="onLoad"/>"#

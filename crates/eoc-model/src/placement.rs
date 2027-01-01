@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, Transaction};
+use crate::{
+    DiagnosticKind, Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, Transaction,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum WrapMode {
@@ -267,6 +269,24 @@ impl Model {
         byte: usize,
     ) -> Result<(), ModelError> {
         self.check_edit_target(EditTarget::Object(owner))?;
+        self.paragraph_properties(owner)?
+            .check_content(owner, &(byte..byte))
+    }
+
+    /// Other content that is kept but cannot be edited does not hold on to a picture beside it.
+    pub(super) fn check_anchor_removal(
+        &self,
+        owner: ObjectId,
+        byte: usize,
+    ) -> Result<(), ModelError> {
+        match self.check_edit_target(EditTarget::Object(owner)) {
+            Ok(())
+            | Err(ModelError::Restricted {
+                reason: DiagnosticKind::UnsupportedObject,
+                ..
+            }) => {}
+            Err(error) => return Err(error),
+        }
         self.paragraph_properties(owner)?
             .check_content(owner, &(byte..byte))
     }

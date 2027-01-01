@@ -144,7 +144,72 @@ impl<T: Clone + Eq> Regions<T> {
             }
             return Ok(());
         }
+        let (mut result, _) = self.without(&rows, &columns)?;
+        if let Some(value) = value {
+            result
+                .0
+                .try_reserve(1)
+                .map_err(|_| TableError::ResourceLimit)?;
+            result.0.push(Region {
+                rows,
+                columns,
+                value,
+                max_end: 0,
+            });
+        }
+        result.normalize();
+        *self = result;
+        Ok(())
+    }
+
+    /// Whether some region covers only a part of the area's rows.
+    pub(super) fn differ(&self, rows: &Range<u32>, columns: &Range<u32>) -> bool {
+        self.0.iter().any(|b| {
+            let (r, c) = (&b.rows, &b.columns);
+            r.start < rows.end
+                && rows.start < r.end
+                && c.start < columns.end
+                && columns.start < c.end
+                && (r.start > rows.start || r.end < rows.end)
+        })
+    }
+
+    pub(super) fn reorder(
+        &mut self,
+        rows: &Range<u32>,
+        columns: &Range<u32>,
+        place: impl Fn(Range<u32>) -> Vec<Range<u32>>,
+    ) -> Result<(), TableError> {
+        if !self.differ(rows, columns) {
+            return Ok(());
+        }
+        let (mut result, inside) = self.without(rows, columns)?;
+        for region in inside {
+            let placed = place(region.rows);
+            result
+                .0
+                .try_reserve(placed.len())
+                .map_err(|_| TableError::ResourceLimit)?;
+            result.0.extend(placed.into_iter().map(|rows| Region {
+                rows,
+                columns: region.columns.clone(),
+                value: region.value.clone(),
+                max_end: 0,
+            }));
+        }
+        result.normalize();
+        *self = result;
+        Ok(())
+    }
+
+    /// The regions outside the area, not yet normalized, and the parts inside it.
+    fn without(
+        &self,
+        rows: &Range<u32>,
+        columns: &Range<u32>,
+    ) -> Result<(Self, Vec<Region<T>>), TableError> {
         let mut result = Self(Vec::new());
+        let mut inside = Vec::new();
         result
             .0
             .try_reserve(self.0.len())
@@ -187,22 +252,17 @@ impl<T: Clone + Eq> Regions<T> {
                     });
                 }
             }
-        }
-        if let Some(value) = value {
-            result
-                .0
+            inside
                 .try_reserve(1)
                 .map_err(|_| TableError::ResourceLimit)?;
-            result.0.push(Region {
-                rows,
-                columns,
-                value,
+            inside.push(Region {
+                rows: top..bottom,
+                columns: left..right,
+                value: old.clone(),
                 max_end: 0,
             });
         }
-        result.normalize();
-        *self = result;
-        Ok(())
+        Ok((result, inside))
     }
 
     /// Blocks that meet the range, in no particular order.

@@ -1,5 +1,6 @@
 """T1: 100,000 filled cells on five sheets, 10,000 formulas, styles, a filter and two charts, as XLSX and ODS."""
 from gen import ods
+from gen.flow import WORDS
 from gen.kernel import book, cell, incremental, reads, run
 from gen.million import digest
 from gen.odf import meta, root, save
@@ -15,6 +16,7 @@ TITLES = ("模型结果", "订单金额")
 ORDER_HEADS = ("编号", "地区", "产品", "日期", "数量", "单价", "折扣", "金额")
 INPUT, RAISED = 3, 7
 AREA = "A1:H201"
+LONG_ROWS, FIELD, SCANNED = 5000, 90, 64 << 20
 
 
 def _content(key):
@@ -108,6 +110,29 @@ def _write_ods(archive, orders, models, notes, version, extended):
     save(archive, "spreadsheet", version, extended, parts, objects=[("Object 1", "chart"), ("Object 2", "chart")])
 
 
+def _split(name, rows, mark, texts, shown, more=None):
+    """Splits column B of the notes, and searches the same bytes alone, repeated to a fixed size."""
+    area = {"range": ["Notes", 0, 1, rows, 1], "delimiter": mark, **(more or {})}
+    target, expect = reads(shown)
+    joined = "".join(f"{text}\n" for text in texts)
+    copies = -(-SCANNED // len(joined.encode()))
+    stops = sum(joined.count(c) for c in (mark, '"', "\n")) * copies
+    return {f"split.{name}": run("split_text", {**area, **target, "to": cell("Notes!D1"), "cell": cell("Notes!D1")}, expect),
+            f"split.{name}.scan": run("scan_text", {**area, "bytes": SCANNED}, {"stops": stops})}
+
+
+def _splits(key, notes):
+    """One short code per row as stored in the file, and records of eight long fields, one of them quoted."""
+    rng = Rng(key, "split")
+    fields = ["".join(rng.pick(WORDS) for _ in range(FIELD // 2)) for _ in range(8)]
+    fields[3] = f"{fields[3]},{fields[4]}"
+    text = ",".join(f'"{f}"' if "," in f else f for f in fields)
+    (region, code), count = notes[-1][1].split("-"), len(notes)
+    return {**_split("short", count, "-", [n[1] for n in notes], {f"Notes!D{count}": region, f"Notes!E{count}": code}),
+            **_split("long", LONG_ROWS, ",", [text] * LONG_ROWS, {"Notes!D1": fields[0], f"Notes!G{LONG_ROWS}": fields[3],
+                                                                  f"Notes!K{LONG_ROWS}": fields[7]}, {"text": text})}
+
+
 def t1(path, key, *, open_document=False, version="1.4", extended=False):
     orders, models, notes = _content(key)
     with Zip(path) as archive:
@@ -177,4 +202,6 @@ def t1(path, key, *, open_document=False, version="1.4", extended=False):
                            {"visible_rows": len(kept)})
     target, expect = reads({"Orders!K2": orders[0][4], f"Orders!M{last}": orders[-1][6]})
     kernel["paste"] = run("paste", {**shown, **target, "range": ["Orders", 1, 4, ORDERS, 3], "to": cell("Orders!K2")}, expect)
+    if not open_document:
+        kernel |= _splits(key, notes)
     return {"facts": facts, "traces": traces, "kernel": kernel}

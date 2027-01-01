@@ -1,14 +1,15 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Axes, Axis, CellAddress, CellRange, Chart, ChartKind, ChartLook, LegendPosition, ObjectId,
-    Series,
+    Axes, Axis, CellAddress, CellRange, Chart, ChartKind, ChartLook, DataLabels, LabelLook,
+    LegendPosition, ObjectId, PointLabel, PointLook, Series, Stacking,
 };
 use roxmltree::Node;
 
+use super::look::{self, Look};
 use super::styles::{Properties, Styles};
 use super::{CHART, Plot, cache, required, single};
-use crate::chart::parse_reference;
+use crate::chart::{Notes, parse_reference};
 use crate::odf::{OFFICE, TABLE, TEXT, XLINK, read_text};
 use crate::xml::parse;
 use crate::{Error, MAX_EXPANDED_BYTES, OdfVersion, Result};
@@ -51,6 +52,7 @@ fn legend(parent: Node<'_, '_>) -> Result<Option<LegendPosition>> {
         Some("end") => LegendPosition::Right,
         Some("top") => LegendPosition::Top,
         Some("bottom") => LegendPosition::Bottom,
+        Some("top-end") => LegendPosition::TopRight,
         _ => return Err(Error::Unsupported),
     }))
 }
@@ -129,6 +131,7 @@ impl<'a> AxisBindings<'a> {
         styles: &Styles<'a>,
         horizontal: bool,
         budget: &mut usize,
+        notes: &Notes,
     ) -> Result<Self> {
         let mut bindings = Self::default();
         let mut counts = [0usize; 2];
@@ -151,18 +154,35 @@ impl<'a> AxisBindings<'a> {
                 return Err(Error::InvalidXml);
             }
             let style = styles.get(node, Properties::default())?;
+            let (own, mut missing) = styles.look(node)?;
+            let mut settings = look::axis(&own, index == 1, &mut missing);
+            for grid in node.children().filter(|n| n.has_tag_name((CHART, "grid"))) {
+                let (own, lost) = styles.look(grid)?;
+                missing |= lost;
+                let line = look::line(&own, &mut missing).unwrap_or_default();
+                match grid.attribute((CHART, "class")) {
+                    None | Some("major") => settings.major_grid = Some(line),
+                    Some("minor") => settings.minor_grid = Some(line),
+                    _ => return Err(Error::InvalidXml),
+                }
+            }
+            if let Some(title) = single(node, CHART, "title")? {
+                let (own, lost) = styles.look(title)?;
+                missing |= lost;
+                settings.title = look::title(&own, &mut missing);
+            }
+            if missing {
+                notes.add(node.range());
+            }
             let axis = Axis {
                 title: title(node, budget)?,
                 hidden: style.visible == Some(false),
                 reversed: style.reversed.unwrap_or_default(),
+                look: Box::new(settings),
             };
             if !x {
                 bindings.look.gap_width[index] = style.gap;
-                bindings.look.gridlines[index] = node.children().any(|n| {
-                    n.has_tag_name((CHART, "grid"))
-                        && n.attribute((CHART, "class"))
-                            .is_none_or(|class| class == "major")
-                });
+                bindings.look.overlap[index] = look::overlap(&own);
             }
             if x != horizontal {
                 bindings.axes[index].x = axis;
@@ -190,18 +210,113 @@ impl<'a> AxisBindings<'a> {
     }
 }
 
-fn series_style<'a>(
-    series: &mut Series,
-    node: Node<'a, '_>,
-    styles: &Styles<'a>,
-    plot: Properties<'a>,
-) -> Result<()> {
-    let style = styles.get(node, plot)?;
-    if style.visible == Some(false) {
+/// The plot area as the outer level of every series.
+#[derive(Clone, Copy)]
+struct Outer<'a, 'l> {
+    styles: &'l Styles<'a>,
+    properties: Properties<'a>,
+    look: &'l Look,
+    notes: &'l Notes,
+}
+
+fn accumulates(style: Properties<'_>) -> bool {
+    style.stacked == Some(true) || style.percentage == Some(true)
+}
+
+/// Settings of a label element replace those of the element around it.
+fn cover(look: &mut Look, inner: Look) {
+    look.extend(inner);
+}
+
+fn data_point<'a>(
+    point: Node<'a, '_>,
+    labels: Properties<'a>,
+    series: &Series,
+    outer: Outer<'a, '_>,
+) -> Result<PointLook> {
+    let styles = outer.styles;
+    chart_children(point, &["data-label"])?;
+    let props = styles.get(point, labels)?;
+    if props.visible == Some(false) || accumulates(styles.get(point, Properties::default())?) {
         return Err(Error::Unsupported);
     }
+    let (mut own, mut missing) = styles.look(point)?;
+    let marked = matches!(
+        series.kind,
+        ChartKind::Line | ChartKind::Scatter | ChartKind::Area
+    );
+    let mut item = PointLook {
+        shape: look::shape(&own, &mut missing),
+        explosion: look::count(&own, "pie-offset")
+            .filter(|&n| n != 0 || series.look.explosion.is_some()),
+        ..PointLook::default()
+    };
+    if marked {
+        item.marker = look::marker(&own, &mut missing);
+    }
+    let mut shown = props.labels();
+    let mut text = None;
+    let mut shape = Default::default();
+    if let Some(label) = single(point, CHART, "data-label")? {
+        shown = styles.get(label, props)?.labels();
+        let (inner, lost) = styles.look(label)?;
+        missing |= lost;
+        shape = look::shape(&inner, &mut missing);
+        cover(&mut own, inner);
+        text = single(label, TEXT, "p")?
+            .map(|p| read_text(p, MAX_EXPANDED_BYTES))
+            .transpose()?;
+    }
+    let mut settings = look::labels(&own, shown, &mut missing);
+    settings.shape = shape;
+    let none = DataLabels::default();
+    let deleted = shown == none && text.is_none();
+    if deleted {
+        settings = LabelLook::default();
+    }
+    if shown != series.labels || settings != LabelLook::default() || text.is_some() {
+        item.label = Some(PointLabel {
+            deleted,
+            shown,
+            look: settings,
+            text,
+        });
+    }
+    if missing {
+        outer.notes.add(point.range());
+    }
+    Ok(item)
+}
+
+/// Runs of formatted points longer than this belong to no chart that can be read.
+const POINTS: u32 = 65_536;
+
+fn series_style<'a>(series: &mut Series, node: Node<'a, '_>, outer: Outer<'a, '_>) -> Result<()> {
+    let styles = outer.styles;
+    let style = styles.get(node, outer.properties)?;
+    if style.visible == Some(false) || accumulates(styles.get(node, Properties::default())?) {
+        return Err(Error::Unsupported);
+    }
+    let (mut own, mut missing) = styles.look(node)?;
+    look::inherit(&mut own, outer.look);
+    series.look.shape = look::shape(&own, &mut missing);
+    series.look.explosion = look::count(&own, "pie-offset").filter(|&n| n != 0);
+    if matches!(series.kind, ChartKind::Line | ChartKind::Scatter) {
+        series.look.smooth = look::smooth(&own, &mut missing);
+    }
+    if matches!(
+        series.kind,
+        ChartKind::Line | ChartKind::Scatter | ChartKind::Area
+    ) {
+        series.look.marker = look::marker(&own, &mut missing);
+    }
+    let mut shape = Default::default();
     let labels = if let Some(label) = single(node, CHART, "data-label")? {
         chart_children(label, &[])?;
+        let (inner, lost) = styles.look(label)?;
+        missing |= lost;
+        shape = look::shape(&inner, &mut missing);
+        cover(&mut own, inner);
         styles.get(label, style)?
     } else {
         style
@@ -210,8 +325,17 @@ fn series_style<'a>(
         return Err(Error::Unsupported);
     }
     series.labels = labels.labels();
+    series.look.labels = look::labels(&own, series.labels, &mut missing);
+    series.look.labels.shape = shape;
     let regression = if let Some(curve) = single(node, CHART, "regression-curve")? {
         chart_children(curve, &[])?;
+        if accumulates(styles.get(curve, Properties::default())?) {
+            return Err(Error::Unsupported);
+        }
+        let (inner, lost) = styles.look(curve)?;
+        missing |= lost;
+        series.look.trend_line = look::line(&inner, &mut missing);
+        series.look.trend_name = look::trend_name(&inner);
         styles.get(curve, style)?
     } else {
         style
@@ -220,6 +344,10 @@ fn series_style<'a>(
         return Err(Error::Unsupported);
     }
     series.trendline = regression.trend()?;
+    if series.trendline.is_none() {
+        series.look.trend_line = None;
+        series.look.trend_name = None;
+    }
     let mut points = 0u32;
     let count = series.values.row_count.max(series.values.column_count);
     for point in node
@@ -231,15 +359,22 @@ fn series_style<'a>(
             .unwrap_or("1")
             .parse::<u32>()
             .map_err(|_| Error::InvalidXml)?;
+        let first = points;
         points = points.checked_add(repeat).ok_or(Error::Limit)?;
         if repeat == 0 || points > count {
             return Err(Error::InvalidRange);
         }
-        chart_children(point, &[])?;
-        let props = styles.get(point, labels)?;
-        if props.visible == Some(false) || props.labels() != series.labels {
-            return Err(Error::Unsupported);
+        let item = data_point(point, labels, series, outer)?;
+        if item != PointLook::default() {
+            if points > POINTS {
+                return Err(Error::Unsupported);
+            }
+            let run = (first..points).map(|at| (at, item.clone()));
+            series.look.points.extend(run);
         }
+    }
+    if missing {
+        outer.notes.add(node.range());
     }
     Ok(())
 }
@@ -248,8 +383,7 @@ fn series<'a>(
     plot: Node<'a, '_>,
     source: &Source<'_>,
     axes: &AxisBindings<'_>,
-    styles: &Styles<'a>,
-    style: Properties<'a>,
+    outer: Outer<'a, '_>,
     default: ChartKind,
 ) -> Result<Vec<Series>> {
     let mut result = Vec::new();
@@ -263,7 +397,7 @@ fn series<'a>(
             node,
             &["domain", "regression-curve", "data-point", "data-label"],
         )?;
-        let class = kind(node, style.vertical.unwrap_or_default())?.unwrap_or(default);
+        let class = kind(node, outer.properties.vertical.unwrap_or_default())?.unwrap_or(default);
         let reference = node
             .attribute((CHART, "values-cell-range-address"))
             .ok_or(Error::Unsupported)?;
@@ -290,7 +424,7 @@ fn series<'a>(
                 .checked_sub(u64::from(range.row_count.max(range.column_count)))
                 .ok_or(Error::Limit)?;
         }
-        series_style(&mut item, node, styles, style)?;
+        series_style(&mut item, node, outer)?;
         result.push(item);
     }
     Ok(result)
@@ -298,8 +432,13 @@ fn series<'a>(
 
 /// Read an ODF chart content.xml, binding references only to the supplied tables.
 pub fn read_odf(xml: &str, sheets: &[(ObjectId, &str)]) -> Result<Chart> {
+    read_noted(xml, sheets, &Notes::default())
+}
+
+/// Like `read_odf`, and the notes say which elements lack some of their settings.
+pub(crate) fn read_noted(xml: &str, sheets: &[(ObjectId, &str)], notes: &Notes) -> Result<Chart> {
     let tree = parse(xml)?;
-    read_source(&tree, sheets, true)
+    read_source(&tree, sheets, true, notes)
 }
 
 pub(super) fn version(root: Node<'_, '_>) -> Result<OdfVersion> {
@@ -319,6 +458,7 @@ pub(super) fn read_source(
     tree: &roxmltree::Document<'_>,
     sheets: &[(ObjectId, &str)],
     cached_names: bool,
+    notes: &Notes,
 ) -> Result<Chart> {
     let root = tree.root_element();
     let version = version(root)?;
@@ -374,24 +514,97 @@ pub(super) fn read_source(
     let horizontal = style.vertical.unwrap_or_default();
     let default = kind(node, horizontal)?.ok_or(Error::InvalidXml)?;
     let mut budget = MAX_EXPANDED_BYTES;
-    let axes = AxisBindings::read(plot, &source, &styles, horizontal, &mut budget)?;
-    let series = series(plot, &source, &axes, &styles, style, default)?;
-    let mut look = axes.look;
-    for (secondary, gap) in [false, true].into_iter().zip(&mut look.gap_width) {
-        let bars = |s: &Series| {
-            s.secondary == secondary && matches!(s.kind, ChartKind::Column | ChartKind::Bar)
-        };
-        *gap = gap.filter(|_| series.iter().any(bars));
+    let axes = AxisBindings::read(plot, &source, &styles, horizontal, &mut budget, notes)?;
+    let (area, mut missing) = styles.look(plot)?;
+    let outer = Outer {
+        styles: &styles,
+        properties: style,
+        look: &area,
+        notes,
+    };
+    let mut series = series(plot, &source, &axes, outer, default)?;
+    let stack = match (style.stacked, style.percentage) {
+        (_, Some(true)) => Stacking::Percent,
+        (Some(true), _) => Stacking::Stacked,
+        _ => Stacking::None,
+    };
+    let connected = look::flag(&area, "lines") == Some(true);
+    for item in &mut series {
+        if item.kind.stacks() {
+            item.stacking = stack;
+        }
+        item.look.connected = connected && item.kind == ChartKind::Scatter;
     }
-    let [primary, secondary] = axes.axes;
+    let mut settings = axes.look;
+    let bars = |s: &Series| matches!(s.kind, ChartKind::Column | ChartKind::Bar);
+    for (slot, secondary) in [false, true].into_iter().enumerate() {
+        let mut own = series
+            .iter()
+            .filter(|s| s.secondary == secondary && bars(s));
+        let usual = own
+            .next()
+            .map(|s| if s.stacking == Stacking::None { 0 } else { 100 });
+        settings.gap_width[slot] = settings.gap_width[slot].filter(|_| usual.is_some());
+        settings.overlap[slot] = settings.overlap[slot].filter(|&n| usual.is_some_and(|v| v != n));
+    }
+    settings.blanks = look::blanks(&area, default, &mut missing);
+    settings.plot_hidden = look::flag(&area, "include-hidden-cells").unwrap_or(true);
+    let round = |s: &Series| matches!(s.kind, ChartKind::Pie | ChartKind::Doughnut);
+    let [mut primary, mut secondary] = axes.axes;
+    if series.iter().all(round) {
+        settings.first_angle = look::first_angle(&area);
+        // Axes that a round chart keeps for later say nothing about it.
+        for axis in [&mut primary, &mut secondary] {
+            *axis.x.look = Default::default();
+            *axis.y.look = Default::default();
+        }
+    }
+    if series.iter().any(|s| s.kind == ChartKind::Doughnut) {
+        let size = look::count(&area, "hole-size").and_then(|n| u8::try_from(n).ok());
+        settings.hole_size = size.filter(|n| (1..=90).contains(n));
+    }
+    let mut part = |parent, tag| -> Result<Option<Look>> {
+        let Some(node) = single(parent, CHART, tag)? else {
+            return Ok(None);
+        };
+        let (own, lost) = styles.look(node)?;
+        missing |= lost;
+        Ok(Some(own))
+    };
+    let [heading, key, wall] = [
+        part(node, "title")?,
+        part(node, "legend")?,
+        part(plot, "wall")?,
+    ];
+    let (whole, lost) = styles.look(node)?;
+    missing |= lost;
+    settings.area = look::shape(&whole, &mut missing);
+    settings.text = look::text(&whole);
+    if let Some(own) = heading {
+        settings.title = look::title(&own, &mut missing);
+    }
+    if let Some(own) = key {
+        settings.legend.shape = look::shape(&own, &mut missing);
+        settings.legend.text = look::text(&own);
+    }
+    if let Some(own) = wall {
+        settings.plot = look::shape(&own, &mut missing);
+    }
+    if missing {
+        notes.add(node.range());
+    }
     let mut chart = Chart {
         title: title(node, &mut budget)?,
         series,
         primary,
         secondary,
         legend: legend(node)?,
-        look,
+        look: Box::new(settings),
     };
+    if look::stacking(&chart) != Some(stack) {
+        // How several kinds share one stack is not defined.
+        return Err(Error::Unsupported);
+    }
     let actual = Plot::from_chart(&chart, version, Error::Unsupported)?;
     if actual.horizontal != horizontal {
         return Err(Error::Unsupported);

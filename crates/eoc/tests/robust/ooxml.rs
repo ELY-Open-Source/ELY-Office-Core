@@ -314,7 +314,25 @@ fn column(index: usize) -> char {
     char::from(b'A' + index as u8)
 }
 
-fn sheet(rng: &mut Rng, ns: &Names, expect: &mut Vec<String>) -> String {
+/// Rules and sparklines that read any sheet of the workbook, also one that follows.
+fn annotations(rng: &mut Rng, count: usize) -> String {
+    let mut out = String::new();
+    if rng.one_in(4) {
+        out.push_str(&format!(
+            r#"<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="J8"><formula1>S{}!$A$1:$A$4</formula1></dataValidation></dataValidations>"#,
+            1 + rng.below(count)
+        ));
+    }
+    if rng.one_in(4) {
+        out.push_str(&format!(
+            r#"<extLst xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><ext uri="{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}"><x14:sparklineGroups><x14:sparklineGroup markers="1"><x14:colorSeries rgb="FF010203"/><x14:sparklines><x14:sparkline><xm:f>S{}!$A2:C2</xm:f><xm:sqref>K2</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>"#,
+            1 + rng.below(count)
+        ));
+    }
+    out
+}
+
+fn sheet(rng: &mut Rng, ns: &Names, count: usize, expect: &mut Vec<String>) -> String {
     let mut rows = String::new();
     let mut row = 0;
     for _ in 0..rng.below(8) {
@@ -359,10 +377,16 @@ fn sheet(rng: &mut Rng, ns: &Names, expect: &mut Vec<String>) -> String {
     } else {
         String::new()
     };
+    let extra = annotations(rng, count);
     format!(
-        r#"<worksheet xmlns="{}" xmlns:r="{}"><sheetData>{rows}</sheetData>{merge}</worksheet>"#,
+        r#"<worksheet xmlns="{}" xmlns:r="{}"><sheetData>{rows}</sheetData>{merge}{extra}</worksheet>"#,
         ns.main, ns.rel
     )
+}
+
+/// Damaged workbooks repeat a name. Only the first sheet keeps it, and the document is read-only.
+pub fn title(rng: &mut Rng, n: usize) -> usize {
+    if rng.one_in(16) { 1 } else { n }
 }
 
 pub fn workbook(rng: &mut Rng, kind: Kind) -> Case {
@@ -385,13 +409,14 @@ pub fn workbook(rng: &mut Rng, kind: Kind) -> Case {
     ];
     for n in 1..=count {
         sheets.push_str(&format!(
-            r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#
+            r#"<sheet name="S{}" sheetId="{n}" r:id="rId{n}"/>"#,
+            title(rng, n)
         ));
         links.push((format!("rId{n}"), format!("worksheets/sheet{n}.xml")));
         items.push((
             format!("xl/worksheets/sheet{n}.xml"),
             mime("spreadsheetml", "worksheet"),
-            sheet(rng, &ns, &mut expect).into_bytes(),
+            sheet(rng, &ns, count, &mut expect).into_bytes(),
         ));
     }
     let names = if rng.one_in(3) {

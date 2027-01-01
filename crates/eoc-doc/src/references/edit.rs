@@ -290,7 +290,7 @@ pub(super) fn apply(
     if prepared.is_empty() {
         return Ok(document.checked_snapshot(snapshot.version())?);
     }
-    Ok(document.edit(snapshot.version(), |tx| {
+    Ok(document.edit_generated(snapshot.version(), |tx| {
         write(tx, &prepared, &BTreeMap::new()).map(drop)
     })?)
 }

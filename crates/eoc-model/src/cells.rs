@@ -45,6 +45,11 @@ fn rank(rows: u64, bit: u32) -> usize {
     (rows & ((1 << bit) - 1)).count_ones() as usize
 }
 
+/// The bits that lie in the rows, for the block that starts at the first row.
+pub fn block_window(first_row: u32, rows: &Range<u32>) -> u64 {
+    window(first_row / BLOCK_ROWS, rows)
+}
+
 /// The bits of a block's mask that lie in the rows.
 pub(crate) fn window(block: u32, rows: &Range<u32>) -> u64 {
     let base = block * BLOCK_ROWS;

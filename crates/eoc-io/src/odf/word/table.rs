@@ -19,6 +19,13 @@ const ROW_REPEAT: &str = "number-rows-repeated";
 const COL_SPAN: &str = "number-columns-spanned";
 const ROW_SPAN: &str = "number-rows-spanned";
 const SIDES: [&str; 4] = ["border-top", "border-right", "border-bottom", "border-left"];
+const PADDING: [&str; 4] = [
+    "padding-top",
+    "padding-right",
+    "padding-bottom",
+    "padding-left",
+];
+const MARGINS: [&str; 4] = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
 const LEVELS: usize = 16;
 
 fn charge(remaining: &mut usize, size: usize, count: usize) -> Result<()> {
@@ -46,17 +53,29 @@ fn version(root: Node<'_, '_>) -> Result<bool> {
     }
 }
 
+/// Row, column and the script-specific fonts of one cell's text.
+pub(in crate::odf) type CellFonts<'f> = ((u32, u32), text::WordFontRanges<'f>);
+
 pub(in crate::odf) fn read(
     node: Node<'_, '_>,
     styles: Option<Node<'_, '_>>,
     remaining: &mut usize,
 ) -> Result<Table> {
+    Ok(read_with_fonts(node, styles, None, remaining)?.0)
+}
+
+pub(in crate::odf) fn read_with_fonts<'f>(
+    node: Node<'_, '_>,
+    styles: Option<Node<'_, '_>>,
+    fonts: Option<&text::Fonts<'f, '_>>,
+    remaining: &mut usize,
+) -> Result<(Table, Vec<CellFonts<'f>>)> {
     let root = node.document().root_element();
     let catalog = styles::Catalog::new(root, styles)?;
     let mut budget = (*remaining).min(MAX_EXPANDED_BYTES);
     let available = budget;
     charge(&mut budget, size_of::<Object>(), 1)?;
-    let table = read::decode(node, &catalog, &mut budget, LEVELS)?;
+    let result = read::decode(node, &catalog, fonts, &mut budget, LEVELS)?;
     *remaining -= available - budget;
-    Ok(table)
+    Ok(result)
 }

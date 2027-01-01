@@ -22,6 +22,7 @@ mod probe;
 pub mod recovery;
 mod repair;
 mod review;
+mod settle;
 mod sheet;
 mod signature;
 mod slides;
@@ -179,7 +180,7 @@ pub struct Package {
     protection: Option<std::sync::Arc<encryption::Protection>>,
     imported: Option<legacy::Import>,
     source_cursor: std::sync::Mutex<()>,
-    embedded_chart: Option<ObjectId>,
+    embedded_chart: Option<chart::EmbeddedChart>,
     grafts: std::sync::Mutex<Vec<graft::Graft>>,
     show_settings: Result<std::collections::BTreeMap<usize, eoc_model::SlideSettings>>,
     body: Progress,
@@ -238,7 +239,8 @@ fn same_references(
 fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
     let mut actual = Model::default();
     let mut remaining = MAX_EXPANDED_BYTES;
-    if out.contains("mimetype") {
+    let odf = out.contains("mimetype");
+    if odf {
         odf::read_range(
             out,
             DocumentApp::Doc,
@@ -262,13 +264,20 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
             && matches!(drawing.shape, eoc_model::Shape::Picture(_))
         {
             let default = eoc_model::PictureLayout::for_drawing(drawing);
+            let layout = expected.picture_layout(old)?.unwrap_or(&default);
+            let actual_anchor = actual.picture_anchor(new)?;
+            // An ODF frame that belongs to the whole paragraph stays at its start while the text changes.
+            let whole = odf
+                && layout.wrap != eoc_model::WrapMode::Inline
+                && layout.horizontal != eoc_model::HorizontalOrigin::Character
+                && actual_anchor.is_some_and(|(_, at)| at == 0);
             let expected_anchor = expected
                 .picture_anchor(old)?
                 .map(|(id, at)| {
                     mapped
                         .get(&id)
                         .copied()
-                        .map(|owner| (owner, at))
+                        .map(|owner| (owner, if whole { 0 } else { at }))
                         .ok_or(Error::Unrepresentable)
                 })
                 .transpose()?;
@@ -276,9 +285,8 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
             if expected
                 .picture_layer(old)?
                 .is_some_and(|layer| Some(layer) != actual_layer)
-                || actual.picture_layout(new)?.unwrap_or(&default)
-                    != expected.picture_layout(old)?.unwrap_or(&default)
-                || actual.picture_anchor(new)? != expected_anchor
+                || actual.picture_layout(new)?.unwrap_or(&default) != layout
+                || actual_anchor != expected_anchor
                 || actual.drawing_style(new)? != expected.drawing_style(old)?
                 || expected.object(old)? != actual.object(new)?
             {
@@ -435,7 +443,7 @@ impl Package {
                 }
             }
             if (self.input.app() != DocumentApp::Doc || self.parts.contains("mimetype"))
-                && (after.picture_layer(id)?.is_some() || after.picture_anchor(id)?.is_some())
+                && (after.picture_layer(id)?.is_some() || !self.keeps_anchor(after, id)?)
                 || self.input.app() != DocumentApp::Show
                     && after.drawing_style(id)?.is_some_and(|s| {
                         self.input.app() != DocumentApp::Doc
@@ -477,6 +485,21 @@ impl Package {
             }
         }
         Ok(())
+    }
+
+    // An ODF frame stays where the source has it, so only text edits may move its picture.
+    fn keeps_anchor(&self, after: &Model, id: ObjectId) -> Result<bool> {
+        let Some((owner, at)) = after.picture_anchor(id)? else {
+            return Ok(true);
+        };
+        let before = self.base.model();
+        if self.input.app() != DocumentApp::Doc || before.object(id).is_err() {
+            return Ok(false);
+        }
+        let Some((old, byte)) = before.picture_anchor(id)? else {
+            return Ok(false);
+        };
+        Ok(old == owner && (byte == at || before.object(owner)? != after.object(owner)?))
     }
 
     fn output(&self, snapshot: &Snapshot) -> Result<Parts> {
@@ -522,7 +545,9 @@ impl Package {
                             })?;
                     }
                     sheet::cache::write(&mut out, before, snapshot, after.order())
-                        .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?
+                        .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?;
+                    sheet::drawings::charts(source, &self.base, snapshot, &mut out)
+                        .inspect_err(|code| eprintln!("stage=worksheet_charts code={code:?}"))?
                 }
                 Input::Document(format @ FileFormat::Ods(_))
                 | Input::Template(format @ FileFormat::Ods(_))

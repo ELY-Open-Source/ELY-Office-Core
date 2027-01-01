@@ -1,9 +1,25 @@
-use eoc_model::{CellRange, Model};
+use std::collections::BTreeMap;
+
+use eoc_model::CellRange;
 use eoc_table::formula::{self, Endpoint, ExpressionKind, Target};
 use roxmltree::Node;
 
 use super::OF;
 use crate::{Error, Result};
+
+/// The sheet titles of the document. A base cell may name a sheet that is not loaded yet.
+#[derive(Default)]
+pub(in crate::odf::sheet::rules) struct Titles<'a>(BTreeMap<String, &'a str>);
+
+impl<'a> Titles<'a> {
+    pub(in crate::odf::sheet::rules) fn new(names: impl Iterator<Item = &'a str>) -> Self {
+        let mut titles = Self::default();
+        for name in names.filter(|name| !name.is_empty()) {
+            titles.0.entry(name.to_uppercase()).or_insert(name);
+        }
+        titles
+    }
+}
 
 // ODF Part 3 §§19.468, 19.590. Missing "$" markers on the base do not make it relative.
 pub(super) struct Base(Option<(i64, i64)>);
@@ -13,7 +29,7 @@ impl Base {
         node: Node<'_, '_>,
         ns: &str,
         range: CellRange,
-        model: &Model,
+        titles: &Titles<'_>,
     ) -> Result<Self> {
         let Some(raw) = node.attribute((ns, "base-cell-address")) else {
             return Ok(Self(None));
@@ -23,9 +39,11 @@ impl Base {
         if point.contains(':') {
             return Err(Error::Unrepresentable);
         }
-        let id = model.sheet_by_name(&sheet).ok_or(Error::Unrepresentable)?;
-        let name = &model.sheet(id).ok_or(Error::Unrepresentable)?.name;
-        let cell = crate::chart::parse_reference(raw, &[(id, name.as_str())], true)
+        let title = titles
+            .0
+            .get(&sheet.to_uppercase())
+            .ok_or(Error::Unrepresentable)?;
+        let cell = crate::chart::parse_reference(raw, &[(range.table, title)], true)
             .map_err(|_| Error::Unrepresentable)?;
         Ok(Self(Some((
             i64::from(range.first_row) - i64::from(cell.first_row),

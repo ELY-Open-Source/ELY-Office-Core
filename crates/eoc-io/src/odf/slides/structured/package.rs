@@ -216,7 +216,7 @@ impl picture::Changes {
             {
                 return Err(Error::Unrepresentable);
             }
-            chart::local::open(xml)?;
+            chart::local::open(xml, None, &chart::Notes::default())?;
         }
         for (target, origin) in &self.copied_charts {
             if !self.charts.contains_key(&format!("{target}{CONTENT}")) {

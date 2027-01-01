@@ -313,7 +313,7 @@ fn only_supported_error_codes_are_written_as_ordinary_errors() -> Result<()> {
 }
 
 #[test]
-fn protected_error_cache_is_readable_but_blocks_the_whole_update() -> Result<()> {
+fn a_locked_formula_refuses_typing_but_its_cache_follows_a_calculation() -> Result<()> {
     let cells = "<c><f>1</f></c><c t='e'><f>1/0</f><v>#DIV/0!</v></c>";
     let mut parts = workbook(Conformance::Strict, cells, "")?;
     let sheet = parts.text(SHEET)?.replace(
@@ -324,7 +324,7 @@ fn protected_error_cache_is_readable_but_blocks_the_whole_update() -> Result<()>
         ),
     );
     parts.set(SHEET, sheet)?;
-    let (_, doc) = Package::open(&parts.encode()?)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
     let before = doc.snapshot()?;
     let table = before.model().order()[0];
     let at = |column| CellAddress {
@@ -335,23 +335,41 @@ fn protected_error_cache_is_readable_but_blocks_the_whole_update() -> Result<()>
     let cached = CalculatedValue::Error("#DIV/0!".into());
     assert_eq!(before.model().formula_cache(at(1)), Some(&cached));
     assert_eq!(before.model().cell_capability(at(1))?, Capability::ReadOnly);
-    let updates = [(0, cached), (1, CalculatedValue::Error("#N/A".into()))];
+    let typed = doc.edit(before.version(), |tx| {
+        let value = eoc_model::CellValue::Number(5.0);
+        eoc_table::edit::set_value(tx, at(1), value)
+    });
     assert_eq!(
-        publish(&doc, updates, None).err(),
-        Some(Error::Model(ModelError::Restricted {
+        typed.err(),
+        Some(ModelError::Restricted {
             object: Some(table),
             level: Capability::ReadOnly,
             reason: DiagnosticKind::ProtectedRegion,
-        }))
+        })
     );
     let after = doc.snapshot()?;
     assert_eq!(after.version(), before.version());
-    assert_eq!(after.result(at(0)), None);
-    assert_eq!(after.result(at(1)), None);
     assert!(!doc.needs_write(&after)?);
     let error = CalculatedValue::Error("#N/A".into());
-    let changed = publish(&doc, [(0, error.clone())], None)?;
-    assert_eq!(changed.result(at(0)), Some(&error));
+    let changed = publish(&doc, [(0, cached.clone()), (1, error.clone())], None)?;
+    assert_eq!(changed.result(at(1)), Some(&error));
+    assert_eq!(
+        changed.model().cell_capability(at(1))?,
+        Capability::ReadOnly
+    );
+    let (_, reopened) = Package::open(&package.encode(&changed)?)?;
+    let saved = reopened.snapshot()?;
+    let table = saved.model().order()[0];
+    for (column, expected) in [cached, error].iter().enumerate() {
+        let cell = CellAddress {
+            table,
+            row: 0,
+            column: column as u32,
+        };
+        assert_eq!(saved.model().formula_cache(cell), Some(expected));
+        let locked = saved.model().cell_capability(cell)? == Capability::ReadOnly;
+        assert_eq!(locked, column == 1);
+    }
     Ok(())
 }
 

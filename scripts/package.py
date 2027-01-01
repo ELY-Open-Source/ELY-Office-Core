@@ -11,12 +11,14 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import time
 import tomllib
 import zipfile
+from functools import partial
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -314,13 +316,44 @@ def pack(folder, stamp, output):
     return archive
 
 
+def place_members(members, work):
+    """Write (name, kind, executable, open) members below work, or nothing when one of them is refused."""
+    planned = {}
+    for name, kind, executable, content in members:
+        path = PurePosixPath(name)
+        if kind not in ("file", "folder"):
+            raise ValueError(("kind", name))
+        if path.is_absolute() or not path.parts or ".." in path.parts or re.search(r"[\\:\0]", name):
+            raise ValueError(("name", name))
+        if kind == "file":
+            if path in planned:
+                raise ValueError(("twice", name))
+            planned[path] = executable, content
+    for path, (executable, content) in planned.items():
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with content() as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        target.chmod(0o755 if executable else 0o644)
+
+
+def zip_kind(item):
+    # Archives made on Windows carry no file type.
+    kind = stat.S_IFMT(item.external_attr >> 16)
+    if item.is_dir():
+        return "folder" if kind in (0, stat.S_IFDIR) else "other"
+    return "file" if kind in (0, stat.S_IFREG) else "other"
+
+
 def extract(archive, work):
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as package:
-            package.extractall(work)
+            place_members([(item.orig_filename, zip_kind(item), item.external_attr >> 16 & 0o100, partial(package.open, item))
+                           for item in package.infolist()], work)
     else:
         with tarfile.open(archive) as package:
-            package.extractall(work, filter="data")
+            place_members([(item.name, "file" if item.isfile() else "folder" if item.isdir() else "other",
+                            item.mode & 0o100, partial(package.extractfile, item)) for item in package], work)
     folder, = work.iterdir()
     listed = dict(reversed(line.split("  ", 1)) for line in (folder / SUMS).read_text("utf-8").splitlines())
     found = {path.relative_to(folder).as_posix(): digest(path) for path in folder.rglob("*")

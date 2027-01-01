@@ -48,7 +48,15 @@ fn main() -> ExitCode {
                     processes,
                     unreported,
                 };
-                replay::replay(Path::new(manifest), Path::new(record), prefixes, &program)
+                let (files, prefixes) = match prefixes {
+                    ["--files", count, rest @ ..] => (count.parse().unwrap_or(0), rest),
+                    _ => (1, prefixes),
+                };
+                if files == 0 {
+                    return Err(run::Error::Field(manifest::FieldError("files".into())));
+                }
+                let (manifest, record) = (Path::new(manifest), Path::new(record));
+                replay::replay(manifest, record, files, prefixes, &program)
             }),
         _ => {
             eprintln!("stage=arguments code=usage");

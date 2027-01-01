@@ -109,6 +109,29 @@ class BenchManifest(unittest.TestCase):
             rounds = [len(s["files"]) * s["rounds_per_file"] for s in first if s["state"] == state]
             self.assertEqual(sum(rounds), 90)
 
+    def test_single_factor_comparisons_change_one_setting_of_an_existing_scenario(self):
+        varied = {s["id"]: s for s in self.kernel if "vary" in s}
+        wanted = {f"kernel/{name}/{action}.{label}" for (name, action), labels in plan.SINGLE.items() for label in labels}
+        self.assertEqual(set(varied), wanted)
+        self.assertEqual({s["vary"]["key"] for s in varied.values()}, {"parallelism", "block_size", "simd", "layout_cache"})
+        known = {s["id"]: s for s in self.kernel}
+        for name, s in varied.items():
+            with self.subTest(id=name):
+                base = known.get(name.rsplit(".", 1)[0])
+                self.assertEqual(tuple(s["vary"].values()), plan.VARY[name.rsplit(".", 1)[1]])
+                if s["operation"] == "scan_text":
+                    self.assertIsNone(base)
+                    task = varied[s["target"]["accelerates"]]
+                    self.assertEqual((task["operation"], task["vary"]), ("split_text", s["vary"]))
+                    pairs = zip(s["inputs"], task["inputs"], strict=True)
+                    self.assertTrue(all(a["sha256"] == b["sha256"] for a, b in pairs))
+                else:
+                    same = {k: v for k, v in base.items() if k not in ("id", "budget", "first_screen")}
+                    self.assertEqual({k: v for k, v in s.items() if k not in ("id", "vary")}, same)
+        for (name, action), counts in plan.FIXED_THREADS.items():
+            for n in counts:
+                self.assertEqual(known[f"kernel/{name}/{action}.parallelism_{n}"]["settings"], {"parallelism": n})
+
     def test_regenerated_files_match_the_manifest(self):
         names = ["E0/blank.docx", "E0/blank.odp", "D1/02.docx", "D2/boundary-grow-99.docx", "T1/03.xlsx", "S1/04.pptx",
                  "T3/serial-05.xlsx", "T3/parallel-06.xlsx", "S1/triggers.pptx", "O1/D1-1.2-01.odt", "O1/T1-1.3-05.ods",

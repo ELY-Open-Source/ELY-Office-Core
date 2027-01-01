@@ -192,7 +192,7 @@ impl Pager<'_> {
                 let mut content = Content::plain(id, value);
                 content.rtl = (style.direction == CellDirection::RightToLeft).then_some(true);
                 if value.is_empty() || parent.is_some() {
-                    let mut format = self.model.word_settings().default_format.clone();
+                    let mut format = self.model.default_format().clone();
                     format.overlay(&style.format);
                     if let Some(style) = cell.and_then(|c| c.style) {
                         format.overlay(&self.model.resolve_style(style)?);

@@ -1,0 +1,234 @@
+{
+  "note": "Values follow from the stored markup and ECMA-376 Part 1 21.2. Nobody has read them from Office yet. `ask` lists what the standard leaves open and only Office can answer. The decks come from: EOC_CHART_CASES=<folder> cargo test -p eoc --test office_charts -- --ignored write_the_decks",
+  "sheet": {
+    "A2:A5": [
+      "Q1",
+      "Q2",
+      "Q3",
+      "Q4"
+    ],
+    "B1:B5": [
+      "North",
+      4.5,
+      2.5,
+      3.5,
+      4.25
+    ],
+    "C1:C5": [
+      "South",
+      2.5,
+      4.5,
+      1.5,
+      2.75
+    ],
+    "D1:D5": [
+      "Share",
+      0.2,
+      null,
+      0.35,
+      0.5
+    ],
+    "E1:E5": [
+      "Month",
+      45292,
+      45323,
+      45352,
+      45413
+    ]
+  },
+  "enumerations": "Excel.XlChartType, XlTickMark, XlTickLabelPosition, XlDisplayBlanksAs, XlAxisCrosses, XlMarkerStyle, XlLegendPosition",
+  "cases": {
+    "combo": {
+      "sha256": "7d362ade746c43186bf64a39f6f73f03d31ce1b2f8bdba6ec3d93859483ad257",
+      "ChartTitle.Text": "Sales by quarter",
+      "Legend.Position": "xlLegendPositionBottom",
+      "DisplayBlanksAs": "xlInterpolated",
+      "ChartGroups(1)": {
+        "GapWidth": 150,
+        "Overlap": 100
+      },
+      "series": [
+        {
+          "Name": "North",
+          "ChartType": "xlColumnStacked",
+          "AxisGroup": 1,
+          "labels": [
+            "4.5",
+            "2.5",
+            "3.5",
+            "4.3"
+          ],
+          "DataLabels.Position": "xlLabelPositionCenter"
+        },
+        {
+          "Name": "South",
+          "ChartType": "xlColumnStacked",
+          "AxisGroup": 1,
+          "HasErrorBars": true
+        },
+        {
+          "Name": "Share",
+          "ChartType": "xlLineMarkers",
+          "AxisGroup": 2,
+          "MarkerStyle": "xlMarkerStyleDiamond",
+          "MarkerSize": 8
+        }
+      ],
+      "value axis": {
+        "MinimumScale": 0,
+        "MaximumScale": 10,
+        "MajorUnit": 2.5,
+        "HasMajorGridlines": true,
+        "MajorTickMark": "xlTickMarkOutside",
+        "AxisTitle.Text": "Units",
+        "tick labels": [
+          "0.0",
+          "2.5",
+          "5.0",
+          "7.5",
+          "10.0"
+        ]
+      },
+      "secondary value axis": {
+        "MaximumScale": 1,
+        "tick label format": "0%"
+      },
+      "ask": [
+        "The lowest value and the step of the secondary axis",
+        "Whether 4.25 with the format 0.0 reads 4.3 or 4.2",
+        "Whether the line bridges Q2"
+      ]
+    },
+    "dates": {
+      "sha256": "ea2951713804627532150f978c8f267f0c44d18cd837462d469916cacfdd74ad",
+      "HasTitle": false,
+      "Legend.Position": "xlLegendPositionCorner",
+      "DisplayBlanksAs": "xlZero",
+      "series": [
+        {
+          "Name": "North",
+          "ChartType": "xlAreaStacked100"
+        },
+        {
+          "Name": "South",
+          "ChartType": "xlAreaStacked100"
+        }
+      ],
+      "category axis": {
+        "CategoryType": "xlTimeScale",
+        "BaseUnit": "xlMonths",
+        "MajorUnit": 1,
+        "tick labels": [
+          "Jan-24",
+          "Feb-24",
+          "Mar-24",
+          "Apr-24",
+          "May-24"
+        ],
+        "TickLabels.Orientation": 45
+      },
+      "value axis": {
+        "MinimumScale": 0,
+        "MaximumScale": 1,
+        "AxisBetweenCategories": false
+      },
+      "ask": [
+        "The place of the area between March and May"
+      ]
+    },
+    "ring": {
+      "sha256": "4a5025c0a54291bce0006dad1a366a8d2fc372dfa177663ae161f3abf13ec580",
+      "ChartTitle.Text": "Shares",
+      "ChartGroups(1)": {
+        "FirstSliceAngle": 90,
+        "DoughnutHoleSize": 60
+      },
+      "series": [
+        {
+          "Name": "North",
+          "ChartType": "xlDoughnut",
+          "labels": [
+            "Q1; 30.5%",
+            "Q2; 16.9%",
+            null,
+            "last"
+          ],
+          "Points(2).Explosion": 12
+        }
+      ],
+      "legend entries": [
+        "Q1",
+        "Q2",
+        "Q3"
+      ],
+      "ask": [
+        "Whether an explosion of one ring segment is drawn"
+      ]
+    },
+    "scatter": {
+      "sha256": "bc1647b9e63e2439667516730e49a84847e1a5659d8ef6824bb328e6cfdfc10f",
+      "ChartTitle.Text": "South",
+      "series": [
+        {
+          "Name": "South",
+          "ChartType": "xlXYScatterSmoothNoMarkers",
+          "Trendlines(1).Name": "Trend",
+          "Trendlines(1).Type": "xlLinear"
+        }
+      ],
+      "value axis": {
+        "ScaleType": "xlScaleLogarithmic",
+        "LogBase": 10,
+        "HasMinorGridlines": true,
+        "tick labels": [
+          "1",
+          "10"
+        ]
+      },
+      "category axis": {
+        "MajorTickMark": "xlTickMarkCross",
+        "MinorTickMark": "xlTickMarkInside",
+        "TickLabelPosition": "xlTickLabelPositionLow",
+        "CrossesAt of the other axis": 1
+      },
+      "ask": [
+        "The curve between the points"
+      ]
+    },
+    "missing": {
+      "sha256": "c27acf4c2a4031221422ba90392f6fee9d03cd835fe9baf2d1ddd289bb320892",
+      "series": [
+        {
+          "Name": "North",
+          "ChartType": "xlBarClustered"
+        }
+      ],
+      "category axis": {
+        "ReversePlotOrder": true
+      },
+      "ask": [
+        "MajorTickMark and MinorTickMark without their elements. EOC reads outside and none",
+        "ChartArea.RoundedCorners without roundedCorners. EOC reads true",
+        "DisplayBlanksAs without dispBlanksAs. EOC reads a gap",
+        "HasTitle of a single series without autoTitleDeleted. EOC shows the series name",
+        "Whether points vary in color without varyColors. EOC reads no",
+        "GapWidth and Overlap without their elements. EOC keeps its own spacing for the first and reads 0 for the second"
+      ]
+    }
+  },
+  "after an edit": {
+    "combo-edited": {
+      "ChartTitle.Text": "Edited in EOC",
+      "value axis": {
+        "MaximumScale": 12
+      },
+      "series": [
+        {
+          "Name": "South",
+          "HasErrorBars": true
+        }
+      ],
+      "check": "PowerPoint opens the file without a repair, and Edit Data opens the workbook"
+    }
+  }
+}

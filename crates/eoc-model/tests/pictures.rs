@@ -808,3 +808,32 @@ fn replacing_at_the_origin_only_clears_an_implicitly_inline_layer() -> Result<()
     assert_eq!(redone.model().picture_layer(explicit)?, Some(42));
     Ok(())
 }
+
+#[test]
+fn a_picture_beside_content_that_is_only_kept_can_be_removed_but_not_moved()
+-> Result<(), ModelError> {
+    let data = PictureData::new(ORIGINAL.into(), 4096, 2160)?;
+    let image = picture(&data, Crop::default());
+    let mut model = Model::default();
+    let owner = model.insert(Object::Paragraph("ABC".into()))?;
+    let id = anchored(&mut model, &image, owner, 1)?;
+    let other = model.insert(Object::Paragraph("D".into()))?;
+    model.report(DiagnosticKind::UnsupportedObject, Location::Object(owner))?;
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    assert_eq!(base.model().capability(owner)?, Capability::Preserve);
+    let moved = doc.edit(base.version(), |tx| tx.set_picture_anchor(id, other, 0));
+    assert!(matches!(
+        moved,
+        Err(ModelError::Restricted {
+            reason: DiagnosticKind::UnsupportedObject,
+            ..
+        })
+    ));
+    let removed = doc.edit(base.version(), |tx| tx.remove(id).map(drop))?;
+    assert_eq!(removed.model().order(), &[owner, other]);
+    assert!(removed.model().dependents(owner)?.next().is_none());
+    let undone = doc.undo(removed.version())?;
+    assert_eq!(undone.model().picture_anchor(id)?, Some((owner, 1)));
+    Ok(())
+}

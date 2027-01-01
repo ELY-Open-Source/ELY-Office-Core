@@ -1,12 +1,11 @@
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, Document, FilterCondition, Model,
-    ModelError, Snapshot, Transaction,
+    CellAddress, CellRange, Document, FilterCondition, Model, ModelError, Snapshot, Transaction,
 };
 
+use super::keys::Keys;
 use super::{Change, Result, Tables, contains, intersection, table};
 
 /// Absolute zero-based key column. Empty cells follow populated cells in both directions.
@@ -16,31 +15,35 @@ pub struct SortKey {
     pub descending: bool,
 }
 
+/// Runs of old rows, each with the new row of its first member.
 #[derive(Default)]
-pub(super) struct Order(Vec<(Range<u32>, u32)>);
+pub(super) struct Order {
+    runs: Vec<(Range<u32>, u32)>,
+    pub(super) comparisons: usize,
+}
 
 impl Order {
     fn add(&mut self, start: u32, end: u32, target: u32) -> Result<()> {
         if start >= end {
             return Ok(());
         }
-        if let Some((previous, at)) = self.0.last_mut()
+        if let Some((previous, at)) = self.runs.last_mut()
             && previous.end == start
             && *at + (start - previous.start) == target
         {
             previous.end = end;
         } else {
-            self.0
+            self.runs
                 .try_reserve(1)
                 .map_err(|_| ModelError::ResourceLimit)?;
-            self.0.push((start..end, target));
+            self.runs.push((start..end, target));
         }
         Ok(())
     }
 
     pub(super) fn target(&self, row: u32) -> u32 {
-        let i = self.0.partition_point(|(old, _)| old.end <= row);
-        self.0
+        let i = self.runs.partition_point(|(old, _)| old.end <= row);
+        self.runs
             .get(i)
             .filter(|(old, _)| old.contains(&row))
             .map_or(row, |(old, at)| *at + (row - old.start))
@@ -52,8 +55,8 @@ impl Order {
     ) -> impl Iterator<Item = (CellRange, CellRange)> + '_ {
         let start = original.first_row;
         let end = start + original.row_count;
-        let i = self.0.partition_point(|(old, _)| old.end <= start);
-        self.0[i..]
+        let i = self.runs.partition_point(|(old, _)| old.end <= start);
+        self.runs[i..]
             .iter()
             .take_while(move |(old, _)| old.start < end)
             .map(move |(old, at)| {
@@ -72,10 +75,21 @@ impl Order {
             })
     }
 
+    /// New rows with the old row of the first of them, from top to bottom.
+    pub(super) fn moves(&self) -> Vec<(Range<u32>, u32)> {
+        let mut moves: Vec<_> = self
+            .runs
+            .iter()
+            .map(|(old, at)| (*at..at + (old.end - old.start), old.start))
+            .collect();
+        moves.sort_unstable_by_key(|(new, _)| new.start);
+        moves
+    }
+
     fn prepare(mut self, range: CellRange) -> Result<Self> {
-        self.0.sort_unstable_by_key(|(old, _)| old.start);
+        self.runs.sort_unstable_by_key(|(old, _)| old.start);
         let mut edge = range.first_row;
-        for (old, _) in &self.0 {
+        for (old, _) in &self.runs {
             if old.start != edge {
                 return Err(ModelError::InvalidRange(range));
             }
@@ -97,7 +111,7 @@ impl Order {
     }
 
     fn publish(self, tx: &mut Transaction<'_>, range: CellRange, plans: Tables) -> Result<()> {
-        if self.0.iter().all(|(old, new)| old.start == *new) {
+        if self.runs.iter().all(|(old, new)| old.start == *new) {
             return Ok(());
         }
         Change::Rows {
@@ -193,53 +207,7 @@ pub fn permute_rows(tx: &mut Transaction<'_>, range: CellRange, source_rows: &[u
     order.apply(tx, range)
 }
 
-fn value(
-    at: CellAddress,
-    value: CellValue,
-    confirmed: Option<&Snapshot>,
-) -> Result<Option<CalculatedValue>> {
-    let value = match value {
-        CellValue::Blank => match confirmed {
-            Some(source) => source
-                .checked_result(at)?
-                .cloned()
-                .unwrap_or(CalculatedValue::Blank),
-            None => CalculatedValue::Blank,
-        },
-        CellValue::Text(text) => CalculatedValue::Text(text),
-        CellValue::Boolean(flag) => CalculatedValue::Boolean(flag),
-        CellValue::Number(number) => CalculatedValue::Number(number),
-        CellValue::Error(code) => CalculatedValue::Error(code),
-        CellValue::Formula(_) => confirmed
-            .and_then(|s| s.confirmed_result(at))
-            .ok_or(ModelError::UnconfirmedCell(at))?
-            .clone(),
-    };
-    Ok(match value {
-        CalculatedValue::Blank => None,
-        CalculatedValue::Text(s) => Some(CalculatedValue::Text(eoc_model::collation::key(&s))),
-        value => Some(value),
-    })
-}
-
-fn compare(a: &CalculatedValue, b: &CalculatedValue) -> Ordering {
-    use CalculatedValue::*;
-    let rank = |v: &CalculatedValue| match v {
-        Number(_) => 0,
-        Text(_) => 1,
-        Boolean(_) => 2,
-        Error(_) => 3,
-        Blank => 4,
-    };
-    match (a, b) {
-        (Number(a), Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
-        (Text(a), Text(b)) => a.cmp(b),
-        (Boolean(a), Boolean(b)) => a.cmp(b),
-        _ => rank(a).cmp(&rank(b)),
-    }
-}
-
-fn sorted(
+pub(super) fn sorted(
     model: &Model,
     range: CellRange,
     keys: &[SortKey],
@@ -281,57 +249,20 @@ fn sorted(
             .map(|g| g.range(range.table))
             .try_for_each(validate)?;
     }
-    let rows = range.first_row..range.first_row + range.row_count;
-    let cols = range.first_column..range.first_column + range.column_count;
-    let cells = sheet
-        .cells_in(rows.clone(), cols.clone())
-        .map(|(key, _)| key);
-    let results = confirmed
-        .into_iter()
-        .flat_map(|s| s.results_in(range.table, rows.clone(), cols.clone()))
-        .filter(|(at, _)| sheet.cell(at.row, at.column).is_none())
-        .map(|(at, _)| (at.row, at.column));
-    let mut entries = BTreeMap::new();
-    for (row, column) in cells.chain(results) {
-        let at = CellAddress {
-            table: range.table,
-            row,
-            column,
-        };
-        if columns.contains(&column)
-            && let Some(key) = value(at, sheet.value(row, column), confirmed)?
-        {
-            entries
-                .entry(row)
-                .or_insert_with(BTreeMap::new)
-                .insert(column, key);
-        }
-    }
-    let mut populated: Vec<_> = entries.iter().collect();
-    populated.sort_unstable_by(|(row_a, a), (row_b, b)| {
-        for key in keys {
-            let order = match (a.get(&key.column), b.get(&key.column)) {
-                (Some(a), Some(b)) if key.descending => compare(b, a),
-                (Some(a), Some(b)) => compare(a, b),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            };
-            if order != Ordering::Equal {
-                return order;
-            }
-        }
-        row_a.cmp(row_b)
-    });
-    let mut order = Order::default();
+    let keys = Keys::read(sheet, range, keys, confirmed)?;
+    let (populated, comparisons) = keys.sorted()?;
+    let mut order = Order {
+        comparisons,
+        ..Order::default()
+    };
     let mut next = range.first_row;
-    for (&old, _) in populated {
+    for old in populated {
         order.add(old, old + 1, next)?;
         next += 1;
     }
     // Runs of empty keys retain input order, including rows with data in non-key columns.
     let mut start = range.first_row;
-    for &old in entries.keys() {
+    for &old in &keys.rows {
         order.add(start, old, next)?;
         next += old - start;
         start = old + 1;

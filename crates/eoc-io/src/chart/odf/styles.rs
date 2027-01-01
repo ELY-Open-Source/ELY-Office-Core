@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use eoc_model::{DataLabels, Trendline};
 use roxmltree::Node;
 
+use super::look::{Look, Named, SEPARATOR, collect};
 use super::{CHART, single};
-use crate::odf::{OFFICE, STYLE};
+use crate::odf::sheet::{NUMBER, decode_number};
+use crate::odf::{OFFICE, STYLE, SVG};
 use crate::{Error, OdfVersion, Result};
 
 #[derive(Clone, Copy, Default)]
@@ -19,6 +21,8 @@ pub(super) struct Properties<'a> {
     degree: Option<u8>,
     period: Option<u16>,
     pub gap: Option<u16>,
+    pub stacked: Option<bool>,
+    pub percentage: Option<bool>,
 }
 
 impl<'a> Properties<'a> {
@@ -34,6 +38,8 @@ impl<'a> Properties<'a> {
             degree: self.degree.or(parent.degree),
             period: self.period.or(parent.period),
             gap: self.gap.or(parent.gap),
+            stacked: self.stacked.or(parent.stacked),
+            percentage: self.percentage.or(parent.percentage),
         }
     }
 
@@ -65,7 +71,10 @@ impl<'a> Properties<'a> {
         let Some(node) = single(style, STYLE, "chart-properties")? else {
             return Ok(props);
         };
-        if node.first_element_child().is_some() {
+        let known = |n: Node<'_, '_>| {
+            n.has_tag_name((CHART, SEPARATOR)) || n.has_tag_name((CHART, "symbol-image"))
+        };
+        if !node.children().filter(Node::is_element).all(known) {
             return Err(Error::Unsupported);
         }
         for attr in node.attributes().filter(|a| a.namespace() == Some(CHART)) {
@@ -104,17 +113,17 @@ impl<'a> Properties<'a> {
                     props.period = Some(value.parse().map_err(|_| Error::InvalidXml)?);
                 }
                 "regression-moving-type" if value == "prior" && version != OdfVersion::V1_2 => {}
-                "regression-name" if value.is_empty() => {}
+                "stacked" => props.stacked = Some(boolean()?),
+                "percentage" => props.percentage = Some(boolean()?),
+                "logarithmic" | "data-label-symbol" | "include-hidden-cells" => {
+                    boolean()?;
+                }
                 "three-dimensional"
                 | "deep"
-                | "stacked"
-                | "percentage"
                 | "mean-value"
                 | "sort-by-x-values"
-                | "logarithmic"
                 | "minor-logarithmic"
                 | "regression-force-intercept"
-                | "data-label-symbol"
                 | "error-upper-indicator"
                 | "error-lower-indicator" => {
                     if boolean()? {
@@ -122,11 +131,21 @@ impl<'a> Properties<'a> {
                     }
                 }
                 "error-category" if value == "none" => {}
-                "axis-position" if matches!(value, "start" | "end") => {}
                 "series-source" if value == "columns" => {}
-                "interpolation" if value == "linear" => {}
-                "treat-empty-cells" if value == "leave-gap" => {}
+                "minimum" | "maximum" | "interval-major" => {
+                    if !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+                        return Err(Error::InvalidXml);
+                    }
+                }
+                "origin" if value.trim().parse() == Ok(0.) => {}
                 "scale-text"
+                | "axis-position"
+                | "interpolation"
+                | "spline-order"
+                | "spline-resolution"
+                | "treat-empty-cells"
+                | "interval-minor-divisor"
+                | "regression-name"
                 | "auto-position"
                 | "auto-size"
                 | "link-data-style-to-source"
@@ -162,17 +181,45 @@ impl<'a> Properties<'a> {
 struct Style<'a> {
     parent: Option<&'a str>,
     properties: Result<Properties<'a>>,
+    look: Look,
+    /// Some settings have no place in the look.
+    missing: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Styles<'a> {
     styles: BTreeMap<&'a str, Style<'a>>,
     default: Option<Properties<'a>>,
+    default_look: Look,
 }
 
 impl<'a> Styles<'a> {
     pub fn new(root: Node<'a, '_>, version: OdfVersion) -> Result<Self> {
         let mut result = Self::default();
+        let mut named = Named::default();
+        if let Some(fonts) = single(root, OFFICE, "font-face-decls")? {
+            for font in fonts
+                .children()
+                .filter(|n| n.has_tag_name((STYLE, "font-face")))
+            {
+                if let (Some(name), Some(family)) = (
+                    font.attribute((STYLE, "name")),
+                    font.attribute((SVG, "font-family")),
+                ) {
+                    named.faces.insert(name, family);
+                }
+            }
+        }
+        for group in ["styles", "automatic-styles"] {
+            let set = single(root, OFFICE, group)?
+                .into_iter()
+                .flat_map(|n| n.children());
+            for format in set.filter(|n| n.tag_name().namespace() == Some(NUMBER)) {
+                if let Some(name) = format.attribute((STYLE, "name")) {
+                    named.formats.insert(name, decode_number(format));
+                }
+            }
+        }
         for group in ["styles", "automatic-styles"] {
             let Some(set) = single(root, OFFICE, group)? else {
                 continue;
@@ -189,11 +236,15 @@ impl<'a> Styles<'a> {
                     {
                         return Err(Error::InvalidXml);
                     }
+                    result.default_look = collect(style, &named)?.0;
                 } else if style.has_tag_name((STYLE, "style")) {
+                    let (look, missing) = collect(style, &named)?;
                     let key = style.attribute((STYLE, "name")).ok_or(Error::InvalidXml)?;
                     let record = Style {
                         parent: style.attribute((STYLE, "parent-style-name")),
                         properties: Properties::parse(style, version),
+                        look,
+                        missing,
                     };
                     if key.is_empty() || result.styles.insert(key, record).is_some() {
                         return Err(Error::InvalidXml);
@@ -217,5 +268,26 @@ impl<'a> Styles<'a> {
         Ok(props
             .inherit(parent)
             .inherit(self.default.unwrap_or_default()))
+    }
+
+    /// The formatting that a node takes from its own style, and whether some of it is left out.
+    pub fn look(&self, node: Node<'_, '_>) -> Result<(Look, bool)> {
+        let mut key = node.attribute((CHART, "style-name"));
+        let mut look = Look::new();
+        let mut missing = false;
+        let mut remaining = 64usize;
+        while let Some(name) = key {
+            remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
+            let record = self.styles.get(name).ok_or(Error::Unsupported)?;
+            missing |= record.missing;
+            for (property, value) in &record.look {
+                look.entry(*property).or_insert_with(|| value.clone());
+            }
+            key = record.parent;
+        }
+        for (property, value) in &self.default_look {
+            look.entry(*property).or_insert_with(|| value.clone());
+        }
+        Ok((look, missing))
     }
 }

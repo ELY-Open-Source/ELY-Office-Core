@@ -96,7 +96,7 @@ fn backend(value: &Value) -> Option<Option<Backend>> {
 pub fn accepts(app: DocumentApp, key: &str, value: &Value) -> bool {
     match (key, app) {
         ("simd", _) => backend(value).is_some(),
-        ("parallelism", DocumentApp::Table) => {
+        ("parallelism" | "block_size", DocumentApp::Table) => {
             value.is_null() || value.as_u64().is_some_and(|n| n > 0)
         }
         ("layout_cache", DocumentApp::Doc) => value.is_boolean(),

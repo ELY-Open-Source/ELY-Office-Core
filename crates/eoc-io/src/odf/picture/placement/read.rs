@@ -49,6 +49,22 @@ fn inherited<'a>(frame: Node<'_, '_>, graphics: &GraphicStyles<'a, '_>) -> Resul
     Ok(properties)
 }
 
+fn anchor<'a>(frame: Node<'a, '_>, properties: &Properties<'a>) -> &'a str {
+    frame
+        .attribute((TEXT, "anchor-type"))
+        .or_else(|| properties.get(&(TEXT, "anchor-type")).copied())
+        .unwrap_or("paragraph")
+}
+
+/// Only these anchors have a position in the text. The others belong to the whole paragraph or page.
+pub(in crate::odf::picture) fn in_text(
+    frame: Node<'_, '_>,
+    graphics: &GraphicStyles<'_, '_>,
+) -> bool {
+    let properties = inherited(frame, graphics).unwrap_or_default();
+    matches!(anchor(frame, &properties), "char" | "as-char")
+}
+
 fn boolean(value: Option<&str>, fallback: bool) -> Result<bool> {
     match value {
         Some("true" | "1") => Ok(true),
@@ -138,10 +154,7 @@ pub(in crate::odf::picture) fn layout(
         return Err(Error::Unsupported);
     }
     let properties = inherited(frame, graphics)?;
-    let anchor = frame
-        .attribute((TEXT, "anchor-type"))
-        .or_else(|| properties.get(&(TEXT, "anchor-type")).copied())
-        .unwrap_or("paragraph");
+    let anchor = anchor(frame, &properties);
     let mut layout = PictureLayout::default();
     for (index, key) in MARGINS.iter().enumerate() {
         if let Some(value) = properties.get(&(FO, *key)) {

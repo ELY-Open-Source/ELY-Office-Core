@@ -1,0 +1,251 @@
+//! The same chart in the terms of ODF, which has no theme colors and no automatic titles.
+use std::collections::BTreeMap;
+
+use eoc_model::{
+    AxisLook, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartShape, ChartText,
+    ColorChange, ColorSource, Crossing, DataLabels, LabelLook, LineDash, PointLook, Theme,
+};
+
+use super::look::upright;
+
+/// Slices beyond this number keep the colors of the application.
+const POINTS: u32 = 4096;
+
+struct Plain<'a>(Option<&'a Theme>);
+
+impl Plain<'_> {
+    fn color(&self, color: &mut ChartColor) {
+        let Some([r, g, b, _]) = color.resolve(self.0) else {
+            return;
+        };
+        let mut alpha = 1.;
+        for change in &color.changes {
+            match change {
+                ColorChange::Alpha(n) => alpha = f64::from(*n) / 100_000.,
+                ColorChange::AlphaModulate(n) => alpha *= f64::from(*n) / 100_000.,
+                _ => {}
+            }
+        }
+        let alpha = (alpha.clamp(0., 1.) * 100_000.).round() as i32;
+        color.source = ColorSource::Rgb([r, g, b]);
+        color.changes.clear();
+        if alpha < 100_000 {
+            color.changes.push(ColorChange::Alpha(alpha));
+        }
+    }
+
+    fn fill(&self, fill: &mut Option<ChartFill>) {
+        match fill {
+            Some(ChartFill::Solid(color)) => self.color(color),
+            Some(ChartFill::Linear { stops, .. }) => {
+                stops.iter_mut().for_each(|(_, color)| self.color(color));
+            }
+            _ => {}
+        }
+    }
+
+    fn line(&self, line: &mut Option<ChartLine>) {
+        if let Some(own) = line {
+            self.fill(&mut own.fill);
+            own.dash = own.dash.filter(|dash| *dash != LineDash::Solid);
+            if *own == ChartLine::default() {
+                *line = None;
+            }
+        }
+    }
+
+    fn shape(&self, shape: &mut ChartShape) {
+        self.fill(&mut shape.fill);
+        self.line(&mut shape.line);
+    }
+
+    fn text(&self, text: &mut ChartText) {
+        self.fill(&mut text.color);
+        for face in [&mut text.latin, &mut text.east_asian] {
+            // The theme of the model holds the Latin families only.
+            *face = match (face.as_deref(), self.0) {
+                (Some("+mj-lt"), Some(theme)) => Some(theme.major.clone()),
+                (Some("+mn-lt"), Some(theme)) => Some(theme.minor.clone()),
+                (Some(name), _) if name.starts_with('+') => None,
+                _ => continue,
+            };
+        }
+        text.angle = text.angle.map(upright);
+    }
+
+    fn label(&self, look: &mut LabelLook) {
+        self.shape(&mut look.shape);
+        self.text(&mut look.text);
+    }
+
+    /// `numeric` says whether the crossed axis has values and not categories.
+    fn axis(&self, look: &mut AxisLook, titled: bool, secondary: bool, numeric: bool) {
+        look.crossing = match look.crossing {
+            Crossing::Maximum if secondary => Crossing::Automatic,
+            Crossing::At(value) if value.get() == 0. => Crossing::Origin,
+            other => other,
+        };
+        if look.crossing == Crossing::Origin {
+            look.crossing = match (secondary, numeric) {
+                (false, _) => Crossing::Automatic,
+                (true, false) => Crossing::Minimum,
+                (true, true) => Crossing::Origin,
+            };
+        }
+        for grid in [&mut look.major_grid, &mut look.minor_grid] {
+            if grid.is_some() {
+                self.line(grid);
+                grid.get_or_insert_default();
+            }
+        }
+        self.line(&mut look.line);
+        self.text(&mut look.text);
+        if titled {
+            self.shape(&mut look.title.shape);
+            self.text(&mut look.title.text);
+        } else {
+            look.title = Default::default();
+        }
+    }
+}
+
+fn lines(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::Line | ChartKind::Scatter)
+}
+
+fn round(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::Pie | ChartKind::Doughnut)
+}
+
+/// With a theme every automatic color becomes the one that the chart shows now.
+fn paint(chart: &mut Chart) {
+    let circular = chart.series.iter().all(|s| round(s.kind));
+    let single = chart.series.len() == 1;
+    let varied = chart.look.vary_colors.unwrap_or(circular) && (circular || single);
+    let colors = chart.color_indices();
+    for (series, index) in chart.series.iter_mut().zip(colors) {
+        let line = lines(series.kind);
+        let set = |shape: &mut ChartShape, index: u32| {
+            let color = ChartFill::Solid(ChartColor::automatic(index as usize));
+            let slot = if line {
+                &mut shape.line.get_or_insert_default().fill
+            } else {
+                &mut shape.fill
+            };
+            slot.get_or_insert(color);
+        };
+        let own = &series.look.shape;
+        let stated = if line {
+            own.line.as_ref().is_some_and(|line| line.fill.is_some())
+        } else {
+            own.fill.is_some()
+        };
+        if stated {
+            continue;
+        }
+        if varied {
+            let count = series.values.row_count.max(series.values.column_count);
+            for point in 0..count.min(POINTS) {
+                set(
+                    &mut series.look.points.entry(point).or_default().shape,
+                    point,
+                );
+            }
+        } else {
+            set(&mut series.look.shape, index);
+        }
+    }
+    chart.look.vary_colors = None;
+    // A built-in style only chooses the automatic colors.
+    chart.look.style = None;
+}
+
+pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
+    let mut chart = chart.clone();
+    let to = Plain(theme);
+    if theme.is_some() {
+        paint(&mut chart);
+    }
+    let look = &mut *chart.look;
+    // The texts of ODF charts take their language from the document defaults.
+    look.language = None;
+    if look.title.automatic {
+        look.title.automatic = false;
+        if let ([only], true) = (&chart.series[..], chart.title.is_empty()) {
+            chart.title.clone_from(&only.name);
+        }
+    }
+    if chart.title.is_empty() {
+        look.title = Default::default();
+    }
+    if chart.legend.is_none() {
+        look.legend = Default::default();
+    }
+    for shape in [
+        &mut look.area,
+        &mut look.plot,
+        &mut look.title.shape,
+        &mut look.legend.shape,
+    ] {
+        to.shape(shape);
+    }
+    for text in [&mut look.text, &mut look.title.text, &mut look.legend.text] {
+        to.text(text);
+    }
+    look.rounded &= look.area.line.is_some();
+    let scatter = chart.series.iter().any(|s| s.kind == ChartKind::Scatter);
+    let sideways = chart.series.iter().any(|s| s.kind == ChartKind::Bar);
+    for (axes, secondary) in [(&mut chart.primary, false), (&mut chart.secondary, true)] {
+        // Physical x crosses the values unless the bars lie.
+        let titled = [&axes.x, &axes.y].map(|axis| !axis.title.is_empty());
+        to.axis(&mut axes.x.look, titled[0], secondary, scatter || !sideways);
+        to.axis(&mut axes.y.look, titled[1], secondary, scatter || sideways);
+    }
+    for series in &mut chart.series {
+        let marked = lines(series.kind) || series.kind == ChartKind::Area;
+        let shown = series.labels;
+        let look = &mut series.look;
+        look.color_index = None;
+        to.shape(&mut look.shape);
+        to.shape(&mut look.marker.shape);
+        to.label(&mut look.labels);
+        to.line(&mut look.trend_line);
+        look.explosion = look.explosion.filter(|&distance| distance != 0);
+        if !marked {
+            look.marker = Default::default();
+        }
+        if series.trendline.is_none() {
+            look.trend_name = None;
+            look.trend_line = None;
+        }
+        let moved = look.explosion.is_some();
+        for point in look.points.values_mut() {
+            to.shape(&mut point.shape);
+            to.shape(&mut point.marker.shape);
+            if !marked {
+                point.marker = Default::default();
+            }
+            point.explosion = point.explosion.filter(|&n| moved || n != 0);
+            if let Some(label) = &mut point.label {
+                to.label(&mut label.look);
+                if label.deleted {
+                    label.shown = DataLabels::default();
+                }
+                label.deleted = label.shown == DataLabels::default() && label.text.is_none();
+                if label.deleted {
+                    label.look = LabelLook::default();
+                }
+                let same = label.shown == shown && label.look == LabelLook::default();
+                if same && label.text.is_none() {
+                    point.label = None;
+                }
+            }
+        }
+        let points: BTreeMap<_, _> = std::mem::take(&mut look.points)
+            .into_iter()
+            .filter(|(_, point)| *point != PointLook::default())
+            .collect();
+        look.points = points;
+    }
+    chart
+}

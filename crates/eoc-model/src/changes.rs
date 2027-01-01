@@ -133,14 +133,9 @@ impl ChangeSet {
                         {
                             changes.invalidated.insert(id);
                         }
-                        changes.cells.extend(a.cells.diff(&b.cells).map(|change| {
-                            let (row, column) = changed_key(change);
-                            CellAddress {
-                                table: id,
-                                row,
-                                column,
-                            }
-                        }));
+                        for (first_row, column, rows) in a.cells.changed_rows(&b.cells) {
+                            changes.cells.insert_rows(id, first_row, column, rows);
+                        }
                     } else {
                         changes.invalidated.insert(id);
                     }

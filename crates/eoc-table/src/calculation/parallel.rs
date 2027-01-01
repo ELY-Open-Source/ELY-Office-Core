@@ -13,6 +13,7 @@ pub struct BlockStats {
     pub blocks: usize,
     pub formulas: usize,
     pub max_threads: usize,
+    pub max_formulas: usize,
     pub input_runs: usize,
     pub blank_inputs: usize,
     pub errors: usize,
@@ -179,7 +180,9 @@ impl Layer<'_> {
         work: &mut Buffer,
         stats: &mut BlockStats,
     ) -> Result<(), Error> {
-        let blocks = ready.chunks(WIDTH).zip(output.chunks_mut(WIDTH));
+        let width = self.engine.block_size.map_or(WIDTH, NonZeroUsize::get);
+        let blocks = ready.chunks(width).zip(output.chunks_mut(width));
+        stats.max_formulas = stats.max_formulas.max(width.min(ready.len()));
         stats.layers += 1;
         stats.formulas += ready.len();
         stats.blocks += blocks.len();
@@ -204,7 +207,7 @@ impl Layer<'_> {
             return Err(Error::Cancelled);
         }
         let mut scratch = Scratch::default();
-        let mut offsets = [0; WIDTH + 1];
+        let mut offsets = vec![0; batch.len() + 1];
         work.reads.clear();
         for (i, &at) in batch.iter().enumerate() {
             for input in self.engine.inputs(at).iter().copied().flat_map(members) {

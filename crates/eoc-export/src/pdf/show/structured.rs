@@ -1,4 +1,5 @@
 use super::*;
+use crate::show::gradient::{Axis, Gradient};
 use crate::show::structured::{Content, Grid, Plot, Structured};
 use crate::structure::Role;
 use eoc_model::Object;
@@ -145,7 +146,9 @@ impl Painter<'_, '_> {
     fn chart(&mut self, page: &mut Page, plot: &Plot, figure: Node) -> Result<()> {
         let [w, h] = plot.size;
         page.begin(&mut self.out, &mut self.tags, figure, (0, 0))?;
-        writeln!(page.content, "1 1 1 rg 0 0 {w} {h} re f")?;
+        if plot.layout.white() {
+            writeln!(page.content, "1 1 1 rg 0 0 {w} {h} re f")?;
+        }
         for (i, mark) in plot.layout.marks().iter().enumerate() {
             if i.is_multiple_of(64) {
                 self.out.check()?;
@@ -162,12 +165,17 @@ impl Painter<'_, '_> {
                 if line.clusters.is_empty() {
                     continue;
                 }
-                let s = real(scale * EMU_PER_PT as f64);
+                let size = scale * EMU_PER_PT as f64;
+                let s = real(size);
                 let pos = point(origin);
                 if label.vertical {
                     writeln!(page.content, "q 0 -{s} {s} 0 {pos} cm")?;
-                } else {
+                } else if label.angle == 0. {
                     writeln!(page.content, "q {s} 0 0 {s} {pos} cm")?;
+                } else {
+                    let (sin, cos) = label.angle.to_radians().sin_cos();
+                    let [c, s, back] = [cos, sin, -sin].map(|v| real(v * size));
+                    writeln!(page.content, "q {c} {s} {back} {c} {pos} cm")?;
                 }
                 self.opacity(page, a)?;
                 let local = Line {
@@ -186,18 +194,31 @@ impl Painter<'_, '_> {
 
     fn chart_mark(&mut self, page: &mut Page, mark: &Mark) -> Result<()> {
         let [r, g, b, a] = mark.rgba;
+        if a == 0 && mark.gradient.is_none() {
+            return Ok(());
+        }
         page.content.push_str("q\n");
-        self.opacity(page, a)?;
-        if matches!(mark.shape, Shape::Line(..) | Shape::Trend(_)) {
+        if mark.gradient.is_none() {
+            self.opacity(page, a)?;
+        }
+        if matches!(
+            mark.shape,
+            Shape::Line(..) | Shape::Trend(_) | Shape::Stroke { .. }
+        ) {
             let [r, g, b] = [r, g, b].map(|v| real(f64::from(v) / 255.));
             writeln!(page.content, "{r} {g} {b} RG")?;
         } else {
             page.content.push_str(&color([r, g, b]));
         }
+        let (fill, even) = if mark.gradient.is_some() {
+            ("W n", "W* n")
+        } else {
+            ("f", "f*")
+        };
         match mark.shape {
             Shape::Box(b) => writeln!(
                 page.content,
-                "{} {} {} {} re f",
+                "{} {} {} {} re {fill}",
                 real(b.left),
                 real(b.top),
                 real(b.right - b.left),
@@ -212,17 +233,37 @@ impl Painter<'_, '_> {
             )?,
             Shape::Dot(center, radius) => {
                 arc(page, center, radius, 0., TAU, "m")?;
-                page.content.push_str("h f\n");
+                writeln!(page.content, "h {fill}")?;
             }
             Shape::Area([a, b, c, d]) => {
                 writeln!(
                     page.content,
-                    "{} m {} l {} l {} l h f*",
+                    "{} m {} l {} l {} l h {even}",
                     point(a),
                     point(b),
                     point(c),
                     point(d)
                 )?;
+            }
+            Shape::Polygon(ref points) => {
+                self.path(page, points)?;
+                writeln!(page.content, "h {even}")?;
+            }
+            Shape::Stroke {
+                ref points,
+                closed,
+                width,
+                ref dash,
+            } => {
+                let dash: Vec<_> = dash.iter().map(|&n| real(n)).collect();
+                writeln!(
+                    page.content,
+                    "{} w 1 j [{}] 0 d",
+                    real(width),
+                    dash.join(" ")
+                )?;
+                self.path(page, points)?;
+                page.content.push_str(if closed { "s\n" } else { "S\n" });
             }
             Shape::Trend(ref points) => {
                 let (&first, rest) = points.split_first().ok_or(PdfError::InvalidStructure)?;
@@ -248,10 +289,34 @@ impl Painter<'_, '_> {
                 } else {
                     writeln!(page.content, "{} l", point(center))?;
                 }
-                page.content.push_str("h f*\n");
+                writeln!(page.content, "h {even}")?;
             }
         }
+        if let Some(gradient) = &mark.gradient {
+            // The shape has become the clip, and the gradient fills it.
+            let at = |p: Point| [p.x, p.y].map(|v| v * EMU_PER_PT as f64);
+            let paint = Gradient {
+                axis: Axis::Linear {
+                    start: at(gradient.start),
+                    end: at(gradient.end),
+                },
+                stops: &gradient.stops,
+            };
+            self.gradient(page, paint, 255, PdfError::InvalidStructure)?;
+        }
         page.content.push_str("Q\n");
+        Ok(())
+    }
+
+    fn path(&mut self, page: &mut Page, points: &[Point]) -> Result<()> {
+        let (&first, rest) = points.split_first().ok_or(PdfError::InvalidStructure)?;
+        writeln!(page.content, "{} m", point(first))?;
+        for (i, &p) in rest.iter().enumerate() {
+            if i.is_multiple_of(128) {
+                self.out.check()?;
+            }
+            writeln!(page.content, "{} l", point(p))?;
+        }
         Ok(())
     }
 }

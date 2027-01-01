@@ -7,11 +7,11 @@ mod ooxml;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use embedded::bind;
+pub(crate) use embedded::{EmbeddedChart, Embedding, bind, open_embedded};
 pub use embedded::{read_embedded, write_embedded};
-pub(crate) use odf::local;
+pub(crate) use odf::{local, plain, read_noted};
 pub use odf::{read_odf, write_odf};
-pub(crate) use ooxml::namespace;
+pub(crate) use ooxml::{Notes, Target, namespace, patch, read_bound};
 pub use ooxml::{read_ooxml, write_ooxml};
 
 use crate::{Error, Result, sheet};

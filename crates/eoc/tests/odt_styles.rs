@@ -409,3 +409,106 @@ fn even_unused_parent_cycles_are_rejected_before_a_document_is_published() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn text_without_a_font_or_size_uses_the_default_paragraph_style() -> Result<()> {
+    let common = r#"<s:default-style s:family="paragraph"><s:text-properties f:font-family="EOC-Latn" s:font-family-asian="EOC-Hans" f:font-size="24pt" f:language="en" f:country="US"/></s:default-style><s:style s:name="A" s:family="paragraph"><s:text-properties f:font-weight="bold"/></s:style><s:style s:name="B" s:family="paragraph"><s:text-properties f:font-size="10pt" f:font-family="EOC"/></s:style>"#;
+    let body = r#"<text:p>1初</text:p><text:p text:style-name="A">1</text:p><text:p text:style-name="B">1</text:p><table:table xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><table:table-row table:number-rows-repeated="2"><table:table-cell><text:p>1</text:p><text:p>初2</text:p></table:table-cell></table:table-row></table:table>"#;
+    let mut session = Session::default();
+    let id = session.open_bytes(&sample(common, "", body)?)?;
+    let doc = session.document(id)?;
+    let base = doc.snapshot()?;
+    let formats = |snapshot: &Snapshot, index: usize| -> Result<Vec<(String, u32, Option<bool>)>> {
+        let target = eoc::EditTarget::Object(snapshot.model().order()[index]);
+        let runs = snapshot.model().layout_formats(target)?;
+        Ok(runs
+            .into_iter()
+            .map(|r| {
+                let size = r.format.font_size_hundredths_pt.unwrap().get();
+                (r.format.font_family.unwrap(), size, r.format.bold)
+            })
+            .collect())
+    };
+    let check = |snapshot: &Snapshot| -> Result<()> {
+        assert_eq!(snapshot.model().document_language(), Some("en-US"));
+        let plain = formats(snapshot, 0)?;
+        assert_eq!(
+            plain,
+            [
+                ("EOC-Latn".into(), 2400, None),
+                ("EOC-Hans".into(), 2400, None)
+            ]
+        );
+        assert_eq!(
+            formats(snapshot, 1)?,
+            [("EOC-Latn".into(), 2400, Some(true))]
+        );
+        assert_eq!(formats(snapshot, 2)?, [("EOC".into(), 1000, None)]);
+        let table = snapshot.model().order()[3];
+        for row in 0..2 {
+            let at = eoc::model::CellAddress {
+                table,
+                row,
+                column: 0,
+            };
+            let runs = snapshot
+                .model()
+                .layout_formats(eoc::EditTarget::Cell(at))?
+                .into_iter()
+                .map(|r| (r.bytes, r.format.font_family.unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                runs,
+                [
+                    (0..2, "EOC-Latn".into()),
+                    (2..5, "EOC-Hans".into()),
+                    (5..6, "EOC-Latn".into())
+                ]
+            );
+        }
+        Ok(())
+    };
+    check(&base)?;
+    let edited = doc.edit(base.version(), |tx| {
+        tx.replace(base.model().order()[1], Object::Paragraph("2".into()))
+    })?;
+    check(&edited)?;
+    let bytes = session.encode(&edited, SaveTarget::NewFile)?;
+    let mut copy = Session::default();
+    let saved = copy.open_bytes(&bytes)?;
+    assert_eq!(copy.part(saved, STYLES)?, session.part(id, STYLES)?);
+    check(&copy.document(saved)?.snapshot()?)
+}
+
+#[test]
+fn every_batch_applies_the_default_paragraph_style_to_text_without_a_style() -> Result<()> {
+    let common = r#"<s:default-style s:family="paragraph"><s:text-properties f:font-family="EOC-Latn" s:font-family-asian="EOC-Hans" f:font-size="24pt"/></s:default-style>"#;
+    let bytes = sample(
+        common,
+        "",
+        "<text:p>1初</text:p><text:p>初2</text:p><text:p>3</text:p>",
+    )?;
+    let formats = |snapshot: &Snapshot| -> Result<Vec<_>> {
+        let model = snapshot.model();
+        let targets = model.order().iter().map(|&id| eoc::EditTarget::Object(id));
+        Ok(targets
+            .map(|target| model.layout_formats(target))
+            .collect::<std::result::Result<Vec<_>, _>>()?)
+    };
+    let mut whole = Session::default();
+    let id = whole.open_bytes(&bytes)?;
+    let expected = formats(&whole.document(id)?.snapshot()?)?;
+    let mut session = Session::default();
+    let id = session.open_first_bytes(&bytes, 1)?;
+    assert_eq!(formats(&session.document(id)?.snapshot()?)?, expected[..1]);
+    while let Some(batch) = session.prepare_load(id, 1)? {
+        session.publish_load(id, batch)?;
+    }
+    let loaded = session.document(id)?.snapshot()?;
+    assert_eq!(formats(&loaded)?, expected);
+    assert_eq!(
+        expected[1][0].format.font_family.as_deref(),
+        Some("EOC-Hans")
+    );
+    Ok(())
+}

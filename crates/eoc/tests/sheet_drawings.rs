@@ -5,9 +5,9 @@ use eoc::export::PageSelection;
 use eoc::export::image::{Format, ImageOptions, PageError, PageImage, PageSet, PixelLayout};
 use eoc::export::sheet::{SheetError, SheetOptions, SheetOutput, SheetPages};
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Chart, ChartKind, DrawingAnchor, Fill, Location, ModelError,
-    Object, ObjectId, PrintArea, PrintPaper, Series, Shape, SheetGraphic, SheetPrintSettings,
-    Snapshot, Table,
+    CellAddress, CellRange, CellValue, Chart, ChartColor, ChartFill, ChartKind, DrawingAnchor,
+    Fill, LegendPosition, Location, ModelError, Object, ObjectId, PrintArea, PrintPaper, Series,
+    Shape, SheetGraphic, SheetPrintSettings, Snapshot, Table,
 };
 use eoc::render::{DeviceRect, Point};
 use eoc::table::eval::Context;
@@ -862,5 +862,186 @@ fn an_open_format_chart_beside_shapes_refuses_to_lose_its_cells() -> Result<()> 
             edit::resize(tx, data, Axis::Rows, 9, 1, Resize::Insert)
         })?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_formatted_chart_takes_the_colors_of_the_workbook_and_marks_what_is_missing() -> Result<()> {
+    let bytes = xlsx(Conformance::Transitional);
+    let a = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    let slots = [
+        "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
+        "accent6", "hlink", "folHlink",
+    ];
+    let color = |slot: &str| match slot {
+        "accent1" => "C81E64",
+        "lt1" => "FFFFFF",
+        _ => "101010",
+    };
+    let colors: String = slots
+        .map(|slot| format!(r#"<a:{slot}><a:srgbClr val="{}"/></a:{slot}>"#, color(slot)))
+        .concat();
+    let face = r#"<a:latin typeface="EOC-Latn"/><a:ea typeface=""/><a:cs typeface=""/>"#;
+    let theme = format!(
+        r#"<a:theme xmlns:a="{a}" name="T"><a:themeElements><a:clrScheme name="T">{colors}</a:clrScheme><a:fontScheme name="T"><a:majorFont>{face}</a:majorFont><a:minorFont>{face}</a:minorFont></a:fontScheme><a:fmtScheme name="T"/></a:themeElements></a:theme>"#
+    );
+    let links = "xl/_rels/workbook.xml.rels";
+    let rels = part(&bytes, links).replace(
+        "</Relationships>",
+        r#"<Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>"#,
+    );
+    let types = part(&bytes, "[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>"#,
+    );
+    let path = "xl/charts/chart1.xml";
+    let plain = part(&bytes, path);
+    let filled = plain.replacen(
+        "</c:tx>",
+        r#"</c:tx><c:spPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></c:spPr>"#,
+        1,
+    );
+    let marked = filled.replacen(
+        "<c:val>",
+        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="stdErr"/></c:errBars><c:val>"#,
+        1,
+    );
+    assert!(plain != filled && filled != marked);
+    for (xml, partial) in [(&filled, false), (&marked, true)] {
+        let changes = [
+            (path, xml.as_bytes()),
+            ("xl/theme/theme1.xml", theme.as_bytes()),
+            (links, rels.as_bytes()),
+            ("[Content_Types].xml", types.as_bytes()),
+        ];
+        let mut session = Session::default();
+        let file = session.open_bytes(&with_parts(&bytes, &changes))?;
+        let state = session.document(file)?.snapshot()?;
+        let id = state.model().order()[0];
+        let drawings = table(&state).drawings();
+        let chart = drawings.iter().find(|d| d.name == "Chart").unwrap();
+        assert_eq!(chart.partial, partial);
+        let mut view = GridView::new(320, 340, 1., 1.).unwrap();
+        view.calculation = CONTEXT;
+        let layout = view.layout(&state, id).unwrap();
+        let area = DeviceRect {
+            x: 0,
+            y: 0,
+            width: 320,
+            height: 340,
+        };
+        let tile = layout.paint(&mut fonts(), &style(), area, 1 << 24).unwrap();
+        let pixels = tile.pixels().as_chunks::<4>().0;
+        let bars = pixels.iter().filter(|p| near(&p[..3], [0xC8, 0x1E, 0x64]));
+        assert!(bars.count() > 500);
+        assert_eq!(tile.undrawn().len(), 1 + usize::from(partial));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_worksheet_chart_follows_its_cells_its_ranges_and_its_own_edits_into_the_file() -> Result<()> {
+    let path = "xl/charts/chart1.xml";
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let bytes = xlsx(class);
+        let original = part(&bytes, path);
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let state = doc.snapshot()?;
+        let [front, data] = [state.model().order()[0], state.model().order()[1]];
+        let at = CellAddress {
+            table: data,
+            row: 1,
+            column: 0,
+        };
+        let state = doc.edit(state.version(), |tx| {
+            edit::set_value(tx, at, CellValue::Number(7.5))
+        })?;
+        let saved = session.encode(&state, SaveTarget::NewFile)?;
+        let xml = part(&saved, path);
+        assert_eq!(xml.replace("<c:v>7.5</c:v>", "<c:v>2</c:v>"), original);
+
+        // The range moves with its cells and the points stay the same.
+        let state = doc.edit(state.version(), |tx| {
+            edit::resize(tx, data, edit::Axis::Rows, 0, 2, edit::Resize::Insert)
+        })?;
+        let shown = |state: &Snapshot| {
+            let drawings = table(state).drawings();
+            let chart = drawings.iter().find(|d| d.name == "Chart").unwrap();
+            let SheetGraphic::Chart(chart) = &chart.graphic else {
+                panic!()
+            };
+            chart.clone()
+        };
+        assert_eq!(shown(&state).series[0].values.first_row, 2);
+        let saved = session.encode(&state, SaveTarget::NewFile)?;
+        let moved = part(&saved, path);
+        assert!(original.contains("$A$1:$A$3") && moved.contains("$A$3:$A$5"));
+        assert!(moved.contains("<c:v>7.5</c:v>"));
+
+        let mut cells = table(&state).clone();
+        let mut drawings = cells.drawings().to_vec();
+        let mut wanted = shown(&state);
+        wanted.title = "Edited".into();
+        wanted.legend = Some(LegendPosition::Bottom);
+        wanted.series[0].look.shape.fill =
+            Some(ChartFill::Solid(ChartColor::rgb([0x12, 0x34, 0x56])));
+        for drawing in &mut drawings {
+            if drawing.name == "Chart" {
+                drawing.graphic = SheetGraphic::Chart(wanted.clone());
+            }
+        }
+        cells.set_drawings(drawings).unwrap();
+        let edited = doc.edit(state.version(), |tx| {
+            tx.replace(front, Object::Table(cells.clone()))
+        })?;
+        let saved = session.encode(&edited, SaveTarget::NewFile)?;
+        let mut other = Session::default();
+        let file = other.open_bytes(&saved)?;
+        let again = other.document(file)?.snapshot()?;
+        let mut read = shown(&again);
+        read.series[0].values.table = data;
+        assert_eq!(read, wanted, "{class:?}");
+
+        // The file holds the anchor, and an edit of it is not dropped in silence.
+        let mut drawings = cells.drawings().to_vec();
+        drawings[0].name = "Other".into();
+        cells.set_drawings(drawings).unwrap();
+        let refused = doc.edit(edited.version(), |tx| {
+            tx.replace(front, Object::Table(cells))
+        })?;
+        assert!(session.encode(&refused, SaveTarget::NewFile).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chart_over_an_unconfirmed_formula_moves_its_ranges_and_keeps_its_points() -> Result<()> {
+    let path = "xl/charts/chart1.xml";
+    let bytes = xlsx(Conformance::Transitional);
+    let original = part(&bytes, path);
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let before = doc.snapshot()?;
+    let data = before.model().order()[1];
+    let at = CellAddress {
+        table: data,
+        row: 1,
+        column: 0,
+    };
+    let pending = doc.edit(before.version(), |tx| {
+        edit::set_value(tx, at, CellValue::Formula("=1+6".into()))
+    })?;
+    let saved = session.encode(&pending, SaveTarget::NewFile)?;
+    assert_eq!(part(&saved, path), original);
+    let moved = doc.edit(pending.version(), |tx| {
+        edit::resize(tx, data, edit::Axis::Rows, 0, 2, edit::Resize::Insert)
+    })?;
+    let saved = session.encode(&moved, SaveTarget::NewFile)?;
+    let expected = original.replace("$A$1:$A$3", "$A$3:$A$5");
+    assert_ne!(expected, original);
+    assert_eq!(part(&saved, path), expected);
     Ok(())
 }

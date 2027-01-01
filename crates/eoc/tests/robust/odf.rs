@@ -71,7 +71,12 @@ fn media(name: &str, template: bool) -> String {
 }
 
 fn paragraph(rng: &mut Rng, styles: usize, expect: &mut Vec<String>) -> String {
-    let mut out = "<text:p>".to_owned();
+    // The page style starts a section, like the first paragraph does without naming one.
+    let mut out = match rng.below(8) {
+        0 => r#"<text:p text:style-name="Page">"#,
+        _ => "<text:p>",
+    }
+    .to_owned();
     for _ in 0..rng.below(4) {
         let text = rng.text();
         let content = escape(&text);
@@ -110,7 +115,8 @@ fn text_styles(rng: &mut Rng) -> (usize, String) {
 
 pub fn text(rng: &mut Rng, template: bool) -> Case {
     let mut expect = Vec::new();
-    let (count, styles) = text_styles(rng);
+    let (count, mut styles) = text_styles(rng);
+    styles.push_str(r#"<style:style style:name="Page" style:family="paragraph" style:master-page-name="Default"/>"#);
     let mut body = String::new();
     for index in 0..1 + rng.below(6) {
         if rng.one_in(4) {
@@ -144,10 +150,22 @@ pub fn text(rng: &mut Rng, template: bool) -> Case {
 pub fn sheet(rng: &mut Rng, template: bool) -> Case {
     let mut expect = Vec::new();
     let mut body = String::new();
-    for n in 1..=1 + rng.below(3) {
+    let count = 1 + rng.below(3);
+    let rule = rng.one_in(3);
+    if rule {
+        let at = 1 + rng.below(count);
         body.push_str(&format!(
-            r#"<table:table table:name="S{n}"><table:table-column table:number-columns-repeated="16384"/>"#
+            r#"<table:content-validations><table:content-validation table:name="v1" table:condition="of:is-true-formula([.A1]&gt;0)" table:base-cell-address="S{at}.A1"/></table:content-validations>"#
         ));
+    }
+    for n in 1..=count {
+        let title = super::ooxml::title(rng, n);
+        body.push_str(&format!(
+            r#"<table:table table:name="S{title}"><table:table-column table:number-columns-repeated="16384"/>"#
+        ));
+        if rule {
+            body.push_str(r#"<table:table-row><table:table-cell/><table:table-cell table:content-validation-name="v1" office:value-type="float" office:value="4"><text:p>4</text:p></table:table-cell></table:table-row>"#);
+        }
         for _ in 0..1 + rng.below(6) {
             if rng.one_in(3) {
                 body.push_str(&format!(

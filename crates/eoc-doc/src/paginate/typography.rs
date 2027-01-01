@@ -233,11 +233,7 @@ impl Pager<'_> {
         }
         let base = &self.options.default_style;
         let size = normal_size(self.model)?
-            .or(self
-                .model
-                .word_settings()
-                .default_format
-                .font_size_hundredths_pt)
+            .or(self.model.default_format().font_size_hundredths_pt)
             .map_or(base.size_emu, |v| i64::from(v.get()) * (EMU_PER_PT / 100));
         let delta = i64::from(grid.char_space.unwrap_or(0)) * EMU_PER_PT;
         let offset = (delta + delta.signum() * 2048) / 4096;

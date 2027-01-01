@@ -7,18 +7,14 @@ use serde_json::{Value, json};
 
 use crate::adapter::Program;
 use crate::clock;
-use crate::manifest::{Entry, Site};
+use crate::manifest::{Entry, Input, Site};
 use crate::round::{Bench, SERVICE, clear, workspace};
 use crate::run::{Digests, Error, Record, Result, load, platform};
 use crate::sampling::Side;
 use crate::single::Paths;
 use crate::verdict::{Metric, Status};
 
-fn once(entry: &Entry, bench: &Bench<'_>, digests: &mut Digests) -> Result<Value> {
-    let present = |paths: &[std::path::PathBuf]| paths.iter().all(|p| p.is_file());
-    let Some(input) = entry.inputs.iter().find(|i| present(&i.paths)) else {
-        return Ok(json!({"status": "missing_input"}));
-    };
+fn once(entry: &Entry, input: &Input, bench: &Bench<'_>, digests: &mut Digests) -> Result<Value> {
     digests.check(input)?;
     let sides: &[Side] = if entry.vary.is_some() {
         &[Side::Candidate, Side::Baseline]
@@ -49,10 +45,12 @@ fn once(entry: &Entry, bench: &Bench<'_>, digests: &mut Digests) -> Result<Value
     Ok(json!({"status": status, "file": input.name}))
 }
 
-/// Without a prefix every scenario is replayed. Missing inputs and obstacles are listed, not skipped.
+/// Runs each scenario with its first `files` inputs that exist. Without a prefix it covers all of them.
+/// Missing inputs and obstacles are listed, not skipped.
 pub fn replay(
     manifest: &Path,
     record: &Path,
+    files: usize,
     prefixes: &[&str],
     program: &Program,
 ) -> Result<Status> {
@@ -79,21 +77,29 @@ pub fn replay(
         if !chosen(&id) {
             continue;
         }
-        let mut line = match entry.obstacle() {
-            Some(reason) => json!({"status": "unavailable", "detail": reason}),
-            None => {
-                let mut entry = entry;
-                // Speed and memory are not judged here, so a loaded machine must not fail a scenario.
-                entry.scenario.metric = Metric::Time;
-                entry.timeout = SERVICE;
-                once(&entry, &bench, &mut digests)?
+        let mut found = Vec::new();
+        if let Some(reason) = entry.obstacle() {
+            found.push(json!({"status": "unavailable", "detail": reason}));
+        } else {
+            let mut entry = entry;
+            // Speed and memory are not judged here, so a loaded machine must not fail a scenario.
+            entry.scenario.metric = Metric::Time;
+            entry.timeout = SERVICE;
+            let present = |i: &&Input| i.paths.iter().all(|p| p.is_file());
+            for input in entry.inputs.iter().filter(present).take(files) {
+                found.push(once(&entry, input, &bench, &mut digests)?);
             }
-        };
-        if line["status"] != "ok" {
-            worst = Status::Fail;
+            if found.is_empty() {
+                found.push(json!({"status": "missing_input"}));
+            }
         }
-        line["scenario"] = json!(id);
-        out.line(&line)?;
+        for mut line in found {
+            if line["status"] != "ok" {
+                worst = Status::Fail;
+            }
+            line["scenario"] = json!(id);
+            out.line(&line)?;
+        }
     }
     for (id, endpoint) in manifest.desktop.iter().filter(|(id, _)| chosen(id)) {
         out.line(&crate::run::desktop(id, *endpoint))?;

@@ -9,9 +9,26 @@ use eoc_model::{
 };
 use eoc_table::organize::{FILTER_DATABASE, filter_database};
 use roxmltree::Node;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Names in document order. Only the first sheet of a repeated name keeps it, loaded or not.
+#[derive(Default)]
+pub(crate) struct Names(BTreeSet<String>);
+
+impl Names {
+    pub(crate) fn skip(&mut self, spec: &Result<Sheet>) {
+        if let Ok(tab) = spec {
+            self.claim(&tab.name);
+        }
+    }
+
+    fn claim(&mut self, name: &str) -> bool {
+        !name.is_empty() && self.0.insert(name.to_uppercase())
+    }
+}
 
 pub(crate) fn record(
+    names: &mut Names,
     model: &mut Model,
     id: ObjectId,
     part: &str,
@@ -20,7 +37,7 @@ pub(crate) fn record(
     protection: SheetProtection,
 ) -> Result<()> {
     match spec {
-        Ok(tab) if !tab.name.is_empty() && model.sheet_by_name(&tab.name).is_none() => {
+        Ok(tab) if names.claim(&tab.name) => {
             model.set_sheet(
                 id,
                 Worksheet {

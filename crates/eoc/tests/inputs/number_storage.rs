@@ -4,7 +4,7 @@ use eoc::table::{
     calculation::{Calculator, Command},
     edit::{set_number_format, set_value},
     eval::Context,
-    format::{FormatError, Locale, display, general, parse_number},
+    format::{FormatError, Locale, display, number_text, parse_number},
     workbook::table,
 };
 
@@ -209,7 +209,10 @@ fn stored_numbers(xml: &str, format: FileFormat) {
 
 #[test]
 fn xml_storage_entry_display_and_formula_results_are_distinct_in_all_sheet_formats() -> Result<()> {
-    assert_eq!(general(RAW[1].1, Locale::DeDe).unwrap(), "1,23456789012346");
+    assert_eq!(
+        number_text(RAW[1].1, Locale::DeDe).unwrap(),
+        "1,23456789012346"
+    );
     assert!(RAW[3].1.is_subnormal());
     for format in formats().filter(|f| f.app() == Table) {
         let (source, original) = fixture(format)?;

@@ -163,6 +163,10 @@ impl<'a, 'i> Reader<'a, 'i> {
         self.layouts.get(&frame.range().start)
     }
 
+    pub(in crate::odf) fn in_text(&self, frame: Node<'_, '_>) -> bool {
+        placement::in_text(frame, &self.graphics)
+    }
+
     pub(in crate::odf) fn protection(&self, frame: Node<'_, '_>) -> Option<DiagnosticKind> {
         slides::protection(frame, &self.graphics)
     }

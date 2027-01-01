@@ -346,18 +346,14 @@ impl Layer<'_> {
         Ok(output)
     }
 
-    /// The outputs in the order of `ready`, and the number of threads that shared the work.
+    /// The outputs in the order of `ready`, taken in batches, and the number of threads that shared them.
     fn run(
         &self,
         units: &[Unit<'_>],
         ready: &[u32],
         threads: NonZeroUsize,
+        batch: usize,
     ) -> Result<(Vec<Output>, usize), Error> {
-        // Other tasks get the slot between batches, so a long layer is cut into short ones.
-        let batch = ready
-            .len()
-            .div_ceil(threads.get() * 4)
-            .clamp(1, STRIPS_PER_THREAD);
         let mut own = Strand::default();
         let parts = ready.chunks(batch).enumerate();
         let done = spread(threads, parts, &mut own, |strand, (index, part)| {
@@ -412,7 +408,17 @@ impl Round<'_> {
                 precise: self.base.model().calculation_settings().full_precision,
                 culture: eval::culture(self.base.model(), self.context, engine.locale),
             };
-            let (outputs, threads) = layer.run(&plan.units, &ready, threads)?;
+            // Other tasks get the slot between batches, so a long layer is cut into short ones.
+            let batch = match engine.block_size {
+                Some(n) => n.get().div_ceil(BLOCK_ROWS as usize).min(ready.len()),
+                None => ready
+                    .len()
+                    .div_ceil(threads.get() * 4)
+                    .clamp(1, STRIPS_PER_THREAD),
+            };
+            let taken = batch * BLOCK_ROWS as usize;
+            self.blocks.max_formulas = self.blocks.max_formulas.max(taken);
+            let (outputs, threads) = layer.run(&plan.units, &ready, threads, batch)?;
             self.blocks.layers += 1;
             self.blocks.blocks += ready.len();
             self.blocks.max_threads = self.blocks.max_threads.max(threads);

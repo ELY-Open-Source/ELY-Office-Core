@@ -421,6 +421,21 @@ fn every_vector_path_splits_text_into_the_same_cells() {
         counts.insert(scan.facts["stops"].as_u64().unwrap());
     }
     assert_eq!(counts.len(), 1, "{counts:?}");
+    let mut filled = target.clone();
+    filled["text"] = json!("d;\"e;f\"");
+    filled["delimiter"] = json!(";");
+    let book = Drive {
+        samples: &samples,
+        file: "s.xlsx",
+        settings: json!({}),
+    };
+    filled["read"] = json!([[sheet, 0, 2], [sheet, 2, 3]]);
+    let split = book.run(Operation::SplitText, filled.clone());
+    assert_eq!(split.facts["values"], json!(["d", "e;f"]));
+    // Two marks, two quotes and one line end in each of the three rows of eight bytes.
+    let scan = book.run(Operation::ScanText, filled);
+    let copies = 5000_u64.div_ceil(24);
+    assert_eq!(scan.facts["stops"], json!(15 * copies));
     assert!(paths.iter().any(|p| p.contains("FindAny=Portable")));
     assert!(!accepts(DocumentApp::Table, "simd", &json!("1")));
 }

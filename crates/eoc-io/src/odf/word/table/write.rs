@@ -57,6 +57,11 @@ fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {
     if let Some(fill) = layout.fill {
         attributes.push_str(&format!(r#" fo:background-color="{}""#, rgb(fill)));
     }
+    for (side, margin) in PADDING.iter().zip(layout.margins) {
+        if let Some(margin) = margin {
+            attributes.push_str(&format!(r#" fo:{side}="{}""#, points(margin)));
+        }
+    }
     for (side, border) in SIDES.iter().zip(layout.borders) {
         let Some(border) = border else {
             continue;
@@ -300,9 +305,10 @@ impl Writer {
             || layout.floating.is_some()
             || layout.margins.iter().any(Option::is_some)
             || layout.widths.contains(&0)
-            || layout.cells.values().any(|cell| {
-                cell.preferred_width.is_some() || cell.margins.iter().any(Option::is_some)
-            })
+            || layout
+                .cells
+                .values()
+                .any(|cell| cell.preferred_width.is_some())
         {
             return Err(Error::Unrepresentable);
         }
@@ -313,7 +319,10 @@ impl Writer {
             if width > i64::from(u32::MAX) {
                 return Err(Error::Unrepresentable);
             }
-            props.push_str(&format!(r#" style:width="{}""#, points(width)));
+            props.push_str(&format!(
+                r#" style:width="{}" table:align="left""#,
+                points(width)
+            ));
         }
         let style = self.style("table", &props)?;
         push(

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Cursor, Read, Write};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
@@ -11,21 +12,26 @@ use eoc::desk::{
     ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, SearchFor, Selected,
     SlideInfo, UPDATE_ITEMS, Update,
 };
+use eoc::doc::ReviewView;
 use eoc::model::{
     AlignTo, Alignment, CellAddress, CellRange, CellValue, Comment, CommentReply, CommentTarget,
-    Crop, Format, LayerOrder, MatchSize, ObjectId, ParagraphFormat, SheetVisibility, SlideAlign,
-    SlideAxis, SlideRect, SlideTransition, Style, StyleId, TransitionEffect,
+    Crop, Document, Drawing, DrawingStyle, Format, LayerOrder, MatchSize, ModelError, Object,
+    ObjectId, ParagraphFormat, Shape, SheetVisibility, SlideAlign, SlideAxis, SlideRect,
+    SlideTransition, Snapshot, Style, StyleId, TransitionEffect,
 };
 use eoc::render::{DevicePoint, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
 use eoc::table::remap::SortKey;
 use eoc::{
     Action, CompositionId, Conformance, DeleteDirection, DropAction, EditTarget, FileFormat,
-    FindScope, Layout, Movement, Position, SearchOptions, SelectMode,
+    FindScope, Layout, Movement, OdfVersion, Position, SaveTarget, SearchOptions, SelectMode,
+    Session,
 };
 use eoc_worker::{
     ErrorCode, Failure, Host, Limits, Picture, Place, Quota, Start, Worker, local_handshake,
 };
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 const DOCX: FileFormat = FileFormat::Docx(Conformance::Transitional);
 const PPTX: FileFormat = FileFormat::Pptx(Conformance::Transitional);
@@ -1541,5 +1547,188 @@ fn an_update_names_every_changed_pixel_and_little_more() {
             by_emu: [900_000, 100_000],
         };
         check_areas(trace, Command::Transaction(vec![go]), 0.3)
+    });
+}
+
+/// Bytes of a new document after one edit with operations that `Desk` does not have.
+fn built(
+    format: FileFormat,
+    edit: impl FnOnce(&Document, &Snapshot) -> std::result::Result<Snapshot, ModelError>,
+) -> Vec<u8> {
+    let mut session = Session::default();
+    let id = session.create(format).unwrap();
+    let document = session.document(id).unwrap();
+    let edited = edit(document, &document.snapshot().unwrap()).unwrap();
+    session.encode(&edited, SaveTarget::NewFile).unwrap()
+}
+
+impl Trace {
+    fn open(&mut self, bytes: &[u8]) -> Result {
+        self.document = self.host.open(bytes)?;
+        self.revision = 0;
+        Ok(())
+    }
+}
+
+#[test]
+fn tracked_changes_show_in_three_views_that_keep_their_own_pages() {
+    let file = built(DOCX, |document, start| {
+        let mut id = None;
+        let next = document.edit(start.version(), |tx| {
+            id = Some(tx.insert(Object::Paragraph("Keep old end".to_owned()))?);
+            Ok(())
+        })?;
+        document.track_text(next.version(), id.unwrap(), 5..8, "newer", "A", Some(0))
+    });
+    both(|trace| {
+        trace.open(&file)?;
+        let target = trace.objects()?.last().unwrap().id.into_target();
+        assert_eq!(trace.text(target)?, "Keep newer end");
+        trace.open_window(1.5)?;
+        let last = trace.paint()?;
+        let mut pictures = vec![last.clone()];
+        for review in [ReviewView::Original, ReviewView::Markup] {
+            let update = trace.run(Command::SetReview(review))?;
+            assert_eq!(update.areas, None);
+            let picture = trace.paint()?;
+            assert!(!pictures.contains(&picture), "{review:?}");
+            pictures.push(picture);
+        }
+        // With marks shown, the inserted word is still found where it is drawn.
+        for byte in [5, 7, 10, 14] {
+            trace.run(caret(target, byte))?;
+            let quad = trace.geometry()?.carets[0];
+            let left = middle(&[quad[0], quad[3], quad[0], quad[3]]);
+            let hit = trace.hit(left)?.unwrap();
+            assert_eq!((hit.target, hit.at.unwrap().utf8), (target, byte));
+        }
+        check_areas(trace, Command::Type("W".to_owned()), 0.2)?;
+        trace.run(Command::Undo)?;
+        trace.run(Command::SetReview(ReviewView::Final))?;
+        assert_eq!(trace.paint()?, last);
+        Ok(())
+    });
+}
+
+#[test]
+fn mirrored_boxes_keep_carets_and_clicks_on_their_text() {
+    let flips = [(true, false), (false, true), (true, true)];
+    let file = built(PPTX, |document, start| {
+        let slide = start.model().slides()[0];
+        document.edit(start.version(), |tx| {
+            for (index, (flip_x, flip_y)) in flips.into_iter().enumerate() {
+                let id = tx.insert_on_slide(
+                    slide,
+                    Drawing {
+                        left_emu: 600_000,
+                        top_emu: 400_000 + 1_500_000 * index as i64,
+                        width_emu: 4_000_000,
+                        height_emu: 1_000_000,
+                        shape: Shape::TextBox("Mirror".to_owned()),
+                    },
+                )?;
+                let style = DrawingStyle {
+                    flip_x,
+                    flip_y,
+                    ..DrawingStyle::default()
+                };
+                tx.set_drawing_style(id, style)?;
+            }
+            Ok(())
+        })
+    });
+    both(|trace| {
+        trace.open(&file)?;
+        let ids: Vec<_> = trace
+            .objects()?
+            .iter()
+            .filter(|object| object.kind == ObjectKind::Drawing { text: Some(6) })
+            .map(|object| object.id.into_target())
+            .collect();
+        assert_eq!(ids.len(), flips.len());
+        trace.open_window(0.7)?;
+        for (id, (_, flip_y)) in ids.into_iter().zip(flips) {
+            check_text(trace, id, "Mirror")?;
+            let mut at = |byte| -> Result<f64> {
+                trace.run(caret(id, byte))?;
+                Ok(trace.geometry()?.carets[0][0].x)
+            };
+            // Only a vertical flip turns the text over. It never reads backwards.
+            assert_eq!(at(0)? > at(6)?, flip_y);
+        }
+        Ok(())
+    });
+}
+
+/// Declares one embedded font in a text document.
+fn with_font(bytes: &[u8], font: &[u8]) -> Vec<u8> {
+    const NAMES: &str = concat!(
+        r#"xmlns:s="urn:oasis:names:tc:opendocument:xmlns:style:1.0" "#,
+        r#"xmlns:v="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" "#,
+        r#"xmlns:x="http://www.w3.org/1999/xlink""#
+    );
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default();
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if name == "content.xml" || name == "META-INF/manifest.xml" {
+            let text = String::from_utf8(data).unwrap();
+            let changed = if name == "content.xml" {
+                let at = ["<office:automatic-styles", "<office:body"];
+                let at = at.into_iter().find(|at| text.contains(at)).unwrap();
+                let face = format!(
+                    r#"<office:font-face-decls {NAMES}><s:font-face s:name="Own" v:font-family="Own">
+                    <v:font-face-src><v:font-face-uri x:type="simple" x:href="Fonts/own.ttf"/>
+                    </v:font-face-src></s:font-face></office:font-face-decls>{at}"#
+                );
+                text.replacen(at, &face, 1)
+            } else {
+                let entry = r#"<manifest:file-entry manifest:full-path="Fonts/own.ttf" manifest:media-type="font/ttf"/></manifest:manifest>"#;
+                text.replace("</manifest:manifest>", entry)
+            };
+            assert_ne!(text, changed);
+            data = changed.into_bytes();
+        }
+        let same = options.compression_method(file.compression());
+        output.start_file(&name, same).unwrap();
+        output.write_all(&data).unwrap();
+    }
+    output.start_file("Fonts/own.ttf", options).unwrap();
+    output.write_all(font).unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_view_uses_the_fonts_embedded_in_its_document() {
+    let plain = built(FileFormat::Odt(OdfVersion::V1_4), |document, start| {
+        document.edit(start.version(), |tx| {
+            tx.insert(Object::Paragraph("Embedded".to_owned()))
+                .map(drop)
+        })
+    });
+    let (whole, damaged) = (with_font(&plain, FONT), with_font(&plain, &FONT[..4000]));
+    both(|trace| {
+        let viewport = Viewport::new(WINDOW.0, WINDOW.1, 1., 1.).unwrap();
+        trace.open(&whole)?;
+        let target = trace.objects()?.last().unwrap().id.into_target();
+        trace.attach()?;
+        trace.run(Command::SetViewport(viewport))?;
+        // No other font is there, so the text can only be drawn with the embedded one.
+        check_text(trace, target, "Embedded")?;
+        for file in [&plain, &damaged] {
+            trace.open(file)?;
+            trace.attach()?;
+            trace.run(Command::SetViewport(viewport))?;
+            let refused = trace.host.paint(trace.document, VIEW, 0).unwrap_err();
+            trace.note(&refused);
+            assert_eq!(refused.code, ErrorCode::Unsupported);
+            trace.host.attach_font(trace.document, FONT)?;
+            trace.paint()?;
+        }
+        Ok(())
     });
 }

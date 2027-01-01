@@ -102,6 +102,7 @@ impl Layout {
             && self.fonts == pager.fonts.environment()
             && model.has_word_settings() == pager.model.has_word_settings()
             && model.word_settings() == pager.model.word_settings()
+            && model.default_format() == pager.model.default_format()
             && model.theme() == pager.model.theme()
             && self.comments == pager.comments
             && self.frame.initial_owner == pager.owner

@@ -2,11 +2,90 @@ use std::collections::HashMap;
 use std::mem;
 use std::sync::Arc;
 
+use perennial::Vector;
+
 use super::{Content, ContentId, Document, Snapshot, increment, publish};
-use crate::{Model, ModelError, SlideNavigation};
+use crate::{
+    DiagnosticKind, Location, Model, ModelError, Object, ObjectId, PivotTable, SheetAnnotations,
+    SlideNavigation,
+};
 
 pub struct Loader {
     baseline: Snapshot,
+}
+
+/// What an earlier sheet reads from sheets that were loaded after it.
+pub struct SettledTable {
+    pub table: ObjectId,
+    /// None keeps the rules and sparklines that were complete before.
+    pub annotations: Option<SheetAnnotations>,
+    pub pivots: Vec<PivotTable>,
+}
+
+/// Results that need every sheet. They complete all versions of a partly loaded document.
+#[derive(Default)]
+pub struct Settlement {
+    pub tables: Vec<SettledTable>,
+    pub issues: Vec<(DiagnosticKind, Location)>,
+}
+
+fn waits(kind: DiagnosticKind) -> bool {
+    kind == DiagnosticKind::UnresolvedDependency
+}
+
+impl Model {
+    /// Removes the marks left for sheets that were still missing and returns their tables.
+    pub fn take_unresolved_tables(&mut self) -> Vec<ObjectId> {
+        let tables: Vec<_> = self
+            .issues
+            .iter()
+            .filter(|(id, issues)| id.is_some() && issues.iter().any(|issue| waits(issue.kind)))
+            .filter_map(|(id, _)| *id)
+            .collect();
+        for &id in &tables {
+            self.clear_unresolved(id);
+        }
+        tables
+    }
+
+    fn clear_unresolved(&mut self, id: ObjectId) {
+        let Some(issues) = self.issues.get(&Some(id)) else {
+            return;
+        };
+        let kept: Vector<_> = issues
+            .iter()
+            .filter(|issue| !waits(issue.kind))
+            .cloned()
+            .collect();
+        if kept.is_empty() {
+            self.issues.remove(&Some(id));
+        } else {
+            self.issues.insert(Some(id), kept);
+        }
+    }
+
+    fn settle(&mut self, settlement: &Settlement) -> Result<(), ModelError> {
+        for item in &settlement.tables {
+            let Object::Table(table) = self.object(item.table)? else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let mut table = table.clone();
+            if let Some(annotations) = &item.annotations {
+                table
+                    .set_annotations(annotations.clone())
+                    .map_err(|_| ModelError::InvalidLocation)?;
+            }
+            table
+                .set_pivots(item.pivots.clone())
+                .map_err(|_| ModelError::InvalidLocation)?;
+            self.clear_unresolved(item.table);
+            self.replace(item.table, Object::Table(table))?;
+        }
+        for (kind, location) in &settlement.issues {
+            self.report(*kind, location.clone())?;
+        }
+        Ok(())
+    }
 }
 
 impl Document {
@@ -29,6 +108,7 @@ fn merged(
     base: &Model,
     chunk: &Model,
     navigation: Option<&SlideNavigation>,
+    settlement: &Settlement,
 ) -> Result<Model, ModelError> {
     let mut model = base.fork();
     if !chunk.deck.is_empty() {
@@ -45,6 +125,9 @@ fn merged(
     model.style_keys = model.style_keys.union(chunk.style_keys.clone());
     if model.document_language.is_none() {
         model.document_language = chunk.document_language.clone();
+    }
+    if model.document_format.is_none() {
+        model.document_format = chunk.document_format.clone();
     }
     if model.word_settings.is_none() {
         model.word_settings = chunk.word_settings.clone();
@@ -71,6 +154,7 @@ fn merged(
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());
     }
+    model.settle(settlement)?;
     if !model.is_loading() {
         model.validate_revisions()?;
         if let Some(navigation) = navigation {
@@ -85,8 +169,18 @@ fn refreshed(
     external: u64,
     content: Content,
     chunk: &Model,
+    settlement: &Settlement,
 ) -> Result<Snapshot, ModelError> {
     let mut next = snapshot.refreshed(external, content, Some(chunk));
+    if !settlement.tables.is_empty() {
+        let changes = Arc::get_mut(&mut next.changes).ok_or(ModelError::InternalError)?;
+        for item in &settlement.tables {
+            if !changes.inserted.contains(&item.table) {
+                changes.updated.insert(item.table);
+            }
+            changes.invalidated.insert(item.table);
+        }
+    }
     if !chunk.deck.is_empty() || !chunk.comments.by_id.is_empty() {
         let changes = Arc::get_mut(&mut next.changes).ok_or(ModelError::InternalError)?;
         changes.slides.extend(chunk.slides().iter().copied());
@@ -99,7 +193,25 @@ fn refreshed(
 
 impl Loader {
     pub fn append(&mut self, document: &Document, chunk: Model) -> Result<Snapshot, ModelError> {
-        self.append_batch(document, chunk, None)
+        self.append_batch(document, chunk, None, &Settlement::default())
+    }
+
+    /// The source as it stands once `chunk` is added, without any edit made while loading.
+    pub fn combined(&self, chunk: &Model) -> Result<Model, ModelError> {
+        merged(self.baseline.model(), chunk, None, &Settlement::default())
+    }
+
+    /// Adds the last sheets together with the results that had to wait for them.
+    pub fn append_settled(
+        &mut self,
+        document: &Document,
+        chunk: Model,
+        settlement: &Settlement,
+    ) -> Result<Snapshot, ModelError> {
+        if chunk.is_loading() {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.append_batch(document, chunk, None, settlement)
     }
 
     pub fn append_slides(
@@ -111,7 +223,7 @@ impl Loader {
         if chunk.is_loading() || chunk.deck.is_empty() || self.baseline.model().deck.is_empty() {
             return Err(ModelError::InvalidLocation);
         }
-        self.append_batch(document, chunk, Some(navigation))
+        self.append_batch(document, chunk, Some(navigation), &Settlement::default())
     }
 
     fn append_batch(
@@ -119,6 +231,7 @@ impl Loader {
         document: &Document,
         mut chunk: Model,
         navigation: Option<&SlideNavigation>,
+        settlement: &Settlement,
     ) -> Result<Snapshot, ModelError> {
         chunk.join_style_keys(self.baseline.model())?;
         let mut growth = self.baseline.content.held.append(&chunk)?;
@@ -158,13 +271,14 @@ impl Loader {
                     if let Some(model) = roots.get(&content.id) {
                         content.model = Arc::clone(model);
                     } else {
-                        content.model = Arc::new(merged(&content.model, &chunk, navigation)?);
+                        content.model =
+                            Arc::new(merged(&content.model, &chunk, navigation, settlement)?);
                         roots.insert(content.id, Arc::clone(&content.model));
                     }
                 }
             }
-            let baseline = refreshed(&self.baseline, external, original, &chunk)?;
-            let next = refreshed(&current, external, live, &chunk)?;
+            let baseline = refreshed(&self.baseline, external, original, &chunk, settlement)?;
+            let next = refreshed(&current, external, live, &chunk, settlement)?;
             let published = crate::tasks::commit(|| {
                 let mut state = document.state()?;
                 if state.current.version != current.version

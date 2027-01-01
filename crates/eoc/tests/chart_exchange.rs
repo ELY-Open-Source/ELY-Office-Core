@@ -51,11 +51,13 @@ fn axes(x: &str, y: &str, primary: bool) -> Axes {
             title: x.into(),
             hidden: false,
             reversed: primary,
+            ..Axis::default()
         },
         y: Axis {
             title: y.into(),
             hidden: primary,
             reversed: !primary,
+            ..Axis::default()
         },
     }
 }
@@ -144,11 +146,19 @@ fn expected() -> Vec<SeriesData> {
             name: NAME.into(),
             values: vec![Some(6.), None, Some(0.), Some(-3.)],
             categories: categories.clone(),
+            category_numbers: None,
+            value_format: None,
+            category_format: None,
+            hidden: Vec::new(),
         },
         SeriesData {
             name: LINE.into(),
             values: vec![Some(2.), Some(3.), Some(4.), Some(5.)],
             categories,
+            category_numbers: None,
+            value_format: None,
+            category_format: None,
+            hidden: Vec::new(),
         },
         SeriesData {
             name: "E1".into(),
@@ -159,6 +169,10 @@ fn expected() -> Vec<SeriesData> {
                 None,
                 Some("8".into()),
             ]),
+            category_numbers: Some(vec![Some(0.), Some(-2.5), None, Some(8.)]),
+            value_format: None,
+            category_format: None,
+            hidden: Vec::new(),
         },
     ]
 }

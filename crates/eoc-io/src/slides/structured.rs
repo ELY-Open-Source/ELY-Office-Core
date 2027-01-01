@@ -79,6 +79,7 @@ pub(super) fn read(
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<Option<ObjectId>> {
+    let mut place = charts::Place::default();
     let mut read = || -> Result<(SlideRect, Object)> {
         let source = data(shape, book.class)?;
         let (off, ext) = dimensions(shape, book.class)?;
@@ -92,7 +93,9 @@ pub(super) fn read(
         let object = if source.has_tag_name((book.class.drawing(), "tbl")) {
             Object::Table(tables::read(source, book.class.drawing(), remaining)?)
         } else {
-            Object::Chart(charts::read(book, path, source, model, remaining)?)
+            Object::Chart(charts::read(
+                book, path, source, model, remaining, &mut place,
+            )?)
         };
         Ok((rect, object))
     };
@@ -104,7 +107,10 @@ pub(super) fn read(
             | Error::InvalidRange
             | Error::CredentialRequired
             | Error::ProtectionRequired,
-        ) => return Ok(None),
+        ) => {
+            place.report(model, None)?;
+            return Ok(None);
+        }
         Err(e) => return Err(e),
     };
     let page = *model.slides().last().ok_or(Error::InvalidPackage)?;
@@ -112,6 +118,7 @@ pub(super) fn read(
     let id = model.insert_slide_structure(page, rect, object)?;
     if chart {
         model.protect_chart_formulas(id)?;
+        place.report(model, Some(id))?;
     }
     Ok(Some(id))
 }

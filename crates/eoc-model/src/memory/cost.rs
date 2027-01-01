@@ -68,7 +68,11 @@ impl Cost {
             }
             Object::Chart(chart) => {
                 self.add(chart.title.len());
+                self.add(size_of::<crate::ChartLook>() + 4 * size_of::<crate::AxisLook>());
                 self.add(chart.look.language.as_ref().map_or(0, String::len));
+                for series in &chart.series {
+                    self.add(series.look.points.len() * size_of::<(u32, crate::PointLook)>());
+                }
                 self.slice(&chart.series);
             }
             Object::Equation(value) => self.equation(value),

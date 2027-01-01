@@ -199,12 +199,17 @@ fn a_replay_lists_every_scenario_once_without_measurements() {
         named("a/3", &|s| s["inputs"][0]["path"] = json!("absent.docx")),
         named("a/4", &|s| s["settings"] = json!({"gpu": true})),
         named("b/5", &|_| ()),
+        named("a/7", &|s| {
+            let mut again = s["inputs"][0].clone();
+            again["name"] = json!("again");
+            s["inputs"].as_array_mut().unwrap().extend([again.clone(), again]);
+        }),
         {"id": "a/6", "layer": "desktop", "endpoint": "media"},
     ]);
     let (manifest, _) = write(&samples, all, plan());
     let program = program(&engine("engine_process"), Path::new("."), "candidate").unwrap();
     let record = samples.path("replay.jsonl");
-    let status = crate::replay::replay(&manifest, &record, &["a/"], &program).unwrap();
+    let status = crate::replay::replay(&manifest, &record, 2, &["a/"], &program).unwrap();
     assert_eq!(status, Status::Fail);
     let lines = lines(&record);
     let found: Vec<_> = lines
@@ -223,11 +228,14 @@ fn a_replay_lists_every_scenario_once_without_measurements() {
             ("a/2", "wrong_result"),
             ("a/3", "missing_input"),
             ("a/4", "unavailable"),
+            ("a/7", "ok"),
+            ("a/7", "ok"),
             ("a/6", "unavailable"),
         ]
     );
     assert_eq!(lines[1]["detail"], json!("page expected=9 found=1"));
     assert_eq!(lines[3]["detail"], json!("setting:gpu"));
+    assert_eq!(lines[5]["file"], json!("again"));
     assert!(lines.iter().all(|l| l.get("values").is_none()));
 }
 

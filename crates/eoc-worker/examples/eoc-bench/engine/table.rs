@@ -26,9 +26,13 @@ fn context() -> Context {
 }
 
 pub(super) fn calculator(settings: &Map<String, Value>) -> Calculator {
-    let threads = settings.get("parallelism").and_then(Value::as_u64);
+    let count = |key: &str| {
+        let value = settings.get(key).and_then(Value::as_u64)?;
+        std::num::NonZeroUsize::new(value as usize)
+    };
     let mut calculator = Calculator::default();
-    calculator.parallelism = threads.and_then(|n| std::num::NonZeroUsize::new(n as usize));
+    calculator.parallelism = count("parallelism");
+    calculator.block_size = count("block_size");
     calculator
 }
 
@@ -156,6 +160,7 @@ fn calculated(session: &Session<'_>, open: &Open, job: &Job, report: &Report) ->
         ]),
         path: facts([
             ("parallelism", json!(report.blocks.max_threads)),
+            ("block_size", json!(report.blocks.max_formulas)),
             ("blocks", json!(report.blocks.blocks)),
             ("cells_read", json!(report.scans.cells_read)),
             ("rebuilt", json!(report.rebuilt)),
@@ -255,9 +260,15 @@ pub(super) fn setup(session: &Session<'_>, open: &mut Open, job: &Job) -> Result
             }
         }
         CalculateUnchanged | Sort | Filter | PrintLayout | ExportPdf | ExportImage | SplitText => {
+            if job.operation == SplitText {
+                fill_rows(session, open, job)?;
+            }
             calculate(session, open, Command::Recalculate)?;
         }
-        ScanText => open.text = column_text(session, open, job)?,
+        ScanText => {
+            fill_rows(session, open, job)?;
+            open.text = column_text(session, open, job)?;
+        }
         Save | SaveAs | Reopen | Undo | Redo => edit_cells(session, open, edits)?,
         // A pivot cache reads confirmed results only.
         PivotRefresh => {
@@ -272,6 +283,32 @@ pub(super) fn setup(session: &Session<'_>, open: &mut Open, job: &Job) -> Result
     if job.operation == Redo {
         doc::step(session, open, true)?;
     }
+    Ok(())
+}
+
+/// Writes target.text into every row of the range, for text longer than any generated file holds.
+fn fill_rows(session: &Session<'_>, open: &Open, job: &Job) -> Result<()> {
+    if job.target["text"].is_null() {
+        return Ok(());
+    }
+    let text = job.text("text")?;
+    let snapshot = open.snapshot(session)?;
+    let area = range(&snapshot, &job.target["range"])?;
+    session
+        .document(open.id)
+        .map_err(code)?
+        .edit(snapshot.version(), |tx| {
+            for row in area.first_row..area.first_row + area.row_count {
+                let at = CellAddress {
+                    table: area.table,
+                    row,
+                    column: area.first_column,
+                };
+                edit::set_value(tx, at, CellValue::Text(text.into()))?;
+            }
+            Ok(())
+        })
+        .map_err(code)?;
     Ok(())
 }
 

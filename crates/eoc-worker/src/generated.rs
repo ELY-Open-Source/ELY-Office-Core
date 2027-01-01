@@ -17,12 +17,13 @@ use crate::client::{decode_state, encode_checkpoint};
 use crate::codec::{Body, Fields, decode_cause, encode_cause};
 use crate::events::{Event, SessionSnapshot};
 use crate::frames::FrameInfo;
-use crate::hub::{Hub, Job};
+use crate::hub::Hub;
 use crate::playback::PlayCommand;
 use crate::process::Process;
 use crate::resources::ResourceRef;
 use crate::server::step;
 use crate::tasks::{decode_limits, decode_report, encode_limits, encode_report};
+use crate::typed::Wire;
 use crate::wire::{Class, Frame, Op, Status};
 use crate::{
     Checkpoint, DocumentState, Error, FileStatus, MAX_ATOM_BYTES, MAX_ATOMS, Quota,
@@ -406,8 +407,57 @@ fn send(frame: &mut Frame, stream: &mut Vec<u8>) {
     }
 }
 
-fn body(rng: &mut Rng) -> Vec<u8> {
-    let mut body = match rng.below(4) {
+fn request(rng: &mut Rng) -> Request {
+    let text = rng.text();
+    let command = match rng.below(5) {
+        0 => Command::Type(text),
+        1 => Command::Paste(vec![text]),
+        2 => Command::Undo,
+        3 => Command::SetFocused(true),
+        _ => Command::Transaction(vec![
+            Operation::InsertParagraph {
+                before: None,
+                text: text.clone(),
+            },
+            Operation::AddSheet { name: text },
+        ]),
+    };
+    Request {
+        basis: Basis::revision(rng.below(2) as u64),
+        view: rng.one_in(2).then_some(1),
+        command,
+    }
+}
+
+fn question(rng: &mut Rng) -> Question {
+    let query = match rng.below(4) {
+        0 => Query::Info,
+        1 => Query::Slides,
+        2 => Query::Objects {
+            first: rng.below(3),
+            count: rng.below(3),
+        },
+        _ => Query::View(1),
+    };
+    Question {
+        basis: Basis::revision(rng.below(2) as u64),
+        query,
+    }
+}
+
+/// `held` is the size of resource 1, which the worker already has.
+fn body(rng: &mut Rng, held: u64) -> Vec<u8> {
+    let resource = ResourceRef {
+        id: 1,
+        generation: 1,
+        range: 0..held,
+    };
+    let inline = Body::default().u64(0);
+    let mut body = match rng.below(8) {
+        4 => return inline.bytes(&typed::encode(&request(rng))).finish(),
+        5 => return inline.bytes(&typed::encode(&question(rng))).finish(),
+        6 => return resource.encode(Body::default().u64(1)).finish(),
+        7 => return resource.encode(Body::default()).finish(),
         0 => {
             let size = 8 + rng.below(64);
             return rng.bytes(size);
@@ -497,12 +547,7 @@ impl Host {
             // A panic below has to end the reader too.
             let closing = Closing(hub);
             while let Some(job) = hub.try_job().unwrap() {
-                // A one-way request has no answer, so a malformed one ends the worker instead.
-                let release = matches!(job, Job::Release(_));
-                match step(hub, process, job) {
-                    Err(Error::Corrupt) if release => {}
-                    result => drop(result.unwrap()),
-                }
+                step(hub, process, job).unwrap();
             }
             hub.drain().unwrap();
             drop(closing);
@@ -513,6 +558,10 @@ impl Host {
     /// The next frame of any operation, addressed and numbered as its class requires.
     fn next(&mut self, op: Op) -> Frame {
         let owner = &self.owners[0];
+        let data = package(&mut self.rng);
+        let mut resources = self.hub.resources.lock().unwrap();
+        resources.store(owner.token, 1, 1, &data).unwrap();
+        drop(resources);
         let request = match op.class() {
             Class::Process => self.opened + 1,
             Class::Session => owner.accepted + 1,
@@ -526,7 +575,7 @@ impl Host {
         if op.needs_document() {
             frame.document = owner.papers[0].number;
         }
-        frame.payload = body(&mut self.rng);
+        frame.payload = body(&mut self.rng, data.len() as u64);
         frame
     }
 }
@@ -701,6 +750,46 @@ fn every_accepted_message_decodes_to_the_same_value_after_encoding() {
     assert!(accepted.iter().all(|&count| count > 0), "{accepted:?}");
 }
 
+/// Counts what decodes. Such a value has to survive another trip unchanged.
+fn survives<T: Wire>(bytes: &[u8], count: &mut u32) {
+    if let Ok(value) = typed::decode::<T>(bytes) {
+        let once = typed::encode(&value);
+        let again = typed::decode::<T>(&once).unwrap();
+        assert_eq!(typed::encode(&again), once);
+        *count += 1;
+    }
+}
+
+#[test]
+fn every_accepted_request_and_answer_survives_another_trip() {
+    let mut accepted = [0; 5];
+    for seed in 0..seeds() * 50 {
+        let mut rng = Rng::new(rng::mix(seed, "typed"));
+        let mut bytes = match rng.below(4) {
+            0 => typed::encode(&request(&mut rng)),
+            1 => typed::encode(&question(&mut rng)),
+            // Mostly zeros and ones, which are absent options, empty lists and first variants.
+            _ => {
+                let mut body = Body::default();
+                for _ in 0..1 + rng.below(14) {
+                    let top = [1, 2, 30][rng.below(3)];
+                    body = body.u64(rng.below(top) as u64);
+                }
+                body.finish()
+            }
+        };
+        if rng.one_in(3) {
+            noise(&mut rng, &mut bytes);
+        }
+        survives::<Request>(&bytes, &mut accepted[0]);
+        survives::<Question>(&bytes, &mut accepted[1]);
+        survives::<Update>(&bytes, &mut accepted[2]);
+        survives::<Answer>(&bytes, &mut accepted[3]);
+        survives::<eoc::FileFormat>(&bytes, &mut accepted[4]);
+    }
+    assert!(accepted.iter().all(|&count| count > 0), "{accepted:?}");
+}
+
 #[test]
 fn quotas_and_causes_decode_to_the_same_value_after_encoding() {
     let mut accepted = [0; 3];
@@ -708,8 +797,12 @@ fn quotas_and_causes_decode_to_the_same_value_after_encoding() {
         let mut rng = Rng::new(rng::mix(seed, "quotas"));
         let mut limits = Body::default();
         for quota in Quota::ALL {
-            let top = quota.ceiling().min(5000) as usize;
-            limits = limits.u64(rng.below(top + 1) as u64);
+            let ceiling = quota.ceiling();
+            limits = limits.u64(match rng.below(24) {
+                0 => ceiling + 1 + rng.below(3) as u64,
+                1 => ceiling,
+                _ => rng.next() % (ceiling + 1),
+            });
         }
         let mut limits = limits.finish();
         let mut report = limits.clone();

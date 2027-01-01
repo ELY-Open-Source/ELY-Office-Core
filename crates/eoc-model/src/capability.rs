@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::diagnostics::Output;
 use crate::{
     CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Location, Model, ModelError,
     Object, ObjectId,
@@ -272,7 +273,9 @@ impl Model {
             if let Some(issues) = self.issues.get(&Some(id)) {
                 let local = changes.local_cells(id, self, other);
                 for issue in issues {
-                    if untouched(issue) || (calculation && issue.formula_output && local) {
+                    if untouched(issue)
+                        || (calculation && issue.output == Some(Output::Formula) && local)
+                    {
                         continue;
                     }
                     if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
@@ -289,7 +292,7 @@ impl Model {
                     if let Some(issues) = self.issues.get(&Some(values.table)) {
                         for issue in issues {
                             // A chart reads a formula result. Its cell still guards direct writes.
-                            if issue.formula_output {
+                            if issue.output == Some(Output::Formula) {
                                 continue;
                             }
                             if matches!(issue.location, Location::Cells(area) if !self.ranges_overlap(area, values))
@@ -322,6 +325,18 @@ impl Model {
             return Err(issue.error());
         }
         Ok(())
+    }
+
+    /// Compare as an update of generated text, which passes the locks on that text alone.
+    pub(crate) fn check_generated(
+        &self,
+        after: &Model,
+        changes: &ChangeSet,
+    ) -> Result<(), ModelError> {
+        let [mut before, mut next] = [self.fork(), after.fork()];
+        before.open_generated();
+        next.open_generated();
+        before.check_changes(&next, changes)
     }
 
     pub(crate) fn check_changes(

@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Chart, Document, Model, Object, ObjectId, SheetVisibility};
+use std::sync::Arc;
+
+use eoc_model::{
+    Chart, DiagnosticKind, Document, Location, Model, Object, ObjectId, SheetVisibility,
+};
 use roxmltree::Node;
 
 use super::set_attribute;
@@ -8,6 +12,35 @@ use crate::conversion::Sheet;
 use crate::opc::{self, Opc, relationship};
 use crate::xml::{Edits, parse};
 use crate::{Error, Package, Parts, Result, chart};
+
+/// Where the chart part of a frame holds what the model does not.
+#[derive(Default)]
+pub(super) struct Place {
+    part: String,
+    notes: chart::Notes,
+}
+
+impl Place {
+    /// Report decoration that is drawn without, or the markup that keeps the chart as it is.
+    pub fn report(self, model: &mut Model, id: Option<ObjectId>) -> Result<()> {
+        let visible = self.notes.visible();
+        let refused = self.notes.into_inner().refused;
+        let part: Arc<str> = self.part.into();
+        let place = |bytes| Location::Source {
+            part: part.clone(),
+            bytes,
+            object: id,
+        };
+        if id.is_some() {
+            for bytes in visible {
+                model.report(DiagnosticKind::UnknownLayoutOption, place(bytes))?;
+            }
+        } else if let Some(bytes) = refused {
+            model.report(DiagnosticKind::UnknownLayoutOption, place(bytes))?;
+        }
+        Ok(())
+    }
+}
 
 fn references(chart: &Chart) -> impl Iterator<Item = ObjectId> + '_ {
     chart.series.iter().flat_map(|series| {
@@ -60,7 +93,7 @@ struct Embedded {
     chart: ObjectId,
 }
 
-fn open(book: &Opc<'_>, slide: &str, node: Node<'_, '_>) -> Result<Embedded> {
+fn open(book: &Opc<'_>, slide: &str, node: Node<'_, '_>, place: &mut Place) -> Result<Embedded> {
     let name = (book.class.rel(), "id");
     let link = node.attribute(name).ok_or(Error::Unsupported)?;
     if node
@@ -74,11 +107,14 @@ fn open(book: &Opc<'_>, slide: &str, node: Node<'_, '_>) -> Result<Embedded> {
     }
     let chart_path = book.related(slide, link, "chart")?;
     let (book_path, book_link) = chart::workbook(book.parts, &chart_path)?;
-    let (workbook, document, chart) = chart::read_embedded(
-        book.xml(&chart_path)?,
-        book.parts.bytes(&book_path)?,
-        &book_link,
-    )?;
+    place.part.clone_from(&chart_path);
+    let source = chart::Embedding {
+        chart: book.xml(&chart_path)?,
+        relation: &book_link,
+        notes: &place.notes,
+        host: None,
+    };
+    let (workbook, document, chart) = chart::open_embedded(book.parts.bytes(&book_path)?, source)?;
     if document.is_read_only() {
         return Err(Error::Unsupported);
     }
@@ -99,8 +135,9 @@ pub(super) fn read(
     node: Node<'_, '_>,
     model: &mut Model,
     remaining: &mut usize,
+    place: &mut Place,
 ) -> Result<Chart> {
-    let embedded = open(book, path, node)?;
+    let embedded = open(book, path, node, place)?;
     let snapshot = embedded.document.snapshot()?;
     let inner = snapshot.model();
     let Object::Chart(chart) = inner.object(embedded.chart)? else {
@@ -318,7 +355,7 @@ pub(super) fn update(
     after: (&Model, &Chart),
     out: &mut Parts,
 ) -> Result<()> {
-    let embedded = open(book, paths.0, node)?;
+    let embedded = open(book, paths.0, node, &mut Place::default())?;
     let rendered = embedded.render(before, after)?;
     if let Some(path) = paths.1 {
         let (xml, bytes) = match rendered {
@@ -343,7 +380,7 @@ pub(crate) fn verify_chart(
     owner: &str,
     anchor: Node<'_, '_>,
 ) -> Result<()> {
-    let saved = open(next, owner, anchor)?;
+    let saved = open(next, owner, anchor, &mut Place::default())?;
     let state = saved.document.snapshot()?;
     let model = state.model();
     let tables = model
@@ -359,20 +396,20 @@ pub(crate) fn verify_chart(
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    let body = chart::write_ooxml(
-        &state,
-        saved.chart,
-        &names,
-        next.class,
-        Some(&saved.book_link),
-    )?;
-    if body != next.xml(&saved.chart_path)? {
-        return Err(Error::Unrepresentable);
-    }
+    let written = next.xml(&saved.chart_path)?;
     let Some(book) = book else {
-        return Ok(());
+        let body = chart::write_ooxml(
+            &state,
+            saved.chart,
+            &names,
+            next.class,
+            Some(&saved.book_link),
+        )?;
+        return (body == written)
+            .then_some(())
+            .ok_or(Error::Unrepresentable);
     };
-    let original = open(book, owner, anchor)?;
+    let original = open(book, owner, anchor, &mut Place::default())?;
     if original.chart_path != saved.chart_path
         || original.book_path != saved.book_path
         || original.book_link != saved.book_link
@@ -415,7 +452,7 @@ pub(crate) fn verify_chart(
         original.chart,
         &original.book_link,
     )?;
-    if expected != body {
+    if expected != written {
         return Err(Error::Unrepresentable);
     }
     let regenerated = Parts::read(&workbook)?;

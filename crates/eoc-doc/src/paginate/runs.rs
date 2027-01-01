@@ -132,9 +132,7 @@ impl Content {
             .object_style(id)?
             .map(|style| model.resolve_style(style))
             .transpose()?;
-        let inherited = inherited
-            .as_ref()
-            .unwrap_or(&model.word_settings().default_format);
+        let inherited = inherited.as_ref().unwrap_or(model.default_format());
         let mut value = String::new();
         if let Some(label) = label {
             value.push_str(&label.text);

@@ -1,105 +1,380 @@
 use super::{
     Builder, ChartAxes, ChartHit, ChartKind, ChartPoint, LabelKind, Point, Rect, RenderError,
-    Result, Shape, invalid, paint::polar, palette, text, trend,
+    Result, Shape, axes::Domain, ink, ink::Ink, invalid, paint::polar, text, trend,
 };
-use eoc_model::{Series, SeriesData};
+use eoc_model::{
+    Blanks, ChartFill, ChartMarker, ChartShape, LabelPosition, MarkerSymbol, PointLook, Series,
+    SeriesData, Stacking,
+};
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::mem::{size_of, size_of_val};
 
 pub(super) struct Prepared {
+    /// Place and upper end of every source point.
     pub values: Vec<Option<Point>>,
+    /// Where stacked bars and areas start.
+    pub floors: Vec<f64>,
     pub trends: Vec<Vec<Point>>,
+    /// Places of the points among those that are not hidden.
+    ranks: Vec<usize>,
+    /// How many points are not hidden.
+    pub shown: usize,
 }
 
-fn coordinates(series: &Series, data: &SeriesData, i: usize) -> Result<Option<Point>> {
-    let Some(y) = data.values[i] else {
-        return Ok(None);
-    };
-    let x = if series.kind == ChartKind::Scatter {
-        let Some(category) = data.categories.as_ref().and_then(|v| v[i].as_ref()) else {
-            return Ok(None);
+const WHITE: [u8; 4] = [255; 4];
+/// The area below a line when the chart names no fill.
+const AREA_ALPHA: u8 = 118;
+
+fn is_bar(kind: ChartKind) -> bool {
+    matches!(kind, ChartKind::Bar | ChartKind::Column)
+}
+
+fn coordinates(
+    series: &Series,
+    data: &SeriesData,
+    domain: Domain,
+    blanks: Blanks,
+) -> Result<Prepared> {
+    let mut rank = 0;
+    let mut values = Vec::with_capacity(data.values.len());
+    let mut ranks = Vec::with_capacity(data.values.len());
+    let joined = !is_bar(series.kind);
+    for (i, value) in data.values.iter().enumerate() {
+        ranks.push(rank);
+        if data.is_hidden(i) {
+            values.push(None);
+            continue;
+        }
+        let place = if series.kind == ChartKind::Scatter {
+            let text = data.categories.as_ref().and_then(|v| v[i].as_ref());
+            text.map(|v| v.trim().parse::<f64>().map_err(|_| invalid()))
+                .transpose()?
+        } else {
+            let number = data.category_numbers.as_ref().and_then(|v| v[i]);
+            domain.place(rank, number)
         };
-        category.trim().parse::<f64>().map_err(|_| invalid())?
-    } else {
-        i as f64 + 1.
-    };
-    Ok(Some(Point { x, y }))
+        rank += 1;
+        let zero = (joined && blanks == Blanks::Zero).then_some(0.);
+        values.push(place.zip(value.or(zero)).map(|(x, y)| Point { x, y }));
+    }
+    Ok(Prepared {
+        floors: vec![0.; values.len()],
+        values,
+        trends: Vec::new(),
+        ranks,
+        shown: rank,
+    })
 }
 
-// The step between bars of one group and the painted width of each bar.
-fn bar_widths(plot: Rect, axes: ChartAxes, count: u32, gap: Option<u16>) -> [f64; 2] {
+/// Put every series of a stack on top of the ones before it.
+fn stack(series: &[Series], prepared: &mut [Prepared]) -> Result<()> {
+    let mut groups: BTreeMap<(ChartKind, bool), Vec<usize>> = BTreeMap::new();
+    for (i, item) in series.iter().enumerate() {
+        if item.stacking != Stacking::None {
+            groups
+                .entry((item.kind, item.secondary))
+                .or_default()
+                .push(i);
+        }
+    }
+    for ((kind, _), members) in groups {
+        let percent = series[members[0]].stacking == Stacking::Percent;
+        // Places are finite, so their bits tell them apart.
+        let mut totals: BTreeMap<u64, f64> = BTreeMap::new();
+        for &i in &members {
+            for p in prepared[i].values.iter().flatten() {
+                *totals.entry(p.x.to_bits()).or_default() += p.y.abs();
+            }
+        }
+        let mut tops: BTreeMap<(u64, bool), f64> = BTreeMap::new();
+        for &i in &members {
+            let Prepared { values, floors, .. } = &mut prepared[i];
+            for (value, floor) in values.iter_mut().zip(floors) {
+                let Some(p) = value else {
+                    continue;
+                };
+                let mut own = p.y;
+                if percent {
+                    let total = totals[&p.x.to_bits()];
+                    own = if total > 0. { own / total } else { 0. };
+                }
+                // Bars below zero grow downwards on their own.
+                let top = tops
+                    .entry((p.x.to_bits(), is_bar(kind) && own < 0.))
+                    .or_default();
+                *floor = *top;
+                *top += own;
+                p.y = *top;
+                if !p.y.is_finite() {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bars of one axis pair that share a category.
+#[derive(Clone, Copy)]
+struct Bars {
+    count: u32,
+    step: f64,
+    width: f64,
+}
+
+fn bars(plot: Rect, axes: ChartAxes, count: u32, gap: Option<u16>, overlap: f64) -> Bars {
     let span = if axes.horizontal {
         plot.bottom - plot.top
     } else {
         plot.right - plot.left
     };
     let slot = span / axes.category_span();
+    let units = f64::from(count) - f64::from(count.saturating_sub(1)) * overlap;
     match gap {
-        Some(gap) => [slot / (f64::from(count) + f64::from(gap) / 100.); 2],
+        Some(gap) => {
+            let width = slot / (units + f64::from(gap) / 100.);
+            Bars {
+                count,
+                step: width * (1. - overlap),
+                width,
+            }
+        }
         None => {
-            let step = slot * 0.76 / f64::from(count);
-            [step, step * 0.92]
+            let width = slot * 0.76 / units;
+            Bars {
+                count,
+                step: width * (1. - overlap),
+                width: width * 0.92,
+            }
         }
     }
 }
 
+/// The part of a line inside the plot area.
+fn clipped(area: Rect, a: Point, b: Point) -> Option<[Point; 2]> {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (mut from, mut to) = (0_f64, 1_f64);
+    for (step, room) in [
+        (-dx, a.x - area.left),
+        (dx, area.right - a.x),
+        (-dy, a.y - area.top),
+        (dy, area.bottom - a.y),
+    ] {
+        if step == 0. {
+            // Rounding may put an end on the edge a little outside.
+            if room < -1e-6 {
+                return None;
+            }
+        } else if step < 0. {
+            from = from.max(room / step);
+        } else {
+            to = to.min(room / step);
+        }
+    }
+    let at = |t: f64| Point {
+        x: a.x + dx * t,
+        y: a.y + dy * t,
+    };
+    (from <= to).then(|| [at(from), at(to)])
+}
+
+fn covers(area: Rect, p: Point) -> bool {
+    (area.left - 1e-6..=area.right + 1e-6).contains(&p.x)
+        && (area.top - 1e-6..=area.bottom + 1e-6).contains(&p.y)
+}
+
+/// A curve through the points, straight where neighbours are missing.
+fn smooth(points: &[Point], i: usize) -> Vec<Point> {
+    let (b, c) = (points[i], points[i + 1]);
+    let a = if i > 0 { points[i - 1] } else { b };
+    let d = points.get(i + 2).copied().unwrap_or(c);
+    (0..=12)
+        .map(|step| {
+            let t = f64::from(step) / 12.;
+            let mix = |a: f64, b: f64, c: f64, d: f64| {
+                0.5 * (2. * b
+                    + (c - a) * t
+                    + (2. * a - 5. * b + 4. * c - d) * t * t
+                    + (3. * b - a - 3. * c + d) * t * t * t)
+            };
+            Point {
+                x: mix(a.x, b.x, c.x, d.x),
+                y: mix(a.y, b.y, c.y, d.y),
+            }
+        })
+        .collect()
+}
+
 impl Builder<'_> {
+    fn varied(&self) -> bool {
+        let chart = self.chart;
+        let round = chart.series.iter().any(|s| super::circular(s.kind));
+        chart.look.vary_colors.unwrap_or(round) && (round || chart.series.len() == 1)
+    }
+
+    /// The fill of a point, from its own settings, its series and the automatic colors.
+    pub(super) fn point_ink(&self, series: usize, point: Option<usize>) -> Ink {
+        let source = &self.chart.series[series];
+        let look = point.and_then(|i| source.look.points.get(&(i as u32)));
+        let line = matches!(source.kind, ChartKind::Line | ChartKind::Scatter);
+        let fill = |shape: &ChartShape| -> Option<ChartFill> {
+            if line {
+                shape.line.as_ref()?.fill.clone()
+            } else {
+                shape.fill.clone()
+            }
+        };
+        let index = match point {
+            Some(point) if self.varied() => point,
+            _ => self.colors[series] as usize,
+        };
+        let otherwise = Ink::Solid(self.automatic(index));
+        let own = self.ink(fill(&source.look.shape).as_ref(), otherwise);
+        match look.and_then(|look| fill(&look.shape)) {
+            Some(fill) => self.ink(Some(&fill), own),
+            None => own,
+        }
+    }
+
     pub(super) fn cartesian(&mut self) -> Result<()> {
         let chart = self.chart;
         let data = self.data;
+        let blanks = chart.look.blanks;
         let mut prepared = Vec::new();
-        let mut counts = [0; 2];
         for (s, row) in chart.series.iter().zip(&data.series) {
-            self.reserve(size_of::<Prepared>() + row.values.len() * size_of::<Option<Point>>())?;
-            let values = (0..row.values.len())
-                .map(|i| coordinates(s, row, i))
-                .collect::<Result<Vec<_>>>()?;
-            let trends = if let Some(kind) = s.trendline {
-                trend::samples(kind, &values)?
-            } else {
-                Vec::new()
-            };
-            for run in &trends {
+            self.reserve(
+                size_of::<Prepared>()
+                    + row.values.len()
+                        * (size_of::<Option<Point>>() + size_of::<f64>() + size_of::<usize>()),
+            )?;
+            let (domain, _) = self.category_field(s.secondary)?;
+            let mut ready = coordinates(s, row, domain, blanks)?;
+            if let Some(kind) = s.trendline {
+                ready.trends = trend::samples(kind, &ready.values)?;
+            }
+            for run in &ready.trends {
                 self.reserve(size_of_val(run.as_slice()))?;
             }
-            if matches!(s.kind, ChartKind::Bar | ChartKind::Column) {
-                counts[usize::from(s.kind == ChartKind::Bar)] += 1;
-            }
-            prepared.push(Prepared { values, trends });
+            prepared.push(ready);
         }
+        stack(&chart.series, &mut prepared)?;
         self.scales(&prepared)?;
+        let groups = self.bar_groups()?;
+        self.place_points(&prepared, groups)?;
+        // Areas come before columns and lines, so that they hide neither.
+        for series in 0..chart.series.len() {
+            if chart.series[series].kind == ChartKind::Area {
+                self.area(series, &prepared[series])?;
+            }
+        }
+        for i in 0..self.points.len() {
+            let p = self.points[i];
+            if is_bar(p.kind) {
+                let slot = usize::from(chart.series[p.series].secondary);
+                let axes = self.axes[slot].ok_or_else(invalid)?;
+                let group = groups[slot].ok_or_else(invalid)?;
+                self.column(p, axes, group.width * 0.5)?;
+            }
+        }
+        for (series, row) in prepared.iter().enumerate() {
+            let source = &chart.series[series];
+            if matches!(source.kind, ChartKind::Line | ChartKind::Area)
+                || source.kind == ChartKind::Scatter && source.look.connected
+            {
+                self.line(series, row)?;
+            }
+            self.trends(series, row)?;
+        }
+        for i in 0..self.points.len() {
+            let p = self.points[i];
+            let hit = ChartHit {
+                series: p.series,
+                point: Some(p.point),
+            };
+            if !is_bar(p.kind) && covers(self.plot, p.anchor) {
+                self.marker(p, hit)?;
+            }
+            let value = data.series[p.series].values[p.point].unwrap_or(0.);
+            self.data_label(p, hit, value, None)?;
+        }
+        Ok(())
+    }
+
+    /// Without a stored gap both axis pairs share the space of a category.
+    fn bar_groups(&self) -> Result<[Option<Bars>; 2]> {
+        let chart = self.chart;
+        let stored = chart.look.gap_width.iter().any(Option::is_some);
+        let mut counts = [0; 2];
+        let mut stacked = [false; 2];
+        for s in chart.series.iter().filter(|s| is_bar(s.kind)) {
+            counts[usize::from(s.secondary)] += 1;
+            stacked[usize::from(s.secondary)] |= s.stacking != Stacking::None;
+        }
+        let mut groups = [None; 2];
+        for slot in 0..2 {
+            if counts[slot] == 0 {
+                continue;
+            }
+            let axes = self.axes[slot].ok_or_else(invalid)?;
+            let usual = if stacked[slot] { 100 } else { 0 };
+            let overlap = f64::from(chart.look.overlap[slot].unwrap_or(usual)) / 100.;
+            let count = if stored || stacked.contains(&true) {
+                counts[slot]
+            } else {
+                counts[0] + counts[1]
+            };
+            let gap = chart.look.gap_width[slot];
+            groups[slot] = Some(bars(self.plot, axes, count, gap, overlap));
+        }
+        Ok(groups)
+    }
+
+    fn place_points(&mut self, prepared: &[Prepared], groups: [Option<Bars>; 2]) -> Result<()> {
+        let chart = self.chart;
         let plot = self.plot;
+        let shared = groups[0].is_some_and(|g| {
+            let own = |s: &&Series| is_bar(s.kind) && !s.secondary;
+            g.count as usize != chart.series.iter().filter(own).count()
+        });
         let mut rank = [0; 2];
         for (series, source) in chart.series.iter().enumerate() {
-            let group = usize::from(source.secondary);
-            let axes = self.axes[group].ok_or_else(invalid)?;
-            let bar = matches!(source.kind, ChartKind::Bar | ChartKind::Column);
-            let band = usize::from(axes.horizontal);
+            let slot = usize::from(source.secondary);
+            let axes = self.axes[slot].ok_or_else(invalid)?;
+            let (low, high) = axes.values();
+            let place = if shared { 0 } else { slot };
             for (point, value) in prepared[series].values.iter().enumerate() {
-                let Some(raw) = value else {
+                let Some(raw) = *value else {
                     continue;
                 };
-                let mut anchor = axes.observation(plot, *raw);
+                let mut anchor = axes.observation(plot, raw);
                 let mut position = anchor;
-                if bar {
-                    let total = f64::from(counts[band]);
-                    let gap = chart.look.gap_width[group];
-                    let [width, _] = bar_widths(plot, axes, counts[band], gap);
-                    let offset = width * (f64::from(rank[band]) - (total - 1.) * 0.5);
-                    let zero = axes.observation(plot, Point { x: raw.x, y: 0. });
+                if let Some(group) = groups[slot].filter(|_| is_bar(source.kind)) {
+                    let middle = (f64::from(group.count) - 1.) * 0.5;
+                    let offset = group.step * (f64::from(rank[place]) - middle);
+                    let ends = [raw.y, prepared[series].floors[point].max(f64::MIN)];
+                    let [end, floor] = ends.map(|y| {
+                        let y = y.clamp(low, high);
+                        axes.observation(plot, Point { x: raw.x, y })
+                    });
+                    anchor = end;
                     if axes.horizontal {
                         anchor.y += offset;
                         position = Point {
-                            x: zero.x.midpoint(anchor.x),
+                            x: floor.x.midpoint(anchor.x),
                             y: anchor.y,
                         };
                     } else {
                         anchor.x += offset;
                         position = Point {
                             x: anchor.x,
-                            y: zero.y.midpoint(anchor.y),
+                            y: floor.y.midpoint(anchor.y),
                         };
                     }
+                }
+                let mut rgba = self.point_ink(series, Some(point)).plain();
+                if !is_bar(source.kind) {
+                    rgba = self.marker_colors(series, point).0.or(rgba);
                 }
                 self.reserve(size_of::<ChartPoint>())?;
                 self.points.push(ChartPoint {
@@ -108,93 +383,150 @@ impl Builder<'_> {
                     kind: source.kind,
                     position,
                     anchor,
-                    rgba: palette(series),
+                    rgba: rgba.unwrap_or([0; 4]),
                 });
             }
-            if bar {
-                rank[band] += 1;
+            if is_bar(source.kind) {
+                rank[place] += 1;
             }
         }
-        // Fill to zero before drawing columns and lines, with a break at each missing observation.
-        for (series, source) in chart.series.iter().enumerate() {
-            if source.kind != ChartKind::Area {
+        Ok(())
+    }
+
+    /// Pairs of neighbours that a line joins, with the later source index.
+    fn joined(&self, row: &Prepared) -> Vec<(usize, usize)> {
+        let span = self.chart.look.blanks == Blanks::Span;
+        let known: Vec<_> = (0..row.values.len())
+            .filter(|&i| row.values[i].is_some())
+            .collect();
+        known
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .filter(|&(a, b)| span || row.ranks[a] + 1 == row.ranks[b])
+            .collect()
+    }
+
+    fn area(&mut self, series: usize, row: &Prepared) -> Result<()> {
+        let source = &self.chart.series[series];
+        let plot = self.plot;
+        let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
+        let stated = source.look.shape.fill.is_some();
+        let ink = self.point_ink(series, None);
+        let Some(mut rgba) = ink.plain() else {
+            return Ok(());
+        };
+        if !stated && source.stacking == Stacking::None {
+            rgba[3] = AREA_ALPHA;
+        }
+        let gradient = ink.gradient(plot);
+        let (low, high) = axes.values();
+        let stacked = source.stacking != Stacking::None;
+        for (from, to) in self.joined(row) {
+            let (Some(a), Some(b)) = (row.values[from], row.values[to]) else {
                 continue;
-            }
-            let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
-            let mut rgba = palette(series);
-            rgba[3] = 118;
-            for (at, pair) in prepared[series].values.windows(2).enumerate() {
-                if let [Some(a), Some(b)] = pair {
-                    let area = [*a, *b, Point { x: b.x, y: 0. }, Point { x: a.x, y: 0. }];
-                    let vertices = area.map(|p| axes.observation(plot, p));
-                    self.segment(Shape::Area(vertices), rgba, series, at + 1)?;
-                }
-            }
-        }
-        for i in 0..self.points.len() {
-            let p = self.points[i];
-            if matches!(p.kind, ChartKind::Bar | ChartKind::Column) {
-                let group = usize::from(chart.series[p.series].secondary);
-                let axes = self.axes[group].ok_or_else(invalid)?;
-                let gap = chart.look.gap_width[group];
-                let count = counts[usize::from(axes.horizontal)];
-                let [_, width] = bar_widths(plot, axes, count, gap);
-                self.column(p, axes, width * 0.5)?;
-            }
-        }
-        for (series, row) in prepared.into_iter().enumerate() {
-            let source = &chart.series[series];
-            let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
+            };
+            let floor = |i: usize| if stacked { row.floors[i] } else { axes.floor() };
+            let vertices = [
+                a,
+                b,
+                Point {
+                    x: b.x,
+                    y: floor(to),
+                },
+                Point {
+                    x: a.x,
+                    y: floor(from),
+                },
+            ]
+            .map(|p| {
+                let y = p.y.clamp(low, high);
+                axes.observation(plot, Point { x: p.x, y })
+            });
             let hit = Some(ChartHit {
                 series,
                 point: None,
             });
-            let mut rgba = palette(series);
-            if matches!(source.kind, ChartKind::Line | ChartKind::Area) {
-                for (at, pair) in row.values.windows(2).enumerate() {
-                    if let [Some(a), Some(b)] = pair {
-                        let segment =
-                            Shape::Line(axes.observation(plot, *a), axes.observation(plot, *b), 2.);
-                        self.segment(segment, rgba, series, at + 1)?;
-                    }
+            self.filled(Shape::Area(vertices), rgba, gradient.clone(), hit, Some(to))?;
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, series: usize, row: &Prepared) -> Result<()> {
+        let source = &self.chart.series[series];
+        let plot = self.plot;
+        let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
+        let look = &source.look;
+        // An area has an outline of its own only when the file asks for one.
+        let mut usual = self.point_ink(series, None).plain();
+        if source.kind == ChartKind::Area && look.shape != ChartShape::default() {
+            usual = None;
+        }
+        let places: Vec<_> = row
+            .values
+            .iter()
+            .map(|p| p.map(|p| axes.observation(plot, p)))
+            .collect();
+        let pairs = self.joined(row);
+        let run: Vec<Point> = places.iter().flatten().copied().collect();
+        let known: Vec<_> = (0..places.len()).filter(|&i| places[i].is_some()).collect();
+        for (from, to) in pairs {
+            let own = look.points.get(&(to as u32));
+            let line = own
+                .and_then(|p: &PointLook| p.shape.line.as_ref())
+                .or(look.shape.line.as_ref());
+            let Some(pen) = self.pen(line, 2., usual) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (places[from], places[to]) else {
+                continue;
+            };
+            let hit = Some(ChartHit {
+                series,
+                point: None,
+            });
+            if look.smooth {
+                let at = known.binary_search(&from).map_err(|_| invalid())?;
+                let curve = smooth(&run, at);
+                let inside: Vec<_> = curve.into_iter().filter(|&p| covers(plot, p)).collect();
+                if inside.len() > 1 {
+                    self.stroke(inside, false, &pen, hit, Some(to))?;
                 }
-            }
-            for component in &mut rgba[..3] {
-                *component = (u16::from(*component) * 3 / 5) as u8;
-            }
-            for mut run in row.trends {
-                for point in &mut run {
-                    *point = axes.observation(plot, *point);
-                }
-                if run.len() == 1 {
-                    self.mark(Shape::Dot(run[0], 2.), rgba, hit)?;
+            } else if let Some([a, b]) = clipped(plot, a, b) {
+                if pen.dash.is_empty() {
+                    self.segment(Shape::Line(a, b, pen.width), pen.rgba, series, to)?;
                 } else {
-                    self.mark(Shape::Trend(run), rgba, hit)?;
+                    self.stroke(vec![a, b], false, &pen, hit, Some(to))?;
                 }
             }
         }
-        for i in 0..self.points.len() {
-            let p = self.points[i];
-            let hit = ChartHit {
-                series: p.series,
-                point: Some(p.point),
-            };
-            if matches!(
-                p.kind,
-                ChartKind::Line | ChartKind::Area | ChartKind::Scatter
-            ) {
-                self.mark(
-                    Shape::Dot(p.anchor, (self.em * 0.23).clamp(1., 6.)),
-                    p.rgba,
-                    Some(hit),
-                )?;
-            }
-            let source = &chart.series[p.series];
-            let row = &data.series[p.series];
-            let value = row.values[p.point].ok_or_else(invalid)?;
-            let label = text::data_text(source.labels, row, p.point, value, None);
-            if !label.is_empty() {
-                self.point_label(p, hit, label)?;
+        Ok(())
+    }
+
+    fn trends(&mut self, series: usize, row: &Prepared) -> Result<()> {
+        let source = &self.chart.series[series];
+        let plot = self.plot;
+        let axes = self.axes[usize::from(source.secondary)].ok_or_else(invalid)?;
+        let hit = Some(ChartHit {
+            series,
+            point: None,
+        });
+        let mut rgba = [0; 4];
+        if let Some(own) = self.point_ink(series, None).plain() {
+            rgba = own;
+        }
+        for component in &mut rgba[..3] {
+            *component = (u16::from(*component) * 3 / 5) as u8;
+        }
+        for run in &row.trends {
+            let points: Vec<_> = run.iter().map(|&p| axes.observation(plot, p)).collect();
+            if let [only] = points[..] {
+                self.mark(Shape::Dot(only, 2.), rgba, hit)?;
+            } else if source.look.trend_line.is_some() {
+                if let Some(pen) = self.pen(source.look.trend_line.as_ref(), 2., Some(rgba)) {
+                    self.stroke(points, false, &pen, hit, None)?;
+                }
+            } else {
+                self.mark(Shape::Trend(points), rgba, hit)?;
             }
         }
         Ok(())
@@ -207,72 +539,347 @@ impl Builder<'_> {
         } else {
             (half, (center.y - point.anchor.y).abs())
         };
-        let a = Point {
-            x: center.x - dx,
-            y: center.y - dy,
+        let area = Rect {
+            left: center.x - dx,
+            top: center.y - dy,
+            right: center.x + dx,
+            bottom: center.y + dy,
         };
-        let b = Point {
-            x: center.x + dx,
-            y: center.y + dy,
-        };
-        let mark = if a.x as f32 == b.x as f32 || a.y as f32 == b.y as f32 {
-            Shape::Line(a, b, 1.)
-        } else {
-            Shape::Box(Rect {
-                left: a.x,
-                right: b.x,
-                top: a.y,
-                bottom: b.y,
-            })
-        };
-        self.mark(
-            mark,
-            point.rgba,
-            Some(ChartHit {
-                series: point.series,
-                point: Some(point.point),
-            }),
+        let hit = Some(ChartHit {
+            series: point.series,
+            point: Some(point.point),
+        });
+        let source = &self.chart.series[point.series];
+        let look = source.look.points.get(&(point.point as u32));
+        let mut ink = self.point_ink(point.series, Some(point.point));
+        let own = look.is_some_and(|look| look.shape.fill.is_some());
+        let value = self.data.series[point.series].values[point.point];
+        let inverted = source.look.invert_negative && !own && value.is_some_and(|v| v < 0.);
+        if inverted {
+            ink = Ink::Solid(WHITE);
+        }
+        let flat = area.left as f32 == area.right as f32 || area.top as f32 == area.bottom as f32;
+        if flat {
+            let [a, _, b, _] = ink::corners(area);
+            return self.mark(Shape::Line(a, b, 1.), point.rgba, hit);
+        }
+        let rgba = ink.plain().unwrap_or([0; 4]);
+        self.filled(
+            Shape::Box(area),
+            rgba,
+            ink.gradient(area),
+            hit,
+            Some(point.point),
+        )?;
+        let line =
+            look.and_then(|look| look.shape.line.as_ref())
+                .or(source.look.shape.line.as_ref());
+        if let Some(pen) = self.pen(line, 1., inverted.then_some(point.rgba)) {
+            let outline = ink::corners(area).to_vec();
+            self.stroke(outline, true, &pen, hit, Some(point.point))?;
+        }
+        Ok(())
+    }
+
+    /// The fill and the outline of a marker.
+    pub(super) fn marker_colors(
+        &self,
+        series: usize,
+        point: usize,
+    ) -> (Option<[u8; 4]>, Option<ink::Pen>) {
+        let look = &self.chart.series[series].look;
+        let own = look.points.get(&(point as u32)).map(|p| &p.marker.shape);
+        let base = self.point_ink(series, Some(point)).plain();
+        let fill = own
+            .and_then(|shape| shape.fill.as_ref())
+            .or(look.marker.shape.fill.as_ref());
+        // A line without color still has markers in the color of its series.
+        let base = base.unwrap_or_else(|| self.automatic(self.colors[series] as usize));
+        let line = own
+            .and_then(|shape| shape.line.as_ref())
+            .or(look.marker.shape.line.as_ref());
+        (
+            self.ink(fill, Ink::Solid(base)).plain(),
+            self.pen(line, 1., None),
         )
     }
 
-    fn point_label(&mut self, point: ChartPoint, hit: ChartHit, label: String) -> Result<()> {
+    fn marker(&mut self, p: ChartPoint, hit: ChartHit) -> Result<()> {
+        let look = &self.chart.series[p.series].look;
+        let own = look.points.get(&(p.point as u32)).map(|p| &p.marker);
+        let pick = |field: fn(&ChartMarker) -> Option<MarkerSymbol>| {
+            own.and_then(field).or(field(&look.marker))
+        };
+        let symbol = pick(|m| m.symbol);
+        let size = own.and_then(|m| m.size).or(look.marker.size);
+        let radius = size.map_or((self.em * 0.23).clamp(1., 6.), |size| {
+            f64::from(size) * 96. / 72. / 2.
+        });
+        let (fill, pen) = self.marker_colors(p.series, p.point);
+        let fill = fill.unwrap_or([0; 4]);
+        if matches!(symbol, Some(MarkerSymbol::None))
+            || symbol.is_none() && p.kind == ChartKind::Area && look.shape != ChartShape::default()
+        {
+            // The point can still be picked.
+            return self.mark(Shape::Dot(p.anchor, radius), [0; 4], Some(hit));
+        }
+        self.symbol(
+            symbol.unwrap_or(MarkerSymbol::Circle),
+            p.anchor,
+            radius,
+            fill,
+            pen,
+            hit,
+        )
+    }
+
+    pub(super) fn symbol(
+        &mut self,
+        symbol: MarkerSymbol,
+        at: Point,
+        radius: f64,
+        fill: [u8; 4],
+        pen: Option<ink::Pen>,
+        hit: ChartHit,
+    ) -> Result<()> {
+        let point = |x: f64, y: f64| Point {
+            x: at.x + x * radius,
+            y: at.y + y * radius,
+        };
+        let step = hit.point;
+        let hit = Some(hit);
+        let shape = match symbol {
+            MarkerSymbol::None => return Ok(()),
+            MarkerSymbol::Circle => {
+                self.mark(Shape::Dot(at, radius), fill, hit)?;
+                if let Some(pen) = pen {
+                    let ring = (0..24).map(|i| polar(at, radius, f64::from(i) / 24. * TAU));
+                    self.stroke(ring.collect(), true, &pen, hit, step)?;
+                }
+                return Ok(());
+            }
+            MarkerSymbol::Square => vec![
+                point(-1., -1.),
+                point(1., -1.),
+                point(1., 1.),
+                point(-1., 1.),
+            ],
+            MarkerSymbol::Diamond => {
+                vec![point(0., -1.), point(1., 0.), point(0., 1.), point(-1., 0.)]
+            }
+            MarkerSymbol::Triangle => vec![point(0., -1.), point(1., 1.), point(-1., 1.)],
+            MarkerSymbol::Dash | MarkerSymbol::Dot => {
+                let left = if symbol == MarkerSymbol::Dash {
+                    -1.
+                } else {
+                    0.
+                };
+                vec![
+                    point(left, -0.2),
+                    point(1., -0.2),
+                    point(1., 0.2),
+                    point(left, 0.2),
+                ]
+            }
+            MarkerSymbol::Cross | MarkerSymbol::Plus | MarkerSymbol::Star => {
+                let pen = pen.unwrap_or(ink::Pen {
+                    width: 1.,
+                    rgba: fill,
+                    dash: Vec::new(),
+                });
+                let slanted = [
+                    [point(-1., -1.), point(1., 1.)],
+                    [point(-1., 1.), point(1., -1.)],
+                ];
+                let upright = [
+                    [point(-1., 0.), point(1., 0.)],
+                    [point(0., -1.), point(0., 1.)],
+                ];
+                let lines = match symbol {
+                    MarkerSymbol::Cross => slanted.to_vec(),
+                    MarkerSymbol::Plus => upright.to_vec(),
+                    _ => [&slanted[..], &upright[1..]].concat(),
+                };
+                for [a, b] in lines {
+                    self.filled(Shape::Line(a, b, pen.width), pen.rgba, None, hit, step)?;
+                }
+                return Ok(());
+            }
+        };
+        self.filled(Shape::Polygon(shape.clone()), fill, None, hit, step)?;
+        if let Some(pen) = pen {
+            self.stroke(shape, true, &pen, hit, step)?;
+        }
+        Ok(())
+    }
+
+    fn data_label(
+        &mut self,
+        point: ChartPoint,
+        hit: ChartHit,
+        value: f64,
+        slice: Option<(f64, Point, f64, f64)>,
+    ) -> Result<()> {
+        let source = &self.chart.series[point.series];
+        let own = source.look.points.get(&(point.point as u32));
+        let own = own.and_then(|look| look.label.as_ref());
+        if own.is_some_and(|label| label.deleted) {
+            return Ok(());
+        }
+        let look = own.map_or(&source.look.labels, |label| &label.look);
+        let shown = own.map_or(source.labels, |label| label.shown);
+        let text = match own.and_then(|label| label.text.as_ref()) {
+            Some(text) => text.clone(),
+            None => {
+                let row = &self.data.series[point.series];
+                let name = if shown.category {
+                    self.category_text(point.series, point.point)
+                } else {
+                    String::new()
+                };
+                let format =
+                    look.number_format
+                        .as_ref()
+                        .or(source.look.labels.number_format.as_ref());
+                let cells = row.value_format.as_deref();
+                let code = match format {
+                    Some(format) if !format.linked => Some(format.code.as_str()),
+                    _ => cells.or(format.map(|format| format.code.as_str())),
+                }
+                .filter(|&code| code != "General");
+                let number = |value: f64, code: Option<&str>| {
+                    ink::formatted(value, code?, self.locale, self.system)
+                };
+                let parts = text::Parts {
+                    series: &row.name,
+                    category: &name,
+                    value: number(value, code).unwrap_or_else(|| value.to_string()),
+                    // A format of the cells says nothing about shares.
+                    percent: slice.map(|(fraction, ..)| {
+                        let own = format.filter(|format| !format.linked && !shown.value);
+                        number(fraction, own.map(|format| format.code.as_str()))
+                            .unwrap_or_else(|| text::percent(fraction))
+                    }),
+                };
+                let separator =
+                    look.separator
+                        .as_deref()
+                        .or(source.look.labels.separator.as_deref());
+                text::data_text(shown, parts, separator.unwrap_or(" "))
+            }
+        };
+        if text.is_empty() || slice.is_none() && !covers(self.plot, point.anchor) {
+            return Ok(());
+        }
+        let mut font = self.font(&look.text.within(&source.look.labels.text), self.em * 0.82);
+        let turn = font.angle.take().unwrap_or(0.);
+        let shape = if look.shape == ChartShape::default() {
+            &source.look.labels.shape
+        } else {
+            &look.shape
+        };
         let plot = self.plot;
-        let width = (plot.right - plot.left).min(self.em * 7.);
-        let height = (plot.bottom - plot.top).min(self.em * 1.05);
+        let height = (plot.bottom - plot.top).min(font.em * 1.28 * text.lines().count() as f64);
+        let width = (plot.right - plot.left).min(font.em * 8.54);
+        let stored = look.position.or(source.look.labels.position);
+        let stacked = source.stacking != Stacking::None;
+        let position = stored.or(stacked.then_some(LabelPosition::Center));
         let mut center = point.anchor;
-        if point.kind == ChartKind::Bar {
+        let horizontal = point.kind == ChartKind::Bar;
+        let reach = if horizontal {
+            text.chars().count() as f64 * font.em * 0.28 + font.em * 0.3
+        } else {
+            height * 0.6
+        };
+        if let Some((_, middle, inner, outer)) = slice {
+            let angle = (point.position.x - middle.x).atan2(middle.y - point.position.y);
+            let radius = match position {
+                Some(LabelPosition::OutsideEnd) => outer + height * 0.8,
+                Some(LabelPosition::InsideEnd) => outer - height * 0.8,
+                Some(LabelPosition::Center) => inner.midpoint(outer),
+                _ => inner * 0.4 + outer * 0.6,
+            };
+            center = polar(middle, radius, angle);
+        } else if is_bar(point.kind)
+            && let Some(position) = position
+        {
+            // From the floor of the bar to its end.
+            let sign = if horizontal {
+                (point.anchor.x - point.position.x).signum()
+            } else {
+                (point.anchor.y - point.position.y).signum()
+            };
+            let end = if horizontal {
+                point.anchor.x
+            } else {
+                point.anchor.y
+            };
+            let middle = if horizontal {
+                point.position.x
+            } else {
+                point.position.y
+            };
+            let at = match position {
+                LabelPosition::InsideEnd => end - sign * reach,
+                LabelPosition::InsideBase => 2. * middle - end + sign * reach,
+                LabelPosition::OutsideEnd => end + sign * reach,
+                _ => middle,
+            };
+            if horizontal {
+                center.x = at;
+            } else {
+                center.y = at;
+            }
+        } else if horizontal {
             center.x = point.position.x;
             center.y -= height * 0.85;
-        } else if !super::circular(point.kind) {
-            center.y +=
-                if center.y + height * 1.6 < plot.bottom && center.y - height * 1.6 < plot.top {
-                    height
-                } else {
-                    -height
-                };
+        } else {
+            let half = text.chars().count() as f64 * font.em * 0.28 + font.em * 0.4;
+            match position {
+                Some(LabelPosition::Left) => center.x -= half,
+                Some(LabelPosition::Right) => center.x += half,
+                Some(LabelPosition::Below) => center.y += height,
+                Some(LabelPosition::Center) => {}
+                Some(LabelPosition::Above) => center.y -= height,
+                _ => {
+                    let up = center.y - height * 1.6 >= plot.top;
+                    let down = center.y + height * 1.6 < plot.bottom;
+                    center.y += if down && !up { height } else { -height };
+                }
+            }
         }
-        let dx = (center.x - plot.left).min(plot.right - center.x).max(0.);
-        let limit = width.min((dx * 2.).max(self.em).min(plot.right - plot.left));
+        let area = if slice.is_some() { self.whole } else { plot };
+        let dx = (center.x - area.left).min(area.right - center.x).max(0.);
+        let limit = width.min((dx * 2.).max(self.em).min(area.right - area.left));
         center.x = center
             .x
-            .max(plot.left + limit * 0.5)
-            .min(plot.right - limit * 0.5);
+            .max(area.left + limit * 0.5)
+            .min(area.right - limit * 0.5);
         center.y = center
             .y
-            .max(plot.top + height * 0.5)
-            .min(plot.bottom - height * 0.5);
-        self.label(
-            LabelKind::Data(hit),
-            label,
-            center,
-            (limit, height),
-            self.em * 0.82,
-            false,
-        )
+            .max(area.top + height * 0.5)
+            .min(area.bottom - height * 0.5);
+        let before = self.labels.len();
+        let slot = (limit, height);
+        self.boxed(LabelKind::Data(hit), text, center, slot, &font, turn, shape)?;
+        if look.legend_key
+            && let Some(bounds) = self.labels.get(before).map(|label| label.bounds)
+        {
+            let size = font.em * 0.6;
+            let key = Rect {
+                left: bounds.left - size * 1.4,
+                right: bounds.left - size * 0.4,
+                top: center.y - size * 0.5,
+                bottom: center.y + size * 0.5,
+            };
+            self.mark(Shape::Box(key), point.rgba, Some(hit))?;
+        }
+        Ok(())
     }
 
     pub(super) fn sectors(&mut self) -> Result<()> {
         self.plot.validate()?;
+        self.panel(self.plot, &self.chart.look.plot, 0.)?;
         let chart = self.chart;
         let data = self.data;
         let rings = chart.series.iter().all(|s| s.kind == ChartKind::Doughnut);
@@ -282,56 +889,65 @@ impl Builder<'_> {
         let rows = panels.div_ceil(cols);
         let w = (self.plot.right - self.plot.left) / cols as f64;
         let h = (self.plot.bottom - self.plot.top) / rows as f64;
-        let radius = w.min(h) * 0.47;
+        let hole = chart.look.hole_size.map_or(0.45, |n| f64::from(n) / 100.);
+        let first = f64::from(chart.look.first_angle).to_radians();
+        let outside = chart.series.iter().any(|s| {
+            let own = s.look.labels.position == Some(LabelPosition::OutsideEnd);
+            own && s.labels != Default::default()
+        });
         for (series, row) in data.series.iter().enumerate() {
             let source = &chart.series[series];
+            let distance = |point: usize| {
+                let own = source.look.points.get(&(point as u32));
+                let own = own.and_then(|look| look.explosion);
+                f64::from(own.or(source.look.explosion).unwrap_or(0).min(400)) / 100.
+            };
+            let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
+            let room = if outside { 0.38 } else { 0.47 };
+            let radius = w.min(h) * room / (1. + furthest);
             let panel = if rings { 0 } else { series };
-            let center = Point {
+            let middle = Point {
                 x: self.plot.left + w * ((panel % cols) as f64 + 0.5),
                 y: self.plot.top + h * ((panel / cols) as f64 + 0.5),
             };
             let (inner, outer) = if rings {
-                let step = radius * 0.55 / count as f64;
-                let start = radius * 0.45 + step * series as f64;
+                let step = radius * (1. - hole) / count as f64;
+                let start = radius * hole + step * series as f64;
                 (start, start + step)
+            } else if source.kind == ChartKind::Doughnut {
+                (radius * hole, radius)
             } else {
-                (
-                    if source.kind == ChartKind::Doughnut {
-                        radius * 0.45
-                    } else {
-                        0.
-                    },
-                    radius,
-                )
+                (0., radius)
             };
-            if row.values.iter().flatten().any(|&v| v < 0.) {
+            let shown = |i: usize| row.values[i].filter(|_| !row.is_hidden(i));
+            let all = || (0..row.values.len()).filter_map(shown);
+            if all().any(|v| v < 0.) {
                 return Err(invalid());
             }
-            let max = row.values.iter().flatten().copied().fold(0., f64::max);
+            let max = all().fold(0., f64::max);
             if max == 0. {
                 continue;
             }
-            let sum = row.values.iter().flatten().map(|v| v / max).sum::<f64>();
+            let sum = all().map(|v| v / max).sum::<f64>();
             let mut total = 0.;
-            for (point, value) in row.values.iter().enumerate() {
-                let Some(value) = *value else {
+            for point in 0..row.values.len() {
+                let Some(value) = shown(point).filter(|&v| v != 0.) else {
                     continue;
                 };
-                if value == 0. {
-                    continue;
-                }
-                let start = total / sum * TAU;
+                let start = total / sum * TAU + first;
                 total += value / max;
-                let end = total / sum * TAU;
+                let end = total / sum * TAU + first;
                 if end <= start {
                     return Err(RenderError::InvalidGeometry);
                 }
+                let center = polar(middle, radius * distance(point), start.midpoint(end));
                 let position = polar(center, inner * 0.4 + outer * 0.6, start.midpoint(end));
                 let hit = ChartHit {
                     series,
                     point: Some(point),
                 };
-                let rgba = palette(point);
+                let ink = self.point_ink(series, Some(point));
+                let rgba = ink.plain().unwrap_or([0; 4]);
                 let p = ChartPoint {
                     series,
                     point,
@@ -342,7 +958,13 @@ impl Builder<'_> {
                 };
                 self.reserve(size_of::<ChartPoint>())?;
                 self.points.push(p);
-                self.mark(
+                let area = Rect {
+                    left: center.x - outer,
+                    right: center.x + outer,
+                    top: center.y - outer,
+                    bottom: center.y + outer,
+                };
+                self.filled(
                     Shape::Sector {
                         center,
                         inner,
@@ -351,13 +973,34 @@ impl Builder<'_> {
                         end,
                     },
                     rgba,
+                    ink.gradient(area),
                     Some(hit),
+                    Some(point),
                 )?;
-                let label =
-                    text::data_text(source.labels, row, point, value, Some(value / max / sum));
-                if !label.is_empty() {
-                    self.point_label(p, hit, label)?;
+                let own = source.look.points.get(&(point as u32));
+                let line = own.and_then(|look| look.shape.line.as_ref()).or(source
+                    .look
+                    .shape
+                    .line
+                    .as_ref());
+                if let Some(pen) = self.pen(line, 1., None) {
+                    let parts = ((end - start) / 0.05).ceil().max(1.);
+                    let arc = |radius: f64, from: f64, to: f64| {
+                        (0..=parts as u32).map(move |i| {
+                            let at = from + (to - from) * f64::from(i) / parts;
+                            polar(center, radius, at)
+                        })
+                    };
+                    let mut outline: Vec<_> = arc(outer, start, end).collect();
+                    if inner > 0. {
+                        outline.extend(arc(inner, end, start));
+                    } else if end - start < TAU - 1e-9 {
+                        outline.push(center);
+                    }
+                    self.stroke(outline, true, &pen, Some(hit), Some(point))?;
                 }
+                let slice = (value / max / sum, center, inner, outer);
+                self.data_label(p, hit, value, Some(slice))?;
             }
         }
         Ok(())

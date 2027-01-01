@@ -1,9 +1,9 @@
-use super::{Builder, ChartHit, Point, Rect, RenderError, Result, Shape, paint, palette};
+use super::{Builder, ChartHit, ChartKind, Point, Rect, RenderError, Result, Shape, ink, paint};
 use crate::{
     MAX_EMU, image,
     math::{GlyphLine, glyph_line},
 };
-use eoc_model::{DataLabels, LegendPosition, SeriesData};
+use eoc_model::{ChartShape, DataLabels, LegendPosition, MarkerSymbol, SeriesData};
 use eoc_text::{FontIssue, LineBox, Paragraph};
 use std::mem::{size_of, size_of_val};
 use tiny_skia::{Pixmap, Transform};
@@ -22,7 +22,10 @@ pub struct ChartLabel {
     pub kind: LabelKind,
     pub text: String,
     pub bounds: Rect,
+    /// The text runs from the bottom to the top.
     pub vertical: bool,
+    /// Clockwise turn of the text in degrees.
+    pub angle: f64,
     pub rgba: [u8; 4],
     pub(super) issues: Vec<FontIssue>,
     lines: Vec<(GlyphLine, Transform, LineBox)>,
@@ -32,7 +35,7 @@ impl ChartLabel {
     /// Original shaped lines, baseline origin in chart pixels and pixels per EMU.
     pub fn lines(&self) -> impl Iterator<Item = (&LineBox, Point, f64)> {
         self.lines.iter().map(|(_, origin, line)| {
-            let scale = if self.vertical { origin.kx } else { origin.sx };
+            let scale = origin.sx.hypot(origin.ky);
             (
                 line,
                 Point {
@@ -59,36 +62,40 @@ pub(super) fn category(data: &SeriesData, index: usize) -> String {
     }
 }
 
-pub(super) fn data_text(
-    options: DataLabels,
-    data: &SeriesData,
-    index: usize,
-    value: f64,
-    fraction: Option<f64>,
-) -> String {
+/// What a data label can show.
+pub(super) struct Parts<'a> {
+    pub series: &'a str,
+    pub category: &'a str,
+    pub value: String,
+    pub percent: Option<String>,
+}
+
+pub(super) fn percent(fraction: f64) -> String {
+    let text = format!("{:.2}", fraction * 100.);
+    format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
+}
+
+pub(super) fn data_text(options: DataLabels, from: Parts<'_>, separator: &str) -> String {
     let mut parts = Vec::new();
-    if options.series && !data.name.is_empty() {
-        parts.push(data.name.clone());
+    if options.series && !from.series.is_empty() {
+        parts.push(from.series.to_owned());
     }
-    if options.category {
-        let name = category(data, index);
-        if !name.is_empty() {
-            parts.push(name);
-        }
+    if options.category && !from.category.is_empty() {
+        parts.push(from.category.to_owned());
     }
     if options.value {
-        parts.push(value.to_string());
+        parts.push(from.value);
     }
-    if options.percent
-        && let Some(fraction) = fraction
-    {
-        let percent = format!("{:.2}", fraction * 100.);
-        parts.push(format!(
-            "{}%",
-            percent.trim_end_matches('0').trim_end_matches('.')
-        ));
+    if options.percent {
+        parts.extend(from.percent);
     }
-    parts.join(" ")
+    parts.join(separator)
+}
+
+struct Entry {
+    hit: ChartHit,
+    name: String,
+    trend: bool,
 }
 
 impl Builder<'_> {
@@ -98,8 +105,8 @@ impl Builder<'_> {
         text: String,
         center: Point,
         slot: (f64, f64),
-        em: f64,
-        vertical: bool,
+        font: &ink::Font,
+        angle: f64,
     ) -> Result<()> {
         if text.is_empty() {
             return Ok(());
@@ -111,14 +118,14 @@ impl Builder<'_> {
             return Err(RenderError::InvalidGeometry);
         }
         self.reserve(size_of::<ChartLabel>() + text.len())?;
-        let mut paragraph = Paragraph::new(MAX_EMU as i64, self.style.size_emu);
+        let mut paragraph = Paragraph::new(MAX_EMU as i64, font.style.size_emu);
         paragraph.compress = false;
-        let shaped = self.fonts.layout(&text, &self.style, &[], &paragraph)?;
+        let shaped = self.fonts.layout(&text, &font.style, &[], &paragraph)?;
         self.reserve(size_of_val(shaped.issues.as_slice()))?;
         let mut lines = Vec::new();
         let mut width = 0.;
         let mut height = 0.;
-        let size = self.style.size_emu as f64;
+        let size = font.style.size_emu as f64;
         for shaped_line in shaped.lines {
             self.reserve(size_of::<(GlyphLine, Transform, LineBox)>())?;
             self.reserve(size_of_val(shaped_line.clusters.as_slice()))?;
@@ -136,43 +143,37 @@ impl Builder<'_> {
         if width <= 0. || height <= 0. {
             return Ok(());
         }
-        let (w, h) = if vertical {
-            (height, width)
-        } else {
-            (width, height)
+        let (sin, cos) = match angle {
+            // Exact values keep upright text on the pixel grid.
+            0. => (0., 1.),
+            -90. => (-1., 0.),
+            90. => (1., 0.),
+            _ => angle.to_radians().sin_cos(),
         };
-        let scale = (em / size).min(slot.0 / w).min(slot.1 / h);
+        let w = width * f64::abs(cos) + height * f64::abs(sin);
+        let h = width * f64::abs(sin) + height * f64::abs(cos);
+        let scale = (font.em / size).min(slot.0 / w).min(slot.1 / h);
         let bounds = Rect {
             left: center.x - w * scale * 0.5,
             right: center.x + w * scale * 0.5,
             top: center.y - h * scale * 0.5,
             bottom: center.y + h * scale * 0.5,
         };
-        let s = scale as f32;
+        let [s, c] = [sin, cos].map(|v| (v * scale) as f32);
         let lines = lines
             .into_iter()
             .map(|(line, baseline, shaped_line)| {
-                let left = (width - line.width as f64) * scale * 0.5;
-                let dy = baseline * scale;
-                let origin = if vertical {
-                    Transform::from_row(
-                        0.,
-                        -s,
-                        s,
-                        0.,
-                        (bounds.left + dy) as f32,
-                        (bounds.bottom - left) as f32,
-                    )
-                } else {
-                    Transform::from_row(
-                        s,
-                        0.,
-                        0.,
-                        s,
-                        (bounds.left + left) as f32,
-                        (bounds.top + dy) as f32,
-                    )
-                };
+                // From the middle of the label to the start of the line.
+                let dx = -line.width as f64 * 0.5;
+                let dy = baseline - height * 0.5;
+                let origin = Transform::from_row(
+                    c,
+                    s,
+                    -s,
+                    c,
+                    (center.x + (dx * cos - dy * sin) * scale) as f32,
+                    (center.y + (dx * sin + dy * cos) * scale) as f32,
+                );
                 (line, origin, shaped_line)
             })
             .collect();
@@ -180,118 +181,257 @@ impl Builder<'_> {
             kind,
             text,
             bounds,
-            vertical,
-            rgba: self.color,
+            vertical: angle == -90.,
+            angle,
+            rgba: font.rgba,
             issues: shaped.issues,
             lines,
         });
         Ok(())
     }
 
-    pub(super) fn heading_and_legend(&mut self, round: bool) -> Result<()> {
-        let em = self.em;
-        if !self.chart.title.is_empty() {
-            let center = Point {
-                x: self.plot.center().x,
-                y: self.plot.top + 0.8 * em,
+    /// A label with a fill or a frame behind it.
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn boxed(
+        &mut self,
+        kind: LabelKind,
+        text: String,
+        center: Point,
+        slot: (f64, f64),
+        font: &ink::Font,
+        angle: f64,
+        shape: &ChartShape,
+    ) -> Result<()> {
+        let count = self.labels.len();
+        self.label(kind, text, center, slot, font, angle)?;
+        if *shape != ChartShape::default()
+            && let Some(bounds) = self.labels.get(count).map(|label| label.bounds)
+        {
+            let pad = font.em * 0.2;
+            let area = Rect {
+                left: bounds.left - pad,
+                right: bounds.right + pad,
+                top: bounds.top,
+                bottom: bounds.bottom,
             };
-            self.label(
-                LabelKind::Title,
-                self.chart.title.clone(),
-                center,
-                (self.plot.right - self.plot.left, 1.65 * em),
-                1.28 * em,
-                false,
-            )?;
-            self.plot.top += em * 2.;
+            let first = self.marks.len();
+            self.panel(area, shape, 0.)?;
+            // The box appears together with its label.
+            if let LabelKind::Data(hit) = kind {
+                for mark in &mut self.marks[first..] {
+                    mark.hit = Some(hit);
+                    mark.step = hit.point;
+                }
+            }
         }
-        let Some(position) = self.chart.legend else {
+        Ok(())
+    }
+
+    fn heading(&mut self) -> Result<()> {
+        let chart = self.chart;
+        let look = &chart.look.title;
+        let text = if chart.title.is_empty() && look.automatic {
+            self.data.series[0].name.clone()
+        } else {
+            chart.title.clone()
+        };
+        if text.is_empty() {
+            return Ok(());
+        }
+        // The size of the whole chart text is that of the smaller labels.
+        let mut font = self.font(&look.text, 1.28 * self.em);
+        if look.text.size_hundredths_pt.is_none() && chart.look.text.size_hundredths_pt.is_some() {
+            font.em *= 1.2;
+        }
+        let turn = font.angle.take().unwrap_or(0.);
+        let height = font.em * 1.65 / 1.28 * text.lines().count().max(1) as f64;
+        let center = Point {
+            x: self.plot.center().x,
+            y: self.plot.top + 0.5 * height,
+        };
+        let slot = (self.plot.right - self.plot.left, height);
+        self.boxed(
+            LabelKind::Title,
+            text,
+            center,
+            slot,
+            &font,
+            turn,
+            &look.shape,
+        )?;
+        if !look.overlay {
+            self.plot.top += height + self.em * 0.35;
+        }
+        Ok(())
+    }
+
+    fn entries(&self, round: bool) -> Vec<Entry> {
+        let chart = self.chart;
+        let single = chart.series.len() == 1 && chart.look.vary_colors == Some(true);
+        let mut entries: Vec<Entry> = if round || single {
+            let first = &self.data.series[0];
+            (0..first.values.len())
+                .filter(|&point| !first.is_hidden(point))
+                .map(|point| Entry {
+                    hit: ChartHit {
+                        series: 0,
+                        point: Some(point),
+                    },
+                    name: self.category_text(0, point),
+                    trend: false,
+                })
+                .collect()
+        } else {
+            let whole = |series, name: &str, trend| Entry {
+                hit: ChartHit {
+                    series,
+                    point: None,
+                },
+                name: name.to_owned(),
+                trend,
+            };
+            let plain = self.data.series.iter().enumerate();
+            let plain = plain.map(|(i, row)| whole(i, &row.name, false));
+            let named = chart.series.iter().enumerate().filter_map(|(i, series)| {
+                let name = series.look.trend_name.as_ref()?;
+                series.trendline.map(|_| whole(i, name, true))
+            });
+            plain.chain(named).collect()
+        };
+        let mut index = 0;
+        entries.retain(|_| {
+            index += 1;
+            !chart.look.legend.hidden.contains(&(index - 1))
+        });
+        entries
+    }
+
+    pub(super) fn heading_and_legend(&mut self, round: bool) -> Result<()> {
+        self.heading()?;
+        let chart = self.chart;
+        let em = self.em;
+        let Some(position) = chart.legend else {
             return Ok(());
         };
-        let first = &self.data.series[0];
-        let count = if round {
-            first.values.len()
-        } else {
-            self.data.series.len()
-        };
+        let look = &chart.look.legend;
+        let entries = self.entries(round);
+        let count = entries.len();
         if count == 0 {
             return Ok(());
         }
-        let vertical = matches!(position, LegendPosition::Left | LegendPosition::Right);
+        let mut font = self.font(&look.text, em * 0.85);
+        font.angle = None;
+        let unit = font.em / 0.85;
+        let vertical = matches!(
+            position,
+            LegendPosition::Left | LegendPosition::Right | LegendPosition::TopRight
+        );
         let mut band = self.plot;
         let width = band.right - band.left;
         let height = band.bottom - band.top;
-        let side = (width * 0.24).min(em * 10.);
+        let side = (width * 0.24).min(unit * 10.);
         let rows = if vertical {
             count
         } else {
-            count.div_ceil((width / (em * 5.)).floor().max(1.) as usize)
+            count.div_ceil((width / (unit * 5.)).floor().max(1.) as usize)
         };
-        let horizontal = (em * (rows as f64 * 1.25 + 0.4)).min(height * 0.22);
+        let horizontal = (unit * (rows as f64 * 1.25 + 0.4)).min(height * 0.22);
+        let mut rest = self.plot;
         match position {
             LegendPosition::Left => {
                 band.right = band.left + side;
-                self.plot.left = band.right + em * 0.5;
+                rest.left = band.right + em * 0.5;
             }
-            LegendPosition::Right => {
+            LegendPosition::Right | LegendPosition::TopRight => {
                 band.left = band.right - side;
-                self.plot.right = band.left - em * 0.5;
+                rest.right = band.left - em * 0.5;
             }
             LegendPosition::Top => {
                 band.bottom = band.top + horizontal;
-                self.plot.top = band.bottom + em * 0.5;
+                rest.top = band.bottom + em * 0.5;
             }
             LegendPosition::Bottom => {
                 band.top = band.bottom - horizontal;
-                self.plot.bottom = band.top - em * 0.5;
+                rest.bottom = band.top - em * 0.5;
             }
+        }
+        if !look.overlay {
+            self.plot = rest;
         }
         let columns = count.div_ceil(rows);
         let slot = (band.right - band.left) / columns as f64;
-        let step = ((band.bottom - band.top) / rows as f64).min(1.45 * em);
-        let top = band.center().y - rows as f64 * step * 0.5;
-        for index in 0..count {
-            let (hit, name) = if round {
-                (
-                    ChartHit {
-                        series: 0,
-                        point: Some(index),
-                    },
-                    category(first, index),
-                )
-            } else {
-                (
-                    ChartHit {
-                        series: index,
-                        point: None,
-                    },
-                    self.data.series[index].name.clone(),
-                )
-            };
+        let step = ((band.bottom - band.top) / rows as f64).min(1.45 * unit);
+        let top = if position == LegendPosition::TopRight {
+            band.top
+        } else {
+            band.center().y - rows as f64 * step * 0.5
+        };
+        let frame = Rect {
+            top,
+            bottom: top + rows as f64 * step,
+            ..band
+        };
+        self.panel(frame, &look.shape, 0.)?;
+        for (index, entry) in entries.into_iter().enumerate() {
             let left = band.left + (index % columns) as f64 * slot;
             let y = top + ((index / columns) as f64 + 0.5) * step;
-            let size = (0.68 * em).min(0.65 * step).min(slot * 0.35);
+            let size = (0.68 * unit).min(0.65 * step).min(slot * 0.35);
             let key = Rect {
                 left,
                 right: left + size,
                 top: y - size * 0.5,
                 bottom: y + size * 0.5,
             };
-            self.mark(Shape::Box(key), palette(index), Some(hit))?;
+            self.key(&entry, key)?;
             let available = slot - size * 1.8;
             let center = Point {
                 x: left + size * 1.4 + available * 0.5,
                 y,
             };
             self.label(
-                LabelKind::Legend(hit),
-                name,
+                LabelKind::Legend(entry.hit),
+                entry.name,
                 center,
                 (available, step * 0.9),
-                em * 0.85,
-                false,
+                &font,
+                0.,
             )?;
         }
         Ok(())
+    }
+
+    /// The sample of a series next to its name.
+    fn key(&mut self, entry: &Entry, area: Rect) -> Result<()> {
+        let source = &self.chart.series[entry.hit.series];
+        let look = &source.look;
+        let hit = Some(entry.hit);
+        let ink = self.point_ink(entry.hit.series, entry.hit.point);
+        let ends = [area.left, area.right].map(|x| Point {
+            x,
+            y: area.center().y,
+        });
+        if entry.trend {
+            let base = ink.plain().unwrap_or([0; 4]);
+            if let Some(pen) = self.pen(look.trend_line.as_ref(), 2., Some(base)) {
+                self.stroke(ends.to_vec(), false, &pen, hit, None)?;
+            }
+            return Ok(());
+        }
+        let line = matches!(source.kind, ChartKind::Line | ChartKind::Scatter);
+        let plain = look.marker == Default::default() && look.shape == ChartShape::default();
+        if !line || plain {
+            let rgba = ink.plain().unwrap_or([0; 4]);
+            return self.filled(Shape::Box(area), rgba, ink.gradient(area), hit, None);
+        }
+        if (source.kind == ChartKind::Line || look.connected)
+            && let Some(pen) = self.pen(look.shape.line.as_ref(), 2., ink.plain())
+        {
+            self.stroke(ends.to_vec(), false, &pen, hit, None)?;
+        }
+        let symbol = look.marker.symbol.unwrap_or(MarkerSymbol::Circle);
+        let (fill, pen) = self.marker_colors(entry.hit.series, usize::MAX);
+        let radius = (area.right - area.left) * 0.35;
+        let fill = fill.unwrap_or([0; 4]);
+        self.symbol(symbol, area.center(), radius, fill, pen, entry.hit)
     }
 }

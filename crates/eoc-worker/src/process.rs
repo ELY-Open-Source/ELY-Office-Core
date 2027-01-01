@@ -477,23 +477,19 @@ impl Process {
         }
     }
 
-    pub(super) fn release(&mut self, frame: &Frame) -> std::result::Result<(), Error> {
-        let mut fields = Fields(&frame.payload);
-        let (view, picture) = (fields.u64()?, fields.u64()?);
-        fields.end()?;
+    pub(super) fn release(&mut self, frame: &Frame, view: u64, picture: u64) {
         let Some(opened) = self
             .sessions
             .get_mut(&frame.session)
             .and_then(|access| access.documents.get_mut(&frame.document))
         else {
-            return Ok(());
+            return;
         };
         if picture == CLOSE_VIEW {
             opened.views.remove(&view);
         } else if let Some(frames) = opened.views.get_mut(&view) {
             frames.release(picture);
         }
-        Ok(())
     }
 
     fn resource(&self, session: u128, fields: &mut Fields<'_>) -> Result<Part> {

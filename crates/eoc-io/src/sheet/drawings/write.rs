@@ -1,4 +1,4 @@
-use eoc_model::{CellRange, Chart};
+use eoc_model::{CellRange, Chart, Model, ModelError, Object, SeriesData, Snapshot, Table};
 
 use super::*;
 use crate::sheet::region;
@@ -50,35 +50,33 @@ fn save(book: &Opc<'_>, path: &str, xml: String, out: &mut Parts) -> Result<()> 
     out.set(path, xml)
 }
 
+/// The same references at other places. Every other setting has to be the old one.
 fn retarget(
-    book: &Opc<'_>,
-    path: &str,
-    old: &Chart,
-    new: &Chart,
-    sheets: &[(ObjectId, &str)],
-    out: &mut Parts,
-) -> Result<()> {
+    source: &str,
+    class: Conformance,
+    [old, new]: [&Chart; 2],
+    [was, now]: [&[(ObjectId, &str)]; 2],
+) -> Result<String> {
     let (before, after) = (ranges(old), ranges(new));
     if before.len() != after.len() {
         return Err(Error::Unrepresentable);
     }
-    let source = book.xml(path)?;
     let doc = xml::parse(source)?;
-    let c = chart::namespace(book.class);
+    let c = chart::namespace(class);
     let mut edits = Edits::default();
     for node in doc.descendants().filter(|n| n.has_tag_name((c, "f"))) {
         let text = node.text().ok_or(Error::Unrepresentable)?;
-        let range = chart::parse_reference(text.trim(), sheets, false)
-            .map_err(|_| Error::Unrepresentable)?;
+        let range =
+            chart::parse_reference(text.trim(), was, false).map_err(|_| Error::Unrepresentable)?;
         let index = before
             .iter()
             .position(|old| *old == range)
             .ok_or(Error::Unrepresentable)?;
         let next = after[index];
-        if next == range {
+        if next == range && was == now {
             continue;
         }
-        edits.set_inner(node, escape(&chart::reference(next, sheets, false)?)?)?;
+        edits.set_inner(node, escape(&chart::reference(next, now, false)?)?)?;
         if (next.row_count, next.column_count) != (range.row_count, range.column_count) {
             let parent = node.parent().ok_or(Error::InvalidXml)?;
             for cache in elements(parent).filter(|n| n.tag_name().name().ends_with("Cache")) {
@@ -87,19 +85,110 @@ fn retarget(
         }
     }
     let updated = edits.apply(source)?;
-    if chart::read_ooxml(&updated, sheets).map_err(|_| Error::Unrepresentable)? != *new {
+    if chart::read_ooxml(&updated, now).map_err(|_| Error::Unrepresentable)? != *new {
         return Err(Error::Unrepresentable);
     }
-    save(book, path, updated, out)
+    Ok(updated)
 }
 
-/// Moves anchors and chart references. Everything else in the parts stays as it is.
+/// The points of a chart. None while a cell waits for its calculation or holds no number.
+fn points(state: &Snapshot, chart: &Chart) -> Result<Option<Vec<SeriesData>>> {
+    // Charts read their cells from a snapshot, so a private one holds this chart too.
+    let mut id = None;
+    let state = state.preview_edit(|tx| {
+        id = Some(tx.insert(Object::Chart(chart.clone()))?);
+        Ok(())
+    })?;
+    match state.chart_data(id.ok_or(Error::Unrepresentable)?) {
+        Ok(data) => Ok(Some(data.series)),
+        Err(ModelError::UnconfirmedCell(_) | ModelError::InvalidNumber(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn names(model: &Model) -> Vec<(ObjectId, &str)> {
+    let order = model.order().iter();
+    order
+        .filter_map(|&id| Some((id, model.sheet(id)?.name.as_str())))
+        .collect()
+}
+
+fn plotted(model: &Model, id: ObjectId) -> Option<&Table> {
+    match model.object(id) {
+        Ok(Object::Table(table)) => Some(table).filter(|table| {
+            let mut drawings = table.drawings().iter();
+            drawings.any(|d| matches!(d.graphic, SheetGraphic::Chart(_)))
+        }),
+        _ => None,
+    }
+}
+
+/// Carries ranges, points and edited settings of the charts into their own parts.
+pub(crate) fn charts(
+    source: &Parts,
+    before: &Snapshot,
+    after: &Snapshot,
+    out: &mut Parts,
+) -> Result<()> {
+    let (old, new) = (before.model(), after.model());
+    if !old.order().iter().any(|&id| plotted(old, id).is_some()) {
+        return Ok(());
+    }
+    let book = Opc::open(source)?;
+    let (_, paths) = crate::sheet::worksheets(&book)?;
+    let (was, now) = (names(old), names(new));
+    for (&id, path) in old.order().iter().zip(&paths) {
+        // A removed worksheet takes its charts with it.
+        let (Some(first), Some(second)) = (plotted(old, id), plotted(new, id)) else {
+            continue;
+        };
+        let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
+        let doc = xml::parse(&frame)?;
+        let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+        let part = part(&book, path, sheet)?.ok_or(Error::Unrepresentable)?;
+        let x = namespace(book.class);
+        let doc = xml::parse(book.xml(&part)?)?;
+        let nodes = placed(root(&doc, x, "wsDr")?, x)?;
+        let drawings = (first.drawings(), second.drawings());
+        if nodes.len() != drawings.0.len() || nodes.len() != drawings.1.len() {
+            return Err(Error::Unrepresentable);
+        }
+        for ((_, _, object), (a, b)) in nodes.iter().zip(drawings.0.iter().zip(drawings.1)) {
+            let (SheetGraphic::Chart(a), SheetGraphic::Chart(b)) = (&a.graphic, &b.graphic) else {
+                continue;
+            };
+            let (known, data) = (points(before, a)?, points(after, b)?);
+            if a == b && was == now && (data.is_none() || known == data) {
+                continue;
+            }
+            let path = chart_part(&book, &part, *object)?.ok_or(Error::Unrepresentable)?;
+            let text = book.xml(&path)?;
+            let updated = match &data {
+                Some(data) => {
+                    let target = chart::Target {
+                        before: &was,
+                        sheets: &now,
+                        class: book.class,
+                        relation: None,
+                    };
+                    chart::patch(text, (a, known.as_deref()), (b, data), &target)?
+                }
+                None => retarget(text, book.class, [a, b], [&was, &now])?,
+            };
+            if updated != text {
+                save(&book, &path, updated, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves anchors. Everything else in the part stays as it is, and `charts` saves the charts.
 pub(in crate::sheet) fn write(
     book: &Opc<'_>,
     path: &str,
     old: &[SheetDrawing],
     new: &[SheetDrawing],
-    sheets: &[(ObjectId, &str)],
     out: &mut Parts,
 ) -> Result<()> {
     if old == new {
@@ -117,7 +206,7 @@ pub(in crate::sheet) fn write(
         return Err(Error::Unrepresentable);
     }
     let mut edits = Edits::default();
-    for ((node, _, object), (before, after)) in nodes.iter().zip(old.iter().zip(new)) {
+    for ((node, _, _), (before, after)) in nodes.iter().zip(old.iter().zip(new)) {
         let moved = SheetDrawing {
             anchor: before.anchor,
             graphic: before.graphic.clone(),
@@ -126,14 +215,11 @@ pub(in crate::sheet) fn write(
         if moved != *before {
             return Err(Error::Unrepresentable);
         }
-        if before.graphic != after.graphic {
-            let (SheetGraphic::Chart(a), SheetGraphic::Chart(b)) =
-                (&before.graphic, &after.graphic)
-            else {
-                return Err(Error::Unrepresentable);
-            };
-            let target = chart_part(book, &part, *object)?.ok_or(Error::Unrepresentable)?;
-            retarget(book, &target, a, b, sheets, out)?;
+        let charts = [before, after]
+            .iter()
+            .all(|drawing| matches!(drawing.graphic, SheetGraphic::Chart(_)));
+        if before.graphic != after.graphic && !charts {
+            return Err(Error::Unrepresentable);
         }
         if before.anchor == after.anchor {
             continue;

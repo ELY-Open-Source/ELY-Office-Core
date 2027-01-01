@@ -101,7 +101,10 @@ impl Model {
 
     pub fn resolve_style(&self, id: StyleId) -> Result<Format, ModelError> {
         let inherited = self.style_level(id)?;
-        if self.has_word_settings() || self.document_language.is_some() {
+        if self.has_word_settings()
+            || self.document_language.is_some()
+            || self.document_format.is_some()
+        {
             let mut format = self.default_text_format();
             format.overlay(&inherited);
             Ok(format)

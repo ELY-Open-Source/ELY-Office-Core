@@ -1,7 +1,7 @@
 """T3: lookup, dependency, range, dynamic array and pivot loads."""
 from itertools import accumulate
 
-from gen.kernel import book, calculated, incremental, one_thread, passes
+from gen.kernel import book, calculated, incremental, passes
 from gen.million import digest
 from gen.pivot import t3_pivot
 from gen.steps import common, step
@@ -204,7 +204,7 @@ def parallel_chains(path, key):
     kernel |= {
         **incremental("chains.one", [(f"Chains!{names[pick]}1", heads[pick] + 5)],
                       {f"Chains!{names[pick]}{foot}": heads[pick] + 5 + LEVELS}, LEVELS),
-        "chains.all": whole, "chains.all.threads": one_thread(whole),
+        "chains.all": whole,
     }
     return {"kernel": kernel, "facts": {"formulas": CHAINS * LEVELS, "chains": CHAINS, "levels": LEVELS, "sum": {**ends, "value": total}},
             "traces": traces}
@@ -336,7 +336,7 @@ def scan(path, key, whole):
     base = calculated("calculate_rebuild", [], some, 2 * GROUPS, rule="special")
     kept = {f"Sums!B{r}": v for r, v in ((2, by_text[0]), (GROUPS + 2, above[0]), (GROUPS + 9, above[7]), (GROUPS + 10, above[8]))}
     kernel = _kernel(probe, some) | {
-        "scan.first": base, "scan.repeat": {**base, "operation": "calculate_full", "pass": "repeated"}, "scan.threads": one_thread(base),
+        "scan.first": base, "scan.repeat": {**base, "operation": "calculate_full", "pass": "repeated"},
         "scan.condition": calculated("calculate_edit", [(f"Data!A{pick + 2}", f"G{target:03d}")], regrouped, rule="special"),
         **incremental("scan.outside", [(f"Data!{c}{last + 1}", v) for c, v in outside], added if whole else kept,
                       None if whole else 0),

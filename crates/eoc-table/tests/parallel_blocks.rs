@@ -189,6 +189,57 @@ fn partitions_match_scalar_evaluation_including_blanks_typed_errors_and_reductio
             );
         }
     }
+    for size in [1, 7, 64, 197 * 15] {
+        engine.block_size = NonZeroUsize::new(size);
+        for threads in [1, 3] {
+            let report = run(&mut engine, &doc, Command::Rebuild, threads);
+            assert_eq!(report.blocks.formulas, one.blocks.formulas);
+            assert_eq!(report.blocks.max_formulas, size.div_ceil(64) * 64);
+            assert_eq!(report.evaluated, one.evaluated);
+            for &addr in &one.evaluated {
+                assert_eq!(
+                    report.snapshot.confirmed_result(addr),
+                    one.snapshot.confirmed_result(addr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_size_splits_formulas_along_a_row_without_changing_their_results() {
+    let (doc, _) = book(|grid| {
+        for column in 0..100 {
+            let input = Input::Number(f64::from(column) + 0.1);
+            grid.set_value(0, column, input).unwrap();
+            let letter = |n: u32| char::from(b'A' + n as u8);
+            let name = match column / 26 {
+                0 => letter(column).to_string(),
+                n => format!("{}{}", letter(n - 1), letter(column % 26)),
+            };
+            let code = format!("={name}1*{name}1-{column}");
+            grid.set_value(1, column, Input::Formula(code)).unwrap();
+        }
+    });
+    let mut engine = Calculator::default();
+    let base = run(&mut engine, &doc, Command::Rebuild, 1);
+    check(&base);
+    assert_eq!((base.blocks.formulas, base.blocks.max_formulas), (100, 64));
+    for size in [1, 7, 64, 200] {
+        engine.block_size = NonZeroUsize::new(size);
+        for threads in [1, 3] {
+            let report = run(&mut engine, &doc, Command::Rebuild, threads);
+            assert_eq!(report.blocks.blocks, 100_usize.div_ceil(size));
+            assert_eq!(report.blocks.max_formulas, size.min(100));
+            assert_eq!(report.evaluated, base.evaluated);
+            for &addr in &base.evaluated {
+                assert_eq!(
+                    report.snapshot.confirmed_result(addr),
+                    base.snapshot.confirmed_result(addr)
+                );
+            }
+        }
+    }
 }
 
 #[test]

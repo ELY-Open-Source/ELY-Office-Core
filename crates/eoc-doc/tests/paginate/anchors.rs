@@ -371,3 +371,36 @@ fn a_top_bottom_picture_that_would_leave_the_page_moves_with_its_anchor_line() -
     assert!(matches!(pages(model), Err(PaginationError::Overflow(id)) if id == pic));
     Ok(())
 }
+
+#[test]
+fn a_top_bottom_picture_of_its_own_moves_to_the_next_page_instead_of_leaving_it() -> Result<()> {
+    let build = |rows: i64| -> Result<(Model, ObjectId)> {
+        let mut model = Model::default();
+        paragraph(&mut model, "A\nB", section(3, 2100))?;
+        let mut drawing = picture();
+        drawing.height_emu = (rows * ROW) as u64;
+        let pic = model.insert(Object::Drawing(drawing))?;
+        model.set_picture_layout(
+            pic,
+            PictureLayout {
+                wrap: WrapMode::TopBottom,
+                horizontal: HorizontalOrigin::Column,
+                vertical: VerticalOrigin::Paragraph,
+                ..PictureLayout::default()
+            },
+        )?;
+        model.insert(Object::Paragraph("C".into()))?;
+        Ok((model, pic))
+    };
+    let (model, pic) = build(4)?;
+    let output = pages(model)?;
+    assert!(output[0].images.is_empty());
+    assert_eq!(output[1].images.len(), 1);
+    assert_eq!(
+        (output[1].images[0].object, output[1].images[0].y),
+        (pic, MARGIN)
+    );
+    let (model, pic) = build(12)?;
+    assert!(matches!(pages(model), Err(PaginationError::Overflow(id)) if id == pic));
+    Ok(())
+}

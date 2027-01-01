@@ -1,7 +1,7 @@
 """T2: one million rows by the eight column rules of PRD section 12.3."""
 from hashlib import sha256
 
-from gen.kernel import book, calculated, cell, one_thread, passes, reads, run
+from gen.kernel import book, calculated, cell, passes, reads, run
 from gen.steps import common, ladder, step
 from gen.wire import Rng, Zip
 from gen.xlsx import Cells, printed, row, worksheet, write
@@ -132,7 +132,7 @@ def _kernel(rows, order, ranked, result, detail, d_cell, b_cell, regroup, raised
             f"Summary!B{group + 2}": groups[group] - moved, f"Summary!B{next_group + 2}": groups[next_group] + moved,
             **dict.fromkeys(sums, total)}),
         "calculate.dirty": calculated("calculate_pending", price_edit, priced),
-        "calculate.all": full, "calculate.all.repeated": {**full, "pass": "repeated"}, "calculate.all.threads": one_thread(full),
+        "calculate.all": full, "calculate.all.repeated": {**full, "pass": "repeated"},
         "calculate.rebuild": {**full, "operation": "calculate_rebuild"},
         "calculate.idle": calculated("calculate_unchanged", [], dict.fromkeys(sums, total), 0),
         "calculate.cancel": run("cancel_calculation", {"delay_ms": 200}, {"version_kept": True}),

@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use eoc_model::{
     Cell, CellAddress, CharacterStyle, Comment, CommentTarget, Drawing, EditTarget, Field,
-    FieldCode, HeaderFooter, HeaderRun, ListLevel, Model, Numbering, Object, ObjectId,
+    FieldCode, Format, HeaderFooter, HeaderRun, ListLevel, Model, Numbering, Object, ObjectId,
     ParagraphFlow, ParagraphProperties, PictureLayout, ReferenceKind, Section, SectionBreak, Shape,
     StyleId, Table, TableLayout, TextFormat, TextReference, WrapMode,
 };
@@ -150,6 +150,10 @@ impl<'a> Draft<'a> {
         }
         self.out
             .set_document_language(self.model.document_language().map(str::to_owned))?;
+        if !self.model.has_word_settings() && *self.model.default_format() != Format::default() {
+            self.out
+                .set_document_format(Some(self.model.default_format().clone()))?;
+        }
         if let Some(style) = self.model.normal_style() {
             self.style(style)?;
         }
@@ -275,7 +279,6 @@ impl<'a> Draft<'a> {
         owner: Option<ObjectId>,
         pages: SectionPages,
         part: impl Fn(&Section) -> &HeaderFooter,
-        initial: bool,
     ) -> Result<HeaderFooter> {
         let chain = self.sections(owner);
         let find = |variant: fn(&HeaderFooter) -> &Option<Vec<HeaderRun>>| {
@@ -284,6 +287,18 @@ impl<'a> Draft<'a> {
         let mut odd = pages.odd.then(|| find(|h| &h.odd)).flatten();
         let mut even = pages.even.then(|| find(|h| &h.even)).flatten();
         let mut first = pages.first.then(|| find(|h| &h.first)).flatten();
+        let inherits = |variant: fn(&HeaderFooter) -> &Option<Vec<HeaderRun>>| {
+            self.out.order().iter().any(|&id| {
+                let props = self.out.paragraph_properties(id).ok();
+                let section = props.and_then(|props| props.section.as_deref());
+                section.is_some_and(|section| variant(part(section)).is_some())
+            })
+        };
+        let inherited = [
+            inherits(|h| &h.odd),
+            inherits(|h| &h.even) && pages.even && pages.odd,
+            inherits(|h| &h.first) && pages.first,
+        ];
         // Page parity can change in the copy, so a single variant serves every page.
         if pages.even && !pages.odd {
             odd = even.take();
@@ -303,8 +318,9 @@ impl<'a> Draft<'a> {
                 }
             }
         }
-        if !initial {
-            for runs in [&mut odd, &mut even, &mut first] {
+        // An earlier section of the copy must not lend its header to a page that had none.
+        for (runs, inherited) in [&mut odd, &mut even, &mut first].into_iter().zip(inherited) {
+            if inherited {
                 runs.get_or_insert_default();
             }
         }
@@ -343,8 +359,8 @@ impl<'a> Draft<'a> {
             first: source.different_first,
             number: 0,
         });
-        section.header = self.header(owner, shown, |s| &s.header, initial)?;
-        section.footer = self.header(owner, shown, |s| &s.footer, initial)?;
+        section.header = self.header(owner, shown, |s| &s.header)?;
+        section.footer = self.header(owner, shown, |s| &s.footer)?;
         section.different_first = shown.first;
         section.different_even = shown.even && shown.odd;
         if let Some(pages) = pages

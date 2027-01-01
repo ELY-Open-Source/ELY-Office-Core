@@ -344,8 +344,13 @@ impl NumberFormat {
             };
             return Self::parse(code)?.number(value, locale, system);
         }
-        // An identifier in the code selects names. Separators stay those of the workbook.
+        // In Excel an identifier in the code selects names. Separators stay those of the workbook.
         let named = section.locale.unwrap_or(locale);
+        // In OpenDocument the language of a number style sets its separators as well.
+        let locale = match system {
+            DateSystem::Odf { .. } => named,
+            _ => locale,
+        };
         if section.ideographs && named.ideographic() {
             return Err(FormatError::UnsupportedFormat);
         }

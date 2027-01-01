@@ -49,27 +49,6 @@ pub struct Known {
 }
 
 pub const KNOWN: &[Known] = &[
-    // A block-wise XLSX read leaves a pivot table unresolved when its source sheet came earlier.
-    Known {
-        targets: &["xlsx", "xltx", "xlsm"],
-        failure: "read differs: \"PivotTable {",
-        file: ("xlsx", "seed-analysis.xlsx"),
-        debug_only: false,
-    },
-    // For the same reason that read does not notice damage in the pivot table.
-    Known {
-        targets: &["xlsx", "xltx", "xlsm"],
-        failure: "block-wise read accepts what the whole read rejects: InvalidXml",
-        file: ("xlsx", "known-repeated-row-items.xlsx"),
-        debug_only: false,
-    },
-    // The whole read keeps a second sheet of the same name as read-only. A block-wise read stops.
-    Known {
-        targets: &["ods", "ots", "xlsx", "xltx", "xlsm"],
-        failure: "rejects what the whole read accepts: Model(NameConflict)",
-        file: ("ots", "known-duplicate-names.ots"),
-        debug_only: false,
-    },
     // rustybuzz 0.20.1 subtracts coverage bounds that a damaged font stores in reverse.
     Known {
         targets: &["font"],

@@ -10,7 +10,7 @@ mod screen;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use crate::doc::{Pagination, PrintOptions};
+use crate::doc::{Pagination, PrintOptions, ReviewView};
 use crate::model::{
     BatchEdit, CellAddress, ChangeSet, DocumentId, ModelError, ObjectId, SlideId, Snapshot,
     StyleId, Version,
@@ -162,6 +162,8 @@ pub enum Command {
     SetFocused(bool),
     ShowSheet(ObjectId),
     ShowSlide(SlideId),
+    /// How this view shows tracked changes.
+    SetReview(ReviewView),
     /// The text of date fields in headers and footers, in the host's own format.
     SetDate(String),
     /// Selects the text, cell or object under a device pixel of the window.
@@ -257,6 +259,7 @@ impl Command {
                 | Self::SetFocused(_)
                 | Self::ShowSheet(_)
                 | Self::ShowSlide(_)
+                | Self::SetReview(_)
                 | Self::SetDate(_)
                 | Self::CancelComposition(_)
         )
@@ -488,7 +491,12 @@ fn transact(
 pub struct Desk {
     views: BTreeMap<u64, Seat>,
     pages: Pagination,
+    /// The pages of the review views that are not in use, by view.
+    others: [Pagination; 3],
     options: PrintOptions,
+    fonts_loaded: bool,
+    /// A font of the document could not be used, so its text shows another one.
+    fonts_failed: bool,
     pub fonts: Fonts,
 }
 
@@ -501,6 +509,18 @@ impl Desk {
         self.fonts.add_embedded(data)?;
         self.forget();
         Ok(())
+    }
+
+    /// Reads the fonts embedded in the file when its first view needs them.
+    fn load_fonts(&mut self, session: &Session<'_>, id: DocumentId) {
+        if std::mem::replace(&mut self.fonts_loaded, true) {
+            return;
+        }
+        if let Err(error) = session.add_embedded_fonts(id, &mut self.fonts) {
+            // The text stays readable in another font, which every picture then reports.
+            eprintln!("stage=embedded_fonts error={error:?}");
+            self.fonts_failed = true;
+        }
     }
 
     /// No picture of any view can be updated in part any more.
@@ -580,6 +600,7 @@ impl Desk {
                     return Err(ModelError::ResourceLimit.into());
                 }
                 let view = session.attach_view(id, *layout)?;
+                self.load_fonts(session, id);
                 self.views.insert(
                     number,
                     Seat {
@@ -587,6 +608,7 @@ impl Desk {
                         shown: None,
                         caret: 0,
                         drawn: None,
+                        review: ReviewView::Final,
                     },
                 );
                 return Ok((None, 0));
@@ -622,6 +644,13 @@ impl Desk {
                     Command::ShowSlide(id) => {
                         model.slide_settings(id)?;
                         seat.shown = Some(Shown::Slide(id));
+                        return Ok((None, 0));
+                    }
+                    Command::SetReview(review) => {
+                        if seat.review != review {
+                            seat.review = review;
+                            seat.drawn = None;
+                        }
                         return Ok((None, 0));
                     }
                     _ => {}
@@ -801,6 +830,7 @@ fn change_view(
         | Command::DetachView
         | Command::ShowSheet(_)
         | Command::ShowSlide(_)
+        | Command::SetReview(_)
         | Command::SetDate(_)
         | Command::SelectPoint { .. }
         | Command::CommitComposition { .. }

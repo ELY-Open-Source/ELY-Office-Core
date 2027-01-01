@@ -1,11 +1,16 @@
-use super::{ChartHit, Point, Rect, RenderError, Result};
+use super::{ChartHit, Gradient, Point, Rect, RenderError, Result};
 use std::f64::consts::{FRAC_PI_2, TAU};
-use tiny_skia::{FillRule, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineJoin, LinearGradient, Paint, PathBuilder, Pixmap,
+    SpreadMode, Stroke, StrokeDash, Transform,
+};
 
 #[derive(Debug)]
 pub struct Mark {
     pub shape: Shape,
     pub rgba: [u8; 4],
+    /// Replaces the color of a filled shape.
+    pub gradient: Option<Gradient>,
     pub hit: Option<ChartHit>,
     /// The point that completes this mark, if it is not drawn from all points.
     pub step: Option<usize>,
@@ -18,6 +23,14 @@ pub enum Shape {
     Line(Point, Point, f64),
     Area([Point; 4]),
     Trend(Vec<Point>),
+    Polygon(Vec<Point>),
+    Stroke {
+        points: Vec<Point>,
+        closed: bool,
+        width: f64,
+        /// Lengths of dashes and gaps. Empty for a solid line.
+        dash: Vec<f64>,
+    },
     Sector {
         center: Point,
         inner: f64,
@@ -39,24 +52,55 @@ fn distance(at: Point, a: Point, b: Point) -> f64 {
     (at.x - a.x - t * dx).hypot(at.y - a.y - t * dy)
 }
 
+fn inside(points: &[Point], at: Point) -> bool {
+    let mut inside = false;
+    let Some(&(mut a)) = points.last() else {
+        return false;
+    };
+    for &b in points {
+        if (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) * (b.x - a.x) / (b.y - a.y) {
+            inside = !inside;
+        }
+        a = b;
+    }
+    inside
+}
+
+fn shader(gradient: &Gradient) -> Option<tiny_skia::Shader<'static>> {
+    let stops = gradient.stops.iter().map(|stop| {
+        let [r, g, b, a] = stop.rgba;
+        GradientStop::new(stop.offset as f32 / 100_000., Color::from_rgba8(r, g, b, a))
+    });
+    let point = |p: Point| tiny_skia::Point::from_xy(p.x as f32, p.y as f32);
+    LinearGradient::new(
+        point(gradient.start),
+        point(gradient.end),
+        stops.collect(),
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+}
+
 impl Shape {
     pub(super) fn contains(&self, at: Point) -> bool {
         match *self {
             Self::Box(bounds) => bounds.contains(at),
             Self::Dot(p, radius) => (at.x - p.x).hypot(at.y - p.y) <= radius,
             Self::Line(a, b, width) => distance(at, a, b) <= width * 0.5 + 1.,
-            Self::Area(points) => {
-                let mut inside = false;
-                let mut a = points[3];
-                for b in points {
-                    if (a.y > at.y) != (b.y > at.y)
-                        && at.x < a.x + (at.y - a.y) * (b.x - a.x) / (b.y - a.y)
-                    {
-                        inside = !inside;
-                    }
-                    a = b;
-                }
-                inside
+            Self::Area(ref points) => inside(points, at),
+            Self::Polygon(ref points) => inside(points, at),
+            Self::Stroke {
+                ref points,
+                closed,
+                width,
+                ..
+            } => {
+                let close = closed.then(|| [points.last(), points.first()]);
+                points
+                    .windows(2)
+                    .map(|pair| (pair[0], pair[1]))
+                    .chain(close.and_then(|[a, b]| Some((*a?, *b?))))
+                    .any(|(a, b)| distance(at, a, b) <= width * 0.5 + 1.)
             }
             Self::Trend(ref points) => points
                 .windows(2)
@@ -70,8 +114,8 @@ impl Shape {
             } => {
                 let dx = at.x - center.x;
                 let dy = at.y - center.y;
-                let angle = dx.atan2(-dy).rem_euclid(TAU);
-                (inner..=outer).contains(&dx.hypot(dy)) && (start..end).contains(&angle)
+                let angle = (dx.atan2(-dy) - start).rem_euclid(TAU);
+                (inner..=outer).contains(&dx.hypot(dy)) && angle < end - start
             }
         }
     }
@@ -130,7 +174,13 @@ fn arc(p: &mut PathBuilder, center: Point, radius: f64, start: f64, end: f64) {
 
 impl Mark {
     pub(super) fn draw(&self, canvas: &mut Pixmap, scale: Transform) -> Result<()> {
-        let paint = color(self.rgba);
+        if self.rgba[3] == 0 && self.gradient.is_none() {
+            return Ok(());
+        }
+        let mut paint = color(self.rgba);
+        if let Some(gradient) = self.gradient.as_ref().and_then(shader) {
+            paint.shader = gradient;
+        }
         let mut p = PathBuilder::new();
         let mut stroke = None;
         match self.shape {
@@ -162,6 +212,35 @@ impl Mark {
                     p.line_to(v.x as f32, v.y as f32);
                 }
                 p.close();
+            }
+            Shape::Polygon(ref points) => {
+                let (first, rest) = points.split_first().ok_or(RenderError::InvalidGeometry)?;
+                p.move_to(first.x as f32, first.y as f32);
+                for v in rest {
+                    p.line_to(v.x as f32, v.y as f32);
+                }
+                p.close();
+            }
+            Shape::Stroke {
+                ref points,
+                closed,
+                width,
+                ref dash,
+            } => {
+                let (first, rest) = points.split_first().ok_or(RenderError::InvalidGeometry)?;
+                p.move_to(first.x as f32, first.y as f32);
+                for v in rest {
+                    p.line_to(v.x as f32, v.y as f32);
+                }
+                if closed {
+                    p.close();
+                }
+                stroke = Some(Stroke {
+                    width: width as f32,
+                    line_join: LineJoin::Round,
+                    dash: StrokeDash::new(dash.iter().map(|&n| n as f32).collect(), 0.),
+                    ..Stroke::default()
+                });
             }
             Shape::Trend(ref points) => {
                 let first = points.first().ok_or(RenderError::InvalidGeometry)?;

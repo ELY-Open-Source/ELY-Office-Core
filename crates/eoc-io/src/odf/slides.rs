@@ -42,7 +42,7 @@ fn emu(raw: &str) -> Result<i128> {
     scaled_emu(raw, 1)
 }
 
-pub(super) fn scaled_emu(raw: &str, factor: u32) -> Result<i128> {
+pub(crate) fn scaled_emu(raw: &str, factor: u32) -> Result<i128> {
     let (number, unit) = raw
         .split_at_checked(raw.len().saturating_sub(2))
         .ok_or(Error::InvalidXml)?;

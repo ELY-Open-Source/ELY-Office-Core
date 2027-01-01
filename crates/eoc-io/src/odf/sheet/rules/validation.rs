@@ -13,6 +13,7 @@ use roxmltree::Node;
 use super::super::{append_attribute, book::OF};
 use crate::odf::{STYLE, TABLE, TEXT, text};
 use crate::{Error, Result};
+pub(super) use expressions::Titles;
 
 fn attributes(node: Node<'_, '_>, names: &[&str]) -> Result<()> {
     if node
@@ -63,7 +64,7 @@ fn prompt(node: Node<'_, '_>) -> Result<RulePrompt> {
     })
 }
 
-pub(super) fn read(node: Node<'_, '_>, range: CellRange, model: &Model) -> Result<SheetRule> {
+pub(super) fn read(node: Node<'_, '_>, range: CellRange, titles: &Titles<'_>) -> Result<SheetRule> {
     if !node.has_tag_name((TABLE, "content-validation"))
         || node.attribute((TABLE, "name")).is_none_or(str::is_empty)
     {
@@ -79,7 +80,7 @@ pub(super) fn read(node: Node<'_, '_>, range: CellRange, model: &Model) -> Resul
             "allow-empty-cell",
         ],
     )?;
-    let (kind, operator, formulas) = condition::validation(node, range, model)?;
+    let (kind, operator, formulas) = condition::validation(node, range, titles)?;
     let mut settings = ValidationRule {
         kind,
         operator,
@@ -125,12 +126,12 @@ pub(super) fn read(node: Node<'_, '_>, range: CellRange, model: &Model) -> Resul
 pub(super) fn test(
     node: Node<'_, '_>,
     range: CellRange,
-    model: &Model,
+    titles: &Titles<'_>,
 ) -> Result<(Condition, Vec<String>)> {
     if !node.has_tag_name((STYLE, "map")) {
         return Err(Error::Unrepresentable);
     }
-    condition::style(node, range, model)
+    condition::style(node, range, titles)
 }
 
 pub(super) fn expression(rule: &SheetRule) -> Result<String> {

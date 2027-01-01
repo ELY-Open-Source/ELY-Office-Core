@@ -3,13 +3,13 @@
 use super::areas::Drawn;
 use super::row::{self, Quad, Row};
 use super::{Cause, Desk, Refused, Result, Revision, Site};
-use crate::doc::{OutputPage, PaginationError};
+use crate::doc::{OutputPage, PaginationError, ReviewView};
 use crate::export::image::PageError;
 use crate::export::screen::{self, Window};
 use crate::export::show;
 use crate::model::{
     DocumentId, EMU_PER_LOGICAL_PX, Model, ModelError, Object, ObjectId, Shape, SheetVisibility,
-    SlideId, SlideRect, Snapshot, Version,
+    SlideId, Snapshot, Version,
 };
 use crate::render::{
     DevicePoint, DeviceRect, GlyphCanvas, RenderError, Rotation, SlideHitMap, SlideTextLine,
@@ -32,6 +32,7 @@ pub(super) struct Seat {
     pub caret: usize,
     /// What the last picture showed.
     pub drawn: Option<Drawn>,
+    pub review: ReviewView,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -275,33 +276,36 @@ pub(super) fn box_rows(
     let Ok(text) = target.text(model) else {
         return Ok(Vec::new());
     };
-    let (drawing, style) = model.project_drawing(id)?;
+    let (drawing, _) = model.project_drawing(id)?;
     let mut content = model.presented_box(id)?;
     if content.text() != text {
         return Ok(Vec::new());
     }
     content.width = drawing.width_emu;
     content.height = drawing.height_emu;
+    let Some([start, right, _, bottom]) = model.slide_geometry(id)?.text_corners_emu else {
+        return Ok(Vec::new());
+    };
+    // The corners follow the reading direction, which a mirrored box keeps.
+    let toward = |end: [f64; 2], length: u64| -> [f64; 2] {
+        std::array::from_fn(|i| (end[i] - start[i]) / length.max(1) as f64)
+    };
+    let across = toward(right, drawing.width_emu);
+    let down = toward(bottom, drawing.height_emu);
     let layout = layout_slide_text(fonts, &content)?;
     let size = [layout.width, layout.height].map(|side| side as f64 / 2.);
-    let frame = SlideRect::from(&drawing);
-    let place = [frame.left_emu as f64, frame.top_emu as f64];
-    let middle = [
-        place[0] + frame.width_emu as f64 / 2.,
-        place[1] + frame.height_emu as f64 / 2.,
-    ];
-    let whole = Rotation::new(style.angle);
     let mut rows = Vec::new();
     for line in SlideTextLine::positioned(layout, &content)? {
         if line.label {
             continue;
         }
         let turn = Rotation::new(line.rotation);
-        let at = |along: f64, down: f64| {
-            let (x, y) = (line.x as f64 + along, line.y as f64 + down);
+        let at = |along: f64, below: f64| -> [f64; 2] {
+            let (x, y) = (line.x as f64 + along, line.y as f64 + below);
             let (x, y) = turn.apply(x, y, size[0], size[1]);
-            let (x, y) = whole.apply(place[0] + x, place[1] + y, middle[0], middle[1]);
-            [corner[0] as f64 + x * scale, corner[1] as f64 + y * scale]
+            std::array::from_fn(|i| {
+                corner[i] as f64 + (start[i] + across[i] * x + down[i] * y) * scale
+            })
         };
         // A long step keeps the direction exact.
         const STEP: f64 = 1_048_576.;
@@ -353,6 +357,19 @@ impl Desk {
         Ok((viewport.width(), viewport.height()))
     }
 
+    /// Brings up the pages of the review view that this view shows.
+    pub(super) fn turn_to(&mut self, number: u64) -> Result<()> {
+        let review = self.views.get(&number).ok_or(Cause::MissingView)?.review;
+        let current = std::mem::replace(&mut self.options.review, review);
+        if current != review {
+            // Each review view keeps its own pages, so views side by side do not lay out anew.
+            let kept = |review: ReviewView| review as usize;
+            std::mem::swap(&mut self.pages, &mut self.others[kept(current)]);
+            std::mem::swap(&mut self.pages, &mut self.others[kept(review)]);
+        }
+        Ok(())
+    }
+
     /// Lays out pages until the window is full and returns them with their corners in the window.
     pub(super) fn visible_pages(
         &mut self,
@@ -401,9 +418,10 @@ impl Desk {
         pixels: &mut [u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<bool> {
+        self.turn_to(number)?;
         let snapshot = session.document(id)?.snapshot()?;
         let (snapshot, composed) = self.seen_by(session, number, snapshot)?;
-        let replaced = self.draw(&snapshot, number, pixels, cancelled)?;
+        let replaced = self.draw(&snapshot, number, pixels, cancelled)? || self.fonts_failed;
         if let Some(composed) = &composed {
             self.mark_composed(&snapshot, number, composed, pixels, cancelled)?;
         }
@@ -526,6 +544,7 @@ impl Desk {
         point: DevicePoint,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<Hit>> {
+        self.turn_to(number)?;
         let snapshot = session.document(id)?.snapshot()?;
         let model = snapshot.model();
         let (seat, viewport) = self.seat(number)?;
@@ -602,6 +621,7 @@ impl Desk {
         (point, mode): (DevicePoint, SelectMode),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
+        self.turn_to(number)?;
         let snapshot = session
             .document(expected.document)?
             .checked_snapshot(expected)?;
@@ -637,6 +657,7 @@ impl Desk {
         number: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Geometry> {
+        self.turn_to(number)?;
         let current = session.document(id)?.snapshot()?;
         let version = current.version().into();
         let (snapshot, composed) = self.seen_by(session, number, current)?;

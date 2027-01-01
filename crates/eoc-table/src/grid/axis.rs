@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::GridTracks;
@@ -28,19 +27,23 @@ impl Axis {
         if default_size == 0 || default_size > MAX_EMU {
             return Err(RenderError::InvalidGrid);
         }
-        let mut edges = BTreeMap::<u32, i64>::from([(0, 0), (length, 0)]);
+        let mut edges = vec![(0, 0), (length, 0)];
         for (range, _) in tracks.sizes() {
-            edges.entry(range.start).or_default();
-            edges.entry(range.end).or_default();
+            edges.extend([(range.start, 0), (range.end, 0)]);
         }
         for range in tracks.hidden().chain(tracks.filtered()).chain(
             tracks
                 .groups()
                 .filter_map(|(s, collapsed)| collapsed.then_some(s)),
         ) {
-            *edges.entry(range.start).or_default() += 1;
-            *edges.entry(range.end).or_default() -= 1;
+            edges.extend([(range.start, 1), (range.end, -1)]);
         }
+        edges.sort_unstable_by_key(|&(at, _)| at);
+        edges.dedup_by(|next, previous| {
+            let same = next.0 == previous.0;
+            previous.1 += if same { next.1 } else { 0 };
+            same
+        });
         let mut runs = Vec::new();
         runs.try_reserve(edges.len())
             .map_err(|_| RenderError::ResourceLimit)?;

@@ -129,7 +129,13 @@ fn paste(case: &Case, copies: usize, rng: &mut Rng) {
 
 fn sheets(case: &Case, package: &Package, snapshot: &Snapshot, target: FileFormat, rng: &mut Rng) {
     let model = snapshot.model();
-    let id = model.order()[rng.below(model.order().len())];
+    // The sheet that repeats a name has none, so no range can name it.
+    let named: Vec<_> = model
+        .order()
+        .iter()
+        .filter(|&&id| model.sheet(id).is_some())
+        .collect();
+    let id = *named[rng.below(named.len())];
     let Object::Table(table) = model.object(id).unwrap() else {
         return;
     };

@@ -175,6 +175,8 @@ pub struct Calculator {
     pub mode_override: Option<Mode>,
     /// Thread limit of one calculation, within the limit of the scheduler it runs on.
     pub parallelism: Option<std::num::NonZeroUsize>,
+    /// Formulas one thread takes at a time, in whole strips for filled columns. None chooses it.
+    pub block_size: Option<std::num::NonZeroUsize>,
     pub iteration: Option<Iteration>,
     pub locale_override: Option<Locale>,
     locale: Locale,

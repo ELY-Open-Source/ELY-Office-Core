@@ -474,16 +474,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-worker/src/tasks.rs::read", WORKER),
     ("eoc-worker/src/tasks.rs::save", Exempt(OUTPUT)),
     ("eoc-worker/src/tasks.rs::store", Exempt(OUTPUT)),
-    (
-        "eoc-io/src/loading.rs::check_credential",
-        Exempt("compares a credential with the one that opened the package"),
-    ),
-    (
-        "eoc-model/src/format/entry.rs::text_number",
-        Targets(&["formula"]),
-    ),
-    ("eoc-worker/src/client.rs::launch", Exempt(PROGRAM)),
-    ("eoc-worker/src/files.rs::grant", Exempt(PLACE)),
+    ("eoc-io/src/loading.rs::check_credential", Targets(SEALED)),
     ("eoc-worker/src/codec.rs::push_bytes", Exempt(OUTPUT)),
     (
         "eoc-worker/src/desk.rs::message",
@@ -529,6 +520,12 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("keeps a locked file without reading it"),
     ),
     ("eoc/src/storage/record.rs::plan", RECORDS),
+    (
+        "eoc-model/src/format/entry.rs::text_number",
+        Targets(&["number-format"]),
+    ),
+    ("eoc-worker/src/client.rs::launch", Exempt(PROGRAM)),
+    ("eoc-worker/src/files.rs::grant", Exempt(LENT)),
 ];
 
 pub fn root() -> PathBuf {

@@ -80,6 +80,49 @@ fn corpus_and_fixed_seeds_hold_4() {
 }
 
 #[test]
+fn blocks_and_the_whole_read_agree_on_repeated_names_and_late_damage() {
+    use eoc::FileError;
+    use eoc::model::Document;
+    use eoc_io::Package;
+
+    let names = |document: &Document| {
+        let snapshot = document.snapshot().unwrap();
+        let model = snapshot.model();
+        let names = model
+            .order()
+            .iter()
+            .map(|&id| Some(model.sheet(id)?.name.clone()));
+        names.collect::<Vec<_>>()
+    };
+    let in_blocks = |bytes: &[u8], units| -> Result<_, FileError> {
+        let (mut package, document) = Package::open_first_bytes(bytes, units)?;
+        while let Some(batch) = package.prepare_load(units)? {
+            package.publish_load(&document, batch)?;
+        }
+        Ok(names(&document))
+    };
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/robust/corpus");
+    for (name, unnamed) in [
+        ("ots/found-duplicate-names.ots", Ok(1)),
+        ("xltx/found-duplicate-names.xltx", Ok(1)),
+        ("xlsx/seed-analysis.xlsx", Ok(0)),
+        (
+            "xlsx/found-repeated-row-items.xlsx",
+            Err(FileError::InvalidXml),
+        ),
+    ] {
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        let whole = Package::open(&bytes).map(|(_, document)| names(&document));
+        let count = whole.as_ref().map_err(|error| *error);
+        let count = count.map(|names| names.iter().filter(|name| name.is_none()).count());
+        assert_eq!(count, unnamed, "{name}");
+        for units in [1, 2, 3, usize::MAX] {
+            assert_eq!(in_blocks(&bytes, units), whole, "{name} {units}");
+        }
+    }
+}
+
+#[test]
 fn a_seed_replays_the_same_bytes_and_the_same_result() {
     for target in TARGETS {
         for seed in 0..3 {

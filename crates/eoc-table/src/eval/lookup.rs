@@ -291,6 +291,13 @@ fn index(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
         other => vec![other],
     };
     let result = rows.shape.join(cols.shape).join(areas.shape);
+    // Areas on several sheets have no single one to choose from.
+    let mut sheets = choices.iter().filter_map(|choice| match choice {
+        Operand::Areas(areas) => areas.first().map(|area| area.table),
+        _ => None,
+    });
+    let first = sheets.next();
+    let several = sheets.any(|sheet| Some(sheet) != first);
     let culture = engine.culture;
     let locate = |r, c| {
         if let [Operand::Scalar(error @ Value::Error(_))] = choices.as_slice() {
@@ -306,6 +313,9 @@ fn index(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
             .ok()
             .and_then(|area| choices.get(area))
             .ok_or_else(|| scalar::error("#REF!"))?;
+        if several {
+            return Err(invalid());
+        }
         let input = source.shape();
         if positional && input.rows > 1 && input.columns > 1 && matches!(source, Operand::Areas(_))
         {

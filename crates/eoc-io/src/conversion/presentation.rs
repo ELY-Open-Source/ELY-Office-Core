@@ -735,7 +735,7 @@ impl Frames<'_> {
             (Object::Chart(a), Object::Chart(b)) => {
                 let mut expected = slides::structured::rebind(a, &self.objects)?;
                 if self.odp {
-                    expected.look.language = None;
+                    expected = crate::chart::plain(&expected, old.chart_theme(id)?.as_ref());
                 }
                 require(expected == *b)
             }

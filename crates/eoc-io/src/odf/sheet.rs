@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 pub(crate) use typed::formula as typed_formula;
 
-use eoc_model::{Cell, CellAddress, CellValue, Model, Object, Table};
+use eoc_model::{Cell, CellAddress, CellValue, Model, Object, Settlement, Table};
 use roxmltree::{Attribute, Node};
 
 use super::{OFFICE, TABLE, TEXT, text, units};
+use crate::settle::Waiting;
 use crate::sheet::order;
 use crate::xml::{Edits, escape};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
@@ -20,6 +21,7 @@ pub(crate) mod dates;
 pub(super) mod drawings;
 pub(super) mod filters;
 pub(super) mod grid;
+pub(crate) use grid::{NUMBER, decode_number, encode_number};
 pub(crate) mod matrix;
 mod merges;
 pub(crate) mod notes;
@@ -43,6 +45,19 @@ const COLUMN_GROUPS: &[&str] = &[
     "table-header-columns",
     "table-column-group",
 ];
+
+/// Reads again, now against every sheet, the reports whose source sheet was loaded later.
+pub(crate) fn settle(
+    body: Node<'_, '_>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<Settlement> {
+    let waiting = Waiting::take(model)?;
+    if !waiting.tables.is_empty() {
+        pivot::read(body, model, &waiting.tables, remaining)?;
+    }
+    waiting.finish(model)
+}
 
 type RowChanges<'a> = BTreeMap<u32, Option<typed::Value<'a>>>;
 type Changes<'a> = BTreeMap<u32, RowChanges<'a>>;

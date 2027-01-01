@@ -1,9 +1,14 @@
-use std::collections::BTreeSet;
+mod look;
+mod paint;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     CalculatedValue, CellAddress, CellKind, CellRange, CellValue, DiagnosticKind, Location, Model,
-    ModelError, Object, ObjectId, Relation, Snapshot, Version,
+    ModelError, Object, ObjectId, Relation, Snapshot, Theme, Version,
 };
+pub use look::*;
+pub use paint::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chart {
@@ -12,18 +17,7 @@ pub struct Chart {
     pub primary: Axes,
     pub secondary: Axes,
     pub legend: Option<LegendPosition>,
-    pub look: ChartLook,
-}
-
-/// Display settings stored in the chart file. Index 0 is the primary axis pair, 1 the secondary.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ChartLook {
-    /// Language of every title in the chart.
-    pub language: Option<String>,
-    /// Space between bar groups in percent of one bar, at most 500.
-    pub gap_width: [Option<u16>; 2],
-    /// Whether the file asks for major gridlines on the value axis.
-    pub gridlines: [bool; 2],
+    pub look: Box<ChartLook>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +31,7 @@ pub struct Axis {
     pub title: String,
     pub hidden: bool,
     pub reversed: bool,
+    pub look: Box<AxisLook>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +40,7 @@ pub enum LegendPosition {
     Right,
     Top,
     Bottom,
+    TopRight,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,7 +61,7 @@ pub enum Trendline {
     MovingAverage(u16),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ChartKind {
     Column,
     Bar,
@@ -74,6 +70,12 @@ pub enum ChartKind {
     Scatter,
     Pie,
     Doughnut,
+}
+
+impl ChartKind {
+    pub fn stacks(self) -> bool {
+        matches!(self, Self::Column | Self::Bar | Self::Line | Self::Area)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +88,9 @@ pub struct Series {
     pub secondary: bool,
     pub labels: DataLabels,
     pub trendline: Option<Trendline>,
+    /// The same for all series of one kind on one axis pair.
+    pub stacking: Stacking,
+    pub look: SeriesLook,
 }
 
 impl Series {
@@ -99,6 +104,8 @@ impl Series {
             secondary: false,
             labels: DataLabels::default(),
             trendline: None,
+            stacking: Stacking::default(),
+            look: SeriesLook::default(),
         }
     }
 }
@@ -111,15 +118,48 @@ impl Chart {
             primary: Axes::default(),
             secondary: Axes::default(),
             legend: Some(LegendPosition::Right),
-            look: ChartLook::default(),
+            look: Box::default(),
         }
     }
 
+    /// The place of every series in the automatic colors. All are different.
+    pub fn color_indices(&self) -> Vec<u32> {
+        let mut used: BTreeSet<_> = self
+            .series
+            .iter()
+            .filter_map(|s| s.look.color_index)
+            .collect();
+        let mut taken = BTreeSet::new();
+        (0..)
+            .zip(&self.series)
+            .map(|(place, item)| {
+                let own = item.look.color_index.filter(|&index| taken.insert(index));
+                own.unwrap_or_else(|| {
+                    let free = (place..).find(|index| !used.contains(index));
+                    let index = free.unwrap_or(place);
+                    used.insert(index);
+                    index
+                })
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), ModelError> {
-        if self.look.gap_width.iter().flatten().any(|&gap| gap > 500) {
+        let axes = [&self.primary, &self.secondary];
+        if !self.look.valid() || !axes.iter().all(|a| a.x.look.valid() && a.y.look.valid()) {
             return Err(ModelError::InvalidChart);
         }
+        let mut groups = BTreeMap::new();
         for item in &self.series {
+            let common = (item.stacking, item.look.connected);
+            let same = *groups.entry((item.kind, item.secondary)).or_insert(common);
+            if same != common
+                || item.look.connected && item.kind != ChartKind::Scatter
+                || item.stacking != Stacking::None && !item.kind.stacks()
+                || !item.look.valid(count(item.values))
+            {
+                return Err(ModelError::InvalidChart);
+            }
             if let Some(categories) = item.categories
                 && count(categories) != count(item.values)
             {
@@ -153,6 +193,19 @@ pub struct SeriesData {
     pub name: String,
     pub values: Vec<Option<f64>>,
     pub categories: Option<Vec<Option<String>>>,
+    /// The categories that are numbers. None when any of them is text.
+    pub category_numbers: Option<Vec<Option<f64>>>,
+    /// Number formats of the first source cell with one.
+    pub value_format: Option<String>,
+    pub category_format: Option<String>,
+    /// Points in hidden rows or columns that the chart leaves out. Empty when all are shown.
+    pub hidden: Vec<bool>,
+}
+
+impl SeriesData {
+    pub fn is_hidden(&self, point: usize) -> bool {
+        self.hidden.get(point).copied().unwrap_or(false)
+    }
 }
 
 fn count(range: CellRange) -> u64 {
@@ -174,6 +227,14 @@ fn addresses(range: CellRange) -> impl Iterator<Item = CellAddress> {
 }
 
 impl Model {
+    /// The theme that the colors and fonts of a chart refer to.
+    pub fn chart_theme(&self, id: ObjectId) -> Result<Option<Theme>, ModelError> {
+        match self.slide_of(id)? {
+            Some(slide) => self.effective_slide_theme(slide),
+            None => Ok(self.theme().cloned()),
+        }
+    }
+
     /// Keep embedded workbook formulas intact while allowing their results to be recalculated.
     pub fn protect_chart_formulas(&mut self, id: ObjectId) -> Result<(), ModelError> {
         let chart = self.object(id)?;
@@ -211,7 +272,7 @@ impl Model {
             self.record_issue(
                 DiagnosticKind::UnsupportedObject,
                 Location::Cells(area),
-                true,
+                Some(crate::diagnostics::Output::Formula),
             )?;
         }
         Ok(())
@@ -258,6 +319,69 @@ impl Snapshot {
         (!cell.text.is_empty())
             .then(|| copy(&cell.text))
             .transpose()
+    }
+
+    fn chart_table(&self, addr: CellAddress) -> Result<&crate::Table, ModelError> {
+        match self.model().object(addr.table)? {
+            Object::Table(table) => Ok(table),
+            _ => Err(ModelError::InvalidCell(addr)),
+        }
+    }
+
+    fn chart_number(&self, addr: CellAddress) -> Result<Option<f64>, ModelError> {
+        if let Some(value) = self.checked_result(addr)? {
+            return Ok(match value {
+                CalculatedValue::Number(n) => Some(*n),
+                _ => None,
+            });
+        }
+        let table = self.chart_table(addr)?;
+        Ok(match table.value(addr.row, addr.column) {
+            CellValue::Number(n) if table.cell_kind(addr.row, addr.column) == CellKind::Number => {
+                Some(n)
+            }
+            _ => None,
+        })
+    }
+
+    fn chart_occupied(&self, addr: CellAddress) -> Result<bool, ModelError> {
+        if let Some(value) = self.checked_result(addr)? {
+            return Ok(*value != CalculatedValue::Blank);
+        }
+        let cell = self.chart_table(addr)?.cell(addr.row, addr.column);
+        Ok(cell.is_some_and(|cell| !cell.text.is_empty()))
+    }
+
+    fn chart_format(&self, range: CellRange) -> Result<Option<String>, ModelError> {
+        let Some(first) = addresses(range).next() else {
+            return Ok(None);
+        };
+        let table = self.chart_table(first)?;
+        Ok(addresses(range)
+            .find_map(|at| table.number_format(at.row, at.column))
+            .map(str::to_owned))
+    }
+
+    fn chart_hidden(&self, range: CellRange) -> Result<Vec<bool>, ModelError> {
+        let Some(first) = addresses(range).next() else {
+            return Ok(Vec::new());
+        };
+        let table = self.chart_table(first)?;
+        let hidden = |at: CellAddress| {
+            table
+                .grid()
+                .is_some_and(|g| g.rows.is_hidden(at.row) || g.columns.is_hidden(at.column))
+                || table
+                    .filters()
+                    .iter()
+                    .any(|filter| filter.excluded.iter().any(|rows| rows.contains(&at.row)))
+        };
+        let list: Vec<_> = addresses(range).map(hidden).collect();
+        Ok(if list.contains(&true) {
+            list
+        } else {
+            Vec::new()
+        })
     }
 
     fn chart_column<T>(
@@ -322,7 +446,40 @@ impl Snapshot {
                     })
                 })
                 .transpose()?;
+            let numbers = |range: CellRange| -> Result<Option<Vec<_>>, ModelError> {
+                let mut found = false;
+                let mut list = Vec::with_capacity(count(range) as usize);
+                for addr in addresses(range) {
+                    let number = self.chart_number(addr)?;
+                    if number.is_none() && self.chart_occupied(addr)? {
+                        return Ok(None);
+                    }
+                    found |= number.is_some();
+                    list.push(number);
+                }
+                Ok(found.then_some(list))
+            };
+            // A scatter chart takes numbers from text as well.
+            let category_numbers = match &categories {
+                Some(list) if item.kind == ChartKind::Scatter => {
+                    let parse = |text: &Option<String>| text.as_ref()?.trim().parse().ok();
+                    Some(list.iter().map(parse).collect())
+                }
+                _ => item.categories.map(numbers).transpose()?.flatten(),
+            };
             data.push(SeriesData {
+                category_numbers,
+                value_format: self.chart_format(item.values)?,
+                category_format: item
+                    .categories
+                    .map(|range| self.chart_format(range))
+                    .transpose()?
+                    .flatten(),
+                hidden: if chart.look.plot_hidden {
+                    Vec::new()
+                } else {
+                    self.chart_hidden(item.values)?
+                },
                 name,
                 values,
                 categories,

@@ -167,7 +167,8 @@ fn send(hub: &Hub, mut channel: Channel, link: u64) {
     }
 }
 
-/// Serves one link until it ends. An error means the host broke the protocol.
+/// Serves one link until it ends. A host that breaks the protocol loses the link, while the work
+/// the worker has accepted goes on and its answers wait for the next link.
 fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Result<Ending, Error> {
     let greeting = match Frame::read(&mut channel, true) {
         Err(error @ Error::Io(_)) => return Ok(Ending::Lost(error)),
@@ -204,9 +205,14 @@ fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Resu
         move || send(&hub, output, link)
     })?;
     let ending = loop {
-        match Frame::read(&mut channel, false) {
-            Ok(frame) => hub.accept(frame)?,
-            Err(error @ Error::Io(_)) => break Ending::Lost(error),
+        match Frame::read(&mut channel, false).and_then(|frame| hub.accept(frame)) {
+            Ok(()) => {}
+            Err(error @ (Error::Io(_) | Error::Corrupt | Error::ResourceLimit)) => {
+                if !matches!(error, Error::Io(_)) {
+                    eprintln!("stage=link_broken code={:?}", Status::of(&error));
+                }
+                break Ending::Lost(error);
+            }
             Err(error) => return Err(error),
         }
     };
@@ -247,8 +253,12 @@ fn listen(hub: &Arc<Hub>, mut lifeline: Lifeline, channel: Channel, key: u128) -
 pub(super) fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<Status>, Error> {
     let (request, link) = match job {
         Job::Run { request, link } => (request, link),
-        Job::Release(frame) => {
-            process.release(&frame)?;
+        Job::Release {
+            frame,
+            view,
+            picture,
+        } => {
+            process.release(&frame, view, picture);
             return Ok(None);
         }
         Job::LinkLost => {
@@ -402,6 +412,8 @@ pub fn run() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
     use crate::MAX_ATOM_BYTES;
     use crate::wire::CHUNK_BYTES;
@@ -457,7 +469,7 @@ mod tests {
     }
 
     struct Bench {
-        hub: Hub,
+        hub: Arc<Hub>,
         process: Process,
         link: u64,
     }
@@ -465,7 +477,7 @@ mod tests {
     impl Bench {
         fn new() -> Self {
             let local = local_handshake();
-            let hub = Hub::new();
+            let hub = Arc::new(Hub::new());
             let link = hub.connect(Op::Start, local).unwrap();
             hub.activate(9).unwrap();
             let resources = Arc::clone(&hub.resources);
@@ -634,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn a_host_that_exceeds_the_agreed_window_ends_the_worker() {
+    fn a_host_that_exceeds_the_agreed_window_ends_the_link() {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
@@ -657,6 +669,81 @@ mod tests {
     fn pair() -> (Channel, Channel) {
         let (host, worker) = std::os::unix::net::UnixStream::pair().unwrap();
         (Channel::new(host).unwrap(), Channel::new(worker).unwrap())
+    }
+
+    fn greeting() -> Frame {
+        let mut hello = Frame::new(Op::Resume, 1, 9);
+        hello.session = 7;
+        hello.hello = Some(local_handshake());
+        hello
+    }
+
+    #[test]
+    fn a_broken_frame_ends_the_link_and_keeps_every_accepted_write() {
+        let mut short = Frame::new(Op::Release, 1, 9);
+        short.payload = vec![0; 8];
+        let mut release = Vec::new();
+        short.write(&mut release).unwrap();
+        for broken in [release, vec![0xff; 80]] {
+            let mut bench = Bench::new();
+            let session = bench.session(2);
+            let document = bench.send(create(session, 1)).document;
+            bench.hub.disconnect().unwrap();
+            let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
+            let (mut host, worker) = pair();
+            let ending = thread::scope(|scope| {
+                let serving = scope.spawn(|| receive(&bench.hub, worker, 7, false));
+                greeting().write(&mut host).unwrap();
+                assert_eq!(Frame::read(&mut host, true).unwrap().op, Op::Resume);
+                insert.write(&mut host).unwrap();
+                host.write_all(&broken).unwrap();
+                serving.join().unwrap()
+            });
+            assert!(matches!(ending, Ok(Ending::Lost(Error::Corrupt))));
+            // Nobody has run the write yet. It must still happen, and only once.
+            bench.run();
+            bench.link = bench.hub.reconnect(greeting()).unwrap();
+            let resumed = bench.hub.next_output(bench.link).unwrap().unwrap();
+            assert_eq!(resumed.op, Op::Resume);
+            assert_eq!(bench.send(insert).status, Status::Success);
+            let count = bench.send(edit(Op::Inspect, session, document, 1, 1, &[]));
+            assert_eq!(count.status, Status::Success);
+            assert_eq!(count.payload[..10], [1, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        }
+    }
+
+    #[test]
+    fn a_write_that_found_no_room_is_not_reported_as_accepted() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let refused = (2..100).find(|&request| {
+            let mut large = edit(Op::InsertAtom, session, document, request, 0, &[]);
+            large.payload.resize(MAX_FRAME_BYTES / 2, b'x');
+            match bench.hub.accept(large) {
+                Ok(()) => false,
+                Err(error) => matches!(error, Error::ResourceLimit),
+            }
+        });
+        let refused = refused.unwrap();
+        bench.hub.disconnect().unwrap();
+        bench.run();
+        bench.link = bench.hub.reconnect(greeting()).unwrap();
+        for (number, state) in [(refused - 1, 2), (refused, 0)] {
+            let mut ask = Frame::new(Op::Outcome, number, 9);
+            ask.session = session;
+            ask.payload = number.to_le_bytes().to_vec();
+            let mut reply = bench.send(ask.clone());
+            if reply.op == Op::Resume {
+                reply = bench.hub.next_output(bench.link).unwrap().unwrap();
+            }
+            assert_eq!(reply.op, Op::Outcome);
+            assert_eq!(
+                reply.payload[8..16],
+                [state, 0, 0, 0, 0, 0, 0, 0],
+                "{number}"
+            );
+        }
     }
 
     #[test]
@@ -700,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_past_its_credit_or_out_of_order_ends_the_worker() {
+    fn an_upload_past_its_credit_or_out_of_order_ends_the_link() {
         for (offset, size) in [(0_u64, 5 * 32 * 1024), (1, 8), (0, 0)] {
             let mut bench = Bench::new();
             let session = bench.session(2);

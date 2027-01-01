@@ -1,9 +1,7 @@
-use super::expressions::{self, Base};
+use super::expressions::{self, Base, Titles};
 use super::{STYLE, TABLE};
 use crate::{Error, Result};
-use eoc_model::{
-    CellRange, Condition, Model, RuleOperator as Op, ValidationKind as Kind, ValidationRule,
-};
+use eoc_model::{CellRange, Condition, RuleOperator as Op, ValidationKind as Kind, ValidationRule};
 use roxmltree::Node;
 
 const TYPE_TESTS: [(&str, Kind); 4] = [
@@ -54,9 +52,9 @@ fn comparison(base: &Base, source: &str, head: &str) -> Result<(Op, Vec<String>)
 pub(super) fn validation(
     node: Node<'_, '_>,
     range: CellRange,
-    model: &Model,
+    titles: &Titles<'_>,
 ) -> Result<(Kind, Op, Vec<String>)> {
-    let base = Base::new(node, TABLE, range, model)?;
+    let base = Base::new(node, TABLE, range, titles)?;
     let Some(raw) = node.attribute((TABLE, "condition")) else {
         return Ok((Kind::Any, Op::default(), Vec::new()));
     };
@@ -87,9 +85,9 @@ pub(super) fn validation(
 pub(super) fn style(
     node: Node<'_, '_>,
     range: CellRange,
-    model: &Model,
+    titles: &Titles<'_>,
 ) -> Result<(Condition, Vec<String>)> {
-    let base = Base::new(node, STYLE, range, model)?;
+    let base = Base::new(node, STYLE, range, titles)?;
     let raw = node
         .attribute((STYLE, "condition"))
         .ok_or(Error::Unrepresentable)?;

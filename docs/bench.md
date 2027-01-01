@@ -40,14 +40,26 @@ python -B -m unittest discover -s tests -p "test_bench*.py"
 - 正文对象按出现顺序编号。段落与表格各占一个编号，图片另占一个，排在所属段落之后。文字偏移用 UTF-8 字节。
 - 放映的 `layers` 只计有动画的对象。
 - `export_image` 用 `target.page` 选页，放映用 `target.slide`。
-- `vary` 与 `settings` 可用 `parallelism`、`layout_cache` 和 `simd`。`simd` 取 `portable`、`sse2`、`avx2`、`avx512`、`neon` 或 `assembly`，空值为自动选路。
-- 汇编算子用 `scan_text`，任务用 `split_text`。两者的 `target` 均含 `range` 与 `delimiter`，前者另有 `bytes`，后者另有 `to`、`cell` 与 `read`。算子场景用 `target.accelerates` 指向任务场景的 `id`。
+- `vary` 与 `settings` 可用 `parallelism`、`block_size`、`layout_cache` 和 `simd`。`block_size` 是一个线程一次取走的公式数，整列填充按 64 行一段取整，空值按公式数与线程数自动选定。`simd` 取 `portable`、`sse2`、`avx2`、`avx512`、`neon` 或 `assembly`，空值为自动选路。
+- 汇编算子用 `scan_text`，任务用 `split_text`。两者的 `target` 均含 `range` 与 `delimiter`，前者另有 `bytes`，后者另有 `to`、`cell` 与 `read`。有 `text` 时，计时前先把它写入 `range` 的每一行。算子场景用 `target.accelerates` 指向任务场景的 `id`。
 - `evaluated` 只在依赖已建好的 `repeated` 轮次或整本重算中固定。T1、T2 单点修改的 `budget` 也只设在 `repeated` 轮次。
 
-用下列命令把每个场景各跑一遍，只核对结果，不记录耗时。末尾可加场景编号前缀。缺少的输入与驱动无法执行的场景逐条列出原因。
+§12.7 的同包单变量场景由 `gen/plan.py` 的 `SINGLE` 列出，编号在原场景后加后缀。
+
+| 后缀 | 对照 |
+| --- | --- |
+| `threads`、`two_threads` | 默认并发、2 线程分别对 1 线程 |
+| `small_blocks`、`large_blocks` | 自动块大小分别对 64 与 65536 |
+| `vectors` | 自动选路对 `portable` |
+| `assembly` | 汇编对自动选路 |
+| `reuse` | 复用已有版面对每次重排 |
+
+T3 串行链每次只有一个公式就绪，线程数不改变路径，因此以 `parallelism_1` 和 `parallelism_2` 单列结果，不作对照。
+
+用下列命令把每个场景各跑一遍，只核对结果，不记录耗时。末尾可加场景编号前缀。每个场景默认只用第一份存在的输入，`--files N` 改为前 N 份。缺少的输入与驱动无法执行的场景逐条列出原因。
 
 ```sh
-eoc-bench replay bench/manifest.json <新记录.jsonl> [前缀 ...]
+eoc-bench replay bench/manifest.json <新记录.jsonl> [--files N] [前缀 ...]
 ```
 
 ### 桌面场景

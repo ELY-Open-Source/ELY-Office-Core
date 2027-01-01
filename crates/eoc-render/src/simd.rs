@@ -18,25 +18,26 @@ mod sse2;
 mod tests;
 mod utf8;
 
-#[cfg(target_arch = "x86_64")]
+// Miri runs neither the detection nor most of these instructions, so it gets the portable path.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 macro_rules! x86 {
     ($feature:tt) => {
         std::arch::is_x86_feature_detected!($feature)
     };
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(any(miri, not(target_arch = "x86_64")))]
 macro_rules! x86 {
     ($feature:tt) => {
         false
     };
 }
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 macro_rules! arm {
     ($feature:tt) => {
         std::arch::is_aarch64_feature_detected!($feature)
     };
 }
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(any(miri, not(target_arch = "aarch64")))]
 macro_rules! arm {
     ($feature:tt) => {
         false

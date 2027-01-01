@@ -51,10 +51,6 @@ def incremental(name, edits, values, evaluated, **more):
     return {name: first, f"{name}.repeated": {**calculated("calculate_edit", edits, values, evaluated, **more), "pass": "repeated"}}
 
 
-def one_thread(item):
-    return {**item, "vary": {"key": "parallelism", "candidate": None, "baseline": 1}}
-
-
 def output(pages):
     return {"pdf": run("export_pdf", {}, {"pages": pages, "pdf_pages": pages}),
             "print": run("print_layout", {}, {"pages": pages})}

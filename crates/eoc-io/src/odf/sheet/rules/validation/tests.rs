@@ -16,6 +16,10 @@ fn sample() -> Result<(Snapshot, CellRange)> {
     Ok((snapshot, range))
 }
 
+fn titles() -> Titles<'static> {
+    Titles::new(["Sheet1"].into_iter())
+}
+
 #[test]
 fn numeric_text_and_date_predicates_keep_operators_and_base() -> Result<()> {
     let (snapshot, range) = sample()?;
@@ -53,7 +57,7 @@ fn numeric_text_and_date_predicates_keep_operators_and_base() -> Result<()> {
                 item.attribute((TABLE, "base-cell-address")),
                 Some("$'Sheet1'.$D$4")
             );
-            assert_eq!(read(item, range, model)?, rule);
+            assert_eq!(read(item, range, &titles())?, rule);
         }
     }
     Ok(())
@@ -61,12 +65,11 @@ fn numeric_text_and_date_predicates_keep_operators_and_base() -> Result<()> {
 
 #[test]
 fn relative_references_use_the_original_base_for_validation_and_style_maps() -> Result<()> {
-    let (snapshot, range) = sample()?;
-    let model = snapshot.model();
+    let (_, range) = sample()?;
     let xml = format!(
         r#"<t:content-validation xmlns:t="{TABLE}" xmlns:q="{OF}" t:name="1" t:base-cell-address="Sheet1.B2" t:condition="q:cell-content-is-whole-number() and cell-content-is-between(SUM([.A1];[.$B2]),[.C$2])"/>"#
     );
-    let rule = read(parse(&xml)?.root_element(), range, model)?;
+    let rule = read(parse(&xml)?.root_element(), range, &titles())?;
     assert_eq!(rule.formulas, ["=SUM(C3,$B4)", "=E$2"]);
     let RuleSettings::Validation(settings) = &rule.settings else {
         panic!()
@@ -101,7 +104,7 @@ fn relative_references_use_the_original_base_for_validation_and_style_maps() -> 
             ))
         };
         let input = style(raw, "$Sheet1.$B$2")?;
-        let (parsed, values) = test(parse(&input)?.root_element(), range, model)?;
+        let (parsed, values) = test(parse(&input)?.root_element(), range, &titles())?;
         assert_eq!(parsed, condition);
         assert_eq!(values, expected);
         let entry = SheetRule::conditional(
@@ -116,7 +119,7 @@ fn relative_references_use_the_original_base_for_validation_and_style_maps() -> 
         );
         let output = style(&expression(&entry)?, "Sheet1.D4")?;
         assert_eq!(
-            test(parse(&output)?.root_element(), range, model)?,
+            test(parse(&output)?.root_element(), range, &titles())?,
             (parsed, entry.formulas)
         );
     }
@@ -130,7 +133,7 @@ fn literal_lists_preserve_quotes_semicolons_and_empty_entries_in_order() -> Resu
     let xml = format!(
         r#"<t:content-validation xmlns:t="{TABLE}" xmlns:x="{TEXT}" t:name="1" t:display-list="none" t:condition='cell-content-is-in-list("1;2";"3""4";"";"5")'><t:help-message t:title="EOC" t:display="1"><x:p>1<x:s x:c="2"/>2<x:tab/>3</x:p><x:p>4</x:p></t:help-message><t:error-message t:message-type="information"><x:p>5</x:p></t:error-message></t:content-validation>"#
     );
-    let rule = read(parse(&xml)?.root_element(), range, model)?;
+    let rule = read(parse(&xml)?.root_element(), range, &titles())?;
     assert_eq!(rule.formulas, [r#"="1;2,3""4,,5""#]);
     let RuleSettings::Validation(settings) = &rule.settings else {
         panic!()
@@ -145,7 +148,7 @@ fn literal_lists_preserve_quotes_semicolons_and_empty_entries_in_order() -> Resu
         }
     );
     let out = write(&rule, model, "1")?;
-    assert_eq!(read(parse(&out)?.root_element(), range, model)?, rule);
+    assert_eq!(read(parse(&out)?.root_element(), range, &titles())?, rule);
     for (kind, values) in [
         (Kind::Any, vec![]),
         (Kind::List, vec!["=$B$1:$B$4".into()]),
@@ -160,14 +163,17 @@ fn literal_lists_preserve_quotes_semicolons_and_empty_entries_in_order() -> Resu
             values,
         );
         let output = write(&item, model, "2")?;
-        assert_eq!(read(parse(&output)?.root_element(), range, model)?, item);
+        assert_eq!(
+            read(parse(&output)?.root_element(), range, &titles())?,
+            item
+        );
     }
     Ok(())
 }
 
 #[test]
 fn undefined_bases_mixed_lists_macros_and_unrecognized_options_stay_opaque() -> Result<()> {
-    let (snapshot, range) = sample()?;
+    let (_, range) = sample()?;
     for body in [
         r#"t:condition="x:is-true-formula(1)"/>"#,
         r#"t:condition="of:is-true-formula([.A1])"/>"#,
@@ -185,7 +191,7 @@ fn undefined_bases_mixed_lists_macros_and_unrecognized_options_stay_opaque() -> 
         );
         assert!(
             matches!(
-                read(parse(&xml)?.root_element(), range, snapshot.model()),
+                read(parse(&xml)?.root_element(), range, &titles()),
                 Err(Error::Unrepresentable)
             ),
             "{body}"

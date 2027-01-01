@@ -33,7 +33,7 @@ pub use name::valid_sheet_name;
 pub use pivot::*;
 pub use print::*;
 pub use structured::*;
-pub use values::{CellKind, CellValue};
+pub use values::{CellKind, CellValue, MovedFormula, PlacedFormula};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cell {

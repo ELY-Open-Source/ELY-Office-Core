@@ -1,13 +1,18 @@
 use eoc_model::{
-    Axis, CellRange, Chart, ChartKind, DataLabels, LegendPosition, Object, ObjectId, Series,
-    SeriesData, Snapshot, Trendline,
+    Axis, Blanks, CellRange, Chart, ChartKind, ChartMarker, Crossing, DataLabels, LabelLook,
+    LabelPosition, LegendPosition, MarkerSymbol, Object, ObjectId, PointLook, Series, SeriesData,
+    Snapshot, Stacking, TickLabels, TickMark, TimeUnit, TitleLook, Trendline,
 };
 
 use super::super::reference;
-use super::{Plane, namespace, planes, valid_id};
+use super::{Plane, UNITS, namespace, planes, valid_id};
 use crate::sheet::encode_name;
 use crate::xml::escape;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
+
+mod shape;
+
+pub(super) const AXIS_IDS: [[u32; 2]; 2] = [[1, 2], [3, 4]];
 
 /// Write references and all chart caches from a single snapshot.
 pub fn write_ooxml(
@@ -20,162 +25,339 @@ pub fn write_ooxml(
     let Object::Chart(chart) = snapshot.model().object(id)? else {
         return Err(Error::Unrepresentable);
     };
-    chart.validate()?;
-    let planes = planes(chart, Error::Unrepresentable)?;
     if embedded_relation.is_some_and(|id| !valid_id(id)) {
         return Err(Error::Unrepresentable);
     }
+    chart.validate()?;
+    planes(chart, Error::Unrepresentable)?;
     let data = snapshot.chart_data(id)?;
-    let language = chart.look.language.as_deref();
-    let mut xml = Xml(String::new());
+    canonical(
+        chart,
+        &data.series,
+        sheets,
+        class,
+        embedded_relation,
+        AXIS_IDS,
+    )
+}
+
+/// The markup that says exactly what the model holds. `ids` are the axes in physical order.
+pub(super) fn canonical(
+    chart: &Chart,
+    data: &[SeriesData],
+    sheets: &[(ObjectId, &str)],
+    class: Conformance,
+    embedded_relation: Option<&str>,
+    ids: [[u32; 2]; 2],
+) -> Result<String> {
+    chart.validate()?;
+    let planes = planes(chart, Error::Unrepresentable)?;
+    let look = &chart.look;
+    let mut xml = Xml {
+        out: String::new(),
+        strict: class == Conformance::Strict,
+        language: look.language.as_deref().map(escape).transpose()?,
+    };
     xml.add(&format!(
-        r#"<c:chartSpace xmlns:c="{}" xmlns:a="{}" xmlns:r="{}"><c:chart>"#,
+        r#"<c:chartSpace xmlns:c="{}" xmlns:a="{}" xmlns:r="{}">"#,
         namespace(class),
         class.drawing(),
         class.rel()
     ))?;
-    if chart.title.is_empty() {
-        xml.flag("autoTitleDeleted", true)?;
-    } else {
-        xml.title(&chart.title, language)?;
+    if look.dates_1904 {
+        xml.flag("date1904", true)?;
     }
+    xml.flag("roundedCorners", look.rounded)?;
+    if let Some(style) = look.style {
+        xml.value("style", style)?;
+    }
+    xml.add("<c:chart>")?;
+    let titled = !chart.title.is_empty() || look.title.automatic;
+    xml.title(&chart.title, &look.title)?;
+    xml.flag("autoTitleDeleted", !titled)?;
     xml.add("<c:plotArea>")?;
-    xml.plots(chart, &data.series, sheets)?;
-    for (i, axes) in [&chart.primary, &chart.secondary].into_iter().enumerate() {
-        if let Some(plane) = planes[i] {
+    xml.plots(chart, data, sheets, ids)?;
+    for (slot, axes) in [&chart.primary, &chart.secondary].into_iter().enumerate() {
+        if let Some(plane) = planes[slot] {
             let [x, y] = plane.axis_names();
-            let [first, second] = axis_ids(i == 1);
-            let grid = chart.look.gridlines[i];
-            let sideways = plane == Plane::Horizontal;
-            let place = (["b", "t"][i], grid && sideways);
-            xml.axis(&axes.x, x, [first, second], place, language)?;
-            let place = (["l", "r"][i], grid && !sideways);
-            xml.axis(&axes.y, y, [second, first], place, language)?;
+            let [first, second] = ids[slot];
+            xml.axis(&axes.x, x, [first, second], ["b", "t"][slot])?;
+            xml.axis(&axes.y, y, [second, first], ["l", "r"][slot])?;
         }
     }
+    xml.shape(&look.plot)?;
     xml.add("</c:plotArea>")?;
     if let Some(pos) = chart.legend {
-        let val = match pos {
-            LegendPosition::Left => "l",
-            LegendPosition::Right => "r",
-            LegendPosition::Top => "t",
-            LegendPosition::Bottom => "b",
-        };
-        xml.add(&format!(
-            r#"<c:legend><c:legendPos val="{val}"/></c:legend>"#
-        ))?;
+        xml.add("<c:legend>")?;
+        xml.value(
+            "legendPos",
+            match pos {
+                LegendPosition::Left => "l",
+                LegendPosition::Right => "r",
+                LegendPosition::Top => "t",
+                LegendPosition::Bottom => "b",
+                LegendPosition::TopRight => "tr",
+            },
+        )?;
+        for index in &look.legend.hidden {
+            xml.add("<c:legendEntry>")?;
+            xml.value("idx", index)?;
+            xml.flag("delete", true)?;
+            xml.add("</c:legendEntry>")?;
+        }
+        xml.flag("overlay", look.legend.overlay)?;
+        xml.shape(&look.legend.shape)?;
+        xml.text(&look.legend.text)?;
+        xml.add("</c:legend>")?;
     }
-    xml.add(r#"<c:dispBlanksAs val="gap"/></c:chart>"#)?;
+    xml.flag("plotVisOnly", !look.plot_hidden)?;
+    xml.value(
+        "dispBlanksAs",
+        match look.blanks {
+            Blanks::Gap => "gap",
+            Blanks::Zero => "zero",
+            Blanks::Span => "span",
+        },
+    )?;
+    xml.add("</c:chart>")?;
+    xml.shape(&look.area)?;
+    xml.text(&look.text)?;
     if let Some(rel) = embedded_relation {
         xml.add(&format!(
             r#"<c:externalData r:id="{rel}"><c:autoUpdate val="0"/></c:externalData>"#
         ))?;
     }
     xml.add("</c:chartSpace>")?;
-    Ok(xml.0)
-}
-
-fn axis_ids(secondary: bool) -> [u32; 2] {
-    if secondary { [3, 4] } else { [1, 2] }
+    Ok(xml.out)
 }
 
 enum Points<'a> {
     Name(&'a str),
-    Categories(&'a [Option<String>]),
-    X(&'a [Option<String>]),
-    Values(&'a [Option<f64>]),
+    Text(&'a [Option<String>]),
+    Numbers(&'a [Option<f64>]),
 }
 
 impl Points<'_> {
     fn len(&self) -> usize {
         match self {
             Self::Name(_) => 1,
-            Self::Categories(values) | Self::X(values) => values.len(),
-            Self::Values(values) => values.len(),
+            Self::Text(values) => values.len(),
+            Self::Numbers(values) => values.len(),
         }
     }
 
     fn encoded(&self, index: usize) -> Result<Option<String>> {
         match self {
             Self::Name(s) => encode_name(s).map(Some),
-            Self::Categories(strings) => strings[index].as_deref().map(encode_name).transpose(),
-            Self::X(strings) => strings[index]
-                .as_deref()
-                .map(|s| {
-                    s.trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|x| x.is_finite())
-                        .map(|x| x.to_string())
-                        .ok_or(Error::Unrepresentable)
-                })
-                .transpose(),
-            Self::Values(values) => Ok(values[index].map(|v| v.to_string())),
+            Self::Text(strings) => strings[index].as_deref().map(encode_name).transpose(),
+            Self::Numbers(values) => Ok(values[index].map(|v| v.to_string())),
         }
     }
 }
 
-struct Xml(String);
+struct Xml {
+    out: String,
+    strict: bool,
+    language: Option<String>,
+}
+
+fn symbol(value: MarkerSymbol) -> &'static str {
+    match value {
+        MarkerSymbol::None => "none",
+        MarkerSymbol::Circle => "circle",
+        MarkerSymbol::Square => "square",
+        MarkerSymbol::Diamond => "diamond",
+        MarkerSymbol::Triangle => "triangle",
+        MarkerSymbol::Cross => "x",
+        MarkerSymbol::Plus => "plus",
+        MarkerSymbol::Star => "star",
+        MarkerSymbol::Dash => "dash",
+        MarkerSymbol::Dot => "dot",
+    }
+}
+
+fn place(value: LabelPosition) -> &'static str {
+    match value {
+        LabelPosition::BestFit => "bestFit",
+        LabelPosition::Center => "ctr",
+        LabelPosition::InsideBase => "inBase",
+        LabelPosition::InsideEnd => "inEnd",
+        LabelPosition::OutsideEnd => "outEnd",
+        LabelPosition::Left => "l",
+        LabelPosition::Right => "r",
+        LabelPosition::Above => "t",
+        LabelPosition::Below => "b",
+    }
+}
+
+fn unit(value: TimeUnit) -> &'static str {
+    match value {
+        TimeUnit::Days => "days",
+        TimeUnit::Months => "months",
+        TimeUnit::Years => "years",
+    }
+}
 
 impl Xml {
     fn add(&mut self, fragment: &str) -> Result<()> {
-        if fragment.len() > MAX_EXPANDED_BYTES - self.0.len() {
+        if fragment.len() > MAX_EXPANDED_BYTES - self.out.len() {
             return Err(Error::Limit);
         }
-        self.0
+        self.out
             .try_reserve(fragment.len())
             .map_err(|_| Error::Limit)?;
-        self.0.push_str(fragment);
+        self.out.push_str(fragment);
         Ok(())
     }
 
-    fn flag(&mut self, name: &str, value: bool) -> Result<()> {
-        self.add(&format!(r#"<c:{name} val="{}"/>"#, u8::from(value)))
+    fn value(&mut self, name: &str, value: impl std::fmt::Display) -> Result<()> {
+        self.add(&format!(r#"<c:{name} val="{value}"/>"#))
     }
 
-    fn title(&mut self, text: &str, language: Option<&str>) -> Result<()> {
-        if text.is_empty() {
+    fn flag(&mut self, name: &str, value: bool) -> Result<()> {
+        self.value(name, u8::from(value))
+    }
+
+    fn title(&mut self, text: &str, look: &TitleLook) -> Result<()> {
+        if text.is_empty() && !look.automatic {
             return Ok(());
         }
-        self.add("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>")?;
-        for line in text.split('\n') {
-            self.add("<a:p><a:r>")?;
-            if let Some(tag) = language {
-                self.add(&format!(r#"<a:rPr lang="{}"/>"#, escape(tag)?))?;
-            }
-            self.add("<a:t>")?;
-            self.add(&escape(line)?)?;
-            self.add("</a:t></a:r></a:p>")?;
+        self.add("<c:title>")?;
+        if !text.is_empty() {
+            self.add("<c:tx>")?;
+            self.rich(text, &look.text)?;
+            self.add("</c:tx>")?;
         }
-        self.add("</c:rich></c:tx></c:title>")
+        self.flag("overlay", look.overlay)?;
+        self.shape(&look.shape)?;
+        if text.is_empty() {
+            self.text(&look.text)?;
+        }
+        self.add("</c:title>")
     }
 
-    fn axis(
-        &mut self,
-        axis: &Axis,
-        tag: &str,
-        [id, cross]: [u32; 2],
-        (pos, grid): (&str, bool),
-        language: Option<&str>,
-    ) -> Result<()> {
-        let orientation = if axis.reversed { "maxMin" } else { "minMax" };
-        self.add(&format!(
-            r#"<c:{tag}><c:axId val="{id}"/><c:scaling><c:orientation val="{orientation}"/></c:scaling>"#
-        ))?;
-        self.flag("delete", axis.hidden)?;
-        self.add(&format!(r#"<c:axPos val="{pos}"/>"#))?;
-        if grid {
-            self.add("<c:majorGridlines/>")?;
+    fn axis(&mut self, axis: &Axis, tag: &str, [id, cross]: [u32; 2], pos: &str) -> Result<()> {
+        let look = &axis.look;
+        let scale = &look.scale;
+        let dates = scale.dates.filter(|_| tag == "catAx");
+        if tag == "valAx" && scale.dates.is_some() || tag == "catAx" && scale.log_base.is_some() {
+            return Err(Error::Unrepresentable);
         }
-        self.title(&axis.title, language)?;
-        let crossing = if matches!(pos, "t" | "r") {
-            "max"
+        let tag = if dates.is_some() { "dateAx" } else { tag };
+        self.add(&format!("<c:{tag}>"))?;
+        self.value("axId", id)?;
+        self.add("<c:scaling>")?;
+        if let Some(base) = scale.log_base {
+            self.value("logBase", base.get())?;
+        }
+        self.value(
+            "orientation",
+            if axis.reversed { "maxMin" } else { "minMax" },
+        )?;
+        for (name, value) in [("max", scale.maximum), ("min", scale.minimum)] {
+            if let Some(value) = value {
+                self.value(name, value.get())?;
+            }
+        }
+        self.add("</c:scaling>")?;
+        self.flag("delete", axis.hidden)?;
+        self.value("axPos", pos)?;
+        for (name, grid) in [
+            ("majorGridlines", &look.major_grid),
+            ("minorGridlines", &look.minor_grid),
+        ] {
+            let Some(line) = grid else {
+                continue;
+            };
+            if *line == Default::default() {
+                self.add(&format!("<c:{name}/>"))?;
+            } else {
+                self.add(&format!("<c:{name}>"))?;
+                self.line_only(Some(line))?;
+                self.add(&format!("</c:{name}>"))?;
+            }
+        }
+        self.title(&axis.title, &look.title)?;
+        self.number_format(look.number_format.as_ref())?;
+        for (name, tick) in [
+            ("majorTickMark", look.major_tick),
+            ("minorTickMark", look.minor_tick),
+        ] {
+            self.value(
+                name,
+                match tick {
+                    TickMark::None => "none",
+                    TickMark::Inside => "in",
+                    TickMark::Outside => "out",
+                    TickMark::Cross => "cross",
+                },
+            )?;
+        }
+        self.value(
+            "tickLblPos",
+            match look.labels {
+                TickLabels::NextToAxis => "nextTo",
+                TickLabels::Low => "low",
+                TickLabels::High => "high",
+                TickLabels::None => "none",
+            },
+        )?;
+        self.line_only(look.line.as_ref())?;
+        self.text(&look.text)?;
+        self.value("crossAx", cross)?;
+        let secondary = matches!(pos, "t" | "r");
+        match look.crossing {
+            Crossing::Automatic if secondary => self.value("crosses", "max")?,
+            Crossing::Automatic | Crossing::Origin => self.value("crosses", "autoZero")?,
+            Crossing::Minimum => self.value("crosses", "min")?,
+            Crossing::Maximum => self.value("crosses", "max")?,
+            Crossing::At(value) => self.value("crossesAt", value.get())?,
+        }
+        let major = scale.major.map(|v| v.get());
+        let minor = scale.minor.map(|v| v.get());
+        if let Some(dates) = dates {
+            self.flag("auto", false)?;
+            if let Some(base) = dates.base {
+                self.value("baseTimeUnit", unit(base))?;
+            }
+            for (name, step, kind, value) in [
+                ("majorUnit", major, "majorTimeUnit", dates.major),
+                ("minorUnit", minor, "minorTimeUnit", dates.minor),
+            ] {
+                if let Some(step) = step {
+                    self.value(name, step)?;
+                }
+                if let Some(value) = value {
+                    self.value(kind, unit(value))?;
+                }
+            }
+        } else if tag == "valAx" {
+            let between = look.between.unwrap_or(true);
+            self.value("crossBetween", if between { "between" } else { "midCat" })?;
+            for (name, value) in [("majorUnit", major), ("minorUnit", minor)] {
+                if let Some(value) = value {
+                    self.value(name, value)?;
+                }
+            }
+            if let Some(size) = scale.unit.map(|v| v.get()) {
+                self.add("<c:dispUnits>")?;
+                match UNITS.iter().find(|(_, value)| *value == size) {
+                    Some((name, _)) => self.value("builtInUnit", name)?,
+                    None => self.value("custUnit", size)?,
+                }
+                self.add("</c:dispUnits>")?;
+            }
         } else {
-            "autoZero"
-        };
-        self.add(&format!(
-            r#"<c:crossAx val="{cross}"/><c:crosses val="{crossing}"/></c:{tag}>"#
-        ))
+            for (name, value) in [
+                ("tickLblSkip", look.label_step),
+                ("tickMarkSkip", look.tick_step),
+            ] {
+                if let Some(value) = value {
+                    self.value(name, value)?;
+                }
+            }
+        }
+        self.add(&format!("</c:{tag}>"))
     }
 
     fn plots(
@@ -183,6 +365,7 @@ impl Xml {
         chart: &Chart,
         data: &[SeriesData],
         sheets: &[(ObjectId, &str)],
+        ids: [[u32; 2]; 2],
     ) -> Result<()> {
         let mut groups = Vec::new();
         for series in &chart.series {
@@ -191,44 +374,76 @@ impl Xml {
                 groups.push(key);
             }
         }
+        let colors = chart.color_indices();
         for (kind, secondary) in groups {
-            let tag = match kind {
-                ChartKind::Bar | ChartKind::Column => "barChart",
-                ChartKind::Line => "lineChart",
-                ChartKind::Area => "areaChart",
-                ChartKind::Scatter => "scatterChart",
-                ChartKind::Pie => "pieChart",
-                ChartKind::Doughnut => "doughnutChart",
-            };
+            let slot = usize::from(secondary);
+            let members: Vec<_> = (0..chart.series.len())
+                .filter(|&i| (chart.series[i].kind, chart.series[i].secondary) == (kind, secondary))
+                .collect();
+            let first = &chart.series[members[0]];
+            let tag = group_tag(kind);
             self.add(&format!("<c:{tag}>"))?;
+            let grouping = |plain| match first.stacking {
+                Stacking::None => plain,
+                Stacking::Stacked => "stacked",
+                Stacking::Percent => "percentStacked",
+            };
             match kind {
                 ChartKind::Bar | ChartKind::Column => {
-                    let dir = if kind == ChartKind::Bar { "bar" } else { "col" };
-                    self.add(&format!(
-                        r#"<c:barDir val="{dir}"/><c:grouping val="clustered"/>"#
-                    ))?;
+                    self.value("barDir", if kind == ChartKind::Bar { "bar" } else { "col" })?;
+                    self.value("grouping", grouping("clustered"))?;
                 }
-                ChartKind::Line | ChartKind::Area => self.add(r#"<c:grouping val="standard"/>"#)?,
-                ChartKind::Scatter => self.add(r#"<c:scatterStyle val="marker"/>"#)?,
-                ChartKind::Pie | ChartKind::Doughnut => self.flag("varyColors", true)?,
-            }
-            for (index, series) in chart.series.iter().enumerate() {
-                if (series.kind, series.secondary) == (kind, secondary) {
-                    self.series(index, series, &data[index], sheets)?;
+                ChartKind::Line | ChartKind::Area => {
+                    self.value("grouping", grouping("standard"))?
                 }
+                ChartKind::Scatter => {
+                    let style = if first.look.connected {
+                        "lineMarker"
+                    } else {
+                        "marker"
+                    };
+                    self.value("scatterStyle", style)?;
+                }
+                ChartKind::Pie | ChartKind::Doughnut => {}
             }
-            if matches!(kind, ChartKind::Column | ChartKind::Bar)
-                && let Some(gap) = chart.look.gap_width[usize::from(secondary)]
-            {
-                self.add(&format!(r#"<c:gapWidth val="{gap}"/>"#))?;
+            let round = matches!(kind, ChartKind::Pie | ChartKind::Doughnut);
+            self.flag("varyColors", chart.look.vary_colors.unwrap_or(round))?;
+            for index in members {
+                let series = &chart.series[index];
+                self.series([index as u32, colors[index]], series, &data[index], sheets)?;
+            }
+            match kind {
+                ChartKind::Column | ChartKind::Bar => {
+                    if let Some(gap) = chart.look.gap_width[slot] {
+                        self.value("gapWidth", gap)?;
+                    }
+                    let usual = if first.stacking == Stacking::None {
+                        None
+                    } else {
+                        Some(100)
+                    };
+                    if let Some(overlap) = chart.look.overlap[slot].or(usual) {
+                        self.value("overlap", overlap)?;
+                    }
+                }
+                ChartKind::Line => self.flag("marker", true)?,
+                ChartKind::Pie | ChartKind::Doughnut => {
+                    self.value("firstSliceAng", chart.look.first_angle)?;
+                    if kind == ChartKind::Doughnut
+                        && let Some(size) = chart.look.hole_size
+                    {
+                        self.value("holeSize", size)?;
+                    }
+                }
+                ChartKind::Area | ChartKind::Scatter => {}
             }
             if let Some(plane) = Plane::for_kind(kind) {
-                let mut ids = axis_ids(secondary);
+                let mut ids = ids[slot];
                 if plane == Plane::Horizontal {
                     ids.reverse();
                 }
                 for id in ids {
-                    self.add(&format!(r#"<c:axId val="{id}"/>"#))?;
+                    self.value("axId", id)?;
                 }
             }
             self.add(&format!("</c:{tag}>"))?;
@@ -238,14 +453,18 @@ impl Xml {
 
     fn series(
         &mut self,
-        index: usize,
+        [place, color]: [u32; 2],
         series: &Series,
         data: &SeriesData,
         sheets: &[(ObjectId, &str)],
     ) -> Result<()> {
-        self.add(&format!(
-            r#"<c:ser><c:idx val="{index}"/><c:order val="{index}"/>"#
-        ))?;
+        self.add("<c:ser>")?;
+        self.value("idx", color)?;
+        self.value("order", place)?;
+        // Office leaves hidden rows out of its caches.
+        let shown: Vec<_> = (0..data.values.len())
+            .filter(|&i| !data.is_hidden(i))
+            .collect();
         if let Some(cell) = series.name_cell {
             let range = CellRange {
                 table: cell.table,
@@ -254,43 +473,139 @@ impl Xml {
                 row_count: 1,
                 column_count: 1,
             };
-            self.source("tx", range, Points::Name(&data.name), sheets)?;
+            self.source("tx", range, (Points::Name(&data.name), None), &[0], sheets)?;
         } else if !series.name.is_empty() {
             self.add("<c:tx><c:v>")?;
             self.add(&encode_name(&series.name)?)?;
             self.add("</c:v></c:tx>")?;
         }
-        self.labels(series.labels)?;
+        let look = &series.look;
+        self.shape(&look.shape)?;
+        if look.invert_negative {
+            self.flag("invertIfNegative", true)?;
+        }
+        self.marker(&look.marker)?;
+        if let Some(distance) = look.explosion {
+            self.value("explosion", distance)?;
+        }
+        for (index, point) in &look.points {
+            self.point(*index, point)?;
+        }
+        self.labels(series)?;
         if let Some(trend) = series.trendline {
-            self.trendline(trend)?;
+            self.trendline(trend, series)?;
         }
         let scatter = series.kind == ChartKind::Scatter;
         if let Some(range) = series.categories {
-            let values = data.categories.as_deref().ok_or(Error::Unrepresentable)?;
-            if scatter {
-                self.source("xVal", range, Points::X(values), sheets)?;
-            } else {
-                self.source("cat", range, Points::Categories(values), sheets)?;
-            }
+            let format = data.category_format.as_deref();
+            let points = match (&data.category_numbers, &data.categories) {
+                (Some(numbers), _) => Points::Numbers(numbers),
+                (None, Some(_)) if scatter => return Err(Error::Unrepresentable),
+                (None, Some(text)) => Points::Text(text),
+                (None, None) => return Err(Error::Unrepresentable),
+            };
+            let tag = if scatter { "xVal" } else { "cat" };
+            self.source(tag, range, (points, format), &shown, sheets)?;
         }
         let tag = if scatter { "yVal" } else { "val" };
-        self.source(tag, series.values, Points::Values(&data.values), sheets)?;
+        let values = (Points::Numbers(&data.values), data.value_format.as_deref());
+        self.source(tag, series.values, values, &shown, sheets)?;
+        if matches!(series.kind, ChartKind::Line | ChartKind::Scatter) {
+            self.flag("smooth", look.smooth)?;
+        }
         self.add("</c:ser>")
     }
 
-    fn labels(&mut self, labels: DataLabels) -> Result<()> {
-        if labels != DataLabels::default() {
-            self.add("<c:dLbls>")?;
-            self.flag("showVal", labels.value)?;
-            self.flag("showCatName", labels.category)?;
-            self.flag("showSerName", labels.series)?;
-            self.flag("showPercent", labels.percent)?;
-            self.add("</c:dLbls>")?;
+    fn marker(&mut self, marker: &ChartMarker) -> Result<()> {
+        if *marker == ChartMarker::default() {
+            return Ok(());
+        }
+        self.add("<c:marker>")?;
+        if let Some(value) = marker.symbol {
+            self.value("symbol", symbol(value))?;
+        }
+        if let Some(size) = marker.size {
+            self.value("size", size)?;
+        }
+        self.shape(&marker.shape)?;
+        self.add("</c:marker>")
+    }
+
+    fn point(&mut self, index: u32, point: &PointLook) -> Result<()> {
+        if point.shape == Default::default()
+            && point.marker == ChartMarker::default()
+            && point.explosion.is_none()
+        {
+            return Ok(());
+        }
+        self.add("<c:dPt>")?;
+        self.value("idx", index)?;
+        self.marker(&point.marker)?;
+        if let Some(distance) = point.explosion {
+            self.value("explosion", distance)?;
+        }
+        self.shape(&point.shape)?;
+        self.add("</c:dPt>")
+    }
+
+    fn label_settings(&mut self, shown: DataLabels, look: &LabelLook) -> Result<()> {
+        self.number_format(look.number_format.as_ref())?;
+        self.shape(&look.shape)?;
+        self.text(&look.text)?;
+        if let Some(position) = look.position {
+            self.value("dLblPos", place(position))?;
+        }
+        self.flag("showLegendKey", look.legend_key)?;
+        self.flag("showVal", shown.value)?;
+        self.flag("showCatName", shown.category)?;
+        self.flag("showSerName", shown.series)?;
+        self.flag("showPercent", shown.percent)?;
+        self.flag("showBubbleSize", false)?;
+        if let Some(text) = &look.separator {
+            self.add(&format!("<c:separator>{}</c:separator>", escape(text)?))?;
         }
         Ok(())
     }
 
-    fn trendline(&mut self, trend: Trendline) -> Result<()> {
+    fn labels(&mut self, series: &Series) -> Result<()> {
+        let look = &series.look;
+        let mut points = look
+            .points
+            .iter()
+            .filter_map(|(index, point)| Some((index, point.label.as_ref()?)))
+            .peekable();
+        if series.labels == DataLabels::default()
+            && look.labels == LabelLook::default()
+            && points.peek().is_none()
+        {
+            return Ok(());
+        }
+        self.add("<c:dLbls>")?;
+        for (index, label) in points {
+            self.add("<c:dLbl>")?;
+            self.value("idx", index)?;
+            if label.deleted {
+                self.flag("delete", true)?;
+            } else {
+                if let Some(text) = &label.text {
+                    self.add("<c:tx>")?;
+                    self.rich(text, &label.look.text)?;
+                    self.add("</c:tx>")?;
+                }
+                self.label_settings(label.shown, &label.look)?;
+            }
+            self.add("</c:dLbl>")?;
+        }
+        self.label_settings(series.labels, &look.labels)?;
+        self.add("</c:dLbls>")
+    }
+
+    fn trendline(&mut self, trend: Trendline, series: &Series) -> Result<()> {
+        self.add("<c:trendline>")?;
+        if let Some(name) = &series.look.trend_name {
+            self.add(&format!("<c:name>{}</c:name>", encode_name(name)?))?;
+        }
+        self.line_only(series.look.trend_line.as_ref())?;
         let kind = match trend {
             Trendline::Linear => "linear",
             Trendline::Exponential => "exp",
@@ -299,10 +614,10 @@ impl Xml {
             Trendline::Polynomial(_) => "poly",
             Trendline::MovingAverage(_) => "movingAvg",
         };
-        self.add(&format!(r#"<c:trendline><c:trendlineType val="{kind}"/>"#))?;
+        self.value("trendlineType", kind)?;
         match trend {
-            Trendline::Polynomial(n) => self.add(&format!(r#"<c:order val="{n}"/>"#))?,
-            Trendline::MovingAverage(n) => self.add(&format!(r#"<c:period val="{n}"/>"#))?,
+            Trendline::Polynomial(n) => self.value("order", n)?,
+            Trendline::MovingAverage(n) => self.value("period", n)?,
             _ => {}
         }
         self.add("</c:trendline>")
@@ -312,25 +627,39 @@ impl Xml {
         &mut self,
         tag: &str,
         range: CellRange,
-        values: Points<'_>,
+        (values, format): (Points<'_>, Option<&str>),
+        shown: &[usize],
         sheets: &[(ObjectId, &str)],
     ) -> Result<()> {
         let formula = escape(&reference(range, sheets, false)?)?;
-        let numeric = matches!(values, Points::X(_) | Points::Values(_));
+        let numeric = matches!(values, Points::Numbers(_));
         let kind = if numeric { "num" } else { "str" };
         self.add(&format!(
             "<c:{tag}><c:{kind}Ref><c:f>{formula}</c:f><c:{kind}Cache>"
         ))?;
         if numeric {
-            self.add("<c:formatCode>General</c:formatCode>")?;
+            let code = encode_name(format.unwrap_or("General"))?;
+            self.add(&format!("<c:formatCode>{code}</c:formatCode>"))?;
         }
-        self.add(&format!(r#"<c:ptCount val="{}"/>"#, values.len()))?;
+        let shown = &shown[..shown.len().min(values.len())];
+        self.value("ptCount", shown.len())?;
         // Blanks leave holes in the indexed cache. Never shift a later point.
-        for index in 0..values.len() {
+        for (place, &index) in shown.iter().enumerate() {
             if let Some(value) = values.encoded(index)? {
-                self.add(&format!(r#"<c:pt idx="{index}"><c:v>{value}</c:v></c:pt>"#))?;
+                self.add(&format!(r#"<c:pt idx="{place}"><c:v>{value}</c:v></c:pt>"#))?;
             }
         }
         self.add(&format!("</c:{kind}Cache></c:{kind}Ref></c:{tag}>"))
+    }
+}
+
+pub(super) fn group_tag(kind: ChartKind) -> &'static str {
+    match kind {
+        ChartKind::Bar | ChartKind::Column => "barChart",
+        ChartKind::Line => "lineChart",
+        ChartKind::Area => "areaChart",
+        ChartKind::Scatter => "scatterChart",
+        ChartKind::Pie => "pieChart",
+        ChartKind::Doughnut => "doughnutChart",
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use eoc_model::{
-    CalculatedValue, Cell, CellAddress, CellRange, DataLabels, Document, Format, LegendPosition,
-    Model, Series, Style, Table, Trendline,
+    CalculatedValue, Cell, CellAddress, CellRange, Crossing, DataLabels, Document, Format,
+    LegendPosition, Model, Series, Style, Table, Trendline,
 };
 
 const LATN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
@@ -139,6 +139,7 @@ fn combination_uses_independent_axes_reversal_titles_legend_and_data_labels() ->
         LegendPosition::Right,
         LegendPosition::Top,
         LegendPosition::Bottom,
+        LegendPosition::TopRight,
     ] {
         let (doc, id, _) = document(VALUES, ChartKind::Column, |chart, source| {
             chart.legend = Some(legend);
@@ -202,7 +203,7 @@ fn combination_uses_independent_axes_reversal_titles_legend_and_data_labels() ->
         assert_eq!(c.hit_test(p.x, p.y), Some(hit));
         match legend {
             LegendPosition::Left => assert!(p.x < c.plot().left),
-            LegendPosition::Right => assert!(p.x > c.plot().right),
+            LegendPosition::Right | LegendPosition::TopRight => assert!(p.x > c.plot().right),
             LegendPosition::Top => assert!(p.y < c.plot().top),
             LegendPosition::Bottom => assert!(p.y > c.plot().bottom),
         }
@@ -282,6 +283,9 @@ fn bar_axis_titles_ticks_and_reversal_use_physical_x_and_y_on_both_sides() -> Re
         chart.primary.x.title = "u".into();
         chart.primary.y.title = "v".into();
         chart.primary.x.reversed = true;
+        // Reversal moves a crossing axis to the other side unless the crossing moves back.
+        chart.primary.y.look.crossing = Crossing::Maximum;
+        chart.secondary.x.look.crossing = Crossing::Origin;
         chart.secondary.x.title = "p".into();
         chart.secondary.y.title = "q".into();
         chart.secondary.y.reversed = true;
@@ -341,6 +345,25 @@ fn bar_axis_titles_ticks_and_reversal_use_physical_x_and_y_on_both_sides() -> Re
         assert_eq!((axes.y_min, axes.y_max), (0.5, 4.5));
     }
     c.paint()?;
+    Ok(())
+}
+
+#[test]
+fn reversing_an_axis_moves_the_axis_that_crosses_it() -> Result<()> {
+    for reversed in [false, true] {
+        let (doc, id, _) = document(VALUES, ChartKind::Column, |chart, _| {
+            chart.primary.x.reversed = reversed;
+            chart.primary.y.title = "v".into();
+        });
+        let c = draw(&doc, id)?;
+        let kind = LabelKind::AxisTitle {
+            secondary: false,
+            x: false,
+        };
+        let title = c.labels().iter().find(|l| l.kind == kind).unwrap();
+        assert_eq!(title.bounds.left > c.plot().right, reversed);
+        assert_eq!(title.bounds.right < c.plot().left, !reversed);
+    }
     Ok(())
 }
 

@@ -107,14 +107,17 @@ pub(super) fn present(sheet: Node<'_, '_>) -> bool {
 pub(super) fn read(
     model: &mut Model,
     id: ObjectId,
-    path: &str,
+    (path, bytes): (&str, Range<usize>),
     sheet: Node<'_, '_>,
-    bytes: Range<usize>,
     remaining: &mut usize,
     styles: &Differentials,
+    complete: bool,
 ) -> Result<()> {
     let result = read::scan(model, id, sheet, remaining, Some(styles));
     match result {
+        Err(Error::Incomplete) if !complete => {
+            model.report(DiagnosticKind::UnresolvedDependency, Location::Object(id))?;
+        }
         Ok(source) => {
             if !source.value.is_empty() {
                 let mut updated = table(model, id)?.clone();
@@ -124,7 +127,7 @@ pub(super) fn read(
                 model.replace(id, Object::Table(updated))?;
             }
         }
-        Err(Error::Unsupported | Error::Unrepresentable) => {
+        Err(Error::Unsupported | Error::Unrepresentable | Error::Incomplete) => {
             // A named or external source may depend on any sheet. Preserve the unchanged package.
             model.report(DiagnosticKind::UnsupportedObject, Location::Document)?;
             model.report(

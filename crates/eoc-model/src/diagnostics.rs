@@ -98,8 +98,17 @@ pub struct Diagnostic {
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
     pub blocks_save: bool,
-    pub(crate) formula_output: bool,
+    pub(crate) output: Option<Output>,
 }
+
+/// What still writes a place that is closed to editing by hand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Output {
+    Formula,
+    Generated,
+}
+
+pub(crate) type GeneratedLocks = Vec<(ObjectId, Vector<Diagnostic>)>;
 
 impl Diagnostic {
     pub(super) fn new(kind: DiagnosticKind, location: Location) -> Self {
@@ -141,7 +150,7 @@ impl Diagnostic {
             level,
             impact,
             actions,
-            formula_output: false,
+            output: None,
             blocks_save,
         }
     }
@@ -149,7 +158,65 @@ impl Diagnostic {
 
 impl Model {
     pub fn report(&mut self, kind: DiagnosticKind, location: Location) -> Result<(), ModelError> {
-        self.record_issue(kind, location, false)
+        self.record_issue(kind, location, None)
+    }
+
+    /// Protect a paragraph whose text only an update may write, such as an entry of a contents list.
+    pub fn report_generated(&mut self, location: Location) -> Result<(), ModelError> {
+        let id = location.object().ok_or(ModelError::InvalidLocation)?;
+        self.paragraph_properties(id)?;
+        let kind = DiagnosticKind::ProtectedRegion;
+        self.record_issue(kind, location, Some(Output::Generated))
+    }
+
+    fn is_generated(&self, id: ObjectId) -> bool {
+        self.issues
+            .get(&Some(id))
+            .is_some_and(|rows| rows.iter().any(|d| d.output == Some(Output::Generated)))
+    }
+
+    /// Take out the locks on generated text and return the rows that held them.
+    pub(crate) fn open_generated(&mut self) -> GeneratedLocks {
+        let ids = self.issues.keys().filter_map(|id| *id);
+        let locks: GeneratedLocks = ids
+            .filter(|&id| self.is_generated(id))
+            .filter_map(|id| Some((id, self.issues.get(&Some(id))?.clone())))
+            .collect();
+        for (id, rows) in &locks {
+            let rest: Vector<_> = rows
+                .iter()
+                .filter(|d| d.output != Some(Output::Generated))
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                self.issues.remove(&Some(*id));
+            } else {
+                self.issues.insert(Some(*id), rest);
+            }
+        }
+        locks
+    }
+
+    pub(crate) fn close_generated(&mut self, locks: GeneratedLocks) -> Result<(), ModelError> {
+        let mut lists = Vec::new();
+        for (id, rows) in locks {
+            if !self.objects.contains_key(&id) {
+                continue;
+            }
+            if !self.paragraph_properties(id)?.continues_contents {
+                lists.push(id);
+            }
+            self.issues.insert(Some(id), rows);
+        }
+        // Entries that the update added are protected like the rest of their list.
+        for first in lists {
+            for id in self.contents_paragraphs(first)? {
+                if !self.is_generated(id) {
+                    self.report_generated(Location::Object(id))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn expired_group_caches(
@@ -212,7 +279,7 @@ impl Model {
             self.record_issue(
                 DiagnosticKind::UnsupportedObject,
                 Location::Cells(range),
-                true,
+                Some(Output::Formula),
             )?;
         }
         self.formula_cache.insert(cell, value);
@@ -223,9 +290,9 @@ impl Model {
         &mut self,
         kind: DiagnosticKind,
         location: Location,
-        formula_output: bool,
+        output: Option<Output>,
     ) -> Result<(), ModelError> {
-        self.locate_issue(kind, location, formula_output, None, None)
+        self.locate_issue(kind, location, output, None, None)
     }
 
     pub fn report_slide(
@@ -264,14 +331,14 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
-        self.locate_issue(kind, location, false, Some(page), effect)
+        self.locate_issue(kind, location, None, Some(page), effect)
     }
 
     fn locate_issue(
         &mut self,
         kind: DiagnosticKind,
         location: Location,
-        formula_output: bool,
+        output: Option<Output>,
         page: Option<crate::SlideId>,
         effect: Option<Arc<str>>,
     ) -> Result<(), ModelError> {
@@ -302,7 +369,7 @@ impl Model {
             return Err(ModelError::InvalidLocation);
         }
         let mut issue = Diagnostic::new(kind, location);
-        issue.formula_output = formula_output;
+        issue.output = output;
         issue.effect = effect;
         if matches!(issue.location, Location::Source { .. }) {
             issue.source_slide = match key {
@@ -1030,7 +1097,7 @@ impl Snapshot {
                 .map(|s| model.resolve_style(s))
                 .transpose()?
                 .and_then(|s| s.font_family)
-                .or_else(|| model.word_settings().default_format.font_family.clone());
+                .or_else(|| model.default_format().font_family.clone());
             if let Some(s) = text(&entry.object) {
                 let direct = model.text_formats(id)?;
                 let locate = |bytes, family| Location::Text {

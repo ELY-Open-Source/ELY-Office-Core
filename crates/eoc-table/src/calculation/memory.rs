@@ -37,6 +37,7 @@ impl Calculator {
         *self = Self {
             mode_override: self.mode_override,
             parallelism: self.parallelism,
+            block_size: self.block_size,
             iteration: self.iteration,
             locale_override: self.locale_override,
             scenario_document: self.scenario_document,

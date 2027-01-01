@@ -1,4 +1,7 @@
 mod database;
+mod rows;
+#[cfg(test)]
+mod tests;
 pub use database::{FILTER_DATABASE, filter_database};
 pub(crate) use database::{is_database, sync_database};
 
@@ -60,18 +63,35 @@ pub(crate) fn wildcard(input: &str, mask: &str) -> bool {
     tokens[p..].iter().all(|token| matches!(token, Token::Many))
 }
 
+fn holds(operator: FilterOperator, order: Ordering) -> bool {
+    use FilterOperator::*;
+    match operator {
+        Equal => order == Ordering::Equal,
+        NotEqual => order != Ordering::Equal,
+        Less => order.is_lt(),
+        LessOrEqual => order.is_le(),
+        Greater => order.is_gt(),
+        GreaterOrEqual => order.is_ge(),
+    }
+}
+
+/// None stands for a criterion that is not a number.
+fn matches_number(value: f64, operator: FilterOperator, expected: Option<f64>) -> bool {
+    match expected {
+        None => operator == FilterOperator::NotEqual,
+        Some(other) if !other.is_finite() => false,
+        Some(other) => value
+            .partial_cmp(&other)
+            .is_some_and(|order| holds(operator, order)),
+    }
+}
+
 fn matches_value(value: &CellValue, criterion: &FilterCriterion) -> bool {
     use FilterOperator::*;
     let expected = &criterion.value;
-    let compare = match value {
+    let order = match value {
         CellValue::Number(n) => {
-            let Ok(other) = expected.parse::<f64>() else {
-                return criterion.operator == NotEqual;
-            };
-            if !other.is_finite() {
-                return false;
-            }
-            n.partial_cmp(&other)
+            return matches_number(*n, criterion.operator, expected.parse().ok());
         }
         CellValue::Blank => {
             return match criterion.operator {
@@ -86,20 +106,10 @@ fn matches_value(value: &CellValue, criterion: &FilterCriterion) -> bool {
             if matches!(criterion.operator, Equal | NotEqual) {
                 return wildcard(&actual, &expected) == (criterion.operator == Equal);
             }
-            Some(actual.cmp(&expected))
+            actual.cmp(&expected)
         }
     };
-    let Some(order) = compare else {
-        return false;
-    };
-    match criterion.operator {
-        Equal => order == Ordering::Equal,
-        NotEqual => order != Ordering::Equal,
-        Less => order.is_lt(),
-        LessOrEqual => order.is_le(),
-        Greater => order.is_gt(),
-        GreaterOrEqual => order.is_ge(),
-    }
+    holds(criterion.operator, order)
 }
 
 fn accepts(value: &CellValue, condition: &FilterCondition) -> bool {
@@ -199,10 +209,6 @@ fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<
         return Err(ModelError::ReadOnly);
     }
     let rows = filter.rows.start + 1..filter.rows.end;
-    let blank = filter
-        .criteria
-        .iter()
-        .all(|rule| accepts(&CellValue::Blank, &rule.condition));
     let keys = filter
         .criteria
         .iter()
@@ -222,44 +228,8 @@ fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<
             }));
         }
     }
-    let mut active = sheet
-        .occupied(rows.clone(), filter.columns.clone())
-        .filter_map(|(r, c)| keys.contains(&c).then_some(r))
-        .collect::<BTreeSet<_>>();
-    for (_, span) in source.spills().filter(|(_, r)| r.table == id) {
-        if keys
-            .range(span.first_column..span.first_column + span.column_count)
-            .next()
-            .is_some()
-        {
-            active.extend(
-                rows.start.max(span.first_row)..rows.end.min(span.first_row + span.row_count),
-            );
-        }
-    }
-    let mut excluded = Vec::new();
-    let mut start = rows.start;
-    for row in active {
-        if !blank {
-            push(&mut excluded, start..row);
-        }
-        let mut pass = true;
-        for rule in &filter.criteria {
-            let at = CellAddress {
-                table: id,
-                row,
-                column: filter.columns.start + rule.column,
-            };
-            pass &= accepts(&value(source, sheet, at)?, &rule.condition);
-        }
-        if !pass {
-            push(&mut excluded, row..row + 1);
-        }
-        start = row + 1;
-    }
-    if !blank {
-        push(&mut excluded, start..rows.end);
-    }
+    let (excluded, tested) = rows::excluded(source, id, sheet, filter)?;
+    eprintln!("stage=filter rows={} tested={tested}", rows.len());
     filter.excluded = excluded;
     Ok(())
 }

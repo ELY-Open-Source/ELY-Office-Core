@@ -1,12 +1,16 @@
 //! ODF 1.2 Part 1 and ODF 1.3/1.4 Part 3 §§11, 19, 20.
 mod cache;
 pub(crate) mod local;
+mod look;
+mod plain;
 mod read;
 mod styles;
 #[cfg(test)]
 mod tests;
 mod write;
 
+pub(crate) use plain::plain;
+pub(crate) use read::read_noted;
 pub use read::read_odf;
 pub use write::write_odf;
 

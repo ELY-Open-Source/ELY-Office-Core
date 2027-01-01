@@ -3,7 +3,7 @@ pub(crate) mod cache;
 pub(crate) mod chart;
 mod constraints;
 pub(crate) mod convert;
-mod drawings;
+pub(crate) mod drawings;
 mod dynamic;
 mod filters;
 pub(crate) mod formula;
@@ -15,7 +15,7 @@ mod print;
 pub(crate) mod settings;
 pub(crate) use print::names as print_names;
 mod structured;
-pub(crate) use metadata::record as record_sheet;
+pub(crate) use metadata::{Names, record as record_sheet};
 pub(crate) mod links;
 mod metadata;
 pub(crate) mod notes;
@@ -35,10 +35,13 @@ use std::ops::Range;
 
 use eoc_model::memory::{self, Category, Charge};
 use eoc_model::quota::{self, Quota};
-use eoc_model::{Cell, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, Table};
+use eoc_model::{
+    Cell, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, Settlement, Table,
+};
 use roxmltree::{Document, Node};
 
 use crate::opc::{Builder, Opc};
+use crate::settle::Waiting;
 use crate::xml::blocks::{Blocks, List};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, MAX_PACKAGE_BYTES, Parts, Result, xml};
 use strings::{Strings, cell_text, shared_strings, shared_value};
@@ -501,6 +504,23 @@ pub(crate) fn load_drawings(
     Ok(())
 }
 
+/// `frame` is the worksheet without its rows. Places count in the whole part.
+fn annotate(
+    book: &Opc<'_>,
+    model: &mut Model,
+    (id, path, frame): (ObjectId, &str, &str),
+    remaining: &mut usize,
+    dxfs: &annotations::Differentials,
+    complete: bool,
+) -> Result<()> {
+    let doc = xml::parse(frame)?;
+    let sheet = root(&doc, book.class.sheet(), "worksheet")?;
+    let start = sheet.range().start;
+    let end = book.xml(path)?.len() - (frame.len() - sheet.range().end);
+    let place = (path, start..end);
+    annotations::read(model, id, place, sheet, remaining, dxfs, complete).map_err(over_memory)
+}
+
 pub(crate) fn read_range(
     book: &Opc<'_>,
     range: Range<usize>,
@@ -523,6 +543,10 @@ pub(crate) fn read_range(
     let start = range.start;
     if start == 0 {
         links::read(book, model)?;
+    }
+    let mut names = metadata::Names::default();
+    for &tab in tabs.iter().take(start) {
+        names.skip(&crate::conversion::sheets::xlsx_sheet(tab));
     }
     let mut loaded = Vec::new();
     let mut annotated = Vec::new();
@@ -599,6 +623,7 @@ pub(crate) fn read_range(
             drawn.insert(index, body.frame());
         }
         metadata::record(
+            &mut names,
             model,
             id,
             book.main,
@@ -620,11 +645,11 @@ pub(crate) fn read_range(
             .read(book, path, sheet, id, model, &mut available)
             .map_err(over_memory)?;
         if let Some(links) = child(sheet, "hyperlinks")? {
-            let names = match &targets {
-                Some(names) => names,
+            let known = match &targets {
+                Some(known) => known,
                 None => targets.insert(constraints::Targets::new(workbook.root_element())?),
             };
-            names.report(model, id, book, index, path, links)?;
+            known.report(model, id, book, index, path, links)?;
         }
         *remaining = available;
         held.charge(available)?;
@@ -633,14 +658,10 @@ pub(crate) fn read_range(
     metadata::defined_names(root_node, model, start, &loaded, paths.len(), remaining)
         .map_err(over_memory)?;
     structured::validate(model)?;
-    // Sparkline sources may point at a later sheet in this batch.
+    // Sparklines and reports may point at a later sheet in this batch.
+    let complete = start == 0 && loaded.len() == tabs.len();
     for (id, path, frame) in annotated {
-        let doc = xml::parse(&frame)?;
-        let sheet = root(&doc, ns, "worksheet")?;
-        let start = sheet.range().start;
-        let end = book.xml(path)?.len() - (frame.len() - sheet.range().end);
-        annotations::read(model, id, path, sheet, start..end, remaining, &dxfs)
-            .map_err(over_memory)?;
+        annotate(book, model, (id, path, &frame), remaining, &dxfs, complete)?;
     }
     let mut pictures = std::collections::BTreeMap::new();
     load_drawings(
@@ -659,7 +680,7 @@ pub(crate) fn read_range(
         remaining,
     )?;
     pivot::read(book, model, &loaded, &paths, start, remaining).map_err(over_memory)?;
-    if start == 0 && loaded.len() == tabs.len() {
+    if complete {
         let hints = crate::opc::chain::hints(book, &tabs, &loaded, model)?;
         *remaining = remaining
             .checked_sub(
@@ -672,6 +693,35 @@ pub(crate) fn read_range(
         model.record_calculation_chain(hints)?;
     }
     Ok(paths.len())
+}
+
+/// Reads again, now against every sheet, what waited for a sheet that was loaded later.
+pub(crate) fn settle(
+    book: &Opc<'_>,
+    model: &mut Model,
+    remaining: &mut usize,
+) -> Result<Settlement> {
+    let waiting = Waiting::take(model)?;
+    if waiting.tables.is_empty() {
+        return Ok(Settlement::default());
+    }
+    let (_, paths) = worksheets(book)?;
+    let order = model.order().to_vec();
+    let styles = book.styles()?;
+    let dxfs = annotations::Differentials::read(styles.as_ref().map(Document::root_element))?;
+    for (id, path) in order.iter().zip(&paths) {
+        if !waiting.lacks_annotations(*id) {
+            continue;
+        }
+        let frame = Blocks::split(book.xml(path)?, List::Rows)?.frame();
+        annotate(book, model, (*id, path, &frame), remaining, &dxfs, true)?;
+    }
+    for (index, id) in order.iter().enumerate() {
+        if waiting.tables.contains(id) {
+            pivot::read(book, model, &[*id], &paths, index, remaining).map_err(over_memory)?;
+        }
+    }
+    waiting.finish(model)
 }
 
 pub(crate) fn metadata_changed(before: &Model, after: &Model) -> bool {
@@ -808,10 +858,6 @@ pub(crate) fn write_sheets(
             .ok_or(Error::Unrepresentable)?;
         book.xml(&paths[i])
     };
-    let sheets: Vec<_> = original
-        .iter()
-        .filter_map(|&id| Some((id, before.sheet(id)?.name.as_str())))
-        .collect();
     for ((index, path), &id) in destinations.iter().zip(current) {
         let Object::Table(new) = after.object(id)? else {
             return Err(Error::Unrepresentable);
@@ -910,7 +956,7 @@ pub(crate) fn write_sheets(
         bytes_left = bytes_left.checked_sub(xml.len()).ok_or(Error::Limit)?;
         if *index != usize::MAX && original[*index] == id {
             let old = previous.map(Table::drawings).unwrap_or_default();
-            drawings::write(book, path, old, new.drawings(), &sheets, out)?;
+            drawings::write(book, path, old, new.drawings(), out)?;
             out.set(path, xml)?;
         } else if !new.drawings().is_empty() {
             return Err(Error::Unrepresentable);

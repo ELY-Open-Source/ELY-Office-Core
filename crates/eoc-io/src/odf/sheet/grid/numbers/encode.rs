@@ -1,11 +1,7 @@
 use super::*;
 use Error::Unrepresentable as Unsupported;
 
-pub(in crate::odf::sheet::grid) fn encode(
-    code: &str,
-    name: &str,
-    since_13: bool,
-) -> Result<String> {
+pub(crate) fn encode(code: &str, name: &str, since_13: bool) -> Result<String> {
     let format = NumberFormat::parse(code).map_err(|_| Unsupported)?;
     if format.has_conditions()
         || format.regional()

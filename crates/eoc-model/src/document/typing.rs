@@ -1,5 +1,5 @@
-use super::{Document, ModelError, Snapshot, State, Version};
-use crate::EditTarget;
+use super::{Document, ModelError, Snapshot, State, Transaction, Version, text};
+use crate::{EditTarget, Model};
 
 #[derive(Default)]
 pub struct Typing {
@@ -17,6 +17,27 @@ pub(super) enum Input {
     Separate,
     Start,
     Continue,
+    Generated,
+}
+
+impl Input {
+    pub(super) fn generated(&self) -> bool {
+        matches!(self, Self::Generated)
+    }
+
+    pub(super) fn apply(
+        &self,
+        model: &mut Model,
+        edits: &mut text::Edits,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
+        if !self.generated() {
+            return apply(&mut Transaction(model, edits));
+        }
+        let locks = model.open_generated();
+        apply(&mut Transaction(model, edits))?;
+        model.close_generated(locks)
+    }
 }
 
 impl Document {
@@ -65,7 +86,7 @@ impl State {
             .typing
             .filter(|r| continue_run && !r.closed && r.last == self.current.version.revision);
         next.content.typing = match input {
-            Input::Separate => None,
+            Input::Separate | Input::Generated => None,
             Input::Start | Input::Continue => Some(Run {
                 first: prior.map_or(revision, |r| r.first),
                 last: revision,

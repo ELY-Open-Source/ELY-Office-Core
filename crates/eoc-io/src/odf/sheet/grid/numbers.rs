@@ -9,9 +9,9 @@ mod decode;
 mod delta;
 mod encode;
 
-pub(super) use decode::decode;
-pub(super) use encode::encode;
-pub(super) const NS: &str = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0";
+pub(crate) use decode::decode;
+pub(crate) use encode::encode;
+pub(crate) const NS: &str = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0";
 pub(super) use delta::{Formats, changes};
 const COLORS: [(FormatColor, &str); 8] = [
     (FormatColor::Black, "Black"),

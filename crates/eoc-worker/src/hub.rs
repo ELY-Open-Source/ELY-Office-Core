@@ -14,8 +14,15 @@ use crate::wire::{Class, Frame, Lane, Op, Status};
 use crate::{Error, Handshake, REQUEST_WINDOW};
 
 pub(super) enum Job {
-    Run { request: Arc<Frame>, link: u64 },
-    Release(Frame),
+    Run {
+        request: Arc<Frame>,
+        link: u64,
+    },
+    Release {
+        frame: Frame,
+        view: u64,
+        picture: u64,
+    },
     LinkLost,
 }
 
@@ -123,7 +130,15 @@ impl State {
             return Ok(());
         };
         match ledger.admit(frame) {
-            Admission::New(request) => self.enqueue(request)?,
+            Admission::New(request) => {
+                let queued = self.enqueue(request);
+                if queued.is_err()
+                    && let Some(ledger) = self.ledgers.get_mut(&owner)
+                {
+                    ledger.withdraw_last();
+                }
+                queued?;
+            }
             Admission::Pending => {}
             Admission::Settled(reply) => self.reply(reply),
             Admission::Refused(status) => self.reply(Frame { status, ..refused }),
@@ -387,7 +402,16 @@ impl Hub {
             }
             Op::Cancel => state.cancel(&frame)?,
             Op::Credit => state.outbox.grant(key, credit(&frame)?)?,
-            Op::Release => state.jobs.push_back(Job::Release(frame)),
+            Op::Release => {
+                let mut fields = Fields(&frame.payload);
+                let (view, picture) = (fields.u64()?, fields.u64()?);
+                fields.end()?;
+                state.jobs.push_back(Job::Release {
+                    frame,
+                    view,
+                    picture,
+                });
+            }
             Op::Withdraw => {
                 let mut fields = Fields(&frame.payload);
                 let (id, generation) = (fields.u64()?, fields.u64()?);

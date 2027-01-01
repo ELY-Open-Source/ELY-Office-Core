@@ -1,4 +1,5 @@
 use super::super::book::OF;
+use super::validation::Titles;
 use super::*;
 use crate::Parts;
 use crate::odf::{OFFICE, STYLES, add_styles, read_rgb, text::FO, write_rgb};
@@ -60,7 +61,7 @@ fn read_style(node: Node<'_, '_>) -> Result<ConditionalStyle> {
 pub(super) fn read(
     node: Node<'_, '_>,
     range: CellRange,
-    model: &Model,
+    titles: &Titles<'_>,
     priority: u32,
     catalog: &Catalog<'_, '_>,
 ) -> Result<SheetRule> {
@@ -79,7 +80,7 @@ pub(super) fn read(
         .filter(|s| !s.is_empty())
         .ok_or(Error::Unrepresentable)?;
     let style = read_style(catalog.common_cell(name)?.ok_or(Error::Unrepresentable)?)?;
-    let (condition, formulas) = validation::test(node, range, model)?;
+    let (condition, formulas) = validation::test(node, range, titles)?;
     let rule = SheetRule::conditional(
         range,
         ConditionalRule {

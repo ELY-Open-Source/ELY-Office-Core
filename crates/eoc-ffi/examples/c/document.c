@@ -55,8 +55,7 @@ int main(int count, char **arguments) {
 
     save_copy(document, arguments[2]);
     CALL(eoc_document_close(document));
-    /* Waits for the callback, so seen can be read here. */
-    CALL(eoc_unsubscribe(subscription));
+    /* Delivers the events still waiting, then ends the subscription. eoc_unsubscribe would drop them. */
     CALL(eoc_engine_close(engine));
     printf("changed %d\n", seen.revision > 0);
     return 0;

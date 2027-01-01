@@ -127,7 +127,7 @@ fn resolve(
             return Err(ReferenceError::Unstable(id).into());
         }
         let mut created = Vec::new();
-        current = current.preview_edit(|tx| {
+        current = current.preview_generated(|tx| {
             created = edit::write(tx, &plan, &BTreeMap::new())?;
             Ok(())
         })?;
@@ -168,7 +168,7 @@ pub fn refresh_fields(
     if history.is_empty() {
         return Ok(document.checked_snapshot(version)?);
     }
-    Ok(document.edit(version, |tx| {
+    Ok(document.edit_generated(version, |tx| {
         let mut made = BTreeMap::new();
         for (plan, previewed) in &history {
             let created = edit::write(tx, plan, &made)?;

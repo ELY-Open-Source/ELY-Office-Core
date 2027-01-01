@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{CellRange, Chart, Drawing, DrawingStyle, Shape};
+use crate::{CellRange, Chart, Drawing, DrawingStyle, Shape, Theme};
 
 /// A cell and the distance from its leading and top edges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -55,6 +55,8 @@ pub struct SheetDrawing {
     pub anchor: DrawingAnchor,
     pub follow: DrawingFollow,
     pub graphic: SheetGraphic,
+    /// The colors and fonts that a chart refers to.
+    pub theme: Option<Arc<Theme>>,
     /// Some of its text or effects have no drawn form.
     pub partial: bool,
     /// Shown on screen.

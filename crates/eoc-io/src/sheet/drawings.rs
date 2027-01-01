@@ -1,5 +1,6 @@
 //! ISO/IEC 29500-1 §§20.5.2 and 21.2. Drawings are shown and stay as stored in the package.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use eoc_model::{
     CellPoint, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill, ObjectId, Picture,
@@ -10,10 +11,11 @@ use roxmltree::Node;
 use super::constraints::flag;
 use super::{COLUMNS, ROWS, child, number, root};
 use crate::opc::{Opc, picture};
-use crate::word::theme::Swatches;
+use crate::word::theme::{SLOTS, Scheme, Swatches};
 use crate::{Conformance, Error, Result, chart, xml};
 
 mod write;
+pub(crate) use write::charts;
 pub(super) use write::write;
 
 fn namespace(class: Conformance) -> &'static str {
@@ -592,25 +594,27 @@ fn placed<'a, 'i>(root: Node<'a, 'i>, x: &str) -> Result<Vec<Placed<'a, 'i>>> {
     Ok(found)
 }
 
+/// The chart of a frame, and whether some of it has no drawn form.
 fn chart(
     book: &Opc<'_>,
     path: &str,
     frame: Node<'_, '_>,
     sheets: &[(ObjectId, &str)],
     remaining: &mut usize,
-) -> Result<SheetGraphic> {
+) -> Result<(SheetGraphic, bool)> {
     let Some(part) = chart_part(book, path, frame)? else {
-        return Ok(SheetGraphic::Unsupported);
+        return Ok((SheetGraphic::Unsupported, false));
     };
     let source = book.xml(&part)?;
-    match chart::read_ooxml(source, sheets) {
+    let notes = chart::Notes::default();
+    match chart::read_bound(source, sheets, None, &notes) {
         Ok(chart) => {
             *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
-            Ok(SheetGraphic::Chart(chart))
+            Ok((SheetGraphic::Chart(chart), !notes.visible().is_empty()))
         }
         Err(error) if error.interrupted() => Err(error),
-        // The reader names no part of the chart, so the whole one counts as not drawn.
-        Err(_) => Ok(SheetGraphic::Unsupported),
+        // A chart with another meaning counts as not drawn as a whole.
+        Err(_) => Ok((SheetGraphic::Unsupported, false)),
     }
 }
 
@@ -645,6 +649,14 @@ pub(super) fn read(
             formats: None,
         },
     };
+    // Charts of a workbook with a damaged theme take the plain colors.
+    let chart_theme = themes.as_ref().and_then(|doc| {
+        let scheme = Scheme::parse(doc.root_element(), book.class).ok()?;
+        let slots = SLOTS.into_iter().map(|slot| (slot, slot)).collect();
+        let theme = scheme.theme(&slots).ok()?;
+        let named = [&theme.major, &theme.minor];
+        (!named.iter().any(|name| name.trim().is_empty())).then(|| Arc::new(theme))
+    });
     let mut drawings = Vec::new();
     for (node, anchor, object) in placed(root(&doc, x, "wsDr")?, x)? {
         crate::stream::checkpoint()?;
@@ -662,9 +674,11 @@ pub(super) fn read(
                 .unwrap_or("")
                 .to_owned()
         };
-        let mut partial = false;
+        let partial;
         let graphic = if object.has_tag_name((x, "graphicFrame")) {
-            chart(book, &part, object, sheets, remaining)?
+            let (graphic, missing) = chart(book, &part, object, sheets, remaining)?;
+            partial = missing;
+            graphic
         } else {
             let mut reader = Reader {
                 book,
@@ -718,6 +732,9 @@ pub(super) fn read(
             name,
             alt_text,
             anchor,
+            theme: chart_theme
+                .clone()
+                .filter(|_| matches!(graphic, SheetGraphic::Chart(_))),
             follow,
             graphic,
             partial,

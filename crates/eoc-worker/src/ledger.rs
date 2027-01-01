@@ -85,6 +85,11 @@ impl Ledger {
         Admission::New(request)
     }
 
+    /// Takes back the write just admitted, which found no room in the queue and will never run.
+    pub(super) fn withdraw_last(&mut self) {
+        self.entries.pop_back();
+    }
+
     pub(super) fn settle(&mut self, reply: &Frame) -> Result<(), Error> {
         let entry = self
             .index(reply.request)

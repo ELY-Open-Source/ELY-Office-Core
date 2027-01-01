@@ -422,3 +422,44 @@ fn styles_in_both_parts_and_repeated_cells_keep_names_and_local_overrides() -> R
     assert_eq!(load(&out)?, table);
     Ok(())
 }
+
+#[test]
+fn cell_padding_is_kept_and_only_a_left_aligned_table_without_margins_is_read() -> Result<()> {
+    let styles = format!(
+        r##"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}"><s:style s:name="T" s:family="table">
+<s:table-properties s:width="100pt" t:align="left" f:margin-top="0pt" f:margin-bottom="0cm" xmlns:t="{TABLE}"/></s:style>
+<s:style s:name="C" s:family="table-column"><s:table-column-properties s:column-width="100pt"/></s:style>
+<s:style s:name="D" s:family="table-cell"><s:table-cell-properties f:padding="0pt" f:padding-left="5.4pt"/></s:style>
+</office:automatic-styles><office:body>"##
+    );
+    let body = r#"<table:table table:style-name="T"><table:table-column table:style-name="C"/><table:table-row><table:table-cell table:style-name="D"><text:p>1</text:p></table:table-cell></table:table-row></table:table>"#;
+    for version in VERSIONS {
+        let xml = blank(version)?
+            .replace("<office:body>", &styles)
+            .replace("<text:p/>", body);
+        let mut table = load(&xml)?;
+        let layout = table.document_layout().unwrap();
+        assert_eq!(layout.cell_margins(0, 0), [0, 0, 0, 108]);
+        assert_eq!(
+            layout.cells[&(0, 0)].margins,
+            [Some(0), Some(0), Some(0), Some(108)]
+        );
+        table.set(0, 0, plain("2"))?;
+        let saved = save(&xml, &table)?;
+        assert!(saved.contains(r#"fo:padding-left="5.40pt""#));
+        assert!(saved.contains(r#"table:align="left""#));
+        assert_eq!(load(&saved)?, table);
+        for (from, to) in [
+            (r#"align="left""#, r#"align="center""#),
+            (r#"margin-top="0pt""#, r#"margin-top="1pt""#),
+            (r#"padding="0pt""#, r#"padding="-1pt""#),
+        ] {
+            assert_eq!(
+                load(&xml.replace(from, to)),
+                Err(Error::Unsupported),
+                "{to}"
+            );
+        }
+    }
+    Ok(())
+}

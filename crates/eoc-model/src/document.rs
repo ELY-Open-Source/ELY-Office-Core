@@ -15,7 +15,7 @@ pub use typing::Typing;
 #[cfg(test)]
 mod tests;
 pub use calculation::{CalculatedValue, Calculation, CalculationState};
-pub use loader::Loader;
+pub use loader::{Loader, SettledTable, Settlement};
 pub use save::{SaveState, UnwrittenCalculation};
 
 use std::mem;
@@ -120,9 +120,25 @@ impl Snapshot {
         &self,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<Self, ModelError> {
+        self.preview(Input::Separate, apply)
+    }
+
+    /// Preview what `Document::edit_generated` would publish.
+    pub fn preview_generated(
+        &self,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Self, ModelError> {
+        self.preview(Input::Generated, apply)
+    }
+
+    fn preview(
+        &self,
+        input: Input,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Self, ModelError> {
         self.model().check_complete()?;
         let mut model = self.model().fork();
-        apply(&mut Transaction(&mut model, &mut text::Edits::new()))?;
+        input.apply(&mut model, &mut text::Edits::new(), apply)?;
         model.store_precision(self.model())?;
         let changes = ChangeSet::between(self.model(), &model);
         if changes.is_empty() {
@@ -139,7 +155,14 @@ impl Snapshot {
             model: Arc::new(model),
             held: books::Held::default(),
         };
-        let mut output = Document::prepare_edit(self, 0, content, changes, ChangeKind::Edit)?;
+        let mut output = Document::prepare_edit(
+            self,
+            0,
+            content,
+            changes,
+            ChangeKind::Edit,
+            input.generated(),
+        )?;
         output.version.document = document;
         Ok(output)
     }
@@ -713,6 +736,15 @@ impl Document {
         self.edit_input(expected, Input::Separate, apply)
     }
 
+    /// Publish an update, which may also write the paragraphs marked with `Model::report_generated`.
+    pub fn edit_generated(
+        &self,
+        expected: Version,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Snapshot, ModelError> {
+        self.edit_input(expected, Input::Generated, apply)
+    }
+
     fn edit_input(
         &self,
         expected: Version,
@@ -723,7 +755,7 @@ impl Document {
         let revision = increment(expected.revision)?;
         let mut model = base.model().fork();
         let mut edits = text::Edits::new();
-        apply(&mut Transaction(&mut model, &mut edits))?;
+        input.apply(&mut model, &mut edits, apply)?;
         self.finish_edit(base, saved, revision, model, edits, input)
     }
 
@@ -756,7 +788,14 @@ impl Document {
                 held: base.content.held.next(),
             }
         };
-        let mut next = Self::prepare_edit(&base, revision, content, changes, ChangeKind::Edit)?;
+        let mut next = Self::prepare_edit(
+            &base,
+            revision,
+            content,
+            changes,
+            ChangeKind::Edit,
+            input.generated(),
+        )?;
         let held = &base.content.held;
         let growth = held.grow(
             base.model(),
@@ -827,7 +866,8 @@ impl Document {
                 .content
                 .held
                 .travel(base.model(), &target.model, &changes);
-            let next = Self::prepare_edit(&base, revision, target, changes, kind)?;
+            // Each step passed its own check, so the history may cross updates of generated text.
+            let next = Self::prepare_edit(&base, revision, target, changes, kind, true)?;
             let published = crate::tasks::commit(|| {
                 let mut state = self.checked(expected)?;
                 if state.saved_revision != saved_revision {
@@ -860,13 +900,19 @@ impl Document {
         content: Content,
         mut changes: ChangeSet,
         kind: ChangeKind,
+        generated: bool,
     ) -> Result<Snapshot, ModelError> {
         let (from, to) = if kind == ChangeKind::Undo {
             (content.model.as_ref(), base.model())
         } else {
             (base.model(), content.model.as_ref())
         };
-        from.check_changes(to, &changes).inspect_err(|error| {
+        let checked = if generated {
+            from.check_generated(to, &changes)
+        } else {
+            from.check_changes(to, &changes)
+        };
+        checked.inspect_err(|error| {
             eprintln!(
                 "stage=edit_check kind={kind:?} revision={} code={error:?}",
                 base.version.revision

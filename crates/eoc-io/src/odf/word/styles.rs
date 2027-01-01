@@ -194,16 +194,21 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 }
             }
         }
-        let mut format = Format::default();
-        if let Some(props) = child(node, STYLE, "text-properties")? {
-            format = properties::text_properties(props)?;
-            if let Some(face) = props.attribute((STYLE, "font-name"))
-                && let Some(family) = self.faces.get(face)
-            {
-                format.font_family = Some((*family).to_owned());
-            }
-        }
+        let format = child(node, STYLE, "text-properties")?
+            .map(|props| self.text_format(props))
+            .transpose()?
+            .unwrap_or_default();
         Ok((name, format))
+    }
+
+    fn text_format(&self, props: Node<'_, '_>) -> Result<Format> {
+        let mut format = properties::text_properties(props)?;
+        if let Some(face) = props.attribute((STYLE, "font-name"))
+            && let Some(family) = self.faces.get(face)
+        {
+            format.font_family = Some((*family).to_owned());
+        }
+        Ok(format)
     }
 
     fn install(&self, model: &mut Model, remaining: &mut usize) -> Result<()> {
@@ -302,6 +307,7 @@ pub(super) fn read(
     remaining: &mut usize,
 ) -> Result<()> {
     let Some(sheet) = sheet else { return Ok(()) };
+    let catalog = Catalog::new(root, Some(sheet))?;
     if let Some(styles) = child(sheet, OFFICE, "styles")? {
         let mut defaults = styles.children().filter(|node| {
             node.has_tag_name((STYLE, "default-style"))
@@ -309,16 +315,22 @@ pub(super) fn read(
         });
         if let Some(default) = defaults.next()
             && let Some(props) = child(default, STYLE, "text-properties")?
-            && let Some(tag) = properties::language::read(props)?
         {
-            *remaining = remaining.checked_sub(tag.len()).ok_or(Error::Limit)?;
-            model.set_document_language(Some(tag))?;
+            let mut format = catalog.text_format(props)?;
+            if let Some(tag) = format.language.take() {
+                *remaining = remaining.checked_sub(tag.len()).ok_or(Error::Limit)?;
+                model.set_document_language(Some(tag))?;
+            }
+            if format != Format::default() {
+                let size = size_of::<Format>() + format.font_family.as_ref().map_or(0, String::len);
+                *remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
+                model.set_document_format(Some(format))?;
+            }
         }
         if defaults.next().is_some() {
             return Err(Error::InvalidPackage);
         }
     }
-    let catalog = Catalog::new(root, Some(sheet))?;
     catalog.install(model, remaining)?;
     for &(p, id) in paragraphs {
         if let Some(key) = catalog.reference(p, StyleKind::Paragraph) {

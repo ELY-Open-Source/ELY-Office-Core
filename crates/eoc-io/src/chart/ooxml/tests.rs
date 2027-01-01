@@ -1,6 +1,7 @@
 use eoc_model::{
-    Axes, Axis, Cell, CellAddress, CellRange, Chart, ChartKind, DataLabels, Document,
-    LegendPosition, Model, ModelError, Object, ObjectId, Series, Table, Trendline,
+    Axes, Axis, AxisLook, Cell, CellAddress, CellRange, Chart, ChartKind, ChartLine, DataLabels,
+    Document, LegendPosition, Model, ModelError, Object, ObjectId, Series, Table, TickMark,
+    Trendline,
 };
 
 use super::*;
@@ -59,11 +60,13 @@ fn axes(first: &str, second: &str) -> Axes {
             title: first.into(),
             hidden: true,
             reversed: false,
+            ..Axis::default()
         },
         y: Axis {
             title: second.into(),
             hidden: false,
             reversed: true,
+            ..Axis::default()
         },
     }
 }
@@ -271,8 +274,15 @@ fn independent_column_part_resolves_crossed_axis_ids_and_inherited_labels() -> R
     let mut item = series(source, Column);
     item.labels.series = true;
     item.labels.category = true;
+    item.look.color_index = Some(9);
     let mut expected = Chart::new(String::new(), vec![item]);
     expected.legend = None;
+    // The meaning of the elements that are missing.
+    expected.look.rounded = true;
+    expected.look.title.automatic = true;
+    for axis in [&mut expected.primary.x, &mut expected.primary.y] {
+        axis.look.major_tick = TickMark::Outside;
+    }
     assert_eq!(read_ooxml(&xml, &sheets)?, expected);
     Ok(())
 }
@@ -294,11 +304,13 @@ fn unsafe_references_corrupt_caches_and_uneditable_features_fail_closed() -> Res
         ("11.5", "NaN"),
         (r#"<c:pt idx="2"><c:v>16"#, r#"<c:pt idx="0"><c:v>16"#),
         (r#"<c:pt idx="2"><c:v>16"#, r#"<c:pt idx="3"><c:v>16"#),
+        ("</c:ser>", "</c:ser><c:unknown/>"),
         (r#"<c:crossAx val="2"/>"#, r#"<c:crossAx val="1"/>"#),
         (r#"<c:axPos val="l"/>"#, r#"<c:axPos val="t"/>"#),
         ("<c:catAx>", "<c:valAx>"),
         ("<c:scaling>", r#"<c:scaling><c:logBase val="10"/>"#),
-        ("clustered", "stacked"),
+        ("clustered", "piled"),
+        ("clustered", "standard"),
         ("</c:ser>", "</c:ser><c:extLst/>"),
         ("</c:trendline>", r#"<c:intercept val="2"/></c:trendline>"#),
         (r#"<c:autoUpdate val="0"/>"#, "<c:autoUpdate/>"),
@@ -355,7 +367,7 @@ fn incompatible_axis_groups_and_unconfirmed_cells_produce_no_chart_part() -> Res
 }
 
 #[test]
-fn office_display_settings_are_read_and_written_and_unknown_values_are_refused() -> Result<()> {
+fn office_display_settings_are_read_and_written_and_wrong_values_are_refused() -> Result<()> {
     for (kind, value_axis) in [(Column, "l"), (Bar, "b")] {
         let (mut model, source) = fixture()?;
         let sheets = [(source, "Sheet1")];
@@ -363,7 +375,12 @@ fn office_display_settings_are_read_and_written_and_unknown_values_are_refused()
         chart.primary.x.title = "C".into();
         chart.look.language = Some("zh-CN".into());
         chart.look.gap_width = [Some(150), None];
-        chart.look.gridlines = [true, false];
+        let values = if kind == Bar {
+            &mut chart.primary.x
+        } else {
+            &mut chart.primary.y
+        };
+        values.look.major_grid = Some(Default::default());
         let id = model.insert(Object::Chart(chart.clone()))?;
         let snapshot = Document::new(model)?.snapshot()?;
         let xml = write_ooxml(&snapshot, id, &sheets, Transitional, None)?;
@@ -372,27 +389,72 @@ fn office_display_settings_are_read_and_written_and_unknown_values_are_refused()
         let settings = format!("{position}<c:majorGridlines/>");
         assert_eq!(xml.matches(&settings).count(), 1);
         // The defaults of Office say what the plain markup says.
-        let format =
-            r#"<c:numFmt formatCode="General" sourceLinked="1"/><c:tickLblPos val="nextTo"/>"#;
-        let stated = xml.replace(
-            r#"<c:crossAx val="1"/>"#,
-            &format!(r#"{format}<c:crossAx val="1"/>"#),
-        );
+        let ticks = r#"<c:majorTickMark val="none"/>"#;
+        let format = r#"<c:numFmt formatCode="General" sourceLinked="1"/>"#;
+        let stated = xml.replace(ticks, &format!("{format}{ticks}"));
         assert_ne!(stated, xml);
         assert_eq!(read_ooxml(&stated, &sheets)?, chart);
-        for (from, to) in [
-            ("General\" sourceLinked", "0.00\" sourceLinked"),
-            (r#"val="nextTo""#, r#"val="low""#),
-            (r#"<c:gapWidth val="150"/>"#, r#"<c:gapWidth val="501"/>"#),
-            (r#"lang="zh-CN""#, r#"lang="zh-CN" b="1""#),
-            (r#"lang="zh-CN""#, r#"lang="en-US""#),
+        let values = move |chart: &mut Chart, change: fn(&mut AxisLook)| {
+            change(if kind == Bar {
+                &mut chart.primary.x.look
+            } else {
+                &mut chart.primary.y.look
+            });
+        };
+        let line = ChartLine {
+            width_emu: Some(9525),
+            ..ChartLine::default()
+        };
+        type Change = (&'static str, &'static str, Box<dyn Fn(&mut Chart)>);
+        let changes: [Change; 4] = [
             (
                 "<c:majorGridlines/>",
-                "<c:majorGridlines><c:spPr/></c:majorGridlines>",
+                r#"<c:majorGridlines><c:spPr><a:ln w="9525"/></c:spPr></c:majorGridlines>"#,
+                Box::new(move |chart| {
+                    let axis = if kind == Bar {
+                        &mut chart.primary.x
+                    } else {
+                        &mut chart.primary.y
+                    };
+                    axis.look.major_grid = Some(line.clone());
+                }),
             ),
             (
                 "<c:majorGridlines/>",
                 "<c:majorGridlines/><c:minorGridlines/>",
+                Box::new(move |chart| {
+                    values(chart, |look| look.minor_grid = Some(Default::default()));
+                }),
+            ),
+            (
+                "<c:majorGridlines/>",
+                "<c:majorGridlines><c:spPr/></c:majorGridlines>",
+                Box::new(|_| ()),
+            ),
+            (
+                r#"lang="zh-CN""#,
+                r#"lang="zh-CN" b="1""#,
+                Box::new(|chart| chart.look.title.text.bold = Some(true)),
+            ),
+        ];
+        for (from, to, change) in changes {
+            let mut expected = chart.clone();
+            change(&mut expected);
+            let other = stated.replacen(from, to, 1);
+            assert_ne!(other, stated, "{from}");
+            assert_eq!(read_ooxml(&other, &sheets)?, expected, "{to}");
+        }
+        for (from, to) in [
+            (r#"val="nextTo""#, r#"val="above""#),
+            (r#"<c:gapWidth val="150"/>"#, r#"<c:gapWidth val="501"/>"#),
+            (r#"lang="zh-CN""#, r#"lang="zh-CN" b="2""#),
+            (
+                r#"<c:majorTickMark val="none"/>"#,
+                r#"<c:majorTickMark val="up"/>"#,
+            ),
+            (
+                "<c:majorGridlines/>",
+                "<c:minorGridlines/><c:majorGridlines/>",
             ),
         ] {
             let bad = stated.replacen(from, to, 1);

@@ -184,6 +184,33 @@ impl WorksheetGrid {
             .map(|(rows, cols, code)| (rows, cols, code.as_ref()))
     }
 
+    pub(super) fn number_formats_differ(&self, rows: &Range<u32>, columns: &Range<u32>) -> bool {
+        self.numbers.differ(rows, columns)
+    }
+
+    /// Whether some row of the area is formatted unlike another one. Number codes are not compared.
+    pub fn row_formats_differ(&self, rows: &Range<u32>, columns: &Range<u32>) -> bool {
+        self.unlocked.differ(rows, columns)
+            || self.wrapped.differ(rows, columns)
+            || self.bold.differ(rows, columns)
+            || self.directions.differ(rows, columns)
+            || self.looks.differ(rows, columns)
+    }
+
+    /// Moves cell formats with their rows. Number codes travel with the cells instead.
+    pub fn reorder_row_formats(
+        &mut self,
+        rows: &Range<u32>,
+        columns: &Range<u32>,
+        place: impl Fn(Range<u32>) -> Vec<Range<u32>>,
+    ) -> Result<(), TableError> {
+        self.unlocked.reorder(rows, columns, &place)?;
+        self.wrapped.reorder(rows, columns, &place)?;
+        self.bold.reorder(rows, columns, &place)?;
+        self.directions.reorder(rows, columns, &place)?;
+        self.looks.reorder(rows, columns, &place)
+    }
+
     pub fn look(&self, row: u32, column: u32) -> Option<&CellLook> {
         self.looks.get(row, column).map(AsRef::as_ref)
     }

@@ -12,7 +12,9 @@ pub(in crate::odf) mod table;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{DiagnosticKind, Location, Model, Object, ObjectId, ParagraphProperties};
+use eoc_model::{
+    CellAddress, DiagnosticKind, Location, Model, Object, ObjectId, ParagraphProperties,
+};
 use roxmltree::Node;
 
 use super::{CONTENT, DRAW, OFFICE, SVG, TABLE, TEXT, XLINK, picture, text};
@@ -107,8 +109,14 @@ fn unsupported(n: Node<'_, '_>) -> bool {
     }
 }
 
+/// Whether neither editing nor an update may change this node.
 pub(crate) fn protected(p: Node<'_, '_>) -> Result<bool> {
-    for section in p.ancestors().filter(|n| n.has_tag_name((TEXT, "section"))) {
+    let entry = references::contents::generated(p)?;
+    for section in p.ancestors().filter(|n| {
+        n.has_tag_name((TEXT, "section"))
+            || n.has_tag_name((TEXT, "index-title"))
+            || is_index(*n) && !(entry && n.has_tag_name((TEXT, "table-of-content")))
+    }) {
         match section.attribute((TEXT, "protected")) {
             Some("true" | "1") => return Ok(true),
             None | Some("false" | "0") => {}
@@ -143,14 +151,19 @@ pub(super) fn read(
     let mut index: usize = 0;
     let mut loaded = Vec::new();
     let mut fonts = Vec::new();
+    let mut cells = Vec::new();
     for p in blocks(body) {
         if p.has_tag_name((TABLE, "table")) {
             if range.contains(&index) {
                 let mut budget = *remaining;
-                match table::read(p, styles, &mut budget) {
-                    Ok(grid) => {
+                match table::read_with_fonts(p, styles, Some(&direct.fonts), &mut budget) {
+                    Ok((grid, found)) => {
                         *remaining = budget;
                         let id = model.insert(Object::Table(grid))?;
+                        if !found.is_empty() {
+                            cells.try_reserve(1).map_err(|_| Error::Limit)?;
+                            cells.push((id, found));
+                        }
                         if protected(p)? {
                             model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
                         }
@@ -193,7 +206,7 @@ pub(super) fn read(
         let standalone = objects.len() == 1 && pictures::standalone(p, objects[0].0);
         if standalone {
             let (frame, object) = objects.pop().ok_or(Error::InvalidPackage)?;
-            pictures::insert(model, frame, object, &reader, blocked)?;
+            pictures::insert(model, frame, object, None, &reader, blocked)?;
             continue;
         }
         let limit = remaining
@@ -237,9 +250,22 @@ pub(super) fn read(
             false
         };
         let formats = direct.read(p, &value, remaining)?;
+        let offsets = (!objects.is_empty())
+            .then(|| text::Offsets::new(p, &value))
+            .transpose()?;
         let id = model.insert(Object::Paragraph(value))?;
         loaded.try_reserve(1).map_err(|_| Error::Limit)?;
         loaded.push((p, id));
+        let mut frames = Vec::new();
+        // Protection reported for the paragraph would reject the anchors of its own source.
+        for (frame, object) in objects {
+            let byte = offsets
+                .as_ref()
+                .filter(|_| reader.in_text(frame))
+                .map_or(0, |offsets| offsets.byte(frame.range().start));
+            pictures::insert(model, frame, object, Some((id, byte)), &reader, blocked)?;
+            frames.push(frame);
+        }
         if !formats.is_empty() {
             model.record_text_formats(id, &formats)?;
         }
@@ -300,6 +326,8 @@ pub(super) fn read(
         }
         if protected(p)? {
             model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
+        } else if references::contents::generated(p)? {
+            model.report_generated(location(p, Some(id)))?;
         }
         let mut opaque = false;
         for node in p.descendants().skip(1).filter(Node::is_element) {
@@ -314,9 +342,9 @@ pub(super) fn read(
                 model.report(DiagnosticKind::BrokenLink, location(node, Some(id)))?;
             } else if unsupported(node)
                 && (!editable || node.has_tag_name((DRAW, "object")))
-                && !objects
+                && !frames
                     .iter()
-                    .any(|(frame, _)| node.parent_element() == Some(*frame))
+                    .any(|frame| node.parent_element() == Some(*frame))
             {
                 opaque = true;
                 model.report(DiagnosticKind::UnsupportedObject, location(node, Some(id)))?;
@@ -324,9 +352,6 @@ pub(super) fn read(
         }
         if !opaque && !editable {
             model.report(DiagnosticKind::UnsupportedObject, location(p, Some(id)))?;
-        }
-        for (frame, object) in objects {
-            pictures::insert(model, frame, object, &reader, blocked)?;
         }
     }
     if styles.is_some() || !parts.contains(super::STYLES) {
@@ -341,6 +366,17 @@ pub(super) fn read(
     }
     for (id, ranges) in fonts {
         record_fonts(model, id, ranges, remaining)?;
+    }
+    for (table, found) in cells {
+        for ((row, column), ranges) in found {
+            let at = CellAddress { table, row, column };
+            for (bytes, (family, specific)) in ranges {
+                if specific || model.default_format().font_family.as_deref() != Some(family) {
+                    *remaining = remaining.checked_sub(family.len()).ok_or(Error::Limit)?;
+                    model.record_cell_font(at, bytes, family)?;
+                }
+            }
+        }
     }
     Ok(())
 }

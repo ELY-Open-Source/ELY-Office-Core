@@ -1,5 +1,6 @@
 //! ODF 1.4 Part 3 §8.3: a table of contents keeps its generated entries in its index body.
 use super::*;
+use crate::odf::DRAW;
 use crate::word::order::Entry;
 
 fn list<'a, 'i>(p: Node<'a, 'i>) -> Option<(Node<'a, 'i>, bool)> {
@@ -21,6 +22,36 @@ fn list<'a, 'i>(p: Node<'a, 'i>) -> Option<(Node<'a, 'i>, bool)> {
         .then_some((list, first))
 }
 
+fn flag(node: Node<'_, '_>, name: &str, default: bool) -> Result<bool> {
+    match node.attribute((TEXT, name)) {
+        None => Ok(default),
+        Some("true" | "1") => Ok(true),
+        Some("false" | "0") => Ok(false),
+        _ => Err(Error::InvalidXml),
+    }
+}
+
+/// Updates leave a list alone in a protected section, or when it is protected and holds drawings.
+fn locked(list: Node<'_, '_>) -> Result<bool> {
+    if let Some(parent) = list.parent_element()
+        && protected(parent)?
+    {
+        return Ok(true);
+    }
+    Ok(flag(list, "protected", false)?
+        && list
+            .descendants()
+            .any(|n| n.tag_name().namespace() == Some(DRAW)))
+}
+
+/// Whether this is an entry that updates write while its list is protected against editing.
+pub(in crate::odf::word) fn generated(p: Node<'_, '_>) -> Result<bool> {
+    let Some((list, _)) = list(p) else {
+        return Ok(false);
+    };
+    Ok(flag(list, "protected", false)? && field(list)?.is_some_and(|field| !field.locked))
+}
+
 /// The field that stands for a list built from outline levels alone.
 fn field(list: Node<'_, '_>) -> Result<Option<BodyField>> {
     let Some(source) = list
@@ -29,14 +60,8 @@ fn field(list: Node<'_, '_>) -> Result<Option<BodyField>> {
     else {
         return Ok(None);
     };
-    let flag = |name, default| match source.attribute((TEXT, name)) {
-        None => Ok(default),
-        Some("true" | "1") => Ok(true),
-        Some("false" | "0") => Ok(false),
-        _ => Err(Error::InvalidXml),
-    };
-    if !flag("use-outline-level", true)?
-        || flag("use-index-source-styles", false)?
+    if !flag(source, "use-outline-level", true)?
+        || flag(source, "use-index-source-styles", false)?
         || !matches!(
             source.attribute((TEXT, "index-scope")),
             None | Some("document")
@@ -56,7 +81,7 @@ fn field(list: Node<'_, '_>) -> Result<Option<BodyField>> {
     };
     Ok(Some(BodyField {
         instruction: format!(r#"TOC \o "1-{level}" \h"#),
-        locked: false,
+        locked: locked(list)?,
         dirty: false,
     }))
 }
@@ -118,7 +143,12 @@ pub(super) fn inner<'a>(
                 kind: ReferenceKind::Field(found),
             },
             rest,
-        )) if bytes.start == 0 && found.code() == expected.code() && !found.locked => Ok(rest),
+        )) if bytes.start == 0
+            && found.code() == expected.code()
+            && found.locked == expected.locked =>
+        {
+            Ok(rest)
+        }
         _ => Err(Error::Unrepresentable),
     }
 }

@@ -21,6 +21,7 @@ mod emit;
 mod look;
 pub(super) mod merge;
 mod numbers;
+pub(crate) use numbers::{NS as NUMBER, decode as decode_number, encode as encode_number};
 mod print;
 pub(super) use print::addresses as print_addresses;
 mod read;

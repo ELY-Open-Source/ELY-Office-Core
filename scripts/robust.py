@@ -181,7 +181,7 @@ def miri(options):
     for tests in (
         ["-p", "eoc-io", "--lib", "legacy::rtf::tests"],
         ["-p", "eoc-io", "--lib", "legacy::doc::tests"],
-        ["-p", "eoc-table", "--lib", "formula"],
+        ["-p", "eoc-table", "--test", "formula", "--test", "formula_open", "--test", "formula_operators"],
     ):
         check(run([*base, *tests], MIRIFLAGS=flags))
 

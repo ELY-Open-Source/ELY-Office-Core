@@ -18,8 +18,9 @@ use super::{
     COLUMN_GROUPS, COLUMN_REPEAT, COLUMNS, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, append, axis,
     cells, extent,
 };
-use crate::odf::STYLE;
-use crate::{Error, Result};
+use crate::odf::{STYLE, units};
+use crate::{DocumentApp, Error, Result};
+use validation::Titles;
 pub(super) use write::{Bindings, Writer};
 
 const VALIDATION: &str = "content-validation-name";
@@ -46,6 +47,7 @@ fn definitions<'a, 'i>(body: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
 pub(in crate::odf) struct Reader<'a, 'i> {
     validations: BTreeMap<&'a str, Node<'a, 'i>>,
     catalog: &'a Catalog<'a, 'i>,
+    titles: Titles<'a>,
 }
 
 #[derive(Default)]
@@ -117,6 +119,10 @@ impl<'a, 'i> Reader<'a, 'i> {
         Ok(Self {
             validations,
             catalog: &grid.catalog,
+            titles: Titles::new(
+                units(body, DocumentApp::Table)
+                    .filter_map(|sheet| sheet.attribute((TABLE, "name"))),
+            ),
         })
     }
 
@@ -219,9 +225,9 @@ impl<'a, 'i> Reader<'a, 'i> {
                     .checked_sub(size_of::<SheetRule>() + node.range().len())
                     .ok_or(Error::Limit)?;
                 let decoded = match kind {
-                    RuleKind::Validation => validation::read(node, range, model),
+                    RuleKind::Validation => validation::read(node, range, &self.titles),
                     RuleKind::ConditionalFormat => {
-                        conditional::read(node, range, model, priority, self.catalog)
+                        conditional::read(node, range, &self.titles, priority, self.catalog)
                     }
                 };
                 let mut rule = match decoded {

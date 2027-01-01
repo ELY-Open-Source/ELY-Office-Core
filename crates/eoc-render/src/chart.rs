@@ -1,6 +1,7 @@
 //! Chart geometry, hit testing and CPU painting from one immutable calculation snapshot.
 
 mod axes;
+mod ink;
 mod paint;
 mod part;
 mod series;
@@ -10,14 +11,18 @@ mod text;
 mod trend;
 
 use crate::{EMU_PER_LOGICAL_PX, ImagePage, Part, Point, Rect, RenderError, image, styled_ranges};
+use eoc_model::format::{DateSystem, Locale};
 use eoc_model::memory::{Category, claim};
-use eoc_model::{Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat};
+use eoc_model::{
+    Chart, ChartData, ChartKind, ModelError, Object, ObjectId, Snapshot, TextFormat, Theme,
+};
 use eoc_text::{FontIssue, Fonts, LayoutError, TextStyle};
 pub use paint::{Mark, Shape, arc_segments};
 use std::mem::size_of;
 use tiny_skia::{Color, Pixmap, Transform};
 
 pub use axes::ChartAxes;
+pub use ink::Gradient;
 pub use text::{ChartLabel, LabelKind};
 
 type Result<T> = std::result::Result<T, RenderError>;
@@ -53,10 +58,16 @@ pub struct ChartLayout {
     marks: Vec<Mark>,
     /// Legend keys come first and stay with the frame.
     frame_marks: usize,
+    white: bool,
     layout_bytes: usize,
 }
 
 impl ChartLayout {
+    /// Whether the chart stands on white. A stored area fill is a mark instead.
+    pub fn white(&self) -> bool {
+        self.white
+    }
+
     pub fn data(&self) -> &ChartData {
         &self.data
     }
@@ -142,7 +153,7 @@ impl ChartLayout {
             width as f32 / self.width as f32,
             height as f32 / self.height as f32,
         );
-        if matches!(part, Part::Object | Part::ChartFrame) {
+        if self.white && matches!(part, Part::Object | Part::ChartFrame) {
             canvas.fill(Color::WHITE);
         }
         for (index, mark) in self.marks.iter().enumerate() {
@@ -174,8 +185,15 @@ struct Builder<'a> {
     fonts: &'a mut Fonts,
     style: TextStyle,
     color: [u8; 4],
+    theme: Option<&'a Theme>,
+    locale: Locale,
+    system: DateSystem,
     em: f64,
+    whole: Rect,
+    /// The place of every series in the automatic colors.
+    colors: Vec<u32>,
     plot: Rect,
+    fields: [Option<axes::Field>; 2],
     axes: [Option<ChartAxes>; 2],
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,
@@ -193,29 +211,56 @@ impl Builder<'_> {
     }
 
     fn mark(&mut self, shape: Shape, rgba: [u8; 4], hit: Option<ChartHit>) -> Result<()> {
-        self.reserve(size_of::<Mark>())?;
+        self.filled(shape, rgba, None, hit, hit.and_then(|hit| hit.point))
+    }
+
+    fn filled(
+        &mut self,
+        shape: Shape,
+        rgba: [u8; 4],
+        gradient: Option<Gradient>,
+        hit: Option<ChartHit>,
+        step: Option<usize>,
+    ) -> Result<()> {
+        let points = match &shape {
+            Shape::Polygon(points) | Shape::Stroke { points, .. } => points.len(),
+            _ => 0,
+        };
+        self.reserve(size_of::<Mark>() + points * size_of::<Point>())?;
         self.marks.push(Mark {
             shape,
             rgba,
+            gradient,
             hit,
-            step: hit.and_then(|hit| hit.point),
+            step,
         });
         Ok(())
     }
 
+    fn stroke(
+        &mut self,
+        points: Vec<Point>,
+        closed: bool,
+        pen: &ink::Pen,
+        hit: Option<ChartHit>,
+        step: Option<usize>,
+    ) -> Result<()> {
+        let shape = Shape::Stroke {
+            points,
+            closed,
+            width: pen.width,
+            dash: pen.dash.clone(),
+        };
+        self.filled(shape, pen.rgba, None, hit, step)
+    }
+
     /// A line or area between two points appears with the later one.
     fn segment(&mut self, shape: Shape, rgba: [u8; 4], series: usize, step: usize) -> Result<()> {
-        self.reserve(size_of::<Mark>())?;
-        self.marks.push(Mark {
-            shape,
-            rgba,
-            hit: Some(ChartHit {
-                series,
-                point: None,
-            }),
-            step: Some(step),
+        let hit = Some(ChartHit {
+            series,
+            point: None,
         });
-        Ok(())
+        self.filled(shape, rgba, None, hit, Some(step))
     }
 }
 
@@ -294,7 +339,27 @@ pub fn layout(
         .min(w / 19.)
         .min(h / 13.);
     let margin = em * 0.85;
+    let theme = model.chart_theme(id)?;
+    let whole = Rect {
+        left: 0.,
+        top: 0.,
+        right: w,
+        bottom: h,
+    };
+    let locale = chart.look.language.as_deref();
     let mut builder = Builder {
+        theme: theme.as_ref(),
+        locale: locale
+            .map_or(Ok(Locale::EnUs), Locale::from_tag)
+            .unwrap_or(Locale::EnUs),
+        system: if chart.look.dates_1904 {
+            DateSystem::Excel1904
+        } else {
+            DateSystem::Excel1900
+        },
+        fields: [None, None],
+        whole,
+        colors: chart.color_indices(),
         chart,
         data: &data,
         fonts,
@@ -313,6 +378,9 @@ pub fn layout(
         marks: Vec::new(),
         remaining: image::MAX_PIXEL_BYTES,
     };
+    let radius = if chart.look.rounded { em * 0.7 } else { 0. };
+    let framed = chart.look.area.line.is_some();
+    builder.panel(whole, &chart.look.area, if framed { radius } else { 0. })?;
     builder.heading_and_legend(round)?;
     let frame_marks = builder.marks.len();
     if round {
@@ -339,6 +407,7 @@ pub fn layout(
         labels,
         marks,
         frame_marks,
+        white: chart.look.area.fill.is_none(),
         layout_bytes: image::MAX_PIXEL_BYTES - remaining,
     })
 }

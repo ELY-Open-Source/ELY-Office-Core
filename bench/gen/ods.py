@@ -74,13 +74,16 @@ fo:background-color="#f6efe2"/></style:style></office:automatic-styles>"""
 def chart(kind, title, labels, values, ranges, version, extended):
     """A chart document with its own data table. `ranges` binds it to cells of the enclosing workbook."""
     categories, data = ranges or ("local-table.$A$2:.$A$%d" % (len(values) + 1), "local-table.$B$2:.$B$%d" % (len(values) + 1))
+    # ODF 1.4 part 3, 19.916.3: only "." names the chart's own table. Without it the enclosing document is meant.
+    source = "" if ranges else ' xlink:href="." xlink:type="simple"'
+
     def plain(*cells):
         return f'<table:table-row>{"".join(cells)}</table:table-row>'
 
     body = "".join(plain(text(label), number(value)) for label, value in zip(labels, values))
     return f"""{root("document-content", version, extended)}<office:automatic-styles>
 <style:style style:name="Axis" style:family="chart"><style:chart-properties chart:display-label="true"/></style:style>
-</office:automatic-styles><office:body><office:chart><chart:chart chart:class="chart:{kind}" svg:width="16cm"
+</office:automatic-styles><office:body><office:chart><chart:chart chart:class="chart:{kind}"{source} svg:width="16cm"
 svg:height="9cm"><chart:title><text:p>{escape(title)}</text:p></chart:title><chart:legend chart:legend-position="bottom"/>
 <chart:plot-area><chart:axis chart:dimension="x" chart:name="primary-x" chart:style-name="Axis">
 <chart:categories table:cell-range-address="{categories}"/></chart:axis>

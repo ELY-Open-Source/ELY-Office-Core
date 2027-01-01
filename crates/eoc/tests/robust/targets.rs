@@ -175,6 +175,37 @@ fn media((package, document): &(Package, Document)) -> Vec<Option<MediaSource>> 
     snapshot.model().order().iter().map(source).collect()
 }
 
+/// Sheets that arrive after an edit leave it in place, and undo gives the file as it was read whole.
+fn early_edit(bytes: &[u8], units: usize) {
+    let (package, whole) = Package::open(bytes).unwrap();
+    let input = package.input();
+    if input.app() != DocumentApp::Table || whole.is_read_only() {
+        return;
+    }
+    let original = observe::content(&whole.snapshot().unwrap());
+    let (package, early) = Package::open_first_bytes(bytes, units).unwrap();
+    let (Ok(expected), Ok(_)) = (edited(input, &whole), edited(input, &early)) else {
+        return;
+    };
+    let Ok((_, early)) = finish(Ok((package, early)), units) else {
+        return;
+    };
+    let after = early.snapshot().unwrap();
+    let (a, b) = (observe::content(&expected), observe::content(&after));
+    assert!(
+        a == b,
+        "an early edit differs: {}",
+        first_difference(&a, &b)
+    );
+    let back = early.undo(after.version()).unwrap();
+    let back = observe::content(&back);
+    assert!(
+        original == back,
+        "undoing an early edit differs: {}",
+        first_difference(&original, &back)
+    );
+}
+
 fn paths(bytes: &[u8], opened: &Opened) {
     let whole = &seen(opened);
     let units = [1, 2, 3, 7][digest(bytes) as usize % 4];
@@ -190,6 +221,9 @@ fn paths(bytes: &[u8], opened: &Opened) {
         whole,
         &session(|s| s.open_first_bytes(bytes, units), units),
     );
+    if whole.is_ok() {
+        early_edit(bytes, units);
+    }
     let other = ranges::on_engine(bytes).map(|content| (content, true));
     same("the engine read", whole, &other);
     let Some((_scratch, file)) = Scratch::new(bytes) else {
@@ -502,6 +536,16 @@ fn sealed_document(case: &Case) -> Verdict {
     );
     let wrong = Package::open_bytes(&case.bytes, Some(b"test-only-other"), None);
     assert!(wrong.is_err());
+    for (given, expected) in [
+        (Some(PASSWORD.as_bytes()), Ok(())),
+        (
+            Some(&b"test-only-other"[..]),
+            Err(FileError::InvalidCredential),
+        ),
+        (None, Err(FileError::CredentialRequired)),
+    ] {
+        assert_eq!(package.check_credential(given), expected);
+    }
     finish_document(case, &package, &document)
 }
 
@@ -803,10 +847,14 @@ fn number_format(case: &Case) -> Verdict {
     use eoc::model::{
         CalculatedValue::{Boolean, Number, Text},
         DateSystem,
-        format::{Locale, NumberFormat, display, parse_number},
+        format::{Culture, Locale, NumberFormat, display, parse_number, text_number},
     };
     let text = utf8(case);
     let mut out = String::new();
+    if let Some(value) = text_number(&text, Culture::default()) {
+        assert!(value.is_finite());
+        out.push_str(&value.to_string());
+    }
     if let Ok(value) = parse_number(&text, Locale::default()) {
         assert!(value.is_finite());
         out.push_str(&value.to_string());

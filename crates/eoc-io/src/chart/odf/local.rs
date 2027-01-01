@@ -1,18 +1,22 @@
 //! ODF 1.2 Part 1 §19.910.3 and ODF 1.3/1.4 Part 3 §19.916.3 identify the local data source.
+mod restyle;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use eoc_model::{
-    Cell, CellAddress, CellRange, Chart, ChartKind, Document, Model, Object, ObjectId, Snapshot,
-    Table,
+    Cell, CellAddress, CellRange, Chart, ChartKind, DiagnosticKind, Document, Location, Model,
+    Object, ObjectId, Snapshot, Table,
 };
 use roxmltree::Node;
 
 use super::cache::{COLUMN_REPEAT, ROW_REPEAT, cells};
+use super::look::styles;
+use super::plain::plain;
 use super::{CHART, Plot, read, required, single, write as encode};
-use crate::chart::{parse_reference, reference};
+use crate::chart::{Notes, parse_reference, reference};
 use crate::odf::{OFFICE, TABLE, TEXT, XLINK, paragraph, read_text, set_text, sheet};
 use crate::sheet::{COLUMNS, ROWS, region};
 use crate::xml::{Edits, escape, parse};
@@ -59,9 +63,9 @@ impl<'a, 'i> Source<'a, 'i> {
         })
     }
 
-    fn bind(&self, sheet: ObjectId, table: &Table) -> Result<Chart> {
+    fn bind(&self, sheet: ObjectId, table: &Table, notes: &Notes) -> Result<Chart> {
         let sheets = [(sheet, self.name)];
-        let mut chart = read::read_source(self.chart.document(), &sheets, false)?;
+        let mut chart = read::read_source(self.chart.document(), &sheets, false, notes)?;
         let labels = self
             .plot
             .attribute((CHART, "data-source-has-labels"))
@@ -297,7 +301,8 @@ fn read_table(node: Node<'_, '_>) -> Result<Table> {
     Ok(table)
 }
 
-pub(crate) fn open(xml: &str) -> Result<(Document, ObjectId)> {
+/// With the name of its part, the document reports the places that lack some settings.
+pub(crate) fn open(xml: &str, part: Option<&str>, notes: &Notes) -> Result<(Document, ObjectId)> {
     let tree = parse(xml)?;
     let source = Source::new(tree.root_element())?;
     let mut model = Model::default();
@@ -305,8 +310,19 @@ pub(crate) fn open(xml: &str) -> Result<(Document, ObjectId)> {
     let Object::Table(table) = model.object(sheet)? else {
         return Err(Error::InvalidPackage);
     };
-    let chart = source.bind(sheet, table)?;
+    let chart = source.bind(sheet, table, notes)?;
     let id = model.insert(Object::Chart(chart))?;
+    if let Some(part) = part {
+        let part: Arc<str> = part.into();
+        for bytes in notes.visible() {
+            let place = Location::Source {
+                part: part.clone(),
+                bytes,
+                object: Some(id),
+            };
+            model.report(DiagnosticKind::UnknownLayoutOption, place)?;
+        }
+    }
     let document = Document::new(model)?;
     document.snapshot()?.chart_data(id)?;
     Ok((document, id))
@@ -507,21 +523,22 @@ fn insert_first(parent: Node<'_, '_>, xml: String, edits: &mut Edits) -> Result<
     }
 }
 
-fn title_xml(value: &str) -> Result<String> {
+fn title_xml(value: &str, style: &str) -> Result<String> {
     let p = paragraph(value)?;
     Ok(format!(
-        r#"<chart:title xmlns:chart="{CHART}">{p}</chart:title>"#
+        r#"<chart:title xmlns:chart="{CHART}"{style}>{p}</chart:title>"#
     ))
 }
 
-fn title(node: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> Result<()> {
+/// `style` names the formatting of a title that is not there yet.
+fn title(node: Node<'_, '_>, [old, new]: [&str; 2], style: &str, edits: &mut Edits) -> Result<()> {
     if old == new {
         return Ok(());
     }
     if let Some(title) = single(node, CHART, "title")? {
         return set_text(required(title, TEXT, "p")?, new, edits);
     }
-    insert_first(node, title_xml(new)?, edits)
+    insert_first(node, title_xml(new, style)?, edits)
 }
 
 fn remove_simple(node: Node<'_, '_>, namespace: &str, key: &str, edits: &mut Edits) -> Result<()> {
@@ -584,12 +601,27 @@ fn set_kind(node: Node<'_, '_>, kind: ChartKind, edits: &mut Edits) -> Result<()
     attributes(node, CHART, &[("class", Some(&name))], edits)
 }
 
+/// A legend whose settings are all known goes as a whole.
+fn remove_legend(node: Node<'_, '_>, old: &Chart, edits: &mut Edits) -> Result<()> {
+    if old.look.legend == Default::default() {
+        return remove_simple(node, CHART, "legend-position", edits);
+    }
+    let known = |a: roxmltree::Attribute<'_, '_>| {
+        a.namespace() == Some(CHART) && matches!(a.name(), "legend-position" | "style-name")
+    };
+    if !node.attributes().all(known) || node.first_element_child().is_some() {
+        return Err(Error::Unrepresentable);
+    }
+    edits.replace(node.range(), String::new());
+    Ok(())
+}
+
 impl Source<'_, '_> {
     fn patch_axes(
         &self,
         sheet: ObjectId,
-        old: &Chart,
-        chart: &Chart,
+        (old, chart): (&Chart, &Chart),
+        names: &encode::Names<'_>,
         edits: &mut Edits,
     ) -> Result<()> {
         let before = Plot::from_chart(old, self.version, Error::Unsupported)?;
@@ -612,6 +644,8 @@ impl Source<'_, '_> {
             let count = &mut counts[usize::from(!x)];
             let index = *count;
             *count += 1;
+            let key = format!("T{}{}", if x { "X" } else { "Y" }, ["", "2"][index.min(1)]);
+            let style = names.style(&key);
             let (a, b) = if index == 0 {
                 (&old.primary, &chart.primary)
             } else {
@@ -633,7 +667,7 @@ impl Source<'_, '_> {
                     && !new_x.title.is_empty()
                     && let Some(range) = next
                 {
-                    let mut xml = title_xml(&new_x.title)?;
+                    let mut xml = title_xml(&new_x.title, &style)?;
                     xml.push_str(&reference_xml(
                         "categories",
                         &encode::address(range, &sheets)?,
@@ -641,12 +675,12 @@ impl Source<'_, '_> {
                     edits.append(node, xml)?;
                     continue;
                 }
-                title(node, &old_x.title, &new_x.title, edits)?;
+                title(node, [&old_x.title, &new_x.title], &style, edits)?;
                 if categories(&before) != next {
                     reference_node(node, "categories", &sheets, next, edits)?;
                 }
             } else {
-                title(node, &old_y.title, &new_y.title, edits)?;
+                title(node, [&old_y.title, &new_y.title], &style, edits)?;
             }
         }
         Ok(())
@@ -655,8 +689,7 @@ impl Source<'_, '_> {
     fn patch_series(
         &self,
         sheet: ObjectId,
-        old: &Chart,
-        chart: &Chart,
+        (old, chart): (&Chart, &Chart),
         edits: &mut Edits,
     ) -> Result<()> {
         let sheets = [(sheet, self.name)];
@@ -709,14 +742,19 @@ impl Source<'_, '_> {
     fn patch_chart(
         &self,
         sheet: ObjectId,
-        old: &Chart,
-        chart: &Chart,
+        (old, chart): (&Chart, &Chart),
+        names: &encode::Names<'_>,
         edits: &mut Edits,
     ) -> Result<()> {
         if old.series.len() != chart.series.len() {
             return Err(Error::Unrepresentable);
         }
-        title(self.chart, &old.title, &chart.title, edits)?;
+        title(
+            self.chart,
+            [&old.title, &chart.title],
+            &names.style("T"),
+            edits,
+        )?;
         if old.legend != chart.legend {
             match (
                 single(self.chart, CHART, "legend")?,
@@ -730,16 +768,17 @@ impl Source<'_, '_> {
                     edits.replace(
                         at..at,
                         format!(
-                            r#"<chart:legend xmlns:chart="{CHART}" chart:legend-position="{pos}"/>"#
+                            r#"<chart:legend xmlns:chart="{CHART}" chart:legend-position="{pos}"{}/>"#,
+                            names.style("L")
                         ),
                     );
                 }
-                (Some(node), None) => remove_simple(node, CHART, "legend-position", edits)?,
+                (Some(node), None) => remove_legend(node, old, edits)?,
                 _ => return Err(Error::InvalidXml),
             }
         }
-        self.patch_axes(sheet, old, chart, edits)?;
-        self.patch_series(sheet, old, chart, edits)
+        self.patch_axes(sheet, (old, chart), names, edits)?;
+        self.patch_series(sheet, (old, chart), edits)
     }
 }
 
@@ -769,10 +808,27 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     let tree = parse(original)?;
     let source = Source::new(tree.root_element())?;
     let old_table = read_table(source.table)?;
-    let old = source.bind(sheet, &old_table)?;
-    let mut expected = chart.clone();
+    let old = source.bind(sheet, &old_table, &Notes::default())?;
+    let mut expected = if *chart == old {
+        chart.clone()
+    } else {
+        plain(chart, None)
+    };
     let mut edits = Edits::default();
-    source.patch_chart(sheet, &old, chart, &mut edits)?;
+    let mut fresh = BTreeMap::new();
+    if expected != old && expected.series.len() == old.series.len() {
+        let before = Plot::from_chart(&old, source.version, Error::Unsupported)?;
+        let after = Plot::from_chart(&expected, source.version, Error::Unrepresentable)?;
+        fresh = source.restyle(
+            &expected,
+            before.horizontal,
+            &styles(&old, &before, source.version)?,
+            &styles(&expected, &after, source.version)?,
+            &mut edits,
+        )?;
+        source.patch_parts(&old, &expected, before.horizontal, &fresh, &mut edits)?;
+    }
+    source.patch_chart(sheet, (&old, &expected), &encode::Names(&fresh), &mut edits)?;
     for ((series, prior), column) in expected.series.iter_mut().zip(&old.series).zip(data.series) {
         if series.name_cell.is_some() {
             if series.name != prior.name && series.name != column.name {
@@ -790,7 +846,7 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     let tree = parse(&output)?;
     let updated = Source::new(tree.root_element())?;
     let saved = read_table(updated.table)?;
-    if &saved != table || updated.bind(sheet, &saved)? != expected {
+    if &saved != table || updated.bind(sheet, &saved, &Notes::default())? != expected {
         return Err(Error::Unrepresentable);
     }
     Ok(output)

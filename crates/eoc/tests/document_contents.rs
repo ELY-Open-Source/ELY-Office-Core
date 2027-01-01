@@ -7,8 +7,8 @@ use eoc::doc::{
     reference_index, refresh_fields,
 };
 use eoc::model::{
-    BodyField, DocumentId, FieldCode, Object, ObjectId, ParagraphFormat, ParagraphProperties,
-    ReferenceKind, Snapshot, TextReference,
+    BodyField, Capability, DiagnosticKind, Document, DocumentId, FieldCode, ModelError, Object,
+    ObjectId, ParagraphFormat, ParagraphProperties, ReferenceKind, Snapshot, TextReference,
 };
 use eoc::text::{Fonts, TextStyle};
 use eoc::{Conformance, EditTarget, FileError, FileFormat, OdfVersion, SaveTarget, Session};
@@ -110,9 +110,9 @@ fn docx(class: Conformance, end: End) -> Result<Vec<u8>> {
     ))
 }
 
-fn odt(version: OdfVersion) -> Result<Vec<u8>> {
-    let mut body = String::from(
-        r#"<text:table-of-content text:name="C" text:protected="true"><text:table-of-content-source text:outline-level="2"><text:index-title-template>T</text:index-title-template></text:table-of-content-source><text:index-body><text:index-title text:name="H"><text:p>T</text:p></text:index-title>"#,
+fn odt(version: OdfVersion, protected: bool) -> Result<Vec<u8>> {
+    let mut body = format!(
+        r#"<text:table-of-content text:name="C" text:protected="{protected}"><text:table-of-content-source text:outline-level="2"><text:index-title-template>T</text:index-title-template></text:table-of-content-source><text:index-body><text:index-title text:name="H"><text:p>T</text:p></text:index-title>"#,
     );
     for (index, title) in HEADINGS.iter().enumerate() {
         body.push_str(&format!(
@@ -322,15 +322,140 @@ fn a_field_across_word_paragraphs_updates_grows_shrinks_and_keeps_both_ends() ->
 #[test]
 fn an_open_document_contents_list_reads_as_entries_and_updates_in_its_index_body() -> Result<()> {
     for version in [OdfVersion::V1_2, OdfVersion::V1_3, OdfVersion::V1_4] {
-        let source = odt(version)?;
-        for bytes in exercise(&source)? {
-            let xml = part(&bytes, "content.xml");
-            assert_eq!(xml.matches("<text:table-of-content ").count(), 1);
-            assert!(xml.contains(r#"<text:index-title text:name="H"><text:p>T</text:p>"#));
-            let body = xml.split_once("</text:index-title>").unwrap().1;
-            let (body, rest) = body.split_once("</text:index-body>").unwrap();
-            assert!(body.contains("<text:p") && !rest.contains("<text:tab/>"));
+        for protected in [false, true] {
+            for bytes in exercise(&odt(version, protected)?)? {
+                let xml = part(&bytes, "content.xml");
+                assert_eq!(xml.matches("<text:table-of-content ").count(), 1);
+                assert!(xml.contains(&format!(r#"text:protected="{protected}""#)));
+                assert!(xml.contains(r#"<text:index-title text:name="H"><text:p>T</text:p>"#));
+                let body = xml.split_once("</text:index-title>").unwrap().1;
+                let (body, rest) = body.split_once("</text:index-body>").unwrap();
+                assert!(body.contains("<text:p") && !rest.contains("<text:tab/>"));
+            }
         }
+    }
+    Ok(())
+}
+
+fn refuses_typing(doc: &Document, snapshot: &Snapshot) -> Result<()> {
+    let model = snapshot.model();
+    for id in model.contents_paragraphs(contents(snapshot).paragraph)? {
+        assert_eq!(model.capability(id)?, Capability::ReadOnly);
+        let refused = Some(ModelError::Restricted {
+            object: Some(id),
+            level: Capability::ReadOnly,
+            reason: DiagnosticKind::ProtectedRegion,
+        });
+        let typed = doc.edit(snapshot.version(), |tx| {
+            tx.replace_utf8(EditTarget::Object(id), &[(0..0, "1")])
+        });
+        assert_eq!(typed.err(), refused);
+        let replaced = doc.edit(snapshot.version(), |tx| {
+            tx.replace(id, Object::Paragraph("1".into()))
+        });
+        assert_eq!(replaced.err(), refused);
+        let removed = doc.edit(snapshot.version(), |tx| tx.remove(id).map(drop));
+        assert_eq!(removed.err(), refused);
+    }
+    Ok(())
+}
+
+#[test]
+fn updates_write_the_entries_of_a_protected_list_but_typing_does_not() -> Result<()> {
+    let stored = ["AB\t9", "形式\t9", "CD\t9", "形势\t9"];
+    let current = ["AB\t2", "形式\t3", "CD\t4", "形势\t5"];
+    for version in [OdfVersion::V1_2, OdfVersion::V1_3, OdfVersion::V1_4] {
+        let mut session = Session::default();
+        let key = session.open_bytes(&odt(version, true)?)?;
+        let doc = session.document(key)?;
+        let mut fonts = fonts(&session, key);
+        let base = doc.snapshot()?;
+        refuses_typing(doc, &base)?;
+        let print = PrintOptions {
+            update_fields: true,
+            ..options()
+        };
+        let (printed, _) = paginate_for_print(&base, &mut fonts, &print).unwrap();
+        assert_eq!(rows(&printed), current);
+        assert_eq!(rows(&doc.snapshot()?), stored);
+
+        let command = FieldCommand::ContentsPages(contents(&base));
+        let numbered = refresh_fields(doc, &base, &mut fonts, &options(), command).unwrap();
+        assert_eq!(rows(&numbered), current);
+        refuses_typing(doc, &numbered)?;
+        let back = doc.undo(numbered.version())?;
+        assert_eq!(rows(&back), stored);
+        refuses_typing(doc, &back)?;
+        let again = doc.redo(back.version())?;
+        assert_eq!(rows(&again), current);
+
+        let place = heading(&again, "形式") + 2;
+        let added = doc.edit(again.version(), |tx| {
+            let id = tx.insert(Object::Paragraph("EF".into()))?;
+            tx.move_to(id, place)?;
+            tx.set_paragraph_format(
+                id,
+                ParagraphFormat {
+                    heading_level: NonZeroU32::new(1),
+                    ..ParagraphFormat::default()
+                },
+            )
+        })?;
+        let command = FieldCommand::RebuildContents(contents(&added));
+        let grown = refresh_fields(doc, &added, &mut fonts, &options(), command).unwrap();
+        assert_eq!(
+            rows(&grown),
+            ["AB\t2", "形式\t3", "EF\t3", "CD\t4", "形势\t5"]
+        );
+        refuses_typing(doc, &grown)?;
+    }
+    Ok(())
+}
+
+fn in_protected_section(bytes: &[u8]) -> Vec<u8> {
+    rewrite(bytes, "content.xml", |xml| {
+        xml.replace(
+            "<text:table-of-content ",
+            r#"<text:section text:name="S" text:protected="true"><text:table-of-content "#,
+        )
+        .replace(
+            "</text:table-of-content>",
+            "</text:table-of-content></text:section>",
+        )
+    })
+}
+
+#[test]
+fn a_contents_list_in_a_protected_section_stays_as_stored_in_updates_and_print() -> Result<()> {
+    let stored = ["AB\t9", "形式\t9", "CD\t9", "形势\t9"];
+    for version in [OdfVersion::V1_2, OdfVersion::V1_3, OdfVersion::V1_4] {
+        let mut session = Session::default();
+        let key = session.open_bytes(&in_protected_section(&odt(version, false)?))?;
+        let doc = session.document(key)?;
+        let mut fonts = fonts(&session, key);
+        let base = doc.snapshot()?;
+        let list = contents(&base);
+        for command in [
+            FieldCommand::ContentsPages(list),
+            FieldCommand::RebuildContents(list),
+        ] {
+            let same = refresh_fields(doc, &base, &mut fonts, &options(), command).unwrap();
+            assert_eq!(same.version(), base.version());
+        }
+        let options = PrintOptions {
+            update_fields: true,
+            ..options()
+        };
+        let (printed, pages) = paginate_for_print(&base, &mut fonts, &options).unwrap();
+        assert_eq!(pages.len(), 5);
+        assert_eq!(rows(&printed), stored);
+        let text = base.model().order()[heading(&base, "CD") + 1];
+        let edited = doc.edit(base.version(), |tx| {
+            tx.replace(text, Object::Paragraph("3".into()))
+        })?;
+        let (bytes, saved) = reopen(&session, &edited)?;
+        assert_eq!(saved, stored);
+        assert!(part(&bytes, "content.xml").contains(r#"text:protected="true""#));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eoc_model::{Document, DocumentId, ModelError, ObjectId, Snapshot};
 use roxmltree::Node;
 
-use super::{odf::local, ooxml, read_embedded, write_embedded};
+use super::{Embedding, Notes, embedded::Host, odf::local, ooxml, open_embedded, write_embedded};
 use crate::odf::{self, CONTENT, DRAW, TEXT, XLINK, embedded::Subdocuments};
 use crate::opc::{self, Opc};
 use crate::{DocumentApp, Error, Package, Parts, Result, encryption, word, xml};
@@ -199,11 +199,20 @@ impl Package {
         let path = &anchor.path;
         let xml = self.parts.text(path)?;
         let (workbook, document, id) = if self.parts.contains(odf::MIME) {
-            let (document, id) = local::open(xml)?;
+            let (document, id) = local::open(xml, Some(path), &Notes::default())?;
             (None, document, id)
         } else {
             let (path, relation) = workbook(&self.parts, path)?;
-            let (package, document, id) = read_embedded(xml, self.parts.bytes(&path)?, &relation)?;
+            let source = Embedding {
+                chart: xml,
+                relation: &relation,
+                notes: &Notes::default(),
+                host: Some(Host {
+                    part: &anchor.path,
+                    theme: self.base.model().theme(),
+                }),
+            };
+            let (package, document, id) = open_embedded(self.parts.bytes(&path)?, source)?;
             (
                 Some(Box::new(Workbook {
                     path,

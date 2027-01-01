@@ -9,6 +9,7 @@ use eoc::desk::{
     ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, Revision, SearchFor,
     Selected, SlideInfo, Update, ViewReport,
 };
+use eoc::doc::ReviewView;
 use eoc::model::{
     AlignTo, Alignment, BLOCK_ROWS, CalculatedValue, CalculationState, Capability, CellAddress,
     CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId, CommentReply, CommentTarget,
@@ -520,6 +521,7 @@ choices! {
         0 => Calculated, 1 => FileCache, 2 => Stale, 3 => Computing, 4 => Uncomputed, 5 => Failed
     }
     Capability { 0 => Editable, 1 => Preserve, 2 => ReadOnly, 3 => Reject }
+    ReviewView { 0 => Original, 1 => Final, 2 => Markup }
     Edit {
         0 => Text { target: target, bytes: bytes, value: value },
         1 => Style { target: target, style: style }
@@ -624,7 +626,8 @@ choices! {
         27 => ShowSheet { 0: sheet },
         28 => ShowSlide { 0: slide },
         29 => SetDate { 0: date },
-        30 => SelectPoint { point: point, mode: mode }
+        30 => SelectPoint { point: point, mode: mode },
+        31 => SetReview { 0: review }
     }
     Action {
         0 => Undo, 1 => Redo, 2 => Copy, 3 => Cut, 4 => Paste, 5 => DeleteBackward,

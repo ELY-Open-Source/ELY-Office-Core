@@ -144,6 +144,16 @@ impl Change<'_> {
             self.check_merges(table(model, to.table)?, to.table)?;
         }
         let groups = self.transfer_groups(model, plans)?;
+        if let Self::Rows { range, order } = self {
+            let target = pending(model, plans, range.table)?;
+            super::rows::reorder(source, target, range, order)?;
+            for (id, regions) in groups {
+                pending(model, plans, id)?
+                    .set_formula_regions(regions)
+                    .map_err(error)?;
+            }
+            return Ok(());
+        }
         for region in [(!copy && from != to).then_some(from), Some(to)]
             .into_iter()
             .flatten()

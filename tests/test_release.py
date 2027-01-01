@@ -1,11 +1,14 @@
 import io
 import json
 import re
+import stat
 import subprocess
 import sys
 import tarfile
 import tomllib
 import unittest
+import warnings
+import zipfile
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -170,6 +173,62 @@ class Archive(unittest.TestCase):
         (root / "bin/eoc-worker").unlink()
         with self.assertRaises(ValueError):
             self.extract(self.pack(root, 1_800_000_000, "h"), "i")
+
+    def crafted(self, suffix, name, kind=stat.S_IFREG, *, twice=False):
+        """An archive with one good file followed by one crafted member."""
+        path = self.folder / f"crafted{suffix}"
+        path.unlink(missing_ok=True)
+        members = [("eoc-1/good", stat.S_IFREG), *[(name, kind)] * (2 if twice else 1)]
+        if suffix == ".zip":
+            with zipfile.ZipFile(path, "w") as archive:
+                for name, kind in members:
+                    item = zipfile.ZipInfo("x")
+                    item.filename, item.external_attr = name, (kind | 0o644) << 16
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        archive.writestr(item, b"")
+            return path
+        types = {stat.S_IFREG: tarfile.REGTYPE, stat.S_IFDIR: tarfile.DIRTYPE, stat.S_IFLNK: tarfile.SYMTYPE,
+                 stat.S_IFIFO: tarfile.FIFOTYPE, "hard link": tarfile.LNKTYPE}
+        with tarfile.open(path, "w:gz") as archive:
+            for name, kind in members:
+                item = tarfile.TarInfo(name)
+                item.type, item.linkname = types[kind], "eoc-1/good" if kind in (stat.S_IFLNK, "hard link") else ""
+                archive.addfile(item)
+        return path
+
+    def assert_refused(self, reason, archive):
+        work = self.folder / "refused"
+        work.mkdir(exist_ok=True)
+        with self.assertRaisesRegex(ValueError, reason):
+            package.extract(archive, work)
+        self.assertEqual(list(work.iterdir()), [])
+        self.assertFalse((self.folder / "outside").exists())
+
+    def test_names_that_leave_the_folder_are_refused_before_anything_is_written(self):
+        for suffix in (".zip", ".tar.gz"):
+            for name in ("../outside", "eoc-1/../../outside", "eoc-1/..", "/outside", "//host/outside", ".",
+                         "C:/outside", "C:outside", "..\\outside", "eoc-1\\file", "eoc-1/file:stream"):
+                with self.subTest(suffix=suffix, name=name):
+                    self.assert_refused("name", self.crafted(suffix, name))
+
+    def test_links_and_special_files_are_refused_before_anything_is_written(self):
+        for suffix, kinds in ((".zip", (stat.S_IFLNK, stat.S_IFIFO)), (".tar.gz", (stat.S_IFLNK, "hard link", stat.S_IFIFO))):
+            for kind in kinds:
+                with self.subTest(suffix=suffix, kind=kind):
+                    self.assert_refused("kind", self.crafted(suffix, "eoc-1/item", kind))
+
+    def test_a_file_listed_twice_is_refused_and_folders_are_accepted(self):
+        for suffix in (".zip", ".tar.gz"):
+            with self.subTest(suffix=suffix):
+                self.assert_refused("twice", self.crafted(suffix, "eoc-1/item", twice=True))
+                archive = self.crafted(suffix, "eoc-1/empty/", stat.S_IFDIR)
+                # The folder passes, and the missing list of digests is what stops this archive.
+                work = self.folder / f"folder{suffix}"
+                work.mkdir()
+                with self.assertRaises(FileNotFoundError):
+                    package.extract(archive, work)
+                self.assertEqual([path.name for path in (work / "eoc-1").iterdir()], ["good"])
 
     def test_the_shipped_sources_form_a_workspace_without_tests(self):
         package.copy_sources(self.folder)

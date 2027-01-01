@@ -47,8 +47,29 @@ impl Model {
             .or_else(|| self.word_settings().default_format.language.as_deref())
     }
 
+    /// The text defaults that every style of the document inherits, apart from the document language.
+    pub fn default_format(&self) -> &Format {
+        self.document_format
+            .as_deref()
+            .unwrap_or(&self.word_settings().default_format)
+    }
+
+    /// Set the text defaults of a source without Word settings. Its language is the document language.
+    pub fn set_document_format(&mut self, format: Option<Format>) -> Result<(), ModelError> {
+        if format.as_ref().is_some_and(|f| {
+            f.language.is_some()
+                || f.font_family
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty())
+        }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.document_format = format.map(Arc::new);
+        Ok(())
+    }
+
     pub(crate) fn default_text_format(&self) -> Format {
-        let mut format = self.word_settings().default_format.clone();
+        let mut format = self.default_format().clone();
         if let Some(tag) = &self.document_language {
             format.language = Some(tag.to_string());
         }

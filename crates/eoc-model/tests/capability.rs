@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use eoc_model::{
     CalculatedValue, Capability, Cell, CellAddress, CellRange, Chart, ChartKind, DiagnosticAction,
-    DiagnosticKind, Document, Drawing, Format, Location, Model, ModelError, Object, ObjectId,
-    Series, Shape, Style, Table,
+    DiagnosticKind, Document, Drawing, EditTarget, Format, Location, Model, ModelError, Object,
+    ObjectId, ParagraphProperties, Series, Shape, Style, Table,
 };
 
 fn drawing(shape: Shape) -> Object {
@@ -603,5 +603,81 @@ fn loading_allows_text_updates_but_keeps_geometry_formats_and_spans_fixed() -> R
         tx.replace(title, Object::Drawing(moved))?;
         tx.replace(table, Object::Table(wider))
     })?;
+    Ok(())
+}
+
+#[test]
+fn only_an_update_passes_the_lock_on_generated_text() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    let first = model.insert(paragraph("1"))?;
+    let last = model.insert(paragraph("2"))?;
+    let locked = model.insert(paragraph("3"))?;
+    let entry = || ParagraphProperties {
+        continues_contents: true,
+        ..ParagraphProperties::default()
+    };
+    model.set_paragraph_properties(last, entry())?;
+    assert_eq!(
+        model.report_generated(Location::Document).err(),
+        Some(ModelError::InvalidLocation)
+    );
+    for id in [first, last] {
+        model.report_generated(Location::Object(id))?;
+    }
+    model.report(DiagnosticKind::ProtectedRegion, Location::Object(locked))?;
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let refused = |id| {
+        Some(ModelError::Restricted {
+            object: Some(id),
+            level: Capability::ReadOnly,
+            reason: DiagnosticKind::ProtectedRegion,
+        })
+    };
+    let typed = |version, id| {
+        doc.edit(version, |tx| {
+            tx.replace_utf8(EditTarget::Object(id), &[(0..0, "0")])
+        })
+        .err()
+    };
+    let update = |tx: &mut eoc_model::Transaction<'_>, new: &mut Option<ObjectId>| {
+        tx.replace_utf8(EditTarget::Object(first), &[(0..1, "4")])?;
+        let id = tx.insert(paragraph("5"))?;
+        tx.move_to(id, 1)?;
+        tx.set_paragraph_properties(id, entry())?;
+        *new = Some(id);
+        Ok(())
+    };
+    for id in [first, last, locked] {
+        assert_eq!(base.model().capability(id)?, Capability::ReadOnly);
+        assert_eq!(typed(base.version(), id), refused(id));
+    }
+    let denied = doc.edit_generated(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(locked), &[(0..0, "0")])
+    });
+    assert_eq!(denied.err(), refused(locked));
+    assert_eq!(doc.snapshot()?.version(), base.version());
+
+    let mut new = None;
+    assert!(base.preview_edit(|tx| update(tx, &mut new)).is_err());
+    let preview = base.preview_generated(|tx| update(tx, &mut new))?;
+    assert_eq!(preview.model().object(first)?, &paragraph("4"));
+    assert_eq!(base.model().object(first)?, &paragraph("1"));
+
+    let next = doc.edit_generated(base.version(), |tx| update(tx, &mut new))?;
+    let new = new.ok_or(ModelError::InvalidLocation)?;
+    assert_eq!(next.model().order(), [first, new, last, locked]);
+    for id in [first, new, last, locked] {
+        assert_eq!(typed(next.version(), id), refused(id));
+    }
+    let back = doc.undo(next.version())?;
+    assert_eq!(back.model().object(first)?, &paragraph("1"));
+    assert_eq!(typed(back.version(), first), refused(first));
+    let again = doc.redo(back.version())?;
+    assert_eq!(again.model().object(first)?, &paragraph("4"));
+    assert_eq!(typed(again.version(), new), refused(new));
+    let shorter = doc.edit_generated(again.version(), |tx| tx.remove(new).map(drop))?;
+    assert_eq!(shorter.model().order(), [first, last, locked]);
+    assert_eq!(typed(shorter.version(), last), refused(last));
     Ok(())
 }

@@ -3,12 +3,13 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellValue as Input, Document, Object, ObjectId,
-    Snapshot, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    CalculatedValue as Value, CellAddress, CellRange, CellValue as Input, Document, Object,
+    ObjectId, Snapshot, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc_table::calculation::{Calculator, Command, Report};
 use eoc_table::edit::set_value;
 use eoc_table::eval::Context;
+use eoc_table::remap::{SortKey, sort_confirmed};
 use eoc_table::workbook::{add_sheet, new_workbook, rename_sheet};
 
 const FULL: u32 = 1_000_000;
@@ -258,13 +259,68 @@ fn check(rows: u32) {
     assert_eq!(compared, formulas);
 }
 
+fn check_sort(rows: u32) {
+    let book = Book::new(rows);
+    let mut calc = Calculator::default();
+    let base = book.expected(1.);
+    drop(book.run(&mut calc, Command::Rebuild));
+
+    // Group up, price down, then record number, as PRD 12.3 orders the table.
+    let before = book.doc.snapshot().unwrap();
+    let keys = [(1, false), (3, true), (0, false)]
+        .map(|(column, descending)| SortKey { column, descending });
+    let area = CellRange {
+        table: book.data,
+        first_row: 1,
+        first_column: 0,
+        row_count: rows,
+        column_count: 8,
+    };
+    let sorted = timed("sort", || {
+        sort_confirmed(&book.doc, &before, area, &keys).unwrap()
+    });
+    let mut records = book.order.clone();
+    records.sort_unstable_by_key(|&i| (i % 100, std::cmp::Reverse(i % 997), i));
+    let cells = |state: &Snapshot| {
+        let Ok(Object::Table(sheet)) = state.model().object(book.data) else {
+            panic!("the data sheet is a table")
+        };
+        sheet.clone()
+    };
+    let (old, new) = (cells(&before), cells(&sorted));
+    for (row, &i) in (1..).zip(&records) {
+        assert_eq!(new.value(row, 0), Input::Number(f64::from(i)));
+        assert_eq!(new.formula(row, 6), old.formula(row, 6));
+        assert_eq!(new.formula(row, 7), old.formula(row, 7));
+    }
+    let after = timed("sorted", || book.run(&mut calc, Command::Edit));
+    assert_eq!(book.found(&after.snapshot), base);
+    for (row, &i) in (1..).zip(&records).step_by(97) {
+        let shown = after.snapshot.confirmed_result(at(book.data, row, 6));
+        assert_eq!(shown, Some(&Value::Number(amount(i))));
+    }
+    let undone = timed("undo", || book.doc.undo(after.snapshot.version()).unwrap());
+    assert_eq!(cells(&undone), old);
+}
+
 #[test]
 fn edits_recalculate_only_their_dependents_in_a_table_of_filled_formulas() {
     check(3_000);
 }
 
 #[test]
+fn a_sorted_table_keeps_its_formulas_and_totals_and_can_be_undone() {
+    check_sort(3_000);
+}
+
+#[test]
 #[ignore = "full size, run in a release build"]
 fn a_million_rows_give_the_published_totals() {
     check(FULL);
+}
+
+#[test]
+#[ignore = "full size, run in a release build"]
+fn a_million_rows_sort_in_the_published_order() {
+    check_sort(FULL);
 }

@@ -263,6 +263,7 @@ impl Desk {
         let Some(viewport) = drawn.filter(|old| seat.view.viewport() == Some(*old)) else {
             return Ok(None);
         };
+        self.turn_to(number)?;
         let (snapshot, composed) = self.seen_by(session, number, current)?;
         let new = self.marks(&snapshot, number, composed.as_ref(), &|| false)?;
         let seat = self.views.get(&number).ok_or(Cause::MissingView)?;

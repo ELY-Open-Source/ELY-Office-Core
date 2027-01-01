@@ -43,6 +43,7 @@ impl Snapshot {
         let (before, after) = (base.model(), self.model());
         if before.word_settings != after.word_settings
             || before.document_language != after.document_language
+            || before.document_format != after.document_format
         {
             return Ok(None);
         }

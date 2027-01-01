@@ -115,6 +115,10 @@ fn a_formula_point_leaves_other_inputs_and_the_chart_editable() -> Result<(), Mo
             name: "形式".into(),
             categories: Some(vec![Some("5".into()), Some("2".into())]),
             values: vec![Some(7.), Some(8.)],
+            category_numbers: None,
+            value_format: None,
+            category_format: None,
+            hidden: Vec::new(),
         }]
     );
     let title = renamed(&current, id)?;

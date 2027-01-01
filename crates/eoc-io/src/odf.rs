@@ -9,7 +9,7 @@ pub(crate) mod slides;
 mod tests;
 mod text;
 pub(super) use fonts::{embedded_families, embedded_fonts};
-pub(crate) use text::{paragraph, read as read_text, set as set_text};
+pub(crate) use text::{FO, paragraph, read as read_text, set as set_text};
 mod verify;
 mod word;
 pub(crate) use word::{protected as section_protected, runs};
@@ -497,7 +497,14 @@ pub(super) fn read_range(
     let mut total = 0;
     let mut masters = BTreeSet::new();
     let has_styles = parts.contains(STYLES);
-    let mut needs_styles = app == DocumentApp::Table && has_styles;
+    let declares = |name: &[u8]| {
+        parts.peek(STYLES, |bytes| {
+            bytes.windows(name.len()).any(|part| part == name)
+        })
+    };
+    // A default style applies to paragraphs that name no style.
+    let mut needs_styles = has_styles
+        && (app == DocumentApp::Table || app == DocumentApp::Doc && declares(b"default-style")?);
     let mut opening = app == DocumentApp::Doc && has_styles;
     for node in units(body, app) {
         let opens = opening && word::is_paragraph(node);
@@ -505,9 +512,7 @@ pub(super) fn read_range(
         if range.contains(&total) {
             // The first paragraph takes over the first master page without naming it.
             if opens && !needs_styles {
-                needs_styles = parts.peek(STYLES, |bytes| {
-                    bytes.windows(MASTER.len()).any(|part| part == MASTER)
-                })?;
+                needs_styles = declares(MASTER)?;
             }
             if app == DocumentApp::Show {
                 let master = node
@@ -547,6 +552,10 @@ pub(super) fn read_range(
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
             let rules = sheet::rules::Reader::new(body, &grid)?;
             let parents = sheet::notes::parents(root);
+            let mut names = crate::sheet::Names::default();
+            for node in units(body, app).take(range.start) {
+                names.skip(&crate::conversion::sheets::ods_sheet(node, &mut display));
+            }
             let nodes = tree.descendants().count();
             let editable = crate::xml::leaves_room(tree.input_text(), nodes);
             let mut loaded = Vec::new();
@@ -557,6 +566,7 @@ pub(super) fn read_range(
                 let id = sheet::read_with_grid(node, model, remaining, &fonts, &grid, &parents)?;
                 let spec = crate::conversion::sheets::ods_sheet(node, &mut display);
                 crate::sheet::record_sheet(
+                    &mut names,
                     model,
                     id,
                     CONTENT,

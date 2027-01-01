@@ -5,6 +5,10 @@ const VERSIONS: [&str; 3] = ["1.2", "1.3", "1.4"];
 const KEEP: &str =
     r#"<t:table-cell o:value-type="float" o:value="19" u:k='2'><p:p>&#49;9</p:p></t:table-cell>"#;
 
+fn open(xml: &str) -> Result<(Document, ObjectId)> {
+    super::open(xml, None, &Notes::default())
+}
+
 fn fixture(version: &str) -> String {
     format!(
         r#"<o:document-content o:version="{version}" xmlns:o="{OFFICE}" xmlns:c="{CHART}"

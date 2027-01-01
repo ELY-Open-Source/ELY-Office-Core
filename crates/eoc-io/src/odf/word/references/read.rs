@@ -141,24 +141,8 @@ pub(super) fn scan<'a, 'i>(
     value: &str,
     budget: &mut usize,
 ) -> Result<Vec<Source<'a, 'i>>> {
-    let mut leaves = Vec::new();
-    let decoded = text::decode(p, value.len(), |n, _, _, bytes| {
-        if !bytes.is_empty() {
-            if leaves.len() >= MAX_EXPANDED_BYTES / size_of::<(usize, usize)>() {
-                return Err(Error::Limit);
-            }
-            leaves.try_reserve(1).map_err(|_| Error::Limit)?;
-            leaves.push((n.range().start, bytes.end.min(value.len())));
-        }
-        Ok(())
-    })?;
-    if decoded != value {
-        return Err(Error::Unsupported);
-    }
-    let offset = |position| {
-        let index = leaves.partition_point(|(at, _)| *at < position);
-        if index == 0 { 0 } else { leaves[index - 1].1 }
-    };
+    let offsets = text::Offsets::new(p, value)?;
+    let offset = |position| offsets.byte(position);
     let mut markers = BTreeMap::<(&str, bool), usize>::new();
     let mut names = BTreeSet::new();
     let mut result = Vec::<Source<'a, 'i>>::new();

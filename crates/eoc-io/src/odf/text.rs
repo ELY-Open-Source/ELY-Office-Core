@@ -117,6 +117,34 @@ pub(crate) fn read(p: Node<'_, '_>, limit: usize) -> Result<String> {
     decode(p, limit, |_, _, _, _| Ok(()))
 }
 
+/// Maps a position in the source XML to the number of text bytes decoded before it.
+pub(super) struct Offsets(Vec<(usize, usize)>);
+
+impl Offsets {
+    pub(super) fn new(p: Node<'_, '_>, value: &str) -> Result<Self> {
+        let mut leaves = Vec::new();
+        let decoded = decode(p, value.len(), |node, _, _, bytes| {
+            if !bytes.is_empty() {
+                if leaves.len() >= MAX_EXPANDED_BYTES / size_of::<(usize, usize)>() {
+                    return Err(Error::Limit);
+                }
+                leaves.try_reserve(1).map_err(|_| Error::Limit)?;
+                leaves.push((node.range().start, bytes.end.min(value.len())));
+            }
+            Ok(())
+        })?;
+        if decoded != value {
+            return Err(Error::Unsupported);
+        }
+        Ok(Self(leaves))
+    }
+
+    pub(super) fn byte(&self, position: usize) -> usize {
+        let index = self.0.partition_point(|(at, _)| *at < position);
+        if index == 0 { 0 } else { self.0[index - 1].1 }
+    }
+}
+
 pub(super) fn internal_targets<'a>(body: Node<'a, '_>) -> BTreeSet<&'a str> {
     let mut targets = BTreeSet::new();
     for n in body.descendants().filter(Node::is_element) {
@@ -160,7 +188,7 @@ pub(super) fn broken_link(node: Node<'_, '_>, targets: &BTreeSet<&str>) -> bool 
     crate::xml::broken_fragment(fragment, targets)
 }
 
-pub(super) const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
+pub(crate) const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
 pub(super) fn script(c: char) -> Option<usize> {
     match c as u32 {
@@ -215,6 +243,7 @@ pub(super) struct Fonts<'a, 'i> {
     styles: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
     common: BTreeMap<(&'a str, &'a str), Node<'a, 'i>>,
     faces: BTreeMap<&'a str, &'a str>,
+    paragraph: Option<Node<'a, 'i>>,
 }
 
 const FAMILIES: [(&str, (&str, &str)); 3] = [
@@ -229,6 +258,7 @@ impl<'a, 'i> Fonts<'a, 'i> {
             styles: BTreeMap::new(),
             common: BTreeMap::new(),
             faces: BTreeMap::new(),
+            paragraph: None,
         };
         for doc in styles.into_iter().chain([root]) {
             for container in doc.children() {
@@ -247,6 +277,12 @@ impl<'a, 'i> Fonts<'a, 'i> {
                 } else if container.has_tag_name((OFFICE, "styles"))
                     || container.has_tag_name((OFFICE, "automatic-styles"))
                 {
+                    index.paragraph = index.paragraph.or_else(|| {
+                        container.children().find(|n| {
+                            n.has_tag_name((STYLE, "default-style"))
+                                && n.attribute((STYLE, "family")) == Some("paragraph")
+                        })
+                    });
                     for style in container
                         .children()
                         .filter(|n| n.has_tag_name((STYLE, "style")))
@@ -364,6 +400,26 @@ impl<'a, 'i> Fonts<'a, 'i> {
             }
             if kind == "table-cell" || specified.into_iter().all(|v| v) {
                 break;
+            }
+        }
+        if word_source
+            && let Some(props) = self.paragraph.and_then(|style| {
+                style
+                    .children()
+                    .find(|n| n.has_tag_name((STYLE, "text-properties")))
+            })
+        {
+            let mixed = self.uniform(props).is_none();
+            for (i, (name, raw)) in FAMILIES.into_iter().enumerate() {
+                let specific = mixed && i != 0;
+                if specified[i] || overridden[i] && !specific {
+                    continue;
+                }
+                let declared = match (props.attribute((STYLE, name)), props.attribute(raw)) {
+                    (Some(face), _) => self.face(face),
+                    (None, value) => value.and_then(family),
+                };
+                names[i] = declared.map(|family| (family, specific));
             }
         }
         Ok(names)

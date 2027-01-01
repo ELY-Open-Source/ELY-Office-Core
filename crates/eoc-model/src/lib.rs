@@ -4,6 +4,7 @@ mod capability;
 mod cells;
 mod changes;
 mod chart;
+mod clip;
 pub mod collation;
 mod comments;
 mod diagnostics;
@@ -39,24 +40,21 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use perennial::ordmap::DiffItem;
 use perennial::{OrdMap, OrdSet, Vector};
 
 pub use capability::Capability;
-pub use cells::{BLOCK_ROWS, CellMap, CellSet, Cells};
+pub use cells::{BLOCK_ROWS, CellMap, CellSet, Cells, block_window};
 pub use changes::{CellAddress, ChangeSet};
-pub use chart::{
-    Axes, Axis, Chart, ChartData, ChartKind, ChartLook, DataLabels, LegendPosition, Series,
-    SeriesData, Trendline,
-};
+pub use chart::*;
+pub use clip::{Clip, ClipContent, ClipPart};
 pub use comments::{Comment, CommentId, CommentReply, CommentTarget, CommentThread};
 pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
-    Document, DocumentId, EditTarget, LinkedSheet, Loader, SaveState, Snapshot, TextAnchor,
-    Transaction, Typing, UnwrittenCalculation, Version,
+    Document, DocumentId, EditTarget, LinkedSheet, Loader, SaveState, SettledTable, Settlement,
+    Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version,
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;
@@ -251,6 +249,7 @@ pub struct Model {
     default_fonts: Option<Arc<WordFonts>>,
     word_settings: Option<Arc<WordSettings>>,
     document_language: Option<Arc<str>>,
+    document_format: Option<Arc<Format>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
@@ -271,6 +270,7 @@ impl Model {
             && self.default_fonts == other.default_fonts
             && self.word_settings == other.word_settings
             && self.document_language == other.document_language
+            && self.document_format == other.document_format
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -291,6 +291,7 @@ impl Model {
             default_fonts: self.default_fonts.clone(),
             word_settings: self.word_settings.clone(),
             document_language: self.document_language.clone(),
+            document_format: self.document_format.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -457,14 +458,8 @@ impl Model {
             if let Some(id) = id
                 && let Object::Table(old) = self.object(id)?
             {
-                for changed in old.cells.diff(&table.cells) {
-                    let cell = match changed {
-                        DiffItem::Add(_, cell) | DiffItem::Update { new: (_, cell), .. } => cell,
-                        DiffItem::Remove(..) => continue,
-                    };
-                    if let Some(style) = cell.style {
-                        self.style(style)?;
-                    }
+                for style in old.cells.changed_styles(&table.cells) {
+                    self.style(style)?;
                 }
             } else {
                 for style in table.cells().filter_map(|(_, cell)| cell.style) {
@@ -821,7 +816,7 @@ impl Model {
         self.comments.check_object(id, None)?;
         review::check_structure(self.entry(id)?)?;
         if let Some((owner, at)) = self.entry(id)?.picture_anchor {
-            self.check_anchor_position(owner, at)?;
+            self.check_anchor_removal(owner, at)?;
         }
         if let Some(props) = &self.entry(id)?.properties {
             props.locked(id)?;

@@ -377,6 +377,59 @@ fn only_header_variants_printed_on_the_pages_are_written() {
 }
 
 #[test]
+fn a_later_section_without_headers_stays_exportable_and_inherits_none() {
+    const USUAL: &str = "746185011";
+    for headed in [false, true] {
+        let mut session = Session::default();
+        let id = source(&mut session, Docx(Transitional));
+        let doc = session.document(id).unwrap();
+        let base = doc.snapshot().unwrap();
+        let order = base.model().order().to_vec();
+        let run = |text: &str| Some(vec![HeaderRun::Text(text.into())]);
+        let snap = doc
+            .edit(base.version(), |tx| {
+                let paragraphs = order
+                    .iter()
+                    .filter(|&&id| matches!(base.model().object(id), Ok(Object::Paragraph(_))));
+                for (index, &id) in paragraphs.enumerate().take(2) {
+                    if index == 0 && !headed {
+                        continue;
+                    }
+                    let mut props = tx.model().paragraph_properties(id)?.clone();
+                    let mut section = Section::default();
+                    if index == 0 {
+                        section.header.odd = run(USUAL);
+                    } else {
+                        section.header.odd = headed.then_some(Vec::new());
+                    }
+                    props.section = Some(Box::new(section));
+                    tx.set_paragraph_properties(id, props)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        for target in [Docx(Transitional), Odt(V1_4)] {
+            let bytes = session
+                .plan_document_range(&snap, pages(&snap, &[1, 2]), target, Default::default())
+                .unwrap()
+                .encode_flattened()
+                .unwrap_or_else(|error| panic!("{headed} {target:?} {error:?}"));
+            let copy = reopen(&bytes, target);
+            let sections: Vec<_> = copy
+                .model()
+                .order()
+                .iter()
+                .filter_map(|&id| copy.model().paragraph_properties(id).ok()?.section.clone())
+                .collect();
+            let last = sections.last().unwrap();
+            assert_eq!(last.header.odd.is_some(), headed, "{target:?}");
+            assert!(last.header.odd.iter().all(Vec::is_empty));
+            assert_eq!((&last.header.even, &last.header.first), (&None, &None));
+        }
+    }
+}
+
+#[test]
 fn cropped_pixels_and_picture_metadata_need_consent_or_are_cut_away() {
     const SECRET: &str = "746185012";
     let data = scan::png(

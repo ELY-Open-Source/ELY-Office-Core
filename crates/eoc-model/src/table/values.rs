@@ -1,3 +1,6 @@
+mod rows;
+pub use rows::{MovedFormula, PlacedFormula};
+
 use std::collections::BTreeMap;
 use std::ops::{Index, Range, RangeInclusive};
 use std::sync::Arc;
@@ -626,6 +629,17 @@ impl Table {
                 Data::Formula(source) => Some((row, &**source)),
                 _ => None,
             })
+    }
+
+    /// Cells of the masked rows of one block, from top to bottom.
+    pub fn cells_at(
+        &self,
+        first_row: u32,
+        column: u32,
+        rows: u64,
+    ) -> impl Iterator<Item = (u32, &Cell)> {
+        self.entries_at(first_row, column, rows)
+            .map(|(row, entry)| (row, &entry.cell))
     }
 
     /// Stored values of the masked rows of one block. Blank cells and formulas are left out.

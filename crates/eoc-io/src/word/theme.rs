@@ -1,6 +1,7 @@
 //! ECMA-376-1 §§14.2.7, 17.15.1.20, 17.18.97 and 20.1.6.
 pub(super) mod colors;
 mod preset;
+pub(crate) use colors::explicit;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

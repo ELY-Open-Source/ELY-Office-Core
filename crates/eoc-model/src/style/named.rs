@@ -124,6 +124,12 @@ impl Model {
             }
             self.document_language = None;
         }
+        if let (Some(old), Some(new)) = (&base.document_format, &self.document_format) {
+            if old != new {
+                return Err(ModelError::WrongDocument);
+            }
+            self.document_format = None;
+        }
         if let (Some(old), Some(new)) = (&base.word_settings, &self.word_settings) {
             if old != new {
                 return Err(ModelError::WrongDocument);

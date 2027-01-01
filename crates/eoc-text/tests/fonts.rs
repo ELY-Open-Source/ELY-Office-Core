@@ -51,7 +51,7 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     let root = fixtures();
     let found = fonts.discover(&root);
     assert!(found.failures.is_empty(), "{:?}", found.failures);
-    assert_eq!(found.faces.len(), 8);
+    assert_eq!(found.faces.len(), 9);
     let environment = fonts.environment();
     assert!(found.faces.iter().all(|id| !id.embedded && id.index == 0));
     let mut names: Vec<_> = fonts
@@ -62,8 +62,8 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     assert_eq!(
         names,
         [
-            "EOC-Arab", "EOC-Deva", "EOC-Hans", "EOC-Hant", "EOC-Hebr", "EOC-Jpan", "EOC-Kore",
-            "EOC-Latn",
+            "EOC-Arab", "EOC-Deck", "EOC-Deva", "EOC-Hans", "EOC-Hant", "EOC-Hebr", "EOC-Jpan",
+            "EOC-Kore", "EOC-Latn",
         ]
     );
     let latin = fonts.load_file(&root.join("Latn/font.ttf")).unwrap()[0];
@@ -74,7 +74,7 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
     let again = fonts.discover(&root);
     assert!(again.failures.is_empty());
     assert_eq!(again.faces, found.faces);
-    assert_eq!(fonts.faces().count(), 8);
+    assert_eq!(fonts.faces().count(), 9);
     let missing = root.join("absent-font-directory");
     let failed = fonts.discover(&missing);
     assert!(failed.faces.is_empty());
@@ -82,7 +82,7 @@ fn recursive_discovery_skips_license_files_and_reports_missing_roots_without_los
         failed.failures,
         [(missing, LayoutError::Io(ErrorKind::NotFound))]
     );
-    assert_eq!(fonts.faces().count(), 8);
+    assert_eq!(fonts.faces().count(), 9);
     assert_eq!(single(&mut fonts, "A", &style("EOC-Latn")).font, latin);
     assert_eq!(fonts.environment(), environment);
 }

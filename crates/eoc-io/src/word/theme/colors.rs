@@ -262,6 +262,11 @@ fn base(node: Node<'_, '_>, class: Conformance) -> Result<Option<Rgb>> {
     }))
 }
 
+/// The octets of a color that names no theme slot, before its transforms.
+pub(crate) fn explicit(node: Node<'_, '_>, class: Conformance) -> Result<Option<[u8; 3]>> {
+    Ok(base(node, class)?.map(|rgb| rgb.map(|v| (255. * v.clamp(0., 1.)).round() as u8)))
+}
+
 fn reference(value: &str, mapping: &Mapping) -> Result<Option<ThemeColor>> {
     match value.trim_ascii() {
         "tx1" => Ok(Some(mapping[&Dark1])),

@@ -150,11 +150,19 @@ fn axes<'a, 'i>(node: Node<'a, 'i>, catalog: &Catalog<'_, '_>) -> Result<Axes<'a
     })
 }
 
-fn paragraph(
+struct Line<'f> {
+    text: String,
+    fonts: text::WordFontRanges<'f>,
+    align: Option<Alignment>,
+    height: Option<LineSpacing>,
+}
+
+fn paragraph<'f>(
     node: Node<'_, '_>,
     catalog: &Catalog<'_, '_>,
+    fonts: Option<&text::Fonts<'f, '_>>,
     limit: usize,
-) -> Result<(String, Option<Alignment>, Option<LineSpacing>)> {
+) -> Result<Line<'f>> {
     if node
         .attributes()
         .any(|a| a.namespace() != Some(TEXT) || a.name() != "style-name")
@@ -165,27 +173,33 @@ fn paragraph(
         return Err(Error::Unsupported);
     }
     let style = catalog.values("paragraph", node.attribute((TEXT, "style-name")))?;
-    Ok((
-        text::read(node, limit)?,
-        style.cell.horizontal,
-        style.cell.line,
-    ))
+    let (text, fonts) = match fonts {
+        Some(fonts) => text::read_with_nodes(node, limit, fonts, |_| Ok(()))?,
+        None => (text::read(node, limit)?, Vec::new()),
+    };
+    Ok(Line {
+        text,
+        fonts,
+        align: style.cell.horizontal,
+        height: style.cell.line,
+    })
 }
 
-struct Slot {
+struct Slot<'f> {
     columns: Range<u32>,
     cell: Option<Cell>,
     layout: CellLayout,
+    fonts: text::WordFontRanges<'f>,
 }
 
-fn slot(
+fn slot<'f>(
     node: Node<'_, '_>,
     columns: Range<u32>,
     name: Option<&str>,
-    catalog: &Catalog<'_, '_>,
+    (catalog, fonts): (&Catalog<'_, '_>, Option<&text::Fonts<'f, '_>>),
     budget: &mut usize,
     depth: usize,
-) -> Result<Slot> {
+) -> Result<Slot<'f>> {
     if node.has_tag_name((TABLE, "covered-table-cell")) {
         attributes(node, &[COL_REPEAT])?;
         if node.first_element_child().is_some() {
@@ -195,6 +209,7 @@ fn slot(
             columns,
             cell: None,
             layout: CellLayout::default(),
+            fonts: Vec::new(),
         });
     }
     attributes(node, &[COL_REPEAT, COL_SPAN, ROW_SPAN, "style-name"])?;
@@ -207,29 +222,44 @@ fn slot(
     let mut count = 0u32;
     let mut horizontal = None;
     let mut spacing = None;
+    let mut ranges = Vec::new();
     for item in node.children().filter(Node::is_element) {
         if item.has_tag_name((TEXT, "p")) {
             if count > 0 {
                 charge(budget, 1, 1)?;
                 cell.text.push('\n');
             }
-            let (line, align, height) = paragraph(item, catalog, *budget)?;
-            let align = align.or(layout.horizontal);
-            let height = height.or(layout.line);
+            let line = paragraph(item, catalog, fonts, *budget)?;
+            let align = line.align.or(layout.horizontal);
+            let height = line.height.or(layout.line);
             if count > 0 && (horizontal, spacing) != (align, height) {
                 return Err(Error::Unsupported);
             }
             horizontal = align;
             spacing = height;
-            charge(budget, line.len(), 1)?;
-            cell.text
-                .try_reserve(line.len())
+            charge(
+                budget,
+                line.text.len() + size_of_val(line.fonts.as_slice()),
+                1,
+            )?;
+            let start = cell.text.len();
+            ranges
+                .try_reserve(line.fonts.len())
                 .map_err(|_| Error::Limit)?;
-            cell.text.push_str(&line);
+            ranges.extend(
+                line.fonts
+                    .into_iter()
+                    .map(|(bytes, family)| (start + bytes.start..start + bytes.end, family)),
+            );
+            cell.text
+                .try_reserve(line.text.len())
+                .map_err(|_| Error::Limit)?;
+            cell.text.push_str(&line.text);
             count += 1;
         } else if item.has_tag_name((TABLE, "table")) {
             charge(budget, size_of::<(u32, Table)>(), 1)?;
-            let nested = decode(item, catalog, budget, depth - 1)?;
+            // The model records fonts for the cells of the outer table only.
+            let (nested, _) = decode(item, catalog, None, budget, depth - 1)?;
             layout.nested.try_reserve(1).map_err(|_| Error::Limit)?;
             layout.nested.push((count, nested));
         } else {
@@ -253,17 +283,18 @@ fn slot(
         columns,
         cell: Some(cell),
         layout,
+        fonts: ranges,
     })
 }
 
-fn row_slots(
+fn row_slots<'f>(
     row: Node<'_, '_>,
     count: usize,
     columns: &[Option<&str>],
-    catalog: &Catalog<'_, '_>,
+    (catalog, fonts): (&Catalog<'_, '_>, Option<&text::Fonts<'f, '_>>),
     budget: &mut usize,
     depth: usize,
-) -> Result<Vec<Slot>> {
+) -> Result<Vec<Slot<'f>>> {
     let mut next = 0;
     let mut slots = Vec::new();
     let row_style = row.attribute((TABLE, "default-cell-style-name"));
@@ -280,7 +311,7 @@ fn row_slots(
         let copies = span.len().checked_mul(count).ok_or(Error::Limit)?;
         let initial = *budget / copies;
         let mut available = initial;
-        let item = slot(cell, span, name, catalog, &mut available, depth)?;
+        let item = slot(cell, span, name, (catalog, fonts), &mut available, depth)?;
         charge(budget, initial - available, copies)?;
         slots.try_reserve(1).map_err(|_| Error::Limit)?;
         slots.push(item);
@@ -303,17 +334,19 @@ fn row_slots(
             columns: next..columns.len() as u32,
             cell: Some(Cell::default()),
             layout,
+            fonts: Vec::new(),
         });
     }
     Ok(slots)
 }
 
-fn populate(
+fn populate<'f>(
     table: &mut Table,
     layout: &mut TableLayout,
     occupied: &mut [u32],
     row: u32,
-    slots: &[Slot],
+    slots: &[Slot<'f>],
+    found: &mut Vec<CellFonts<'f>>,
 ) -> Result<()> {
     for slot in slots {
         for col in slot.columns.clone() {
@@ -342,17 +375,22 @@ fn populate(
             if slot.layout != CellLayout::default() {
                 layout.cells.insert((row, col), slot.layout.clone());
             }
+            if !slot.fonts.is_empty() {
+                found.try_reserve(1).map_err(|_| Error::Limit)?;
+                found.push(((row, col), slot.fonts.clone()));
+            }
         }
     }
     Ok(())
 }
 
-pub(super) fn decode(
+pub(super) fn decode<'f>(
     node: Node<'_, '_>,
     catalog: &Catalog<'_, '_>,
+    fonts: Option<&text::Fonts<'f, '_>>,
     budget: &mut usize,
     depth: usize,
-) -> Result<Table> {
+) -> Result<(Table, Vec<CellFonts<'f>>)> {
     if depth == 0 {
         return Err(Error::Limit);
     }
@@ -373,11 +411,12 @@ pub(super) fn decode(
     grid(height, width, budget)?;
     let mut table = Table::new(height, width)?;
     let mut occupied = vec![0; columns.len()];
+    let mut found = Vec::new();
     for (span, row) in rows {
         let props = catalog
             .values("table-row", row.attribute((TABLE, "style-name")))?
             .row;
-        let slots = row_slots(row, span.len(), &columns, catalog, budget, depth)?;
+        let slots = row_slots(row, span.len(), &columns, (catalog, fonts), budget, depth)?;
         if props != RowLayout::default() {
             charge(budget, size_of::<RowLayout>(), span.len())?;
         }
@@ -385,9 +424,16 @@ pub(super) fn decode(
             if props != RowLayout::default() {
                 layout.rows.insert(r, props);
             }
-            populate(&mut table, &mut layout, &mut occupied, r, &slots)?;
+            populate(
+                &mut table,
+                &mut layout,
+                &mut occupied,
+                r,
+                &slots,
+                &mut found,
+            )?;
         }
     }
     table.set_document_layout(layout)?;
-    Ok(table)
+    Ok((table, found))
 }

@@ -1,16 +1,72 @@
+use std::collections::BTreeMap;
+
 use eoc_model::{
-    Axes, Axis, CellRange, Chart, ChartKind, DataLabels, LegendPosition, Object, ObjectId, Series,
-    Snapshot, Trendline,
+    Axes, Axis, CellRange, ChartKind, LegendPosition, Object, ObjectId, Series, Snapshot,
 };
 
+use super::look::{Kind, Look, properties, styles};
+use super::plain::plain;
 use super::{CHART, Plot, cache};
 use crate::chart::reference;
-use crate::odf::{OFFICE, STYLE, TABLE, TEXT, XLINK, paragraph};
+use crate::odf::sheet::encode_number;
+use crate::odf::{DRAW, FO, OFFICE, STYLE, SVG, TABLE, TEXT, XLINK, paragraph};
 use crate::xml::{escape, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, OdfVersion, Result};
 
 #[derive(Default)]
 pub(super) struct Xml(String);
+
+/// Number styles that chart styles refer to, one for each code.
+pub(super) struct Numbers {
+    /// What every name starts with.
+    pub tag: String,
+    pub version: OdfVersion,
+    names: BTreeMap<String, String>,
+    pub xml: String,
+}
+
+impl Numbers {
+    pub fn new(tag: String, version: OdfVersion) -> Self {
+        Self {
+            tag,
+            version,
+            names: BTreeMap::new(),
+            xml: String::new(),
+        }
+    }
+
+    /// The attributes that name the formats of `look`.
+    pub fn attributes(&mut self, look: &Look) -> Result<String> {
+        let mut attrs = String::new();
+        for (&(kind, name), code) in look {
+            if kind != Kind::Style {
+                continue;
+            }
+            if !self.names.contains_key(code) {
+                let key = format!("{}{}", self.tag, self.names.len());
+                self.xml.push_str(&encode_number(
+                    code,
+                    &key,
+                    self.version != OdfVersion::V1_2,
+                )?);
+                self.names.insert(code.clone(), key);
+            }
+            attrs.push_str(&format!(r#" style:{name}="{}""#, self.names[code]));
+        }
+        Ok(attrs)
+    }
+}
+
+/// Elements that take their formatting from a style with a known name.
+pub(super) struct Names<'a>(pub &'a BTreeMap<String, String>);
+
+impl Names<'_> {
+    pub fn style(&self, key: &str) -> String {
+        self.0.get(key).map_or(String::new(), |name| {
+            format!(r#" chart:style-name="{name}""#)
+        })
+    }
+}
 
 impl Xml {
     pub(super) fn push(&mut self, value: &str) -> Result<()> {
@@ -22,114 +78,22 @@ impl Xml {
         Ok(())
     }
 
-    fn style(&mut self, name: &str, attrs: &str) -> Result<()> {
-        self.push(&format!(
-            r#"<style:style style:name="{name}" style:family="chart"><style:chart-properties {attrs}/></style:style>"#
-        ))
-    }
-
-    fn title(&mut self, title: &str) -> Result<()> {
+    fn title(&mut self, title: &str, style: &str) -> Result<()> {
         if !title.is_empty() {
-            self.push("<chart:title>")?;
+            self.push(&format!("<chart:title{style}>"))?;
             self.push(&paragraph(title)?)?;
             self.push("</chart:title>")?;
         }
         Ok(())
     }
 
-    fn axis_style(
-        &mut self,
-        name: &str,
-        axis: &Axis,
-        secondary: bool,
-        gap: Option<u16>,
-    ) -> Result<()> {
-        let visible = !axis.hidden;
-        let reversed = axis.reversed;
-        let position = if secondary {
-            r#" chart:axis-position="end""#
-        } else {
-            ""
-        };
-        let gap = gap.map_or(String::new(), |n| format!(r#" chart:gap-width="{n}""#));
-        self.style(
-            name,
-            &format!(
-                r#"chart:visible="{visible}" chart:reverse-direction="{reversed}"{position}{gap}"#
-            ),
-        )
-    }
-
-    fn series_style(
-        &mut self,
-        index: usize,
-        labels: DataLabels,
-        version: OdfVersion,
-    ) -> Result<()> {
-        let number = match (labels.value, labels.percent) {
-            (true, true) => "value-and-percentage",
-            (true, false) => "value",
-            (false, true) => "percentage",
-            (false, false) => "none",
-        };
-        let mut attrs = format!(
-            r#"chart:data-label-number="{number}" chart:data-label-text="{}""#,
-            labels.category
-        );
-        if version != OdfVersion::V1_2 {
-            attrs.push_str(&format!(r#" chart:data-label-series="{}""#, labels.series));
-        }
-        self.style(&format!("S{index}"), &attrs)
-    }
-
-    fn regression(&mut self, index: usize, trend: Trendline) -> Result<()> {
-        let (kind, extra) = match trend {
-            Trendline::Linear => ("linear", String::new()),
-            Trendline::Exponential => ("exponential", String::new()),
-            Trendline::Logarithmic => ("logarithmic", String::new()),
-            Trendline::Power => ("power", String::new()),
-            Trendline::Polynomial(n) => (
-                "polynomial",
-                format!(r#" chart:regression-max-degree="{n}""#),
-            ),
-            Trendline::MovingAverage(n) => (
-                "moving-average",
-                format!(r#" chart:regression-period="{n}""#),
-            ),
-        };
-        self.style(
-            &format!("R{index}"),
-            &format!(r#"chart:regression-type="{kind}"{extra}"#),
-        )
-    }
-
-    fn styles(&mut self, chart: &Chart, plot: &Plot, version: OdfVersion) -> Result<()> {
-        self.push("<office:automatic-styles>")?;
-        self.style("P", &format!(r#"chart:vertical="{}""#, plot.horizontal))?;
-        let (x, y) = logical(&chart.primary, plot.horizontal);
-        let [first, second] = chart.look.gap_width;
-        self.axis_style("X", x, false, None)?;
-        self.axis_style("Y", y, false, first)?;
-        if plot.secondary {
-            let (x, y) = logical(&chart.secondary, plot.horizontal);
-            self.axis_style("X2", x, true, None)?;
-            self.axis_style("Y2", y, true, second)?;
-        }
-        for (index, item) in chart.series.iter().enumerate() {
-            self.series_style(index, item.labels, version)?;
-            if let Some(trend) = item.trendline {
-                self.regression(index, trend)?;
-            }
-        }
-        self.push("</office:automatic-styles>")
-    }
-
     fn axes(
         &mut self,
         (x, y): (&Axis, &Axis),
-        (secondary, grid): (bool, bool),
+        secondary: bool,
         categories: Option<CellRange>,
         sheets: &[(ObjectId, &str)],
+        names: &Names<'_>,
     ) -> Result<()> {
         let (prefix, suffix) = if secondary {
             ("secondary", "2")
@@ -137,10 +101,12 @@ impl Xml {
             ("primary", "")
         };
         for (dim, style, axis) in [("x", "X", x), ("y", "Y", y)] {
+            let key = format!("{style}{suffix}");
             self.push(&format!(
-                r#"<chart:axis chart:dimension="{dim}" chart:name="{prefix}-{dim}" chart:style-name="{style}{suffix}">"#
+                r#"<chart:axis chart:dimension="{dim}" chart:name="{prefix}-{dim}"{}>"#,
+                names.style(&key)
             ))?;
-            self.title(&axis.title)?;
+            self.title(&axis.title, &names.style(&format!("T{key}")))?;
             if dim == "x"
                 && let Some(range) = categories
             {
@@ -149,15 +115,27 @@ impl Xml {
                     r#"<chart:categories table:cell-range-address="{src}"/>"#
                 ))?;
             }
-            if dim == "y" && grid {
-                self.push(r#"<chart:grid chart:class="major"/>"#)?;
+            for (class, kind, grid) in [
+                ("major", "G", &axis.look.major_grid),
+                ("minor", "M", &axis.look.minor_grid),
+            ] {
+                if grid.is_some() {
+                    let style = names.style(&format!("{kind}{key}"));
+                    self.push(&format!(r#"<chart:grid chart:class="{class}"{style}/>"#))?;
+                }
             }
             self.push("</chart:axis>")?;
         }
         Ok(())
     }
 
-    fn series(&mut self, index: usize, item: &Series, sheets: &[(ObjectId, &str)]) -> Result<()> {
+    fn series(
+        &mut self,
+        index: usize,
+        item: &Series,
+        sheets: &[(ObjectId, &str)],
+        names: &Names<'_>,
+    ) -> Result<()> {
         let kind = class(item.kind);
         let axis = if item.secondary {
             "secondary-y"
@@ -166,7 +144,8 @@ impl Xml {
         };
         let values = address(item.values, sheets)?;
         self.push(&format!(
-            r#"<chart:series chart:class="chart:{kind}" chart:style-name="S{index}" chart:attached-axis="{axis}" chart:values-cell-range-address="{values}""#
+            r#"<chart:series chart:class="chart:{kind}"{} chart:attached-axis="{axis}" chart:values-cell-range-address="{values}""#,
+            names.style(&format!("S{index}"))
         ))?;
         if let Some(cell) = item.name_cell {
             let range = CellRange {
@@ -187,12 +166,42 @@ impl Xml {
             ))?;
         }
         if item.trendline.is_some() {
-            self.push(&format!(
-                r#"<chart:regression-curve chart:style-name="R{index}"/>"#
-            ))?;
+            let style = names.style(&format!("R{index}"));
+            self.push(&format!("<chart:regression-curve{style}/>"))?;
+        }
+        let mut next = 0;
+        for &at in item.look.points.keys() {
+            if at > next {
+                let gap = at - next;
+                self.push(&format!(r#"<chart:data-point chart:repeated="{gap}"/>"#))?;
+            }
+            self.push(&point(index, at, item, names)?)?;
+            next = at + 1;
+        }
+        let label = names.style(&format!("DS{index}"));
+        if !label.is_empty() {
+            self.push(&format!("<chart:data-label{label}/>"))?;
         }
         self.push("</chart:series>")
     }
+}
+
+/// One data point with a style of its own.
+pub(super) fn point(index: usize, at: u32, item: &Series, names: &Names<'_>) -> Result<String> {
+    let key = format!("S{index}P{at}");
+    let label = item.look.points.get(&at).and_then(|p| p.label.as_ref());
+    let text = label.and_then(|label| label.text.as_deref());
+    let area = names.style(&format!("D{key}"));
+    let label = if text.is_some() || !area.is_empty() {
+        let text = text.map(paragraph).transpose()?.unwrap_or_default();
+        format!("<chart:data-label{area}>{text}</chart:data-label>")
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        r#"<chart:data-point xmlns:chart="{CHART}"{}>{label}</chart:data-point>"#,
+        names.style(&key)
+    ))
 }
 
 // ODF §20.72 rotates the logical axes while the model stores physical directions.
@@ -225,24 +234,39 @@ pub(super) fn position(legend: LegendPosition) -> &'static str {
         LegendPosition::Right => "end",
         LegendPosition::Top => "top",
         LegendPosition::Bottom => "bottom",
+        LegendPosition::TopRight => "top-end",
     }
 }
 
+/// A pattern of a dashed line is defined outside the chart, so a new style cannot name one.
+pub(super) fn check_dash(look: &Look) -> Result<()> {
+    if look
+        .get(&(Kind::Graphic, "stroke"))
+        .is_some_and(|stroke| stroke == "dash")
+    {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
 /// Write an ODF chart content.xml with parent-document references and a snapshot cache.
+/// Settings without words in the standard are refused.
 pub fn write_odf(
     snapshot: &Snapshot,
     id: ObjectId,
     sheets: &[(ObjectId, &str)],
     version: OdfVersion,
 ) -> Result<String> {
-    let Object::Chart(chart) = snapshot.model().object(id)? else {
+    let Object::Chart(source) = snapshot.model().object(id)? else {
         return Err(Error::Unrepresentable);
     };
     if snapshot.model().object_style(id)?.is_some() {
         return Err(Error::Unrepresentable);
     }
-    chart.validate()?;
+    source.validate()?;
+    let chart = &plain(source, snapshot.model().chart_theme(id)?.as_ref());
     let plot = Plot::from_chart(chart, version, Error::Unrepresentable)?;
+    let looks = styles(chart, &plot, version)?;
     let data = snapshot.chart_data(id)?;
     let extra = if version == OdfVersion::V1_4Extended {
         r#" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#
@@ -251,38 +275,52 @@ pub fn write_odf(
     };
     let mut out = Xml::default();
     out.push(&format!(
-        r#"<office:document-content xmlns:office="{OFFICE}" xmlns:chart="{CHART}" xmlns:style="{STYLE}" xmlns:table="{TABLE}" xmlns:text="{TEXT}" xmlns:xlink="{XLINK}"{extra} office:version="{}">"#,
+        r#"<office:document-content xmlns:office="{OFFICE}" xmlns:chart="{CHART}" xmlns:style="{STYLE}" xmlns:table="{TABLE}" xmlns:text="{TEXT}" xmlns:draw="{DRAW}" xmlns:svg="{SVG}" xmlns:fo="{FO}" xmlns:xlink="{XLINK}"{extra} office:version="{}"><office:automatic-styles>"#,
         version.as_str()
     ))?;
-    out.styles(chart, &plot, version)?;
+    let mut numbers = Numbers::new("N".into(), version);
+    let mut body = Xml::default();
+    for (name, look) in &looks {
+        check_dash(look)?;
+        let formats = numbers.attributes(look)?;
+        let inner = properties(look, &Default::default())?;
+        body.push(&format!(
+            r#"<style:style style:name="{name}" style:family="chart"{formats}>{inner}</style:style>"#
+        ))?;
+    }
+    out.push(&numbers.xml)?;
+    out.push(&body.0)?;
+    let names = looks
+        .keys()
+        .map(|name| (name.clone(), name.clone()))
+        .collect();
+    let names = Names(&names);
     let kind = class(chart.series[0].kind);
     out.push(&format!(
-        r#"<office:body><office:chart><chart:chart chart:class="chart:{kind}" xlink:type="simple" xlink:href="..">"#
+        r#"</office:automatic-styles><office:body><office:chart><chart:chart chart:class="chart:{kind}" xlink:type="simple" xlink:href=".."{}>"#,
+        names.style("A")
     ))?;
-    out.title(&chart.title)?;
+    out.title(&chart.title, &names.style("T"))?;
     if let Some(legend) = chart.legend {
         out.push(&format!(
-            r#"<chart:legend chart:legend-position="{}"/>"#,
-            position(legend)
+            r#"<chart:legend chart:legend-position="{}"{}/>"#,
+            position(legend),
+            names.style("L")
         ))?;
     }
     out.push(r#"<chart:plot-area chart:style-name="P">"#)?;
-    out.axes(
-        logical(&chart.primary, plot.horizontal),
-        (false, chart.look.gridlines[0]),
-        plot.categories[0],
-        sheets,
-    )?;
+    let primary = logical(&chart.primary, plot.horizontal);
+    out.axes(primary, false, plot.categories[0], sheets, &names)?;
     if plot.secondary {
-        out.axes(
-            logical(&chart.secondary, plot.horizontal),
-            (true, chart.look.gridlines[1]),
-            plot.categories[1],
-            sheets,
-        )?;
+        let secondary = logical(&chart.secondary, plot.horizontal);
+        out.axes(secondary, true, plot.categories[1], sheets, &names)?;
     }
     for (index, series) in chart.series.iter().enumerate() {
-        out.series(index, series, sheets)?;
+        out.series(index, series, sheets, &names)?;
+    }
+    let wall = names.style("W");
+    if !wall.is_empty() {
+        out.push(&format!("<chart:wall{wall}/>"))?;
     }
     out.push("</chart:plot-area>")?;
     cache::write(&mut out, chart, &data)?;

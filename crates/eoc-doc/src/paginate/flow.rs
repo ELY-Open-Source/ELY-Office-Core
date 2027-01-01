@@ -551,9 +551,7 @@ impl Pager<'_> {
             .object_style(object)?
             .map(|s| self.model.resolve_style(s))
             .transpose()?;
-        let format = inherited
-            .as_ref()
-            .unwrap_or(&self.model.word_settings().default_format);
+        let format = inherited.as_ref().unwrap_or(self.model.default_format());
         let mut style = eoc_render::text_style(&self.options.default_style, format);
         super::typography::word_features(self.model, &mut style);
         let layout = eoc_render::math::layout(equation, self.fonts, &style)
@@ -626,7 +624,7 @@ impl Pager<'_> {
             } else {
                 let style = eoc_render::text_style(
                     &self.options.default_style,
-                    &self.model.word_settings().default_format,
+                    self.model.default_format(),
                 );
                 self.mark_metrics(&style)?
             };
@@ -654,6 +652,12 @@ impl Pager<'_> {
             },
             &self.pictures,
         )?;
+        if super::anchors::leaves_page(layout, &placed, self.page().height)
+            && self.y > self.vertical().start
+        {
+            self.next_column()?;
+            return self.picture(object, drawing);
+        }
         self.record_image(object, drawing, placed)?;
         if inline {
             self.y = end;

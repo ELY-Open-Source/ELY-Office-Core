@@ -13,7 +13,7 @@ use crate::xml::{Edits, escape};
 use crate::{Error, Result};
 
 pub(super) use contour::xml as contour_xml;
-pub(super) use read::layout;
+pub(super) use read::{in_text, layout};
 
 const MARGINS: [&str; 4] = ["margin-top", "margin-right", "margin-bottom", "margin-left"];
 

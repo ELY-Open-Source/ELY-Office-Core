@@ -106,11 +106,13 @@ fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()
                     title: "X".into(),
                     hidden: true,
                     reversed: false,
+                    ..Axis::default()
                 };
                 chart.primary.y = Axis {
                     title: "Y".into(),
                     hidden: false,
                     reversed: true,
+                    ..Axis::default()
                 };
             }
             let xml = five_rounds(&model, sheet, &chart, version)?;

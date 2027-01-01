@@ -161,7 +161,7 @@ fn spark_data(model: &Model, id: ObjectId, input: &str) -> Result<(CellRange, [b
         return Err(Error::Unsupported);
     }
     let source = match &r.sheet {
-        Some(name) => model.sheet_by_name(name).ok_or(Error::Unsupported)?,
+        Some(name) => model.sheet_by_name(name).ok_or(Error::Incomplete)?,
         None => id,
     };
     let range = r.range(source).ok_or(Error::InvalidXml)?;

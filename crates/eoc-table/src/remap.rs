@@ -2,8 +2,12 @@
 mod annotations;
 mod drawings;
 mod groups;
+mod keys;
 mod order;
 mod references;
+mod rows;
+#[cfg(test)]
+mod tests;
 mod transfer;
 
 use crate::{

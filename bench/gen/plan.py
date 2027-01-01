@@ -32,7 +32,7 @@ OPERATIONS = {
     "open": "new open", "whole_document": "fully_available", "edit": "type select paste drag undo redo",
     "local_reflow": "local_reflow", "full_reflow": "edit_reflow command_reflow replace_all", "fields": "page_numbers rebuild_contents update_field",
     "calculate": "calculate_edit calculate_pending calculate_full calculate_rebuild calculate_unchanged cancel_calculation",
-    "organize": "sort filter array_formula pivot_refresh", "start_show": "start_show", "turn": "turn_page jump_page",
+    "organize": "sort filter array_formula pivot_refresh split_text scan_text", "start_show": "start_show", "turn": "turn_page jump_page",
     "transition_turn": "transition_turn", "animate": "animate", "media": "play_media seek_media", "save": "save save_as",
     "output": "export_pdf export_image print_layout", "reopen": "reopen", "close_or_batch": "close batch_save",
 }
@@ -86,6 +86,25 @@ SPECIAL = {
 MEMORY = {"D1": ("open.hot", "input", "save"), "D2": ("open.hot", "reflow.middle", "save"), "T1": ("open.hot", "calculate.edit", "save"),
           "T2": ("open.hot", "calculate.all", "sort", "save.edit"), "S1": ("open.hot", "show.first", "save"),
           "S2": ("open.hot", "show.first", "save")}
+# PRD 12.7: one build against itself with one setting changed. An empty value selects the default.
+VARY = {
+    "threads": ("parallelism", None, 1), "two_threads": ("parallelism", 2, 1), "small_blocks": ("block_size", None, 64),
+    "large_blocks": ("block_size", None, 65536), "vectors": ("simd", None, "portable"), "assembly": ("simd", "assembly", None),
+    "reuse": ("layout_cache", True, False),
+}
+SINGLE = {
+    ("T2", "calculate.all"): ("threads", "two_threads", "small_blocks", "large_blocks", "vectors"),
+    ("T2", "calculate.rebuild"): ("threads", "two_threads"),
+    ("T3-parallel", "chains.all"): ("threads", "two_threads", "small_blocks", "large_blocks"),
+    ("T3-scan_cells", "scan.first"): ("threads", "two_threads", "vectors"),
+    ("T3-scan_columns", "scan.first"): ("threads", "two_threads"),
+    ("T1", "ready.hot"): ("vectors",), ("D1", "ready.hot"): ("vectors",), ("S2", "image"): ("vectors",),
+    ("T1", "split.long"): ("assembly", "vectors"), ("T1", "split.short"): ("assembly", "vectors"),
+    ("T1", "split.long.scan"): ("assembly", "vectors"), ("T1", "split.short.scan"): ("assembly", "vectors"),
+    ("D2", "reflow.local"): ("reuse",),
+}
+# A chain has one ready formula at a time, so the thread count changes nothing that could be compared.
+FIXED_THREADS = {("T3-serial", "chain.all"): (1, 2)}
 TIMEOUT = {"E0": 10_000, "D1": 60_000, "D2": 120_000, "T1": 60_000, "T2": 600_000, "T3": 600_000, "S1": 60_000, "S2": 120_000,
            "O1": 60_000, "R1": 60_000}
 LONG = {"scroll.ladder": 7_200_000, "motion.ladder": 14_400_000, "media.sync": 2_100_000, "show.whole": 1_800_000, "app.idle": 900_000,
@@ -135,10 +154,19 @@ def _kernel(name, load, items, action, files):
         out["budget"] = limit
     if action.startswith("open."):
         out["first_screen"] = True
-    yield out
+    copy = {k: v for k, v in out.items() if k not in ("budget", "first_screen")}
+    # The byte search alone is no action of a user, so it only exists as a comparison.
+    if operation != "scan_text":
+        yield out
     if action in MEMORY.get(name, ()):
-        copy = {k: v for k, v in out.items() if k not in ("budget", "first_screen")}
         yield {**copy, "id": out["id"] + ".memory", "metric": "memory", "interval_ms": 20}
+    for label in SINGLE.get((name, action), ()):
+        key, candidate, baseline = VARY[label]
+        task = {"accelerates": f"kernel/{name}/{action.removesuffix('.scan')}.{label}"} if operation == "scan_text" else {}
+        yield {**copy, "id": f"{out['id']}.{label}", "target": {**target, **task},
+               "vary": {"key": key, "candidate": candidate, "baseline": baseline}}
+    for count in FIXED_THREADS.get((name, action), ()):
+        yield {**copy, "id": f"{out['id']}.parallelism_{count}", "settings": {"parallelism": count}}
 
 
 def endpoint(trace):

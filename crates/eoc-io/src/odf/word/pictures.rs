@@ -34,6 +34,7 @@ pub(super) fn insert(
     model: &mut Model,
     frame: Node<'_, '_>,
     object: Object,
+    anchor: Option<(ObjectId, usize)>,
     reader: &picture::Reader<'_, '_>,
     blocked: bool,
 ) -> Result<()> {
@@ -41,12 +42,14 @@ pub(super) fn insert(
         && frame.children().any(|n| n.has_tag_name((DRAW, "image")));
     let id = model.insert(object)?;
     let unsupported = if matches!(model.object(id)?, Object::Drawing(_)) {
-        if let Some(layout) = reader.word_layout(frame) {
+        let layout = reader.word_layout(frame);
+        if let Some(layout) = layout {
             model.set_picture_layout(id, layout.clone())?;
-            false
-        } else {
-            true
         }
+        if let Some((paragraph, byte)) = anchor {
+            model.set_picture_anchor(id, paragraph, byte)?;
+        }
+        layout.is_none()
     } else {
         false
     };

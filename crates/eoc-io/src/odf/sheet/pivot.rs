@@ -210,12 +210,15 @@ pub(in crate::odf) fn read(
     for node in list.children().filter(|n| n.has_tag_name((TABLE, PILOT))) {
         let target = attr(node, "target-range-address")?;
         let area = match book.range(target) {
-            Ok(range) if loaded.contains(&range.table) => range,
-            Ok(_) | Err(Error::Incomplete) => continue,
+            Ok(range) => range,
+            Err(Error::Incomplete) => continue,
             Err(e) => return Err(e),
         };
         if !names.insert(attr(node, "name")?.to_lowercase()) {
             return Err(Error::InvalidXml);
+        }
+        if !loaded.contains(&area.table) {
+            continue;
         }
         match book.read(node, area, remaining) {
             Ok(report) => reports.entry(area.table).or_default().push(report),

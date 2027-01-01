@@ -81,8 +81,12 @@ fn numbers(xml: &str, plain: &Table) -> Result<Table> {
     Ok(table)
 }
 
-pub(super) fn load(xml: &str, remaining: &mut usize) -> Result<(Table, ObjectId, Chart)> {
-    let (document, id) = chart::local::open(xml)?;
+pub(super) fn load(
+    xml: &str,
+    remaining: &mut usize,
+    notes: &chart::Notes,
+) -> Result<(Table, ObjectId, Chart)> {
+    let (document, id) = chart::local::open(xml, None, notes)?;
     let state = document.snapshot()?;
     let model = state.model();
     let Object::Chart(chart) = model.object(id)? else {
@@ -154,12 +158,15 @@ fn grid(table: &Table) -> Result<String> {
     Ok(xml)
 }
 
-pub(super) fn create(model: &Model, chart: &Chart, version: OdfVersion) -> Result<String> {
+pub(super) fn create(
+    model: &Model,
+    id: ObjectId,
+    chart: &Chart,
+    version: OdfVersion,
+) -> Result<String> {
     let source = data(model, chart)?;
     let mut plain = table(model, source)?.clone();
-    let mut chart = chart.clone();
-    // The chart titles of ODF take their language from the document defaults.
-    chart.look.language = None;
+    let mut chart = chart::plain(chart, model.chart_theme(id)?.as_ref());
     // ODF local series names are label-cell references. Allocate cells only for unbound labels.
     for series in &mut chart.series {
         if series.name_cell.is_none() && !series.name.is_empty() {
@@ -200,7 +207,7 @@ pub(super) fn create(model: &Model, chart: &Chart, version: OdfVersion) -> Resul
     edits.replace(cache.range(), table_xml);
     let body = edits.apply(&body)?;
     let mut budget = MAX_EXPANDED_BYTES;
-    let (saved, key, actual) = load(&body, &mut budget)?;
+    let (saved, key, actual) = load(&body, &mut budget, &chart::Notes::default())?;
     let mut expected = expected;
     for (series, column) in expected.series.iter_mut().zip(state.chart_data(id)?.series) {
         if series.name_cell.is_some() {
@@ -227,7 +234,7 @@ pub(super) fn update(
     }
     let old = table(before.0, source)?;
     let next = table(after.0, destination)?;
-    let (document, id) = chart::local::open(xml)?;
+    let (document, id) = chart::local::open(xml, None, &chart::Notes::default())?;
     let snapshot = document.snapshot()?;
     let Object::Chart(original) = snapshot.model().object(id)? else {
         return Err(Error::InvalidPackage);
@@ -242,9 +249,6 @@ pub(super) fn update(
     let chart = rebind(after.1, &BTreeMap::from([(destination, sheet)]))?;
     if old == next && chart == *original {
         return Ok(xml.to_owned());
-    }
-    if chart.look != original.look {
-        return Err(Error::Unrepresentable);
     }
     if (old.rows(), old.columns()) != (next.rows(), next.columns()) {
         return Err(Error::Unrepresentable);
@@ -265,7 +269,7 @@ pub(super) fn update(
     })?;
     let result = chart::local::write(xml, &state, id)?;
     let mut budget = MAX_EXPANDED_BYTES;
-    if &load(&result, &mut budget)?.0 != next {
+    if &load(&result, &mut budget, &chart::Notes::default())?.0 != next {
         return Err(Error::Unrepresentable);
     }
     Ok(result)

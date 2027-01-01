@@ -102,6 +102,9 @@ impl Artwork {
                 let mut id = None;
                 let state = snapshot.preview_edit(|tx| {
                     id = Some(tx.insert(Object::Chart(source.clone()))?);
+                    if let Some(theme) = &drawing.theme {
+                        tx.set_theme(theme.as_ref().clone())?;
+                    }
                     Ok(())
                 })?;
                 let id = id.ok_or(RenderError::InvalidGrid)?;

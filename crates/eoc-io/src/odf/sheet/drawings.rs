@@ -33,17 +33,24 @@ impl<'a, 'i> Reader<'a, 'i> {
         })
     }
 
-    fn chart(&self, node: Node<'_, '_>, sheets: &[(ObjectId, &str)]) -> Result<SheetGraphic> {
+    fn chart(
+        &self,
+        node: Node<'_, '_>,
+        sheets: &[(ObjectId, &str)],
+    ) -> Result<(SheetGraphic, bool)> {
         let source = match slides::chart_source(self.parts, node) {
             Ok(path) => path,
-            Err(Error::Unsupported) => return Ok(SheetGraphic::Unsupported),
+            Err(Error::Unsupported) => return Ok((SheetGraphic::Unsupported, false)),
             Err(error) => return Err(error),
         };
-        Ok(match chart::read_odf(self.parts.text(&source)?, sheets) {
-            Ok(chart) => SheetGraphic::Chart(chart),
-            Err(Error::Limit) => return Err(Error::Limit),
-            Err(_) => SheetGraphic::Unsupported,
-        })
+        let notes = chart::Notes::default();
+        Ok(
+            match chart::read_noted(self.parts.text(&source)?, sheets, &notes) {
+                Ok(chart) => (SheetGraphic::Chart(chart), !notes.visible().is_empty()),
+                Err(error) if error.interrupted() => return Err(error),
+                Err(_) => (SheetGraphic::Unsupported, false),
+            },
+        )
     }
 
     fn graphic(
@@ -55,7 +62,8 @@ impl<'a, 'i> Reader<'a, 'i> {
         if node.has_tag_name((DRAW, "frame")) {
             let object = node.children().find(|n| n.has_tag_name((DRAW, "object")));
             if let Some(object) = object {
-                return Ok((None, self.chart(object, sheets)?, false));
+                let (graphic, partial) = self.chart(object, sheets)?;
+                return Ok((None, graphic, partial));
             }
             return Ok(match self.pictures.read(node, remaining)? {
                 Some(drawing) => (
@@ -146,6 +154,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             alt_text,
             anchor,
             graphic,
+            theme: None,
             partial,
             follow: DrawingFollow::Resize,
             visible: matches!(display, None | Some("always" | "screen")),

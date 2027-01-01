@@ -57,7 +57,11 @@ fn cached_text_and_points_are_for_exactly_one_version_including_undo_and_redo()
         [SeriesData {
             name: "A".into(),
             values: vec![Some(1.), None, Some(-720.)],
-            categories: Some(vec![Some("1".into()), Some("2".into()), None])
+            categories: Some(vec![Some("1".into()), Some("2".into()), None]),
+            category_numbers: None,
+            value_format: None,
+            category_format: None,
+            hidden: Vec::new(),
         }]
     );
     let change = doc.edit(initial.version(), |tx| {

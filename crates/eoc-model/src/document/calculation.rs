@@ -434,9 +434,21 @@ impl Snapshot {
             .iter()
             .filter_map(|(at, state)| (*state == CalculationState::Stale).then_some(at));
         let followers = self.spills().flat_map(|(_, range)| members(range).skip(1));
-        for at in stale.chain(followers).chain(changes.cells.iter()) {
+        for at in stale.chain(followers) {
             if pending.contains(&at) {
                 settle(at, &mut pending);
+            }
+        }
+        for strip in changes.cells.strips() {
+            let mut rest = strip.rows & pending.rows(strip.table, strip.first_row, strip.column);
+            while rest != 0 {
+                let at = CellAddress {
+                    table: strip.table,
+                    row: strip.first_row + rest.trailing_zeros(),
+                    column: strip.column,
+                };
+                settle(at, &mut pending);
+                rest &= rest - 1;
             }
         }
         (pending, outcomes)
@@ -645,10 +657,19 @@ impl Snapshot {
                 && new.rows() == old.rows()
                 && new.columns() == old.columns()
             {
-                for cell in changes.cells.table(table) {
-                    if !old.same_value(new, cell.row, cell.column) {
-                        results.remove(&cell);
+                for strip in changes.cells.strips().filter(|s| s.table == table) {
+                    let (first, column) = (strip.first_row, strip.column);
+                    let held = self.results.strip(table, first, column);
+                    let mut rest = strip.rows & held.map_or(0, |held| held.rows);
+                    let mut lost = 0;
+                    while rest != 0 {
+                        let row = first + rest.trailing_zeros();
+                        if !old.same_value(new, row, column) {
+                            lost |= rest.isolate_lowest_one();
+                        }
+                        rest &= rest - 1;
                     }
+                    results.remove_rows(table, first, column, lost);
                 }
             } else {
                 results.remove_table(table);

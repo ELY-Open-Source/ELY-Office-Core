@@ -8,7 +8,7 @@ use super::{
     Pager, PaginationError, PrintedImage, Result,
     runs::{Content, Measured},
 };
-use crate::{WrapContext, place_picture};
+use crate::{PlacedPicture, WrapContext, place_picture};
 
 pub(super) struct Anchors {
     display: Vec<(usize, ObjectId)>,
@@ -135,13 +135,7 @@ impl Anchors {
                 },
                 &pager.pictures,
             )?;
-            // No text fits below a picture that leaves the page, so its anchor line cannot stay either.
-            if placed.wrap == WrapMode::TopBottom
-                && matches!(
-                    layout.vertical,
-                    VerticalOrigin::Paragraph | VerticalOrigin::Line
-                )
-                && placed.bounds.bottom > pager.page().height
+            if leaves_page(layout, &placed, pager.page().height)
                 && self.tentative.is_some_and(|(_, retry)| retry)
             {
                 return Ok(false);
@@ -151,6 +145,16 @@ impl Anchors {
         }
         Ok(true)
     }
+}
+
+/// No text fits below such a picture, so the line it belongs to cannot stay on the page either.
+pub(super) fn leaves_page(layout: &PictureLayout, placed: &PlacedPicture, height: i64) -> bool {
+    placed.wrap == WrapMode::TopBottom
+        && matches!(
+            layout.vertical,
+            VerticalOrigin::Paragraph | VerticalOrigin::Line
+        )
+        && placed.bounds.bottom > height
 }
 
 impl Pager<'_> {

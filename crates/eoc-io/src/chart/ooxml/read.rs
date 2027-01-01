@@ -1,79 +1,127 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{Axes, Axis, Chart, ChartKind, ChartLook, LegendPosition, ObjectId, Series};
+use eoc_model::{
+    Blanks, Chart, ChartKind, ChartLook, LegendLook, LegendPosition, ObjectId, Series, Stacking,
+};
 use roxmltree::Node;
 
 use super::{Plane, STRICT, TRANSITIONAL, namespace, planes, valid_id};
 use crate::xml::parse;
 use crate::{Conformance, Error, Result};
 
+mod axis;
+mod fields;
 mod series;
+mod shape;
 
-fn support(condition: bool) -> Result<()> {
-    condition.then_some(()).ok_or(Error::Unsupported)
-}
+use fields::{Fields, Scope, parsed};
+pub(crate) use fields::{Found, Notes};
 
 /// Parse one chart part. The caller must verify any externalData relationship.
+/// Markup that only decorates the chart and has no place in the model is left out.
 pub fn read_ooxml(xml: &str, sheets: &[(ObjectId, &str)]) -> Result<Chart> {
-    read_bound(xml, sheets, None)
+    read_bound(xml, sheets, None, &Notes::default())
 }
 
-pub(in crate::chart) fn read_bound(
+/// Like `read_ooxml`, and the notes say what the model does not hold.
+pub(crate) fn read_bound(
     xml: &str,
     sheets: &[(ObjectId, &str)],
     link: Option<(Conformance, &str)>,
+    notes: &Notes,
 ) -> Result<Chart> {
     let doc = parse(xml)?;
     let root = doc.root_element();
+    read_root(root, sheets, link, notes).inspect_err(|_| notes.refuse(root.range()))
+}
+
+fn read_root(
+    root: Node<'_, '_>,
+    sheets: &[(ObjectId, &str)],
+    link: Option<(Conformance, &str)>,
+    notes: &Notes,
+) -> Result<Chart> {
     let class = match root.tag_name().namespace() {
         Some(STRICT) => Conformance::Strict,
         Some(TRANSITIONAL) => Conformance::Transitional,
         _ => return Err(Error::Unsupported),
     };
+    let scope = Scope::new(class, notes);
     let c = namespace(class);
-    let a = class.drawing();
-    support(root.has_tag_name((c, "chartSpace")))?;
-    for n in doc.descendants() {
-        if n.is_element() {
-            let drawing = n.parent_element().is_some_and(|p| {
-                p.has_tag_name((c, "rich")) || p.tag_name().namespace() == Some(a)
-            });
-            support(n.tag_name().namespace() == Some(if drawing { a } else { c }))?;
-        } else if n.is_pi() {
+    if !root.has_tag_name((c, "chartSpace")) {
+        return Err(Error::Unsupported);
+    }
+    for n in root.document().descendants() {
+        if n.is_pi() {
             return Err(Error::Unsupported);
-        } else if n.is_text()
+        }
+        if n.is_text()
             && !n.text().unwrap_or_default().trim_ascii().is_empty()
-            && !n.parent_element().is_some_and(|p| {
-                p.has_tag_name((a, "t")) || matches!(p.tag_name().name(), "v" | "f" | "formatCode")
+            && n.parent_element().is_some_and(|p| {
+                p.tag_name().namespace() == Some(c)
+                    && !matches!(
+                        p.tag_name().name(),
+                        "v" | "f" | "formatCode" | "separator" | "name"
+                    )
             })
         {
             return Err(Error::InvalidXml);
         }
     }
-    let mut space = Fields::new(root)?;
-    support(!space.flag("date1904")?.unwrap_or(false))?;
-    support(!space.flag("roundedCorners")?.unwrap_or(false))?;
-    let mut chart = Fields::new(space.require("chart")?)?;
-    let mut language = Language::default();
-    let title = title(&mut chart, &mut language)?;
-    if chart.flag("autoTitleDeleted")? == Some(true) {
-        support(title.is_empty())?;
+    let mut look = ChartLook::default();
+    let mut language = None;
+    let mut space = scope.chart(root)?;
+    look.dates_1904 = space.flag("date1904")?.unwrap_or(false);
+    space.leave("lang", false);
+    // A missing element stands for rounded corners. §21.2.2.159.
+    look.rounded = space.flag("roundedCorners")?.unwrap_or(true);
+    let style = space.fallback("style").or_else(|| space.take("style"));
+    if let Some(node) = style {
+        look.style = Some(parsed(scope.val(node, None)?)?).filter(|&style: &u8| style != 2);
+        if look.style.is_some() {
+            scope.note(node, true);
+        }
+    }
+    space.leave("clrMapOvr", true);
+    for tag in ["pivotSource", "protection"] {
+        space.leave(tag, false);
+    }
+    let mut chart = scope.chart(space.require("chart")?)?;
+    let title = shape::title(&mut chart, &mut language)?;
+    let deleted = chart.flag("autoTitleDeleted")?.unwrap_or(false);
+    let mut heading = String::new();
+    if let Some((text, props)) = title {
+        look.title = props;
+        look.title.automatic &= !deleted;
+        heading = text;
+    } else {
+        look.title.automatic = !deleted;
+    }
+    for tag in ["pivotFmts", "view3D", "floor", "sideWall", "backWall"] {
+        chart.leave(tag, false);
     }
     let mut reader = Reader {
         sheets,
         remaining: 4_194_304,
+        scope,
     };
-    let (series, [primary, secondary], mut look) =
-        reader.plot_area(chart.require("plotArea")?, &mut language)?;
-    look.language = language.0.flatten();
-    let legend = legend(&mut chart)?;
-    support(chart.flag("plotVisOnly")?.unwrap_or(true))?;
-    support(
-        chart
-            .optional_val("dispBlanksAs", "zero")?
-            .is_none_or(|v| v == "gap"),
-    )?;
+    let (series, [primary, secondary]) =
+        reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
+    look.language = language;
+    look.title.automatic &= series.len() == 1;
+    let legend = legend(&mut chart, &mut look.legend)?;
+    look.plot_hidden = !chart.flag("plotVisOnly")?.unwrap_or(true);
+    look.blanks = match chart.optional_val("dispBlanksAs", "zero")? {
+        None | Some("gap") => Blanks::Gap,
+        Some("zero") => Blanks::Zero,
+        Some("span") => Blanks::Span,
+        _ => return Err(Error::InvalidXml),
+    };
+    chart.leave("showDLblsOverMax", false);
+    chart.extensions();
     chart.end()?;
+    look.area = scope.shape(space.take("spPr"))?;
+    look.text = scope.default_text(space.take("txPr"))?;
     if let Some(node) = space.take("externalData") {
         let id = node
             .attribute((class.rel(), "id"))
@@ -84,313 +132,149 @@ pub(in crate::chart) fn read_bound(
         if !valid_id(id) || node.attributes().len() != 1 {
             return Err(Error::InvalidXml);
         }
-        let mut data = Fields(node.first_element_child());
-        support(!data.flag("autoUpdate")?.unwrap_or(false))?;
+        let mut data = scope.data(node);
+        let update = data.flag("autoUpdate")?.unwrap_or(false);
+        scope.support(node, !update)?;
         data.end()?;
     } else if link.is_some() {
         return Err(Error::InvalidPackage);
     }
+    space.leave("printSettings", false);
+    space.leave("userShapes", true);
+    space.extensions();
     space.end()?;
     let result = Chart {
-        title,
+        title: heading,
         series,
         primary,
         secondary,
         legend,
-        look,
+        look: Box::new(look),
     };
-    result.validate().map_err(|_| Error::InvalidXml)?;
+    // Well-formed settings outside the model refuse this chart and not its document.
+    result.validate().map_err(|_| Error::Unsupported)?;
     planes(&result, Error::Unsupported)?;
     Ok(result)
 }
 
-struct Reader<'a> {
+struct Reader<'a, 'n> {
     sheets: &'a [(ObjectId, &'a str)],
     remaining: u64,
+    scope: Scope<'n>,
 }
 
-// Consume direct children in schema order and reject leftover markup.
-struct Fields<'a, 'i>(Option<Node<'a, 'i>>);
-
-impl<'a, 'i> Fields<'a, 'i> {
-    fn new(parent: Node<'a, 'i>) -> Result<Self> {
-        support(parent.attributes().len() == 0)?;
-        Ok(Self(parent.first_element_child()))
-    }
-
-    fn take(&mut self, tag: &str) -> Option<Node<'a, 'i>> {
-        let n = self.0?;
-        if n.tag_name().name() != tag {
-            return None;
-        }
-        self.0 = n.next_sibling_element();
-        Some(n)
-    }
-
-    fn require(&mut self, tag: &str) -> Result<Node<'a, 'i>> {
-        self.take(tag).ok_or_else(|| {
-            if self.0.is_some() {
-                Error::Unsupported
-            } else {
-                Error::InvalidXml
-            }
-        })
-    }
-
-    fn end(self) -> Result<()> {
-        support(self.0.is_none())
-    }
-
-    fn empty(&mut self, tag: &str) -> Result<()> {
-        if let Some(node) = self.take(tag) {
-            Self::new(node)?.end()?;
-        }
-        Ok(())
-    }
-
-    fn val(node: Node<'a, 'i>, default: Option<&'a str>) -> Result<&'a str> {
-        support(node.first_element_child().is_none())?;
-        if node.attributes().len() == 0 {
-            return default.ok_or(Error::InvalidXml);
-        }
-        support(node.attributes().len() == 1)?;
-        node.attribute("val").ok_or(Error::InvalidXml)
-    }
-
-    fn optional_val(&mut self, tag: &str, default: &'a str) -> Result<Option<&'a str>> {
-        self.take(tag)
-            .map(|n| Self::val(n, Some(default)))
-            .transpose()
-    }
-
-    fn number(&mut self, tag: &str) -> Result<u32> {
-        Self::val(self.require(tag)?, None)?
-            .parse()
-            .map_err(|_| Error::InvalidXml)
-    }
-
-    fn flag(&mut self, name: &str) -> Result<Option<bool>> {
-        match self.optional_val(name, "1")? {
-            None => Ok(None),
-            Some("1" | "true") => Ok(Some(true)),
-            Some("0" | "false") => Ok(Some(false)),
-            _ => Err(Error::InvalidXml),
-        }
-    }
-}
-
-fn text(node: Node<'_, '_>) -> Result<String> {
-    support(node.attributes().len() == 0 && node.first_element_child().is_none())?;
-    Ok(node
-        .children()
-        .filter(Node::is_text)
-        .filter_map(|n| n.text())
-        .collect())
-}
-
-/// The one `lang` all title runs share. The outer level is empty until a run was read.
-#[derive(Default)]
-struct Language(Option<Option<String>>);
-
-impl Language {
-    fn read(&mut self, properties: Option<Node<'_, '_>>) -> Result<()> {
-        let mut found = None;
-        if let Some(node) = properties {
-            support(node.first_element_child().is_none())?;
-            support(
-                node.attributes()
-                    .all(|a| a.namespace().is_none() && a.name() == "lang"),
-            )?;
-            found = node.attribute("lang").map(str::to_owned);
-        }
-        support(self.0.get_or_insert_with(|| found.clone()) == &found)
-    }
-}
-
-fn title(parent: &mut Fields<'_, '_>, language: &mut Language) -> Result<String> {
-    let Some(node) = parent.take("title") else {
-        return Ok(String::new());
-    };
-    let mut fields = Fields::new(node)?;
-    let mut tx = Fields::new(fields.require("tx")?)?;
-    let mut rich = Fields::new(tx.require("rich")?)?;
-    tx.end()?;
-    Fields::new(rich.require("bodyPr")?)?.end()?;
-    rich.empty("lstStyle")?;
-    let mut title = String::new();
-    let mut first = true;
-    while let Some(p) = rich.take("p") {
-        if !first {
-            title.push('\n');
-        }
-        first = false;
-        let mut para = Fields::new(p)?;
-        para.empty("pPr")?;
-        while let Some(node) = para.take("r") {
-            let mut run = Fields::new(node)?;
-            language.read(run.take("rPr"))?;
-            title.push_str(&text(run.require("t")?)?);
-            run.end()?;
-        }
-        para.empty("endParaRPr")?;
-        para.end()?;
-    }
-    rich.end()?;
-    if first {
-        return Err(Error::InvalidXml);
-    }
-    fields.empty("layout")?;
-    support(!fields.flag("overlay")?.unwrap_or(false))?;
-    fields.end()?;
-    Ok(title)
-}
-
-fn legend(parent: &mut Fields<'_, '_>) -> Result<Option<LegendPosition>> {
+fn legend(
+    parent: &mut Fields<'_, '_, '_>,
+    look: &mut LegendLook,
+) -> Result<Option<LegendPosition>> {
+    let scope = parent.scope;
     let Some(node) = parent.take("legend") else {
         return Ok(None);
     };
-    let mut fields = Fields::new(node)?;
+    let mut fields = scope.chart(node)?;
     let pos = match fields.optional_val("legendPos", "r")?.unwrap_or("r") {
         "l" => LegendPosition::Left,
         "r" => LegendPosition::Right,
         "b" => LegendPosition::Bottom,
         "t" => LegendPosition::Top,
-        "tr" => return Err(Error::Unsupported),
+        "tr" => LegendPosition::TopRight,
         _ => return Err(Error::InvalidXml),
     };
-    fields.empty("layout")?;
-    support(!fields.flag("overlay")?.unwrap_or(false))?;
+    while let Some(node) = fields.take("legendEntry") {
+        let mut entry = scope.chart(node)?;
+        let index = entry.number("idx")?;
+        if entry.flag("delete")?.unwrap_or(false) {
+            look.hidden.push(index);
+        } else {
+            entry.leave("txPr", true);
+        }
+        entry.extensions();
+        entry.end()?;
+    }
+    look.hidden.sort_unstable();
+    look.hidden.dedup();
+    fields.layout();
+    look.overlay = fields.flag("overlay")?.unwrap_or(false);
+    look.shape = scope.shape(fields.take("spPr"))?;
+    look.text = scope.default_text(fields.take("txPr"))?;
+    fields.extensions();
     fields.end()?;
     Ok(Some(pos))
 }
 
-struct Plot {
+struct Plot<'a, 'i> {
+    node: Node<'a, 'i>,
     kind: ChartKind,
     series: Vec<(u32, u32, Series)>,
     axes: Option<[u32; 2]>,
     gap: Option<u16>,
+    overlap: Option<i8>,
+    vary: Option<bool>,
 }
 
-struct BoundAxis {
-    tag: &'static str,
-    id: u32,
-    cross: u32,
-    horizontal: bool,
-    secondary: bool,
-    grid: bool,
-    axis: Axis,
+fn stacking(value: Option<&str>, plain: &str) -> Result<Stacking> {
+    match value {
+        None => Ok(Stacking::None),
+        Some("stacked") => Ok(Stacking::Stacked),
+        Some("percentStacked") => Ok(Stacking::Percent),
+        Some(value) if value == plain => Ok(Stacking::None),
+        _ => Err(Error::InvalidXml),
+    }
 }
 
-fn axis(node: Node<'_, '_>, language: &mut Language) -> Result<BoundAxis> {
-    let tag = match node.tag_name().name() {
-        "catAx" => "catAx",
-        "valAx" => "valAx",
-        _ => return Err(Error::Unsupported),
-    };
-    let mut fields = Fields::new(node)?;
-    let id = fields.number("axId")?;
-    let mut scaling = Fields::new(fields.require("scaling")?)?;
-    let reversed = match scaling.optional_val("orientation", "minMax")? {
-        Some("maxMin") => true,
-        Some("minMax") | None => false,
-        _ => return Err(Error::InvalidXml),
-    };
-    scaling.end()?;
-    let hidden = fields.flag("delete")?.unwrap_or(false);
-    let (horizontal, secondary) = match Fields::val(fields.require("axPos")?, None)? {
-        "b" => (true, false),
-        "t" => (true, true),
-        "l" => (false, false),
-        "r" => (false, true),
-        _ => return Err(Error::InvalidXml),
-    };
-    let grid = fields.take("majorGridlines");
-    if let Some(node) = grid {
-        Fields::new(node)?.end()?;
-    }
-    let title = title(&mut fields, language)?;
-    if let Some(format) = fields.take("numFmt") {
-        support(
-            format.attributes().len() == 2
-                && format.attribute("formatCode") == Some("General")
-                && matches!(format.attribute("sourceLinked"), Some("0" | "1"))
-                && format.first_element_child().is_none(),
-        )?;
-    }
-    support(
-        fields
-            .optional_val("tickLblPos", "nextTo")?
-            .is_none_or(|v| v == "nextTo"),
-    )?;
-    let cross = fields.number("crossAx")?;
-    if let Some(crosses) = fields.take("crosses") {
-        let crossing = Fields::val(crosses, None)?;
-        support(crossing == if secondary { "max" } else { "autoZero" })?;
-    }
-    if tag == "valAx"
-        && let Some(between) = fields.take("crossBetween")
-    {
-        support(Fields::val(between, None)? == "between")?;
-    }
-    fields.end()?;
-    Ok(BoundAxis {
-        tag,
-        id,
-        cross,
-        horizontal,
-        secondary,
-        grid: grid.is_some(),
-        axis: Axis {
-            title,
-            hidden,
-            reversed,
-        },
-    })
-}
-
-impl Reader<'_> {
+impl Reader<'_, '_> {
     fn plot_area(
         &mut self,
         node: Node<'_, '_>,
-        language: &mut Language,
-    ) -> Result<(Vec<Series>, [Axes; 2], ChartLook)> {
-        let mut fields = Fields::new(node)?;
-        fields.empty("layout")?;
+        look: &mut ChartLook,
+        language: &mut Option<String>,
+    ) -> Result<(Vec<Series>, [eoc_model::Axes; 2])> {
+        let scope = self.scope;
+        let mut fields = scope.chart(node)?;
+        fields.layout();
         let mut plots = Vec::new();
-        while let Some(node) = fields.0 {
-            if matches!(node.tag_name().name(), "catAx" | "valAx") {
-                break;
-            }
-            plots.push(self.plot(node)?);
-            fields.0 = node.next_sibling_element();
+        while let Some(node) = fields
+            .peek()
+            .filter(|n| n.tag_name().name().ends_with("Chart"))
+        {
+            plots.push(self.plot(node, look)?);
+            fields.advance();
         }
         if plots.is_empty() {
-            return Err(Error::InvalidXml);
+            return Err(match fields.peek() {
+                Some(node) => scope.refuse(node),
+                None => Error::InvalidXml,
+            });
         }
         let mut map = BTreeMap::new();
-        while let Some(node) = fields.0 {
-            let axis = axis(node, language)?;
-            if map.insert(axis.id, axis).is_some() {
+        while let Some(node) = fields
+            .peek()
+            .filter(|n| n.tag_name().name().ends_with("Ax"))
+        {
+            let (id, axis) = axis::read(scope, node, language)?;
+            if map.insert(id, axis).is_some() {
                 return Err(Error::InvalidXml);
             }
-            if map.len() > 4 {
-                return Err(Error::Unsupported);
-            }
-            fields.0 = node.next_sibling_element();
+            scope.support(node, map.len() <= 4)?;
+            fields.advance();
         }
-        resolve(plots, &map)
+        fields.leave("dTable", true);
+        look.plot = scope.shape(fields.take("spPr"))?;
+        fields.extensions();
+        fields.end()?;
+        self.resolve(plots, &map, look)
     }
 
-    fn plot(&mut self, node: Node<'_, '_>) -> Result<Plot> {
-        let mut fields = Fields::new(node)?;
+    fn plot<'a, 'i>(&mut self, node: Node<'a, 'i>, look: &mut ChartLook) -> Result<Plot<'a, 'i>> {
+        let scope = self.scope;
+        let mut fields = scope.chart(node)?;
+        let mut stack = Stacking::None;
+        let mut connected = false;
+        let mut markers = true;
         let kind = match node.tag_name().name() {
             "barChart" => {
-                let direction = Fields::val(fields.require("barDir")?, Some("col"))?;
-                support(
-                    fields
-                        .optional_val("grouping", "clustered")?
-                        .is_none_or(|s| s == "clustered"),
-                )?;
+                let direction = scope.val(fields.require("barDir")?, Some("col"))?;
+                stack = stacking(fields.optional_val("grouping", "clustered")?, "clustered")?;
                 match direction {
                     "col" => ChartKind::Column,
                     "bar" => ChartKind::Bar,
@@ -398,111 +282,149 @@ impl Reader<'_> {
                 }
             }
             "lineChart" => {
-                support(Fields::val(fields.require("grouping")?, Some("standard"))? == "standard")?;
+                let grouping = scope.val(fields.require("grouping")?, Some("standard"))?;
+                stack = stacking(Some(grouping), "standard")?;
                 ChartKind::Line
             }
             "areaChart" => {
-                support(
-                    fields
-                        .optional_val("grouping", "standard")?
-                        .is_none_or(|s| s == "standard"),
-                )?;
+                stack = stacking(fields.optional_val("grouping", "standard")?, "standard")?;
                 ChartKind::Area
             }
             "scatterChart" => {
-                support(Fields::val(fields.require("scatterStyle")?, Some("marker"))? == "marker")?;
+                match scope.val(fields.require("scatterStyle")?, Some("marker"))? {
+                    "marker" | "none" => {}
+                    "lineMarker" | "smoothMarker" => connected = true,
+                    "line" | "smooth" => {
+                        connected = true;
+                        markers = false;
+                    }
+                    _ => return Err(Error::InvalidXml),
+                }
                 ChartKind::Scatter
             }
             "pieChart" => ChartKind::Pie,
             "doughnutChart" => ChartKind::Doughnut,
-            _ => return Err(Error::Unsupported),
+            _ => return Err(scope.refuse(node)),
         };
         let plane = Plane::for_kind(kind);
-        if let Some(vary) = fields.flag("varyColors")? {
-            support(vary == plane.is_none())?;
+        let vary = fields
+            .flag("varyColors")?
+            .filter(|&vary| vary != plane.is_none());
+        let mut series = self.series_list(&mut fields, kind)?;
+        let mut gap = None;
+        let mut overlap = None;
+        match kind {
+            ChartKind::Column | ChartKind::Bar => {
+                gap = fields.optional_number("gapWidth")?;
+                let usual = if stack == Stacking::None { 0 } else { 100 };
+                overlap =
+                    Some(fields.optional_number("overlap")?.unwrap_or(0)).filter(|&n| n != usual);
+                fields.leave("serLines", true);
+            }
+            ChartKind::Line | ChartKind::Area => {
+                for tag in ["dropLines", "hiLowLines", "upDownBars"] {
+                    fields.leave(tag, true);
+                }
+                if kind == ChartKind::Line {
+                    markers = fields.flag("marker")?.unwrap_or(false);
+                    let smooth = fields.flag("smooth")?.unwrap_or(false);
+                    for (_, _, series) in &mut series {
+                        series.look.smooth |= smooth;
+                    }
+                }
+            }
+            ChartKind::Pie | ChartKind::Doughnut => {
+                look.first_angle = fields.optional_number("firstSliceAng")?.unwrap_or(0);
+                if kind == ChartKind::Doughnut {
+                    look.hole_size = fields.optional_number("holeSize")?;
+                }
+            }
+            ChartKind::Scatter => {}
         }
-        let series = self.series_list(&mut fields, kind)?;
-        if kind == ChartKind::Line {
-            support(!fields.flag("smooth")?.unwrap_or(false))?;
+        for (_, _, series) in &mut series {
+            series.stacking = stack;
+            series.look.connected = connected;
+            if !markers {
+                series
+                    .look
+                    .marker
+                    .symbol
+                    .get_or_insert(eoc_model::MarkerSymbol::None);
+            }
         }
-        let gap = if matches!(kind, ChartKind::Column | ChartKind::Bar) {
-            fields
-                .optional_val("gapWidth", "150")?
-                .map(|v| v.trim_end_matches('%').parse())
-                .transpose()
-                .map_err(|_| Error::InvalidXml)?
-        } else {
-            None
-        };
         let axes = if plane.is_some() {
             Some([fields.number("axId")?, fields.number("axId")?])
         } else {
             None
         };
+        fields.extensions();
         fields.end()?;
         Ok(Plot {
+            node,
             kind,
             series,
             axes,
             gap,
+            overlap,
+            vary,
         })
     }
-}
 
-fn resolve(
-    plots: Vec<Plot>,
-    map: &BTreeMap<u32, BoundAxis>,
-) -> Result<(Vec<Series>, [Axes; 2], ChartLook)> {
-    let mut look = ChartLook::default();
-    let mut bars = [false; 2];
-    let mut axes = [Axes::default(), Axes::default()];
-    let mut pairs = [None; 2];
-    let mut indices = BTreeSet::new();
-    let mut ordered = BTreeMap::new();
-    for plot in plots {
-        let mut secondary = false;
-        if let Some([first, second]) = plot.axes {
-            let a = map.get(&first).ok_or(Error::InvalidXml)?;
-            let b = map.get(&second).ok_or(Error::InvalidXml)?;
-            if a.cross != b.id || b.cross != a.id || a.horizontal == b.horizontal {
-                return Err(Error::InvalidXml);
+    fn resolve(
+        &self,
+        plots: Vec<Plot<'_, '_>>,
+        map: &BTreeMap<u32, axis::BoundAxis>,
+        look: &mut ChartLook,
+    ) -> Result<(Vec<Series>, [eoc_model::Axes; 2])> {
+        let scope = self.scope;
+        let mut pairs: Vec<axis::Pair> = Vec::new();
+        for plot in &plots {
+            let (Some(ids), Some(plane)) = (plot.axes, Plane::for_kind(plot.kind)) else {
+                continue;
+            };
+            let pair = axis::Pair::find(map, ids, plane)?;
+            match pairs.iter().find(|old| old.ids == pair.ids) {
+                Some(old) => scope.support(plot.node, old.plane() == plane)?,
+                None => pairs.push(pair),
             }
-            let (x, y) = if a.horizontal { (a, b) } else { (b, a) };
-            let plane = Plane::for_kind(plot.kind).ok_or(Error::InvalidXml)?;
-            support(x.secondary == y.secondary && [x.tag, y.tag] == plane.axis_names())?;
-            secondary = x.secondary;
+        }
+        if map.len() != pairs.len() * 2 {
+            return Err(Error::Unsupported);
+        }
+        let (axes, ids) = axis::arrange(pairs)?;
+        scope.axes(ids);
+        let mut bars = [false; 2];
+        let mut indices = BTreeSet::new();
+        let mut ordered = BTreeMap::new();
+        for plot in plots {
+            let mut secondary = false;
+            if let Some(own) = plot.axes {
+                secondary = ids[1].is_some_and(|ids| ids.contains(&own[0]));
+            }
             let slot = usize::from(secondary);
-            let pair = (x.id, y.id);
-            if let Some(old) = pairs[slot] {
-                support(old == pair)?;
-            } else {
-                pairs[slot] = Some(pair);
-                axes[slot] = Axes {
-                    x: x.axis.clone(),
-                    y: y.axis.clone(),
-                };
-                let [values, other] = if plane == Plane::Horizontal {
-                    [x, y]
-                } else {
-                    [y, x]
-                };
-                support(!other.grid)?;
-                look.gridlines[slot] = values.grid;
-            }
             if matches!(plot.kind, ChartKind::Column | ChartKind::Bar) {
-                support(
-                    !std::mem::replace(&mut bars[slot], true) || look.gap_width[slot] == plot.gap,
-                )?;
+                let known = (look.gap_width[slot], look.overlap[slot]);
+                let other = std::mem::replace(&mut bars[slot], true);
+                scope.support(plot.node, !other || known == (plot.gap, plot.overlap))?;
                 look.gap_width[slot] = plot.gap;
+                look.overlap[slot] = plot.overlap;
+            }
+            look.vary_colors = look.vary_colors.or(plot.vary);
+            for (index, order, mut series) in plot.series {
+                series.secondary = secondary;
+                if !indices.insert(index) || ordered.insert(order, (index, series)).is_some() {
+                    return Err(Error::InvalidXml);
+                }
             }
         }
-        for (index, order, mut series) in plot.series {
-            series.secondary = secondary;
-            if !indices.insert(index) || ordered.insert(order, series).is_some() {
-                return Err(Error::InvalidXml);
-            }
-        }
+        let series = ordered
+            .into_values()
+            .zip(0..)
+            .map(|((index, mut series), place)| {
+                series.look.color_index = Some(index).filter(|&index| index != place);
+                series
+            })
+            .collect();
+        Ok((series, axes))
     }
-    support(map.len() == pairs.iter().flatten().count() * 2)?;
-    Ok((ordered.into_values().collect(), axes, look))
 }

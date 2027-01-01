@@ -130,6 +130,10 @@ fn length(value: &str) -> Result<u32> {
     u32::try_from(n).map_err(|_| Error::Limit)
 }
 
+fn distance(value: &str) -> Result<u32> {
+    u32::try_from(twips(value)?).map_err(|_| Error::Unsupported)
+}
+
 fn border(raw: &str) -> Result<Option<CellBorder>> {
     if raw == "none" {
         return Ok(None);
@@ -180,10 +184,13 @@ fn cell_props(props: Node<'_, '_>, modern: bool, cell: &mut CellLayout) -> Resul
     if let Some(line) = props.attribute((FO, "border")) {
         cell.borders = [border(line.trim_ascii())?; 4];
     }
+    if let Some(padding) = props.attribute((FO, "padding")) {
+        cell.margins = [Some(distance(padding)?); 4];
+    }
     for attr in props.attributes() {
         let v = attr.value().trim_ascii();
         match (attr.namespace(), attr.name()) {
-            (Some(FO), "border") => {}
+            (Some(FO), "border" | "padding") => {}
             (Some(FO), "background-color") => {
                 cell.fill = match v {
                     "transparent" => None,
@@ -191,11 +198,15 @@ fn cell_props(props: Node<'_, '_>, modern: bool, cell: &mut CellLayout) -> Resul
                 }
             }
             (Some(FO), key) => {
-                let side = SIDES
-                    .iter()
-                    .position(|&s| key == s)
-                    .ok_or(Error::Unsupported)?;
-                cell.borders[side] = border(v)?;
+                if let Some(side) = PADDING.iter().position(|&s| key == s) {
+                    cell.margins[side] = Some(distance(v)?);
+                } else {
+                    let side = SIDES
+                        .iter()
+                        .position(|&s| key == s)
+                        .ok_or(Error::Unsupported)?;
+                    cell.borders[side] = border(v)?;
+                }
             }
             (Some(STYLE), "vertical-align") => {
                 cell.vertical = match v {
@@ -296,7 +307,10 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
                 for attr in props.attributes() {
                     match (attr.namespace(), attr.name(), attr.value()) {
                         (Some(TABLE), "border-model", "collapsing")
-                        | (Some(STYLE), "may-break-between-rows", "true" | "1") => {}
+                        | (Some(STYLE), "may-break-between-rows", "true" | "1")
+                        | (Some(TABLE), "align", "left") => {}
+                        (Some(FO), name, v)
+                            if (name == "margin" || MARGINS.contains(&name)) && twips(v)? == 0 => {}
                         (Some(STYLE), "width", v) => result.width = Some(length(v)?),
                         _ => return Err(Error::Unsupported),
                     }

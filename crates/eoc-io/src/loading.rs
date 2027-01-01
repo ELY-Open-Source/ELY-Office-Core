@@ -49,6 +49,7 @@ pub struct LoadBatch {
     pub(super) model: Model,
     pub(super) staged: Option<Parts>,
     navigation: Option<eoc_model::SlideNavigation>,
+    settlement: Option<eoc_model::Settlement>,
     links: Vec<crate::external::Binding>,
     remaining: usize,
 }
@@ -70,7 +71,7 @@ impl Package {
     pub(super) fn decode(
         parts: Parts,
         first: Option<usize>,
-        embedded: Option<(&str, &str)>,
+        embedded: Option<crate::chart::Embedding<'_>>,
     ) -> Result<(Self, Document)> {
         Self::decode_with(parts, first, embedded, None)
     }
@@ -78,7 +79,7 @@ impl Package {
     pub(super) fn decode_with(
         parts: Parts,
         first: Option<usize>,
-        embedded: Option<(&str, &str)>,
+        embedded: Option<crate::chart::Embedding<'_>>,
         prepare: Option<Prepare<'_>>,
     ) -> Result<(Self, Document)> {
         if first == Some(0) {
@@ -139,14 +140,14 @@ impl Package {
         } else {
             crate::external::bind(&parts, &mut model)?
         };
-        let embedded_chart = if let Some((chart, relation)) = embedded {
+        let embedded_chart = if let Some(source) = embedded {
             let book = book.as_ref().ok_or(Error::InvalidPackage)?;
             if !matches!(probe.input, Input::Document(crate::FileFormat::Xlsx(_)))
                 || first.is_some()
             {
                 return Err(Error::InvalidPackage);
             }
-            Some(crate::chart::bind(book, &mut model, chart, relation)?)
+            Some(crate::chart::bind(book, &mut model, &source)?)
         } else {
             None
         };
@@ -303,9 +304,9 @@ impl Package {
         if units == 0 {
             return Err(Error::InvalidRange);
         }
-        if self.loader.is_none() {
+        let Some(loader) = &self.loader else {
             return Ok(None);
-        }
+        };
         let start = self.body.loaded;
         let end = start.saturating_add(units).min(self.body.total);
         let mut remaining = self.remaining;
@@ -347,6 +348,11 @@ impl Package {
                 });
             }
         }
+        let mut settlement = None;
+        if end == total && self.input.app() == DocumentApp::Table && self.imported.is_none() {
+            let mut whole = loader.combined(&model)?;
+            settlement = Some(crate::settle::workbook(parts, &mut whole, &mut remaining)?);
+        }
         let links = if end < total {
             model.report(DiagnosticKind::Loading, Location::Document)?;
             Vec::new()
@@ -362,6 +368,7 @@ impl Package {
             model,
             staged: None,
             navigation,
+            settlement,
             links,
             remaining,
         }))
@@ -377,6 +384,8 @@ impl Package {
         let loader = self.loader.as_mut().ok_or(Error::StaleLoad)?;
         self.base = if let Some(navigation) = batch.navigation {
             loader.append_slides(document, batch.model, &navigation)?
+        } else if let Some(settlement) = &batch.settlement {
+            loader.append_settled(document, batch.model, settlement)?
         } else {
             loader.append(document, batch.model)?
         };
