@@ -106,6 +106,17 @@
 - 工作进程与客户端共同使用 [构建 ID](crates/eoc-worker/build.rs)。新增参与运行的包、源文件类型或构建输入时同步核对其覆盖范围。发行制品的 SHA-256 单独登记。
 - [独立测试宿主](docs/replay.md)使用 `eoc-worker` 的 Cargo 示例目标。`serde_json` 用于测试宿主及 EOC 的 ElyShow 尾注释编解码。产品中只允许 `eoc-io` 的 `keep.rs` 使用。仅在该包直接引入 `serde` 的派生宏。用例放在 [tests/replay](tests/replay/)。旧标签与载荷只用于测试。测试宿主与 SDK 复用工作进程的启动和帧代码。禁止给产品开放原始命令入口。分别记录局部 SDK 测试、宿主替换行为与独立创作。新增实测能力时同步修改对应断言，禁止将未接入用例计为通过。
 
+- 一个不认识的属性、选项或对象不得使整份文件无法显示、导出、编辑或保存。不认识的标记原样保留并具名报告。无法绘制的对象保留位置，显示文件自带预览或标记框。只有会无痕缺失的正文或单元格才停止输出。读写测试用 Office 写出的文件。
+- 新增读取外部输入的函数须在 [entries.rs](crates/eoc/tests/robust/entries.rs) 登记。发现的输入存为 `corpus/<target>/found-*`，未修的列入 `KNOWN`，用 `scripts/robust.py` 运行。
+- 改计算或数值格式后运行 `cargo test -p eoc --test inputs`。`tests/excel` 只由 `bench/office/excel_answers.py` 更新。
+- 工作进程启动前先受限，文件经 `open_file` 借用句柄。文档的文件、保存与恢复点由 `Instance::start_keeping` 和 `Custody` 保管。结果未知时调 `settle`，不重写。宿主重启后先调 `recover_lost`。
+- 放映用 `Surface::scene` 生成观众画面，经 `Show::release` 交给 `Presenter::request`，交付时再用 `Show::admit` 核对。宿主用 `Engine::use_gpu` 登记设备。
+- 取消组合只用 `split_groups`。连接线用 `attach_connector` 指定连接点，用 `resolved_connection` 查询实际连接点。Excel 版式的透视表设 `PivotLayout.report`。
+- 用 `edit::update_look` 和 `set_borders` 改填充、边框与对齐。页眉页脚所需日期、文件和文件夹由 `SheetOptions.values` 传入。无法绘制的图形查 `GridTile::undrawn` 和 `SheetPages::omissions`。
+- 大工作表经 `xml::blocks::Blocks` 读取。行以外的内容用 `frame()`，不对整张工作表调用 `xml::parse`。
+- 场景用 `eoc-bench replay` 逐项核对，该命令不记录耗时。Office 对照用 `bench/office` 下的脚本，只在互斥脚本下运行。
+- 发行包用 `python -B scripts/package.py build <新目录>` 生成并验证，参数与版本见 [release.toml](specs/release.toml)。改 C ABI、进程协议或恢复格式时同步该文件。
+
 ## 构建环境
 
 仅用 [huacnlee/cargo](https://huacnlee.github.io/cargo/)。按项目设置环境，不修改全局配置。编译和测试前检查并发任务和磁盘。先完成下列对应平台设置，再核对 `cargo --version` 和 `rustc -vV`。
