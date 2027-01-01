@@ -97,6 +97,27 @@ fn inline(ns: &str, value: &str) -> Result<String> {
     Ok(format!(r#"<is xmlns="{ns}"><t>{text}</t></is>"#))
 }
 
+/// Takes the content out of a cell. What is left of it is its style, if it has one.
+fn empty_cell(edits: &mut Edits, cell: Node<'_, '_>, content: &[Node<'_, '_>]) -> Result<()> {
+    let known = |a: &roxmltree::Attribute<'_, '_>| {
+        a.namespace().is_none() && matches!(a.name(), "r" | "t" | "s")
+    };
+    if !cell.attributes().all(|a| known(&a)) {
+        return Err(Error::Unrepresentable);
+    }
+    if crate::xml::unqualified(cell, "s").is_none() {
+        edits.replace(cell.range(), String::new());
+        return Ok(());
+    }
+    if let Some(kind) = crate::xml::unqualified(cell, "t") {
+        edits.replace(kind.range(), String::new());
+    }
+    for node in content {
+        edits.replace(node.range(), String::new());
+    }
+    Ok(())
+}
+
 fn replace_cell(
     edits: &mut Edits,
     cell: Node<'_, '_>,
@@ -126,13 +147,8 @@ fn replace_cell(
             return Err(Error::Unrepresentable);
         }
         let Some(next) = new else {
-            if cell
-                .attributes()
-                .any(|a| a.namespace().is_some() || !matches!(a.name(), "r" | "t"))
-            {
-                return Err(Error::Unrepresentable);
-            }
-            edits.replace(cell.range(), String::new());
+            let content: Vec<_> = [Some(formula), cache].into_iter().flatten().collect();
+            empty_cell(edits, cell, &content)?;
             return Ok(false);
         };
         let (ty, xml) = match &next {
@@ -157,18 +173,14 @@ fn replace_cell(
     }
     let old = editable_value(cell, shared)?;
     let Some(next) = new else {
-        if cell
-            .attributes()
-            .any(|a| a.namespace().is_some() || !matches!(a.name(), "r" | "t"))
-            || crate::xml::children(cell).any(|n| {
-                n.parent() != Some(cell)
-                    || (Some(n) != old
-                        && !(n.is_text() && n.text().is_some_and(|v| v.trim().is_empty())))
-            })
-        {
+        if crate::xml::children(cell).any(|n| {
+            n.parent() != Some(cell)
+                || (Some(n) != old
+                    && !(n.is_text() && n.text().is_some_and(|v| v.trim().is_empty())))
+        }) {
             return Err(Error::Unrepresentable);
         }
-        edits.replace(cell.range(), String::new());
+        empty_cell(edits, cell, old.as_slice())?;
         return Ok(kind == "s");
     };
     let Value::Text(text) = next else {

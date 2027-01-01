@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{ScaleStop, ScaleValue};
+use eoc_model::{ConditionalRule, ScaleStop, ScaleValue};
 
 pub(super) struct Scale(Vec<(f64, [u8; 3])>);
 
@@ -108,9 +108,65 @@ impl Evaluator<'_> {
         Ok(Scale(result))
     }
 
-    pub fn style(&mut self, at: CellAddress) -> Result<ConditionalStyle> {
+    /// The rule's look for this cell, or None where it does not apply.
+    fn effect(
+        &mut self,
+        key: (ObjectId, usize),
+        rule: &SheetRule,
+        options: &ConditionalRule,
+        at: CellAddress,
+    ) -> Result<Option<ConditionalStyle>> {
         let snapshot = self.snapshot;
-        let sheet = table(snapshot.model(), at.table)?;
+        let applies = match &options.condition {
+            Condition::Expression => expression::logical(self.eval_rule(rule, at, 0, None)?),
+            Condition::CellIs(op) => {
+                self.compares(rule, at, *op, &expression::value(snapshot, at)?, None)?
+            }
+            Condition::ColorScale(stops) => {
+                let Value::Number(n) = expression::value(snapshot, at)? else {
+                    return Ok(None);
+                };
+                if !self.scales.contains_key(&key) {
+                    let scale = self.scale(rule, stops)?;
+                    self.scales.insert(key, scale);
+                }
+                return Ok(Some(ConditionalStyle {
+                    fill_rgb: Some(self.scales[&key].color(n)),
+                    ..options.style.clone()
+                }));
+            }
+        };
+        Ok(applies.then(|| options.style.clone()))
+    }
+
+    /// Passes on what ends the whole operation. Any other error costs the rule its look.
+    fn skip(&mut self, key: (ObjectId, usize), rule: &SheetRule, error: RuleError) -> Result<()> {
+        let stops = match &error {
+            RuleError::Model(ModelError::Cancelled | ModelError::Memory(_)) => true,
+            RuleError::Eval(eval::EvalError::Pending(_)) => !self.pending,
+            _ => false,
+        };
+        if stops {
+            return Err(error);
+        }
+        self.skipped.entry(key).or_insert_with(|| {
+            let kind = rule.condition_kind();
+            eprintln!(
+                "stage=conditional_rule range={:?} kind={kind:?} code={error:?}",
+                rule.range
+            );
+            SkippedRule {
+                range: rule.range,
+                kind,
+                error,
+            }
+        });
+        Ok(())
+    }
+
+    /// Rules without a result are left out and listed in `skipped`.
+    pub fn style(&mut self, at: CellAddress) -> Result<ConditionalStyle> {
+        let sheet = table(self.snapshot.model(), at.table)?;
         if !sheet.is_anchor(at.row, at.column) {
             return Err(ModelError::InvalidCell(at).into());
         }
@@ -119,40 +175,35 @@ impl Evaluator<'_> {
             if rule.kind != RuleKind::ConditionalFormat || !includes(rule.range, at) {
                 continue;
             }
-            let RuleSettings::Conditional(c) = &rule.settings else {
-                return Err(RuleError::Unsupported);
+            let key = (at.table, index);
+            let RuleSettings::Conditional(options) = &rule.settings else {
+                self.skip(key, rule, RuleError::Unsupported)?;
+                continue;
             };
-            choices.push((c.priority, index, rule, c));
+            // These would fail for every cell, and only after reading a whole range again.
+            if self.skipped.get(&key).is_some_and(|skipped| {
+                skipped.error == RuleError::Limit || skipped.kind == ConditionKind::ColorScale
+            }) {
+                continue;
+            }
+            choices.push((options.priority, key, rule, options));
         }
         choices.sort_by_key(|entry| entry.0);
         let mut result = ConditionalStyle::default();
-        for (_, index, rule, options) in choices {
-            let mut current = options.style.clone();
-            let applies = match &options.condition {
-                Condition::Expression => expression::logical(self.eval_rule(rule, at, 0, None)?),
-                Condition::CellIs(op) => {
-                    self.compares(rule, at, *op, &expression::value(snapshot, at)?, None)?
-                }
-                Condition::ColorScale(stops) => {
-                    let Value::Number(n) = expression::value(snapshot, at)? else {
-                        continue;
-                    };
-                    let key = (at.table, index);
-                    if !self.scales.contains_key(&key) {
-                        let scale = self.scale(rule, stops)?;
-                        self.scales.insert(key, scale);
-                    }
-                    current.fill_rgb = Some(self.scales[&key].color(n));
-                    true
+        for (_, key, rule, options) in choices {
+            let mut current = match self.effect(key, rule, options, at) {
+                Ok(Some(style)) => style,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.skip(key, rule, error)?;
+                    continue;
                 }
             };
-            if applies {
-                current.font.overlay(&result.font);
-                current.fill_rgb = result.fill_rgb.or(current.fill_rgb);
-                result = current;
-                if options.stop_if_true {
-                    break;
-                }
+            current.font.overlay(&result.font);
+            current.fill_rgb = result.fill_rgb.or(current.fill_rgb);
+            result = current;
+            if options.stop_if_true {
+                break;
             }
         }
         Ok(result)

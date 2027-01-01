@@ -237,7 +237,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                         origin,
                         range,
                         formulas: Vec::new(),
-                        settings: RuleSettings::Preserved,
+                        settings: RuleSettings::default(),
                     },
                     Err(error) => return Err(error),
                 };

@@ -482,6 +482,10 @@ impl Model {
             return Err(ModelError::InvalidLocation);
         };
         properties.validate(self, text)?;
+        // Sections divide the body only.
+        if properties.section.is_some() && self.cell_of(id).is_some() {
+            return Err(ModelError::InvalidLocation);
+        }
         let old = self.paragraph_properties(id)?;
         if old == &properties {
             return Ok(());

@@ -37,9 +37,14 @@ impl EditTarget {
         match self {
             Self::Object(_) => diagnostics::text(object).ok_or(ModelError::InvalidLocation),
             Self::Cell(cell) => match object {
-                Object::Table(t) if t.is_anchor(cell.row, cell.column) => Ok(t
-                    .cell(cell.row, cell.column)
-                    .map_or("", |c| c.text.as_str())),
+                // A cell with blocks has no text of its own, so a caller must name the paragraph.
+                Object::Table(t)
+                    if t.is_anchor(cell.row, cell.column)
+                        && t.story(cell.row, cell.column).is_empty() =>
+                {
+                    Ok(t.cell(cell.row, cell.column)
+                        .map_or("", |c| c.text.as_str()))
+                }
                 _ => Err(ModelError::InvalidCell(cell)),
             },
         }

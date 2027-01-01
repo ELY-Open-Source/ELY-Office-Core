@@ -18,7 +18,7 @@ fn properties(
 ) -> Result<Attributes> {
     let mut attrs = Attributes::new();
     match settings {
-        RuleSettings::Preserved => return Err(Error::Unrepresentable),
+        RuleSettings::Preserved(_) => return Err(Error::Unrepresentable),
         RuleSettings::Validation(rule) => {
             attrs.insert("type", name(&VALIDATIONS, rule.kind)?.to_owned());
             attrs.insert("operator", name(&OPERATORS, rule.operator)?.to_owned());

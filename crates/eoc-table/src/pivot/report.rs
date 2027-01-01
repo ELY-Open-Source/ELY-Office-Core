@@ -224,6 +224,7 @@ pub fn summarize_until(
     let mut rows = Axis::new(&layout.rows, measures != 0 && layout.column_grand_totals)?;
     let mut columns = Axis::new(&layout.columns, measures != 0 && layout.row_grand_totals)?;
     let pages = Axis::new(&layout.pages, false)?;
+    let filters = Axis::new(&layout.filters, false)?;
     let mut buckets = HashMap::new();
     let mut budget = 256 * 1024 * 1024;
     let mut work = 256 * 1024 * 1024;
@@ -233,7 +234,14 @@ pub fn summarize_until(
             cancelled(stop)?;
         }
         let record = cache.record(index).ok_or(Error::CacheUnavailable)?;
-        if !pages.includes(record) || !rows.includes(record) || !columns.includes(record) {
+        if ![&pages, &filters, &rows, &columns]
+            .iter()
+            .all(|axis| axis.includes(record))
+            || !layout
+                .dates
+                .iter()
+                .all(|dates| dates.contains(&record[dates.field as usize]))
+        {
             continue;
         }
         records += 1;

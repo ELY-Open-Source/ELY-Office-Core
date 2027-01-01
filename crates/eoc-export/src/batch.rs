@@ -9,6 +9,7 @@ use eoc_model::{
 };
 use eoc_table::eval::Context;
 use eoc_table::format::Locale;
+use eoc_table::rules::SkippedRule;
 use eoc_text::{FontIssue, Fonts};
 
 use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
@@ -136,6 +137,8 @@ pub enum Notice {
         cell: CellAddress,
     },
     Omitted(Location),
+    /// The cells of this conditional format are shown without it.
+    SkippedRule(SkippedRule),
     CellFont(CellAddress, FontIssue),
     SlideFont(FontIssue),
     ChartFont {
@@ -421,6 +424,8 @@ impl<S: Sink> Job<'_, '_, S> {
                     })?;
                 let notices = &mut self.receipt.notices;
                 notices.extend(pages.omissions().iter().cloned().map(Notice::Omitted));
+                let rules = pages.skipped_rules().iter().cloned();
+                notices.extend(rules.map(Notice::SkippedRule));
                 notices.extend(
                     pages
                         .truncated()

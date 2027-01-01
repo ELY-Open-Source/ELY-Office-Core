@@ -7,9 +7,9 @@ use eoc::Conformance::Transitional;
 use eoc::FileFormat::Xlsx;
 use eoc::doc::{Pagination, PrintOptions, paginate};
 use eoc::model::{
-    CellAddress, CellValue, Document, Drawing, EditTarget, HeaderFooter, HeaderRun, MediaKind,
-    MediaSource, Model, Object, ObjectId, ParagraphProperties, Section, Shape, SlideMedia,
-    Snapshot, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    Cell, CellAddress, CellLayout, CellValue, Document, Drawing, EditTarget, HeaderFooter,
+    HeaderRun, MediaKind, MediaSource, Model, Object, ObjectId, ParagraphProperties, Section,
+    Shape, SlideMedia, Snapshot, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc::table::{
     calculation::{Calculator, Command},
@@ -489,4 +489,43 @@ fn a_sheet_beyond_the_tree_limit_opens_in_blocks() {
     assert_eq!(sheet.cells().count(), rows as usize * 4);
     assert_eq!(sheet.value(rows - 1, 0), CellValue::Number(250_000.25));
     assert_eq!(sheet.formula(131_071, 3), Some("=A131072*B131072"));
+}
+
+#[test]
+fn a_cell_paragraph_costs_no_more_than_a_body_paragraph_and_its_place() {
+    const ROWS: u32 = 1000;
+    const COLUMNS: u32 = 10;
+    const COUNT: usize = (ROWS * COLUMNS) as usize;
+    let value = |n: usize| format!("{n:09}");
+    let table = || {
+        let mut model = Model::default();
+        let mut grid = Table::new(ROWS, COLUMNS).unwrap();
+        for n in 0..COUNT as u32 {
+            let cell = Cell {
+                text: value(n as usize),
+                ..Cell::default()
+            };
+            grid.set(n / COLUMNS, n % COLUMNS, cell).unwrap();
+        }
+        let id = model.insert(Object::Table(grid)).unwrap();
+        (model, id)
+    };
+    let (_plain, text) = measure(table);
+    let (cells, story) = measure(|| {
+        let (mut model, id) = table();
+        model.adopt_cells(id).unwrap();
+        model
+    });
+    let (_body, body) = measure(|| {
+        let mut model = Model::default();
+        for n in 0..COUNT {
+            model.insert(Object::Paragraph(value(n))).unwrap();
+        }
+        model
+    });
+    assert_eq!(cells.walk().count(), COUNT + 1);
+    let [text, story, body] = [text, story, body].map(|usage| usage.retained / COUNT);
+    println!("bytes_per_item plain_cell={text} cell_paragraph={story} body_paragraph={body}");
+    let place = size_of::<CellLayout>() + 2 * size_of::<CellAddress>() + 4 * size_of::<ObjectId>();
+    assert!(story <= body + 2 * place, "{story} against {body}");
 }

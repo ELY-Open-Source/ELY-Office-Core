@@ -228,6 +228,7 @@ impl From<ModelError> for Failure {
             | E::SheetInUse(_)
             | E::StyleInUse(_)
             | E::ObjectInUse { .. }
+            | E::CellContent(_)
             | E::LastSheet
             | E::LastSlide => EOC_CONFLICT,
             _ => EOC_INVALID_ARGUMENT,
@@ -239,6 +240,7 @@ impl From<ModelError> for Failure {
             | E::StaleExternal { expected, actual } => failure.versions(expected, actual),
             E::UnconfirmedCell(cell)
             | E::InvalidCell(cell)
+            | E::CellContent(cell)
             | E::DuplicateCell(cell)
             | E::InvalidNumber(cell) => failure.at(cell.table, cell.row, cell.column),
             E::InvalidRange(range) => failure.at(range.table, range.first_row, range.first_column),

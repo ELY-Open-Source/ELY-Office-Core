@@ -5,7 +5,7 @@ use eoc_model::{PivotField, PivotForm, PivotItem, PivotReport, PivotSort, PivotT
 use eoc_table::pivot::{AxisItem, Frame, ItemKind, Report, arrange_keys, repeated};
 
 use super::notes::{Notes, carry, copy, prefixes};
-use super::{dictionary::Fields, name, pair};
+use super::{dictionary::Fields, filters, name, pair};
 use crate::sheet::pivot::layout;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
@@ -141,7 +141,9 @@ impl Writer<'_> {
             self.xml.push_str("<pivotField");
             let shown = column.field.filter(|_| index == column.slot);
             if let Some(field) = shown {
-                self.put("axis", column.axis);
+                if !column.axis.is_empty() {
+                    self.put("axis", column.axis);
+                }
                 self.placement(field);
             }
             if own && spec.values.iter().any(|v| v.field as usize == source) {
@@ -409,13 +411,16 @@ pub(super) fn definition<'a>(
     let styled = match notes {
         Some(notes) => {
             copy(&mut xml, notes.table, "pivotTableStyleInfo")?;
-            copy(&mut xml, notes.table, "extLst")?;
             true
         }
         None => false,
     };
     if !styled {
         xml.push_str(r#"<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/>"#);
+    }
+    filters::write(&mut xml, pivot, maps, notes)?;
+    if let Some(notes) = notes {
+        copy(&mut xml, notes.table, "extLst")?;
     }
     xml.push_str("</pivotTableDefinition>");
     Ok(xml)

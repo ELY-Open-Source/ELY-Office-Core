@@ -2,6 +2,7 @@
 mod cache;
 mod extension;
 mod fields;
+mod filters;
 mod harvest;
 mod layout;
 mod records;

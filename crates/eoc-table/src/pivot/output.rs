@@ -1,12 +1,13 @@
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellKind, CellRange, CellValue, Document, ModelError,
-    Object, PivotCache, PivotLayout, PivotTable, Snapshot, Table,
+    CalculatedValue as Value, CellAddress, CellKind, CellRange, CellValue, Document, Model,
+    ModelError, Object, ObjectId, PivotCache, PivotLayout, PivotTable, Snapshot, Table,
 };
 
-use super::{Error, Result, cancelled, summarize_until};
+use super::{Error, Report, Result, cancelled, summarize_until};
 use crate::workbook::table;
 
 fn origin(range: CellRange) -> CellAddress {
@@ -50,12 +51,7 @@ fn occupied(sheet: &Table, area: CellRange) -> impl Iterator<Item = (u32, u32)> 
     )
 }
 
-fn check(
-    snapshot: &Snapshot,
-    sheet: &Table,
-    range: CellRange,
-    old: Option<CellRange>,
-) -> Result<()> {
+fn check(snapshot: &Snapshot, sheet: &Table, range: CellRange, old: &[CellRange]) -> Result<()> {
     if !range.fits(sheet) {
         return Err(ModelError::InvalidRange(range).into());
     }
@@ -66,7 +62,7 @@ fn check(
         .pivots()
         .iter()
         .map(|p| p.output)
-        .filter(|&a| Some(a) != old)
+        .filter(|a| !old.contains(a))
         .chain(
             sheet
                 .structured_tables()
@@ -87,7 +83,7 @@ fn check(
         }
     }
     for (row, column) in occupied(sheet, range) {
-        if !old.is_some_and(|a| contains(a, row, column))
+        if !old.iter().any(|&a| contains(a, row, column))
             || sheet.cell_kind(row, column) == CellKind::Formula
         {
             return Err(Error::Conflict(CellAddress {
@@ -120,12 +116,12 @@ fn clear_old(
     before: &Table,
     next: &mut Table,
     old: CellRange,
-    keep: Option<CellRange>,
+    keep: &[CellRange],
     stop: &AtomicBool,
 ) -> Result<()> {
     for (row, column) in occupied(before, old) {
         cancelled(stop)?;
-        if !keep.is_some_and(|a| contains(a, row, column)) {
+        if !keep.iter().any(|&a| contains(a, row, column)) {
             clear(next, row, column)?;
         }
     }
@@ -140,80 +136,97 @@ fn write(sheet: &mut Table, row: u32, column: u32, value: &Value) -> Result<()> 
         Value::Error(code) => CellValue::Error(code.clone()),
         Value::Blank => return clear(sheet, row, column),
     };
+    // A value that is already there keeps the digits it was stored with.
+    if sheet.value(row, column) == data {
+        return Ok(());
+    }
     sheet.set_value(row, column, data)?;
     Ok(())
 }
 
+/// A report to put in place of the one that has the old output.
+pub(super) struct Draft {
+    pub layout: PivotLayout,
+    pub cache: Arc<PivotCache>,
+    pub old: Option<CellRange>,
+}
+
+impl Draft {
+    // A name must be unique in the workbook. Equal caches of one source are kept once.
+    fn bind(&mut self, model: &Model, replaced: &[CellRange]) -> Result<()> {
+        let name = self.layout.name.to_lowercase();
+        // The cache read by a refresh stays apart from the old one, which marks the cells as written by it.
+        let before = table(model, self.layout.anchor.table)?
+            .pivots()
+            .iter()
+            .find(|pivot| Some(pivot.output) == self.old)
+            .map(|pivot| &pivot.cache)
+            .filter(|cache| !Arc::ptr_eq(cache, &self.cache));
+        let mut shared = None;
+        for &id in model.order() {
+            let Object::Table(t) = model.object(id)? else {
+                continue;
+            };
+            for pivot in t.pivots() {
+                if !replaced.contains(&pivot.output) && pivot.layout.name.to_lowercase() == name {
+                    return Err(ModelError::NameConflict.into());
+                }
+                if shared.is_none()
+                    && pivot.layout.source == self.layout.source
+                    && pivot.cache == self.cache
+                    && before.is_none_or(|cache| !Arc::ptr_eq(cache, &pivot.cache))
+                {
+                    shared = Some(Arc::clone(&pivot.cache));
+                }
+            }
+        }
+        if let Some(cache) = shared {
+            self.cache = cache;
+        }
+        Ok(())
+    }
+}
+
+/// Publishes all drafts in one edit, or none of them.
 pub(super) fn publish(
     doc: &Document,
     snapshot: &Snapshot,
-    layout: PivotLayout,
-    cache: Arc<PivotCache>,
-    old: Option<CellRange>,
+    drafts: Vec<Draft>,
     stop: &AtomicBool,
 ) -> Result<Snapshot> {
     let model = snapshot.model();
     model.check_complete()?;
-    let name = layout.name.to_lowercase();
-    let mut shared = None;
-    for &id in model.order() {
-        let Object::Table(t) = model.object(id)? else {
-            continue;
-        };
-        for pivot in t.pivots() {
-            if Some(pivot.output) != old && pivot.layout.name.to_lowercase() == name {
-                return Err(ModelError::NameConflict.into());
-            }
-            if shared.is_none() && pivot.layout.source == layout.source && pivot.cache == cache {
-                shared = Some(Arc::clone(&pivot.cache));
-            }
+    let replaced: Vec<_> = drafts.iter().filter_map(|draft| draft.old).collect();
+    let mut names = HashSet::new();
+    let mut reports = BTreeMap::<ObjectId, Vec<(Draft, Report)>>::new();
+    for mut draft in drafts {
+        // Files list these by field, so the order carries no meaning.
+        draft.layout.filters.sort_by_key(|field| field.field);
+        draft.layout.dates.sort_by_key(|dates| dates.field);
+        draft.bind(model, &replaced)?;
+        if !names.insert(draft.layout.name.to_lowercase()) {
+            return Err(ModelError::NameConflict.into());
         }
+        let report = summarize_until(&draft.layout, &draft.cache, stop)?;
+        let id = draft.layout.anchor.table;
+        reports.entry(id).or_default().push((draft, report));
     }
-    let cache = shared.unwrap_or(cache);
-    let sheet = table(model, layout.anchor.table)?;
-    let report = summarize_until(&layout, &cache, stop)?;
-    let area = report.range;
-    check(snapshot, sheet, area, old)?;
-    if overlaps(layout.source, area) || old.is_some_and(|a| overlaps(layout.source, a)) {
-        return Err(Error::Conflict(layout.anchor));
-    }
-    let mut pivots = sheet.pivots().to_vec();
-    let pivot = PivotTable {
-        layout,
-        output: area,
-        cache,
-    };
-    if let Some(index) = pivots.iter().position(|p| Some(p.output) == old) {
-        pivots[index] = pivot;
-    } else {
-        pivots.push(pivot);
-    }
-    let mut next = sheet.clone();
-    next.set_pivots(pivots)?;
-    if let Some(previous) = old {
-        check(snapshot, sheet, previous, old)?;
-        clear_old(sheet, &mut next, previous, Some(area), stop)?;
-    }
-    for row in 0..area.row_count {
-        cancelled(stop)?;
-        for column in 0..area.column_count {
-            let value = report
-                .cell(row, column)
-                .ok_or(ModelError::InvalidRange(area))?;
-            write(
-                &mut next,
-                area.first_row + row,
-                area.first_column + column,
-                value,
-            )?;
+    let mut changed = Vec::new();
+    for (id, reports) in reports {
+        let sheet = table(model, id)?;
+        let next = place(snapshot, sheet, reports, stop)?;
+        if &next != sheet {
+            changed.push((id, next));
         }
     }
     cancelled(stop)?;
-    if &next == sheet {
+    if changed.is_empty() {
         return Ok(doc.checked_snapshot(snapshot.version())?);
     }
     Ok(doc.edit(snapshot.version(), |tx| {
-        tx.replace(area.table, Object::Table(next))?;
+        for (id, next) in changed {
+            tx.replace(id, Object::Table(next))?;
+        }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
         }
@@ -221,14 +234,76 @@ pub(super) fn publish(
     })?)
 }
 
+/// One worksheet with its new reports.
+fn place(
+    snapshot: &Snapshot,
+    sheet: &Table,
+    reports: Vec<(Draft, Report)>,
+    stop: &AtomicBool,
+) -> Result<Table> {
+    let old: Vec<_> = reports.iter().filter_map(|(draft, _)| draft.old).collect();
+    let areas: Vec<_> = reports.iter().map(|(_, report)| report.range).collect();
+    for (index, (draft, report)) in reports.iter().enumerate() {
+        let layout = &draft.layout;
+        check(snapshot, sheet, report.range, &old)?;
+        if overlaps(layout.source, report.range)
+            || draft.old.is_some_and(|a| overlaps(layout.source, a))
+        {
+            return Err(Error::Conflict(layout.anchor));
+        }
+        if let Some(&other) = areas[..index].iter().find(|&&a| overlaps(a, report.range)) {
+            return Err(Error::Conflict(origin(other)));
+        }
+    }
+    let mut pivots = sheet.pivots().to_vec();
+    let mut written = Vec::with_capacity(reports.len());
+    for (draft, report) in reports {
+        let pivot = PivotTable {
+            layout: draft.layout,
+            output: report.range,
+            cache: draft.cache,
+        };
+        // A new output may equal the old one of another report, so the sheet decides the place.
+        let index = sheet
+            .pivots()
+            .iter()
+            .position(|p| Some(p.output) == draft.old);
+        match index {
+            Some(index) => pivots[index] = pivot,
+            None => pivots.push(pivot),
+        }
+        written.push(report);
+    }
+    let mut next = sheet.clone();
+    next.set_pivots(pivots)?;
+    for &previous in &old {
+        check(snapshot, sheet, previous, &old)?;
+        clear_old(sheet, &mut next, previous, &areas, stop)?;
+    }
+    for report in written {
+        let area = report.range;
+        for row in 0..area.row_count {
+            cancelled(stop)?;
+            for column in 0..area.column_count {
+                let value = report
+                    .cell(row, column)
+                    .ok_or(ModelError::InvalidRange(area))?;
+                let (row, column) = (area.first_row + row, area.first_column + column);
+                write(&mut next, row, column, value)?;
+            }
+        }
+    }
+    Ok(next)
+}
+
 pub(super) fn delete(doc: &Document, snapshot: &Snapshot, old: CellRange) -> Result<Snapshot> {
     let sheet = table(snapshot.model(), old.table)?;
-    check(snapshot, sheet, old, Some(old))?;
+    check(snapshot, sheet, old, &[old])?;
     let mut next = sheet.clone();
     let mut pivots = sheet.pivots().to_vec();
     pivots.retain(|p| p.output != old);
     next.set_pivots(pivots)?;
-    clear_old(sheet, &mut next, old, None, &AtomicBool::new(false))?;
+    clear_old(sheet, &mut next, old, &[], &AtomicBool::new(false))?;
     Ok(doc.edit(snapshot.version(), |tx| {
         tx.replace(old.table, Object::Table(next))
     })?)

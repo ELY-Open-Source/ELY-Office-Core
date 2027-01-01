@@ -392,6 +392,14 @@ pub(in crate::word) fn write(
         {
             continue;
         }
+        // Rebuilding drops what it does not know, so such a paragraph is changed in place.
+        if !created.contains(&id)
+            && text == parsed.text
+            && !emit::ordinary(p, w, Some(book.class.rel()))
+            && insert::write(p, w, &parsed, (&current, new), &bindings, &mut edits)?
+        {
+            continue;
+        }
         let role = if created.contains(&id) {
             wanted.get(&id).copied()
         } else {

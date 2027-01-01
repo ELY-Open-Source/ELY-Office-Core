@@ -1,6 +1,7 @@
 //! ECMA-376-1 §§17.11, 17.13.6 and 17.16. All ranges refer to visible paragraph UTF-8.
 mod emit;
 mod fields;
+mod insert;
 mod lists;
 mod merge;
 mod note_format;

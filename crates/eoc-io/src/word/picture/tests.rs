@@ -1,4 +1,5 @@
 mod layout;
+mod notes;
 
 use eoc_model::{Alignment, Capability, DiagnosticKind, Model, ModelError, ParagraphFormat};
 use eoc_render::picture_data;
@@ -84,6 +85,53 @@ fn frame(class: Conformance, key: u32) -> String {
 <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="120000" cy="65000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>
 </wp:inline></w:drawing>"#
     )
+}
+
+#[test]
+fn opening_parses_the_main_part_once_and_decodes_pictures_alike_on_any_thread_count() -> Result<()>
+{
+    let threads = |n| std::num::NonZeroUsize::new(n).unwrap();
+    let class = Transitional;
+    let body: String = (1..=6)
+        .map(|key| {
+            let drawing = frame(class, key).replace("'img'", &format!("'img{key}'"));
+            format!("<w:p><w:r><w:t>{key}</w:t>{drawing}</w:r></w:p>")
+        })
+        .collect();
+    let mut parts = fixture(class, &body)?;
+    let kind = format!("{}/image", class.rel());
+    let links: String = (1..=6)
+        .map(|n| format!(r#"<Relationship Type="{kind}" Id="img{n}" Target="media/{n}.gif"/>"#))
+        .collect();
+    let rels = parts
+        .text(RELS)?
+        .replace("</Relationships>", &(links + "</Relationships>"));
+    parts.set(RELS, rels)?;
+    for n in 1..=6 {
+        parts.add_bytes(&format!("word/media/{n}.gif"), GIF.to_vec())?;
+    }
+    let bytes = parts.encode()?;
+    let main = parts.text(MAIN)?.len();
+    let open = |n, bytes: &[u8]| {
+        eoc_model::parallel::with_limit(threads(n), || {
+            xml::PARSED.with_borrow_mut(Vec::clear);
+            Package::open(bytes)
+        })
+    };
+    let (_, serial) = open(1, &bytes)?;
+    let (_, spread) = open(4, &bytes)?;
+    let parses = xml::PARSED.with_borrow(|list| list.iter().filter(|&&n| n == main).count());
+    assert_eq!(parses, 1);
+    assert_eq!(serial.snapshot()?.model().order().len(), 12);
+    assert_objects(serial.snapshot()?.model(), spread.snapshot()?.model())?;
+
+    let mut broken = parts.clone();
+    broken.set_bytes("word/media/5.gif", GIF[..20].to_vec())?;
+    let broken = broken.encode()?;
+    let error = open(1, &broken).err();
+    assert!(matches!(error, Some(Error::Image(_))), "{error:?}");
+    assert_eq!(open(4, &broken).err(), error);
+    Ok(())
 }
 
 #[test]

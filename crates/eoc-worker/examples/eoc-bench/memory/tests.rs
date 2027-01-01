@@ -1,3 +1,6 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Command, Stdio};
+
 use super::*;
 
 const ROLLUP: &str = "\
@@ -130,18 +133,41 @@ fn unknown_parts_stay_unknown_in_a_total() {
     assert_eq!((total.commit, total.swap_share), (Some(5), None));
 }
 
+const SIZE: usize = 96 << 20;
+
+/// Runs in a process of its own, because the other tests of this one allocate and free at the same time.
+#[test]
+#[ignore = "started by sampling_sees_a_large_allocation"]
+fn allocate_on_request() {
+    let mut go = [0; 1];
+    println!("ready");
+    io::stdin().read_exact(&mut go).unwrap();
+    let block = std::hint::black_box(vec![1_u8; SIZE]);
+    println!("allocated");
+    io::stdin().read_exact(&mut go).unwrap();
+    assert!(block.iter().step_by(4096).all(|&b| b == 1));
+}
+
 #[test]
 fn sampling_sees_a_large_allocation() {
-    const SIZE: usize = 96 << 20;
-    let sampler = Sampler::start(
-        Measured::Tree(std::process::id()),
-        Duration::from_millis(20),
-    )
-    .unwrap();
-    let block = std::hint::black_box(vec![1_u8; SIZE]);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "memory::tests::allocate_on_request"])
+        .args(["--ignored", "--nocapture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut orders = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut until = |word: &str| assert!(lines.any(|line| line.unwrap().ends_with(word)), "{word}");
+    until("ready");
+    let sampler = Sampler::start(Measured::Tree(child.id()), Duration::from_millis(20)).unwrap();
+    orders.write_all(b"1").unwrap();
+    until("allocated");
     thread::sleep(Duration::from_millis(200));
     let trace = sampler.finish().unwrap();
-    assert!(block.iter().step_by(4096).all(|&b| b == 1));
+    orders.write_all(b"2").unwrap();
+    assert!(child.wait().unwrap().success());
     let first = trace.sweeps[0].total.charged();
     let peak = trace.peak().unwrap().total.charged();
     assert!(peak >= first + (SIZE as u64 / 4 * 3), "{first} {peak}");

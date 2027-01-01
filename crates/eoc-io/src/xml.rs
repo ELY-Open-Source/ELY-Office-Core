@@ -134,12 +134,20 @@ fn tree_bytes(text: &str) -> u64 {
     (nodes * 2 + 1) * 72 + attributes * 56
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lengths of the texts parsed on this thread.
+    pub(crate) static PARSED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// Whether an edit can still grow a part that is rewritten as one tree.
 pub(crate) fn leaves_room(text: &str, nodes: usize) -> bool {
     nodes <= MAX_NODES / 2 && text.len() <= MAX_EXPANDED_BYTES / 2
 }
 
 pub(crate) fn parse(text: &str) -> Result<Document<'_>> {
+    #[cfg(test)]
+    PARSED.with_borrow_mut(|list| list.push(text.len()));
     if text.len() > MAX_EXPANDED_BYTES {
         return Err(Error::Limit);
     }

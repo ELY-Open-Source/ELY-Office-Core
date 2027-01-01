@@ -276,7 +276,7 @@ pub(super) fn convert(
     }
     let mut target = data.clone();
     for rule in &mut target.rules {
-        if matches!(rule.settings, RuleSettings::Preserved) {
+        if matches!(rule.settings, RuleSettings::Preserved(_)) {
             return Err(Error::Unrepresentable);
         }
         sheet_names(rule, |name| {

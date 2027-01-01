@@ -438,7 +438,7 @@ fn sorted_dropdown_is_preserved_in_source_order_without_allowing_an_unsafe_rule_
         let rules = &workbook::table(before.model(), sheet)?.annotations().rules;
         let index = rules
             .iter()
-            .position(|rule| rule.settings == RuleSettings::Preserved)
+            .position(|rule| rule.settings == RuleSettings::default())
             .unwrap();
         assert_eq!(
             rules::validate(&before, at(sheet, 1, 1), &CellValue::Number(2.), &CONTEXT),

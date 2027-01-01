@@ -183,6 +183,7 @@ impl GridView {
             visible: Vec::new(),
             prefetched: Vec::new(),
             drawings: Vec::new(),
+            skipped: Vec::new(),
         };
         let selection = self
             .selection
@@ -200,7 +201,8 @@ impl GridView {
             .iter()
             .any(|r| r.kind == eoc_model::RuleKind::ConditionalFormat)
         {
-            let mut rules = crate::rules::Evaluator::new(snapshot, &self.calculation);
+            let mut rules =
+                crate::rules::Evaluator::new(snapshot, &self.calculation).with_pending();
             for cell in &mut layout.visible {
                 let style = rules.style(cell.address).map_err(|error| {
                     eprintln!(
@@ -208,7 +210,6 @@ impl GridView {
                         cell.address
                     );
                     match error {
-                        crate::rules::RuleError::Limit => RenderError::ResourceLimit,
                         crate::rules::RuleError::Model(e) => RenderError::Model(e),
                         _ => RenderError::InvalidGrid,
                     }
@@ -217,6 +218,7 @@ impl GridView {
                     cell.conditional = Some(Box::new(style));
                 }
             }
+            layout.skipped = rules.skipped().cloned().collect();
         }
         layout.place_drawings()?;
         Ok(layout)
@@ -254,6 +256,7 @@ pub struct GridLayout<'a> {
     visible: Vec<GridCell>,
     prefetched: Vec<CellAddress>,
     drawings: Vec<paint::GridDrawing>,
+    skipped: Vec<crate::rules::SkippedRule>,
 }
 
 impl GridLayout<'_> {
@@ -267,6 +270,11 @@ impl GridLayout<'_> {
 
     pub fn visible(&self) -> &[GridCell] {
         &self.visible
+    }
+
+    /// Conditional formats that the visible cells are shown without.
+    pub fn skipped_rules(&self) -> &[crate::rules::SkippedRule] {
+        &self.skipped
     }
 
     /// Only stored, nonvisible anchors in the bounded look-ahead are returned.

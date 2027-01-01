@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use eoc_model::{CalculatedValue, PivotField, PivotGroup, PivotItem, PivotPeriod, PivotTable};
 use eoc_table::format::DateSystem;
 
-use crate::sheet::pivot::{fields, spend};
+use super::notes::Notes;
+use crate::sheet::child;
+use crate::sheet::pivot::{cache, fields, spend};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
 #[derive(Default)]
@@ -35,6 +37,8 @@ pub(super) struct Column<'a> {
     pub groups: Option<Dictionary>,
     pub hidden: HashSet<usize>,
     pub dates: Option<(String, String)>,
+    /// The numbers are stored as dates, as a date filter and a timeline need them.
+    pub dated: bool,
 }
 
 impl Column<'_> {
@@ -43,7 +47,7 @@ impl Column<'_> {
     }
 
     pub fn date(&self) -> bool {
-        self.dates.is_some()
+        self.dated || self.dates.is_some()
     }
 }
 
@@ -167,7 +171,28 @@ fn selection(column: &mut Column<'_>, field: &PivotField) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn build(report: &PivotTable, system: DateSystem) -> Result<Fields<'_>> {
+/// The items a field had in the file, and whether some were dates. Slicers refer to them by number.
+fn stored(
+    notes: Option<&Notes<'_, '_>>,
+    name: &str,
+    system: DateSystem,
+    budget: &mut usize,
+) -> Result<(Vec<PivotItem>, bool)> {
+    let Some([_, source]) = notes.and_then(|notes| notes.field(name)) else {
+        return Ok((Vec::new(), false));
+    };
+    let Some(list) = child(source, "sharedItems")? else {
+        return Ok((Vec::new(), false));
+    };
+    let dated = list.children().any(|item| item.has_tag_name("d"));
+    Ok((cache::items(list, system, budget)?, dated))
+}
+
+pub(super) fn build<'a>(
+    report: &'a PivotTable,
+    system: DateSystem,
+    notes: Option<&Notes<'_, '_>>,
+) -> Result<Fields<'a>> {
     let mut budget = MAX_EXPANDED_BYTES;
     let mut columns: Vec<_> = (0..report.cache.fields().len())
         .map(|slot| Column {
@@ -178,6 +203,7 @@ pub(super) fn build(report: &PivotTable, system: DateSystem) -> Result<Fields<'_
             groups: None,
             hidden: HashSet::new(),
             dates: None,
+            dated: false,
         })
         .collect();
     let mut source: Vec<_> = (0..columns.len()).collect();
@@ -186,12 +212,26 @@ pub(super) fn build(report: &PivotTable, system: DateSystem) -> Result<Fields<'_
         ("axisRow", &layout.rows),
         ("axisCol", &layout.columns),
         ("axisPage", &layout.pages),
+        ("", &layout.filters),
     ] {
         for field in fields {
             let index = field.field as usize;
             let column = columns.get_mut(index).ok_or(Error::Unrepresentable)?;
             column.field = Some(field);
             column.axis = axis;
+            let name = &report.cache.fields()[index];
+            let (items, dated) = stored(notes, name, system, &mut budget)?;
+            // The limits of a group follow from its items, so only those still in use count.
+            let used: HashSet<_> = if field.group.is_some() {
+                (0..report.cache.len())
+                    .filter_map(|row| Some(&report.cache.record(row)?[index]))
+                    .collect()
+            } else {
+                items.iter().collect()
+            };
+            for item in items.iter().filter(|item| used.contains(item)) {
+                column.raw.insert(item, &mut budget)?;
+            }
             if let Some(PivotGroup::Items(groups)) = &field.group {
                 column.slot = source.len();
                 source.push(index);
@@ -210,11 +250,21 @@ pub(super) fn build(report: &PivotTable, system: DateSystem) -> Result<Fields<'_
                 let record = report.cache.record(row).ok_or(Error::Unrepresentable)?;
                 column.raw.insert(&record[index], &mut budget)?;
             }
+            column.dated = dated
+                && column
+                    .raw
+                    .values
+                    .iter()
+                    .filter_map(PivotItem::as_number)
+                    .all(|n| datetime(n, system).is_ok());
             if let Some(group) = &field.group {
                 column.groups = Some(groups(field, group, column, system, &mut budget)?);
             }
             selection(column, field)?;
         }
+    }
+    for dates in &layout.dates {
+        columns[dates.field as usize].dated = true;
     }
     Ok(Fields { columns, source })
 }

@@ -346,6 +346,9 @@ impl Document {
         for &page in model.slides() {
             model.validate_animations(page)?;
         }
+        for &id in model.objects.keys() {
+            model.check_cells(id)?;
+        }
         if !model.is_loading() {
             model.validate_revisions()?;
         }

@@ -201,12 +201,12 @@ impl crate::Model {
         &self,
         first: crate::ObjectId,
     ) -> Result<Vec<crate::ObjectId>, ModelError> {
-        let start = self
-            .order
-            .index_of(&first)
-            .ok_or(ModelError::MissingObject(first))?;
+        let start = match self.place(first)? {
+            crate::Place::Body(index) | crate::Place::Cell { index, .. } => index,
+            crate::Place::ChartData(_) => return Err(ModelError::InvalidLocation),
+        };
         let mut result = vec![first];
-        for &id in self.order.iter().skip(start + 1) {
+        for &id in self.siblings(first)?.iter().skip(start + 1) {
             if !matches!(self.object(id)?, crate::Object::Paragraph(_))
                 || !self.paragraph_properties(id)?.continues_contents
             {

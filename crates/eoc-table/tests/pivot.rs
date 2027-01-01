@@ -801,3 +801,143 @@ fn a_thousand_groups_twelve_columns_and_two_measures_match_every_slot() {
         }
     }
 }
+
+#[test]
+fn several_reports_change_in_one_step_or_not_at_all() {
+    let (doc, mut first) = sample();
+    let source = first.source;
+    let other = doc
+        .edit(doc.snapshot().unwrap().version(), |tx| {
+            add_sheet(tx, "Other")?;
+            Ok(())
+        })
+        .unwrap()
+        .model()
+        .order()[1];
+    first.rows[0].include = Some(vec![item(text("A"))]);
+    // The second report starts below the first one, in the column to its left.
+    let mut second = first.clone();
+    second.name = "Second".into();
+    second.anchor = addr(source.table, 3, 3);
+    let mut third = first.clone();
+    third.name = "Third".into();
+    third.anchor = addr(other, 0, 0);
+    for layout in [&first, &second, &third] {
+        let base = doc.snapshot().unwrap();
+        pivot::create(&doc, &base, layout.clone()).unwrap();
+    }
+    let start = doc.snapshot().unwrap();
+    let outputs = |snapshot: &Snapshot| {
+        [&first, &second, &third].map(|l| pivot::get(snapshot, l.anchor).unwrap().output)
+    };
+    let before = outputs(&start);
+    let anchors = [first.anchor, second.anchor, third.anchor];
+
+    let all = |layout: &PivotLayout| {
+        let mut next = layout.clone();
+        next.rows[0].include = None;
+        next
+    };
+    let (wide, far) = (all(&first), all(&third));
+    let mut narrow = second.clone();
+    narrow.rows.clear();
+    // Alone the first report would grow into the second one, which gives the cell up in the same step.
+    let conflict = Err(Error::Conflict(second.anchor));
+    let refused = pivot::update_all(&doc, &start, vec![far.clone(), wide.clone()]);
+    assert_eq!(refused.map(|s| s.version()), conflict);
+    assert_eq!(doc.snapshot().unwrap().version(), start.version());
+
+    let layouts = vec![wide.clone(), narrow, far.clone()];
+    let next = pivot::update_all(&doc, &start, layouts).unwrap();
+    let sizes = outputs(&next).map(|a| (a.row_count, a.column_count));
+    assert_eq!(sizes, [(4, 2), (2, 1), (4, 2)]);
+    assert_eq!(value(&next, anchors[0], 3, 1), CellValue::Number(9.));
+    assert_eq!(value(&next, anchors[1], 1, 0), CellValue::Number(9.));
+    assert_eq!(value(&next, anchors[1], 2, 0), CellValue::Blank);
+    assert_eq!(value(&next, anchors[2], 2, 1), CellValue::Number(3.));
+    let back = doc.undo(next.version()).unwrap();
+    assert_eq!(outputs(&back), before);
+    for id in [source.table, other] {
+        let sheets = [&back, &start].map(|s| table(s.model(), id).unwrap());
+        assert_eq!(sheets[0], sheets[1]);
+    }
+
+    // The same report twice has no single answer, and one layout is an ordinary update.
+    let twice = pivot::update_all(&doc, &back, vec![far.clone(), far.clone()]);
+    assert_eq!(
+        twice.map(|s| s.version()),
+        Err(Error::Conflict(third.anchor))
+    );
+    let single = pivot::update(&doc, &back, far).unwrap();
+    assert_eq!(value(&single, anchors[2], 3, 1), CellValue::Number(9.));
+    let same = pivot::update_all(&doc, &single, Vec::new()).unwrap();
+    assert_eq!(same.version(), single.version());
+}
+
+#[test]
+fn a_refresh_corrects_cells_that_a_file_stored_wrongly_although_the_source_is_the_same() {
+    let (doc, layout) = sample();
+    let first = layout.anchor;
+    let created = pivot::create(&doc, &doc.snapshot().unwrap(), layout).unwrap();
+    let write = |sheet: &mut Table| {
+        let at = (first.row + 1, first.column + 1);
+        sheet.set_value(at.0, at.1, CellValue::Number(5.)).unwrap();
+    };
+    let typed = doc.edit(created.version(), |tx| {
+        let mut next = table(tx.model(), first.table)?.clone();
+        write(&mut next);
+        tx.replace(first.table, Object::Table(next))
+    });
+    assert!(matches!(typed, Err(ModelError::Restricted { .. })));
+    // A loaded report brings a cache of its own.
+    let stale = alter(&doc, first.table, |sheet| {
+        write(sheet);
+        let mut pivots = sheet.pivots().to_vec();
+        let cache = &pivots[0].cache;
+        let rows = (0..cache.len()).map(|row| {
+            vec![0, 1]
+                .into_iter()
+                .map(|c| cache.value(row, c).unwrap())
+                .collect()
+        });
+        pivots[0].cache =
+            Arc::new(PivotCache::new(cache.fields().to_vec(), rows.collect::<Vec<_>>()).unwrap());
+        sheet.set_pivots(pivots).unwrap();
+    });
+    assert_eq!(value(&stale, first, 1, 1), CellValue::Number(5.));
+    let fresh = pivot::refresh(&doc, &stale, first).unwrap();
+    assert_eq!(value(&fresh, first, 1, 1), CellValue::Number(6.));
+    let back = doc.undo(fresh.version()).unwrap();
+    assert_eq!(value(&back, first, 1, 1), CellValue::Number(5.));
+    let again = doc.redo(back.version()).unwrap();
+    let same = pivot::refresh(&doc, &again, first).unwrap();
+    assert_eq!(same.version(), again.version());
+}
+
+/// Excel 16.0.20625, workbook function_extremes.
+#[test]
+fn groups_of_blanks_stay_empty_and_groups_of_text_count_as_zero() {
+    let (_, mut layout) = sample();
+    layout.values = [F::Sum, F::Count, F::Min, F::Product, F::Average]
+        .into_iter()
+        .enumerate()
+        .map(|(i, function)| measure(1, function, &format!("N{i}")))
+        .collect();
+    let rows = [
+        ("A", Value::Blank),
+        ("B", text("word")),
+        ("C", Value::Number(0.1)),
+    ];
+    let cache = PivotCache::new(
+        vec!["K".into(), "N".into()],
+        rows.map(|(key, n)| vec![text(key), n]),
+    )
+    .unwrap();
+    let report = pivot::summarize(&layout, &cache).unwrap();
+    let line = |row| [0, 1, 2, 3, 4].map(|k| report.value(row, 0, k).unwrap().clone());
+    let n = Value::Number;
+    assert_eq!(line(0), [0; 5].map(|_| Value::Blank));
+    let empty = Value::Error("#DIV/0!".into());
+    assert_eq!(line(1), [n(0.), n(1.), n(0.), n(0.), empty]);
+    assert_eq!(line(2), [n(0.1), n(1.), n(0.1), n(0.1), n(0.1)]);
+}

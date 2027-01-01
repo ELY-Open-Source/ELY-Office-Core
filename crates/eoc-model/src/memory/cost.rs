@@ -111,6 +111,8 @@ impl Model {
     fn index_bytes(&self) -> usize {
         self.order.len() * size_of::<ObjectId>()
             + self.incoming.len() * size_of::<(ObjectId, ObjectId)>()
+            + self.owners.len() * size_of::<(ObjectId, crate::story::Owner)>()
+            + self.chart_tables.len() * size_of::<(ObjectId, ObjectId)>()
             + self.formula_cache.len()
                 * size_of::<(crate::CellAddress, Option<crate::CalculatedValue>)>()
             + self.stale_caches.len() * size_of::<crate::CellAddress>()

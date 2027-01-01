@@ -138,6 +138,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
                 Some(edge(BorderStyle::Double, 12)),
                 Some(edge(BorderStyle::Dashed, 6)),
             ],
+            story: Vec::new(),
             nested: vec![
                 (0, single("1")?),
                 (1, single("2")?),

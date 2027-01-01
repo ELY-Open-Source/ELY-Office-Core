@@ -1,6 +1,7 @@
-use crate::{CellRange, Diagnostic, Location, Table};
+use crate::{CellRange, Diagnostic, Location, PivotTable, Table};
 use perennial::OrdMap;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::{
     Capability, CellAddress, ChangeSet, DiagnosticKind, Model, ModelError, Object, ObjectId,
@@ -246,7 +247,10 @@ impl Model {
     }
 
     pub fn set_sheet(&mut self, id: ObjectId, sheet: Worksheet) -> Result<(), ModelError> {
-        if !matches!(self.object(id)?, Object::Table(_)) || sheet.name.is_empty() {
+        if !matches!(self.object(id)?, Object::Table(table) if !table.has_stories())
+            || self.owners.contains_key(&id)
+            || sheet.name.is_empty()
+        {
             return Err(ModelError::InvalidLocation);
         }
         let locked = if sheet.protection == SheetProtection::Locked {
@@ -443,9 +447,14 @@ impl Model {
             let (Object::Table(a), Object::Table(b)) = (self.object(id)?, after.object(id)?) else {
                 return Err(ModelError::InvalidLocation);
             };
+            // Cells of a report change only together with its layout or with a newly read cache.
+            let kept = |p: &PivotTable| {
+                let same = |q: &PivotTable| Arc::ptr_eq(&q.cache, &p.cache) && q == p;
+                b.pivots().iter().any(same)
+            };
             if a.pivots()
                 .iter()
-                .any(|p| changes.contains_change(p.output) && b.pivots().contains(p))
+                .any(|p| changes.contains_change(p.output) && kept(p))
             {
                 return Err(denied(id));
             }

@@ -348,6 +348,9 @@ impl Package {
         if self.parts.contains("mimetype") {
             odf::embedded_fonts(&self.parts)
         } else {
+            if !opc::fonts::possible(&self.parts, self.input.app())? {
+                return Ok(Vec::new());
+            }
             opc::Opc::open(&self.parts)?.embedded_fonts()
         }
     }

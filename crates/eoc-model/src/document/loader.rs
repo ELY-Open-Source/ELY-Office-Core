@@ -185,6 +185,8 @@ fn merged(
         return Err(ModelError::WrongDocument);
     }
     model.incoming = model.incoming.union(chunk.incoming.clone());
+    model.owners = model.owners.union(chunk.owners.clone());
+    model.chart_tables = model.chart_tables.union(chunk.chart_tables.clone());
     model.comments.append(&chunk.comments)?;
     model.workbook.append(&chunk.workbook)?;
     model.formula_cache = model.formula_cache.union(chunk.formula_cache.clone());
@@ -281,6 +283,9 @@ impl Loader {
         navigation: Option<&SlideNavigation>,
         settlement: &Settlement,
     ) -> Result<Snapshot, ModelError> {
+        for &id in chunk.objects.keys() {
+            chunk.check_cells(id)?;
+        }
         chunk.join_style_keys(self.baseline.model())?;
         let mut growth = self.baseline.content.held.append(&chunk)?;
         loop {

@@ -9,7 +9,7 @@ use eoc::export::batch::{
 };
 use eoc::export::sheet::{BannerValues, SheetOptions};
 use eoc::export::{PageSelection, PaginationMetrics, show};
-use eoc::model::{SlideId, Snapshot};
+use eoc::model::{Location, SlideId, Snapshot};
 use eoc::table::format::Locale;
 use eoc::text::{FontId, FontIssue, Fonts, TextStyle};
 use serde_json::{Value, json};
@@ -264,6 +264,12 @@ impl Names {
                 }
                 Notice::Omitted(location) => {
                     omitted.push(places.location(location));
+                    continue;
+                }
+                Notice::SkippedRule(rule) => {
+                    let mut value = places.location(&Location::Cells(rule.range));
+                    value["rule"] = format!("{:?}", rule.kind).into();
+                    omitted.push(value);
                     continue;
                 }
                 Notice::OmittedLink(id) => {

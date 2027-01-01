@@ -401,3 +401,80 @@ fn a_total_in_the_header_finishes_every_page_again_when_it_changes() -> Result<(
     assert_eq!(step.finished_pages, step.total.unwrap() as usize);
     Ok(())
 }
+
+#[test]
+fn a_shift_or_distant_replacements_shape_only_the_paragraphs_they_change() -> Result<()> {
+    let (doc, ids) = report(180)?;
+    let first = doc.snapshot()?;
+    let mut cache = Pagination::default();
+    let mut f = fonts();
+    let opts = options();
+    same(&mut cache, &first, &mut f, &opts)?;
+    assert_eq!(cache.progress().shaped_paragraphs, 180);
+
+    // A pasted line moves every page boundary after it.
+    let pasted = doc.edit(first.version(), |tx| {
+        tx.replace(ids[4], Object::Paragraph("A4\nA".into()))
+    })?;
+    same(&mut cache, &pasted, &mut f, &opts)?;
+    let step = cache.progress();
+    assert!(step.reflowed_objects > 170, "{step:?}");
+    assert_eq!(step.shaped_paragraphs, 1);
+
+    let replaced = doc.edit(pasted.version(), |tx| {
+        for n in [10, 90, 170] {
+            tx.replace(ids[n], Object::Paragraph("BBB".into()))?;
+        }
+        Ok(())
+    })?;
+    same(&mut cache, &replaced, &mut f, &opts)?;
+    let step = cache.progress();
+    assert!(step.reflowed_objects > 150, "{step:?}");
+    assert_eq!(step.shaped_paragraphs, 3);
+
+    let removed = doc.edit(replaced.version(), |tx| tx.remove(ids[1]).map(drop))?;
+    same(&mut cache, &removed, &mut f, &opts)?;
+    assert_eq!(cache.progress().shaped_paragraphs, 0);
+    let undone = doc.undo(removed.version())?;
+    same(&mut cache, &undone, &mut f, &opts)?;
+    assert!(cache.progress().shaped_paragraphs <= 1);
+    Ok(())
+}
+
+#[test]
+fn a_new_width_or_format_is_shaped_again_and_the_old_width_is_still_known() -> Result<()> {
+    let mut model = Model::default();
+    let first = paragraph(&mut model, "AAA AAA AAA", section(6, 1200))?;
+    for _ in 0..20 {
+        model.insert(Object::Paragraph("AAA AAA AAA".into()))?;
+    }
+    let last = *model.order().last().unwrap();
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let mut cache = Pagination::default();
+    let mut f = fonts();
+    let opts = options();
+    same(&mut cache, &start, &mut f, &opts)?;
+    let paper = |width| ParagraphProperties {
+        section: Some(Box::new(section(6, width))),
+        ..ParagraphProperties::default()
+    };
+    let wide = doc.edit(start.version(), |tx| {
+        tx.set_paragraph_properties(first, paper(2600))
+    })?;
+    same(&mut cache, &wide, &mut f, &opts)?;
+    assert_eq!(cache.progress().shaped_paragraphs, 21);
+    let back = doc.undo(wide.version())?;
+    same(&mut cache, &back, &mut f, &opts)?;
+    assert_eq!(cache.progress().shaped_paragraphs, 0);
+    let large = doc.edit(back.version(), |tx| {
+        let format = Format {
+            font_size_hundredths_pt: NonZeroU32::new(1800),
+            ..Format::default()
+        };
+        tx.set_text_format(last, 0..3, format)
+    })?;
+    same(&mut cache, &large, &mut f, &opts)?;
+    assert_eq!(cache.progress().shaped_paragraphs, 1);
+    Ok(())
+}

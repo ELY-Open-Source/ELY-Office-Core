@@ -4,8 +4,8 @@ pub(super) use encode::{add, duplicable, update};
 use super::*;
 use crate::sheet::{constraints::flag, strings};
 use eoc_model::{
-    Condition, ConditionalRule, ConditionalStyle, RuleOperator, RulePrompt, ScaleStop, ScaleValue,
-    ValidationKind, ValidationRule, ValidationSeverity,
+    Condition, ConditionKind, ConditionalRule, ConditionalStyle, RuleOperator, RulePrompt,
+    ScaleStop, ScaleValue, ValidationKind, ValidationRule, ValidationSeverity,
 };
 
 const OPERATORS: [(RuleOperator, &str); 8] = [
@@ -195,6 +195,27 @@ fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSetting
     }))
 }
 
+fn condition_kind(node: Node<'_, '_>, kind: RuleKind) -> ConditionKind {
+    if kind == RuleKind::Validation {
+        return ConditionKind::Unknown;
+    }
+    match node.attribute("type") {
+        Some("expression") => ConditionKind::Expression,
+        Some("cellIs") => ConditionKind::CellIs,
+        Some("colorScale") => ConditionKind::ColorScale,
+        Some("dataBar") => ConditionKind::DataBar,
+        Some("iconSet") => ConditionKind::IconSet,
+        Some("top10") => ConditionKind::TopBottom,
+        Some("aboveAverage") => ConditionKind::Average,
+        Some("duplicateValues" | "uniqueValues") => ConditionKind::Duplicates,
+        Some("containsText" | "notContainsText" | "beginsWith" | "endsWith") => ConditionKind::Text,
+        Some("containsBlanks" | "notContainsBlanks") => ConditionKind::Blanks,
+        Some("containsErrors" | "notContainsErrors") => ConditionKind::Errors,
+        Some("timePeriod") => ConditionKind::TimePeriod,
+        _ => ConditionKind::Unknown,
+    }
+}
+
 pub(super) fn settings(
     node: Node<'_, '_>,
     kind: RuleKind,
@@ -204,7 +225,7 @@ pub(super) fn settings(
         RuleKind::Validation => validation(node),
         RuleKind::ConditionalFormat => conditional(node, styles),
     } {
-        Err(Error::Unsupported) => Ok(RuleSettings::Preserved),
+        Err(Error::Unsupported) => Ok(RuleSettings::Preserved(condition_kind(node, kind))),
         result => result,
     }
 }

@@ -1,10 +1,11 @@
 mod dictionary;
+mod filters;
 mod notes;
 mod parts;
 mod report;
 mod table;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{CellRange, Model, Object, ObjectId, PivotField, PivotTable};
 use eoc_table::format::DateSystem;
@@ -102,7 +103,6 @@ fn store(
     if data.range != report.output {
         return Err(Error::Unrepresentable);
     }
-    let maps = dictionary::build(report, system)?;
     let trees = previous
         .filter(|_| report.layout.report.is_some())
         .map(|old| {
@@ -116,6 +116,7 @@ fn store(
         .map(|(table, cache)| Notes::read(table.root_element(), cache.root_element()))
         .transpose()?;
     let notes = notes.as_ref();
+    let maps = dictionary::build(report, system, notes)?;
     let record = links.records.as_deref().ok_or(Error::InvalidPackage)?;
     let rid = links.records_rel.as_deref().ok_or(Error::InvalidPackage)?;
     out.set(record, parts::records(book.class, report, &maps)?)?;
@@ -157,7 +158,7 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
     }
     layout.report = Some(texts.clone());
     let fields =
-        |l: &eoc_model::PivotLayout| [&l.rows, &l.columns, &l.pages].map(|fields| fields.len());
+        |l: &eoc_model::PivotLayout| [&l.rows, &l.columns, &l.pages, &l.filters].map(Vec::len);
     if fields(layout) != fields(&report.layout) {
         return false;
     }
@@ -165,6 +166,7 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
         (&mut layout.rows, &report.layout.rows),
         (&mut layout.columns, &report.layout.columns),
         (&mut layout.pages, &report.layout.pages),
+        (&mut layout.filters, &report.layout.filters),
     ];
     for (saved, expected) in pairs {
         for (saved, expected) in saved.iter_mut().zip(expected) {
@@ -172,6 +174,14 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
                 return false;
             }
             saved.order.clone_from(&expected.order);
+            // The selected items are a set. The file lists them in the order of the field.
+            let members = |field: &PivotField| {
+                let items = field.include.as_ref()?;
+                Some(items.iter().cloned().collect::<BTreeSet<_>>())
+            };
+            if members(saved) == members(expected) {
+                saved.include.clone_from(&expected.include);
+            }
         }
     }
     saved == *report

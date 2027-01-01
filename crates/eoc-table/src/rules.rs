@@ -11,8 +11,9 @@ use crate::{
     workbook::table,
 };
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionalStyle,
-    ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule, Snapshot, Transaction,
+    CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionKind,
+    ConditionalStyle, ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule,
+    Snapshot, Transaction,
 };
 use std::collections::BTreeMap;
 
@@ -66,7 +67,7 @@ fn intersects(a: CellRange, b: CellRange) -> bool {
 fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> Edit<()> {
     if !rule.range.fits(sheet)
         || !rule.valid_settings()
-        || matches!(rule.settings, RuleSettings::Preserved)
+        || matches!(rule.settings, RuleSettings::Preserved(_))
     {
         return Err(ModelError::InvalidRange(rule.range));
     }
@@ -132,7 +133,7 @@ pub fn replace(
         .ok_or(ModelError::InvalidLocation)?;
     if rule.range.table != id
         || existing.kind != rule.kind
-        || matches!(existing.settings, RuleSettings::Preserved)
+        || matches!(existing.settings, RuleSettings::Preserved(_))
         || rule.origin.is_some() && rule.origin != existing.origin
     {
         return Err(ModelError::InvalidLocation);
@@ -147,7 +148,7 @@ pub fn replace(
 pub fn remove(tx: &mut Transaction<'_>, id: ObjectId, index: usize) -> Edit<()> {
     let mut next = table(tx.model(), id)?.annotations().clone();
     let old = next.rules.get(index).ok_or(ModelError::InvalidLocation)?;
-    if matches!(old.settings, RuleSettings::Preserved) {
+    if matches!(old.settings, RuleSettings::Preserved(_)) {
         return Err(ModelError::InvalidLocation);
     }
     next.rules.remove(index);
@@ -179,11 +180,22 @@ pub fn relocate(
     replace(tx, id, index, rule)
 }
 
+/// A conditional format that lost its look, in all or some cells, because it has no result there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkippedRule {
+    pub range: CellRange,
+    pub kind: ConditionKind,
+    /// The first reason met.
+    pub error: RuleError,
+}
+
 /// One evaluator belongs to one immutable snapshot and calculation context.
 pub struct Evaluator<'a> {
     snapshot: &'a Snapshot,
     context: &'a Context,
     scales: BTreeMap<(ObjectId, usize), style::Scale>,
+    skipped: BTreeMap<(ObjectId, usize), SkippedRule>,
+    pending: bool,
 }
 
 impl<'a> Evaluator<'a> {
@@ -192,10 +204,30 @@ impl<'a> Evaluator<'a> {
             snapshot,
             context,
             scales: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+            pending: false,
         }
+    }
+
+    /// For the screen, which shows a sheet before its formulas are calculated. Elsewhere a rule
+    /// that waits for a formula is an error.
+    pub fn with_pending(mut self) -> Self {
+        self.pending = true;
+        self
+    }
+
+    /// Rules without a result for a cell asked so far. The other rules still apply there.
+    pub fn skipped(&self) -> impl Iterator<Item = &SkippedRule> {
+        self.skipped.values()
     }
 }
 
+/// The look of one cell. Unlike the evaluator this fails when any rule has no result.
 pub fn style(snapshot: &Snapshot, at: CellAddress, context: &Context) -> Result<ConditionalStyle> {
-    Evaluator::new(snapshot, context).style(at)
+    let mut evaluator = Evaluator::new(snapshot, context);
+    let style = evaluator.style(at)?;
+    match evaluator.skipped.into_values().next() {
+        Some(rule) => Err(rule.error),
+        None => Ok(style),
+    }
 }

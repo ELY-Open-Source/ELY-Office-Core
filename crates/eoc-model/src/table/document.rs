@@ -2,8 +2,10 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{Table, TableError};
-use crate::{Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, VerticalOrigin};
+use super::{Cell, Table, TableError};
+use crate::{
+    Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, ObjectId, VerticalOrigin,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PreferredWidth {
@@ -143,6 +145,8 @@ pub struct CellLayout {
     pub borders: [Option<CellBorder>; 4],
     /// Insert before this zero-based paragraph, or after the last at the paragraph count.
     pub nested: Vec<(u32, Table)>,
+    /// Blocks of this cell in a text document, in reading order. The cell itself then has no text.
+    pub story: Vec<ObjectId>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -172,8 +176,13 @@ impl CellLayout {
         &self,
         row: u32,
         column: u32,
-        text: &str,
+        cell: Option<&Cell>,
     ) -> Result<(), TableError> {
+        let text = cell.map_or("", |cell| cell.text.as_str());
+        let styled = cell.is_some_and(|cell| cell.style.is_some());
+        if !self.story.is_empty() && (styled || !text.is_empty() || !self.nested.is_empty()) {
+            return Err(TableError::InvalidCell { row, column });
+        }
         if let Some((last, _)) = self.nested.last()
             && (self.nested.windows(2).any(|pair| pair[0].0 > pair[1].0)
                 || *last as usize > text.split('\n').count())
@@ -221,9 +230,114 @@ impl TableLayout {
     }
 }
 
+/// Nested tables of plain cells, each with the paragraph it stands before.
+type NestedTables = BTreeMap<(u32, u32), Vec<(u32, Table)>>;
+
 impl Table {
     pub fn document_layout(&self) -> Option<&TableLayout> {
         self.layout.as_deref()
+    }
+
+    /// The blocks of a cell in a text document. Empty for a cell that holds plain text.
+    pub fn story(&self, row: u32, column: u32) -> &[ObjectId] {
+        self.document_layout()
+            .and_then(|layout| layout.cells.get(&(row, column)))
+            .map_or(&[], |cell| cell.story.as_slice())
+    }
+
+    /// Stories of all cells in reading order.
+    pub fn stories(&self) -> impl DoubleEndedIterator<Item = ((u32, u32), &[ObjectId])> {
+        self.layout
+            .iter()
+            .flat_map(|layout| layout.cells.iter())
+            .filter(|(_, cell)| !cell.story.is_empty())
+            .map(|(&at, cell)| (at, cell.story.as_slice()))
+    }
+
+    pub fn has_stories(&self) -> bool {
+        self.stories().next().is_some()
+    }
+
+    pub(crate) fn story_mut(&mut self, row: u32, column: u32) -> &mut Vec<ObjectId> {
+        let layout = Arc::make_mut(self.layout.get_or_insert_with(Arc::default));
+        &mut layout.cells.entry((row, column)).or_default().story
+    }
+
+    pub(crate) fn clear_stories(&mut self) {
+        if let Some(layout) = &mut self.layout {
+            for cell in Arc::make_mut(layout).cells.values_mut() {
+                cell.story = Vec::new();
+            }
+        }
+    }
+
+    pub(crate) fn takes_story(&self, row: u32, column: u32) -> bool {
+        self.cell(row, column)
+            .is_none_or(|cell| cell.text.is_empty() && cell.style.is_none())
+            && self
+                .document_layout()
+                .and_then(|layout| layout.cells.get(&(row, column)))
+                .is_none_or(|cell| cell.nested.is_empty())
+    }
+
+    /// Number of table levels, itself included.
+    pub(crate) fn nesting(&self) -> usize {
+        self.document_layout()
+            .map_or(1, |layout| layout.depth(&mut BTreeMap::new()).into())
+    }
+
+    /// Every cell in reading order, without the positions that merged cells cover.
+    pub(crate) fn anchors(&self) -> Result<Vec<(u32, u32)>, TableError> {
+        if u64::from(self.rows) * u64::from(self.columns) > 1 << 20 {
+            return Err(TableError::ResourceLimit);
+        }
+        let mut covered = vec![0; self.columns as usize];
+        let mut anchors = Vec::new();
+        for row in 0..self.rows {
+            for column in 0..self.columns {
+                if covered[column as usize] > row {
+                    continue;
+                }
+                anchors.push((row, column));
+                if let Some(cell) = self.cell(row, column) {
+                    let columns = column as usize..(column + cell.column_span) as usize;
+                    covered[columns].fill(row + cell.row_span);
+                }
+            }
+        }
+        Ok(anchors)
+    }
+
+    /// Empties every cell but keeps its layout and span. Returns the nested tables.
+    pub(crate) fn take_content(&mut self) -> Result<NestedTables, TableError> {
+        let mut layout = self
+            .layout
+            .take()
+            .map(Arc::unwrap_or_clone)
+            .unwrap_or_default();
+        let mut nested = BTreeMap::new();
+        for (&at, cell) in &mut layout.cells {
+            if !cell.nested.is_empty() {
+                nested.insert(at, std::mem::take(&mut cell.nested));
+            }
+        }
+        let cells: Vec<_> = self
+            .cells()
+            .map(|(at, cell)| (at, cell.row_span, cell.column_span))
+            .collect();
+        for ((row, column), row_span, column_span) in cells {
+            self.remove(row, column);
+            if row_span > 1 || column_span > 1 {
+                let cell = Cell {
+                    row_span,
+                    column_span,
+                    ..Cell::default()
+                };
+                self.set(row, column, cell)?;
+            }
+        }
+        self.set_document_layout(layout)?;
+        Ok(nested)
     }
 
     pub(super) fn check_anchor(&self, row: u32, column: u32) -> Result<(), TableError> {
@@ -273,11 +387,8 @@ impl Table {
             {
                 return Err(TableError::InvalidCell { row, column });
             }
-            if !properties.nested.is_empty() {
-                nested = true;
-                let text = self.cell(row, column).map_or("", |cell| cell.text.as_str());
-                properties.check_positions(row, column, text)?;
-            }
+            nested |= !properties.nested.is_empty();
+            properties.check_positions(row, column, self.cell(row, column))?;
         }
         if nested && layout.depth(&mut BTreeMap::new()) > 16 {
             return Err(TableError::NestingLimit);

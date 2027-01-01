@@ -34,7 +34,7 @@ fn preserved(range: CellRange) -> SheetRule {
         origin: None,
         kind: RuleKind::ConditionalFormat,
         formulas: Vec::new(),
-        settings: RuleSettings::Preserved,
+        settings: RuleSettings::default(),
     }
 }
 

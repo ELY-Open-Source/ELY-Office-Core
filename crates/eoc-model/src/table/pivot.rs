@@ -130,6 +130,22 @@ pub struct PivotMeasure {
     pub caption: String,
 }
 
+/// Keeps the records whose date lies on one of these whole days, both ends included.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PivotDates {
+    pub field: u32,
+    /// Day serials in the date system of the workbook.
+    pub first: i32,
+    pub last: i32,
+}
+
+impl PivotDates {
+    pub fn contains(&self, item: &PivotItem) -> bool {
+        item.as_number()
+            .is_some_and(|n| (f64::from(self.first)..=f64::from(self.last)).contains(&n.floor()))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PivotAxis {
     Rows,
@@ -145,6 +161,10 @@ pub struct PivotLayout {
     pub rows: Vec<PivotField>,
     pub columns: Vec<PivotField>,
     pub pages: Vec<PivotField>,
+    /// Fields on no axis. Their selection leaves records out without a cell in the report.
+    pub filters: Vec<PivotField>,
+    /// Each field is also on an axis or in `filters`.
+    pub dates: Vec<PivotDates>,
     pub values: Vec<PivotMeasure>,
     pub row_grand_totals: bool,
     pub column_grand_totals: bool,
@@ -166,12 +186,23 @@ impl PivotLayout {
             rows: Vec::new(),
             columns: Vec::new(),
             pages: Vec::new(),
+            filters: Vec::new(),
+            dates: Vec::new(),
             values: Vec::new(),
             row_grand_totals: true,
             column_grand_totals: true,
             grand_total_caption: None,
             report: None,
         }
+    }
+
+    /// Every field that is on an axis or filters without one.
+    pub fn placed(&self) -> impl Iterator<Item = &PivotField> {
+        self.rows
+            .iter()
+            .chain(&self.columns)
+            .chain(&self.pages)
+            .chain(&self.filters)
     }
 
     fn axis(&mut self, axis: PivotAxis) -> &mut Vec<PivotField> {
@@ -200,7 +231,12 @@ impl PivotLayout {
     }
 
     pub fn remove(&mut self, field: u32) -> Option<PivotField> {
-        for fields in [&mut self.rows, &mut self.columns, &mut self.pages] {
+        for fields in [
+            &mut self.rows,
+            &mut self.columns,
+            &mut self.pages,
+            &mut self.filters,
+        ] {
             if let Some(index) = fields.iter().position(|f| f.field == field) {
                 return Some(fields.remove(index));
             }
@@ -236,12 +272,11 @@ impl PivotLayout {
         {
             return Err(TableError::InvalidLayout);
         }
-        if self.rows.len() + self.columns.len() + self.pages.len() > 256 || self.values.len() > 256
-        {
+        if self.placed().count() > 256 || self.values.len() > 256 {
             return Err(TableError::ResourceLimit);
         }
         let mut fields = HashSet::new();
-        for field in self.rows.iter().chain(&self.columns).chain(&self.pages) {
+        for field in self.placed() {
             if field.field >= source.column_count
                 || !fields.insert(field.field)
                 || field.include.as_ref().is_some_and(|values| {
@@ -253,6 +288,15 @@ impl PivotLayout {
             }
             if let Some(group) = &field.group {
                 group.validate()?;
+            }
+        }
+        let mut dated = HashSet::new();
+        for dates in &self.dates {
+            if dates.first > dates.last
+                || !fields.contains(&dates.field)
+                || !dated.insert(dates.field)
+            {
+                return Err(TableError::InvalidLayout);
             }
         }
         let mut names = HashSet::new();

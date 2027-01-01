@@ -202,7 +202,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                 .collect::<Result<Vec<_>>>()?;
             let mut settings = match self.styles {
                 Some(styles) => native::settings(rule, kind, styles)?,
-                None => RuleSettings::Preserved,
+                None => RuleSettings::default(),
             };
             if self.prompts_disabled
                 && let RuleSettings::Validation(options) = &mut settings
@@ -228,8 +228,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                     formulas,
                 };
                 if !entry.valid_settings() {
-                    entry.settings = RuleSettings::Preserved;
-                    settings = RuleSettings::Preserved;
+                    settings = RuleSettings::Preserved(entry.condition_kind());
+                    entry.settings = settings.clone();
                 }
                 self.result.value.rules.push(entry);
             }

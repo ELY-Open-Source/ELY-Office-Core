@@ -17,6 +17,7 @@ use eoc_table::grid::{
     CellFrame, CellText, TextFrame, centered_columns, is_empty, place, shape_cell,
 };
 use eoc_table::print::{PrintPage, PrintRect};
+use eoc_table::rules::SkippedRule;
 use eoc_table::workbook::table;
 use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
 
@@ -157,6 +158,7 @@ pub struct SheetPages<'a> {
     issues: Vec<(CellAddress, FontIssue)>,
     truncated: Vec<(u32, CellAddress)>,
     omissions: Vec<Location>,
+    skipped: Vec<SkippedRule>,
 }
 
 struct Placer<'f, 's> {
@@ -271,6 +273,7 @@ impl<'a> SheetPages<'a> {
         };
         let mut pages = Vec::new();
         let mut missing = Vec::new();
+        let mut skipped = Vec::new();
         let mut first = 0;
         let mut number = 1;
         for output in outputs {
@@ -292,6 +295,11 @@ impl<'a> SheetPages<'a> {
                     return Err(SheetError::Unsupported(location.clone()).into());
                 }
                 missing.extend(lost);
+                let shown = output
+                    .skipped
+                    .iter()
+                    .filter(|rule| sources.iter().any(|page| printed(page, &rule.range)));
+                skipped.extend(shown.cloned());
                 let mut art = BTreeMap::new();
                 for index in chosen {
                     let physical = (first + index) as u32 + 1;
@@ -320,6 +328,7 @@ impl<'a> SheetPages<'a> {
             issues,
             truncated,
             omissions: missing,
+            skipped,
         })
     }
 
@@ -375,6 +384,11 @@ impl<'a> SheetPages<'a> {
 
     pub fn omissions(&self) -> &[Location] {
         &self.omissions
+    }
+
+    /// Conditional formats that these pages are shown without.
+    pub fn skipped_rules(&self) -> &[SkippedRule] {
+        &self.skipped
     }
 
     pub fn pdf(

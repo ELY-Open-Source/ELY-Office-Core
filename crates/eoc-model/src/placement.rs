@@ -209,7 +209,7 @@ impl Model {
         let mut levels = BTreeMap::new();
         let mut previous = [None; 2];
         let mut pending = [Vec::new(), Vec::new()];
-        for &id in self.order() {
+        for id in self.walk() {
             let entry = self.entry(id)?;
             let Object::Drawing(drawing) = entry.object.as_ref() else {
                 continue;

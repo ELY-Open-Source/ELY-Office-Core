@@ -338,7 +338,7 @@ fn picture<'a, 'i>(book: &Opc<'_>, part: &str, result: &[Node<'a, 'i>]) -> Pictu
 
 pub(super) fn read(parts: &Parts, book: &Opc<'_>, out: &mut Vec<Candidate>) -> Result<()> {
     let w = book.class.word();
-    let main = xml::parse(parts.text(book.main)?)?;
+    let main = book.tree();
     let mut remaining = crate::MAX_EXPANDED_BYTES;
     let mut images = BTreeMap::<String, Arc<[u8]>>::new();
     let mut collect = |part: &str, root: Node<'_, '_>, ids: Option<&BTreeSet<&str>>| {

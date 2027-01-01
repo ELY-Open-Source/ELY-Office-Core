@@ -119,13 +119,37 @@ pub struct ConditionalRule {
     pub style: ConditionalStyle,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// What a conditional format looks at. Files name more kinds than the model can evaluate.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ConditionKind {
+    #[default]
+    Unknown,
+    Expression,
+    CellIs,
+    ColorScale,
+    DataBar,
+    IconSet,
+    TopBottom,
+    Average,
+    Duplicates,
+    Text,
+    Blanks,
+    Errors,
+    TimePeriod,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuleSettings {
     /// The source can follow remapped ranges, but its other semantics are not editable.
-    #[default]
-    Preserved,
+    Preserved(ConditionKind),
     Validation(ValidationRule),
     Conditional(ConditionalRule),
+}
+
+impl Default for RuleSettings {
+    fn default() -> Self {
+        Self::Preserved(ConditionKind::Unknown)
+    }
 }
 
 fn fits(text: &str, max: usize) -> bool {
@@ -169,10 +193,22 @@ impl SheetRule {
         }
     }
 
+    pub fn condition_kind(&self) -> ConditionKind {
+        match &self.settings {
+            RuleSettings::Preserved(kind) => *kind,
+            RuleSettings::Validation(_) => ConditionKind::Unknown,
+            RuleSettings::Conditional(rule) => match rule.condition {
+                Condition::Expression => ConditionKind::Expression,
+                Condition::CellIs(_) => ConditionKind::CellIs,
+                Condition::ColorScale(_) => ConditionKind::ColorScale,
+            },
+        }
+    }
+
     pub fn valid_settings(&self) -> bool {
         let count = self.formulas.len();
         match &self.settings {
-            RuleSettings::Preserved => true,
+            RuleSettings::Preserved(_) => true,
             RuleSettings::Validation(v) => {
                 self.kind == RuleKind::Validation
                     && fits(&v.input.title, 32)

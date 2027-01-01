@@ -346,6 +346,16 @@ impl Model {
     ) -> Result<(), ModelError> {
         self.check_sheet_changes(after, changes)?;
         after.check_animation_edits(self, changes)?;
+        for &id in changes.inserted.iter().chain(&changes.updated) {
+            if after.objects.contains_key(&id) {
+                after.check_cells(id)?;
+                if matches!(after.object(id)?, Object::Table(_))
+                    && let Some(cell) = after.cell_of(id)
+                {
+                    after.check_cell_end(cell)?;
+                }
+            }
+        }
         let before = self.restriction(after, changes, false);
         let next = if std::ptr::eq(self, after) {
             None

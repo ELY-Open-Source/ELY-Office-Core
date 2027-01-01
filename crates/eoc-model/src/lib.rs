@@ -30,6 +30,7 @@ pub use shared::Shared;
 #[cfg(test)]
 mod sharing_tests;
 mod slide;
+mod story;
 mod style;
 mod table;
 pub mod tasks;
@@ -70,6 +71,7 @@ pub use reference::*;
 pub use review::*;
 pub use settings::*;
 pub use slide::*;
+pub use story::{Place, Walk};
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::*;
 pub use unread::*;
@@ -158,6 +160,8 @@ pub enum ModelError {
     NothingToUndo,
     NothingToRedo,
     InvalidCell(CellAddress),
+    /// The change would lose or repeat blocks of this table cell, or not end it with a paragraph.
+    CellContent(CellAddress),
     DuplicateCell(CellAddress),
     InvalidNumber(CellAddress),
     MissingObject(ObjectId),
@@ -244,6 +248,10 @@ pub struct Model {
     order: Vector<ObjectId>,
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
     incoming: OrdSet<(ObjectId, ObjectId)>,
+    /// The owner of every object that is not in the body order.
+    owners: OrdMap<ObjectId, story::Owner>,
+    /// The data table of each chart that owns one, to find it from the chart.
+    chart_tables: OrdMap<ObjectId, ObjectId>,
     styles: OrdMap<StyleId, Style>,
     names: OrdMap<StyleId, Arc<NamedStyle>>,
     style_keys: OrdMap<String, StyleId>,
@@ -289,6 +297,8 @@ impl Model {
             order: self.order.clone(),
             order_cache: Arc::clone(&self.order_cache),
             incoming: self.incoming.clone(),
+            owners: self.owners.clone(),
+            chart_tables: self.chart_tables.clone(),
             styles: self.styles.clone(),
             names: self.names.clone(),
             style_keys: self.style_keys.clone(),
@@ -358,6 +368,9 @@ impl Model {
     }
 
     pub fn move_to(&mut self, id: ObjectId, index: usize) -> Result<(), ModelError> {
+        if self.owners.contains_key(&id) {
+            return Err(ModelError::InvalidLocation);
+        }
         let old = self
             .order
             .index_of(&id)
@@ -445,6 +458,8 @@ impl Model {
         {
             return Err(ModelError::InvalidMedia);
         }
+        self.check_stories(id, object)?;
+        self.check_chart_tables(id, object)?;
         if let Object::Chart(chart) = object {
             chart.validate()?;
         }
@@ -518,6 +533,13 @@ impl Model {
         slide: Option<SlideId>,
         position: usize,
     ) -> Result<ObjectId, ModelError> {
+        let id = self.create(object, slide)?;
+        self.edit_order().insert(position, id);
+        Ok(id)
+    }
+
+    /// Stores an object that no list holds yet.
+    fn create(&mut self, object: Object, slide: Option<SlideId>) -> Result<ObjectId, ModelError> {
         self.validate(None, &object, slide)?;
         let id = ObjectId(allocate(&NEXT_ID)?);
         self.incoming
@@ -546,7 +568,6 @@ impl Model {
                 picture_layer: None,
             },
         );
-        self.edit_order().insert(position, id);
         Ok(id)
     }
 
@@ -555,6 +576,17 @@ impl Model {
     }
 
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
+        if matches!(self.object(id)?, Object::Table(table) if table.has_stories()) {
+            return self.duplicate_tree(id);
+        }
+        if self.chart_data_table(id).is_some() {
+            return self.duplicate_tree(id);
+        }
+        self.duplicate_entry(id, true)
+    }
+
+    /// Copies one object without the blocks in its cells. Only a listed copy enters the body.
+    fn duplicate_entry(&mut self, id: ObjectId, listed: bool) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
         if entry.slide.is_some()
@@ -580,6 +612,13 @@ impl Model {
         }
         let copy = ObjectId(allocate(&NEXT_ID)?);
         if let Object::Table(table) = entry.object.as_ref()
+            && table.has_stories()
+        {
+            let mut next = table.clone();
+            next.clear_stories();
+            entry.object = Arc::new(Object::Table(next));
+        }
+        if let Object::Table(table) = entry.object.as_ref()
             && !table.annotations().is_empty()
         {
             let mut next = table.clone();
@@ -604,7 +643,9 @@ impl Model {
             self.incoming.insert((owner, copy));
         }
         self.objects.insert(copy, entry);
-        self.edit_order().insert(position, copy);
+        if listed {
+            self.edit_order().insert(position, copy);
+        }
         self.copy_diagnostics(id, copy);
         self.workbook.duplicate_sheet(id, copy);
         if !self.formula_cache.is_empty() {
@@ -649,6 +690,7 @@ impl Model {
         };
         self.comments
             .check_object(id, Some((&previous.object, &object)))?;
+        let blocks = self.moved_blocks(id, &object);
         let (properties, revisions) = match (previous.object.as_ref(), &object) {
             (Object::Paragraph(old), Object::Paragraph(new)) => {
                 let edits = [text_change(old, new)];
@@ -800,10 +842,19 @@ impl Model {
         entry.properties = properties;
         entry.revisions = revisions;
         entry.object = Arc::new(object);
+        for (block, cell) in blocks {
+            self.owners.insert(block, story::Owner::Cell(cell));
+        }
         Ok(())
     }
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        if self.owners.contains_key(&id)
+            || self.chart_data_table(id).is_some()
+            || matches!(self.object(id)?, Object::Table(table) if table.has_stories())
+        {
+            return self.remove_tree(id);
+        }
         self.check_slide_movement(id)?;
         if matches!(self.object(id)?, Object::Table(_)) {
             self.check_sheet_sources(id, None)?;

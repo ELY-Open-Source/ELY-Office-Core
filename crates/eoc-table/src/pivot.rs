@@ -92,21 +92,42 @@ pub fn create_until(
         return Err(Error::Conflict(layout.anchor));
     }
     let cache = Arc::new(source::read(&latest, layout.source, stop)?);
-    output::publish(doc, &latest, layout, cache, None, stop)
+    let draft = output::Draft {
+        layout,
+        cache,
+        old: None,
+    };
+    output::publish(doc, &latest, vec![draft], stop)
 }
 
 /// Changes to field order, grouping or filtering use the current cache. Changing source reads it anew.
 pub fn update(doc: &Document, base: &Snapshot, layout: PivotLayout) -> Result<Snapshot> {
+    update_all(doc, base, vec![layout])
+}
+
+/// Changes several reports in one edit, as one slicer does. When one is refused, none changes.
+pub fn update_all(doc: &Document, base: &Snapshot, layouts: Vec<PivotLayout>) -> Result<Snapshot> {
     let latest = doc.checked_snapshot(base.version())?;
-    let previous = get(&latest, layout.anchor)?;
-    layout.validate()?;
     let stop = AtomicBool::new(false);
-    let cache = if layout.source == previous.layout.source {
-        Arc::clone(&previous.cache)
-    } else {
-        Arc::new(source::read(&latest, layout.source, &stop)?)
-    };
-    output::publish(doc, &latest, layout, cache, Some(previous.output), &stop)
+    let mut drafts = Vec::<output::Draft>::with_capacity(layouts.len());
+    for layout in layouts {
+        let previous = get(&latest, layout.anchor)?;
+        layout.validate()?;
+        if drafts.iter().any(|d| d.old == Some(previous.output)) {
+            return Err(Error::Conflict(layout.anchor));
+        }
+        let cache = if layout.source == previous.layout.source {
+            Arc::clone(&previous.cache)
+        } else {
+            Arc::new(source::read(&latest, layout.source, &stop)?)
+        };
+        drafts.push(output::Draft {
+            layout,
+            cache,
+            old: Some(previous.output),
+        });
+    }
+    output::publish(doc, &latest, drafts, &stop)
 }
 
 pub fn refresh(doc: &Document, base: &Snapshot, anchor: CellAddress) -> Result<Snapshot> {
@@ -142,8 +163,12 @@ pub fn refresh_until(
             .iter_mut()
             .chain(&mut layout.columns)
             .chain(&mut layout.pages)
+            .chain(&mut layout.filters)
         {
             rebind(&mut field.field)?;
+        }
+        for dates in &mut layout.dates {
+            rebind(&mut dates.field)?;
         }
         for measure in &mut layout.values {
             rebind(&mut measure.field)?;
@@ -152,9 +177,11 @@ pub fn refresh_until(
     output::publish(
         doc,
         &latest,
-        layout,
-        Arc::new(cache),
-        Some(previous.output),
+        vec![output::Draft {
+            layout,
+            cache: Arc::new(cache),
+            old: Some(previous.output),
+        }],
         stop,
     )
 }

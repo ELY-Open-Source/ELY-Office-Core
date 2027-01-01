@@ -280,9 +280,9 @@ fn cursor(
     view: &View,
     snapshot: &Snapshot,
 ) -> Result<Vec<CursorRange>, ModelError> {
-    let order = snapshot.model().order();
+    let model = snapshot.model();
     let locate = |target: EditTarget, text| {
-        let index = order.iter().position(|&id| id == target.object());
+        let index = model.walk().position(|id| id == target.object());
         index
             .and_then(|index| u32::try_from(index).ok())
             .map(|object| CursorRange {
@@ -431,7 +431,7 @@ impl Session<'_> {
             had_history,
             typing: !self.file_state(id)?.inputs.is_empty(),
             content: Arc::new(Content::Own(Box::new(content))),
-            objects: u32::try_from(snapshot.model().order().len())
+            objects: u32::try_from(snapshot.model().walk().count())
                 .map_err(|_| Error::InternalError)?,
             cursor,
             show: Vec::new(),

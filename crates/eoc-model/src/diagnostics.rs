@@ -796,6 +796,27 @@ impl Model {
         Ok(())
     }
 
+    /// Gives a paragraph the fonts recorded for the part of a cell text it was made from.
+    pub(super) fn copy_cell_fonts(
+        &mut self,
+        source: &Model,
+        cell: CellAddress,
+        bytes: &Range<usize>,
+        paragraph: ObjectId,
+    ) -> Result<(), ModelError> {
+        let key = (cell.table, Some((cell.row, cell.column)));
+        let runs = source.font_runs(key, crate::EditTarget::Cell(cell).text(source)?);
+        for run in runs.iter().flat_map(|runs| runs.iter()) {
+            let start = run.bytes.start.max(bytes.start);
+            let end = run.bytes.end.min(bytes.end);
+            if start < end {
+                let part = start - bytes.start..end - bytes.start;
+                self.record_run((paragraph, None), part, run.source.clone())?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn remove_fonts(&mut self, id: ObjectId) {
         let keys: Vec<_> = self
             .fonts
@@ -1169,7 +1190,7 @@ impl Snapshot {
     ) -> Result<Vec<Diagnostic>, ModelError> {
         let model = self.model();
         let mut issues: Vec<_> = model.diagnostics().cloned().collect();
-        for &id in model.order() {
+        for id in model.walk() {
             let entry = model.entry(id)?;
             let inherited = entry
                 .style

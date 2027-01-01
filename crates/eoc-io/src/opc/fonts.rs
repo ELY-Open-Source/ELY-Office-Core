@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
-use super::{Opc, TYPES, declaration};
+use super::{Opc, TYPES, declaration, relationship};
 use crate::xml::{children, parse};
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Result};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 #[cfg(test)]
 mod tests;
@@ -18,6 +18,18 @@ fn type_of<'a>(types: Node<'a, '_>, name: &str) -> Result<&'a str> {
     declaration(types, name)?
         .attribute("ContentType")
         .ok_or(Error::InvalidPackage)
+}
+
+/// Whether the package can declare embedded fonts, without parsing its main part.
+pub(crate) fn possible(parts: &Parts, app: DocumentApp) -> Result<bool> {
+    Ok(match app {
+        DocumentApp::Doc => relationship::read(parts)?
+            .values()
+            .flat_map(BTreeMap::values)
+            .any(|link| link.kind.ends_with("/fontTable")),
+        DocumentApp::Show => true,
+        DocumentApp::Table => false,
+    })
 }
 
 impl<'a> Opc<'a> {

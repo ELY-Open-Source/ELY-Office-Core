@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{CellLook, SheetDrawing, Table, WorksheetGrid};
+use super::{CellLayout, CellLook, SheetDrawing, Table, WorksheetGrid};
 use crate::memory::Cost;
 
 fn unshared<'a, T: ?Sized>(
@@ -92,6 +92,8 @@ impl Table {
         }
         if let Some(value) = unshared(&self.layout, other.map(|t| &t.layout)) {
             cost.add(size_of_val(&**value));
+            cost.add(records(value.rows.iter()) + value.cells.len() * size_of::<CellLayout>());
+            cost.add(self.stories().map(|(_, story)| size_of_val(story)).sum());
         }
     }
 }

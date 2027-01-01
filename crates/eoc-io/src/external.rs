@@ -99,18 +99,17 @@ impl Candidate {
     }
 }
 
-fn scan(parts: &Parts) -> Result<Vec<Candidate>> {
+fn scan(parts: &Parts, book: Option<&Opc<'_>>) -> Result<Vec<Candidate>> {
     let mut found = Vec::new();
-    if parts.contains(odf::MIME) {
-        office::read(parts, &mut found)?;
-    } else {
-        let book = Opc::open(parts)?;
-        drawing::read(parts, &book, &mut found)?;
+    if let Some(book) = book {
+        drawing::read(parts, book, &mut found)?;
         match book.input.app() {
-            DocumentApp::Doc => word::read(parts, &book, &mut found)?,
-            DocumentApp::Table => sheet::read(parts, &book, &mut found)?,
+            DocumentApp::Doc => word::read(parts, book, &mut found)?,
+            DocumentApp::Table => sheet::read(parts, book, &mut found)?,
             DocumentApp::Show => {}
         }
+    } else {
+        office::read(parts, &mut found)?;
     }
     let mut budget = MAX_EXPANDED_BYTES;
     for link in &found {
@@ -128,8 +127,13 @@ fn scan(parts: &Parts) -> Result<Vec<Candidate>> {
     Ok(found)
 }
 
-pub(super) fn bind(parts: &Parts, model: &mut Model) -> Result<Vec<Binding>> {
-    let candidates = scan(parts)?;
+/// `book` is the opened OOXML package, absent for ODF.
+pub(super) fn bind(
+    parts: &Parts,
+    book: Option<&Opc<'_>>,
+    model: &mut Model,
+) -> Result<Vec<Binding>> {
+    let candidates = scan(parts, book)?;
     let mut links = Vec::with_capacity(candidates.len());
     for link in candidates {
         let key = model.record_external(link.cache.clone())?;
@@ -248,7 +252,10 @@ impl Package {
         pending: Option<(ExternalId, &[u8])>,
         base_cache: bool,
     ) -> Result<()> {
-        let mut actual = scan(parts)?.into_iter();
+        let book = (!parts.contains(odf::MIME))
+            .then(|| Opc::open(parts))
+            .transpose()?;
+        let mut actual = scan(parts, book.as_ref())?.into_iter();
         for binding in &self.links {
             let Some(source) = binding.link.source_at(snapshot) else {
                 continue;

@@ -377,6 +377,7 @@ impl CellLayout {
             fill: self.fill,
             borders: self.borders,
             nested: Vec::new(),
+            story: Vec::new(),
         }
     }
 }
@@ -470,6 +471,7 @@ impl Table {
         };
         let mut appearance = None;
         let mut nested = Vec::new();
+        let mut story = Vec::new();
         let mut paragraphs = 0u32;
         for &(r, c) in &keys {
             if (r, c) != anchor && self.number_format(r, c).is_some() {
@@ -493,6 +495,7 @@ impl Table {
                 appearance = Some(format);
                 merged.style = style;
             }
+            story.extend(properties.iter().flat_map(|layout| &layout.story));
             let tables = properties.map_or(&[][..], |layout| layout.nested.as_slice());
             if text.is_empty() && tables.is_empty() {
                 continue;
@@ -546,6 +549,7 @@ impl Table {
             }
             let mut format = appearance.unwrap_or_default();
             format.nested = nested;
+            format.story = story;
             layout.cells.insert(anchor, format);
         }
         Ok(())

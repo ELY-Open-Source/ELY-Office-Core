@@ -48,13 +48,16 @@ pub(crate) fn read(
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<usize> {
-    let doc = xml::parse(book.xml(book.main)?)?;
-    let body = body(doc.root_element(), book.class)?;
+    let body = body(book.tree().root_element(), book.class)?;
     let w = book.class.word();
     let index = diagnostics::Index::new(book, body, model)?;
     let mut unread = unread::Recorder::body(book.main, body, w);
     let fields = runs::fields(body, w);
-    let mut images = std::collections::BTreeMap::new();
+    let mut images = if range == (0..usize::MAX) {
+        picture::Images::of(book, body)?
+    } else {
+        picture::Images::default()
+    };
     let sheet = book.styles()?;
     sections::read_settings(book, model, remaining)?;
     let theme_faces = theme::read(book, model)?;

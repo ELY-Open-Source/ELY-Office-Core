@@ -138,7 +138,7 @@ impl Package {
             model.report(DiagnosticKind::Loading, Location::Document)?;
             Vec::new()
         } else {
-            crate::external::bind(&parts, &mut model)?
+            crate::external::bind(&parts, book.as_ref(), &mut model)?
         };
         let embedded_chart = if let Some(source) = embedded {
             let book = book.as_ref().ok_or(Error::InvalidPackage)?;
@@ -311,12 +311,20 @@ impl Package {
         let end = start.saturating_add(units).min(self.body.total);
         let mut remaining = self.remaining;
         let mut model = Model::default();
+        let imported = matches!(self.input, Input::Import(_));
+        let book = if imported || parts.contains(odf::MIME) {
+            None
+        } else {
+            Some(crate::opc::Opc::open(parts)?)
+        };
         let total = if let Input::Import(format) = self.input {
             let imported = self.imported.as_ref().ok_or(Error::InvalidPackage)?;
             let (chunk, _, count) = crate::legacy::read(format, &imported.bytes, start..end)?;
             model = chunk;
             Ok(count)
-        } else if parts.contains(odf::MIME) {
+        } else if let Some(book) = &book {
+            book.read_range(start..end, &mut model, &mut remaining)
+        } else {
             odf::read_range(
                 parts,
                 self.input.app(),
@@ -324,8 +332,6 @@ impl Package {
                 &mut model,
                 &mut remaining,
             )
-        } else {
-            crate::opc::Opc::open(parts)?.read_range(start..end, &mut model, &mut remaining)
         }
         .inspect_err(|code| {
             eprintln!("stage=load_prepare start={start} end={end} code={code:?}")
@@ -359,7 +365,7 @@ impl Package {
         } else if self.imported.is_some() {
             Vec::new()
         } else {
-            crate::external::bind(parts, &mut model)?
+            crate::external::bind(parts, book.as_ref(), &mut model)?
         };
         Ok(Some(LoadBatch {
             document: self.base.version().document,

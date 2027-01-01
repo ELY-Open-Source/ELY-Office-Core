@@ -5,8 +5,8 @@ use eoc_table::pivot::Frame;
 use roxmltree::Node;
 
 use super::{
-    Bound, attr, child, children, count, decode_name, excel, extension, fields, flag, harvest,
-    index, known, number, origin, spend,
+    Bound, attr, child, children, count, decode_name, excel, extension, fields, filters, flag,
+    harvest, index, known, number, origin, spend,
 };
 use crate::{Error, Result};
 
@@ -19,9 +19,9 @@ const FUNCTIONS: [(Function, &str); 11] = [
     (Function::Max, "max"),
     (Function::Product, "product"),
     (Function::StdDev, "stdDev"),
-    (Function::StdDevP, "stdDevP"),
+    (Function::StdDevP, "stdDevp"),
     (Function::Variance, "var"),
-    (Function::VarianceP, "varP"),
+    (Function::VarianceP, "varp"),
 ];
 
 pub(super) fn name(f: Function) -> &'static str {
@@ -82,6 +82,7 @@ const FIELD_NOTES: &[&str] = &[
     "nonAutoSortDefault",
     "sortType",
     "subtotalTop",
+    "numFmtId",
 ];
 
 // Settings that change the cells of a report. Only the listed value is understood.
@@ -302,6 +303,7 @@ pub(super) fn read(
             "pageFields",
             "dataFields",
             "pivotTableStyleInfo",
+            "filters",
             "extLst",
         ],
     )?;
@@ -359,6 +361,7 @@ pub(super) fn read(
     layout.rows = rows;
     layout.columns = columns;
     layout.pages = axis(node, "pageFields", &pivots, bound, n, excel, budget)?.0;
+    filters::read(node, &pivots, bound, excel, &mut layout, budget)?;
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     known(
         location,

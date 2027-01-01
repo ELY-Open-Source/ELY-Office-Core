@@ -5,7 +5,7 @@ pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_
 pub(crate) mod pivot;
 pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
 pub(crate) mod clean;
-mod fonts;
+pub(crate) mod fonts;
 pub(crate) mod pages;
 pub(crate) mod picture;
 pub(crate) mod relationship;
@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use eoc_model::Model;
 use relationship::{Relation, Relations};
-use roxmltree::Node;
+use roxmltree::{Document, Node};
 
 use crate::xml::{Edits, escape, parse};
 use crate::{Conformance, DocumentApp, Error, Input, Parts, Result, sheet, slides, word};
@@ -188,6 +188,7 @@ pub(crate) struct Opc<'a> {
     pub(super) signed: bool,
     pub(super) write_protected: bool,
     pub(super) content_type: String,
+    tree: Document<'a>,
 }
 
 impl<'a> Opc<'a> {
@@ -233,8 +234,8 @@ impl<'a> Opc<'a> {
         for link in links.values().flat_map(|entries| entries.values()) {
             has_macros |= link.kind.ends_with("/vbaProject");
         }
-        let data = parse(parts.text(main)?)?;
-        let doc = data.root_element();
+        let tree = parse(parts.text(main)?)?;
+        let doc = tree.root_element();
         let (ns, tag) = match input.app() {
             DocumentApp::Doc => (class.word(), "document"),
             DocumentApp::Table => (class.sheet(), "workbook"),
@@ -258,9 +259,15 @@ impl<'a> Opc<'a> {
             signed,
             write_protected: false,
             content_type: content_type.to_owned(),
+            tree,
         };
-        book.write_protected = reservation::read(&book, doc)?;
+        book.write_protected = reservation::read(&book, book.tree.root_element())?;
         Ok(book)
+    }
+
+    /// The main part, parsed once for every reader of this package.
+    pub(crate) fn tree(&self) -> &Document<'a> {
+        &self.tree
     }
 
     pub(crate) fn xml(&self, name: &str) -> Result<&'a str> {
@@ -373,7 +380,7 @@ impl<'a> Opc<'a> {
         Ok(())
     }
 
-    pub(crate) fn styles(&self) -> Result<Option<roxmltree::Document<'a>>> {
+    pub(crate) fn styles(&self) -> Result<Option<Document<'a>>> {
         let Some(path) = self.single_related(self.main, "styles")? else {
             return Ok(None);
         };

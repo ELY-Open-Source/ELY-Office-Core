@@ -469,7 +469,7 @@ fn sparse_color_scale_distinguishes_percent_and_percentile_and_recomputes_after_
     );
     let mut bad = rule(ScaleValue::Percent(101));
     assert!(!bad.valid_settings());
-    bad.settings = RuleSettings::Preserved;
+    bad.settings = RuleSettings::default();
     assert!(
         doc.edit(custom.version(), |tx| rules::replace(tx, id, 0, bad))
             .is_err()

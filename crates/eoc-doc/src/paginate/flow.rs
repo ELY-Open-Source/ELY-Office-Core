@@ -310,7 +310,7 @@ impl Pager<'_> {
                     p.inline_boxes.push(placed);
                 }
                 p.no_hyphen_on_first_line = state.retry_without_hyphen;
-                state.lines = self.shape(content, state.byte, state.graphemes, &p)?;
+                state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
                     let dimensions = height(self.model, line.metrics, flow.line, grid, false)?;

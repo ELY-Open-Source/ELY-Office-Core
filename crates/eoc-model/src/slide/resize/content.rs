@@ -5,15 +5,8 @@ use std::sync::Arc;
 use super::{Model, ModelError, Object, ObjectId, Result, Scale, Shape};
 use crate::{
     BoxDesign, BoxParagraph, BoxProperties, Fill, Format, LineSpacing, PreferredWidth, SlideLayer,
-    SlidePaint, StyleId, Table, TableError,
+    SlidePaint, StyleId, Table,
 };
-
-fn table_error(error: TableError) -> ModelError {
-    match error {
-        TableError::ResourceLimit | TableError::NestingLimit => ModelError::ResourceLimit,
-        _ => ModelError::InvalidLocation,
-    }
-}
 
 impl Scale {
     fn opt<T: Copy + Into<i128> + TryFrom<i128>>(&self, value: &mut Option<T>) -> Result<()> {
@@ -200,12 +193,12 @@ impl Scale {
                 if let Some(size) = tracks.default_size() {
                     scaled
                         .set_default_size(Some(self.distance(size)?))
-                        .map_err(table_error)?;
+                        .map_err(ModelError::from)?;
                 }
                 for (range, size) in tracks.sizes() {
                     scaled
                         .set_size(range, Some(self.distance(size)?))
-                        .map_err(table_error)?;
+                        .map_err(ModelError::from)?;
                 }
             }
         }
@@ -240,7 +233,9 @@ impl Scale {
                     border.width_eighth_pt = self.distance(border.width_eighth_pt)?;
                 }
             }
-            table.set_document_layout(layout).map_err(table_error)?;
+            table
+                .set_document_layout(layout)
+                .map_err(ModelError::from)?;
         }
         Ok(table)
     }

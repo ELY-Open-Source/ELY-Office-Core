@@ -174,7 +174,9 @@ impl Model {
                 self.styles.insert(key, style);
             }
         }
-        for &key in self.order.iter() {
+        let data = self.chart_tables.values().copied();
+        let blocks: Vec<_> = self.walk().chain(data).collect();
+        for key in blocks {
             let entry = self
                 .objects
                 .get_mut(&key)

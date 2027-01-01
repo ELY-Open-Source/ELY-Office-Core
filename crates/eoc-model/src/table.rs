@@ -273,7 +273,7 @@ impl Table {
         if let Some(layout) = &self.layout
             && let Some(properties) = layout.cells.get(&anchor)
         {
-            properties.check_positions(row, column, &cell.text)?;
+            properties.check_positions(row, column, Some(&cell))?;
         }
         let changed =
             self.formulas.is_some() && self.cells.data(&anchor).unwrap_or(&Data::Blank) != &data;

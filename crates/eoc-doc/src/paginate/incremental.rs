@@ -6,6 +6,7 @@ use eoc_model::{EditTarget, Object, Snapshot, TextAnchor};
 use eoc_text::{FontEnvironment, Fonts};
 
 use super::finish::{Finished, used_fonts};
+use super::shapes::Shapes;
 use super::typography::normal_size;
 use super::{
     OutputPage, Pager, PaginationError, PrintOptions, Result, TextPosition, affected, body::Body,
@@ -25,6 +26,8 @@ pub struct PaginationProgress {
     pub reflowed_objects: usize,
     /// Pages whose running text, alignment and review marks were made again for this revision.
     pub finished_pages: usize,
+    /// Body paragraphs shaped for this revision, counting each change of width.
+    pub shaped_paragraphs: usize,
 }
 
 #[derive(Clone)]
@@ -47,6 +50,7 @@ struct Layout {
     paragraph: Option<super::flow::Continuation>,
     pages: Vec<OutputPage>,
     finished: Finished,
+    shapes: Shapes,
     progress: PaginationProgress,
     /// Content before the first object has its place.
     opened: bool,
@@ -158,6 +162,7 @@ impl Layout {
             paragraph: None,
             pages: Vec::new(),
             finished: Finished::default(),
+            shapes: Shapes::default(),
             progress: PaginationProgress {
                 previous_total,
                 ..Default::default()
@@ -172,6 +177,8 @@ impl Layout {
         through: usize,
         reuse: &mut Option<Reuse>,
     ) -> Result<()> {
+        self.shapes.made = 0;
+        pager.shapes = Some(std::mem::take(&mut self.shapes));
         let mut next = self.frame.resume(pager)?;
         let limit = if through == usize::MAX
             || self.comments
@@ -311,8 +318,11 @@ impl Layout {
         self.progress.confirmed =
             u32::try_from(self.pages.len()).map_err(|_| PaginationError::ResourceLimit)?;
         self.progress.total = done.then_some(self.progress.confirmed);
+        self.shapes = pager.shapes.take().unwrap_or_default();
+        self.progress.shaped_paragraphs += self.shapes.made;
         if done {
             self.finished.truncate(self.pages.len());
+            self.shapes.trim(pager.model, self.body.ids.len());
         }
         Ok(())
     }
@@ -456,6 +466,7 @@ impl Pagination {
                 let changed = affected::changed(&old.snapshot, snapshot, &old.options, options)?;
                 let mut old = old;
                 layout.finished = std::mem::take(&mut old.finished);
+                layout.shapes = std::mem::take(&mut old.shapes);
                 reuse = Reuse::prepare(old, &mut layout, &changed);
                 layout
             }

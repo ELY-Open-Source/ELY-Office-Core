@@ -1,8 +1,8 @@
 use super::*;
 use eoc::model::{
-    CalculatedValue, Condition, ConditionalRule, ConditionalStyle, Format, RuleOperator,
-    RulePrompt, RuleSettings, ScaleStop, ScaleValue, SheetRule, ValidationKind, ValidationRule,
-    ValidationSeverity,
+    CalculatedValue, Condition, ConditionKind, ConditionalRule, ConditionalStyle, Format,
+    RuleOperator, RulePrompt, RuleSettings, ScaleStop, ScaleValue, SheetRule, ValidationKind,
+    ValidationRule, ValidationSeverity,
 };
 use eoc::model::{CellAddress, CellRange, CellValue, DiagnosticKind, RuleKind};
 use eoc::table::{
@@ -290,8 +290,14 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
         let before = doc.snapshot()?;
         let key = before.model().order()[0];
         let annotations = workbook::table(before.model(), key)?.annotations();
-        assert_eq!(annotations.rules[0].settings, RuleSettings::Preserved);
-        assert_eq!(annotations.rules[1].settings, RuleSettings::Preserved);
+        assert_eq!(
+            annotations.rules[0].settings,
+            RuleSettings::Preserved(ConditionKind::CellIs)
+        );
+        assert_eq!(
+            annotations.rules[1].settings,
+            RuleSettings::Preserved(ConditionKind::Expression)
+        );
         let edited = doc.edit(before.version(), |tx| {
             rules::insert(
                 tx,
@@ -323,7 +329,7 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
         assert_eq!(result, style());
         assert_eq!(
             workbook::table(saved.model(), owner)?.annotations().rules[0].settings,
-            RuleSettings::Preserved
+            RuleSettings::Preserved(ConditionKind::CellIs)
         );
     }
     Ok(())
@@ -1016,7 +1022,10 @@ fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attribut
         let before = doc.snapshot()?;
         let owner = before.model().order()[0];
         let rows = &workbook::table(before.model(), owner)?.annotations().rules;
-        assert_eq!(rows[0].settings, RuleSettings::Preserved);
+        assert_eq!(
+            rows[0].settings,
+            RuleSettings::Preserved(ConditionKind::TopBottom)
+        );
         assert_eq!(
             rules::style(&before, at(owner, 0, 3), &CONTEXT),
             Err(rules::RuleError::Unsupported)

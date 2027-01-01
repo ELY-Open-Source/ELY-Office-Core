@@ -84,6 +84,8 @@ mod opaque_parts;
 mod organization_conversion;
 #[path = "inputs/pivot.rs"]
 mod pivot;
+#[path = "inputs/pivot_filters.rs"]
+mod pivot_filters;
 #[path = "inputs/precision.rs"]
 mod precision;
 #[path = "inputs/print_conversion.rs"]

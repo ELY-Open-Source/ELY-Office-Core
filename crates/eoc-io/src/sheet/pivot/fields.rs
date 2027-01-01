@@ -189,7 +189,10 @@ pub(super) fn field(
     if node.attribute("axis").is_some_and(|stored| stored != axis) {
         return Err(Error::InvalidXml);
     }
-    if binding.formatted {
+    let format = node.attribute("numFmtId").map(number).transpose()?;
+    // A field without an axis shows no labels.
+    let shown = !axis.is_empty();
+    if shown && (binding.formatted || format.is_some_and(|n| n != 0)) {
         return Err(Error::Unsupported);
     }
     let mut result = PivotField::new(binding.source);
@@ -213,7 +216,7 @@ pub(super) fn field(
     for item in children(list, "item") {
         known(item, &["x", "h", "t", "m", "sd"], &[])?;
         // A collapsed item hides rows the report would write.
-        if flag(item, "sd")? == Some(false) {
+        if shown && flag(item, "sd")? == Some(false) {
             return Err(Error::Unsupported);
         }
         match item.attribute("t").unwrap_or("data") {

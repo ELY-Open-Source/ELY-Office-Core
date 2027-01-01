@@ -464,7 +464,7 @@ fn source_only_rules_and_detached_filters_never_become_plain_hidden_rows() -> Re
     detached.set_filters(filters)?;
     let mut opaque = filtered_table(id, None)?;
     let mut rules = opaque.annotations().clone();
-    rules.rules[0].settings = eoc_model::RuleSettings::Preserved;
+    rules.rules[0].settings = eoc_model::RuleSettings::default();
     opaque.set_annotations(rules)?;
     for sheet in [orphan, detached, opaque] {
         model.replace(id, Object::Table(sheet))?;

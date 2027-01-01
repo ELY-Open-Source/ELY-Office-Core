@@ -441,9 +441,22 @@ impl<'a> Writer<'a> {
                 });
             }
             let plan = plan.as_mut().ok_or(Error::Unrepresentable)?;
-            let mut prior = available.into_iter();
+            // Notes that are only added or only removed leave the others with their own entries.
+            let mut rest = entries.clone();
+            let grown = available
+                .iter()
+                .all(|(_, old)| rest.any(|(_, note)| note == *old));
+            let mut rest = available.iter();
+            let shrunk = entries
+                .clone()
+                .all(|(_, note)| rest.any(|(_, old)| *old == note));
+            let mut prior = available.into_iter().peekable();
             for (index, note) in entries {
-                let key = plan.bind(w, kind, prior.next(), note, budget)?;
+                while shrunk && let Some((key, _)) = prior.next_if(|(_, old)| *old != note) {
+                    plan.remove(w, kind, key)?;
+                }
+                let previous = prior.next_if(|(_, old)| !grown || *old == note);
+                let key = plan.bind(w, kind, previous, note, budget)?;
                 keys.insert(index, key);
             }
             for (key, _) in prior {

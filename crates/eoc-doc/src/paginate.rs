@@ -14,6 +14,7 @@ mod output;
 mod paper;
 mod review;
 mod runs;
+mod shapes;
 pub(crate) use runs::Content;
 mod spacing;
 mod tables;
@@ -309,6 +310,8 @@ struct Pager<'a> {
     notes: notes::Notes,
     previous: Option<spacing::Previous>,
     unread: unread::Index,
+    /// Absent when a layout starts from nothing and is not kept.
+    shapes: Option<shapes::Shapes>,
     budget: usize,
 }
 
@@ -415,6 +418,7 @@ impl<'a> Pager<'a> {
             notes: notes::Notes::default(),
             previous: None,
             unread: unread::index(model),
+            shapes: None,
             budget: LAYOUT_BYTES,
         };
         if let Some(first) = owner {

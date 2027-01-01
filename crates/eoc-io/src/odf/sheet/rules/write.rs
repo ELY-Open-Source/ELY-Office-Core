@@ -188,7 +188,7 @@ impl<'a, 'i> Writer<'a, 'i> {
                 self.changed.insert(node.range().start);
             }
             for rule in old.iter().filter(same) {
-                if rule.settings == RuleSettings::Preserved {
+                if matches!(rule.settings, RuleSettings::Preserved(_)) {
                     return Err(Error::Unrepresentable);
                 }
                 result.add(
@@ -216,7 +216,7 @@ impl<'a, 'i> Writer<'a, 'i> {
                         let xml = self.styles.map(rule, model, self.catalog)?;
                         Binding::Map(Some((settings.priority, settings.stop_if_true, xml)))
                     }
-                    RuleSettings::Preserved => return Err(Error::Unrepresentable),
+                    RuleSettings::Preserved(_) => return Err(Error::Unrepresentable),
                 };
                 result.add(rule.range, binding);
             }

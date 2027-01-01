@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 
-use eoc_model::{Crop, PictureData};
+use eoc_model::tasks::{self, SpreadError};
+use eoc_model::{Crop, PictureData, parallel};
 use eoc_render::{ImageFormat, check_picture, picture_data};
 use roxmltree::Node;
 
@@ -14,7 +17,8 @@ pub(super) use check::changes;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn read(book: &Opc<'_>, from: &str, id: &str) -> Result<PictureData> {
+/// The bytes of a related picture whose declared type matches its content.
+fn source<'a>(book: &Opc<'a>, from: &str, id: &str) -> Result<&'a [u8]> {
     let path = book.related(from, id, "image")?;
     let bytes = book.parts.bytes(&path)?;
     let format = ImageFormat::detect(bytes)?;
@@ -34,7 +38,41 @@ pub(crate) fn read(book: &Opc<'_>, from: &str, id: &str) -> Result<PictureData> 
     {
         return Err(Error::InvalidPackage);
     }
-    Ok(picture_data(Arc::from(bytes))?)
+    Ok(bytes)
+}
+
+pub(crate) fn read(book: &Opc<'_>, from: &str, id: &str) -> Result<PictureData> {
+    Ok(picture_data(Arc::from(source(book, from, id)?))?)
+}
+
+/// Decode several pictures at once. Those that fail are left for `read`, which reports the error.
+pub(crate) fn read_all<'l>(
+    book: &Opc<'_>,
+    from: &str,
+    ids: impl IntoIterator<Item = &'l str>,
+) -> Result<BTreeMap<&'l str, PictureData>> {
+    let found: Vec<_> = ids
+        .into_iter()
+        .filter_map(|id| Some((id, source(book, from, id).ok()?)))
+        .collect();
+    if found.len() < 2 {
+        return Ok(BTreeMap::new());
+    }
+    let read = parallel::map(&found, |(), &(_, bytes)| {
+        Ok::<_, Infallible>(picture_data(Arc::from(bytes)).ok())
+    });
+    let read = match read {
+        Ok(read) => read,
+        Err(SpreadError::Step(never)) => match never {},
+        Err(SpreadError::Task(tasks::Error::Cancelled)) => return Err(Error::Cancelled),
+        // Reading one by one needs no helpers and meets a panic on the calling thread.
+        Err(SpreadError::Task(_) | SpreadError::Panicked) => Vec::new(),
+    };
+    Ok(found
+        .iter()
+        .zip(read)
+        .filter_map(|(&(id, _), data)| Some((id, data?)))
+        .collect())
 }
 
 pub(crate) fn original<'a>(book: &Opc<'a>, from: &str, id: &str) -> Result<&'a [u8]> {

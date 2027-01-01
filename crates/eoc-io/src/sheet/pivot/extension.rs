@@ -5,14 +5,19 @@ use super::known;
 use crate::{Error, Result};
 
 // The extension and the attributes its only element may have.
-const KNOWN: [(&str, &[&str]); 3] = [
+const KNOWN: [(&str, &[&str]); 5] = [
     ("{962EF5D1-5CA2-4C93-8EF4-DBF5C05439D2}", &["hideValuesRow"]),
     (
         "{747A6164-185A-40DC-8AA5-F01512510D54}",
         &["EnabledSubtotalsDefault", "SubtotalsOnTopDefault"],
     ),
     ("{725AE2AE-9491-48BE-B2B4-4EB974FC3084}", &["pivotCacheId"]),
+    ("{9F748A41-CAEA-4470-BF7A-CE61E8FFA7F9}", &[]),
+    ("{F4336242-56EE-4DD3-A5F7-E900642BF6E9}", &[]),
 ];
+
+// Records of the last refresh. They hold elements or text and decide nothing about the report.
+const RECORDS: [&str; 2] = ["cacheVersionInfo", "dataSourceClean"];
 
 pub(super) fn check(list: Node<'_, '_>) -> Result<()> {
     known(list, &[], &["ext"])?;
@@ -22,7 +27,10 @@ pub(super) fn check(list: Node<'_, '_>) -> Result<()> {
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(uri))
             .ok_or(Error::Unsupported)?;
-        for node in ext.children().filter(Node::is_element) {
+        let settings = ext
+            .children()
+            .filter(|n| n.is_element() && !RECORDS.contains(&n.tag_name().name()));
+        for node in settings {
             known(node, attributes, &[])?;
         }
     }

@@ -12,7 +12,7 @@ struct Group {
     delta: Option<i64>,
     color: [u8; 3],
     revision: Option<RevisionId>,
-    clusters: Vec<Cluster>,
+    clusters: Range<usize>,
 }
 
 // The line breaker preserves the caret advances of hanging spaces beyond the column.
@@ -110,22 +110,24 @@ impl Pager<'_> {
         let clip = content.exact
             && (line.metrics.ascent > line.ascent
                 || line.metrics.descent > line.thickness - line.ascent);
-        let mut clusters = std::mem::take(&mut line.clusters).into_vec();
-        clusters.sort_unstable_by_key(|c| c.bytes.start);
+        let mut clusters = std::mem::take(&mut line.clusters);
+        if !clusters.is_sorted_by_key(|c| c.bytes.start) {
+            clusters.sort_unstable_by_key(|c| c.bytes.start);
+        }
         let mut groups: Vec<Group> = Vec::new();
         let mut cursor = line.bytes.start;
         let mut notdef = None;
-        for cluster in clusters {
+        for (index, cluster) in clusters.iter().enumerate() {
             if cluster.bytes.start != cursor {
                 return Err(PaginationError::InvalidGeometry);
             }
             cursor = cluster.bytes.end;
             let at = cluster.bytes.start;
-            if let Ok(index) = content
+            if let Ok(object) = content
                 .inline
                 .binary_search_by_key(&at, |(_, item)| item.byte)
             {
-                let (id, item) = content.inline[index];
+                let (id, item) = content.inline[object];
                 if page + 1 != self.pages.len()
                     || !cluster.glyphs.is_empty()
                     || cluster.advance < item.advance
@@ -167,7 +169,7 @@ impl Pager<'_> {
                         physical: self.pages[page].physical,
                         font: cluster.font,
                         text: content.text.clone(),
-                        bytes: cluster.bytes,
+                        bytes: cluster.bytes.clone(),
                         source: delta
                             .map(|d| (at as i64 + d) as usize..(cursor as i64 + d) as usize),
                     });
@@ -218,18 +220,15 @@ impl Pager<'_> {
                 && group.delta == delta
                 && group.color == color
                 && group.revision == revision
-                && group
-                    .clusters
-                    .last()
-                    .is_some_and(|last| last.bytes.end == at)
+                && group.clusters.end == index
             {
-                group.clusters.push(cluster);
+                group.clusters.end += 1;
             } else {
                 groups.push(Group {
                     delta,
                     color,
                     revision,
-                    clusters: vec![cluster],
+                    clusters: index..index + 1,
                 });
             }
         }
@@ -243,7 +242,7 @@ impl Pager<'_> {
                 delta: None,
                 color: content.color,
                 revision: None,
-                clusters: Vec::new(),
+                clusters: 0..0,
             });
         }
         if groups.is_empty() {
@@ -255,28 +254,34 @@ impl Pager<'_> {
                 delta: shift,
                 color: content.color,
                 revision: None,
-                clusters: Vec::new(),
+                clusters: 0..0,
             });
         }
         for Group {
             delta,
             color,
             revision,
-            clusters: mut group,
+            clusters: range,
         } in groups
         {
             let mut part = line.clone();
+            let group = &clusters[range];
             let left = group.iter().map(|c| c.start).min().unwrap_or(0);
             if let (Some(first), Some(last)) = (group.first(), group.last()) {
                 part.bytes = first.bytes.start..last.bytes.end;
                 part.graphemes = first.graphemes.start..last.graphemes.end;
                 part.advance = group.iter().map(|c| c.start + c.advance).max().unwrap_or(0) - left;
-                for cluster in &mut group {
-                    cluster.start -= left;
-                }
             }
-            group.shrink_to_fit();
-            part.clusters = group.into();
+            // A line drawn in one piece shares its clusters with the shaped paragraph.
+            part.clusters = if left == 0 && group.len() == clusters.len() {
+                clusters.clone()
+            } else {
+                let moved = |cluster: &Cluster| Cluster {
+                    start: cluster.start - left,
+                    ..cluster.clone()
+                };
+                group.iter().map(moved).collect()
+            };
             let source = delta.map(|d| {
                 (part.bytes.start as i64 + d) as usize..(part.bytes.end as i64 + d) as usize
             });

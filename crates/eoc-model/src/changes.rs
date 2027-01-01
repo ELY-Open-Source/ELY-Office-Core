@@ -155,15 +155,26 @@ impl ChangeSet {
         if style_update {
             changes.invalidate_styles(before, after);
         }
+        for change in before.owners.diff(&after.owners) {
+            let id = changed_key(change);
+            let owner = |model: &Model| model.owners.get(&id).map(|owner| owner.object());
+            if before.objects.contains_key(&id)
+                && after.objects.contains_key(&id)
+                && owner(before) != owner(after)
+            {
+                changes.reordered.insert(id);
+                changes.invalidated.insert(id);
+            }
+        }
         if !before.order.ptr_eq(&after.order) {
             let old = before
                 .order
                 .iter()
-                .filter(|&id| !changes.removed.contains(id));
+                .filter(|&id| !changes.removed.contains(id) && !after.owners.contains_key(id));
             let new = after
                 .order
                 .iter()
-                .filter(|&id| !changes.inserted.contains(id));
+                .filter(|&id| !changes.inserted.contains(id) && !before.owners.contains_key(id));
             for (&a, &b) in old.zip(new) {
                 if a != b {
                     changes.reordered.insert(b);
@@ -289,6 +300,12 @@ fn spread(
     }
     while let Some((target, local)) = pending.pop() {
         for model in models {
+            // The layout and the protection of a cell block depend on the tables around it.
+            if let Some(cell) = model.cell_of(target)
+                && invalidated.insert(cell.table)
+            {
+                pending.push((cell.table, false));
+            }
             let edges = (target, ObjectId(0))..=(target, ObjectId(u64::MAX));
             for &(_, source) in model.incoming.range(edges) {
                 if invalidated.contains(&source) {

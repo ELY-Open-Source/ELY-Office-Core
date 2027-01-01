@@ -204,6 +204,27 @@ fn index_instruction(key: &str) -> Result<String> {
     code(&format!("XE \"{value}\""))
 }
 
+/// The attribute that new `w:` elements need where the paragraph lacks the prefix.
+pub(super) fn declaration(p: Node<'_, '_>, w: &str) -> String {
+    if p.lookup_namespace_uri(Some("w")) == Some(w) {
+        String::new()
+    } else {
+        format!(r#" xmlns:w="{w}""#)
+    }
+}
+
+/// The run that refers to a stored note.
+pub(super) fn note_mark(ns: &str, reference: &TextReference, id: i64) -> Result<String> {
+    let (kind, note) = notes::Kind::from_ref(&reference.kind).ok_or(Error::Unrepresentable)?;
+    let tag = kind.reference();
+    Ok(if let Some(value) = &note.citation {
+        let custom = crate::word::content("w:", value)?;
+        format!(r#"<w:r{ns}><w:{tag} w:id="{id}" w:customMarkFollows="1"/>{custom}</w:r>"#)
+    } else {
+        format!(r#"<w:r{ns}><w:{tag} w:id="{id}"/></w:r>"#)
+    })
+}
+
 struct Output<'a> {
     xml: String,
     budget: &'a mut usize,
@@ -253,18 +274,8 @@ impl Output<'_> {
                 }
             }
             ReferenceKind::Footnote(_) | ReferenceKind::Endnote(_) => {
-                let (kind, note) =
-                    notes::Kind::from_ref(&reference.kind).ok_or(Error::Unrepresentable)?;
                 let id = bindings.notes.get(&index).ok_or(Error::Unrepresentable)?;
-                let tag = kind.reference();
-                if let Some(value) = &note.citation {
-                    let custom = crate::word::content("w:", value)?;
-                    format!(
-                        r#"<w:r{ns}><w:{tag} w:id="{id}" w:customMarkFollows="1"/>{custom}</w:r>"#
-                    )
-                } else {
-                    format!(r#"<w:r{ns}><w:{tag} w:id="{id}"/></w:r>"#)
-                }
+                note_mark(ns, reference, *id)?
             }
             ReferenceKind::IndexEntry(value) => {
                 let instruction = index_instruction(value)?;
@@ -375,11 +386,7 @@ pub(super) fn render(
     } else {
         styles(p, w, text, &mut edges)?;
     }
-    let declaration = if p.lookup_namespace_uri(Some("w")) == Some(w) {
-        String::new()
-    } else {
-        format!(r#" xmlns:w="{w}""#)
-    };
+    let declaration = declaration(p, w);
     for (bytes, key) in &bindings.comments {
         let (start, end) = crate::word::review::comment_marks(&declaration, *key);
         edges.entry(bytes.start).or_default().comments[1].push_str(&start);

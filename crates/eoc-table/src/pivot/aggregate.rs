@@ -1,21 +1,24 @@
 use eoc_model::{CalculatedValue as Value, PivotFunction as Function, PivotItem};
 
+/// Adds and rounds like Excel 16, which keeps plain running sums of the numbers and of their squares.
 #[derive(Default)]
 pub(super) struct Aggregate<'a> {
-    count: u32,
+    /// Values that are not blank.
+    filled: u32,
+    numbers: u32,
     value: f64,
-    extra: f64,
+    squares: f64,
     error: Option<&'a str>,
 }
 
 impl<'a> Aggregate<'a> {
     pub(super) fn add(&mut self, function: Function, item: &'a PivotItem) {
         use Function::*;
-        if self.error.is_some() || item.is_blank() {
+        if item.is_blank() {
             return;
         }
-        if function == Count {
-            self.count += 1;
+        self.filled += 1;
+        if self.error.is_some() || function == Count {
             return;
         }
         let Some(n) = item.as_number() else {
@@ -24,53 +27,48 @@ impl<'a> Aggregate<'a> {
             }
             return;
         };
-        self.count += 1;
+        self.numbers += 1;
         match function {
             Count | CountNumbers => {}
-            Sum | Average => {
-                let next = self.value + n;
-                self.extra += if n.abs() > self.value.abs() {
-                    (n - next) + self.value
-                } else {
-                    (self.value - next) + n
-                };
-                self.value = next;
-            }
-            Min | Max | Product if self.count == 1 => self.value = n,
+            Min | Max | Product if self.numbers == 1 => self.value = n,
             Min => self.value = self.value.min(n),
             Max => self.value = self.value.max(n),
             Product => self.value *= n,
+            Sum | Average => self.value += n,
             StdDev | StdDevP | Variance | VarianceP => {
-                // Welford's recurrence uses all records at every subtotal depth.
-                let delta = n - self.value;
-                self.value += delta / f64::from(self.count);
-                self.extra += delta * (n - self.value);
+                self.value += n;
+                self.squares += n * n;
             }
         }
-        if !self.value.is_finite() || !self.extra.is_finite() {
+        if !self.value.is_finite() || !self.squares.is_finite() {
             self.error = Some("#NUM!");
         }
     }
 
     pub(super) fn finish(&self, function: Function) -> Value {
         use Function::*;
+        if self.filled == 0 {
+            return Value::Blank;
+        }
         if let Some(code) = self.error {
             return Value::Error(code.into());
         }
-        let count = f64::from(self.count);
+        let n = f64::from(self.numbers);
+        let sample = matches!(function, StdDev | Variance);
         let result = match function {
-            Count | CountNumbers => count,
-            Sum => self.value + self.extra,
-            Average if self.count == 0 => return Value::Error("#DIV/0!".into()),
-            Average => (self.value + self.extra) / count,
-            Min | Max | Product if self.count == 0 => return Value::Blank,
-            Min | Max | Product => self.value,
+            Count => f64::from(self.filled),
+            CountNumbers => n,
+            Sum | Min | Max | Product => self.value,
+            _ if self.numbers <= u32::from(sample) => return Value::Error("#DIV/0!".into()),
+            Average => self.value / n,
             StdDev | StdDevP | Variance | VarianceP => {
-                let offset = u32::from(matches!(function, StdDev | Variance));
-                if self.count <= offset {
-                    return Value::Error("#DIV/0!".into());
-                }
-                let variance = self.extra.max(0.) / f64::from(self.count - offset);
+                // The two forms are equal, but round differently.
+                let variance = if sample {
+                    (self.squares - self.value * self.value / n) / (n - 1.)
+                } else {
+                    (n * self.squares - self.value * self.value) / (n * n)
+                };
+                let variance = variance.max(0.);
                 if matches!(function, StdDev | StdDevP) {
                     variance.sqrt()
                 } else {

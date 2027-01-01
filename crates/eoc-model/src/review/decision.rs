@@ -175,7 +175,7 @@ impl Document {
             model.validate_revisions()?;
             let mut affected = Vec::new();
             let mut found = HashSet::new();
-            for &id in model.order() {
+            for id in model.walk() {
                 let before = affected.len();
                 for revision in model.revisions(id)? {
                     if selected

@@ -1,7 +1,7 @@
 use eoc_model::{PivotField, PivotLayout, PivotTable};
 use eoc_table::pivot::{AxisItem, ItemKind, Report};
 
-use super::{dictionary::Fields, name, pair};
+use super::{dictionary::Fields, filters, name, pair};
 use crate::sheet::pivot::layout;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
@@ -17,9 +17,11 @@ fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Re
             && index == column.slot
         {
             let flag = u8::from(field.subtotal);
-            let axis = column.axis;
+            if !column.axis.is_empty() {
+                xml.push_str(&format!(r#" axis="{}""#, column.axis));
+            }
             xml.push_str(&format!(
-                r#" axis="{axis}" defaultSubtotal="{flag}" compact="0" outline="0" showAll="0""#
+                r#" defaultSubtotal="{flag}" compact="0" outline="0" showAll="0""#
             ));
             if field.include.is_some() {
                 xml.push_str(r#" multipleItemSelectionAllowed="1" includeNewItemsInFilter="0""#);
@@ -187,6 +189,7 @@ pub(super) fn definition(
         }
         xml.push_str("</dataFields>");
     }
+    filters::write(&mut xml, pivot, maps, None)?;
     xml.push_str("</pivotTableDefinition>");
     Ok(xml)
 }

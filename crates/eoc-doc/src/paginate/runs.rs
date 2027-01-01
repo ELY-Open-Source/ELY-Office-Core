@@ -349,6 +349,34 @@ pub(super) fn issues_at(
 }
 
 impl Pager<'_> {
+    /// Shape the rest of a body paragraph, or take the lines an earlier revision left.
+    pub(super) fn shape_body(
+        &mut self,
+        content: &Content,
+        from: usize,
+        graphemes: usize,
+        mut paragraph: Paragraph,
+    ) -> Result<VecDeque<Measured>> {
+        let Some(mut shapes) = self.shapes.take() else {
+            return self.shape(content, from, graphemes, &paragraph);
+        };
+        let printer = paragraph.printer.take();
+        let lines = if let Some(lines) = shapes.find(content, from, graphemes, &paragraph) {
+            Ok(lines)
+        } else {
+            shapes.made += 1;
+            paragraph.printer = printer;
+            let made = self.shape(content, from, graphemes, &paragraph);
+            if let Ok(lines) = &made {
+                paragraph.printer = None;
+                shapes.keep(content, from, graphemes, paragraph, lines);
+            }
+            made
+        };
+        self.shapes = Some(shapes);
+        lines
+    }
+
     pub(super) fn shape(
         &mut self,
         content: &Content,
@@ -445,10 +473,12 @@ impl Pager<'_> {
             }
             line.bytes = line.bytes.start + from..line.bytes.end + from;
             line.graphemes = line.graphemes.start + graphemes..line.graphemes.end + graphemes;
-            for cluster in &mut line.clusters {
-                cluster.bytes = cluster.bytes.start + from..cluster.bytes.end + from;
-                cluster.graphemes =
-                    cluster.graphemes.start + graphemes..cluster.graphemes.end + graphemes;
+            if from != 0 || graphemes != 0 {
+                for cluster in &mut line.clusters {
+                    cluster.bytes = cluster.bytes.start + from..cluster.bytes.end + from;
+                    cluster.graphemes =
+                        cluster.graphemes.start + graphemes..cluster.graphemes.end + graphemes;
+                }
             }
             lines.push_back(Measured {
                 line,

@@ -12,7 +12,7 @@ use super::{
     PointRef, READERS, SAVES, Store, close_branch, closed, files, remove_closed, try_lock,
 };
 use crate::model::memory::{self, Category, Charge, Priority};
-use crate::model::{CellAddress, DocumentId, ModelError};
+use crate::model::{CellAddress, DocumentId, Model, ModelError, Object};
 use crate::show::session::{Checkpoint, CheckpointError};
 use crate::storage::{Held, Lookup, OperationId, Resolution, Storage};
 use crate::tasks::on_disk;
@@ -279,7 +279,11 @@ pub(super) fn rebuild(
         }
     })?;
     let snapshot = recovered.document.snapshot()?;
-    let order = snapshot.model().order();
+    let model = snapshot.model();
+    let blocks: Vec<_> = model.walk().collect();
+    // Points written before cells had blocks count the body only, and give offsets in the cell text.
+    let old = blocks.len() != table.objects as usize;
+    let order = if old { model.order() } else { &blocks };
     let recorded = !table.cursor.is_empty();
     let ranges: Option<Vec<_>> = (order.len() == table.objects as usize)
         .then(|| {
@@ -288,6 +292,16 @@ pub(super) fn rebuild(
                 .iter()
                 .map(|range| {
                     let id = *order.get(range.object as usize)?;
+                    if let (true, Some((row, column))) = (old, range.cell)
+                        && matches!(model.object(id), Ok(Object::Table(t)) if t.has_stories())
+                    {
+                        let cell = CellAddress {
+                            table: id,
+                            row,
+                            column,
+                        };
+                        return in_story(model, cell, range.text);
+                    }
                     let target = match range.cell {
                         Some((row, column)) => EditTarget::Cell(CellAddress {
                             table: id,
@@ -322,6 +336,34 @@ pub(super) fn rebuild(
         show: table.show,
         ranges: ranges.unwrap_or_default(),
     })
+}
+
+/// Finds an offset in the joined lines of a cell among the paragraphs made from them.
+fn in_story(
+    model: &Model,
+    cell: CellAddress,
+    text: Option<(u64, u64)>,
+) -> Option<(EditTarget, Option<(usize, usize)>)> {
+    let Some((anchor, focus)) = text else {
+        let target = EditTarget::Cell(cell);
+        return target.check(model).ok().map(|()| (target, None));
+    };
+    let anchor = usize::try_from(anchor).ok()?;
+    let focus = usize::try_from(focus).ok()?;
+    let mut start = 0;
+    for &id in model.story(cell).ok()? {
+        let Object::Paragraph(line) = model.object(id).ok()? else {
+            continue;
+        };
+        let end = start + line.len();
+        if (start..=end).contains(&anchor) && (start..=end).contains(&focus) {
+            let (anchor, focus) = (anchor - start, focus - start);
+            return (line.is_char_boundary(anchor) && line.is_char_boundary(focus))
+                .then_some((EditTarget::Object(id), Some((anchor, focus))));
+        }
+        start = end + 1;
+    }
+    None
 }
 
 impl Recovery {
@@ -635,6 +677,47 @@ impl Session<'_> {
                 self.select_text(view, version, target, focus, SelectMode::Extend)?;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Cell, Table as Grid};
+
+    #[test]
+    fn an_offset_in_the_old_cell_text_finds_its_paragraph() -> Result<(), ModelError> {
+        let mut grid = Grid::new(1, 1).unwrap();
+        let cell = Cell {
+            text: "AB\n\n中C".into(),
+            ..Cell::default()
+        };
+        grid.set(0, 0, cell).unwrap();
+        let mut model = Model::default();
+        let table = model.insert(Object::Table(grid))?;
+        model.adopt_cells(table)?;
+        let cell = CellAddress {
+            table,
+            row: 0,
+            column: 0,
+        };
+        let story = model.story(cell)?.to_vec();
+        let found = |anchor, focus| in_story(&model, cell, Some((anchor, focus)));
+        let at = |index: usize, anchor, focus| {
+            Some((EditTarget::Object(story[index]), Some((anchor, focus))))
+        };
+        assert_eq!(found(0, 2), at(0, 0, 2));
+        assert_eq!(found(3, 3), at(1, 0, 0));
+        assert_eq!(found(8, 4), at(2, 4, 0));
+        // Inside a character, across two paragraphs, and past the end.
+        for (anchor, focus) in [(5, 5), (1, 4), (9, 9)] {
+            assert_eq!(found(anchor, focus), None);
+        }
+        assert_eq!(
+            in_story(&model, cell, None),
+            Some((EditTarget::Cell(cell), None))
+        );
         Ok(())
     }
 }

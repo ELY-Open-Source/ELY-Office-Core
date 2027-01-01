@@ -15,7 +15,7 @@ use eoc_model::{
 use eoc_table::eval::Context;
 use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat};
 use eoc_table::print::{PrintPage, PrintPlan, PrintRect, paginate};
-use eoc_table::rules::{Evaluator, RuleError};
+use eoc_table::rules::{Evaluator, RuleError, SkippedRule};
 use eoc_table::workbook::table;
 
 use crate::{OutputError, PageSelection};
@@ -106,6 +106,7 @@ pub struct SheetOutput {
     locale: Locale,
     layout: PrintPlan,
     pages: Vec<PrintedPage>,
+    skipped: Vec<SkippedRule>,
 }
 
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
@@ -211,6 +212,7 @@ impl SheetOutput {
             locale,
             layout,
             pages,
+            skipped: evaluator.skipped().cloned().collect(),
         })
     }
 
@@ -220,6 +222,11 @@ impl SheetOutput {
 
     pub fn sheet(&self) -> ObjectId {
         self.sheet
+    }
+
+    /// Conditional formats that the printed cells are shown without.
+    pub fn skipped_rules(&self) -> &[SkippedRule] {
+        &self.skipped
     }
 
     pub fn preview(&self) -> &[PrintedPage] {
