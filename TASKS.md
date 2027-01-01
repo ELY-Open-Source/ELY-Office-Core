@@ -23,7 +23,8 @@
 - 2027-01-01 `e7d2a4a7` 的 CI。Linux arm64 的测试与回放全部通过，程序扫描把相邻字面量 `elements` 与 `Office…` 误认为 `soffice`，规则已改正。第 14 至 16 批在 Linux arm64 全工作区 4249 项、Windows 工作进程、文件、图表与函数 2412 项、Linux x64 发行版 180 项、脚本 253 项通过。
 - 2027-01-01 用相同编辑对照 Excel 与 Word。Excel 104 例中 51 例一致，原为 29 例，其中 4 例来自对照程序改正。切片器与控件 19 例未比较。Word 97 例中 44 例一致，36 例拒绝保存，测于 `250175e1`。
 - 2027-01-01 `44bf17c5` 的 CI。Linux x64 通过。Windows 与 Linux arm64 各失败同一项，恢复期间再次丢失工作进程时未自动重试，修复随后续批次合入。第 17 批在 Linux arm64 全工作区 4253 项、Windows 字体、绘制、导出与文件 902 项、Linux x64 发行版 176 项、脚本 253 项通过。
-- 已知缺口，均已派工。Word 写出的表格因识别编号和“自动”边框色而不读入，输出现在停止并列出位置。中文等编号格式的列表丢失编号且不提示。文本框、公式与注音未读入，首字下沉与分栏溢出。DOCX 正文含图表时不能排版。Excel 写出的工作簿改表名、增删工作表后不能保存，含图表工作表的不能打开，一个未实现的函数使整簿不能重算或保存。插删行列时表单控件与链接单元格不移动。文字缺下划线、删除线、大小写和上下标的绘制。Windows 上会读入未注册的旧版字体，缺字体时的替代与 Office 不同。Excel 单元格字体标注主题时丢失字体名，涉及全部工作簿。PPTX 图形不读 `p:style`，并误画母版的日期与页码。Word 中日韩字体行高偏低 14% 至 23%。
+- 2027-01-01 `e7d2a4a7` 的 macOS CI 首次全部通过，Windows 与 Linux x64 同时通过，arm64 因程序扫描误报失败。第 18 至 20 批在 Linux arm64 全工作区 4332 项、Windows 工作进程、文档与文件 2226 项、Linux x64 发行版 181 项、脚本 253 项通过。
+- 已知缺口，均已派工，按 2027-01-01 第 20 批更新。Word 文本框、公式与注音未读入，段落边框、底纹、图文框与首字下沉未绘制，且多数未列入报告。DOCX 正文含图表时不能排版。下划线、删除线与大小写未从 DOCX 读入，无提示。DOCX 转 ODT 的 73 份与 PPTX 转 ODP 的 49 份全部被拒绝。Excel 写出的工作簿改表名、增删工作表后不能保存，含图表工作表的不能打开。单元格字体标注主题时丢失字体名，涉及全部工作簿，列宽与行高为固定值。切片器、日程表与表单控件未合入。
 - 2026-12-31 用 Office 自身写出 363 份文件逐份核对，为 241 份工作簿、73 份文档和 49 份演示文稿。测于 `f90df4ec`。完全一致 2 份。打开后内容一致 129 份，保存并由 Office 重开后一致 326 份，28 份拒绝保存。513 个工作表函数中 81 个结果一致，其余未计算，无错误值。文件所用的 Aptos 未安装，外观未定论。此后每合入一批重跑一次，以完全一致的份数计进度。读写测试以 Office 写出的文件为准。
 - 2027-01-01 在 `250175e1` 重跑同一组文件。完全一致为 3 份，原记 2 份有误，`L1/iteration` 由对照脚本关闭了迭代计算。函数 191 个结果一致，无错误值。演示文稿 45 份可导出。改用已安装的字体后结果几乎不变，外观差异出自内核。最差页相似度的中位数，Excel 0.958，PowerPoint 0.903，Word 0.854。
 
@@ -454,6 +455,7 @@
   - Windows Z 盘两次 Clippy 编译退出 0，但共享目录清理报错 145。验证脚本均判失败。第二次日志记录缓存 6,708,119,754 字节，超过 6 GiB 限制。目录删除时仍有占用的原因信息不足。仅将本项目构建缓存上限调至 12 GiB，保留自动回收，未改编译或测试选项。
   - Windows x64 使用 Z 盘重跑，1202 项工作区、29 项独立宿主、168 项 Python 通过，发行进程三轮各 45 项通过，格式、Clippy 和发行导入检查也通过。回放 501 项，通过 39 项，462 项未接入。以上 Rust 测试使用 1.100.1。验收命令仍返回 1，内核 61 项、含桌面 109 项未验证。按最新要求先做功能，审查后置。
 - [x] 06.02 [L209–212](PRD.md#L209-L212) D05–D08 实现嵌套表格、浮动环绕、长文档导航、修订和批注。验证逐项接受拒绝和审阅视图。
+  - Word 写出的 33 张表格全部读取，25 份含表格的文件未编辑时原样写回。单元格内为真实段落，合并、拆分、插入与删除按 Word 规则处理内容与宽度。未完成。宽于正文的表格与竖排单元格仍拒绝整份文档，`resume.docx` 与 `table-cells.docx` 受影响。行高未计入边框粗细。
   - [共享表格](crates/eoc-model/src/table/document.rs)记录固定和自动列宽、重复表头、定高与最小行高、整行同页、边框、底纹、方向、对齐及单元格内嵌表。稀疏行列增删和合并拆分通过同一事务更新。嵌套上限暂定 16 层。按锚点保存合并跨度。已有命名 ODT 表的删除和复制在不能验证外部引用时拒绝。跨页分片在 06.05 验证。
   - DOCX 纵向合并的续行曾将内部边框带到表格外缘。末行和末列现在按实际外边赋值，缺边也会清除内部值。[回归](crates/eoc-io/src/word/table/tests.rs)覆盖内横边、内竖边和末行末列。四版 ODT 与两类 DOCX 使用实际包核对[表格](crates/eoc/tests/document_tables.rs)和[图片](crates/eoc/tests/document_wrap.rs)。
   - [图片定位](crates/eoc-doc/src/wrap.rs)读取锚点、节、物理页、栏、段落和字符坐标。七种环绕模式保留图像字节、图层、四边距离与轮廓。逐行按轮廓边求可用区间，单行累计边数暂限 262144。实际分页、旋转、跨页重排和截断检查在 06.05 验证。
@@ -483,6 +485,7 @@
   - Linux x64 清理后余 170.82 GB。Omarchy 系统盘原有 25.09 GB 只读，数据盘清理后余 376.21 GB。Mac 远端项目仅余 67 MiB 工具链，系统盘余 100.73 GB，未在该盘运行本次构建。[06.03 四目标 CI](https://github.com/ELY-Open-Source/ELY-Office-Core/actions/runs/52665948208)全过。06.04 的 macOS 原生结果以推送后 CI 为准。审查后置。
   - Windows x64 同树通过 Rust 1.100.1 工作区 1,488 项、独立宿主 32 项、Clippy、发行导入和回放。发行进程三轮各 45 项，无传输错误。Z 盘编译缓存达 14,658,309,082 字节时，Cargo 自动清理再次在删除目录时返回错误 145。共享端原因信息不足。停止构建后仅清理本项目 debug 产物，Cargo 收回 12,415 个文件共 13.5 GiB。只统计清理后的完整运行。
 - [x] 06.05 [L229–236](PRD.md#L229-L236) 区分页、节、栏与显示页码。联合布局脚注、孤行、跨页表格、浮动对象和超高行。验证推进、归属和截断保护。
+  - 改正。在首段之前插入段落，或删除一节的首段，原会把纸张、页边距、分栏与页眉改为默认值，DOCX 与 ODT 均受影响。现保留原节设置。Word 尚未打开此项保存结果。
   - [节与分栏](crates/eoc-doc/src/paginate/paper.rs)区分物理页、节内页、显示页码和奇偶补白。按纸型、剩余高度、脚注和下一栏判断同页续排。页眉页脚按变体独立继承。处理镜像边距、装订线、不等宽栏和垂直对齐。在 EMU 高度内试排末页均衡，遵守 [noColumnBalance](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.nocolumnbalance?view=openxml-3.0.1)。
   - [正文](crates/eoc-doc/src/paginate/body.rs)联合检查[孤行](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.widowcontrol?view=openxml-3.0.1)、[段中不分页](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.keeplines?view=openxml-3.0.1)和[与下段同页](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.keepnext?view=openxml-3.0.1)。断点回退后超长组继续推进。Word 文档按缺省启用孤行控制。无 Word 设置的模型沿用显式设置。
   - [脚注与尾注](crates/eoc-doc/src/paginate/notes.rs)按引用预留空间。回退还原编号。处理每页或每节重启、自定义引注、跨栏续注、节末和文末归集。依据 [FootnoteProperties](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.footnoteproperties?view=openxml-3.0.1) 和 [footnoteColumns](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/3b729d9f-9d6b-422c-862d-ec98184a3038)。当前模型保留注释正文文本和自定义引注。普通分隔线暂用可用宽度的三分之一，续注用全宽。自定义分隔段落未验证。
@@ -493,8 +496,9 @@
   - 实测树 `8ab72552`。跨机归档 SHA-256 `a97f2a79f854da5157f30f16e692ef2d40abe1e1ab97fa75acc20baf5326f32b`。Rust 1.100.1 工作区 99 个测试程序。Linux x64、arm64 和 Mac arm64 各 1,601 项，独立宿主各 32 项，发行进程各 44 项。Windows x64 为 1,602、33 和三轮各 45 项，无传输错误。四端格式、Clippy、发行检查和 Python 168 项通过。回放 505 项，43 通过，462 未接入。内核 61 项、含桌面 109 项未验证，验收命令各返回 1。
   - 清理后 Linux x64 余 180.76 GB。Omarchy 根分区原有 25.08 GB 只读，数据盘余 376.21 GB。Mac arm64 清理后余 106.16 GB。审查后置。
 - [x] 06.06 [L237–239](PRD.md#L237-L239) 实现域更新、锁定、目录和审阅输出。验证总页数变化、视图切换和重开。
+  - 可在未决修订上继续编辑，带或不带跟踪。Word 打开 8 份来源各 5 种编辑的 40 份保存结果均无错误，35 份全部接受与全部拒绝后的文字一致。
   - 格式修订独立成条，可与插入、删除重叠，并逐条接受或拒绝。段落格式与段落标记的修订可读取、列出、决定和保存。Word 在关闭修复时打开全部 104 份保存结果，修订的种类、位置与作者一致，时间未比较。
-  - 未完成。段落标记已删除的段落仍锁定，涉及 18 份文件。不能在未决修订上继续编辑。与 Word 接受、拒绝结果的对照只覆盖 18 份中的 3 份。粘贴时修订可能丢失且不提示，待测试确认。
+  - 未完成。段落标记已删除的段落仍锁定，涉及 18 份文件。不能编辑移动过的文字。与 Word 接受、拒绝结果的对照只覆盖 18 份中的 3 份。粘贴时修订可能丢失且不提示，待测试确认。
   - [域求值](crates/eoc-doc/src/references/refresh.rs)分开普通分页、更新目录页码、重建目录、选择更新和打印私有副本。先排当前缓存，再按每行源区间和节起点得到真实物理页。更新后重排，逐轮核对原文和目标。稳定后正式更新只发布一个事务。打印私有副本不改保存点或历史。循环或超过 16 轮按冲突段和域号返回 Unstable，阻止生成输出。阈值是本项假设。
   - [正文](crates/eoc-doc/src/references/update.rs)区分页号、总页数、节页数、书签原文、书签页码、序列与目录。更新目录保留嵌套页码引用的书签、链接、锁定与待更新标志。目录收缩后重定位后续选中域。审阅和隐藏投影同样应用于书签和标题。报错定位断开的引用。外部指令不联网。
   - [DOCX](crates/eoc-io/src/word/references/)对照[域字符](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.fieldchar)和[数字开关](https://support.microsoft.com/en-us/word/format-field-results)。单段简单域、嵌套结果、指令、样式和锁定状态经 Strict、Transitional 保存重开。嵌套深度上限 64。跨段结构和不能解释的嵌套指令按原文保护，不宣称支持重写。页眉页脚按域出现次序保持空结果和独立缓存。
@@ -577,6 +581,7 @@
   - 实测树 `fcb2dd68`，Linux 校验 1,285 份源文件，含依赖 1,675 份，SHA-256 `dad0f3aaeab04fd858af893a76d9a9b4438f1e3e71dcaf99e346f5557aa4c1fc`。Linux x64 与 arm64 各通过 2,324 项、独立宿主 43 项、发行进程 44 项及格式、Clippy、依赖和制品检查。回放 516 项中 54 项通过、462 项未接入。Linux 两端与 Windows x64 各通过 Python 175 项。Windows 验收两命令返回 1，内核 61 项、含桌面 109 项未验证。Linux x64 清理后余 166.11 GB，另有并行验证。Omarchy 根分区原有 25.07 GB，独立数据盘余 376.21 GB。
   - Windows x64 在 Z 盘通过 2,325 项、独立宿主 44 项，发行进程连续三轮各 45 项，传输错误 0。格式、Clippy、制品及回放检查通过。临时副本已清理。07.05 与 07.06 的四个 CI 目标均通过。审查后置。
 - [x] 07.08 [L280–283](PRD.md#L280-L283) 实现六类公式、引用调整、动态溢出和模拟运算表。核对阻挡、清理、数值容差和精确断言。
+  - 待修。插入或删除行后未计算即保存时，公式文字与原处相同的单元格保留旧的存储结果，Excel 打开后显示错误数值。经计算的保存入口是否受影响待测。
   - 移动、覆盖与转置单元格时按 Excel 的 460 例实测调整引用，被覆盖的引用变为 `#REF!`。单元格文字首尾空格在 XLSX 中逐处保留，Excel 打开 8 份工作簿核对 16 处文字。
   - [共享公式与数组](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.spreadsheet.cellformula?view=openxml-3.0.1)按工作表、锚点、范围和实际成员登记。普通覆盖格保持独立，共享成员变化按展开公式保留其余格，写出前逐项校验相对平移。固定数组拒绝局部改写，按声明尺寸裁切、广播或补 `#N/A`。结构化表和计算列参与复制、填充、调整与扩展。跨格式无共享组时展开，报告结构差异。
   - [动态数组](https://support.microsoft.com/en-us/excel/dynamic-array-formulas-and-spilled-array-behavior)保留锚点，越界、相互阻挡、合并和表内限制均在发布前校验。收缩仅清理原来的计算结果。XLSX 按 [cm 基数](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/2fd4e47f-0965-4c60-95bd-cff980b6c325)关联 [XLDAPR](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/3dd44d53-847b-402f-a8c7-41a85024caf7)，保留 `_xlfn.SINGLE` 与 `_xlfn.ANCHORARRAY`。未支持的[扩展错误缓存](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/7a27b5fb-48a8-4a1c-b67a-2ca5edc07514)清除后请求全算。ODS 按[矩阵属性](https://docs.oasis-open.org/office/OpenDocument/v1.4/os/part3-schema/OpenDocument-v1.4-os-part3-schema.html)登记固定范围。标准中动态与固定的完整区分信息不足。按已识别的数组根函数和溢出引用判定动态，扩展运算符沿用 COM.MICROSOFT，第三方应用未验证。
@@ -717,6 +722,7 @@
   - [恢复库](crates/eoc/src/recovery.rs)写基础块与增量清单，原子发布，按保留期和容量清理，支持加密。临时磁盘占用计入内存账本。
   - 未完成。T2 超出包大小上限，不能生成恢复点，待 10.01 合入。未修改的演示稿不保存放映进度。断电与磁盘写满未测。
 - [ ] 09.06 [L398–400](PRD.md#L398-L400) 按提交记录、分支和指纹恢复。验证损坏回退、显式放弃、关闭、迟到事件与最后读者释放。重放 03.06 多文档进程退出及单份损坏。
+  - 恢复期间工作进程再次丢失时自动重试。调用失败后先询问进程是否存活，无应答即结束进程并把文档重新列为受影响。Linux 上重复 20 次无失败。
   - 加密文档在工作进程中写加密恢复点，光标、选区与放映位置可恢复。Linux 上实测磁盘写满与拔除，41 轮中 37 轮提交、4 轮保留原件，无未知结果。T2 首个恢复点 72.8 MB，用时远超预算。
   - 工作进程文档的文件、保存和恢复点由 [Custody](crates/eoc-worker/src/instance/custody.rs) 保管。Linux 上用真实进程强制结束验证 A06、A07、A14、A22。
   - 用 `Store::branches` 列出分支，`inspect` 核对，再以 `Storage::resolution` 比对提交记录。损坏时退回上一有效点。[测试](crates/eoc/tests/recovery.rs)覆盖放弃、关闭、迟到事件和多文档进程退出。
