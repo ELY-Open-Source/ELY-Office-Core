@@ -2,7 +2,7 @@ use roxmltree::{Document, Node};
 
 use crate::{Conformance, Error, Result};
 
-pub(super) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+pub(crate) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 fn understood(uri: &str) -> bool {
     uri == MC

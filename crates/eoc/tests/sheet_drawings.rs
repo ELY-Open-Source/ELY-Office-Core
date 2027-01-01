@@ -395,6 +395,14 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
             column_count: 1,
         });
         assert_eq!(tile.undrawn(), std::slice::from_ref(&cloud), "{format:?}");
+        // A grey box with a darker edge marks the place of the cloud.
+        let middle = if matches!(format, FileFormat::Xlsx(_)) {
+            90
+        } else {
+            50
+        };
+        assert!(near(at(224, middle), [238; 3]), "{:?}", at(224, middle));
+        assert!(at(224, middle - 10)[0] < 220, "{:?}", at(224, middle - 10));
         // The bars of the chart color a good part of its area.
         let colored = (140..300)
             .flat_map(|y| (20..240).map(move |x| (x, y)))
@@ -485,7 +493,14 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
             let start = (y + top) * image.stride() + (x + left) * 3;
             &image.pixels[start..start + 3]
         };
-        for (x, y) in [(70, 30), (120, 50), (15, 75), (91, 30), (66, 58)] {
+        for (x, y) in [
+            (70, 30),
+            (120, 50),
+            (15, 75),
+            (91, 30),
+            (66, 58),
+            (224, middle),
+        ] {
             let [r, g, b] = [0, 1, 2].map(|i| at(x, y)[i]);
             assert!(
                 near(page(x as usize, y as usize), [r, g, b]),

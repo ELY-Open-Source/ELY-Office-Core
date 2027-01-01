@@ -230,11 +230,9 @@ mod tests {
                     column: 0,
                 },
             );
-            layout.values.push(PivotMeasure {
-                field: 0,
-                function: PivotFunction::Sum,
-                caption: "N".into(),
-            });
+            layout
+                .values
+                .push(PivotMeasure::new(0, PivotFunction::Sum, "N"));
             current = pivot::create(&doc, &current, layout).unwrap();
             if !available {
                 let mut next = table(current.model(), id)?.clone();

@@ -9,6 +9,8 @@ use eoc_model::{
 use super::aggregate::Aggregate;
 use super::axis::Axis;
 use super::form::{self, Frame};
+use super::limit;
+use super::show::Shown;
 use super::{Error, Result, cancelled, charge};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +38,10 @@ pub struct Report {
     pub records: usize,
     measures: usize,
     cells: Vec<Value>,
+    /// Number formats of labels by row and column.
+    pub(super) labels: HashMap<(u32, u32), String>,
+    /// Number formats of the values.
+    formats: Vec<Option<String>>,
 }
 
 impl Report {
@@ -46,6 +52,15 @@ impl Report {
         }
         self.cells
             .get((row * self.range.column_count + column) as usize)
+    }
+
+    /// The number format the report gives a cell.
+    pub(super) fn format(&self, row: u32, column: u32) -> Option<&str> {
+        if row < self.first_data_row || column < self.first_data_column {
+            return self.labels.get(&(row, column)).map(String::as_str);
+        }
+        let place = (column - self.first_data_column) as usize % self.formats.len().max(1);
+        self.formats.get(place)?.as_deref()
     }
 
     /// Indexes refer to row items, column items and data fields respectively.
@@ -221,57 +236,57 @@ pub fn summarize_until(
         return Err(Error::Table(TableError::InvalidLayout));
     }
     let measures = layout.values.len();
-    let mut rows = Axis::new(&layout.rows, measures != 0 && layout.column_grand_totals)?;
-    let mut columns = Axis::new(&layout.columns, measures != 0 && layout.row_grand_totals)?;
-    let pages = Axis::new(&layout.pages, false)?;
-    let filters = Axis::new(&layout.filters, false)?;
-    let mut buckets = HashMap::new();
+    let shown = layout.values.iter().any(|value| value.show.is_some());
+    let sorted = layout.placed().any(|field| field.by.is_some());
+    let limited = layout.limits.iter().any(|l| l.rule.measure().is_some());
     let mut budget = 256 * 1024 * 1024;
-    let mut work = 256 * 1024 * 1024;
-    let mut records = 0;
-    for index in 0..cache.len() {
-        if index.is_multiple_of(1024) {
-            cancelled(stop)?;
+    let screen = Screen {
+        pages: Axis::new(&layout.pages, cache, false, false)?,
+        filters: Axis::new(&layout.filters, cache, false, false)?,
+        passed: limit::passed(layout, cache)?,
+    };
+    let mut hidden = Default::default();
+    if limited {
+        // The items inside closed ones count here too.
+        let mut opened = layout.clone();
+        for field in opened.rows.iter_mut().chain(&mut opened.columns) {
+            field.closed.clear();
         }
-        let record = cache.record(index).ok_or(Error::CacheUnavailable)?;
-        if ![&pages, &filters, &rows, &columns]
-            .iter()
-            .all(|axis| axis.includes(record))
-            || !layout
-                .dates
-                .iter()
-                .all(|dates| dates.contains(&record[dates.field as usize]))
-        {
-            continue;
-        }
-        records += 1;
-        rows.classify(record, &mut budget)?;
-        columns.classify(record, &mut budget)?;
-        dimensions(layout, rows.len(), columns.len())?;
-        if measures == 0 {
-            continue;
-        }
-        charge(
-            &mut work,
-            rows.selected.len() * columns.selected.len() * measures,
+        let [mut rows, mut columns] = axes(&opened, cache, true)?;
+        let (buckets, _) = gather(
+            layout,
+            cache,
+            [&mut rows, &mut columns],
+            &screen,
+            &mut budget,
+            stop,
         )?;
-        for &row in &rows.selected {
-            for &column in &columns.selected {
-                let bucket = match buckets.entry((row, column)) {
-                    Entry::Occupied(slot) => slot.into_mut(),
-                    Entry::Vacant(slot) => {
-                        charge(&mut budget, 112 + measures * size_of::<Aggregate<'_>>())?;
-                        let mut states = Vec::with_capacity(measures);
-                        states.resize_with(measures, Aggregate::default);
-                        slot.insert(states)
-                    }
-                };
-                for (state, field) in bucket.iter_mut().zip(&layout.values) {
-                    state.add(field.function, &record[field.field as usize]);
-                }
-            }
-        }
+        hidden = limit::hidden(&opened, &rows, &columns, &finished(layout, &buckets));
     }
+    let [mut rows, mut columns] = axes(layout, cache, shown || sorted)?;
+    let [above, beside] = hidden;
+    rows.hide(above);
+    columns.hide(beside);
+    let (buckets, records) = gather(
+        layout,
+        cache,
+        [&mut rows, &mut columns],
+        &screen,
+        &mut budget,
+        stop,
+    )?;
+    if sorted {
+        let totals = finished(layout, &buckets);
+        let down = limit::weights(layout, true, [&rows, &columns], &totals);
+        let across = limit::weights(layout, false, [&columns, &rows], &totals);
+        rows.weigh(down);
+        columns.weigh(across);
+    }
+    let related = if shown {
+        related(layout, &rows, &columns, &buckets, &mut budget, stop)?
+    } else {
+        HashMap::new()
+    };
     let ((rows, row_ids), (columns, column_ids)) = if layout.report.is_some() {
         (
             rows.lines(&layout.rows, true),
@@ -293,6 +308,8 @@ pub fn summarize_until(
         first_data_row: first_data_row as u32,
         first_data_column: first_data_column as u32,
         cells: vec![Value::Blank; length],
+        labels: HashMap::new(),
+        formats: layout.values.iter().map(|v| v.format.clone()).collect(),
     };
     match &layout.report {
         Some(texts) => form::labels(&mut report, layout, texts, cache, &mut budget, stop)?,
@@ -300,11 +317,164 @@ pub fn summarize_until(
     }
     for ((row, column), states) in buckets {
         cancelled(stop)?;
-        let i = report.first_data_row as usize + row_ids[row];
-        let j = report.first_data_column as usize + column_ids[column] * measures;
+        let (Some(i), Some(j)) = (row_ids[row], column_ids[column]) else {
+            continue;
+        };
+        let i = report.first_data_row as usize + i;
+        let j = report.first_data_column as usize + j * measures;
         for (k, (state, field)) in states.iter().zip(&layout.values).enumerate() {
-            report.put(i, j + k, state.finish(field.function), &mut budget)?;
+            if field.show.is_none() {
+                report.put(i, j + k, state.finish(field.function), &mut budget)?;
+            }
         }
     }
+    for ((i, j, k), value) in related {
+        let i = report.first_data_row as usize + i;
+        let j = report.first_data_column as usize + j * measures + k;
+        report.put(i, j, value, &mut budget)?;
+    }
     Ok(report)
+}
+
+type Buckets<'a> = HashMap<(usize, usize), Vec<Aggregate<'a>>>;
+
+/// What takes records out before anything is added up.
+struct Screen<'a> {
+    pages: Axis<'a>,
+    filters: Axis<'a>,
+    passed: Vec<limit::Passed<'a>>,
+}
+
+fn axes<'a>(layout: &'a PivotLayout, cache: &'a PivotCache, every: bool) -> Result<[Axis<'a>; 2]> {
+    let values = !layout.values.is_empty();
+    Ok([
+        Axis::new(
+            &layout.rows,
+            cache,
+            values && layout.column_grand_totals,
+            every,
+        )?,
+        Axis::new(
+            &layout.columns,
+            cache,
+            values && layout.row_grand_totals,
+            every,
+        )?,
+    ])
+}
+
+/// Adds up the records by line and column, and counts them.
+fn gather<'a>(
+    layout: &PivotLayout,
+    cache: &'a PivotCache,
+    [rows, columns]: [&mut Axis<'_>; 2],
+    screen: &Screen<'_>,
+    budget: &mut usize,
+    stop: &AtomicBool,
+) -> Result<(Buckets<'a>, usize)> {
+    let measures = layout.values.len();
+    let mut buckets = HashMap::new();
+    let mut work = 256 * 1024 * 1024;
+    let mut records = 0;
+    for index in 0..cache.len() {
+        if index.is_multiple_of(1024) {
+            cancelled(stop)?;
+        }
+        let record = cache.record(index).ok_or(Error::CacheUnavailable)?;
+        if ![&screen.pages, &screen.filters, &*rows, &*columns]
+            .iter()
+            .all(|axis| axis.includes(record))
+            || !layout
+                .dates
+                .iter()
+                .all(|dates| dates.contains(&record[dates.field as usize]))
+            || !screen.passed.iter().all(|test| test.holds(record))
+            || rows.hides(record)?
+            || columns.hides(record)?
+        {
+            continue;
+        }
+        records += 1;
+        rows.classify(record, budget)?;
+        columns.classify(record, budget)?;
+        dimensions(layout, rows.len(), columns.len())?;
+        if measures == 0 {
+            continue;
+        }
+        charge(
+            &mut work,
+            rows.selected.len() * columns.selected.len() * measures,
+        )?;
+        for &row in &rows.selected {
+            for &column in &columns.selected {
+                let bucket = match buckets.entry((row, column)) {
+                    Entry::Occupied(slot) => slot.into_mut(),
+                    Entry::Vacant(slot) => {
+                        charge(budget, 112 + measures * size_of::<Aggregate<'_>>())?;
+                        let mut states = Vec::with_capacity(measures);
+                        states.resize_with(measures, Aggregate::default);
+                        slot.insert(states)
+                    }
+                };
+                for (state, field) in bucket.iter_mut().zip(&layout.values) {
+                    state.add(field.function, &record[field.field as usize]);
+                }
+            }
+        }
+    }
+    Ok((buckets, records))
+}
+
+fn finished(layout: &PivotLayout, buckets: &Buckets<'_>) -> HashMap<(usize, usize), Vec<Value>> {
+    buckets
+        .iter()
+        .map(|(&key, states)| {
+            let states = states.iter().zip(&layout.values);
+            let values = states.map(|(state, field)| state.finish(field.function));
+            (key, values.collect())
+        })
+        .collect()
+}
+
+/// The cells of the values that are shown in relation to others, by line, column and measure.
+fn related(
+    layout: &PivotLayout,
+    rows: &Axis<'_>,
+    columns: &Axis<'_>,
+    buckets: &Buckets<'_>,
+    budget: &mut usize,
+    stop: &AtomicBool,
+) -> Result<HashMap<(usize, usize, usize), Value>> {
+    charge(
+        budget,
+        buckets.len() * layout.values.len() * size_of::<Value>(),
+    )?;
+    let values = finished(layout, buckets);
+    let (down, _) = rows.lines(&layout.rows, true);
+    let (across, _) = columns.lines(&layout.columns, false);
+    let mut shown = Shown::new(layout, rows, columns, &values);
+    let mut cells = HashMap::new();
+    for (k, measure) in layout.values.iter().enumerate() {
+        let Some(show) = &measure.show else { continue };
+        for (i, row) in down.iter().enumerate() {
+            cancelled(stop)?;
+            if row.kind == ItemKind::Heading && !headed(layout, row) {
+                continue;
+            }
+            for (j, column) in across.iter().enumerate() {
+                let value = shown.cell(show, k, &row.path, &column.path);
+                if value != Value::Blank {
+                    charge(budget, 64 + size_of::<Value>())?;
+                    cells.insert((i, j, k), value);
+                }
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// Whether a heading holds the subtotal of its group.
+fn headed(layout: &PivotLayout, heading: &AxisItem) -> bool {
+    let field = &layout.rows[heading.path.len() - 1];
+    field.subtotal && field.subtotal_top
 }

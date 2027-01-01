@@ -64,11 +64,9 @@ fn base() -> Result<Vec<u8>> {
         address(sheets(&filled)[1], 2, 0),
     );
     layout.rows = vec![PivotField::new(0), PivotField::new(1)];
-    layout.values.push(PivotMeasure {
-        field: 2,
-        function: PivotFunction::Sum,
-        caption: "求和项:N".into(),
-    });
+    layout
+        .values
+        .push(PivotMeasure::new(2, PivotFunction::Sum, "求和项:N"));
     let created = pivot::create(document, &filled, layout).unwrap();
     session.encode(&created, SaveTarget::NewFile)
 }
@@ -343,7 +341,7 @@ fn settings_that_change_the_cells_in_an_unknown_way_keep_the_report_as_it_is() -
     for (from, to) in [
         (r#" showAll="0""#, ""),
         (r#" showAll="0""#, r#" insertBlankRow="1" showAll="0""#),
-        (r#"<item x="0"/>"#, r#"<item sd="0" x="0"/>"#),
+        (r#"<item x="0"/>"#, r#"<item n="Top" x="0"/>"#),
         (r#" indent="0""#, r#" indent="0" showHeaders="0""#),
         (r#" indent="0""#, r#" indent="0" gridDropZones="1""#),
         (r#"hideValuesRow="1""#, r#"hideValuesRow="1" altText="A""#),

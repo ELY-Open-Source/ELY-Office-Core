@@ -29,11 +29,7 @@ fn cache() -> PivotCache {
 }
 
 fn measure(caption: &str, function: PivotFunction) -> PivotMeasure {
-    PivotMeasure {
-        field: 3,
-        function,
-        caption: caption.into(),
-    }
+    PivotMeasure::new(3, function, caption)
 }
 
 fn texts() -> PivotReport {

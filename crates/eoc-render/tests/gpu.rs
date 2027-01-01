@@ -506,39 +506,49 @@ fn page_transitions_are_exact_and_cost_one_quad_per_frame() {
         placement: Placement::default(),
     };
     let new = Scene::new(vec![moved, picture]).unwrap();
-    for gpu in gpus() {
+    let gpus = gpus();
+    let mut targets = Vec::new();
+    for gpu in &gpus {
         for format in [PixelFormat::Rgba8, PixelFormat::Bgra8] {
-            let mut presenter = presenter(&gpu, format, Limits::default());
+            let mut presenter = presenter(gpu, format, Limits::default());
             let pages = [&old, &new].map(|page| {
                 let frame = show(&mut presenter, page);
-                read(&gpu, &frame)
+                read(gpu, &frame)
             });
-            for effect in TransitionEffect::PRESETS.into_iter().chain(MORE) {
-                for (step, at) in [0, 1, 333, 500, 501, 999, 1000].into_iter().enumerate() {
-                    let passage = Passage::new(effect, at, 1000).unwrap();
-                    let scene = Scene::between(old.clone(), new.clone(), passage).unwrap();
-                    let mut expected = Vec::new();
-                    let [a, b] = [0, 1].map(|i: usize| pages[i].as_chunks::<4>().0);
-                    let width = WIDTH as usize;
-                    assert!(passage.paint(a, b, width, &mut expected, &mut || false));
-                    presenter.request(scene.clone()).unwrap();
-                    let Delivery::Frame(frame) = next(&mut presenter) else {
-                        // Effect None and the last moment of the previous effect look the same.
-                        continue;
-                    };
-                    let pixels = read(&gpu, &frame);
-                    assert!(pixels == expected.as_flattened(), "{effect:?} {at}");
-                    if step > 0 && effect != TransitionEffect::None {
-                        assert_eq!(frame.redraws, [], "{effect:?} {at}");
-                        assert!(frame.uploaded_bytes < 1024, "{}", frame.uploaded_bytes);
-                    }
-                    compare("cpu tiles", &pixels, &cpu(&scene), 2, 8);
-                }
-            }
-            assert!(presenter.usage().picture_bytes > 0);
-            drop(show(&mut presenter, &first()));
-            assert_eq!(presenter.usage().picture_bytes, 0);
+            targets.push((gpu, presenter, pages));
         }
+    }
+    for effect in TransitionEffect::PRESETS.into_iter().chain(MORE) {
+        for (step, at) in [0, 1, 333, 500, 501, 999, 1000].into_iter().enumerate() {
+            let passage = Passage::new(effect, at, 1000).unwrap();
+            let scene = Scene::between(old.clone(), new.clone(), passage).unwrap();
+            // The CPU picture is the same for every card and format.
+            let mut drawn = None;
+            for (gpu, presenter, pages) in &mut targets {
+                let mut expected = Vec::new();
+                let [a, b] = [0, 1].map(|i: usize| pages[i].as_chunks::<4>().0);
+                let width = WIDTH as usize;
+                assert!(passage.paint(a, b, width, &mut expected, &mut || false));
+                presenter.request(scene.clone()).unwrap();
+                let Delivery::Frame(frame) = next(presenter) else {
+                    // Effect None and the last moment of the previous effect look the same.
+                    continue;
+                };
+                let pixels = read(gpu, &frame);
+                assert!(pixels == expected.as_flattened(), "{effect:?} {at}");
+                if step > 0 && effect != TransitionEffect::None {
+                    assert_eq!(frame.redraws, [], "{effect:?} {at}");
+                    assert!(frame.uploaded_bytes < 1024, "{}", frame.uploaded_bytes);
+                }
+                let drawn = drawn.get_or_insert_with(|| cpu(&scene));
+                compare("cpu tiles", &pixels, drawn, 2, 8);
+            }
+        }
+    }
+    for (_, presenter, _) in &mut targets {
+        assert!(presenter.usage().picture_bytes > 0);
+        drop(show(presenter, &first()));
+        assert_eq!(presenter.usage().picture_bytes, 0);
     }
 }
 

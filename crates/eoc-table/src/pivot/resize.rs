@@ -19,6 +19,10 @@ impl Edit {
         if area.table != self.id {
             return Ok(area);
         }
+        // Whole columns stay whole columns.
+        if source && self.axis == Axis::Rows && area.row_count == self.length {
+            return Ok(area);
+        }
         let mut next = area;
         let (first, len) = match self.axis {
             Axis::Rows => (&mut next.first_row, &mut next.row_count),
@@ -62,6 +66,43 @@ impl Edit {
         }
         Ok(next)
     }
+}
+
+/// Reports on a table follow its new name. Without one they stay on the cells it had.
+pub(crate) fn rename_source(
+    model: &Model,
+    plans: &mut BTreeMap<ObjectId, Table>,
+    old: &str,
+    new: Option<&str>,
+) -> Result<(), ModelError> {
+    let area = super::named_source(model, old);
+    for &owner in model.order() {
+        let Object::Table(original) = model.object(owner)? else {
+            continue;
+        };
+        let mut pivots = original.pivots().to_vec();
+        let mut found = false;
+        for layout in pivots.iter_mut().map(|p| &mut p.layout) {
+            let name = layout.source_name.as_ref().map(|name| name.to_uppercase());
+            if name == Some(old.to_uppercase()) {
+                layout.source_name = new.map(str::to_owned);
+                if let (None, Some(area)) = (new, area) {
+                    layout.source = CellRange {
+                        column_count: layout.source.column_count,
+                        ..area
+                    };
+                }
+                found = true;
+            }
+        }
+        if found {
+            model.check_edit_target(EditTarget::Object(owner))?;
+            let next = plans.entry(owner).or_insert_with(|| original.clone());
+            next.set_pivots(pivots)
+                .map_err(|_| ModelError::InvalidLocation)?;
+        }
+    }
+    Ok(())
 }
 
 // Output cells move with their sheet. Only refresh may replace the existing cache or report values.

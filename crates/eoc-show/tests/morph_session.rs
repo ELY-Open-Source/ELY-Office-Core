@@ -1,4 +1,8 @@
 //! The Morph part of acceptance row A35, driven through a running show.
+#[cfg(feature = "gpu")]
+#[path = "../../eoc-render/tests/gpu/device.rs"]
+mod device;
+
 use std::collections::BTreeMap;
 
 use eoc_model::{EMU_PER_LOGICAL_PX as PX, *};
@@ -308,5 +312,124 @@ fn edits_during_a_morph_reach_only_the_next_show() -> Result<()> {
     next.command(Command::NextPage, 100)?;
     assert_eq!(next.version()?, edited.version());
     assert_eq!(page(&next)?.1.transition, None);
+    Ok(())
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn a_running_morph_reaches_the_screen_through_the_presenter() -> Result<()> {
+    use std::collections::HashMap;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+
+    use eoc_render::gpu::{Delivery, Drawing, Limits, Presenter};
+    use eoc_render::{Alpha, Canvas, Image, Layout, PixelFormat};
+    use eoc_show::preview;
+    use eoc_show::session::{Pages, PictureError, Stale};
+
+    let d = deck()?;
+    let snapshot = Document::new(d.model)?.snapshot()?;
+    let mut host = Host {
+        snapshot: snapshot.clone(),
+        fonts: Fonts::default(),
+    };
+    let side = |n: u32| NonZeroU64::new(u64::from(n) * PX as u64).unwrap();
+    let canvas = Canvas {
+        version: snapshot.version(),
+        resources: 0,
+        layout: Layout {
+            content_width_emu: side(W),
+            content_height_emu: side(H),
+        },
+        viewport: Viewport::new(W, H, 1., 1.).unwrap(),
+    };
+    let picture = |size: [u32; 2], revision: u32, pixels: &[u8]| {
+        let (format, alpha) = (PixelFormat::Rgba8, Alpha::Premultiplied);
+        let stride = size[0] * 4;
+        Arc::new(
+            Image::new(
+                7,
+                revision.into(),
+                size,
+                stride,
+                format,
+                alpha,
+                pixels.into(),
+            )
+            .unwrap(),
+        )
+    };
+    let cpu = Presenter::cpu(None, device::FORMAT, Limits::default()).unwrap();
+    let mut screens = vec![(None, cpu)];
+    for gpu in device::gpus() {
+        let presenter = device::presenter(&gpu, PixelFormat::Bgra8, Limits::default());
+        screens.push((Some(gpu), presenter));
+    }
+    for (gpu, mut presenter) in screens {
+        let mut show = begin(&snapshot)?;
+        show.command(Command::NextPage, 100)?;
+        let mut held = HashMap::new();
+        let mut last = None;
+        for (now, left) in [(100, 0), (350, 10), (600, 20), (1_099, 40)] {
+            show.command(Command::Tick, now)?;
+            let (surface, audience) = show.audience(2)?;
+            let progress = page(&show)?.1.transition.unwrap().progress_ms;
+            let (_, mut expected) = host.paint(&show)?;
+            let image = picture([W, H], progress, &expected);
+            let build = |canvas, pages| surface.scene(&audience, canvas, pages);
+            let half = picture([W / 2, H], progress, &expected);
+            let refused = build(canvas, Pages::Morph(&half)).err();
+            assert_eq!(refused, Some(PictureError::WrongViewport));
+            let refused = build(canvas, Pages::One(&[])).err();
+            assert_eq!(refused, Some(PictureError::InTransition));
+
+            let scene = build(canvas, Pages::Morph(&image)).unwrap();
+            let scene = show.release(scene, 2).unwrap();
+            presenter.request(scene.clone()).unwrap();
+            // The audience window is opaque where the painted page is not.
+            expected
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|p| p[3] = 255);
+            let (key, shown) = match (device::next(&mut presenter), &gpu) {
+                (Delivery::Tiles(mut frame), None) => {
+                    assert!(!frame.changed.is_empty());
+                    held.extend(frame.changed.drain(..).map(|tile| (tile.id, tile)));
+                    (frame.key, frame.compose(|id| held.get(&id)).unwrap())
+                }
+                (Delivery::Frame(frame), Some(gpu)) => (frame.key, device::read(gpu, &frame)),
+                (other, _) => panic!("{other:?}"),
+            };
+            assert_eq!(show.admit(&surface, 2, &[key]), Ok(()));
+            let name = gpu.as_ref().map(|gpu| gpu.info().backend);
+            device::compare(
+                &format!("{name:?} {now}"),
+                &shown,
+                &expected,
+                u8::from(gpu.is_some()),
+                0,
+            );
+            assert_eq!(at(&shown, left + 10, 10), RED, "{now}");
+            assert_eq!(at(&shown, left + 25, 10), [0, 0, 0, 255], "{now}");
+
+            // The same moment again costs no pixels.
+            presenter.request(scene).unwrap();
+            assert!(matches!(
+                device::next(&mut presenter),
+                Delivery::Unchanged(_)
+            ));
+            last = Some((build(canvas, Pages::Morph(&image)).unwrap(), image));
+        }
+        assert_eq!(presenter.status().drawing == Drawing::Cpu, gpu.is_none());
+
+        show.command(Command::Tick, 1_100)?;
+        let (scene, image) = last.unwrap();
+        assert_eq!(show.release(scene, 2).err(), Some(Stale::Generation));
+        let (surface, audience) = show.audience(2)?;
+        let late = surface.scene(&audience, canvas, Pages::Morph(&image));
+        let stale = PictureError::Layers(preview::Error::IncompatibleFrames);
+        assert_eq!(late.err(), Some(stale));
+    }
     Ok(())
 }

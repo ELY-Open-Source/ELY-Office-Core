@@ -408,6 +408,7 @@ impl Painter<'_, '_> {
 pub(crate) fn encode(
     source: &Output<'_>,
     options: &PdfOptions,
+    uses: &RefCell<FontUses>,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
@@ -448,7 +449,7 @@ pub(crate) fn encode(
     let mut painter = Painter {
         out,
         tags,
-        subsets: Subsets::new(source.fonts),
+        subsets: Subsets::new(source.fonts, uses),
         paints: Paints::default(),
         destinations,
         names,
@@ -459,6 +460,7 @@ pub(crate) fn encode(
         missing: Vec::new(),
     };
     for (i, (sheet, mut page)) in source.pages.iter().zip(pages).enumerate() {
+        painter.subsets.turn((i + 1) as u32);
         painter.paint(&mut page, source, sheet, (i + 1) as u32)?;
         page.write(
             &mut painter.out,

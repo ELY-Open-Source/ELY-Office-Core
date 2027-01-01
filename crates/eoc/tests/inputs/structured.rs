@@ -697,3 +697,164 @@ fn a_column_and_a_total_of_array_formulas_open_grow_and_save_as_such() -> Result
     assert!(!part(&saved, TABLE_PART)?.contains(r#"calculatedColumnFormula array"#));
     Ok(())
 }
+
+/// Written by Excel 16.0.20625: a table a query has loaded, one with a column added beside it, and one mapped to XML.
+#[test]
+fn tables_loaded_from_outside_open_calculate_and_keep_their_source() -> Result<()> {
+    let folder =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/objects");
+    // The part that holds the query is not in UTF-8.
+    let stored = |bytes: &[u8], path: &str| {
+        let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
+        let mut value = Vec::new();
+        let mut file = archive.by_name(path).unwrap();
+        file.read_to_end(&mut value).unwrap();
+        value
+    };
+    let cases = [
+        ("table_query", "queryTable", "D1", 1, 13., 109.),
+        ("table_query_column", "queryTable", "C2", 1, 8., 200.),
+        ("table_xml", "xml", "D1", 1, 11., 107.),
+    ];
+    for (name, kind, shown, row, before, after) in cases {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        let place = if shown == "D1" {
+            at(sheet, 0, 3)
+        } else {
+            at(sheet, 1, 2)
+        };
+        let result = |state: &Snapshot| state.confirmed_result(place).cloned();
+        let ready = recalculate(doc, &start);
+        assert_eq!(
+            result(&ready),
+            Some(CalculatedValue::Number(before)),
+            "{name}"
+        );
+        let edited = doc.edit(ready.version(), |tx| {
+            edit::set_value(tx, at(sheet, row, 1), CellValue::Number(100.))
+        })?;
+        let ready = recalculate(doc, &edited);
+        assert_eq!(
+            result(&ready),
+            Some(CalculatedValue::Number(after)),
+            "{name}"
+        );
+        // A longer table still belongs to its source.
+        let longer = doc.edit(ready.version(), |tx| {
+            edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Insert)
+        })?;
+        let saved = session.encode(&recalculate(doc, &longer), SaveTarget::NewFile)?;
+        let table = part(&saved, TABLE_PART)?;
+        assert!(
+            table.contains(&format!(r#"tableType="{kind}""#)),
+            "{name} {table}"
+        );
+        let own: &[&str] = if kind == "xml" {
+            &["xl/xmlMaps.xml"]
+        } else {
+            &[
+                "xl/queryTables/queryTable1.xml",
+                "xl/connections.xml",
+                "xl/tables/_rels/table1.xml.rels",
+                "customXml/item1.xml",
+            ]
+        };
+        for path in own {
+            assert!(
+                stored(&saved, path) == stored(&bytes, path),
+                "{name} {path}"
+            );
+        }
+        let (_, opened) = Package::open(&saved)?;
+        let reopened = opened.snapshot()?;
+        let first = reopened.model().order()[0];
+        let rows = |state: &Snapshot, sheet| {
+            let table = workbook::table(state.model(), sheet)?;
+            Ok::<_, Error>(table.structured_tables()[0].rows.clone())
+        };
+        assert_eq!(rows(&reopened, first)?.end, rows(&start, sheet)?.end + 1);
+
+        // The source lists the columns too, so a table that lost one cannot be saved.
+        let doc = session.document(id)?;
+        let narrower = doc.edit(doc.snapshot()?.version(), |tx| {
+            edit::resize(tx, sheet, Axis::Columns, 0, 1, Resize::Delete)
+        })?;
+        assert_eq!(
+            session
+                .encode(&recalculate(doc, &narrower), SaveTarget::NewFile)
+                .unwrap_err(),
+            Error::Unrepresentable
+        );
+    }
+    Ok(())
+}
+
+/// Excel marks each table, column and filter with an identifier of its own. They must not stop a change.
+#[test]
+fn a_table_of_excel_can_be_filtered_and_lose_a_column() -> Result<()> {
+    use eoc::model::{FilterColumn, FilterCondition, FilterCriterion, FilterOperator};
+    use eoc::table::organize::{apply_filter, clear_filter};
+    let bytes = include_bytes!("../../../../tests/fixtures/objects/table_totals.xlsx");
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes)?;
+    let doc = session.document(id)?;
+    let start = recalculate(doc, &doc.snapshot()?);
+    let sheet = start.model().order()[0];
+    let average = |state: &Snapshot, column| {
+        let sheet = state.model().order()[0];
+        state.confirmed_result(at(sheet, 3, column)).cloned()
+    };
+    let number = |n| Some(CalculatedValue::Number(n));
+    assert_eq!(average(&start, 4), number(7.5));
+    let rule = FilterColumn {
+        column: 0,
+        condition: FilterCondition::Custom {
+            first: FilterCriterion {
+                operator: FilterOperator::Greater,
+                value: "1".into(),
+            },
+            second: None,
+            and: false,
+        },
+    };
+    let filtered = apply_filter(doc, &start, region(at(sheet, 0, 0), 3, 5), vec![rule])?;
+    let filtered = recalculate(doc, &filtered);
+    assert_eq!(average(&filtered, 4), number(10.));
+    let saved = session.encode(&filtered, SaveTarget::NewFile)?;
+    assert!(
+        part(&saved, TABLE_PART)?.contains(r#"<customFilter operator="greaterThan" val="1"/>"#)
+    );
+
+    let mut other = Session::default();
+    let id = other.open_bytes(&saved)?;
+    let doc = other.document(id)?;
+    let reopened = doc.snapshot()?;
+    let sheet = reopened.model().order()[0];
+    let grid = workbook::table(reopened.model(), sheet)?;
+    let table = grid.filters()[0].table_id;
+    let excluded = &grid.filters()[0].excluded;
+    assert_eq!((excluded.len(), excluded.first()), (1, Some(&(1..2))));
+    let cleared = clear_filter(doc, &reopened, sheet, table)?;
+    let narrower = doc.edit(cleared.version(), |tx| {
+        edit::resize(tx, sheet, Axis::Columns, 1, 1, Resize::Delete)
+    })?;
+    let ready = recalculate(doc, &narrower);
+    assert_eq!(average(&ready, 3), number(7.5));
+    let saved = other.encode(&ready, SaveTarget::NewFile)?;
+    let (_, opened) = Package::open(&saved)?;
+    let last = opened.snapshot()?;
+    let grid = workbook::table(last.model(), last.model().order()[0])?;
+    let names: Vec<_> = grid.structured_tables()[0]
+        .columns
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names, ["A", "C", "D", "E"]);
+    assert!(grid.filters().is_empty());
+    Ok(())
+}

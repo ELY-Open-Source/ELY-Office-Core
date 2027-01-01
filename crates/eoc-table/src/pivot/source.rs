@@ -2,11 +2,12 @@ use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellRange, CellValue, ModelError, PivotCache, Snapshot,
-    Table, tasks,
+    CalculatedValue as Value, CellAddress, CellKind, CellRange, CellValue, Model, ModelError,
+    PivotCache, PivotItem, PivotLayout, Snapshot, Table, tasks,
 };
 
 use super::{Error, Result, cancelled, get};
+use crate::formula::{ExpressionKind, parse};
 use crate::workbook::table;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +16,50 @@ pub enum Status {
     SourceChanged(CellAddress),
     Unconfirmed(CellAddress),
     CacheUnavailable,
+}
+
+/// The range of a table with its headings but without its totals, or the range a defined name stands for.
+/// None when the name is unknown or its formula is not a plain range.
+pub fn named_source(model: &Model, name: &str) -> Option<CellRange> {
+    if let Some((sheet, found)) = model.structured_table(name) {
+        return found.header.then(|| found.filter_range(sheet));
+    }
+    let entry = model.defined_name(None, name)?;
+    let formula = parse(&entry.formula).ok()?;
+    let ExpressionKind::Reference(index) = formula.nodes()[formula.root()].kind else {
+        return None;
+    };
+    let reference = &formula.references()[index];
+    if reference.workbook.is_some() || reference.end_sheet.is_some() {
+        return None;
+    }
+    reference.range(model.sheet_by_name(reference.sheet.as_deref()?)?)
+}
+
+/// Where the values of a report are now.
+pub(super) fn current(model: &Model, layout: &PivotLayout) -> Result<CellRange> {
+    match &layout.source_name {
+        Some(name) => named_source(model, name).ok_or(Error::MissingSource(layout.anchor)),
+        None => Ok(layout.source),
+    }
+}
+
+/// Excel reads the rows in use and one empty row below them, however far the source reaches.
+fn records(snapshot: &Snapshot, sheet: &Table, source: CellRange) -> u32 {
+    let columns = source.first_column..source.first_column + source.column_count;
+    let end = source.first_row + source.row_count;
+    let filled = sheet
+        .cells()
+        .filter(|((row, column), _)| {
+            columns.contains(column) && sheet.cell_kind(*row, *column) != CellKind::Blank
+        })
+        .map(|((row, _), _)| row);
+    let results = snapshot
+        .results_in(source.table, source.first_row..end, columns.clone())
+        .map(|(at, _)| at.row);
+    let last = filled.chain(results).filter(|row| *row < end).max();
+    let used = last.map_or(0, |row| (row + 1).saturating_sub(source.first_row));
+    (used.max(1) + 1).min(source.row_count) - 1
 }
 
 fn address(source: CellRange, row: u32, column: u32) -> CellAddress {
@@ -85,7 +130,8 @@ pub(super) fn read(
 ) -> Result<PivotCache> {
     let sheet = source_table(snapshot, source)?;
     let names = headers(snapshot, sheet, source)?;
-    PivotCache::from_fn(names, source.row_count as usize - 1, |row, column| {
+    let rows = records(snapshot, sheet, source) as usize;
+    PivotCache::from_fn(names, rows, |row, column| {
         if column == 0 && row.is_multiple_of(1024) {
             cancelled(stop)?;
         }
@@ -100,10 +146,14 @@ pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
     if !cache.available() {
         return Ok(Status::CacheUnavailable);
     }
-    let source = pivot.layout.source;
+    let source = current(snapshot.model(), &pivot.layout)?;
+    if source.column_count as usize != cache.fields().len() {
+        return Ok(Status::SourceChanged(address(source, 0, 0)));
+    }
     let sheet = source_table(snapshot, source)?;
+    let rows = records(snapshot, sheet, source);
     let mut pending = None;
-    for row in 0..source.row_count {
+    for row in 0..=rows {
         if row.is_multiple_of(1024) {
             tasks::checkpoint()?;
         }
@@ -132,7 +182,16 @@ pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
             }
         }
     }
-    if cache.len() != source.row_count as usize - 1 {
+    // Excel counts empty rows up to the last one in use anywhere on the sheet.
+    let spare = rows as usize..cache.len();
+    let empty = |row: usize| {
+        let mut record = cache.record(row).into_iter().flatten();
+        record.all(PivotItem::is_blank)
+    };
+    if cache.len() < rows as usize
+        || cache.len() >= source.row_count as usize
+        || !spare.into_iter().all(empty)
+    {
         return Ok(Status::SourceChanged(address(source, 0, 0)));
     }
     Ok(pending.map_or(Status::Current, Status::Unconfirmed))

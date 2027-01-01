@@ -41,11 +41,7 @@ fn item(value: Value) -> PivotItem {
 }
 
 fn measure(field: u32, function: F, caption: &str) -> PivotMeasure {
-    PivotMeasure {
-        field,
-        function,
-        caption: caption.into(),
-    }
+    PivotMeasure::new(field, function, caption)
 }
 
 fn change(

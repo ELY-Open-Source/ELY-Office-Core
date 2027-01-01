@@ -274,11 +274,7 @@ fn a29_a_pivot_report_stays_old_until_it_is_refreshed() -> Result {
     };
     let mut layout = PivotLayout::new("P", source, anchor);
     layout.rows = vec![PivotField::new(0)];
-    layout.values = vec![PivotMeasure {
-        field: 1,
-        function: PivotFunction::Sum,
-        caption: "Total".into(),
-    }];
+    layout.values = vec![PivotMeasure::new(1, PivotFunction::Sum, "Total")];
     let made = pivot::create(&doc, &base, layout).unwrap();
     assert_eq!(pivot::status(&made, anchor).unwrap(), Status::Current);
     let shown = |snapshot: &Snapshot| -> f64 {

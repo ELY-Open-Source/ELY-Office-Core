@@ -362,6 +362,14 @@ fn revise(tx: &mut Transaction<'_>, owner: ObjectId, id: u32, op: Change<'_>) ->
     };
     let mut plans = Tables::new();
     revision.apply(model, &mut plans)?;
+    let new = match op {
+        Change::Name(new) => Some(Some(new)),
+        Change::Detach => Some(None),
+        _ => None,
+    };
+    if let Some(new) = new {
+        crate::pivot::rename_source(model, &mut plans, &original.name, new)?;
+    }
     let mut names = Vec::new();
     for item in model.defined_names() {
         if let Some(formula) = revision.rewrite(model, &item.formula, None, None)? {

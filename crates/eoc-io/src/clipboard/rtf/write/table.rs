@@ -4,7 +4,7 @@ use eoc_model::{
     BorderStyle, CellLayout, ObjectId, PreferredWidth, Table, TableLayout, VerticalAlign,
 };
 
-use super::super::super::blocks::cell_format;
+use super::super::super::blocks::{cell_format, story};
 use super::{Writer, alignment, escape, line_spacing};
 use crate::Result;
 
@@ -148,6 +148,10 @@ impl Writer<'_> {
             self.out.push_str(&block);
             self.out.push_str(end);
             return Ok(());
+        }
+        let story = story(table, row, part.column);
+        if !story.is_empty() {
+            return self.blocks(&story, depth, end);
         }
         let cell = table.cell(row, part.column);
         let format = cell_format(self.model, id, table, (row, part.column))?;

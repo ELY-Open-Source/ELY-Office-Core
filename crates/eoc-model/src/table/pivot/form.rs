@@ -26,6 +26,8 @@ pub enum PivotSort {
 pub struct PivotReport {
     /// Several values without a column field have a heading row of their own.
     pub values_row: bool,
+    /// Dates inside the label of a subtotal count from 1904.
+    pub excel1904: bool,
     pub rows: Option<String>,
     pub columns: Option<String>,
     pub values: Option<String>,

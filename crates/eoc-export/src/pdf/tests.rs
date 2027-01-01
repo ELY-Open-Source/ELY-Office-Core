@@ -6,7 +6,18 @@ fn encode(
     pages: &[&OutputPage],
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<u8>> {
-    super::encode(snapshot, fonts, pages, &PdfOptions::default(), cancelled).map(|file| file.bytes)
+    tracked(|uses| {
+        super::encode(
+            snapshot,
+            fonts,
+            pages,
+            &PdfOptions::default(),
+            uses,
+            cancelled,
+        )
+    })
+    .1
+    .map(|file| file.bytes)
 }
 
 use eoc_model::{Crop, Document, Drawing, Model, Object, Picture, Shape};
@@ -212,8 +223,8 @@ fn set_permissions(font: &[u8], value: u16) -> Vec<u8> {
 }
 
 #[test]
-fn restricted_read_only_bitmap_and_no_subsetting_fonts_cannot_emit_outlines() {
-    for flags in [0x0002, 0x0004, 0x0100, 0x0200] {
+fn restricted_bitmap_and_no_subsetting_fonts_cannot_emit_outlines() {
+    for flags in [0x0002, 0x0100, 0x0200, 0x0104, 0x0204] {
         let (snapshot, fonts, page) = sample("A", &permissions(flags));
         let id = page.lines[0].line.clusters[0].font;
         assert_eq!(
@@ -221,8 +232,11 @@ fn restricted_read_only_bitmap_and_no_subsetting_fonts_cannot_emit_outlines() {
             Err(PdfError::EmbeddingDenied(id))
         );
     }
-    let (snapshot, fonts, page) = sample("A", &permissions(8));
-    assert!(encode(&snapshot, &fonts, &[&page], &mut || false).is_ok());
+    // "The font may be embedded ... for purposes of viewing or printing the document."
+    for flags in [0x0004, 0x0008] {
+        let (snapshot, fonts, page) = sample("A", &permissions(flags));
+        assert!(encode(&snapshot, &fonts, &[&page], &mut || false).is_ok());
+    }
 }
 
 #[test]
@@ -417,7 +431,7 @@ fn formula_only_pages_check_font_permissions_baseline_and_missing_resources() {
         assert!(page.lines.is_empty());
         assert_eq!(page.equations.len(), 1);
         let result = encode(&snapshot, &fonts, &[&page], &mut || false);
-        if flags != 8 {
+        if !matches!(flags, 4 | 8) {
             assert_eq!(result, Err(PdfError::EmbeddingDenied(id)));
             continue;
         }

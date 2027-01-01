@@ -6,16 +6,14 @@ use crate::sheet::pivot::layout;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
 fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Result<()> {
-    xml.push_str(&format!(r#"<pivotFields count="{}">"#, maps.source.len()));
-    for (index, &source) in maps.source.iter().enumerate() {
-        let column = &maps.columns[source];
+    xml.push_str(&format!(r#"<pivotFields count="{}">"#, maps.slots.len()));
+    for (index, column) in maps.slots.iter().enumerate() {
+        let source = column.source;
         xml.push_str("<pivotField");
         if source == index && layout.values.iter().any(|v| v.field as usize == source) {
             xml.push_str(r#" dataField="1""#);
         }
-        if let Some(field) = column.field
-            && index == column.slot
-        {
+        if let Some(field) = column.field {
             let flag = u8::from(field.subtotal);
             if !column.axis.is_empty() {
                 xml.push_str(&format!(r#" axis="{}""#, column.axis));
@@ -26,7 +24,7 @@ fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Re
             if field.include.is_some() {
                 xml.push_str(r#" multipleItemSelectionAllowed="1" includeNewItemsInFilter="0""#);
             }
-            let n = column.keys().values.len();
+            let n = maps.keys(index).values.len();
             xml.push_str(&format!(
                 r#"><items count="{}">"#,
                 n + usize::from(field.subtotal)
@@ -66,7 +64,7 @@ fn axis(
     if count > 0 {
         xml.push_str(&format!(r#"<{axis}Fields count="{count}">"#));
         for f in fields {
-            let id = maps.columns[f.field as usize].slot;
+            let id = maps.find(f)?;
             xml.push_str(&format!(r#"<field x="{id}"/>"#));
         }
         if measures > 1 {
@@ -90,9 +88,8 @@ fn axis(
         for measure in 0..measures.max(1) {
             xml.push_str(&format!(r#"<i{kind} i="{measure}">"#));
             for (key, field) in item.path.iter().zip(fields) {
-                let column = &maps.columns[field.field as usize];
-                let index = column
-                    .keys()
+                let index = maps
+                    .keys(maps.find(field)?)
                     .indexes
                     .get(key)
                     .ok_or(Error::Unrepresentable)?;
@@ -165,11 +162,13 @@ pub(super) fn definition(
     if pages > 0 {
         xml.push_str(&format!(r#"<pageFields count="{pages}">"#));
         for page in &spec.pages {
-            let column = &maps.columns[page.field as usize];
-            xml.push_str(&format!(r#"<pageField fld="{}" hier="-1""#, column.slot));
-            if page.include.is_some() && column.hidden.len() + 1 == column.keys().values.len() {
-                let index = (0..column.keys().values.len())
-                    .find(|i| !column.hidden.contains(i))
+            let slot = maps.find(page)?;
+            let hidden = &maps.slots[slot].hidden;
+            let count = maps.keys(slot).values.len();
+            xml.push_str(&format!(r#"<pageField fld="{slot}" hier="-1""#));
+            if page.include.is_some() && hidden.len() + 1 == count {
+                let index = (0..count)
+                    .find(|i| !hidden.contains(i))
                     .ok_or(Error::Unrepresentable)?;
                 xml.push_str(&format!(r#" item="{index}""#));
             }

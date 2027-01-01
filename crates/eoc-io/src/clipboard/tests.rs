@@ -1,8 +1,8 @@
 //! What the tests of both formats look at, and fragments that either format has to survive.
 
 use eoc_model::{
-    Alignment, BoxDesign, BoxParagraph, CellValue, Clip, ClipContent, Document, Drawing, Location,
-    Marker, Model, NumberFormat, Object, ObjectId, Shape,
+    Alignment, BoxDesign, BoxParagraph, CellAddress, CellValue, Clip, ClipContent, Document,
+    Drawing, Location, Marker, Model, NumberFormat, Object, ObjectId, Shape,
 };
 
 use super::*;
@@ -303,11 +303,153 @@ fn every_number_format_survives_rtf_and_is_kept_or_named_in_html() {
         let marker = flow.numbering.as_ref().unwrap().levels[0].marker;
         assert_eq!((marker, none.len()), (Marker::Number(format), 0));
         assert_eq!(labels(&rtf), labels(&first), "{format:?}");
-        if lost.is_empty() {
-            assert_eq!(labels(&html), labels(&first), "{format:?}");
-        } else {
-            assert_eq!(lost[0].effect, ConversionEffect::Rewrite);
+        // Both names of full-width digits look the same, and HTML has one for them.
+        let format = match format {
+            NumberFormat::FullWidthOther => NumberFormat::FullWidth,
+            format => format,
+        };
+        let flow = &html
+            .model()
+            .paragraph_properties(html.order[0])
+            .unwrap()
+            .flow;
+        let marker = flow.numbering.as_ref().unwrap().levels[0].marker;
+        assert_eq!(marker, Marker::Number(format));
+        assert_eq!(labels(&html), labels(&first), "{format:?}");
+        let exact = lists::counter_style(format).1;
+        assert_eq!(lost.len(), usize::from(!exact), "{format:?}");
+    }
+}
+
+/// A mark can hold anything, and the style sheet of the HTML must not end in it.
+#[test]
+fn marks_of_lists_survive_both_formats_without_becoming_markup() {
+    let source = r"{\rtf1{\*\listtable{\list{\listlevel\levelnfc39\levelnfcn39\levelstartat3{\leveltext\'03\u31532 ?\'00\u31456 ?;}{\levelnumbers\'02;}}\listid1}}{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}}\pard\ls1 a\par b\par c\par}";
+    let listed: Found = read_rtf(source.as_bytes()).unwrap().unwrap().into();
+    for pattern in [
+        "\u{7b2c}%1\u{7ae0}",
+        "</style><script>%1--></style>",
+        "%1\";}\\&amp; }{;",
+        "(%1) \u{1f600}",
+    ] {
+        let mut model = Model::default();
+        let mut parts = Vec::new();
+        for (index, id) in listed.order.iter().enumerate() {
+            let new = model.insert(Object::Paragraph("a".into())).unwrap();
+            let old = listed.model().paragraph_properties(*id).unwrap();
+            let mut properties = old.clone();
+            let numbering = properties.flow.numbering.as_mut().unwrap();
+            let mut levels = numbering.levels.to_vec();
+            levels[0].pattern = pattern.into();
+            numbering.levels = levels.into();
+            numbering.restart = (index == 2).then_some(9);
+            model.set_paragraph_properties(new, properties).unwrap();
+            parts.push((new, None));
         }
+        let first = Found {
+            order: parts.iter().map(|(id, _)| *id).collect(),
+            clip: clip(model, &parts),
+            losses: Vec::new(),
+        };
+        if pattern.starts_with('\u{7b2c}') {
+            // As Word writes it. Without the spaces Word drops the whole level.
+            let rtf = String::from_utf8(write_rtf(&first.clip).unwrap().bytes).unwrap();
+            assert!(
+                rtf.contains(r"{\leveltext\'03\u31532 ?\'00\u31456 ?;}"),
+                "{rtf}"
+            );
+        }
+        let html = write_html(&first.clip).unwrap().text;
+        assert_eq!(html.matches("</style>").count(), 1, "{html}");
+        assert!(!html.contains("<script"));
+        for (again, _) in both(&first.clip) {
+            assert_eq!(outline(&again), ["a"; 3]);
+            assert_eq!(labels(&again), labels(&first), "{html}");
+        }
+    }
+}
+
+/// Every paragraph names the format of its list. Those without a rule here count plainly and are reported.
+pub(super) fn check_word_lists(found: &Found, lost: &str) {
+    let texts = outline(found);
+    assert_eq!(texts.len(), 58);
+    let mut plain = 0;
+    for (id, text) in found.order.iter().zip(&texts) {
+        let known = NumberFormat::from_word(text.trim_end_matches(" 1"));
+        let expected = match known {
+            // Both look the same, and HTML has one name for them.
+            Some(NumberFormat::FullWidthOther) if lost != "levelnfc" => NumberFormat::FullWidth,
+            Some(format) => format,
+            None => {
+                plain += 1;
+                NumberFormat::Decimal
+            }
+        };
+        let flow = &found.model().paragraph_properties(*id).unwrap().flow;
+        let level = &flow.numbering.as_ref().unwrap().levels[0];
+        let read = (level.marker, level.pattern.as_str(), level.start);
+        assert_eq!(read, (Marker::Number(expected), "%1", 1), "{text}");
+    }
+    assert_eq!(plain, 14);
+    assert_eq!(losses(found), vec![lost; 14]);
+}
+
+/// What Word 16 shows in front of the listed paragraphs of bench/office/word_lists.py, in each of its files and ours.
+const WORD_MARKS: [&str; 7] = [
+    "\u{7b2c}\u{4e09}\u{7ae0}",
+    "(\u{4e09}.a)",
+    "\u{2013}",
+    "\u{7b2c}\u{56db}\u{7ae0}",
+    "\u{7b2c}\u{4e5d}\u{7ae0}",
+    "1.",
+    "2.",
+];
+
+pub(super) fn check_word_chapters(found: &Found) {
+    assert_eq!(outline(found), ["a", "b", "c", "x", "d", "e", "f", "g"]);
+    assert_eq!(labels(found), WORD_MARKS);
+    assert_eq!(losses(found), [""; 0]);
+}
+
+fn chapters() -> [(&'static str, String); 2] {
+    let found = read_rtf(include_bytes!("rtf/word-chapters.rtf"));
+    let clip = found.unwrap().unwrap().clip;
+    let rtf = String::from_utf8(write_rtf(&clip).unwrap().bytes).unwrap();
+    [
+        (
+            "html/written-chapters.html",
+            write_html(&clip).unwrap().text,
+        ),
+        ("rtf/written-chapters.rtf", rtf),
+    ]
+}
+
+/// Word has read exactly these files and shown WORD_MARKS. Our own readers accept lists that Word drops.
+/// After a change, write them again and let bench/office/word_lists.ps1 show what Word makes of them.
+#[test]
+fn lists_are_written_as_word_has_read_them() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/clipboard");
+    for (name, written) in chapters() {
+        let read = std::fs::read_to_string(folder.join(name)).unwrap();
+        assert_eq!(
+            written.replace("\r\n", "\n"),
+            read.replace("\r\n", "\n"),
+            "{name}"
+        );
+        let back = match name.ends_with(".rtf") {
+            true => read_rtf(read.as_bytes()),
+            false => read_html(&read, None, Culture::default()),
+        };
+        check_word_chapters(&back.unwrap().unwrap().into());
+    }
+}
+
+#[test]
+#[ignore = "writes the files that Word has to read before the test above may accept them"]
+fn write_lists_for_word() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/clipboard");
+    for (name, written) in chapters() {
+        std::fs::write(folder.join(name), written.replace("\r\n", "\n")).unwrap();
     }
 }
 
@@ -366,5 +508,51 @@ fn repeated_markup_is_read_in_proportion_to_its_length() {
             write_rtf(&found.clip).unwrap();
         }
         assert!(started.elapsed() < limit, "{}", &body[..30]);
+    }
+}
+
+#[test]
+fn cells_with_blocks_of_their_own_are_written_with_all_of_them() {
+    let source = "<table><tr><td>a<table><tr><td>in</table></td><td>b</td></tr><tr><td colspan=2>c</td></tr></table>";
+    let plain = read_html(source, None, Culture::default())
+        .unwrap()
+        .unwrap();
+    let Object::Table(table) = plain.clip.source().model().order().first().map_or_else(
+        || panic!(),
+        |id| plain.clip.source().model().object(*id).unwrap(),
+    ) else {
+        panic!()
+    };
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table.clone())).unwrap();
+    model.adopt_cells(id).unwrap();
+    let cell = |column| CellAddress {
+        table: id,
+        row: 0,
+        column,
+    };
+    let first = model.story(cell(1)).unwrap()[0];
+    model
+        .set_text_format(
+            first,
+            0..1,
+            eoc_model::Format {
+                bold: Some(true),
+                ..eoc_model::Format::default()
+            },
+        )
+        .unwrap();
+    let more = Object::Paragraph("more".into());
+    model.insert_in_cell(cell(1), 1, more).unwrap();
+    for (found, lost) in both(&clip(model, &[(id, None)])) {
+        assert!(lost.is_empty());
+        assert_eq!(outline(&found), ["[0,0+1x1=a|0,1+1x1=b\nmore|1,0+1x2=c]"]);
+        let Object::Table(table) = found.model().object(found.order[0]).unwrap() else {
+            panic!()
+        };
+        let layout = table.document_layout().unwrap();
+        let (_, inner) = &layout.cells[&(0, 0)].nested[0];
+        assert_eq!(inner.cell(0, 0).unwrap().text, "in");
+        assert_eq!(layout.cells[&(0, 1)].format.bold, Some(true));
     }
 }

@@ -4,7 +4,9 @@ use eoc_model::{
 };
 
 use super::super::Rtf;
-use super::super::tests::{Found, bytes, clip, content, labels, losses, outline};
+use super::super::tests::{
+    Found, bytes, check_word_chapters, check_word_lists, clip, content, labels, losses, outline,
+};
 use super::*;
 
 fn try_read(source: &[u8]) -> Option<Found> {
@@ -409,4 +411,26 @@ fn a_part_of_a_paragraph_has_no_end_of_its_own() {
     );
     let two = part(&[(0, 5..6), (1, 0..1)]);
     assert_eq!(outline(&two), ["f", "g"]);
+}
+
+/// One list for each number format of Word, from a file that Word 16 saved.
+#[test]
+fn every_list_that_word_saved_has_its_number_format() {
+    check_word_lists(
+        &Found::from(
+            super::read(include_bytes!("word-lists.rtf"))
+                .unwrap()
+                .unwrap(),
+        ),
+        "levelnfc",
+    );
+}
+
+#[test]
+fn marks_around_numbers_restarts_and_plain_lists_of_word_keep_their_labels() {
+    check_word_chapters(&Found::from(
+        super::read(include_bytes!("word-chapters.rtf"))
+            .unwrap()
+            .unwrap(),
+    ));
 }

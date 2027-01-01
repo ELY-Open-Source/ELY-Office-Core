@@ -1,3 +1,4 @@
+use super::pivot::revision;
 use super::{
     area, child, children, constraints::flag, decode_name, encode_name, number, reference,
 };
@@ -31,7 +32,7 @@ fn criterion(node: Node<'_, '_>) -> Result<FilterCriterion> {
 
 fn extra(node: Node<'_, '_>, allowed: &[&str]) -> bool {
     node.attributes()
-        .any(|a| a.namespace().is_some() || !allowed.contains(&a.name()))
+        .any(|a| !revision(a) && (a.namespace().is_some() || !allowed.contains(&a.name())))
 }
 
 fn condition(column: Node<'_, '_>) -> Result<FilterCondition> {

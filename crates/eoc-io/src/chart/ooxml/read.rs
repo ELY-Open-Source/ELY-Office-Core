@@ -11,12 +11,16 @@ use crate::xml::parse;
 use crate::{Conformance, Error, Result};
 
 mod axis;
+mod extended;
 mod fields;
 mod series;
 mod shape;
+mod style;
 
+pub(crate) use extended::{CHARTEX, Names, read_extended};
 use fields::{Fields, Scope, parsed};
 pub(crate) use fields::{Found, Notes};
+pub(crate) use style::Styles;
 
 /// Parse one chart part. The caller must verify any externalData relationship.
 /// Markup that only decorates the chart and has no place in the model is left out.

@@ -5,7 +5,9 @@ mod fields;
 mod filters;
 mod harvest;
 mod layout;
+mod limits;
 mod records;
+mod show;
 mod write;
 
 use std::collections::BTreeMap;
@@ -13,7 +15,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     CellAddress, CellRange, DiagnosticKind, Location, Model, Object, ObjectId, PivotCache,
-    PivotGroup, PivotItem, PivotTable,
+    PivotGroup, PivotItem, PivotTable, PivotTexts,
 };
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
@@ -25,6 +27,7 @@ pub(super) use write::{convert, write};
 
 struct Bound {
     source: CellRange,
+    source_name: Option<String>,
     cache: Arc<PivotCache>,
     fields: Vec<Field>,
 }
@@ -35,9 +38,8 @@ struct Field {
     raw: Vec<PivotItem>,
     labels: Vec<PivotItem>,
     group: Option<PivotGroup>,
+    texts: Option<PivotTexts>,
     members: Vec<Vec<PivotItem>>,
-    /// Items carry a number format, which labels cannot show.
-    formatted: bool,
 }
 
 impl Field {
@@ -92,14 +94,15 @@ fn known(node: Node<'_, '_>, attrs: &[&str], elements: &[&str]) -> Result<()> {
 }
 
 // Co-authoring marks of one saved revision. Excel writes new ones.
-fn revision(attribute: roxmltree::Attribute<'_, '_>) -> bool {
+pub(super) fn revision(attribute: roxmltree::Attribute<'_, '_>) -> bool {
     match attribute.namespace() {
         Some("http://schemas.openxmlformats.org/markup-compatibility/2006") => {
             attribute.name() == "Ignorable"
         }
-        Some("http://schemas.microsoft.com/office/spreadsheetml/2014/revision") => {
-            attribute.name() == "uid"
-        }
+        Some(
+            "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
+            | "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3",
+        ) => attribute.name() == "uid",
         _ => false,
     }
 }
@@ -158,6 +161,9 @@ struct Reader<'a, 's> {
     book: &'a Opc<'s>,
     system: DateSystem,
     remaining: &'a mut usize,
+    /// Every sheet is loaded, so a name that is not there now will not come.
+    complete: bool,
+    formats: show::Formats,
     caches: BTreeMap<String, Bound>,
 }
 
@@ -174,14 +180,14 @@ impl Reader<'_, '_> {
             return Err(Error::Unsupported);
         }
         if !self.caches.contains_key(&parts.definition) {
-            let bound = cache::read(self.book, model, parts, self.system, self.remaining)?;
+            let bound = cache::read(self, model, parts)?;
             self.caches.insert(parts.definition.clone(), bound);
         }
         let bound = &self.caches[&parts.definition];
         let Object::Table(sheet) = model.object(output.table)? else {
             return Err(Error::InvalidRange);
         };
-        let layout = layout::read(node, output, bound, sheet, self.remaining)?;
+        let layout = layout::read(node, output, bound, sheet, &self.formats, self.remaining)?;
         Ok(PivotTable {
             layout,
             output,
@@ -202,12 +208,19 @@ pub(super) fn read(
         book,
         system: date_system(book)?,
         remaining,
+        complete: paths.len() == model.order().len(),
+        formats: show::Formats::default(),
         caches: BTreeMap::new(),
     };
+    let mut formatted = false;
     for (&id, path) in loaded.iter().zip(paths.iter().skip(start)) {
         let entries = crate::opc::pivot::list(book, path)?;
         if entries.is_empty() {
             continue;
+        }
+        if !formatted {
+            formatted = true;
+            reader.formats = show::Formats::read(book, reader.system)?;
         }
         let mut reports = Vec::new();
         for parts in entries {

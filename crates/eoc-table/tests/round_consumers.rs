@@ -88,11 +88,9 @@ impl Book {
         let chart = *source.model().order().last().unwrap();
         let mut layout = PivotLayout::new("Pivot", range(at(id, 0, 0), 3, 2), pivot);
         layout.rows.push(PivotField::new(0));
-        layout.values.push(PivotMeasure {
-            field: 1,
-            function: PivotFunction::Sum,
-            caption: "N".into(),
-        });
+        layout
+            .values
+            .push(PivotMeasure::new(1, PivotFunction::Sum, "N"));
         let ready = calculate(&doc, engine, Command::Full, DAY);
         pivot::create(&doc, &ready, layout).unwrap();
         let saved = calculate(&doc, engine, Command::Full, DAY);

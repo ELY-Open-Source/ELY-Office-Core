@@ -642,6 +642,12 @@ impl Reader {
             }
             None => None,
         };
+        if let Some(number) = block.list
+            && self.definitions.without_rule(number, level)
+        {
+            let at = self.pending_start..self.pending_start;
+            self.out.lose("levelnfc", at, ConversionEffect::Rewrite)?;
+        }
         if block.list.is_some() || list.is_none() {
             self.plain = Plain::default();
         }

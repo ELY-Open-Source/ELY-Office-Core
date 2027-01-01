@@ -411,6 +411,13 @@ impl Builder {
         layout.rows.retain(|&row, _| row < open.rows);
         let mut cells = BTreeMap::new();
         for mut cell in open.cells {
+            // Text formats ask for a paragraph behind an inner table, even when nothing follows it.
+            if let Some((at, _)) = cell.nested.last()
+                && *at as usize + 1 == cell.paragraphs.len()
+                && cell.paragraphs.last().is_some_and(Paragraph::is_empty)
+            {
+                cell.paragraphs.pop();
+            }
             let (text, format) = self.cell_text(&cell)?;
             // A cell has one format and one side for all its paragraphs.
             cell.layout.format = format;

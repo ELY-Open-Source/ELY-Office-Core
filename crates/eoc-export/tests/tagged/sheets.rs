@@ -15,7 +15,7 @@ use eoc_table::print::set_settings;
 use eoc_table::workbook::{add_sheet, new_workbook};
 use eoc_text::TextStyle;
 
-const CONTEXT: Context = Context {
+pub const CONTEXT: Context = Context {
     now: 45_000.,
     seed: 1,
     cell_limit: 256,
@@ -30,7 +30,7 @@ fn text(value: &str) -> CellValue {
 }
 
 /// Two pages for the first worksheet with repeated titles, one page for the second.
-fn book() -> (Snapshot, [ObjectId; 2]) {
+pub fn book() -> (Snapshot, [ObjectId; 2]) {
     let doc = new_workbook().unwrap();
     let base = doc.snapshot().unwrap();
     let first = base.model().order()[0];
@@ -106,7 +106,7 @@ fn outputs(state: &Snapshot, sheets: &[ObjectId]) -> Vec<SheetOutput> {
         .collect()
 }
 
-fn options(families: &[&str]) -> SheetOptions {
+pub fn options(families: &[&str]) -> SheetOptions {
     SheetOptions {
         style: TextStyle {
             families: families.iter().map(|&name| name.to_owned()).collect(),

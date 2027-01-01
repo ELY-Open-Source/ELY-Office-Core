@@ -5,12 +5,13 @@ use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Chart, ChartKind, DocumentId, DrawingAnchor, LegendPosition,
-    Object, PivotAxis, PivotSeries, SheetGraphic, Snapshot, Stacking,
+    CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, DocumentId,
+    DrawingAnchor, LegendPosition, Object, PivotAxis, PivotSeries, SheetGraphic, Snapshot,
+    Stacking,
 };
 use eoc::render::chart::{self, ChartButton, ChartForm, ChartLayout, LabelKind};
 use eoc::table::{edit, pivot, workbook};
-use eoc::text::{Fonts, TextStyle};
+use eoc::text::{ChartWord, Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
 use zip::ZipArchive;
 
@@ -272,7 +273,7 @@ fn fonts() -> Fonts {
     ] {
         fonts.add_embedded(data.into()).unwrap();
     }
-    fonts.set_chart_title("Chart Title");
+    fonts.set_chart_word(ChartWord::Title, "Chart Title");
     fonts
 }
 
@@ -700,13 +701,7 @@ fn refreshed_pivots_change_their_charts_as_excel_does() {
             refreshed.insert(state.model().sheet(id).unwrap().name.clone());
         }
     }
-    let mut shown = pivot_charts(&state);
-    // With several values the reader misses the word for blank items, so their names lack it.
-    for series in shown.get_mut("column-values").unwrap() {
-        if let Some(rest) = series.name.strip_prefix(" - ") {
-            series.name = format!("(blank) - {rest}");
-        }
-    }
+    let shown = pivot_charts(&state);
     for (sheet, expected) in &expected {
         // A pivot with a layout that is not supported keeps the points that Excel stored.
         let wanted = if refreshed.contains(sheet) {
@@ -720,12 +715,67 @@ fn refreshed_pivots_change_their_charts_as_excel_does() {
         .keys()
         .filter(|sheet| !refreshed.contains(*sheet))
         .collect();
-    assert_eq!(kept, ["collapsed", "no-rows", "values-in-rows"]);
+    assert_eq!(kept, ["no-rows", "values-in-rows"]);
     let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
     let mut other = Session::default();
     let again = other.open_bytes(&saved).unwrap();
     let again = other.document(again).unwrap().snapshot().unwrap();
     assert_eq!(pivot_charts(&again), pivot_charts(&state));
+}
+
+/// The same change of the source, one refresh for each cache, and one item closed, in Excel and in EOC.
+#[test]
+fn charts_follow_groups_closed_items_and_reports_on_one_cache() {
+    let mut session = Session::default();
+    let before = open(&mut session, "pivot-kinds-before.xlsx");
+    let after = open(&mut session, "pivot-kinds-after.xlsx");
+    let expected = pivot_charts(&session.document(after).unwrap().snapshot().unwrap());
+    assert_eq!(expected.len(), 9);
+    let document = session.document(before).unwrap();
+    let start = document.snapshot().unwrap();
+    let data = start.model().order()[0];
+    let at = |row, column| CellAddress {
+        table: data,
+        row,
+        column,
+    };
+    let mut state = document
+        .edit(start.version(), |tx| {
+            edit::set_value(tx, at(1, 0), CellValue::Text("Centre".into()))?;
+            edit::set_value(tx, at(2, 3), CellValue::Number(40.))?;
+            edit::set_value(tx, at(3, 2), CellValue::Number(46_400.))
+        })
+        .unwrap();
+    let layout = |state: &Snapshot, name: &str| {
+        let id = state.model().sheet_by_name(name).unwrap();
+        let pivots = workbook::table(state.model(), id).unwrap().pivots();
+        assert_eq!(pivots.len(), 1, "{name}");
+        pivots[0].layout.clone()
+    };
+    // The second report on the shared cache is not refreshed by itself.
+    for name in expected.keys().filter(|name| *name != "shared-second") {
+        let anchor = layout(&state, name).anchor;
+        state = pivot::refresh(document, &state, anchor).unwrap();
+    }
+    let mut closing = layout(&state, "to-close");
+    let east = CalculatedValue::Text("East".into());
+    closing.rows[0].closed = vec![east.try_into().unwrap()];
+    let open = state.version();
+    state = pivot::update(document, &state, closing).unwrap();
+    let shown = pivot_charts(&state);
+    for (sheet, expected) in &expected {
+        assert_eq!(&shown[sheet], expected, "{sheet}");
+    }
+    let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
+    let mut other = Session::default();
+    let again = other.open_bytes(&saved).unwrap();
+    let again = other.document(again).unwrap().snapshot().unwrap();
+    assert_eq!(pivot_charts(&again), shown);
+    // The report and its chart are one step.
+    let document = session.document(before).unwrap();
+    let undone = document.undo(state.version()).unwrap();
+    assert_ne!(pivot_charts(&undone)["to-close"], shown["to-close"]);
+    assert_ne!(open, state.version());
 }
 
 #[test]

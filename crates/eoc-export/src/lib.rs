@@ -15,7 +15,7 @@ pub mod text;
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
-pub use embedding::{EmbeddingReport, ReplacedFont};
+pub use embedding::{DocumentPdf, EmbeddingReport, NamedFont, ReplacedFont};
 use eoc_doc::{
     FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics,
     paginate_for_print, statistics,
@@ -364,20 +364,38 @@ impl PrintJob<'_> {
         Ok(self.pdf_with(&PdfOptions::default(), cancelled)?.bytes)
     }
 
-    /// The report lists what is still missing for assistive technology.
+    /// The report lists what is still missing for assistive technology. A font that forbids embedding
+    /// refuses the file. `DocumentPdf` and `with_embeddable_fonts` replace it.
     pub fn pdf_with(
         &self,
         options: &PdfOptions,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<PdfFile, PdfError> {
-        pdf::encode(self.snapshot, self.fonts, &self.pages, options, cancelled).inspect_err(
-            |code| {
-                eprintln!(
-                    "stage=pdf revision={} pages={} code={code:?}",
-                    self.snapshot.version().revision,
-                    self.pages.len()
-                );
-            },
-        )
+        let (uses, result) = self.encoded(options, cancelled);
+        result.inspect_err(|code| {
+            eprintln!(
+                "stage=pdf revision={} pages={} fonts={:?} code={code:?}",
+                self.snapshot.version().revision,
+                self.pages.len(),
+                embedding::names(self.fonts, &uses),
+            );
+        })
+    }
+
+    pub(crate) fn encoded(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> (pdf::FontUses, Result<PdfFile, PdfError>) {
+        pdf::tracked(|uses| {
+            pdf::encode(
+                self.snapshot,
+                self.fonts,
+                &self.pages,
+                options,
+                uses,
+                cancelled,
+            )
+        })
     }
 }

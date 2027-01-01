@@ -225,11 +225,7 @@ impl Grids {
         let Some(grid) = self.open.last_mut() else {
             return Err(Error::Unrepresentable);
         };
-        // The format asks for a paragraph after an inner table even when nothing follows it.
-        let filler = paragraph.is_empty() && matches!(grid.open.last(), Some(Piece::Table(_)));
-        if !filler {
-            grid.open.push(Piece::Paragraph(paragraph));
-        }
+        grid.open.push(Piece::Paragraph(paragraph));
         Ok(())
     }
 

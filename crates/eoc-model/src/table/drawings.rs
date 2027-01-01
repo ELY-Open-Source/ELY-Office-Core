@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use super::{Table, TableError};
-use crate::{CellRange, Chart, Drawing, DrawingStyle, Shape, Theme};
+use crate::{CellRange, Chart, Drawing, DrawingStyle, ExtendedChart, Shape, Theme};
 
 /// A cell and the distance from its leading and top edges.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,6 +45,7 @@ pub enum SheetGraphic {
         items: Vec<(Drawing, DrawingStyle)>,
     },
     Chart(Chart),
+    Extended(Box<ExtendedChart>),
     Unsupported,
 }
 
@@ -87,6 +88,9 @@ impl SheetDrawing {
                 let pivots = chart.series.iter().filter_map(|s| s.pivot.as_ref());
                 size_of_val(chart.series.as_slice()) + pivots.map(|p| p.bytes()).sum::<usize>()
             }
+            SheetGraphic::Extended(chart) => {
+                size_of_val(&**chart) + size_of_val(chart.series.as_slice())
+            }
             SheetGraphic::Unsupported => 0,
         };
         size_of::<Self>()
@@ -105,20 +109,19 @@ impl Table {
 
     /// Cells that the charts above this worksheet show or name.
     pub fn plotted_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
-        let named = self
-            .drawings()
-            .iter()
-            .flat_map(|d| d.references.iter().copied());
-        self.drawings()
-            .iter()
-            .filter_map(|drawing| match &drawing.graphic {
-                SheetGraphic::Chart(chart) => Some(&chart.series),
-                _ => None,
-            })
-            .flatten()
-            .flat_map(|series| [Some(series.values), series.categories, series.name_range()])
-            .flatten()
-            .chain(named)
+        self.drawings().iter().flat_map(|drawing| {
+            let (classic, extended) = match &drawing.graphic {
+                SheetGraphic::Chart(chart) => (chart.series.as_slice(), None),
+                SheetGraphic::Extended(chart) => (&[][..], Some(chart)),
+                _ => (&[][..], None),
+            };
+            let classic = classic
+                .iter()
+                .flat_map(|series| [Some(series.values), series.categories, series.name_range()]);
+            let extended = extended.into_iter().flat_map(|chart| chart.ranges());
+            let named = drawing.references.iter().copied();
+            classic.flatten().chain(extended).chain(named)
+        })
     }
 
     pub fn set_drawings(&mut self, drawings: Vec<SheetDrawing>) -> Result<(), TableError> {

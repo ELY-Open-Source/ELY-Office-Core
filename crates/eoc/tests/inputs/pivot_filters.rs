@@ -173,11 +173,9 @@ fn a_new_report_keeps_both_filters_and_a_moved_field_its_selection() -> Result<(
         },
         at,
     );
-    layout.values.push(PivotMeasure {
-        field: 2,
-        function: PivotFunction::Sum,
-        caption: "Sum".into(),
-    });
+    layout
+        .values
+        .push(PivotMeasure::new(2, PivotFunction::Sum, "Sum"));
     let dates = PivotDates {
         field: 1,
         first: 45_292,

@@ -584,6 +584,10 @@ impl From<PageError> for Failure {
             Sheet(source) => source.into(),
             Show(source) => source.into(),
             Pdf(source) => source.into(),
+            NoReplacement(fonts) => {
+                let names = fonts.iter().map(|font| font.names.first().cloned());
+                Self::new(Code::Unsupported, reason).with("fonts", names.collect::<Vec<_>>())
+            }
             Render(source) => source.into(),
             Memory(source) => source.into(),
             Object {

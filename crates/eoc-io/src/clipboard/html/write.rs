@@ -1,6 +1,7 @@
 //! Writes a clip as HTML that Office, browsers and mail programs read.
 
 mod cells;
+mod lists;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -12,7 +13,8 @@ use eoc_model::{
 };
 use eoc_render::ImageFormat;
 
-use super::super::blocks::{Block, Piece, Text, blocks, cell_format};
+use self::lists::WordLists;
+use super::super::blocks::{Block, Piece, Text, blocks, cell_format, story};
 use super::super::{Html, lists::counter_style, slides};
 use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, MAX_EXPANDED_BYTES, Result,
@@ -28,9 +30,13 @@ struct Writer<'a> {
     counts: HashMap<String, [Option<u32>; 9]>,
     /// Levels whose marks were already reported.
     reported: HashSet<(String, u8)>,
+    word: WordLists,
 }
 
-const HEAD: &str = "<head><meta charset=\"utf-8\"></head><body>\r\n<!--StartFragment-->";
+/// Everything before the fragment, after the start tag of the document.
+fn head(sheet: &str) -> String {
+    format!("<head><meta charset=\"utf-8\">{sheet}</head><body>\r\n<!--StartFragment-->")
+}
 
 pub(in super::super) fn write(clip: &Clip) -> Result<Html> {
     if let ClipContent::Cells(range) = clip.content() {
@@ -44,34 +50,23 @@ pub(in super::super) fn write(clip: &Clip) -> Result<Html> {
 fn body(model: &Model, parts: &[ClipPart]) -> Result<((String, usize), Vec<ConversionDifference>)> {
     let mut writer = Writer {
         model,
-        html: format!("<html>{HEAD}"),
+        html: String::new(),
         losses: Vec::new(),
         lists: Vec::new(),
         counts: HashMap::new(),
         reported: HashSet::new(),
+        word: WordLists::default(),
     };
-    let start = writer.html.len();
-    let (blocks, inline) = blocks(model, parts)?;
-    for block in &blocks {
-        if !matches!(block, Block::Paragraph(_)) {
-            writer.close_lists(0);
-        }
-        match block {
-            Block::Paragraph(text) => writer.paragraph(text, inline)?,
-            Block::Table(id, table) => writer.table(Some(*id), table)?,
-            Block::Picture(id, drawing) => {
-                writer.html.push_str("<p>");
-                writer.picture(*id, drawing)?;
-                writer.html.push_str("</p>");
-            }
-            Block::Other(id) => writer.lose(*id, ConversionEffect::Discard),
-        }
-        if writer.html.len() > MAX_EXPANDED_BYTES {
-            return Err(Error::Limit);
-        }
-    }
-    writer.close_lists(0);
-    Ok(((writer.html, start), writer.losses))
+    writer.blocks(parts)?;
+    let sheet = writer.word.sheet();
+    let space = match sheet.as_str() {
+        "" => "",
+        _ => " xmlns:w=\"urn:schemas-microsoft-com:office:word\"",
+    };
+    let mut text = format!("<html{space}>{}", head(&sheet));
+    let start = text.len();
+    text.push_str(&writer.html);
+    Ok(((text, start), writer.losses))
 }
 
 /// End the fragment that began at `start`.
@@ -297,6 +292,30 @@ fn paragraph_style(format: &ParagraphFormat, flow: &ParagraphFlow, listed: bool)
 }
 
 impl Writer<'_> {
+    fn blocks(&mut self, parts: &[ClipPart]) -> Result<()> {
+        let (blocks, inline) = blocks(self.model, parts)?;
+        for block in &blocks {
+            if !matches!(block, Block::Paragraph(_)) {
+                self.close_lists(0);
+            }
+            match block {
+                Block::Paragraph(text) => self.paragraph(text, inline)?,
+                Block::Table(id, table) => self.table(Some(*id), table)?,
+                Block::Picture(id, drawing) => {
+                    self.html.push_str("<p>");
+                    self.picture(*id, drawing)?;
+                    self.html.push_str("</p>");
+                }
+                Block::Other(id) => self.lose(*id, ConversionEffect::Discard),
+            }
+            if self.html.len() > MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+        self.close_lists(0);
+        Ok(())
+    }
+
     fn lose(&mut self, id: ObjectId, effect: ConversionEffect) {
         self.losses.push(ConversionDifference {
             subject: ConversionSubject::Diagnostic(Location::Object(id)),
@@ -362,9 +381,12 @@ impl Writer<'_> {
                 self.html.push_str("<li style=\"list-style-type:none;\">");
             }
         }
+        let style = self.word.item(numbering);
         match numbering.restart {
-            Some(value) if continued => drop(write!(self.html, "<li value=\"{value}\">")),
-            _ => self.html.push_str("<li>"),
+            Some(value) if continued => {
+                let _ = write!(self.html, "<li value=\"{value}\" style=\"{style}\">");
+            }
+            _ => drop(write!(self.html, "<li style=\"{style}\">")),
         }
         Ok(())
     }
@@ -567,6 +589,12 @@ impl Writer<'_> {
                     &mut style,
                 );
                 let _ = write!(self.html, " style=\"{style}\">");
+                let story = story(table, row, column);
+                if !story.is_empty() {
+                    self.blocks(&story)?;
+                    self.html.push_str("</td>");
+                    continue;
+                }
                 let text = cell.map_or("", |cell| cell.text.as_str());
                 let mut nested = look.nested.iter().peekable();
                 let lines: Vec<&str> = text.split('\n').collect();

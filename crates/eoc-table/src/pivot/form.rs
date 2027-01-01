@@ -2,8 +2,11 @@
 use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
-    CalculatedValue as Value, PivotCache, PivotForm, PivotItem, PivotLayout, PivotReport,
+    CalculatedValue as Value, PivotCache, PivotField, PivotForm, PivotItem, PivotLayout,
+    PivotReport,
 };
+
+use crate::format::{DateSystem, Locale, NumberFormat};
 
 use super::report::Report;
 use super::{AxisItem, ItemKind, Result, cancelled};
@@ -63,8 +66,20 @@ pub fn repeated(items: &[AxisItem], index: usize) -> usize {
 }
 
 /// The text a label shows for an item, also inside a subtotal label.
-pub fn label_text(item: &PivotItem, report: &PivotReport) -> String {
-    match item.value() {
+pub fn label_text(item: &PivotItem, field: &PivotField, report: &PivotReport) -> String {
+    let system = if report.excel1904 {
+        DateSystem::Excel1904
+    } else {
+        DateSystem::Excel1900
+    };
+    let value = item.value();
+    if let (Value::Number(_), Some(code)) = (&value, &field.format)
+        && let Ok(format) = NumberFormat::parse(code)
+        && let Ok(shown) = format.render(&value, Locale::default(), system)
+    {
+        return shown.text;
+    }
+    match value {
         Value::Text(s) | Value::Error(s) => s,
         Value::Number(n) => n.to_string(),
         Value::Boolean(b) => b.to_string().to_uppercase(),
@@ -88,6 +103,13 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The format of a label, whether the cell has a text or not.
+    fn format(&mut self, row: u32, column: u32, field: &PivotField) {
+        if let Some(code) = &field.format {
+            self.out.labels.insert((row, column), code.clone());
+        }
+    }
+
     fn text(&mut self, row: u32, column: u32, text: Option<&str>) -> Result<()> {
         match text {
             Some(text) => self.put(row, column, Value::Text(text.into())),
@@ -103,8 +125,8 @@ impl Writer<'_> {
         }
     }
 
-    fn subtotal(&self, item: &PivotItem) -> String {
-        let label = label_text(item, self.texts);
+    fn subtotal(&self, item: &PivotItem, field: &PivotField) -> String {
+        let label = label_text(item, field, self.texts);
         match &self.texts.subtotal {
             Some([before, after]) => format!("{before}{label}{after}"),
             None => label,
@@ -122,7 +144,8 @@ impl Writer<'_> {
     fn pages(&mut self, names: &[String]) -> Result<()> {
         for (i, field) in self.layout.pages.iter().enumerate() {
             let row = i as u32;
-            self.text(row, 0, Some(&names[field.field as usize]))?;
+            self.text(row, 0, Some(field.title(names)))?;
+            self.format(row, 1, field);
             match field.include.as_deref() {
                 None => self.text(row, 1, self.texts.all.as_deref())?,
                 Some([item]) => self.item(row, 1, item)?,
@@ -144,7 +167,7 @@ impl Writer<'_> {
             let caption = if field.form == PivotForm::Compact {
                 self.texts.rows.as_deref()
             } else {
-                Some(names[field.field as usize].as_str())
+                Some(field.title(names))
             };
             self.text(last, column, caption)?;
         }
@@ -161,7 +184,7 @@ impl Writer<'_> {
             return self.text(frame.top, first, self.texts.columns.as_deref());
         }
         for (i, field) in layout.columns.iter().enumerate() {
-            let name = names[field.field as usize].as_str();
+            let name = field.title(names);
             self.text(frame.top, first + i as u32, Some(name))?;
         }
         if layout.values.len() > 1 {
@@ -188,16 +211,23 @@ impl Writer<'_> {
                     }
                     ItemKind::Subtotal if several => {
                         let row = frame.top + item.path.len() as u32;
-                        let label = label_text(&item.path[item.path.len() - 1], self.texts);
+                        let field = &layout.columns[item.path.len() - 1];
+                        let label = label_text(&item.path[item.path.len() - 1], field, self.texts);
+                        self.format(row, column, field);
                         let text = format!("{label} {}", measure.caption);
                         self.text(row, column, Some(&text))?;
                     }
                     ItemKind::Subtotal => {
                         let row = frame.top + item.path.len() as u32;
-                        let text = self.subtotal(&item.path[item.path.len() - 1]);
+                        let field = &layout.columns[item.path.len() - 1];
+                        let text = self.subtotal(&item.path[item.path.len() - 1], field);
+                        self.format(row, column, field);
                         self.text(row, column, Some(&text))?;
                     }
                     ItemKind::GrandTotal => {
+                        if let Some(outer) = layout.columns.first() {
+                            self.format(frame.top + 1, column, outer);
+                        }
                         let totals = &self.texts.totals;
                         let known = totals.iter().find(|(name, _)| *name == measure.caption);
                         if let Some((_, text)) = known.filter(|_| several) {
@@ -214,7 +244,9 @@ impl Writer<'_> {
             }
             if item.kind == ItemKind::Detail {
                 for (level, key) in item.path.iter().enumerate().skip(repeated(items, j)) {
-                    self.item(frame.top + 1 + level as u32, left, key)?;
+                    let row = frame.top + 1 + level as u32;
+                    self.item(row, left, key)?;
+                    self.format(row, left, &layout.columns[level]);
                 }
             }
         }
@@ -231,16 +263,21 @@ impl Writer<'_> {
                 ItemKind::GrandTotal => {
                     let text = self.grand_total().map(str::to_owned);
                     self.text(row, 0, text.as_deref())?;
+                    self.format(row, 0, &self.layout.rows[0]);
                 }
                 ItemKind::Subtotal => {
                     let level = item.path.len() - 1;
-                    let text = self.subtotal(&item.path[level]);
+                    let field = &self.layout.rows[level];
+                    let text = self.subtotal(&item.path[level], field);
                     self.text(row, frame.label_columns[level], Some(&text))?;
+                    self.format(row, frame.label_columns[level], field);
                 }
                 ItemKind::Detail | ItemKind::Heading => {
                     let labels = item.path.iter().zip(&frame.label_columns);
-                    for (key, &column) in labels.skip(repeated(items, i)) {
+                    let labels = labels.zip(&self.layout.rows);
+                    for ((key, &column), field) in labels.skip(repeated(items, i)) {
                         self.item(row, column, key)?;
+                        self.format(row, column, field);
                     }
                 }
             }

@@ -25,7 +25,7 @@ pub(super) use self::write::write;
 use super::Imported;
 use super::build::{Builder, Paragraph, PlacedPicture};
 use super::cells::{SheetCell, Spreadsheet};
-use super::lists::{self, Lists};
+use super::lists::{self, Level, Lists};
 use super::safe_target;
 use crate::{ConversionEffect, Error, MAX_EXPANDED_BYTES, Result};
 
@@ -883,6 +883,32 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// The level behind a paragraph of a Word list. The style sheet knows more than the mark in the text.
+    fn word_level(&mut self, word: &WordList, item: Option<&Mark>, marker: &str) -> Result<Level> {
+        let depth = usize::from(word.level);
+        let plain = item.filter(|_| marker.trim().is_empty());
+        let stated = self.sheet.list(&word.list, word.level);
+        if let Some(stated) = stated.filter(|_| !self.lists.knows(&word.list, depth)) {
+            let (mut level, known) = self.lists.stated(&stated, depth, marker);
+            if let Some(item) = plain
+                && matches!(level.marker, Marker::Number(_))
+            {
+                level.start = item.restart.unwrap_or(item.start);
+            }
+            if !known {
+                let at = self.fragment.start..self.fragment.start;
+                self.out
+                    .lose("mso-level-number-format", at, ConversionEffect::Rewrite)?;
+            }
+            return Ok(level);
+        }
+        Ok(match plain {
+            // Word writes simple lists as items, and states there which list goes on.
+            Some(item) => lists::level(item.marker, &item.name, depth, item.start),
+            None => lists::from_text(marker, depth),
+        })
+    }
+
     /// Put the collected text into a paragraph with the formats of the blocks around it.
     fn end_paragraph(&mut self) -> Result<()> {
         self.space = None;
@@ -920,8 +946,15 @@ impl<'a> Reader<'a> {
             }
         }
         let inherited = self.inherited();
+        // The item around a block names the list of its first paragraph alone.
+        let item = self.stack.iter().rev();
+        let item = item
+            .take_while(|element| !matches!(element.kind, Kind::Cell | Kind::Table))
+            .find(|element| element.kind == Kind::Item)
+            .filter(|_| self.mark.is_some());
         let word = block
             .and_then(|element| element.own.word_list.clone())
+            .or_else(|| item?.own.word_list.clone())
             .or(self.word.take());
         if let Some(block) = block {
             paragraph.flow = block.own.flow.clone();
@@ -942,25 +975,19 @@ impl<'a> Reader<'a> {
             alignment: inherited.side(),
             ..paragraph.format
         };
+        let text = |name: &str| matches!(name, "html" | "body");
+        paragraph.loose = block.is_none_or(|block| !block.counted || text(&block.name));
         let item = self.mark.take();
         let mark = match word {
             Some(word) => {
                 let depth = usize::from(word.level);
-                // Word writes simple lists as items, and states there which list goes on.
-                let level = match &item {
-                    Some(item) if marker.trim().is_empty() => {
-                        lists::level(item.marker, &item.name, depth, item.start)
-                    }
-                    _ => lists::from_text(&marker, depth),
-                };
+                let level = self.word_level(&word, item.as_ref(), &marker)?;
                 let restart = item.and_then(|item| item.restart);
                 Some((self.lists.word(&word.list, depth, level), depth, restart))
             }
             None => item.map(|item| (item.list, item.depth, item.restart)),
         };
         paragraph.listed = mark.is_some();
-        let text = |name: &str| matches!(name, "html" | "body");
-        paragraph.loose = block.is_none_or(|block| !block.counted || text(&block.name));
         if let (Some(id), Some((list, depth, restart))) = (self.out.paragraph(paragraph)?, mark) {
             self.lists.item(id, list, depth, restart);
         }

@@ -157,11 +157,32 @@ impl Xml {
         self.add("</a:pPr></a:p></c:txPr>")
     }
 
+    /// The form of chartex parts, whose settings stand at the end of the paragraph.
+    pub(super) fn end_text(&mut self, text: &ChartText) -> Result<()> {
+        if *text == ChartText::default() {
+            return Ok(());
+        }
+        self.add("<c:txPr>")?;
+        self.body(text)?;
+        self.add("<a:p><a:pPr><a:defRPr/></a:pPr>")?;
+        self.run("endParaRPr", text, false)?;
+        self.add("</a:p></c:txPr>")
+    }
+
     pub(super) fn rich(&mut self, text: &str, look: &ChartText) -> Result<()> {
+        self.aligned(text, look, "")
+    }
+
+    /// Lines of text where the element itself does not center them.
+    pub(super) fn centered(&mut self, text: &str, look: &ChartText) -> Result<()> {
+        self.aligned(text, look, r#" algn="ctr""#)
+    }
+
+    fn aligned(&mut self, text: &str, look: &ChartText, align: &str) -> Result<()> {
         self.add("<c:rich>")?;
         self.body(look)?;
         for line in text.split('\n') {
-            self.add("<a:p><a:pPr>")?;
+            self.add(&format!("<a:p><a:pPr{align}>"))?;
             self.run("defRPr", look, false)?;
             self.add("</a:pPr><a:r>")?;
             self.run("rPr", look, true)?;

@@ -1,6 +1,6 @@
 //! The list table, its overrides, and the marks that older programs write instead of both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eoc_model::{Marker, NumberFormat};
 
@@ -90,6 +90,8 @@ pub(super) struct Definitions {
     overriding: bool,
     /// The list of the builder for a definition, or for an override that starts anew.
     made: HashMap<(bool, i32), usize>,
+    /// Levels whose number format was reported as unknown.
+    reported: HashSet<(i32, usize)>,
 }
 
 /// The list of paragraphs that have only a mark, whose levels show in their indents.
@@ -191,6 +193,18 @@ impl Definitions {
         }
     }
 
+    /// True once for a level whose number format has no rule here, and which counts with plain numbers instead.
+    pub(super) fn without_rule(&mut self, number: i32, level: usize) -> bool {
+        let over = self.overrides.iter().find(|over| over.number == number);
+        let list = over.and_then(|over| self.lists.iter().find(|list| list.id == over.list));
+        let rule = list.and_then(|list| Some((list.id, list.levels.get(level)?.format)));
+        rule.is_some_and(|(id, format)| {
+            !matches!(format, 23 | 255)
+                && NumberFormat::ALL.iter().all(|&known| code(known) != format)
+                && self.reported.insert((id, level))
+        })
+    }
+
     /// The list behind `\ls`. Nothing when it is not defined or shows no mark at this level.
     pub(super) fn list(&mut self, number: i32, level: usize, lists: &mut Lists) -> Option<usize> {
         let over = self.overrides.iter().find(|over| over.number == number)?;
@@ -220,9 +234,14 @@ impl Definitions {
 impl Rule {
     fn level(&self, depth: usize) -> Level {
         let mut chars = self.text.chars();
-        let length = chars.next().map_or(0, |c| c as usize);
+        // The length counts UTF-16 units, and the text ends with a semicolon that is not a part of it.
+        let mut left = chars.next().map_or(0, |c| c as usize);
         let mut pattern = String::new();
-        for c in chars.take(length) {
+        for c in chars {
+            let Some(rest) = left.checked_sub(c.len_utf16()) else {
+                break;
+            };
+            left = rest;
             match u32::from(c) {
                 number @ 0..=8 => pattern.push_str(&format!("%{}", number + 1)),
                 _ if c.is_control() => {}

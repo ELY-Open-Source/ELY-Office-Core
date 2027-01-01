@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use eoc_doc::{PrintOptions, ReferenceError, fill_merge_fields, merge_fields};
-use eoc_export::{DocumentOutput, OutputError, PageSelection, PdfError};
+use eoc_export::image::PageError;
+use eoc_export::{DocumentPdf, EmbeddingReport, OutputError, PageSelection, PdfError, PdfOptions};
 use eoc_io::Package;
 use eoc_model::{Snapshot, Version};
 use eoc_text::Fonts;
@@ -17,7 +18,12 @@ pub enum MergeError {
     InvalidSelection,
     Output(OutputError),
     Pdf(PdfError),
-    Record { number: u32, cause: Box<Self> },
+    /// For example fonts that forbid embedding while no other font has their characters.
+    Page(PageError),
+    Record {
+        number: u32,
+        cause: Box<Self>,
+    },
     Limit,
     Cancelled,
 }
@@ -45,6 +51,8 @@ pub enum RecordSelection {
 pub struct MergeFile {
     pub record: u32,
     pub bytes: Vec<u8>,
+    /// Fonts replaced in a PDF because they forbid embedding. Empty for documents.
+    pub embedding: EmbeddingReport,
 }
 
 pub struct MailMerge {
@@ -139,7 +147,7 @@ impl MailMerge {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<MergeFile>, MergeError> {
         self.generate(records, cancelled, |package, snapshot, _| {
-            Ok(package.encode(snapshot)?)
+            Ok((package.encode(snapshot)?, EmbeddingReport::default()))
         })
     }
 
@@ -151,15 +159,23 @@ impl MailMerge {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<MergeFile>, MergeError> {
         self.generate(records, cancelled, |_, snapshot, cancelled| {
-            let output =
-                DocumentOutput::new(snapshot, fonts, options).map_err(MergeError::Output)?;
-            let job = output
-                .select(&PageSelection::default())
-                .map_err(MergeError::Output)?;
-            job.pdf(cancelled).map_err(|error| match error {
-                PdfError::Cancelled => MergeError::Cancelled,
-                error => MergeError::Pdf(error),
-            })
+            let made = DocumentPdf::new(
+                snapshot,
+                fonts,
+                options,
+                &PageSelection::default(),
+                &PdfOptions::default(),
+                &mut |_| {},
+                cancelled,
+            )
+            .map_err(|error| match error {
+                PageError::Cancelled => MergeError::Cancelled,
+                PageError::Output(error) => MergeError::Output(error),
+                PageError::Pdf(error) => MergeError::Pdf(error),
+                PageError::Limit => MergeError::Limit,
+                error => MergeError::Page(error),
+            })?;
+            Ok((made.file.bytes, made.embedding))
         })
     }
 
@@ -171,7 +187,7 @@ impl MailMerge {
             &Package,
             &Snapshot,
             &mut dyn FnMut() -> bool,
-        ) -> Result<Vec<u8>, MergeError>,
+        ) -> Result<(Vec<u8>, EmbeddingReport), MergeError>,
     ) -> Result<Vec<MergeFile>, MergeError> {
         let range = match records {
             RecordSelection::All => 1..=self.record_count(),
@@ -190,7 +206,7 @@ impl MailMerge {
             let result = self
                 .render(record)
                 .and_then(|(package, snapshot)| encode(&package, &snapshot, cancelled));
-            let bytes = match result {
+            let (bytes, embedding) = match result {
                 Ok(value) => value,
                 Err(cause) => {
                     let code = match &cause {
@@ -198,6 +214,7 @@ impl MailMerge {
                         MergeError::Fields(_) => "Fields",
                         MergeError::Output(_) => "Output",
                         MergeError::Pdf(_) => "Pdf",
+                        MergeError::Page(_) => "Page",
                         MergeError::InvalidMapping => "InvalidMapping",
                         MergeError::InvalidSelection => "InvalidSelection",
                         MergeError::Limit => "Limit",
@@ -218,7 +235,11 @@ impl MailMerge {
                 .checked_sub(bytes.len() + size_of::<MergeFile>())
                 .ok_or(MergeError::Limit)?;
             output.try_reserve(1).map_err(|_| MergeError::Limit)?;
-            output.push(MergeFile { record, bytes });
+            output.push(MergeFile {
+                record,
+                bytes,
+                embedding,
+            });
         }
         if cancelled() {
             return Err(MergeError::Cancelled);

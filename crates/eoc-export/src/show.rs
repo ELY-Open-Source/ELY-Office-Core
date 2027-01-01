@@ -443,7 +443,23 @@ impl<'a> Output<'a> {
         options: &PdfOptions,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<PdfFile> {
-        Ok(crate::pdf::show::encode(self, options, cancelled)?)
+        let (uses, result) = self.encoded(options, cancelled);
+        Ok(result.inspect_err(|code| {
+            eprintln!(
+                "stage=pdf revision={} pages={} fonts={:?} code={code:?}",
+                self.snapshot.version().revision,
+                self.pages.len(),
+                crate::embedding::names(self.fonts, &uses),
+            );
+        })?)
+    }
+
+    pub(crate) fn encoded(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> (crate::pdf::FontUses, std::result::Result<PdfFile, PdfError>) {
+        crate::pdf::tracked(|uses| crate::pdf::show::encode(self, options, uses, cancelled))
     }
 
     /// Zero-based physical page index. Background and output use straight sRGB RGBA8.

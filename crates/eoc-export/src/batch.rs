@@ -12,10 +12,11 @@ use eoc_table::format::Locale;
 use eoc_table::rules::SkippedRule;
 use eoc_text::{FontIssue, Fonts};
 
+use crate::embedding::{Failure, Rounds, Trace, embed};
 use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
 use crate::print::{PrintPlan, Ticket};
 use crate::sheet::{SheetOptions, SheetOutput, SheetPages};
-use crate::{DocumentOutput, PageSelection, PaginationMetrics, show};
+use crate::{DocumentOutput, EmbeddingReport, PageSelection, PaginationMetrics, PdfFile, show};
 
 /// Pages laid out between two cancellation checks.
 const PAGE_STEP: u32 = 8;
@@ -173,6 +174,8 @@ pub struct Receipt {
     pub files: u64,
     pub bytes: u64,
     pub notices: Vec<Notice>,
+    /// Fonts replaced because they may not go into a PDF.
+    pub embedding: EmbeddingReport,
 }
 
 #[derive(Debug)]
@@ -206,6 +209,21 @@ impl<X, T: Into<PageError>> From<T> for Fault<X> {
     fn from(error: T) -> Self {
         Self::Output(error.into())
     }
+}
+
+impl<X> Failure for Fault<X> {
+    fn page(&self) -> Option<&PageError> {
+        match self {
+            Self::Output(error) => Some(error),
+            Self::Sink(_) => None,
+        }
+    }
+}
+
+enum Written {
+    /// Encoded, but not yet handed to the sink.
+    Pdf(PdfFile),
+    Files,
 }
 
 struct Monitor<'a> {
@@ -322,6 +340,7 @@ fn one<S: Sink, E>(
             files: 0,
             bytes: 0,
             notices: Vec::new(),
+            embedding: EmbeddingReport::default(),
         },
         sink,
         monitor,
@@ -365,21 +384,46 @@ impl<S: Sink> Job<'_, '_, S> {
             target,
         } = item;
         self.monitor.enter(Stage::Layout { pages: 0 })?;
+        let (file, report) = embed(&mut fonts, &mut |fonts, rounds| {
+            // Another round reports everything again.
+            self.receipt.notices.clear();
+            self.lay_out(&snapshot, fonts, &content, &selection, &target, rounds)
+        })?;
+        self.receipt.embedding = report;
+        match file {
+            Written::Pdf(file) => self.file(Part::Document, |out, _| {
+                out.write_all(&file.bytes).map_err(PageError::Io)
+            }),
+            Written::Files => Ok(()),
+        }
+    }
+
+    /// None asks for another round without the fonts that `rounds` found.
+    fn lay_out(
+        &mut self,
+        snapshot: &Snapshot,
+        fonts: &mut Fonts,
+        content: &Content,
+        selection: &PageSelection,
+        target: &Target,
+        rounds: &mut Rounds,
+    ) -> Result<Option<Written>, Fault<S::Error>> {
         match content {
             Content::Document { options } => {
-                let output = self.document(&snapshot, &mut fonts, &options)?;
+                let output = self.document(snapshot, fonts, options)?;
                 if output.metrics() != &PaginationMetrics::Document {
                     self.receipt
                         .notices
                         .push(Notice::Metrics(output.metrics().clone()));
                 }
-                let pages = PageSet::document(&output, &selection)?;
+                let pages = PageSet::document(&output, selection)?;
                 let unread = pages.unread().iter();
                 self.receipt
                     .notices
                     .extend(unread.map(|item| Notice::Omitted(item.location())));
                 self.document_fonts(output.preview(), &pages.pages());
-                self.pages(pages, &target)
+                let trace = (target == &Target::Pdf).then(|| Trace::document(&output));
+                self.pages(pages, target, rounds, trace)
             }
             Content::Workbook {
                 sheets,
@@ -397,17 +441,17 @@ impl<S: Sink> Job<'_, '_, S> {
                     };
                     model.order().iter().filter(visible).copied().collect()
                 } else {
-                    sheets
+                    sheets.clone()
                 };
                 let mut outputs = Vec::new();
                 let mut count = 0;
                 for sheet in sheets {
                     self.monitor.enter(Stage::Layout { pages: count })?;
                     let output = SheetOutput::new(
-                        &snapshot,
+                        snapshot,
                         sheet,
-                        locale,
-                        &context,
+                        *locale,
+                        context,
                         page_limit.saturating_sub(count as usize),
                         &mut || self.monitor.stopped(),
                     )?;
@@ -418,10 +462,9 @@ impl<S: Sink> Job<'_, '_, S> {
                     outputs.push(output);
                 }
                 self.monitor.enter(Stage::Layout { pages: count })?;
-                let pages =
-                    SheetPages::new(&outputs, &mut fonts, &options, &selection, &mut || {
-                        self.monitor.stopped()
-                    })?;
+                let pages = SheetPages::new(&outputs, fonts, options, selection, &mut || {
+                    self.monitor.stopped()
+                })?;
                 let notices = &mut self.receipt.notices;
                 notices.extend(pages.omissions().iter().cloned().map(Notice::Omitted));
                 let rules = pages.skipped_rules().iter().cloned();
@@ -446,11 +489,11 @@ impl<S: Sink> Job<'_, '_, S> {
                         issue: issue.clone(),
                     }
                 }));
-                self.pages(PageSet::sheets(pages)?, &target)
+                self.pages(PageSet::sheets(pages)?, target, rounds, None)
             }
             Content::Slides { slides, options } => {
                 let output =
-                    show::Output::new_until(&snapshot, &slides, &mut fonts, &options, &mut || {
+                    show::Output::new_until(snapshot, slides, fonts, options, &mut || {
                         self.monitor.stopped()
                     })?;
                 let notices = &mut self.receipt.notices;
@@ -471,7 +514,7 @@ impl<S: Sink> Job<'_, '_, S> {
                 notices.extend(output.omitted_links().map(Notice::OmittedLink));
                 notices.extend(output.unfinished().cloned().map(Notice::Unfinished));
                 notices.extend(output.overflowing_text().map(Notice::OverflowingText));
-                self.pages(PageSet::slides(output, &selection)?, &target)
+                self.pages(PageSet::slides(output, selection)?, target, rounds, None)
             }
         }
     }
@@ -526,15 +569,19 @@ impl<S: Sink> Job<'_, '_, S> {
         }
     }
 
-    fn pages(&mut self, mut pages: PageSet<'_>, target: &Target) -> Result<(), Fault<S::Error>> {
+    fn pages(
+        &mut self,
+        mut pages: PageSet<'_>,
+        target: &Target,
+        rounds: &mut Rounds,
+        document: Option<Trace>,
+    ) -> Result<Option<Written>, Fault<S::Error>> {
         self.receipt.pages = pages.pages().iter().map(|info| info.physical).collect();
         match target {
             Target::Pdf => {
                 self.monitor.enter(Stage::Encoding)?;
-                let data = pages.pdf(&mut || self.monitor.stopped())?;
-                self.file(Part::Document, |out, _| {
-                    out.write_all(&data).map_err(PageError::Io)
-                })
+                let file = pages.embedded(rounds, document, &mut || self.monitor.stopped())?;
+                return Ok(file.map(Written::Pdf));
             }
             Target::Images { options, format } => {
                 let infos = pages.pages();
@@ -549,7 +596,6 @@ impl<S: Sink> Job<'_, '_, S> {
                         image.encode(*format, out, &mut || monitor.stopped())
                     })?;
                 }
-                Ok(())
             }
             Target::Print {
                 ticket,
@@ -580,9 +626,9 @@ impl<S: Sink> Job<'_, '_, S> {
                         output.image.encode(*format, out, &mut || monitor.stopped())
                     })?;
                 }
-                Ok(())
             }
         }
+        Ok(Some(Written::Files))
     }
 
     fn file(

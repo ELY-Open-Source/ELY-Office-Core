@@ -36,6 +36,10 @@ impl<'a, 'i> Notes<'a, 'i> {
         self.fields.get(name).copied()
     }
 
+    pub fn place(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|own| own == name)
+    }
+
     /// Field numbers keep their meaning.
     pub fn same_fields(&self, names: &[String]) -> bool {
         self.names.starts_with(names)

@@ -38,7 +38,7 @@ pub const MESSAGES: &[Message] = &[
     help("cli.option.password_stdin"),
     help("cli.option.font_dir"),
     help("cli.option.font"),
-    help("cli.option.chart_title"),
+    help("cli.option.chart_word"),
     help("cli.option.no_system_fonts"),
     help("cli.option.out"),
     help("cli.option.out_dir"),

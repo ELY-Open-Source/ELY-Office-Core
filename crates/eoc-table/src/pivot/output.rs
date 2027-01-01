@@ -4,11 +4,11 @@ use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
     CalculatedValue as Value, CellAddress, CellKind, CellRange, CellValue, Document, Model,
-    ModelError, Object, ObjectId, PivotCache, PivotLayout, PivotTable, Snapshot, Table,
+    ModelError, Object, ObjectId, PivotCache, PivotField, PivotLayout, PivotTable, Snapshot, Table,
 };
 
 use super::charts::{self, Change};
-use super::{Error, Report, Result, cancelled, summarize_until};
+use super::{Also, Error, Report, Result, cancelled, summarize_until};
 use crate::workbook::table;
 
 fn origin(range: CellRange) -> CellAddress {
@@ -153,16 +153,9 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    // A name must be unique in the workbook. Equal caches of one source are kept once.
+    // A name must be unique in the workbook. A new report joins an equal cache of its source, as in Excel.
     fn bind(&mut self, model: &Model, replaced: &[CellRange]) -> Result<()> {
         let name = self.layout.name.to_lowercase();
-        // The cache read by a refresh stays apart from the old one, which marks the cells as written by it.
-        let before = table(model, self.layout.anchor.table)?
-            .pivots()
-            .iter()
-            .find(|pivot| Some(pivot.output) == self.old)
-            .map(|pivot| &pivot.cache)
-            .filter(|cache| !Arc::ptr_eq(cache, &self.cache));
         let mut shared = None;
         for &id in model.order() {
             let Object::Table(t) = model.object(id)? else {
@@ -172,10 +165,11 @@ impl Draft {
                 if !replaced.contains(&pivot.output) && pivot.layout.name.to_lowercase() == name {
                     return Err(ModelError::NameConflict.into());
                 }
-                if shared.is_none()
+                if self.old.is_none()
+                    && shared.is_none()
                     && pivot.layout.source == self.layout.source
+                    && pivot.layout.source_name == self.layout.source_name
                     && pivot.cache == self.cache
-                    && before.is_none_or(|cache| !Arc::ptr_eq(cache, &pivot.cache))
                 {
                     shared = Some(Arc::clone(&pivot.cache));
                 }
@@ -193,6 +187,7 @@ pub(super) fn publish(
     doc: &Document,
     snapshot: &Snapshot,
     drafts: Vec<Draft>,
+    also: Option<Also<'_>>,
     stop: &AtomicBool,
 ) -> Result<Snapshot> {
     let model = snapshot.model();
@@ -202,12 +197,14 @@ pub(super) fn publish(
     let mut reports = BTreeMap::<ObjectId, Vec<(Draft, Report)>>::new();
     for mut draft in drafts {
         // Files list these by field, so the order carries no meaning.
-        draft.layout.filters.sort_by_key(|field| field.field);
+        let place = |field: &PivotField| (field.field, field.name().map(str::to_lowercase));
+        draft.layout.filters.sort_by_key(place);
         draft.layout.dates.sort_by_key(|dates| dates.field);
         draft.bind(model, &replaced)?;
         if !names.insert(draft.layout.name.to_lowercase()) {
             return Err(ModelError::NameConflict.into());
         }
+        super::grouping::settle(&mut draft.layout, &draft.cache)?;
         let report = summarize_until(&draft.layout, &draft.cache, stop)?;
         let id = draft.layout.anchor.table;
         reports.entry(id).or_default().push((draft, report));
@@ -234,7 +231,7 @@ pub(super) fn publish(
         }
     }
     cancelled(stop)?;
-    if changed.is_empty() {
+    if changed.is_empty() && also.is_none() {
         return Ok(doc.checked_snapshot(snapshot.version())?);
     }
     Ok(doc.edit(snapshot.version(), |tx| {
@@ -242,6 +239,9 @@ pub(super) fn publish(
             tx.replace(id, Object::Table(next))?;
         }
         charts::follow(tx, &plotted)?;
+        if let Some(also) = also {
+            also(tx)?;
+        }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
         }
@@ -293,10 +293,31 @@ fn place(
     next.set_pivots(pivots)?;
     for &previous in &old {
         check(snapshot, sheet, previous, &old)?;
+        // Formats that the old report gave its cells go with it. Others were set by hand.
+        let given = given(sheet, previous);
+        if !given.is_empty() {
+            for (row, column) in area_cells(previous) {
+                cancelled(stop)?;
+                if sheet
+                    .number_format(row, column)
+                    .is_some_and(|code| given.contains(code))
+                    && format_at(&written, row, column).is_none()
+                {
+                    next.set_number_format(row, column, None)?;
+                }
+            }
+        }
         clear_old(sheet, &mut next, previous, &areas, stop)?;
     }
     for report in written {
         let area = report.range;
+        for (row, column) in area_cells(area) {
+            cancelled(stop)?;
+            let code = report.format(row - area.first_row, column - area.first_column);
+            if code.is_some() && next.number_format(row, column) != code {
+                next.set_number_format(row, column, code.map(str::to_owned))?;
+            }
+        }
         for row in 0..area.row_count {
             cancelled(stop)?;
             for column in 0..area.column_count {
@@ -309,6 +330,37 @@ fn place(
         }
     }
     Ok(next)
+}
+
+/// The number formats a report gives its cells.
+fn given(sheet: &Table, output: CellRange) -> HashSet<&str> {
+    let mut codes = HashSet::new();
+    for pivot in sheet.pivots().iter().filter(|p| p.output == output) {
+        let values = pivot
+            .layout
+            .values
+            .iter()
+            .filter_map(|v| v.format.as_deref());
+        let fields = pivot.layout.placed().filter_map(|f| f.format.as_deref());
+        codes.extend(values.chain(fields));
+    }
+    codes
+}
+
+fn area_cells(area: CellRange) -> impl Iterator<Item = (u32, u32)> {
+    let columns = area.first_column..area.first_column + area.column_count;
+    (area.first_row..area.first_row + area.row_count)
+        .flat_map(move |row| columns.clone().map(move |column| (row, column)))
+}
+
+fn format_at(reports: &[Report], row: u32, column: u32) -> Option<&str> {
+    let report = reports
+        .iter()
+        .find(|report| contains(report.range, row, column))?;
+    report.format(
+        row - report.range.first_row,
+        column - report.range.first_column,
+    )
 }
 
 pub(super) fn delete(doc: &Document, snapshot: &Snapshot, old: CellRange) -> Result<Snapshot> {

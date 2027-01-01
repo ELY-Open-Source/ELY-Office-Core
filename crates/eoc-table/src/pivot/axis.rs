@@ -2,15 +2,18 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use eoc_model::{
-    CalculatedValue, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod, PivotSort,
+    CalculatedValue, PivotCache, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod,
+    PivotSort,
 };
 
+use super::grouping::Grouping;
 use super::{AxisItem, Error, ItemKind, Result, charge};
 use crate::format::DateSystem;
 
-struct Field<'a> {
+pub(super) struct Field<'a> {
     index: usize,
     include: Option<HashSet<&'a PivotItem>>,
+    closed: HashSet<&'a PivotItem>,
     subtotal: bool,
     group: Group<'a>,
     rank: Rank<'a>,
@@ -18,14 +21,27 @@ struct Field<'a> {
 
 struct Rank<'a> {
     descending: bool,
+    /// Totals decide before the keys do.
+    weighed: bool,
     order: HashMap<&'a PivotItem, usize>,
+    /// Places of group labels, whose texts do not sort.
+    places: HashMap<PivotItem, usize>,
 }
 
 impl<'a> Rank<'a> {
-    fn new(field: &'a PivotField) -> Self {
+    fn new(field: &'a PivotField, labels: &[PivotItem]) -> Self {
         Self {
             descending: field.sort == PivotSort::Descending,
+            weighed: field.by.is_some() && field.sort != PivotSort::Manual,
             order: field.order.iter().zip(0..).collect(),
+            places: labels.iter().cloned().zip(0..).collect(),
+        }
+    }
+
+    fn natural(&self, a: &PivotItem, b: &PivotItem) -> Ordering {
+        match (self.places.get(a), self.places.get(b)) {
+            (Some(a), Some(b)) => a.cmp(b),
+            _ => a.cmp(b),
         }
     }
 
@@ -35,30 +51,49 @@ impl<'a> Rank<'a> {
             (Some(a), Some(b)) => a.cmp(b),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
-            (None, None) if self.descending && !a.is_blank() && !b.is_blank() => b.cmp(a),
-            (None, None) => a.cmp(b),
+            (None, None) if self.descending && !a.is_blank() && !b.is_blank() => self.natural(b, a),
+            (None, None) => self.natural(a, b),
         }
     }
 
-    fn paths(ranks: &[&Self], a: &[PivotItem], b: &[PivotItem]) -> Ordering {
+    fn paths(
+        ranks: &[&Self],
+        weights: &HashMap<Vec<PivotItem>, f64>,
+        a: &[PivotItem],
+        b: &[PivotItem],
+    ) -> Ordering {
         ranks
             .iter()
             .zip(a.iter().zip(b))
-            .map(|(rank, (a, b))| rank.compare(a, b))
+            .enumerate()
+            .map(|(level, (rank, (one, two)))| {
+                if rank.weighed && one != two {
+                    let weight = |path: &[PivotItem]| weights.get(&path[..=level]).copied();
+                    let order = weight(a).unwrap_or(0.).total_cmp(&weight(b).unwrap_or(0.));
+                    let order = if rank.descending {
+                        order.reverse()
+                    } else {
+                        order
+                    };
+                    return order.then_with(|| rank.compare(one, two));
+                }
+                rank.compare(one, two)
+            })
             .find(|order| order.is_ne())
             .unwrap_or(Ordering::Equal)
     }
 }
 
-/// Puts the keys of a field into the order the report shows them.
+/// Puts the keys of a field into the order the report shows them. Group labels come in the order of their limits.
 pub fn arrange_keys(field: &PivotField, keys: &mut [PivotItem]) {
-    let rank = Rank::new(field);
+    let rank = Rank::new(field, if field.labelled() { keys } else { &[] });
     keys.sort_by(|a, b| rank.compare(a, b));
 }
 
 enum Group<'a> {
     Raw,
     Items(HashMap<&'a PivotItem, PivotItem>),
+    Labels(HashMap<&'a PivotItem, PivotItem>),
     Numbers {
         start: f64,
         end: f64,
@@ -84,7 +119,11 @@ fn quotient(n: f64, step: f64) -> f64 {
 }
 
 impl<'a> Field<'a> {
-    fn new(field: &'a PivotField) -> Result<Self> {
+    pub fn new(
+        field: &'a PivotField,
+        values: impl Iterator<Item = &'a PivotItem> + Clone,
+    ) -> Result<Self> {
+        let mut labels = Vec::new();
         let group = match &field.group {
             None => Group::Raw,
             Some(PivotGroup::Items(groups)) => {
@@ -94,6 +133,12 @@ impl<'a> Field<'a> {
                     mapped.extend(items.iter().map(|item| (item, label.clone())));
                 }
                 Group::Items(mapped)
+            }
+            Some(_) if field.labelled() => {
+                let grouping = Grouping::new(field, values.clone())?;
+                let keys = grouping.keys(values).ok_or(Error::Grouping(field.field))?;
+                labels = grouping.labels;
+                Group::Labels(keys)
             }
             Some(PivotGroup::Numbers { start, end, step }) => {
                 let numeric =
@@ -119,20 +164,31 @@ impl<'a> Field<'a> {
         Ok(Self {
             index: field.field as usize,
             include: field.include.as_ref().map(|items| items.iter().collect()),
+            closed: field.closed.iter().collect(),
             subtotal: field.subtotal,
             group,
-            rank: Rank::new(field),
+            rank: Rank::new(field, &labels),
         })
     }
 
-    fn key(&self, value: &PivotItem) -> Result<PivotItem> {
-        if value.is_blank() && !matches!(self.group, Group::Items(_)) {
+    /// What a selection names: the label of a labelled group, else the value itself.
+    fn selected<'b>(&'b self, value: &'b PivotItem) -> &'b PivotItem {
+        match &self.group {
+            Group::Labels(labels) => labels.get(value).unwrap_or(value),
+            _ => value,
+        }
+    }
+
+    pub fn key(&self, value: &PivotItem) -> Result<PivotItem> {
+        if value.is_blank() && !matches!(self.group, Group::Items(_) | Group::Labels(_)) {
             return Ok(value.clone());
         }
         let bad = Error::Grouping(self.index as u32);
         match &self.group {
             Group::Raw => Ok(value.clone()),
-            Group::Items(items) => Ok(items.get(value).unwrap_or(value).clone()),
+            Group::Items(items) | Group::Labels(items) => {
+                Ok(items.get(value).unwrap_or(value).clone())
+            }
             &Group::Numbers {
                 start,
                 end,
@@ -160,6 +216,10 @@ impl<'a> Field<'a> {
                     PivotPeriod::Quarter => i32::from((month - 1) / 3 + 1),
                     PivotPeriod::Month => i32::from(month),
                     PivotPeriod::Day => return Ok(PivotItem::number(serial)?),
+                    // Parts of a day have no number without the labels of a file.
+                    PivotPeriod::Hour | PivotPeriod::Minute | PivotPeriod::Second => {
+                        return Err(bad);
+                    }
                 };
                 Ok(PivotItem::number(f64::from(number))?)
             }
@@ -169,7 +229,7 @@ impl<'a> Field<'a> {
 
 /// Resolve cache members to their displayed group keys without applying a page filter.
 pub fn grouped_items(field: &PivotField, values: &[PivotItem]) -> Result<Vec<PivotItem>> {
-    let field = Field::new(field)?;
+    let field = Field::new(field, values.iter())?;
     values.iter().map(|value| field.key(value)).collect()
 }
 
@@ -177,24 +237,40 @@ pub fn grouped_items(field: &PivotField, values: &[PivotItem]) -> Result<Vec<Piv
 pub(super) struct Axis<'a> {
     fields: Vec<Field<'a>>,
     all: bool,
+    /// Every total is calculated, also those the report does not show.
+    every: bool,
     ids: HashMap<Vec<PivotItem>, usize>,
     path: Vec<PivotItem>,
     pub selected: Vec<usize>,
+    /// Items that a filter of values leaves out.
+    hidden: HashSet<Vec<PivotItem>>,
+    weights: HashMap<Vec<PivotItem>, f64>,
 }
 
 impl<'a> Axis<'a> {
-    pub fn new(fields: &'a [PivotField], grand: bool) -> Result<Self> {
+    pub fn new(
+        fields: &'a [PivotField],
+        cache: &'a PivotCache,
+        grand: bool,
+        every: bool,
+    ) -> Result<Self> {
         let mut ids = HashMap::new();
         let all = grand || fields.is_empty();
-        if all {
+        if all || every {
             ids.insert(Vec::new(), 0);
         }
         Ok(Self {
-            fields: fields.iter().map(Field::new).collect::<Result<_>>()?,
+            fields: fields
+                .iter()
+                .map(|field| Field::new(field, cache.column(field.field)))
+                .collect::<Result<_>>()?,
             all,
+            every,
             ids,
             path: Vec::with_capacity(fields.len()),
             selected: Vec::with_capacity(fields.len() + 1),
+            hidden: HashSet::new(),
+            weights: HashMap::new(),
         })
     }
 
@@ -202,19 +278,43 @@ impl<'a> Axis<'a> {
         self.fields.iter().all(|f| {
             f.include
                 .as_ref()
-                .is_none_or(|items| items.contains(&record[f.index]))
+                .is_none_or(|items| items.contains(f.selected(&record[f.index])))
         })
+    }
+
+    pub fn hide(&mut self, hidden: HashSet<Vec<PivotItem>>) {
+        self.hidden = hidden;
+    }
+
+    pub fn weigh(&mut self, weights: HashMap<Vec<PivotItem>, f64>) {
+        self.weights = weights;
+    }
+
+    pub fn hides(&self, record: &[PivotItem]) -> Result<bool> {
+        if self.hidden.is_empty() {
+            return Ok(false);
+        }
+        let mut path = Vec::with_capacity(self.fields.len());
+        for field in &self.fields {
+            path.push(field.key(&record[field.index])?);
+            if self.hidden.contains(&path) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn classify(&mut self, record: &[PivotItem], budget: &mut usize) -> Result<()> {
         self.selected.clear();
-        if self.all {
+        if self.all || self.every {
             self.selected.push(0);
         }
         self.path.clear();
         for field in &self.fields {
-            self.path.push(field.key(&record[field.index])?);
-            if field.subtotal || self.path.len() == self.fields.len() {
+            let key = field.key(&record[field.index])?;
+            let leaf = self.path.len() + 1 == self.fields.len() || field.closed.contains(&key);
+            self.path.push(key);
+            if field.subtotal || leaf || self.every {
                 let id = if let Some(&id) = self.ids.get(self.path.as_slice()) {
                     id
                 } else {
@@ -225,6 +325,9 @@ impl<'a> Axis<'a> {
                 };
                 self.selected.push(id);
             }
+            if leaf {
+                break;
+            }
         }
         Ok(())
     }
@@ -233,18 +336,52 @@ impl<'a> Axis<'a> {
         self.ids.len()
     }
 
-    pub fn finish(self) -> (Vec<AxisItem>, Vec<usize>) {
+    /// The innermost lines, and those of closed items.
+    pub fn leaf(&self, path: &[PivotItem]) -> bool {
+        path.len() == self.fields.len()
+            || path
+                .last()
+                .is_some_and(|key| self.fields[path.len() - 1].closed.contains(key))
+    }
+
+    pub fn id(&self, path: &[PivotItem]) -> Option<usize> {
+        self.ids.get(path).copied()
+    }
+
+    /// Whether any line has this key at a level.
+    pub fn shows(&self, level: usize, key: &PivotItem) -> bool {
+        self.ids.keys().any(|path| path.get(level) == Some(key))
+    }
+
+    /// The lines of one length that pass a test, in the order shown.
+    pub fn siblings(
+        &self,
+        length: usize,
+        test: impl Fn(&[PivotItem]) -> bool,
+    ) -> Vec<Vec<PivotItem>> {
+        let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
+        let lines = self.ids.keys();
+        let mut lines: Vec<_> = lines
+            .filter(|path| path.len() == length && test(path))
+            .cloned()
+            .collect();
+        lines.sort_unstable_by(|a, b| Rank::paths(&ranks, &self.weights, a, b));
+        lines
+    }
+
+    /// The lines and the place of each total among them. A total that is not shown has none.
+    pub fn finish(self) -> (Vec<AxisItem>, Vec<Option<usize>>) {
         let mut ordered: Vec<_> = self.ids.into_iter().collect();
         let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
         ordered.sort_unstable_by(|(a, _), (b, _)| {
-            Rank::paths(&ranks, a, b).then_with(|| b.len().cmp(&a.len()))
+            Rank::paths(&ranks, &self.weights, a, b).then_with(|| b.len().cmp(&a.len()))
         });
-        let mut index = vec![0; ordered.len()];
+        let mut index = vec![None; ordered.len()];
         let items = ordered
             .into_iter()
             .enumerate()
             .map(|(i, (path, id))| {
-                index[id] = i;
+                index[id] = Some(i);
                 let kind = if path.len() == self.fields.len() {
                     ItemKind::Detail
                 } else if path.is_empty() {
@@ -259,18 +396,20 @@ impl<'a> Axis<'a> {
     }
 
     /// The lines of a report layout. Only row fields have headings of their own.
-    pub fn lines(self, fields: &[PivotField], rows: bool) -> (Vec<AxisItem>, Vec<usize>) {
+    pub fn lines(&self, fields: &[PivotField], rows: bool) -> (Vec<AxisItem>, Vec<Option<usize>>) {
         let depth = self.fields.len();
         let headed = |level: usize| rows && fields[level].form != PivotForm::Tabular;
         let on_top = |level: usize| headed(level) && fields[level].subtotal_top;
         let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
-        let mut leaves: Vec<_> = self.ids.keys().filter(|p| p.len() == depth).collect();
-        leaves.sort_unstable_by(|a, b| Rank::paths(&ranks, a, b));
-        let mut index = vec![0; self.ids.len()];
+        let mut leaves: Vec<_> = self.ids.keys().filter(|path| self.leaf(path)).collect();
+        leaves.sort_unstable_by(|a, b| Rank::paths(&ranks, &self.weights, a, b));
+        let mut index = vec![None; self.ids.len()];
         let mut items = Vec::new();
-        let mut push = |kind, path: &[PivotItem]| {
-            if let Some(&id) = self.ids.get(path) {
-                index[id] = items.len();
+        let mut push = |kind: ItemKind, path: &[PivotItem]| {
+            // A heading without a subtotal stays empty.
+            let empty = kind == ItemKind::Heading && !fields[path.len() - 1].subtotal;
+            if let Some(&id) = self.ids.get(path).filter(|_| !empty) {
+                index[id] = Some(items.len());
             }
             items.push(AxisItem {
                 kind,
@@ -278,9 +417,8 @@ impl<'a> Axis<'a> {
             });
         };
         let mut open: &[PivotItem] = &[];
-        let groups = depth.saturating_sub(1);
         for leaf in leaves.into_iter().map(Some).chain([None]) {
-            let next = leaf.map_or(&[][..], |leaf| &leaf[..groups]);
+            let next = leaf.map_or(&[][..], |leaf| &leaf[..leaf.len().saturating_sub(1)]);
             let shared = open.iter().zip(next).take_while(|(a, b)| a == b).count();
             for level in (shared..open.len()).rev() {
                 if fields[level].subtotal && !on_top(level) {
@@ -288,7 +426,7 @@ impl<'a> Axis<'a> {
                 }
             }
             let Some(leaf) = leaf else { break };
-            for level in (shared..groups).filter(|&level| headed(level)) {
+            for level in (shared..next.len()).filter(|&level| headed(level)) {
                 push(ItemKind::Heading, &leaf[..=level]);
             }
             push(ItemKind::Detail, leaf);

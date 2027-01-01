@@ -3,7 +3,7 @@ pub(crate) mod blocks;
 mod mce;
 
 pub(crate) use alternate::sync;
-pub(crate) use mce::{children, parent, selected};
+pub(crate) use mce::{MC, children, parent, selected};
 
 use std::collections::BTreeSet;
 use std::ops::Range;

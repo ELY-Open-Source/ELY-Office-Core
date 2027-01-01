@@ -667,6 +667,8 @@ fn pivots(
             }
             let mut layout = pivot.layout.clone();
             layout.source.table = ids[&layout.source.table];
+            // The new workbook need not have that table or name.
+            layout.source_name = None;
             layout.anchor.table = new;
             kept.push(PivotTable {
                 layout,

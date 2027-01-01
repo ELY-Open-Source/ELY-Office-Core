@@ -20,6 +20,27 @@ pub(super) enum Kind {
     Grand,
 }
 
+/// A word that no cell shows yet is known only when the others are the English ones.
+fn complete(report: &mut PivotReport, caption: Option<&str>) {
+    let english = [
+        (report.grand_total.as_deref().or(caption), "Grand Total"),
+        (report.rows.as_deref(), "Row Labels"),
+        (report.columns.as_deref(), "Column Labels"),
+    ];
+    if !english.iter().any(|(own, word)| *own == Some(*word)) {
+        return;
+    }
+    let word = |own: &mut Option<String>, word: &str| {
+        own.get_or_insert_with(|| word.to_owned());
+    };
+    word(&mut report.blank, "(blank)");
+    word(&mut report.all, "(All)");
+    word(&mut report.several, "(Multiple Items)");
+    report
+        .subtotal
+        .get_or_insert_with(|| [String::new(), " Total".to_owned()]);
+}
+
 /// Resolves the stored lines of one axis. The data layout field at the end adds no key.
 pub(super) fn lines(root: Node<'_, '_>, name: &'static str, keys: &Keys) -> Result<Vec<Line>> {
     let Some(list) = child(root, name)? else {
@@ -109,19 +130,23 @@ pub(super) fn texts(
         _ => {}
     }
     let mut labels = Vec::new();
+    let field = |rows: bool, line: &Line| {
+        let fields = if rows { &layout.rows } else { &layout.columns };
+        line.path.len().checked_sub(1).and_then(|i| fields.get(i))
+    };
     for (i, line) in rows.iter().enumerate() {
         let column = match line.path.len() {
             0 => 0,
             depth => frame.label_columns[depth - 1],
         };
-        labels.push((line, sheet.text(top + i as u32, column)));
+        labels.push((line, field(true, line), sheet.text(top + i as u32, column)));
     }
     if !layout.columns.is_empty() {
         for (j, line) in columns.iter().enumerate() {
             let row = frame.top + line.path.len().max(1) as u32;
             let text = sheet.text(row, left + j as u32);
-            if !several {
-                labels.push((line, text));
+            if !several || line.kind == Kind::Data {
+                labels.push((line, field(false, line), text));
             } else if line.kind == Kind::Grand
                 && let Some(text) = text
                 && let Some(measure) = layout.values.get(report.totals.len())
@@ -130,7 +155,7 @@ pub(super) fn texts(
             }
         }
     }
-    for (line, text) in labels {
+    for (line, field, text) in labels {
         let Some(text) = text else { continue };
         match (line.kind, line.path.last()) {
             (Kind::Grand, _) => {
@@ -142,7 +167,8 @@ pub(super) fn texts(
                 report.blank.get_or_insert(text);
             }
             (Kind::Subtotal, Some(item)) if report.subtotal.is_none() => {
-                let label = label_text(item, report);
+                let Some(field) = field else { continue };
+                let label = label_text(item, field, report);
                 report.subtotal = text
                     .split_once(label.as_str())
                     .filter(|_| !label.is_empty())
@@ -151,4 +177,5 @@ pub(super) fn texts(
             _ => {}
         }
     }
+    complete(report, layout.grand_total_caption.as_deref());
 }

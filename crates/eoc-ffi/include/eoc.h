@@ -213,6 +213,15 @@ enum { EOC_DELETE_BACKWARD = 0, EOC_DELETE_FORWARD = 1 };
 
 enum { EOC_DRAW_OBJECT = 1, EOC_DRAW_PICTURE_PAGE = 2, EOC_DRAW_OVERLAY = 3 };
 
+/* Text that a chart shows when its file leaves the wording to the application. Since 1.1. */
+enum {
+    EOC_CHART_WORD_TITLE = 1,
+    EOC_CHART_WORD_AXIS_TITLE = 2,
+    EOC_CHART_WORD_INCREASE = 3,
+    EOC_CHART_WORD_DECREASE = 4,
+    EOC_CHART_WORD_TOTAL = 5
+};
+
 enum { EOC_HIT_NONE = 0, EOC_HIT_OBJECT = 1, EOC_HIT_OVERLAY = 2 };
 
 enum {
@@ -663,10 +672,10 @@ EOC_API eoc_status EOC_CALL eoc_document_redo(eoc_document document, const eoc_r
  */
 EOC_API eoc_status EOC_CALL eoc_document_add_font(eoc_document document, const uint8_t *data, uint64_t length);
 /*
- * Set the UTF-8 title that charts with several series show when the file asks for an automatic one, in the language of
- * the user. It is empty at first, and such charts then have no title. Frames made earlier become stale. Since 1.1.
+ * Set one of EOC_CHART_WORD_* as UTF-8 text in the language of the user. Each is empty at first, and charts then show
+ * nothing in its place. Frames made earlier become stale. Since 1.1.
  */
-EOC_API eoc_status EOC_CALL eoc_document_set_chart_title(eoc_document document, const char *title, uint64_t length);
+EOC_API eoc_status EOC_CALL eoc_document_set_chart_word(eoc_document document, uint32_t word, const char *text, uint64_t length);
 /* Recalculate a workbook on a task thread. The edit is published only if expected is still current. */
 EOC_API eoc_status EOC_CALL eoc_document_recalculate_async(eoc_document document, const eoc_recalculate_options *options, eoc_task *task);
 /* Encode a snapshot of this document. buffer is 0 when EOC_SAVE_ORIGINAL needs no write. Writes no file. */

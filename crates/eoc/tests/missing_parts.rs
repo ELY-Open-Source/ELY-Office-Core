@@ -56,7 +56,7 @@ fn pack(parts: &Parts) -> Vec<u8> {
 
 fn graphic(graphic: &SheetGraphic) -> &'static str {
     match graphic {
-        SheetGraphic::Chart(_) => "chart",
+        SheetGraphic::Chart(_) | SheetGraphic::Extended(_) => "chart",
         SheetGraphic::Unsupported => "box",
         SheetGraphic::Shapes { items, .. } => match items.first().map(|(item, _)| &item.shape) {
             Some(Shape::Picture(_)) => "picture",

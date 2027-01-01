@@ -2,6 +2,7 @@
 
 mod axes;
 mod buttons;
+mod extended;
 mod ink;
 mod paint;
 mod part;
@@ -24,6 +25,7 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 pub use axes::ChartAxes;
 pub use buttons::ChartButton;
+pub use extended::extended_layout;
 pub use ink::Gradient;
 pub use text::{ChartLabel, LabelKind};
 

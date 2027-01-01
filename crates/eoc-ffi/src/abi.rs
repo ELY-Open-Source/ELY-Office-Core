@@ -114,6 +114,12 @@ pub const EOC_TASK_OPEN: u32 = 1;
 pub const EOC_TASK_SAVE: u32 = 2;
 pub const EOC_TASK_RECALCULATE: u32 = 3;
 
+pub const EOC_CHART_WORD_TITLE: u32 = 1;
+pub const EOC_CHART_WORD_AXIS_TITLE: u32 = 2;
+pub const EOC_CHART_WORD_INCREASE: u32 = 3;
+pub const EOC_CHART_WORD_DECREASE: u32 = 4;
+pub const EOC_CHART_WORD_TOTAL: u32 = 5;
+
 pub const EOC_TASK_QUEUED: u32 = 1;
 pub const EOC_TASK_RUNNING: u32 = 2;
 pub const EOC_TASK_FINISHED: u32 = 3;

@@ -253,6 +253,12 @@ impl PivotCache {
         self.records.as_ref()?.get(start..start.checked_add(n)?)
     }
 
+    /// The values of one field, record by record.
+    pub fn column(&self, field: u32) -> impl Iterator<Item = &PivotItem> + Clone {
+        let items = self.records.as_deref().unwrap_or_default();
+        items.iter().skip(field as usize).step_by(self.fields.len())
+    }
+
     pub fn value(&self, row: usize, field: u32) -> Option<CalculatedValue> {
         self.record(row)?.get(field as usize).map(PivotItem::value)
     }

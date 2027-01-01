@@ -6,10 +6,12 @@ mod report;
 mod table;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use eoc_model::{CellRange, Model, Object, ObjectId, PivotField, PivotTable};
+use eoc_model::{CellRange, Model, Object, ObjectId, PivotField, PivotGroup, PivotTable};
 use eoc_table::format::DateSystem;
 
+use super::show::Formats;
 use super::{PartsRef, Reader, date_system, excel, origin, output};
 use crate::opc::{Opc, pivot};
 use crate::sheet::{encode_name, reference, worksheets};
@@ -58,78 +60,200 @@ fn changed(before: &Model, after: &Model, id: ObjectId) -> bool {
         })
 }
 
-fn shared(book: &Opc<'_>, links: &PartsRef) -> Result<bool> {
-    let mut definitions = 0;
-    let mut records = 0;
+/// How many reports of the package use a cache part.
+fn users(book: &Opc<'_>, definition: &str) -> Result<usize> {
+    let mut count = 0;
     for (from, rels) in &book.links {
         for (id, rel) in rels {
             if rel.matches(book.class, "pivotCacheDefinition")
                 && from != book.main
-                && book.related(from, id, "pivotCacheDefinition")? == links.definition
+                && book.related(from, id, "pivotCacheDefinition")? == definition
             {
-                definitions += 1;
-            }
-            if rel.matches(book.class, "pivotCacheRecords")
-                && Some(&book.related(from, id, "pivotCacheRecords")?) == links.records.as_ref()
-            {
-                records += 1;
+                count += 1;
             }
         }
     }
-    Ok(definitions > 1 || records > 1)
+    Ok(count)
 }
 
+/// A report of the workbook, with the parts it had in the file.
+struct Job<'a> {
+    sheet: &'a str,
+    report: &'a PivotTable,
+    old: Option<PartsRef>,
+    changed: bool,
+}
+
+/// Reports that share a cache in memory share one in the file, unless their groups differ.
+fn grouped<'j, 'a>(jobs: &'j [Job<'a>]) -> Vec<Vec<&'j Job<'a>>> {
+    let mut groups = Vec::<Vec<&Job<'_>>>::new();
+    for job in jobs {
+        let joins = |other: &&Job<'_>| {
+            let (a, b) = (job.report, other.report);
+            Arc::ptr_eq(&a.cache, &b.cache)
+                && a.layout.source == b.layout.source
+                && a.layout.source_name == b.layout.source_name
+                && dictionary::compatible(a, b)
+        };
+        match groups.iter_mut().find(|group| group.iter().all(joins)) {
+            Some(group) => group.push(job),
+            None => groups.push(vec![job]),
+        }
+    }
+    groups
+}
+
+/// Writes the changed reports and returns the parts of each. `removed` has the cache parts of deleted reports.
+fn place<'a>(
+    book: &Opc<'_>,
+    after: &Model,
+    jobs: &[Job<'a>],
+    removed: &[String],
+    system: DateSystem,
+    out: &mut Parts,
+) -> Result<Vec<(&'a str, PartsRef, &'a PivotTable)>> {
+    let mut written = Vec::new();
+    for mut group in grouped(jobs) {
+        if !group.iter().any(|job| job.changed) {
+            continue;
+        }
+        let on = |job: &Job<'_>, cache: &PartsRef| {
+            let old = job.old.as_ref();
+            old.is_some_and(|old| old.definition == cache.definition)
+        };
+        let mut olds = group.iter().filter_map(|job| job.old.as_ref());
+        let mut cache = olds.find(|old| old.records.is_some()).cloned();
+        if let Some(own) = &cache {
+            let known = group.iter().filter(|job| on(job, own)).count()
+                + removed
+                    .iter()
+                    .filter(|path| **path == own.definition)
+                    .count();
+            // A report that is not in this group still needs the part as it is.
+            if known != users(book, &own.definition)? {
+                cache = None;
+            }
+        }
+        group.retain(|job| job.changed || cache.as_ref().is_some_and(|cache| on(job, cache)));
+        let mut links = Vec::new();
+        for job in &group {
+            if let (Some(own), Some(old)) = (&cache, &job.old)
+                && on(job, own)
+            {
+                links.push(old.clone());
+                continue;
+            }
+            if let Some(old) = &job.old {
+                pivot::remove(book, out, job.sheet, &old.table)?;
+            }
+            let parts = match &cache {
+                Some(cache) => pivot::join(book, out, job.sheet, cache)?,
+                None => pivot::attach(book, out, job.sheet)?,
+            };
+            cache.get_or_insert_with(|| parts.clone());
+            links.push(parts);
+        }
+        store(book, after, &group, &links, system, out)?;
+        let parts = group.iter().zip(links);
+        written.extend(parts.map(|(job, links)| (job.sheet, links, job.report)));
+    }
+    Ok(written)
+}
+
+/// Writes one cache part and the parts of all reports on it.
 fn store(
     book: &Opc<'_>,
     after: &Model,
-    report: &PivotTable,
-    links: &PartsRef,
-    previous: Option<&PartsRef>,
+    jobs: &[&Job<'_>],
+    links: &[PartsRef],
     system: DateSystem,
     out: &mut Parts,
 ) -> Result<()> {
+    let first = jobs[0].report;
     let source = after
-        .sheet(report.layout.source.table)
+        .sheet(first.layout.source.table)
         .ok_or(Error::Unrepresentable)?;
-    let data =
-        eoc_table::pivot::summarize(&report.layout, &report.cache).map_err(
-            |error| match error {
-                eoc_table::pivot::Error::Table(eoc_model::TableError::ResourceLimit) => {
-                    Error::Limit
-                }
-                _ => Error::Unrepresentable,
-            },
-        )?;
-    if data.range != report.output {
-        return Err(Error::Unrepresentable);
+    let mut trees = Vec::new();
+    for job in jobs {
+        let old = job.old.as_ref();
+        let old = old.filter(|_| job.report.layout.report.is_some());
+        trees.push(match old {
+            Some(old) => {
+                let table = xml::parse(book.xml(&old.table)?)?;
+                Some((table, xml::parse(book.xml(&old.definition)?)?))
+            }
+            None => None,
+        });
     }
-    let trees = previous
-        .filter(|_| report.layout.report.is_some())
-        .map(|old| {
-            let table = xml::parse(book.xml(&old.table)?)?;
-            Ok::<_, Error>((table, xml::parse(book.xml(&old.definition)?)?))
-        })
-        .transpose()?;
     let notes = trees
-        .as_ref()
-        .filter(|(table, _)| excel(table.root_element()))
-        .map(|(table, cache)| Notes::read(table.root_element(), cache.root_element()))
-        .transpose()?;
-    let notes = notes.as_ref();
-    let maps = dictionary::build(report, system, notes)?;
-    let record = links.records.as_deref().ok_or(Error::InvalidPackage)?;
-    let rid = links.records_rel.as_deref().ok_or(Error::InvalidPackage)?;
-    out.set(record, parts::records(book.class, report, &maps)?)?;
+        .iter()
+        .map(|trees| {
+            trees
+                .as_ref()
+                .filter(|(table, _)| excel(table.root_element()))
+                .map(|(table, cache)| Notes::read(table.root_element(), cache.root_element()))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let stored = notes.iter().flatten().next();
+    let reports: Vec<_> = jobs.iter().map(|job| job.report).collect();
+    let maps = dictionary::build(&reports, system, stored)?;
+    let record = links[0].records.as_deref().ok_or(Error::InvalidPackage)?;
+    let rid = links[0]
+        .records_rel
+        .as_deref()
+        .ok_or(Error::InvalidPackage)?;
+    out.set(record, parts::records(book.class, first, &maps[0])?)?;
     out.set(
-        &links.definition,
-        parts::definition(book.class, report, &maps, &source.name, rid, system, notes)?,
+        &links[0].definition,
+        parts::definition(
+            book.class,
+            first,
+            &maps[0],
+            &source.name,
+            rid,
+            system,
+            stored,
+        )?,
     )?;
-    let body = if report.layout.report.is_some() {
-        report::definition(book.class, report, &data, &maps, links.cache_id, notes)?
-    } else {
-        table::definition(book.class, report, &data, &maps, links.cache_id)?
+    let format = |job: &&Job<'_>| {
+        let layout = &job.report.layout;
+        layout.values.iter().any(|v| v.format.is_some())
+            || layout.placed().any(|f| f.format.is_some())
     };
-    out.set(&links.table, body)?;
+    let formats = if jobs.iter().any(format) {
+        Formats::read(&Opc::open(out)?, system)?
+    } else {
+        Formats::default()
+    };
+    for (((report, links), maps), notes) in reports.into_iter().zip(links).zip(&maps).zip(&notes) {
+        let data =
+            eoc_table::pivot::summarize(&report.layout, &report.cache).map_err(
+                |error| match error {
+                    eoc_table::pivot::Error::Table(eoc_model::TableError::ResourceLimit) => {
+                        Error::Limit
+                    }
+                    _ => Error::Unrepresentable,
+                },
+            )?;
+        if data.range != report.output {
+            return Err(Error::Unrepresentable);
+        }
+        let body = if report.layout.report.is_some() {
+            report::definition(
+                book.class,
+                report,
+                &data,
+                maps,
+                links.cache_id,
+                notes.as_ref(),
+                &formats,
+            )?
+        } else {
+            table::definition(book.class, report, &data, maps, links.cache_id)?
+        };
+        out.set(&links.table, body)?;
+    }
     Ok(())
 }
 
@@ -152,6 +276,10 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
         return saved == *report;
     };
     let layout = &mut saved.layout;
+    // A table may have grown since the last refresh. The file has only its name.
+    if layout.source_name.is_some() && layout.source_name == report.layout.source_name {
+        layout.source = report.layout.source;
+    }
     // Texts without a cell in this state of the report cannot be read back.
     if layout.report.as_ref().map(|r| r.values_row) != Some(texts.values_row) {
         return false;
@@ -174,6 +302,15 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
                 return false;
             }
             saved.order.clone_from(&expected.order);
+            // The file gives every group of items a name. The layout may leave it to the writer.
+            let items = matches!(expected.group, Some(PivotGroup::Items(_)));
+            if items && expected.texts.is_none() {
+                saved.texts = None;
+            }
+            let closed = |field: &PivotField| field.closed.iter().cloned().collect::<BTreeSet<_>>();
+            if closed(saved) == closed(expected) {
+                saved.closed.clone_from(&expected.closed);
+            }
             // The selected items are a set. The file lists them in the order of the field.
             let members = |field: &PivotField| {
                 let items = field.include.as_ref()?;
@@ -187,25 +324,29 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
     saved == *report
 }
 
-// Verify actual worksheet relationships and typed contents together after the last change on a sheet.
+// Verify actual worksheet relationships and typed contents together after the last change of a pivot part.
 fn verify(
     out: &Parts,
-    sheet: &str,
     after: &Model,
-    written: &[(PartsRef, &PivotTable)],
+    written: &[(&str, PartsRef, &PivotTable)],
     system: DateSystem,
 ) -> Result<()> {
     let staged = Opc::open(out)?;
-    let paths = pivot::list(&staged, sheet)?;
+    let mut paths = BTreeMap::new();
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut reader = Reader {
         book: &staged,
         system,
         remaining: &mut remaining,
+        complete: true,
+        formats: Formats::read(&staged, system)?,
         caches: BTreeMap::new(),
     };
-    for (links, report) in written {
-        if !paths.contains(links) {
+    for (sheet, links, report) in written {
+        if !paths.contains_key(sheet) {
+            paths.insert(sheet, pivot::list(&staged, sheet)?);
+        }
+        if !paths[sheet].contains(links) {
             return Err(Error::Unrepresentable);
         }
         let doc = xml::parse(staged.xml(&links.table)?)?;
@@ -241,10 +382,9 @@ pub(in crate::sheet) fn write(
         return Err(Error::Unrepresentable);
     }
     let paths: BTreeMap<_, _> = original.into_iter().zip(paths).collect();
-    for (id, sheet) in current.into_iter().zip(targets) {
-        if !changed(before, after, id) {
-            continue;
-        }
+    let mut jobs = Vec::new();
+    let mut removed = Vec::new();
+    for (id, sheet) in current.into_iter().zip(&targets) {
         let old = all(before, id);
         let new = all(after, id);
         let mut existing = BTreeMap::new();
@@ -258,46 +398,45 @@ pub(in crate::sheet) fn write(
                 }
             }
         }
-        for item in old {
-            if !new.iter().any(|p| p.layout.anchor == item.layout.anchor) {
-                let links = existing
-                    .remove(&item.layout.anchor)
-                    .ok_or(Error::Unrepresentable)?;
-                pivot::remove(book, out, &sheet, &links.table)?;
-            }
+        // A report that moved has its name, a renamed one its place.
+        let named = |name: &str| old.iter().find(|p| p.layout.name == name);
+        let mut kept = Vec::new();
+        for report in new {
+            let previous = named(&report.layout.name).or_else(|| {
+                old.iter().find(|p| {
+                    p.layout.anchor == report.layout.anchor
+                        && !new.iter().any(|n| n.layout.name == p.layout.name)
+                })
+            });
+            let parts = previous
+                .map(|p| {
+                    let anchor = p.layout.anchor;
+                    kept.push(anchor);
+                    existing.get(&anchor).cloned().ok_or(Error::Unrepresentable)
+                })
+                .transpose()?;
+            let source = report.layout.source.table;
+            let title = |model: &Model| model.sheet(source).map(|sheet| sheet.name.clone());
+            jobs.push(Job {
+                sheet,
+                report,
+                old: parts,
+                changed: previous != Some(report) || title(before) != title(after),
+            });
         }
-        let mut written = Vec::new();
-        for item in new {
-            let anchor = item.layout.anchor;
-            let source = item.layout.source.table;
-            let previous = old.iter().find(|p| p.layout.anchor == anchor);
-            if previous == Some(item)
-                && before.sheet(source).map(|s| &s.name) == after.sheet(source).map(|s| &s.name)
-            {
+        for report in old {
+            if kept.contains(&report.layout.anchor) {
                 continue;
             }
-            let mut origin = None;
-            let links = if previous.is_some() {
-                let parts = existing.remove(&anchor).ok_or(Error::Unrepresentable)?;
-                origin = Some(parts.clone());
-                if parts.records.is_none() || shared(book, &parts)? {
-                    pivot::remove(book, out, &sheet, &parts.table)?;
-                    pivot::attach(book, out, &sheet)?
-                } else {
-                    parts
-                }
-            } else {
-                if existing.contains_key(&anchor) {
-                    return Err(Error::Unrepresentable);
-                }
-                pivot::attach(book, out, &sheet)?
-            };
-            store(book, after, item, &links, origin.as_ref(), system, out)?;
-            written.push((links, item));
+            let links = existing
+                .get(&report.layout.anchor)
+                .ok_or(Error::Unrepresentable)?;
+            pivot::remove(book, out, sheet, &links.table)?;
+            removed.push(links.definition.clone());
         }
-        verify(out, &sheet, after, &written, system)?;
     }
-    Ok(())
+    let written = place(book, after, &jobs, &removed, system, out)?;
+    verify(out, after, &written, system)
 }
 
 /// Add fresh OPC relationships only after source and destination names have been materialized.
@@ -321,22 +460,21 @@ pub(in crate::sheet) fn convert(model: &Model, parts: &mut Parts) -> Result<()> 
         }
     }
     let system = date_system(&book)?;
-    for (&id, path) in model.order().iter().zip(paths) {
+    let mut jobs = Vec::new();
+    for (&id, path) in model.order().iter().zip(&paths) {
         let reports = all(model, id);
-        if reports.is_empty() {
-            continue;
-        }
-        if !pivot::list(&book, &path)?.is_empty() {
+        if !reports.is_empty() && !pivot::list(&book, path)?.is_empty() {
             return Err(Error::Unrepresentable);
         }
-        let mut written = Vec::new();
-        for report in reports {
-            let links = pivot::attach(&book, &mut out, &path)?;
-            store(&book, model, report, &links, None, system, &mut out)?;
-            written.push((links, report));
-        }
-        verify(&out, &path, model, &written, system)?;
+        jobs.extend(reports.iter().map(|report| Job {
+            sheet: path,
+            report,
+            old: None,
+            changed: true,
+        }));
     }
+    let written = place(&book, model, &jobs, &[], system, &mut out)?;
+    verify(&out, model, &written, system)?;
     out.check_size()?;
     *parts = out;
     Ok(())

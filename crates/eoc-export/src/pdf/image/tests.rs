@@ -75,13 +75,17 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
 }
 
 fn encode(snapshot: &Snapshot, page: &OutputPage) -> Result<Vec<u8>> {
-    super::super::encode(
-        snapshot,
-        &Fonts::default(),
-        &[page],
-        &PdfOptions::default(),
-        &mut || false,
-    )
+    super::super::tracked(|uses| {
+        super::super::encode(
+            snapshot,
+            &Fonts::default(),
+            &[page],
+            &PdfOptions::default(),
+            uses,
+            &mut || false,
+        )
+    })
+    .1
     .map(|file| file.bytes)
 }
 

@@ -443,8 +443,8 @@ fn round_trip(case: &Case, package: &Package, document: &Document) {
     }
 }
 
-/// No other format stores a repeated sheet name. ODF has no sparklines, and before ODF 1.4 no error
-/// value without a formula.
+/// No other format stores a repeated sheet name, and no conversion carries sparklines. ODF before
+/// 1.4 has no error value without a formula.
 fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
     let model = snapshot.model();
     let old = matches!(format, FileFormat::Ods(OdfVersion::V1_2 | OdfVersion::V1_3));
@@ -454,17 +454,16 @@ fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
     if model.order().iter().any(|&id| model.sheet(id).is_none()) {
         return true;
     }
-    matches!(format, FileFormat::Ods(_))
-        && model.order().iter().any(|&id| match model.object(id) {
-            Ok(Object::Table(table)) => {
-                !table.annotations().sparklines.is_empty()
-                    || old
-                        && table.cells().any(|((row, column), _)| {
-                            matches!(table.value(row, column), CellValue::Error(_))
-                        })
-            }
-            _ => false,
-        })
+    model.order().iter().any(|&id| match model.object(id) {
+        Ok(Object::Table(table)) => {
+            !table.annotations().sparklines.is_empty()
+                || old
+                    && table.cells().any(|((row, column), _)| {
+                        matches!(table.value(row, column), CellValue::Error(_))
+                    })
+        }
+        _ => false,
+    })
 }
 
 fn convert(case: &Case, package: &Package, document: &Document) {
@@ -1253,11 +1252,14 @@ fn locale(case: &Case) -> Verdict {
     let locale = eoc::model::format::Locale::from_tag(&text).map(|locale| format!("{locale:?}"));
     let language = eoc::doc::SpellingLanguage::from_tag(&text).map(|found| found.tag().to_owned());
     let name = eoc::model::valid_sheet_name(&text);
+    // 15 March 2023, as the labels of a pivot group could write it.
+    let system = eoc::table::format::DateSystem::Excel1900;
+    let pattern = eoc::table::pivot::date_pattern(&[(45_000., &text)], system);
     if let Some(tag) = &language {
         assert!(tag.eq_ignore_ascii_case(&text));
     }
     Ok(digest(
-        format!("{link:?} {locale:?} {language:?} {name}").as_bytes(),
+        format!("{link:?} {locale:?} {language:?} {name} {pattern:?}").as_bytes(),
     ))
 }
 
@@ -1274,6 +1276,9 @@ fn locale_case(rng: &mut Rng) -> Case {
         "Sheet1",
         "a'b",
         "[x]",
+        "3/15/2023",
+        "15.03.23",
+        "2023-03-15",
     ]);
     Case::valid(value.as_bytes().to_vec(), vec![])
 }

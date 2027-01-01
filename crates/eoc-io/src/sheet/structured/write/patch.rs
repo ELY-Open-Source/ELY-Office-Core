@@ -1,4 +1,5 @@
 use super::*;
+use crate::sheet::pivot::revision;
 
 // Values have already been encoded for their particular OOXML attribute type.
 pub(super) fn attribute(node: Node<'_, '_>, key: &str, value: Option<String>, edits: &mut Edits) {
@@ -35,9 +36,29 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
             "totalsRowCount",
             "totalsRowShown",
             "tableType",
+            "headerRowDxfId",
+            "dataDxfId",
+            "totalsRowDxfId",
+            "headerRowBorderDxfId",
+            "tableBorderDxfId",
+            "totalsRowBorderDxfId",
+            "headerRowCellStyle",
+            "dataCellStyle",
+            "totalsRowCellStyle",
         ],
         "tableColumns" => &["count"],
-        "tableColumn" => &["id", "name", "totalsRowFunction", "totalsRowLabel"],
+        "tableColumn" => &[
+            "id",
+            "name",
+            "totalsRowFunction",
+            "totalsRowLabel",
+            "headerRowDxfId",
+            "dataDxfId",
+            "totalsRowDxfId",
+            "headerRowCellStyle",
+            "dataCellStyle",
+            "totalsRowCellStyle",
+        ],
         "calculatedColumnFormula" | "totalsRowFormula" => &["array"],
         "tableStyleInfo" => &[
             "name",
@@ -54,8 +75,10 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
         "customFilter" => &["operator", "val"],
         _ => return false,
     };
-    node.attributes()
-        .all(|a| xml::is_space(&a) || a.namespace().is_none() && attrs.contains(&a.name()))
+    node.attributes().all(|a| {
+        let own = a.namespace().is_none() && attrs.contains(&a.name());
+        own || xml::is_space(&a) || revision(a)
+    })
 }
 
 pub(super) fn removable(node: Node<'_, '_>) -> bool {
@@ -159,6 +182,13 @@ fn columns(
         .iter()
         .map(|c| (c.id, c))
         .collect::<BTreeMap<_, _>>();
+    // A query and an XML map list the columns in parts of their own.
+    let external = node
+        .attribute("tableType")
+        .is_some_and(|kind| kind != "worksheet");
+    if external && previous.keys().ne(current.keys()) {
+        return Err(Error::Unrepresentable);
+    }
     if previous.len() != current.len() {
         attribute(list, "count", Some(current.len().to_string()), edits);
     }

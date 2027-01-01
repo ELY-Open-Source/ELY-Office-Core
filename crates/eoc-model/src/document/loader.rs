@@ -107,7 +107,11 @@ impl Model {
         }
         let mut next = table.drawings().to_vec();
         for (own, full) in next.iter_mut().zip(complete) {
-            let waits = own.graphic == SheetGraphic::Unsupported;
+            // Until then a newer chart shows the note for older programs.
+            let waits = matches!(
+                own.graphic,
+                SheetGraphic::Unsupported | SheetGraphic::Shapes { .. }
+            );
             if own.untracked && own.name == full.name && (waits || own.graphic == full.graphic) {
                 own.graphic.clone_from(&full.graphic);
                 own.theme.clone_from(&full.theme);

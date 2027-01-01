@@ -343,6 +343,27 @@ fn mappings_and_ranges_are_explicit_and_pdfs_share_the_preview_options() -> Resu
         job.pdfs(RecordSelection::All, &mut fonts, &options, &mut || true),
         Err(MergeError::Cancelled)
     ));
+    // OS/2.fsType 2 forbids embedding. Every record is still written and names the replacement.
+    let mut data = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf").to_vec();
+    let record = data.windows(4).position(|tag| tag == b"OS/2").unwrap();
+    let at = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+    data[at + 8..at + 10].copy_from_slice(&2u16.to_be_bytes());
+    let locked = fonts.add_embedded_as("Locked", data.into()).unwrap()[0];
+    let mut options = options;
+    options.default_style.families = vec!["Locked".into()];
+    let pdfs = job
+        .pdfs(RecordSelection::All, &mut fonts, &options, &mut || false)
+        .unwrap();
+    assert_eq!(pdfs.len(), 3);
+    for file in &pdfs {
+        assert!(file.bytes.starts_with(b"%PDF-"));
+        let [replaced] = &file.embedding.replaced[..] else {
+            panic!("{:?}", file.embedding);
+        };
+        assert_eq!((replaced.font, &replaced.pages[..]), (locked, &[1][..]));
+        assert_eq!(replaced.requested, ["Locked"]);
+        assert_eq!(replaced.replacements.len(), 1);
+    }
     Ok(())
 }
 

@@ -1,5 +1,7 @@
 #[path = "tagged/cells.rs"]
 mod cells;
+#[path = "tagged/embedding.rs"]
+mod embedding;
 #[path = "tagged/reader.rs"]
 mod reader;
 #[path = "tagged/sheets.rs"]
@@ -383,6 +385,20 @@ pub fn restricted() -> Arc<[u8]> {
     let at = find(&data, b"head") + 18;
     let units = u16::from_be_bytes([data[at], data[at + 1]]);
     data[at..at + 2].copy_from_slice(&(units / 5 * 4).to_be_bytes());
+    // Its own family name, so that a request for the free font never gets this one.
+    let wide = |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+    let names = [
+        (wide("EOC-Latn"), wide("EOC-Lock")),
+        (b"EOC-Latn".to_vec(), b"EOC-Lock".to_vec()),
+    ];
+    let mut renamed = 0;
+    for (old, new) in names {
+        while let Some(at) = data.windows(old.len()).position(|part| part == old) {
+            data[at..at + new.len()].copy_from_slice(&new);
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0);
     data.into()
 }
 
@@ -414,6 +430,8 @@ fn a_font_that_forbids_embedding_is_refused_or_replaced_with_a_layout_report() {
     assert_eq!(report.replaced[0].pages, [1]);
     assert_eq!((report.original_pages, report.pages), (1, 1));
     assert_eq!(report.changed, [1]);
+    assert_eq!(report.rebroken, [1]);
+    assert_eq!(report.replaced[0].replacements.len(), 1);
     assert!(output.preview()[0].lines.len() < before);
     let job = output.select(&PageSelection::default()).unwrap();
     let file = File::open(job.pdf(&mut || false).unwrap());

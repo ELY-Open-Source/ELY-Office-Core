@@ -478,13 +478,13 @@ def verify(archive):
                 printed[example] = read(program, files / sample, output, *more)
                 reopen(output, texts[example])
             program = compile_c(folder, folder / "examples/c/worker.c", headers, linked, clients, env)
-            printed["worker"] = read(program, worker)
+            printed["worker"] = read(program, worker, clients / f"{linked}-kept")
             tests = ROOT / "crates/eoc-ffi/tests/c"
             for frozen in SPEC["versions"]["c_abi_frozen"]:
                 header = tests / f"v{frozen.replace('.', '_')}"
                 printed[frozen] = read(compile_c(folder, tests / "old_client.c", [header], linked, clients, env))
             if printed != {"document": "changed 1\n", "workbook": "C2 =A2*B2 50\n", "presentation": "shapes 2 hit 1\n",
-                           "worker": "atoms 1 first\n", **dict.fromkeys(SPEC["versions"]["c_abi_frozen"], "done\n")}:
+                           "worker": "revision 1 objects 2\n", **dict.fromkeys(SPEC["versions"]["c_abi_frozen"], "done\n")}:
                 raise ValueError((linked, printed))
         rust = {key: value for key, value in os.environ.items() if not FOREIGN.match(key)}
         messages = read("cargo", "build", "--frozen", "-p", "eoc", "--examples", "--message-format=json-render-diagnostics",

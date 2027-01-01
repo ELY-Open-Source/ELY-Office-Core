@@ -1,6 +1,8 @@
 //! Worksheet-owned PivotTable layouts and typed source records.
 mod cache;
 mod form;
+mod limit;
+mod show;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -9,6 +11,8 @@ use super::{Table, TableError};
 use crate::{CellAddress, CellRange, Model, ModelError, Object, ObjectId};
 pub use cache::{PivotCache, PivotItem};
 pub use form::{PivotForm, PivotReport, PivotSort};
+pub use limit::{PivotLimit, PivotRule, PivotSortKey, PivotTest, PivotTop};
+pub use show::{PivotBase, PivotFieldKey, PivotMeasure, PivotShow};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PivotFunction {
@@ -31,6 +35,25 @@ pub enum PivotPeriod {
     Quarter,
     Month,
     Day,
+    Hour,
+    Minute,
+    Second,
+}
+
+/// What a file adds to a group of numbers or dates: its name, its limits and the language of its labels.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PivotTexts {
+    /// The field that holds the group. None when the group takes the place of the source field itself.
+    pub name: Option<String>,
+    /// Limits set by hand. The others follow the values.
+    pub first: Option<PivotItem>,
+    pub last: Option<PivotItem>,
+    /// Days in one group of days.
+    pub days: u32,
+    /// Labels by position, such as the names of the months.
+    pub words: Vec<String>,
+    /// How labels write a day, in the letters y, m and d.
+    pub pattern: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -97,13 +120,21 @@ pub struct PivotField {
     pub field: u32,
     pub subtotal: bool,
     pub group: Option<PivotGroup>,
-    /// Selected raw items. None includes all current and future values.
+    /// With these the keys of the group are its labels as texts.
+    pub texts: Option<PivotTexts>,
+    /// Selected raw items, or the selected labels of a `labelled` group. None includes all current and future values.
     pub include: Option<Vec<PivotItem>>,
+    /// Keys shown as one line each, without the fields inside them. Needs a layout with a `report`.
+    pub closed: Vec<PivotItem>,
     pub sort: PivotSort,
+    /// Sorts by totals instead of labels. Needs a layout with a `report`.
+    pub by: Option<PivotSortKey>,
     /// Displayed keys in stored order. Empty when the sort alone decides.
     pub order: Vec<PivotItem>,
     /// Applies to row fields of a layout with a `report`.
     pub form: PivotForm,
+    /// The number format of the labels. None leaves the cells as they are. Applies with a `report`.
+    pub format: Option<String>,
     /// A heading row carries the subtotal of its item.
     pub subtotal_top: bool,
 }
@@ -114,20 +145,32 @@ impl PivotField {
             field,
             subtotal: false,
             group: None,
+            texts: None,
             include: None,
+            closed: Vec::new(),
             sort: PivotSort::default(),
+            by: None,
             order: Vec::new(),
             form: PivotForm::default(),
+            format: None,
             subtotal_top: true,
         }
     }
-}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PivotMeasure {
-    pub field: u32,
-    pub function: PivotFunction,
-    pub caption: String,
+    /// The name of the group, when it is a field of its own beside its source field.
+    pub fn name(&self) -> Option<&str> {
+        self.texts.as_ref()?.name.as_deref()
+    }
+
+    /// What headings call this field.
+    pub fn title<'a>(&'a self, names: &'a [String]) -> &'a str {
+        self.name().unwrap_or(&names[self.field as usize])
+    }
+
+    /// Whether the keys are the labels of a group of numbers or dates, in the order of their limits.
+    pub fn labelled(&self) -> bool {
+        self.texts.is_some() && !matches!(self.group, Some(PivotGroup::Items(_)))
+    }
 }
 
 /// Keeps the records whose date lies on one of these whole days, both ends included.
@@ -157,6 +200,8 @@ pub enum PivotAxis {
 pub struct PivotLayout {
     pub name: String,
     pub source: CellRange,
+    /// The table or defined name that a refresh takes the source from. `source` is the range it had last.
+    pub source_name: Option<String>,
     pub anchor: CellAddress,
     pub rows: Vec<PivotField>,
     pub columns: Vec<PivotField>,
@@ -165,6 +210,8 @@ pub struct PivotLayout {
     pub filters: Vec<PivotField>,
     /// Each field is also on an axis or in `filters`.
     pub dates: Vec<PivotDates>,
+    /// Rules for fields in the rows or columns. Needs a layout with a `report`.
+    pub limits: Vec<PivotLimit>,
     pub values: Vec<PivotMeasure>,
     pub row_grand_totals: bool,
     pub column_grand_totals: bool,
@@ -182,12 +229,14 @@ impl PivotLayout {
         Self {
             name: name.into(),
             source,
+            source_name: None,
             anchor,
             rows: Vec::new(),
             columns: Vec::new(),
             pages: Vec::new(),
             filters: Vec::new(),
             dates: Vec::new(),
+            limits: Vec::new(),
             values: Vec::new(),
             row_grand_totals: true,
             column_grand_totals: true,
@@ -250,6 +299,27 @@ impl PivotLayout {
         }
         let value = self.values.remove(from);
         self.values.insert(to, value);
+        // Filters and sort keys name a value by its place.
+        let moved = |place: &mut u32| {
+            let old = *place as usize;
+            *place = if old == from {
+                to
+            } else {
+                old - usize::from(from < old && old <= to) + usize::from(to <= old && old < from)
+            } as u32;
+        };
+        for limit in &mut self.limits {
+            match &mut limit.rule {
+                PivotRule::Values { measure, .. } | PivotRule::Top { measure, .. } => {
+                    moved(measure);
+                }
+                _ => {}
+            }
+        }
+        let fields = self.rows.iter_mut().chain(&mut self.columns);
+        for by in fields.filter_map(|field| field.by.as_mut()) {
+            moved(&mut by.measure);
+        }
         Ok(())
     }
 
@@ -276,9 +346,16 @@ impl PivotLayout {
             return Err(TableError::ResourceLimit);
         }
         let mut fields = HashSet::new();
+        let mut entries = HashSet::new();
         for field in self.placed() {
+            fields.insert(field.field);
+            // One source field can appear once by itself and once for each named group made from it.
+            let name = field.name();
             if field.field >= source.column_count
-                || !fields.insert(field.field)
+                || !entries.insert((field.field, name.map(str::to_lowercase)))
+                || name.is_some_and(|name| !valid_label(name))
+                || field.texts.is_some() && field.group.is_none()
+                || self.report.is_none() && !field.closed.is_empty()
                 || field.include.as_ref().is_some_and(|values| {
                     let mut unique = HashSet::new();
                     values.iter().any(|value| !unique.insert(value))
@@ -300,9 +377,38 @@ impl PivotLayout {
             }
         }
         let mut names = HashSet::new();
+        let shown: Vec<_> = self
+            .rows
+            .iter()
+            .chain(&self.columns)
+            .map(|field| (field.field, field.name()))
+            .collect();
+        let keyed = |key: &PivotFieldKey| shown.contains(&(key.field, key.name.as_deref()));
+        let sorted = self.placed().filter_map(|field| field.by.as_ref());
+        for by in sorted {
+            if self.report.is_none()
+                || by.measure as usize >= self.values.len()
+                || !by.line.iter().all(|(key, _)| keyed(key))
+            {
+                return Err(TableError::InvalidLayout);
+            }
+        }
+        for limit in &self.limits {
+            if self.report.is_none() || !keyed(&limit.field) || !limit.rule.valid(self.values.len())
+            {
+                return Err(TableError::InvalidLayout);
+            }
+        }
         for value in &self.values {
+            // A base field lies in the rows or in the columns.
+            if let Some(key) = value.show.as_ref().and_then(PivotShow::base)
+                && !shown.contains(&(key.field, key.name.as_deref()))
+            {
+                return Err(TableError::InvalidLayout);
+            }
             if value.field >= source.column_count
                 || !valid_label(&value.caption)
+                || self.report.is_none() && value.show.is_some()
                 || !names.insert(value.caption.to_lowercase())
             {
                 return Err(TableError::InvalidLayout);

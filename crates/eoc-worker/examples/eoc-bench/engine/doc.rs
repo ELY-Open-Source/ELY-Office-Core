@@ -354,12 +354,17 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
             result.facts.insert("field_text".into(), json!(text));
             Ok(result)
         }
-        ExportPdf | ExportImage | PrintLayout => {
+        ExportPdf => {
+            let snapshot = open.snapshot(session)?;
+            let options = open.options.clone();
+            portable(&snapshot, &open.fonts, Content::Document { options }, job)
+        }
+        ExportImage | PrintLayout => {
             let snapshot = open.snapshot(session)?;
             let output =
                 DocumentOutput::new(&snapshot, &mut open.fonts, &open.options).map_err(code)?;
             if job.operation != PrintLayout {
-                return export(
+                return picture(
                     PageSet::document(&output, &exported(job)).map_err(code)?,
                     job,
                 );

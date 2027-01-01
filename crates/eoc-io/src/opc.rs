@@ -370,6 +370,26 @@ impl<'a> Opc<'a> {
             })
     }
 
+    /// Like `related`, for a relationship type outside the standard.
+    pub(crate) fn linked(&self, from: &str, id: &str, kind: &str) -> Result<String> {
+        let rel = self
+            .links
+            .get(from)
+            .and_then(|links| links.get(id))
+            .filter(|r| r.kind == kind)
+            .ok_or(Error::InvalidPackage)?;
+        rel.internal(from, self.parts)
+    }
+
+    /// The text of the first part that is linked with a type outside the standard.
+    pub(crate) fn extra(&self, from: &str, kind: &str) -> Result<Option<&'a str>> {
+        let mut links = self.links.get(from).into_iter().flat_map(|l| l.values());
+        links
+            .find(|link| link.kind == kind)
+            .map(|link| self.xml(&link.internal(from, self.parts)?))
+            .transpose()
+    }
+
     pub(crate) fn related(&self, from: &str, id: &str, kind: &str) -> Result<String> {
         let rel = self
             .links

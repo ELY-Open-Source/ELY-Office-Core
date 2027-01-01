@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use eoc::model::{CellAddress, CellRange, CellValue, DiagnosticKind, ObjectId, Snapshot};
-use eoc::table::{edit, pivot, workbook};
+use eoc::model::{
+    CalculatedValue, CellAddress, CellRange, CellValue, DiagnosticKind, ObjectId, Snapshot,
+};
+use eoc::table::{edit, pivot, structured, workbook};
 use eoc::{SaveTarget, Session};
 use zip::ZipArchive;
 
@@ -14,44 +16,15 @@ const KEPT: &[&str] = &[
     "calculated_field",
     "calculated_item",
     "captions",
-    "collapsed",
     "empty_as_zero",
     "empty_items",
-    "filter_bottom_percent",
-    "filter_date_between",
-    "filter_label_between",
-    "filter_label_contains",
-    "filter_top3",
-    "filter_top_sum",
-    "filter_value_between",
     "form_compact_repeat",
     "form_outline_repeat",
     "form_tabular_repeat",
-    "group_days",
-    "group_items",
-    "group_months",
-    "group_numbers",
-    "group_numbers_auto",
-    "group_quarters",
-    "group_years",
-    "group_years_quarters_months",
-    "number_formats",
+    "format_cell",
+    "format_column",
+    "grow_blank_date",
     "page_over",
-    "show_difference",
-    "show_index",
-    "show_percent_column",
-    "show_percent_difference",
-    "show_percent_of",
-    "show_percent_parent",
-    "show_percent_parent_column",
-    "show_percent_parent_row",
-    "show_percent_row",
-    "show_percent_running",
-    "show_percent_total",
-    "show_rank_down",
-    "show_rank_up",
-    "show_running",
-    "sort_by_value",
     "subtotal_functions",
     "values_rows",
 ];
@@ -79,6 +52,15 @@ fn cells(snapshot: &Snapshot) -> Cells {
         .cells()
         .map(|(at, _)| (at, sheet.value(at.0, at.1)))
         .filter(|(_, value)| *value != CellValue::Blank)
+        .collect()
+}
+
+/// The number formats of the cells around the reports.
+fn formats(snapshot: &Snapshot) -> BTreeMap<(u32, u32), String> {
+    let sheet = workbook::table(snapshot.model(), report(snapshot)).unwrap();
+    (0..90)
+        .flat_map(|row| (0..30).map(move |column| (row, column)))
+        .filter_map(|at| Some((at, sheet.number_format(at.0, at.1)?.to_owned())))
         .collect()
 }
 
@@ -130,6 +112,9 @@ fn check(path: &Path) -> Result<(), String> {
             found[..found.len().min(3)].join("; ")
         ));
     }
+    if formats(&first) != formats(&start) {
+        return Err("number formats".into());
+    }
     let sheet = workbook::table(first.model(), table).unwrap();
     if sheet.pivots()[0].output != output {
         return Err(format!("range {:?}", sheet.pivots()[0].output));
@@ -139,6 +124,15 @@ fn check(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("save {e:?}"))?;
     if let Ok(dir) = std::env::var("EOC_KEEP") {
         std::fs::write(Path::new(&dir).join(path.file_name().unwrap()), &saved).unwrap();
+    }
+    let caches = |bytes: &[u8]| {
+        let found = parts(bytes, |name| {
+            name.starts_with("xl/pivotCache/pivotCacheDefinition")
+        });
+        found.len()
+    };
+    if caches(&saved) != caches(&data) {
+        return Err(format!("{} cache parts", caches(&saved)));
     }
     let mut other = Session::default();
     let id = other
@@ -259,5 +253,311 @@ fn a_workbook_can_be_edited_beside_every_report_whether_it_is_understood_or_not(
         files.len(),
         wrong.len()
     );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same edit of the source and the same refresh, done by Excel in one file and by EOC in the other.
+#[test]
+fn groups_follow_a_growing_source_as_in_excel() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let number = CellValue::Number;
+    let text = |s: &str| CellValue::Text(s.into());
+    let cases = [
+        (
+            "source_table",
+            vec![
+                ((12, 0), text("Centre")),
+                ((12, 1), text("Pen")),
+                ((12, 2), number(14.)),
+            ],
+        ),
+        (
+            "source_name",
+            vec![
+                ((13, 0), text("North")),
+                ((13, 1), text("Pen")),
+                ((13, 2), number(14.)),
+            ],
+        ),
+        (
+            "source_columns",
+            vec![
+                ((13, 0), text("North")),
+                ((13, 1), text("Pen")),
+                ((13, 2), number(14.)),
+            ],
+        ),
+        (
+            "source_long",
+            vec![((24, 4), number(1.)), ((19, 2), number(5.))],
+        ),
+        ("closed_field_new", vec![((1, 0), text("Centre"))]),
+        ("closed_each_new", vec![((1, 0), text("Centre"))]),
+        ("closed_one_new", vec![((1, 0), text("Centre"))]),
+        (
+            "source_shared",
+            vec![((1, 0), text("Centre")), ((2, 2), number(100.))],
+        ),
+        ("format_grow", vec![((1, 0), text("Centre"))]),
+        (
+            "format_shrink",
+            vec![
+                ((2, 0), text("East")),
+                ((6, 0), text("East")),
+                ((10, 0), text("East")),
+            ],
+        ),
+        ("format_two", vec![((1, 0), text("Centre"))]),
+        ("format_source", vec![((1, 0), text("Centre"))]),
+        ("format_dates", vec![((1, 2), number(45_100.))]),
+        ("format_dates_own", vec![((1, 2), number(45_100.))]),
+        ("format_dates_column", vec![((1, 2), number(45_100.))]),
+        ("format_dates_inner", vec![((1, 2), number(45_100.))]),
+        ("format_dates_total", vec![((1, 2), number(45_100.))]),
+        ("format_dates_page", vec![((1, 0), text("Centre"))]),
+        (
+            "limit_top_outer",
+            vec![((1, 4), number(40.)), ((2, 4), number(1.))],
+        ),
+        (
+            "limit_value_above",
+            vec![((1, 4), number(40.)), ((2, 4), number(1.))],
+        ),
+        ("limit_label_not", vec![((1, 0), text("Centre"))]),
+        (
+            "sorted_inner",
+            vec![((1, 4), number(40.)), ((2, 4), number(1.))],
+        ),
+        (
+            "sorted_outer",
+            vec![((1, 4), number(40.)), ((2, 4), number(1.))],
+        ),
+        (
+            "sorted_empty",
+            vec![((1, 4), text("x")), ((9, 4), number(-5.))],
+        ),
+        ("source_shared_group", vec![((2, 2), number(30.))]),
+        ("source_renamed", vec![((2, 2), number(100.))]),
+        ("source_unlisted", vec![((2, 2), number(100.))]),
+        (
+            "grow_months",
+            vec![((1, 3), number(46_400.)), ((2, 3), number(44_000.5))],
+        ),
+        (
+            "grow_days",
+            vec![((1, 3), number(45_940.)), ((2, 3), number(44_990.))],
+        ),
+        ("grow_fixed", vec![((1, 3), number(46_400.))]),
+        (
+            "grow_numbers",
+            vec![((1, 4), number(30.)), ((2, 4), number(-3.))],
+        ),
+        (
+            "grow_numbers_fixed",
+            vec![((1, 4), number(30.)), ((2, 4), number(-3.))],
+        ),
+        (
+            "grow_numbers_fraction",
+            vec![((1, 5), number(20.25)), ((2, 5), number(10.))],
+        ),
+        (
+            "select_numbers",
+            vec![
+                ((1, 4), number(30.)),
+                ((2, 4), number(6.)),
+                ((3, 4), number(10.)),
+            ],
+        ),
+        (
+            "select_months",
+            vec![
+                ((1, 3), number(45_148.)),
+                ((2, 3), number(45_035.)),
+                ((3, 3), number(45_070.5)),
+            ],
+        ),
+        (
+            "select_years",
+            vec![
+                ((1, 3), number(46_400.)),
+                ((2, 3), number(44_500.)),
+                ((3, 3), number(45_400.5)),
+            ],
+        ),
+        (
+            "select_page",
+            vec![((1, 3), number(45_148.)), ((2, 3), number(45_070.5))],
+        ),
+        (
+            "select_pages",
+            vec![
+                ((1, 3), number(45_148.)),
+                ((2, 3), number(45_070.5)),
+                ((3, 3), number(45_010.)),
+            ],
+        ),
+        (
+            "grow_items",
+            vec![((1, 0), CellValue::Text("Centre".into()))],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, edits) in cases {
+        let check = || -> Result<(), String> {
+            let open = |path: PathBuf| std::fs::read(path).unwrap();
+            let mut session = Session::default();
+            let id = session
+                .open_bytes(&open(fixtures.join(format!("{name}.xlsx"))))
+                .map_err(|e| format!("open {e:?}"))?;
+            let after = session.document(id).unwrap().snapshot().unwrap();
+            let excel = cells(&after);
+            let mut session = Session::default();
+            let id = session
+                .open_bytes(&open(fixtures.join(format!("before/{name}.xlsx"))))
+                .map_err(|e| format!("open before {e:?}"))?;
+            let document = session.document(id).unwrap();
+            let start = document.snapshot().unwrap();
+            let data = start.model().sheet_by_name("Data").unwrap();
+            let edited = document
+                .edit(start.version(), |tx| {
+                    match name {
+                        // A row inside the table makes it longer, as a row typed below it does in Excel.
+                        "source_table" => {
+                            edit::resize(tx, data, edit::Axis::Rows, 12, 1, edit::Resize::Insert)?;
+                        }
+                        "source_name" => {
+                            let mut lines = tx.model().defined_name(None, "Lines").unwrap().clone();
+                            lines.formula = "=Data!$A$1:$C$14".into();
+                            tx.set_defined_name(lines)?;
+                        }
+                        "source_renamed" | "source_unlisted" => {
+                            let sheet = workbook::table(tx.model(), data)?;
+                            let id = sheet.structured_tables()[0].id;
+                            if name == "source_renamed" {
+                                structured::rename(tx, data, id, "Orders")?;
+                            } else {
+                                structured::remove(tx, data, id)?;
+                            }
+                        }
+                        _ => {}
+                    }
+                    edits.iter().try_for_each(|((row, column), value)| {
+                        let at = CellAddress {
+                            table: data,
+                            row: *row,
+                            column: *column,
+                        };
+                        edit::set_value(tx, at, value.clone())
+                    })
+                })
+                .map_err(|e| format!("edit {e:?}"))?;
+            let sheet = workbook::table(edited.model(), report(&edited)).unwrap();
+            let anchor = sheet.pivots().first().ok_or("kept")?.layout.anchor;
+            let fresh =
+                pivot::refresh(document, &edited, anchor).map_err(|e| format!("refresh {e:?}"))?;
+            let found = differences(&excel, &cells(&fresh));
+            if !found.is_empty() {
+                return Err(format!(
+                    "{} cells: {}",
+                    found.len(),
+                    found[..found.len().min(4)].join("; ")
+                ));
+            }
+            if formats(&fresh) != formats(&after) {
+                return Err(format!(
+                    "formats {:?}, Excel {:?}",
+                    formats(&fresh),
+                    formats(&after)
+                ));
+            }
+            let saved = session
+                .encode(&fresh, SaveTarget::NewFile)
+                .map_err(|e| format!("save {e:?}"))?;
+            if let Ok(dir) = std::env::var("EOC_KEEP") {
+                std::fs::write(Path::new(&dir).join(format!("after_{name}.xlsx")), &saved).unwrap();
+            }
+            let mut other = Session::default();
+            let id = other
+                .open_bytes(&saved)
+                .map_err(|e| format!("reopen {e:?}"))?;
+            let reopened = other.document(id).unwrap().snapshot().unwrap();
+            let sheet = workbook::table(reopened.model(), report(&reopened)).unwrap();
+            if sheet.pivots().is_empty() || !differences(&excel, &cells(&reopened)).is_empty() {
+                return Err("differs after saving".into());
+            }
+            Ok(())
+        };
+        if let Err(reason) = check() {
+            wrong.push(format!("{name}: {reason}"));
+        }
+    }
+    println!("grown:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Excel closed the items in one file. EOC closes them in the other, saves, and opens them again.
+#[test]
+fn closing_and_opening_items_gives_the_cells_of_excel() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let load = |name: &str| {
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        (session, id)
+    };
+    let cases: [(&str, bool, usize, &[&str]); 8] = [
+        ("closed_compact", true, 0, &["South"]),
+        ("closed_tabular", true, 0, &["South"]),
+        ("closed_bottom", true, 0, &["South"]),
+        ("closed_middle", true, 1, &["Ink"]),
+        ("closed_columns", false, 0, &["Ink"]),
+        ("closed_values", true, 0, &["South"]),
+        ("closed_both", true, 0, &["East", "West"]),
+        ("closed_field", true, 0, &["North", "South", "East", "West"]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, rows, level, items) in cases {
+        let shown =
+            |session: &Session, id| cells(&session.document(id).unwrap().snapshot().unwrap());
+        let (excel, id) = load(&format!("{name}.xlsx"));
+        let closed = shown(&excel, id);
+        let (session, id) = load(&format!("before/{name}.xlsx"));
+        let open = shown(&session, id);
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        let change = |from: &Snapshot, items: &[&str]| {
+            let sheet = workbook::table(from.model(), report(from)).unwrap();
+            let mut layout = sheet.pivots()[0].layout.clone();
+            let axis = if rows {
+                &mut layout.rows
+            } else {
+                &mut layout.columns
+            };
+            axis[level].closed = items
+                .iter()
+                .map(|item| CalculatedValue::Text((*item).into()).try_into().unwrap())
+                .collect();
+            pivot::update(document, from, layout).unwrap()
+        };
+        let mut compare = |step: &str, expected: &Cells, actual: &Cells| {
+            let found = differences(expected, actual);
+            if !found.is_empty() {
+                let first = found[..found.len().min(4)].join("; ");
+                wrong.push(format!("{name} {step}: {} cells: {first}", found.len()));
+            }
+        };
+        let next = change(&start, items);
+        compare("closed", &closed, &cells(&next));
+        let saved = session.encode(&next, SaveTarget::NewFile).unwrap();
+        let mut other = Session::default();
+        let second = other.open_bytes(&saved).unwrap();
+        compare("saved", &closed, &shown(&other, second));
+        let reopened = other.document(second).unwrap().snapshot().unwrap();
+        let sheet = workbook::table(reopened.model(), report(&reopened)).unwrap();
+        let layout = &sheet.pivots()[0].layout;
+        let axis = if rows { &layout.rows } else { &layout.columns };
+        assert_eq!(axis[level].closed.len(), items.len(), "{name}");
+        compare("opened", &open, &cells(&change(&next, &[])));
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

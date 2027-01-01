@@ -4,7 +4,8 @@ use super::{Id, PdfError, Result, Writer, real, unicode};
 use eoc_render::math::MathPath;
 use eoc_text::{Axis, Cluster, FontId, FontIssue, FontIssueKind, Fonts, LayoutError};
 use outline::Bounds;
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::fmt::Write;
 use ttf_parser::{Face, Permissions, Tag};
 
@@ -119,26 +120,90 @@ struct Instance<'a> {
     subsets: Vec<Subset>,
 }
 
-pub(crate) fn permitted_face(fonts: &Fonts, id: FontId) -> Result<Face<'_>> {
+/// The fonts a PDF needs, with the physical pages that show them.
+#[derive(Default)]
+pub(crate) struct FontUses {
+    page: u32,
+    last: Option<FontId>,
+    pub(crate) pages: BTreeMap<FontId, BTreeSet<u32>>,
+    /// Fonts that may not go into the file.
+    pub(crate) denied: BTreeSet<FontId>,
+    /// Characters that no font has, shown as a box.
+    pub(crate) boxes: usize,
+}
+
+impl FontUses {
+    pub(super) fn turn(&mut self, physical: u32) {
+        self.page = physical;
+        self.last = None;
+    }
+
+    fn add(&mut self, id: FontId) {
+        if self.last != Some(id) {
+            self.pages.entry(id).or_default().insert(self.page);
+            self.last = Some(id);
+        }
+    }
+
+    /// Replaces the position of each page in the output by its physical number.
+    pub(crate) fn renumber(&mut self, physical: &[u32]) {
+        for pages in self.pages.values_mut() {
+            *pages = (pages.iter())
+                .filter_map(|&page| physical.get(page as usize - 1).copied())
+                .collect();
+        }
+    }
+}
+
+/// Runs an encoder to its end and refuses the file afterwards, so every font in the way is known.
+pub(crate) fn tracked(
+    encode: impl FnOnce(&RefCell<FontUses>) -> Result<super::PdfFile>,
+) -> (FontUses, Result<super::PdfFile>) {
+    let uses = RefCell::default();
+    let mut result = encode(&uses);
+    let uses = uses.into_inner();
+    if let Some(&font) = uses.denied.first()
+        && !matches!(result, Err(PdfError::Cancelled | PdfError::ResourceLimit))
+    {
+        result = Err(PdfError::EmbeddingDenied(font));
+    }
+    (uses, result)
+}
+
+// OpenType OS/2.fsType. A PDF is opened for reading and printing, which Preview & Print permits.
+// Both Type 3 and formula paths reproduce selected outlines.
+fn may_embed(face: &Face<'_>) -> bool {
+    use Permissions::{Editable, Installable, PreviewAndPrint};
+    matches!(
+        face.permissions(),
+        Some(Installable | Editable | PreviewAndPrint)
+    ) && face.is_outline_embedding_allowed()
+        && face.is_subsetting_allowed()
+}
+
+/// False for a font that may not go into a PDF, or that cannot be read.
+pub(crate) fn embeddable(fonts: &Fonts, id: FontId) -> bool {
+    let Ok(bytes) = fonts.bytes(id) else {
+        return false;
+    };
+    Face::parse(bytes, id.index).is_ok_and(|face| may_embed(&face))
+}
+
+/// Notes a font that may not be embedded and goes on. `tracked` discards the file.
+fn face<'a>(fonts: &'a Fonts, id: FontId, uses: &RefCell<FontUses>) -> Result<Face<'a>> {
     let invalid = |source| PdfError::Font { font: id, source };
     let face = Face::parse(fonts.bytes(id).map_err(invalid)?, id.index)
         .map_err(|_| invalid(LayoutError::InvalidFont))?;
-    // OpenType OS/2.fsType. Both Type 3 and formula paths reproduce selected outlines.
-    if !matches!(
-        face.permissions(),
-        Some(Permissions::Installable | Permissions::Editable)
-    ) || !face.is_outline_embedding_allowed()
-        || !face.is_subsetting_allowed()
-    {
-        return Err(PdfError::EmbeddingDenied(id));
+    if !may_embed(&face) {
+        uses.borrow_mut().denied.insert(id);
     }
     Ok(face)
 }
 
 impl<'a> Instance<'a> {
-    fn new(fonts: &'a Fonts, id: FontId, axes: &[Axis]) -> Result<Self> {
+    fn new(fonts: &'a Fonts, id: FontId, axes: &[Axis], uses: &RefCell<FontUses>) -> Result<Self> {
         let invalid = |source| PdfError::Font { font: id, source };
-        let mut face = permitted_face(fonts, id)?;
+        let mut face = face(fonts, id, uses)?;
         let info = fonts.info(id).map_err(invalid)?;
         if axes.len() != info.axes.len() {
             return Err(invalid(LayoutError::InvalidStyle));
@@ -222,6 +287,7 @@ struct FontKey {
 
 pub(super) struct Subsets<'a> {
     fonts: &'a Fonts,
+    uses: &'a RefCell<FontUses>,
     instances: BTreeMap<FontKey, Box<Instance<'a>>>,
     formula_faces: BTreeMap<FontId, Box<Face<'a>>>,
 }
@@ -231,9 +297,15 @@ impl<'a> Subsets<'a> {
         self.fonts
     }
 
-    pub(super) fn new(fonts: &'a Fonts) -> Self {
+    /// The physical page that the next characters belong to.
+    pub(super) fn turn(&mut self, physical: u32) {
+        self.uses.borrow_mut().turn(physical);
+    }
+
+    pub(super) fn new(fonts: &'a Fonts, uses: &'a RefCell<FontUses>) -> Self {
         Self {
             fonts,
+            uses,
             instances: BTreeMap::new(),
             formula_faces: BTreeMap::new(),
         }
@@ -246,9 +318,10 @@ impl<'a> Subsets<'a> {
         content: &mut String,
     ) -> Result<()> {
         if let Some((id, glyph)) = ink.glyph {
+            self.uses.borrow_mut().add(id);
             let face = match self.formula_faces.entry(id) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(Box::new(permitted_face(self.fonts, id)?)),
+                Entry::Vacant(entry) => entry.insert(Box::new(face(self.fonts, id, self.uses)?)),
             };
             outline::check_glyph(face, id, glyph, false)?;
         }
@@ -256,6 +329,7 @@ impl<'a> Subsets<'a> {
     }
 
     fn instance(&mut self, cluster: &Cluster, issues: &[FontIssue]) -> Result<&mut Instance<'a>> {
+        self.uses.borrow_mut().add(cluster.font);
         let key = FontKey {
             id: cluster.font,
             axes: cluster
@@ -267,7 +341,7 @@ impl<'a> Subsets<'a> {
         let instance = match self.instances.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let value = Instance::new(self.fonts, cluster.font, &cluster.axes)?;
+                let value = Instance::new(self.fonts, cluster.font, &cluster.axes, self.uses)?;
                 entry.insert(Box::new(value))
             }
         };
@@ -297,6 +371,7 @@ impl<'a> Subsets<'a> {
                     glyph: 0,
                 });
             }
+            self.uses.borrow_mut().boxes += 1;
         }
         Ok(instance)
     }

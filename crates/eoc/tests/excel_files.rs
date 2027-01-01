@@ -366,11 +366,7 @@ fn pivots(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
     let doc = session.document(id).unwrap();
     let source = area(snapshot.model().order()[0], "A1:E7");
     let out = out.unwrap();
-    let measure = |field, function, caption: &str| PivotMeasure {
-        field,
-        function,
-        caption: caption.into(),
-    };
+    let measure = |field, function, caption: &str| PivotMeasure::new(field, function, caption);
     let mut first = PivotLayout::new("ByRegion", source, at(out, "A4"));
     first.place(0, PivotAxis::Rows, 0).unwrap();
     first.place(1, PivotAxis::Columns, 0).unwrap();

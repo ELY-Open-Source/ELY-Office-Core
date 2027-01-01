@@ -46,9 +46,15 @@ fn slot(name: &str) -> Option<ThemeColor> {
 
 impl<'n> Scope<'n> {
     fn color(self, parent: Node<'_, '_>) -> Result<Option<ChartColor>> {
-        let Some(node) = parent.first_element_child() else {
-            return Err(Error::InvalidXml);
-        };
+        self.one_color(parent.first_element_child().ok_or(Error::InvalidXml)?)
+    }
+
+    pub fn solid(self, parent: Node<'_, '_>) -> Result<Option<ChartFill>> {
+        Ok(self.color(parent)?.map(ChartFill::Solid))
+    }
+
+    /// A color element itself.
+    pub fn one_color(self, node: Node<'_, '_>) -> Result<Option<ChartColor>> {
         let mut color = if node.has_tag_name((self.class.drawing(), "schemeClr")) {
             let name = node.attribute("val").ok_or(Error::InvalidXml)?;
             slot(name).map(ChartColor::theme)
@@ -59,6 +65,13 @@ impl<'n> Scope<'n> {
             self.note(node, true);
             return Ok(None);
         };
+        color.changes = self.changes(node)?;
+        Ok(Some(color.clone()))
+    }
+
+    /// What a color element does to its color.
+    pub fn changes(self, node: Node<'_, '_>) -> Result<Vec<ColorChange>> {
+        let mut changes = Vec::new();
         for change in node.children().filter(Node::is_element) {
             use ColorChange::*;
             let make = match change.tag_name().name() {
@@ -75,9 +88,9 @@ impl<'n> Scope<'n> {
                     continue;
                 }
             };
-            color.changes.push(make(part(change)?));
+            changes.push(make(part(change)?));
         }
-        Ok(Some(color.clone()))
+        Ok(changes)
     }
 
     fn gradient(self, node: Node<'_, '_>) -> Result<Option<ChartFill>> {
@@ -205,7 +218,7 @@ impl<'n> Scope<'n> {
         Ok(ChartShape { fill, line })
     }
 
-    fn body(self, node: Node<'_, '_>, text: &mut ChartText) -> Result<()> {
+    pub fn body(self, node: Node<'_, '_>, text: &mut ChartText) -> Result<()> {
         let turn = match node.attribute("vert").unwrap_or("horz") {
             "horz" => 0,
             "vert" => 90 * 60_000,
@@ -233,7 +246,7 @@ impl<'n> Scope<'n> {
     }
 
     /// Read run properties over the ones already in `text`.
-    fn run(self, node: Option<Node<'_, '_>>, text: &mut ChartText) -> Result<()> {
+    pub fn run(self, node: Option<Node<'_, '_>>, text: &mut ChartText) -> Result<()> {
         let Some(node) = node else {
             return Ok(());
         };
@@ -290,6 +303,18 @@ impl<'n> Scope<'n> {
 
     /// Default text properties of a chart element.
     pub fn default_text(self, node: Option<Node<'_, '_>>) -> Result<ChartText> {
+        self.stated_text(node, |paragraph| {
+            let props = paragraph.children().find(|c| c.tag_name().name() == "pPr");
+            props.and_then(|n| n.children().find(|c| c.tag_name().name() == "defRPr"))
+        })
+    }
+
+    /// The text properties that the first paragraph states at the given place.
+    pub fn stated_text(
+        self,
+        node: Option<Node<'_, '_>>,
+        place: impl for<'a, 'i> Fn(Node<'a, 'i>) -> Option<Node<'a, 'i>>,
+    ) -> Result<ChartText> {
         let mut text = ChartText::default();
         let Some(node) = node else {
             return Ok(text);
@@ -298,11 +323,7 @@ impl<'n> Scope<'n> {
         self.body(fields.require("bodyPr")?, &mut text)?;
         self.list_style(&mut fields);
         if let Some(paragraph) = fields.take("p") {
-            let props = self
-                .drawing(paragraph)
-                .take("pPr")
-                .and_then(|n| n.children().find(|c| c.tag_name().name() == "defRPr"));
-            self.run(props, &mut text)?;
+            self.run(place(paragraph), &mut text)?;
         }
         Ok(text)
     }

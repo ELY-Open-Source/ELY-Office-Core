@@ -288,6 +288,7 @@ impl Painter<'_, '_> {
 pub(crate) fn encode(
     source: &SheetPages<'_>,
     options: &PdfOptions,
+    uses: &RefCell<FontUses>,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
@@ -327,7 +328,7 @@ pub(crate) fn encode(
     let mut painter = Painter {
         tags: Tags::new(&mut out, tree)?,
         out,
-        subsets: Subsets::new(source.fonts()),
+        subsets: Subsets::new(source.fonts(), uses),
         paints: Paints::default(),
         base,
         issues,
@@ -337,6 +338,7 @@ pub(crate) fn encode(
     let mut named = BTreeSet::new();
     for item in source.pages() {
         painter.out.check()?;
+        painter.subsets.turn(item.physical);
         let [width, height] = [item.width, item.height]
             .map(|v| i64::try_from(v).map_err(|_| PdfError::InvalidPage(item.physical)));
         let (width, height) = (width?, height?);

@@ -716,6 +716,14 @@ fn text_and_workbook_pages_render_as_png_and_jpeg() {
         "InvalidArgument",
         "InvalidRange",
     );
+    for word in ["title", "other=Text"] {
+        failed(
+            &render(&order, &["--chart-word", word]),
+            2,
+            "InvalidArgument",
+            "InvalidValue",
+        );
+    }
 
     let mut args = vec!["convert", &order, "missing.docx", &order, "--to", "pdf"];
     args.extend(["--out-dir", directory]);

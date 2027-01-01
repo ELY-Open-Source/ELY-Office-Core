@@ -1,0 +1,672 @@
+//! The newer chart kinds as Excel 16.0.20625 stored them, from the file and back.
+use std::io::{Cursor, Read, Write};
+
+use eoc::model::{
+    BinRule, CellAddress, CellValue, ChartColor, ChartFill, ExtendedChart, ExtendedKind,
+    ExtendedScale, GroupLabels, LegendPosition, ModelError, Object, ObjectId, Quartiles, Scalar,
+    SheetGraphic, Snapshot, Table, Transaction,
+};
+use eoc::render::chart::{ChartLayout, LabelKind, extended_layout};
+use eoc::table::{edit, workbook};
+use eoc::text::{ChartWord, Fonts, TextStyle};
+use eoc::{SaveTarget, Session};
+use eoc_io::{
+    Conformance, ConversionDifference, ConversionSubject, DocumentApp, Error, Package, Result,
+};
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+const WATERFALL: &str = include_str!("../../../tests/fixtures/charts/excel-waterfall.xml");
+const HISTOGRAM: &str = include_str!("../../../tests/fixtures/charts/excel-histogram.xml");
+const PARETO: &str = include_str!("../../../tests/fixtures/charts/excel-pareto.xml");
+const BOX: &str = include_str!("../../../tests/fixtures/charts/excel-box.xml");
+const FUNNEL: &str = include_str!("../../../tests/fixtures/charts/excel-funnel.xml");
+const TREEMAP: &str = include_str!("../../../tests/fixtures/charts/excel-treemap.xml");
+const SUNBURST: &str = include_str!("../../../tests/fixtures/charts/excel-sunburst.xml");
+const CHART: &str = "xl/charts/chartEx1.xml";
+const DRAWING: &str = "xl/drawings/drawing1.xml";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+const STEPS: [(&str, f64); 6] = [
+    ("Start", 100.),
+    ("Sales", 50.),
+    ("Costs", -30.),
+    ("Tax", -20.),
+    ("Other", 40.),
+    ("End", 140.),
+];
+
+fn part(bytes: &[u8], path: &str) -> String {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    let mut file = archive.by_name(path).unwrap();
+    file.read_to_string(&mut text).unwrap();
+    text
+}
+
+fn with_parts(bytes: &[u8], changes: &[(&str, String)]) -> Vec<u8> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let file = archive.by_index(index).unwrap();
+        let name = file.name().unwrap().into_owned();
+        if changes.iter().all(|(path, _)| *path != name) {
+            zip.raw_copy_file(file).unwrap();
+        }
+    }
+    for (path, data) in changes {
+        zip.start_file(*path, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// The chart part on a worksheet, with the frame, the note and the hidden names of Excel.
+/// The names and values of the chart, multiplied by `factor`.
+fn fill(tx: &mut Transaction, table: ObjectId, factor: f64) -> std::result::Result<(), ModelError> {
+    let mut set = |row, column, value| {
+        let at = CellAddress { table, row, column };
+        edit::set_value(tx, at, value)
+    };
+    set(0, 0, CellValue::Text("Step".into()))?;
+    set(0, 1, CellValue::Text("Amount".into()))?;
+    for (row, (name, value)) in (1..).zip(STEPS) {
+        set(row, 0, CellValue::Text(name.into()))?;
+        set(row, 1, CellValue::Number(value * factor))?;
+    }
+    Ok(())
+}
+
+fn book(chart: &str, names: [&str; 3]) -> Vec<u8> {
+    let mut session = Session::default();
+    let format = DocumentApp::Table.ooxml(Conformance::Transitional);
+    let file = session.create(format).unwrap();
+    let doc = session.document(file).unwrap();
+    let state = doc.snapshot().unwrap();
+    let id = state.model().order()[0];
+    let state = doc.edit(state.version(), |tx| fill(tx, id, 1.)).unwrap();
+    let bytes = session.encode(&state, SaveTarget::NewFile).unwrap();
+    let sheet = &state.model().sheet(id).unwrap().name;
+    charted(&bytes, sheet, chart, names)
+}
+
+/// Puts the chart on the first worksheet and its cells on `sheet`.
+fn charted(bytes: &[u8], sheet: &str, chart: &str, names: [&str; 3]) -> Vec<u8> {
+    let version = if chart.contains("_xlchart.v2.") { 2 } else { 1 };
+    let defined: String = (names.iter().enumerate())
+        .map(|(index, range)| {
+            format!(r#"<definedName name="_xlchart.v{version}.{index}" hidden="1">{sheet}!{range}</definedName>"#)
+        })
+        .collect();
+    let workbook = part(bytes, "xl/workbook.xml").replace(
+        "</sheets>",
+        &format!("</sheets><definedNames>{defined}</definedNames>"),
+    );
+    let cells = part(bytes, "xl/worksheets/sheet1.xml").replace(
+        "</worksheet>",
+        &format!(r#"<drawing xmlns:r="{REL}" r:id="rId1"/></worksheet>"#),
+    );
+    let types = part(bytes, "[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chartEx1.xml" ContentType="application/vnd.ms-office.chartex+xml"/></Types>"#,
+    );
+    let links = |kind: &str, target: &str| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{kind}" Target="{target}"/></Relationships>"#
+        )
+    };
+    let draw = "http://schemas.openxmlformats.org/drawingml/2006";
+    let drawing = format!(
+        r#"<xdr:wsDr xmlns:xdr="{draw}/spreadsheetDrawing" xmlns:a="{draw}/main"><xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>13</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>22</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1"><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:r="{REL}" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="0" name=""/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="3048000" y="254000"/><a:ext cx="6096000" cy="3657600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1100"/><a:t>This chart isn't available in your version of Excel.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+    );
+    with_parts(
+        bytes,
+        &[
+            ("xl/workbook.xml", workbook),
+            ("xl/worksheets/sheet1.xml", cells),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                links(&format!("{REL}/drawing"), "../drawings/drawing1.xml"),
+            ),
+            (DRAWING, drawing),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                links(
+                    "http://schemas.microsoft.com/office/2014/relationships/chartEx",
+                    "../charts/chartEx1.xml",
+                ),
+            ),
+            (CHART, chart.to_owned()),
+            ("[Content_Types].xml", types),
+        ],
+    )
+}
+
+fn waterfall() -> Vec<u8> {
+    book(WATERFALL, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"])
+}
+
+fn open(bytes: &[u8]) -> Result<Snapshot> {
+    let mut session = Session::default();
+    let file = session.open_bytes(bytes)?;
+    Ok(session.document(file)?.snapshot()?)
+}
+
+fn sheet(state: &Snapshot) -> ObjectId {
+    state.model().order()[0]
+}
+
+fn table(state: &Snapshot) -> &Table {
+    workbook::table(state.model(), sheet(state)).unwrap()
+}
+
+fn chart(state: &Snapshot) -> ExtendedChart {
+    let [drawing] = table(state).drawings() else {
+        panic!("one drawing")
+    };
+    assert_eq!(drawing.name, "Chart 1");
+    let SheetGraphic::Extended(chart) = &drawing.graphic else {
+        panic!("{:?}", drawing.graphic)
+    };
+    chart.as_ref().clone()
+}
+
+/// The same chart over another worksheet, to compare charts of two documents.
+fn on(mut chart: ExtendedChart, table: ObjectId) -> ExtendedChart {
+    for series in &mut chart.series {
+        let ranges = [&mut series.values, &mut series.categories];
+        for range in ranges.into_iter().flatten() {
+            range.table = table;
+        }
+        if let Some(cell) = &mut series.name_cell {
+            cell.table = table;
+        }
+    }
+    chart
+}
+
+fn draw(state: &Snapshot) -> ChartLayout {
+    drawn(
+        state,
+        &[
+            (ChartWord::Title, "Name"),
+            (ChartWord::Increase, "Up"),
+            (ChartWord::Decrease, "Down"),
+            (ChartWord::Total, "Sum"),
+        ],
+    )
+}
+
+fn drawn(state: &Snapshot, words: &[(ChartWord, &str)]) -> ChartLayout {
+    let mut fonts = Fonts::default();
+    for &(word, text) in words {
+        fonts.set_chart_word(word, text);
+    }
+    let data = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+    fonts.add_embedded(data.as_slice().into()).unwrap();
+    let style = TextStyle {
+        families: vec!["EOC-Latn".into()],
+        ..TextStyle::default()
+    };
+    let drawing = &table(state).drawings()[0];
+    let layout = extended_layout(
+        state,
+        &chart(state),
+        drawing.theme.as_deref(),
+        &mut fonts,
+        &style,
+        640,
+        384,
+    )
+    .unwrap();
+    layout.paint().unwrap();
+    layout
+}
+
+/// Every text of the chart.
+fn labels(state: &Snapshot) -> Vec<String> {
+    let layout = draw(state);
+    let labels = layout.labels().iter().map(|label| label.text.clone());
+    labels.collect()
+}
+
+fn texts(layout: &ChartLayout, wanted: impl Fn(LabelKind) -> bool) -> Vec<&str> {
+    let labels = layout.labels().iter().filter(|label| wanted(label.kind));
+    labels.map(|label| label.text.as_str()).collect()
+}
+
+/// Opens the file, changes the chart as the host does and saves it under a new name.
+fn edited(
+    bytes: &[u8],
+    change: impl FnOnce(&mut ExtendedChart),
+) -> Result<(Vec<u8>, ExtendedChart)> {
+    let mut session = Session::default();
+    let file = session.open_bytes(bytes)?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let mut wanted = chart(&state);
+    change(&mut wanted);
+    let mut cells = table(&state).clone();
+    let mut drawings = cells.drawings().to_vec();
+    drawings[0].graphic = SheetGraphic::Extended(Box::new(wanted.clone()));
+    cells.set_drawings(drawings).unwrap();
+    let next = doc.edit(state.version(), |tx| {
+        tx.replace(sheet(&state), Object::Table(cells))
+    })?;
+    let saved = session.encode(&next, SaveTarget::NewFile)?;
+    let undone = doc.undo(next.version())?;
+    assert_eq!(chart(&undone), chart(&state));
+    Ok((saved, wanted))
+}
+
+#[test]
+fn excels_charts_are_read_drawn_and_hit() -> Result<()> {
+    let state = open(&waterfall())?;
+    let layout = draw(&state);
+    let tick = |kind| matches!(kind, LabelKind::Tick { x: true, .. });
+    assert_eq!(texts(&layout, tick), STEPS.map(|(name, _)| name));
+    let data = |kind| matches!(kind, LabelKind::Data(_));
+    assert_eq!(
+        texts(&layout, data),
+        ["100", "50", "-30", "-20", "40", "140"]
+    );
+    let legend = |kind| matches!(kind, LabelKind::Legend(_));
+    assert_eq!(texts(&layout, legend), ["Up", "Down", "Sum"]);
+    assert_eq!(layout.points().len(), 6);
+    for (index, point) in layout.points().iter().enumerate() {
+        let hit = layout.hit_test(point.position.x, point.position.y).unwrap();
+        assert_eq!((hit.series, hit.point), (0, Some(index)));
+    }
+
+    let state = open(&book(HISTOGRAM, ["$B$1", "$B$2:$B$7", "$A$1"]))?;
+    let layout = draw(&state);
+    assert!(
+        texts(&layout, tick)
+            .iter()
+            .all(|name| name.starts_with(['[', '(']))
+    );
+
+    let state = open(&book(PARETO, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"]))?;
+    let layout = draw(&state);
+    assert_eq!(texts(&layout, tick), ["End", "Start", "Sales", "Other"]);
+    let share = |kind| {
+        matches!(
+            kind,
+            LabelKind::Tick {
+                secondary: true,
+                ..
+            }
+        )
+    };
+    assert_eq!(texts(&layout, share).last(), Some(&"100%"));
+    Ok(())
+}
+
+#[test]
+fn a_chart_shows_only_the_words_that_the_host_gives() -> Result<()> {
+    let state = open(&waterfall())?;
+    let own = |kind| matches!(kind, LabelKind::Title | LabelKind::Legend(_));
+    assert_eq!(texts(&draw(&state), own), ["Name", "Up", "Down", "Sum"]);
+    let layout = drawn(&state, &[]);
+    assert!(texts(&layout, own).is_empty());
+    assert_eq!(layout.points().len(), 6);
+    Ok(())
+}
+
+#[test]
+fn changed_cells_move_the_bars_and_leave_the_chart_part_alone() -> Result<()> {
+    let bytes = waterfall();
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let at = |row, column| CellAddress {
+        table: sheet(&state),
+        row,
+        column,
+    };
+    let next = doc.edit(state.version(), |tx| {
+        edit::set_value(tx, at(2, 1), CellValue::Number(80.))
+    })?;
+    let layout = draw(&next);
+    let values: Vec<_> = texts(&layout, |kind| matches!(kind, LabelKind::Data(_)));
+    assert_eq!(values[1], "80");
+    let saved = session.encode(&next, SaveTarget::NewFile)?;
+    for path in [CHART, DRAWING] {
+        assert_eq!(part(&saved, path), part(&bytes, path), "{path}");
+    }
+
+    // The part holds a copy of the name.
+    let next = doc.edit(next.version(), |tx| {
+        edit::set_value(tx, at(0, 1), CellValue::Text("Net & gross".into()))
+    })?;
+    let saved = part(&session.encode(&next, SaveTarget::NewFile)?, CHART);
+    assert!(saved.contains(">Net &amp; gross<"), "{saved}");
+    Ok(())
+}
+
+#[test]
+fn a_chart_follows_inserted_rows_through_its_hidden_names() -> Result<()> {
+    let bytes = waterfall();
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let next = doc.edit(state.version(), |tx| {
+        edit::resize(
+            tx,
+            sheet(&state),
+            edit::Axis::Rows,
+            0,
+            2,
+            edit::Resize::Insert,
+        )
+    })?;
+    let check = |state: &Snapshot| {
+        let series = &chart(state).series[0];
+        let first = [series.values, series.categories].map(|range| range.unwrap().first_row);
+        assert_eq!(first, [3, 3]);
+        assert_eq!(series.name_cell.unwrap().row, 2);
+    };
+    check(&next);
+    let saved = session.encode(&next, SaveTarget::NewFile)?;
+    assert_eq!(part(&saved, CHART), part(&bytes, CHART));
+    assert!(part(&saved, "xl/workbook.xml").contains("$B$4:$B$9"));
+    check(&open(&saved)?);
+    Ok(())
+}
+
+#[test]
+fn edited_settings_are_saved_and_the_rest_of_the_part_stays() -> Result<()> {
+    let red = ChartFill::Solid(ChartColor::rgb([200, 30, 30]));
+    let (saved, wanted) = edited(&waterfall(), |chart| {
+        let title = chart.title.as_mut().unwrap();
+        title.text = Some("Profit <2026>".into());
+        title.font.bold = Some(true);
+        chart.legend.as_mut().unwrap().docking.side = LegendPosition::Right;
+        let series = &mut chart.series[0];
+        series.kind = ExtendedKind::Waterfall {
+            connected: false,
+            totals: [0, 5].into(),
+        };
+        series.points.entry(2).or_default().fill = Some(red);
+        series.values.as_mut().unwrap().row_count = 5;
+        series.categories.as_mut().unwrap().row_count = 5;
+        chart.axes[1].scale = ExtendedScale::Value {
+            minimum: None,
+            maximum: Some(Scalar::new(250.).unwrap()),
+            major: Some(Scalar::new(50.).unwrap()),
+            minor: None,
+        };
+    })?;
+    let state = open(&saved)?;
+    assert_eq!(chart(&state), on(wanted, sheet(&state)));
+    let layout = draw(&state);
+    assert_eq!(layout.points().len(), 5);
+    assert_eq!(layout.points()[2].rgba, [200, 30, 30, 255]);
+    let values = |kind| {
+        matches!(
+            kind,
+            LabelKind::Tick {
+                x: false,
+                secondary: false
+            }
+        )
+    };
+    assert_eq!(
+        texts(&layout, values),
+        ["0", "50", "100", "150", "200", "250"]
+    );
+    let text = part(&saved, CHART);
+    assert!(text.contains(r#"uniqueId="{00000000-B986-417F-97C1-B2BF7261FE9B}""#));
+    assert!(part(&saved, DRAWING).contains("isn't available in your version"));
+
+    let histogram = book(HISTOGRAM, ["$B$1", "$B$2:$B$7", "$A$1"]);
+    let (saved, wanted) = edited(&histogram, |chart| {
+        let ExtendedKind::Histogram(how) = &mut chart.series[0].kind else {
+            panic!()
+        };
+        how.rule = BinRule::Count(3);
+    })?;
+    let state = open(&saved)?;
+    assert_eq!(chart(&state), on(wanted, sheet(&state)));
+    assert_eq!(draw(&state).points().len(), 3);
+    Ok(())
+}
+
+#[test]
+fn another_kind_of_the_same_cells_replaces_the_series() -> Result<()> {
+    let pareto = chart(&open(&book(PARETO, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"]))?);
+    let (saved, wanted) = edited(&waterfall(), |chart| {
+        *chart = on(pareto, chart.series[0].values.unwrap().table);
+    })?;
+    let state = open(&saved)?;
+    assert_eq!(chart(&state), on(wanted, sheet(&state)));
+    assert_eq!(draw(&state).points().len(), 4);
+    Ok(())
+}
+
+#[test]
+fn a_kind_without_a_drawn_form_keeps_its_part_and_shows_the_note() -> Result<()> {
+    let map = WATERFALL.replace(r#"layoutId="waterfall""#, r#"layoutId="regionMap""#);
+    let bytes = book(&map, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"]);
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let [drawing] = table(&state).drawings() else {
+        panic!()
+    };
+    assert!(matches!(drawing.graphic, SheetGraphic::Shapes { .. }));
+    assert!(drawing.partial);
+    let at = CellAddress {
+        table: sheet(&state),
+        row: 1,
+        column: 1,
+    };
+    let next = doc.edit(state.version(), |tx| {
+        edit::set_value(tx, at, CellValue::Number(1.))
+    })?;
+    let saved = session.encode(&next, SaveTarget::NewFile)?;
+    for path in [CHART, DRAWING] {
+        assert_eq!(part(&saved, path), part(&bytes, path), "{path}");
+    }
+    Ok(())
+}
+
+#[test]
+fn boxes_funnels_tiles_and_rings_are_drawn_hit_and_edited() -> Result<()> {
+    let names = ["$A$2:$A$7", "$B$1", "$B$2:$B$7"];
+    let data = |kind| matches!(kind, LabelKind::Data(_));
+
+    // Every name has one value, so each box is a line with its mean.
+    let bytes = book(BOX, names);
+    let layout = draw(&open(&bytes)?);
+    assert_eq!(layout.points().len(), 6);
+    let (saved, wanted) = edited(&bytes, |chart| {
+        let ExtendedKind::BoxWhisker(parts) = &mut chart.series[0].kind else {
+            panic!()
+        };
+        parts.quartiles = Quartiles::Inclusive;
+        parts.mean_line = true;
+        chart.series[0].categories = None;
+    })?;
+    let state = open(&saved)?;
+    assert_eq!(chart(&state), on(wanted, sheet(&state)));
+    assert_eq!(draw(&state).points().len(), 1);
+
+    // Negative values have neither a bar nor a label.
+    let bytes = book(FUNNEL, names);
+    let layout = draw(&open(&bytes)?);
+    assert_eq!(layout.points().len(), 4);
+    assert_eq!(texts(&layout, data), ["100", "50", "40", "140"]);
+    let width = |index: usize| {
+        let point = layout.points()[index].position;
+        let inside = |x: &f64| {
+            let hit = layout.hit_test(*x, point.y);
+            hit.is_some_and(|hit| hit.point == Some(layout.points()[index].point))
+        };
+        (0..640).map(f64::from).filter(inside).count() as f64
+    };
+    assert!((width(1) / width(0) - 0.5).abs() < 0.01);
+
+    for (source, kind) in [
+        (TREEMAP, ExtendedKind::Treemap(GroupLabels::Overlapping)),
+        (SUNBURST, ExtendedKind::Sunburst),
+    ] {
+        let bytes = book(source, names);
+        let state = open(&bytes)?;
+        assert_eq!(chart(&state).series[0].kind, kind);
+        let layout = draw(&state);
+        let order: Vec<_> = texts(&layout, data);
+        assert_eq!(order, ["End", "Start", "Sales", "Other"]);
+        for point in layout.points() {
+            let hit = layout.hit_test(point.position.x, point.position.y).unwrap();
+            assert_eq!(hit.point, Some(point.point));
+        }
+        let (saved, wanted) = edited(&bytes, |chart| {
+            chart.series[0].kind = ExtendedKind::Treemap(GroupLabels::Banner);
+            chart.series[0].values.as_mut().unwrap().row_count = 5;
+            chart.series[0].categories.as_mut().unwrap().row_count = 5;
+        })?;
+        assert!(part(&saved, CHART).contains(r#"type="size""#));
+        let state = open(&saved)?;
+        assert_eq!(chart(&state), on(wanted, sheet(&state)));
+        assert_eq!(draw(&state).points().len(), 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn looks_that_the_chart_leaves_open_come_from_its_style_part() -> Result<()> {
+    let bytes = waterfall();
+    let plain = draw(&open(&bytes)?);
+    let office = "http://schemas.microsoft.com/office";
+    let style = format!(
+        r#"<cs:chartStyle xmlns:cs="{office}/drawing/2012/chartStyle" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" id="395"><cs:dataPoint><cs:spPr><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></cs:spPr></cs:dataPoint><cs:title><cs:fontRef idx="minor"><a:srgbClr val="FF0000"/></cs:fontRef><cs:defRPr sz="2800"/></cs:title></cs:chartStyle>"#
+    );
+    let types = part(&bytes, "[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/xl/charts/style1.xml" ContentType="application/vnd.ms-office.chartstyle+xml"/></Types>"#,
+    );
+    let links = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{office}/2011/relationships/chartStyle" Target="style1.xml"/></Relationships>"#
+    );
+    let styled = with_parts(
+        &bytes,
+        &[
+            ("[Content_Types].xml", types),
+            ("xl/charts/style1.xml", style.clone()),
+            ("xl/charts/_rels/chartEx1.xml.rels", links),
+        ],
+    );
+    let title = |layout: &ChartLayout| {
+        let mut labels = layout.labels().iter();
+        let label = labels.find(|label| label.kind == LabelKind::Title).unwrap();
+        (label.rgba, label.bounds.bottom - label.bounds.top)
+    };
+    let (rgba, height) = title(&draw(&open(&styled)?));
+    assert_eq!(rgba, [255, 0, 0, 255]);
+    assert!((height / title(&plain).1 - 2.).abs() < 0.01);
+    let (saved, _) = edited(&styled, |chart| chart.legend = None)?;
+    assert_eq!(part(&saved, "xl/charts/style1.xml"), style);
+    Ok(())
+}
+
+#[test]
+fn a_chart_on_a_renamed_sheet_shows_its_cells_and_no_file_gets_the_old_name() -> Result<()> {
+    for source in [
+        WATERFALL.to_owned(),
+        WATERFALL.replace("_xlchart.v1.2", "Sheet1!$B$2:$B$7"),
+    ] {
+        let bytes = book(&source, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"]);
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let state = doc.snapshot()?;
+        let id = sheet(&state);
+        let next = doc.edit(state.version(), |tx| {
+            workbook::rename_sheet(tx, id, "Profit & loss")
+        })?;
+        assert_eq!(labels(&next), labels(&state));
+        let saved = session.encode(&next, SaveTarget::NewFile);
+        assert_eq!(saved.err(), Some(Error::Unrepresentable));
+        let back = doc.undo(next.version())?;
+        let saved = session.encode(&back, SaveTarget::NewFile)?;
+        assert_eq!(labels(&open(&saved)?), labels(&state));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conversion_names_the_chart_that_it_leaves_out() -> Result<()> {
+    let (package, document) = Package::open(&waterfall())?;
+    let strict = DocumentApp::Table.ooxml(Conformance::Strict);
+    let plan = package.plan_conversion(&document.snapshot()?, strict)?;
+    for path in [CHART, DRAWING] {
+        let named = |change: &ConversionDifference| matches!(&change.subject, ConversionSubject::Part(part) if part == path);
+        assert!(plan.differences().iter().any(named), "{path}");
+    }
+    assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+    let converted = open(&plan.encode_confirmed()?)?;
+    assert!(table(&converted).drawings().is_empty());
+    Ok(())
+}
+
+#[test]
+fn rows_stay_in_place_under_a_chart_that_cannot_follow_them() -> Result<()> {
+    let map = WATERFALL.replace(r#"layoutId="waterfall""#, r#"layoutId="regionMap""#);
+    for (source, free) in [
+        (map.clone(), true),
+        (map.replace("_xlchart.v1.2", "Sheet1!$B$2:$B$7"), false),
+    ] {
+        let bytes = book(&source, ["$A$2:$A$7", "$B$1", "$B$2:$B$7"]);
+        let mut session = Session::default();
+        let file = session.open_bytes(&bytes)?;
+        let doc = session.document(file)?;
+        let state = doc.snapshot()?;
+        let id = sheet(&state);
+        let moved = doc.edit(state.version(), |tx| {
+            edit::resize(tx, id, edit::Axis::Rows, 0, 2, edit::Resize::Insert)
+        });
+        assert_eq!(moved.is_ok(), free);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_chart_of_a_sheet_that_loads_later_is_marked_until_it_is_completed() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.create(DocumentApp::Table.ooxml(Conformance::Transitional))?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let state = doc.edit(state.version(), |tx| {
+        let first = tx.model().order()[0];
+        let data = workbook::add_sheet(tx, "Data")?;
+        fill(tx, first, 1.)?;
+        fill(tx, data, 2.)
+    })?;
+    let bytes = session.encode(&state, SaveTarget::NewFile)?;
+    let names = ["$A$2:$A$7", "$B$1", "$B$2:$B$7"];
+    let bytes = charted(&bytes, "Data", WATERFALL, names);
+    let whole = open(&bytes)?;
+    assert_eq!(
+        chart(&whole).series[0].values.unwrap().table,
+        whole.model().order()[1]
+    );
+
+    let mut session = Session::default();
+    let file = session.open_first_bytes(&bytes, 1)?;
+    let start = session.document(file)?.snapshot()?;
+    let waiting = &table(&start).drawings()[0];
+    assert!(waiting.untracked && waiting.partial);
+    assert!(!matches!(waiting.graphic, SheetGraphic::Extended(_)));
+    while let Some(batch) = session.prepare_load(file, 1)? {
+        session.publish_load(file, batch)?;
+    }
+    let loaded = session.document(file)?.snapshot()?;
+    let complete = &table(&loaded).drawings()[0];
+    assert!(!complete.untracked && !complete.partial);
+    assert_eq!(labels(&loaded), labels(&whole));
+    assert!(labels(&loaded).contains(&"280".to_owned()));
+    Ok(())
+}

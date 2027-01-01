@@ -1,12 +1,13 @@
 use eoc_model::{
     CellRange, PivotField, PivotFunction as Function, PivotLayout, PivotMeasure, PivotReport, Table,
 };
+use eoc_table::format::DateSystem;
 use eoc_table::pivot::Frame;
 use roxmltree::Node;
 
 use super::{
     Bound, attr, child, children, count, decode_name, excel, extension, fields, filters, flag,
-    harvest, index, known, number, origin, spend,
+    harvest, index, known, limits, number, origin, show, spend,
 };
 use crate::{Error, Result};
 
@@ -119,7 +120,12 @@ fn settings(
     Ok(())
 }
 
-fn measure(field: Node<'_, '_>, bound: &Bound) -> Result<PivotMeasure> {
+fn measure(
+    field: Node<'_, '_>,
+    bound: &Bound,
+    pivots: &[Node<'_, '_>],
+    formats: &show::Formats,
+) -> Result<PivotMeasure> {
     known(
         field,
         &[
@@ -131,13 +137,8 @@ fn measure(field: Node<'_, '_>, bound: &Bound) -> Result<PivotMeasure> {
             "baseItem",
             "numFmtId",
         ],
-        &[],
+        &["extLst"],
     )?;
-    if field.attribute("showDataAs").is_some_and(|s| s != "normal")
-        || field.attribute("numFmtId").is_some_and(|s| s != "0")
-    {
-        return Err(Error::Unsupported);
-    }
     let id = index(field, "fld")?;
     let default = bound.cache.fields().get(id).ok_or(Error::Unsupported)?;
     let kind = field.attribute("subtotal").unwrap_or("sum");
@@ -151,10 +152,11 @@ fn measure(field: Node<'_, '_>, bound: &Bound) -> Result<PivotMeasure> {
         .map(decode_name)
         .transpose()?
         .unwrap_or_else(|| default.clone());
+    let format = field.attribute("numFmtId").map(number).transpose()?;
     Ok(PivotMeasure {
-        field: id as u32,
-        function,
-        caption,
+        show: show::read(field, bound, pivots)?,
+        format: formats.code(format.unwrap_or(0))?,
+        ..PivotMeasure::new(id as u32, function, caption)
     })
 }
 
@@ -202,7 +204,7 @@ fn axis(
     source: &[Node<'_, '_>],
     bound: &Bound,
     measures: usize,
-    excel: bool,
+    (excel, formats): (bool, &show::Formats),
     budget: &mut usize,
 ) -> Result<(Vec<PivotField>, harvest::Keys)> {
     let (name, items, element) = match key {
@@ -248,8 +250,9 @@ fn axis(
             if excel && name != "axisPage" && flag(pivot, "showAll")? != Some(false) {
                 return Err(Error::Unsupported);
             }
+            let style = (excel, formats);
             let (field, items) =
-                fields::field(pivot, &bound.fields[id], name, selected, excel, budget)?;
+                fields::field(pivot, &bound.fields[id], name, selected, style, budget)?;
             fields.push(field);
             keys.push(items);
         }
@@ -269,6 +272,7 @@ pub(super) fn read(
     output: CellRange,
     bound: &Bound,
     sheet: &Table,
+    formats: &show::Formats,
     budget: &mut usize,
 ) -> Result<PivotLayout> {
     let excel = excel(node);
@@ -317,6 +321,7 @@ pub(super) fn read(
         bound.source,
         origin(output),
     );
+    layout.source_name.clone_from(&bound.source_name);
     // Excel stores its "grand totals for rows", the last column, under the name of the columns.
     layout.row_grand_totals = flag(node, "colGrandTotals")?.unwrap_or(true);
     layout.column_grand_totals = flag(node, "rowGrandTotals")?.unwrap_or(true);
@@ -343,26 +348,42 @@ pub(super) fn read(
                 "showAll",
                 "multipleItemSelectionAllowed",
                 "includeNewItemsInFilter",
+                "measureFilter",
             ],
             FIELD_NOTES,
             FIELD_RULES,
-            &["items"],
+            &["items", "autoSortScope"],
         )?;
     }
     if let Some(list) = child(node, "dataFields")? {
         known(list, &["count"], &["dataField"])?;
         for value in children(list, "dataField") {
-            layout.values.push(measure(value, bound)?);
+            layout.values.push(measure(value, bound, &pivots, formats)?);
         }
         count(list, layout.values.len())?;
     }
     let n = layout.values.len();
-    let (rows, row_keys) = axis(node, "rowFields", &pivots, bound, n, excel, budget)?;
-    let (columns, column_keys) = axis(node, "colFields", &pivots, bound, n, excel, budget)?;
+    let style = (excel, formats);
+    let (rows, row_keys) = axis(node, "rowFields", &pivots, bound, n, style, budget)?;
+    let (columns, column_keys) = axis(node, "colFields", &pivots, bound, n, style, budget)?;
     layout.rows = rows;
     layout.columns = columns;
-    layout.pages = axis(node, "pageFields", &pivots, bound, n, excel, budget)?.0;
-    filters::read(node, &pivots, bound, excel, &mut layout, budget)?;
+    layout.pages = axis(node, "pageFields", &pivots, bound, n, style, budget)?.0;
+    filters::read(node, &pivots, bound, style, &mut layout, budget)?;
+    for (slot, &pivot) in pivots.iter().enumerate() {
+        let by = limits::sorted(pivot, bound, &pivots)?;
+        if by.is_some() {
+            let key = limits::key(bound, slot)?;
+            let axes = layout.rows.iter_mut().chain(&mut layout.columns);
+            let own = |field: &&mut PivotField| {
+                field.field == key.field && field.name() == key.name.as_deref()
+            };
+            // Without an axis there is nothing to sort.
+            if let Some(field) = axes.into_iter().find(own) {
+                field.by = by;
+            }
+        }
+    }
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     known(
         location,
@@ -396,6 +417,7 @@ pub(super) fn read(
     ];
     if excel {
         let mut report = PivotReport {
+            excel1904: formats.system == DateSystem::Excel1904,
             values_row: n > 1 && layout.columns.is_empty() && first[0] == 2,
             ..PivotReport::default()
         };

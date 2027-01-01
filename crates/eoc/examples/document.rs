@@ -62,7 +62,12 @@ pub fn run(input: &Path, folder: &Path, fonts: Option<&Path>) -> Outcome<String>
         ..PrintOptions::default()
     };
     // Preview, images, print and PDF read the same pages. The closures return true to cancel.
-    let output = DocumentOutput::new(&edited, &mut loaded, &options).map_err(failed)?;
+    // A font that forbids embedding is replaced before the pages are laid out.
+    let (output, replaced) =
+        DocumentOutput::with_embeddable_fonts(&edited, &mut loaded, &options).map_err(failed)?;
+    for font in &replaced.replaced {
+        println!("{:?} became {:?}", font.names, font.replacements);
+    }
     let mut pages = PageSet::document(&output, &PageSelection::default()).map_err(failed)?;
     for index in 0..pages.pages().len() {
         let image = pages

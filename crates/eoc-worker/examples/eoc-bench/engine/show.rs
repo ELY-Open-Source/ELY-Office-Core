@@ -317,22 +317,21 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
                 ..Reply::default()
             })
         }
-        ExportPdf | ExportImage => {
+        ExportPdf => {
             let snapshot = open.snapshot(session)?;
-            let slides = if job.operation == ExportPdf {
-                snapshot.model().slides().to_vec()
-            } else {
-                vec![slide(&snapshot, job.index("slide"))?]
+            let content = Content::Slides {
+                slides: snapshot.model().slides().to_vec(),
+                options: Options::default(),
             };
+            portable(&snapshot, &open.fonts, content, job)
+        }
+        ExportImage => {
+            let snapshot = open.snapshot(session)?;
+            let slides = [slide(&snapshot, job.index("slide"))?];
             let mut output = Output::new(&snapshot, &slides, &mut open.fonts, &Options::default())
                 .map_err(code)?;
             let pages = output.pages().len();
-            let bytes = if job.operation == ExportPdf {
-                output.pdf(&mut || false)
-            } else {
-                output.png(0, 144, [255; 4], &mut || false)
-            }
-            .map_err(code)?;
+            let bytes = output.png(0, 144, [255; 4], &mut || false).map_err(code)?;
             commit(&bytes, &job.output)?;
             Ok(Reply {
                 artifact: Some(Artifact::File),

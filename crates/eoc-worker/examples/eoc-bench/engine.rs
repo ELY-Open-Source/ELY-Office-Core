@@ -3,6 +3,7 @@ mod doc;
 mod show;
 mod table;
 
+use std::convert::Infallible;
 use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Write as _};
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use eoc::doc::{Pagination, PrintOptions};
 use eoc::export::PageSelection;
+use eoc::export::batch::{self, Content, Signal, Sink, Target};
 use eoc::export::image::{Format, ImageOptions, PageSet};
 use eoc::model::{DocumentId, EditTarget, Object, ObjectId, Snapshot};
 use eoc::render::simd::{Backend, Kernels, Operator};
@@ -282,22 +284,76 @@ fn commit(bytes: &[u8], path: &Path) -> Result<()> {
     fs::rename(&partial, path).map_err(code)
 }
 
-/// Writes the selected pages as one PDF, or the only selected page as a PNG.
-fn export(mut pages: PageSet<'_>, job: &Job) -> Outcome {
-    let bytes = if job.operation == Operation::ExportPdf {
-        pages.pdf(&mut || false).map_err(code)?
-    } else {
-        let options = ImageOptions {
-            dpi: 144,
-            ..ImageOptions::default()
-        };
-        let image = pages.image(0, &options, &mut || false).map_err(code)?;
-        let mut bytes = Vec::new();
-        image
-            .encode(Format::Png, &mut bytes, &mut || false)
-            .map_err(code)?;
-        bytes
+/// The single file of one export.
+#[derive(Default)]
+struct Shelf(Vec<u8>);
+
+impl Sink for Shelf {
+    type Stream = Vec<u8>;
+    type Error = Infallible;
+
+    fn open(&mut self, _: batch::File) -> std::result::Result<Vec<u8>, Infallible> {
+        Ok(Vec::new())
+    }
+
+    fn close(&mut self, stream: Vec<u8>) -> std::result::Result<(), Infallible> {
+        self.0 = stream;
+        Ok(())
+    }
+
+    fn commit(&mut self, _: usize) -> std::result::Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn discard(&mut self, _: usize) -> std::result::Result<(), Infallible> {
+        self.0.clear();
+        Ok(())
+    }
+}
+
+/// Writes every page as one PDF on the way of the command line, which replaces fonts that forbid
+/// embedding.
+fn portable(snapshot: &Snapshot, fonts: &Fonts, content: Content, job: &Job) -> Outcome {
+    let mut item = Some(batch::Item {
+        snapshot: snapshot.clone(),
+        fonts: fonts.fork(),
+        content,
+        selection: PageSelection::default(),
+        target: Target::Pdf,
+    });
+    let mut shelf = Shelf::default();
+    let load = |_| item.take().ok_or("loaded twice");
+    let mut outcomes = batch::run(1, load, &mut shelf, &mut |_| Signal::Continue);
+    let receipt = match outcomes.pop() {
+        Some(batch::Outcome::Written(receipt)) => receipt,
+        Some(batch::Outcome::Failed { cause, .. }) => return Err(code(cause)),
+        Some(batch::Outcome::Cancelled { .. }) | None => return wrong("no_file"),
     };
+    for font in &receipt.embedding.replaced {
+        eprintln!(
+            "stage=export replaced={:?} by={:?} pages={:?}",
+            font.names, font.replacements, font.pages
+        );
+    }
+    commit(&shelf.0, &job.output)?;
+    Ok(Reply {
+        artifact: Some(Artifact::File),
+        facts: facts([("pages", json!(receipt.pages.len()))]),
+        ..Reply::default()
+    })
+}
+
+/// Writes the only selected page as a PNG.
+fn picture(mut pages: PageSet<'_>, job: &Job) -> Outcome {
+    let options = ImageOptions {
+        dpi: 144,
+        ..ImageOptions::default()
+    };
+    let image = pages.image(0, &options, &mut || false).map_err(code)?;
+    let mut bytes = Vec::new();
+    image
+        .encode(Format::Png, &mut bytes, &mut || false)
+        .map_err(code)?;
     commit(&bytes, &job.output)?;
     Ok(Reply {
         artifact: Some(Artifact::File),
@@ -306,14 +362,13 @@ fn export(mut pages: PageSet<'_>, job: &Job) -> Outcome {
     })
 }
 
-/// Every page for a PDF, one for an image. Manifest pages count from zero.
+/// The page of an image. Manifest pages count from zero.
 fn exported(job: &Job) -> PageSelection {
-    let mut selection = PageSelection::default();
-    if job.operation == Operation::ExportImage {
-        let page = job.index("page") as u32 + 1;
-        selection.ranges.push(page..=page);
+    let page = job.index("page") as u32 + 1;
+    PageSelection {
+        ranges: std::iter::once(page..=page).collect(),
+        ..PageSelection::default()
     }
-    selection
 }
 
 fn encode(session: &Session<'_>, open: &mut Open, job: &Job) -> Result<Vec<u8>> {

@@ -22,6 +22,8 @@ pub(crate) struct Found {
     pub notes: Vec<Note>,
     pub refused: Option<Range<usize>>,
     pub ids: [Option<[u32; 2]>; 2],
+    /// The style part asks for something that is not drawn.
+    pub styled: bool,
 }
 
 #[derive(Default)]
@@ -49,6 +51,11 @@ impl Notes {
         notes.map(|note| note.bytes.clone()).collect()
     }
 
+    /// Something is drawn in another way than the file asks for.
+    pub fn partial(&self) -> bool {
+        self.0.borrow().styled || !self.visible().is_empty()
+    }
+
     pub fn into_inner(self) -> Found {
         self.0.into_inner()
     }
@@ -70,6 +77,10 @@ impl<'n> Scope<'n> {
             bytes: node.range(),
             visible,
         });
+    }
+
+    pub fn styled(self) {
+        self.notes.0.borrow_mut().styled = true;
     }
 
     pub fn axes(self, ids: [Option<[u32; 2]>; 2]) {

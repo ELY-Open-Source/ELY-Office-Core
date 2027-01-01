@@ -252,6 +252,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Targets(&["formula"]),
     ),
     ("eoc-table/src/formula.rs::parse", Targets(&["formula"])),
+    (
+        "eoc-table/src/pivot/grouping.rs::date_pattern",
+        Targets(&["labels"]),
+    ),
     ("eoc-text/src/fonts.rs::add_embedded", Targets(&["font"])),
     ("eoc-text/src/fonts.rs::add_embedded_as", Targets(&["font"])),
     ("eoc-text/src/fonts/scan.rs::discover", Targets(&["font"])),
@@ -399,7 +403,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("passes the bytes to Fonts::add_embedded, which has a target"),
     ),
     (
-        "eoc-ffi/src/document.rs::eoc_document_set_chart_title",
+        "eoc-ffi/src/document.rs::eoc_document_set_chart_word",
         Exempt("keeps a checked text and reads nothing from it"),
     ),
     ("eoc-ffi/src/snapshot.rs::eoc_snapshot_cell", FFI),

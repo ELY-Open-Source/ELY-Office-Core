@@ -21,6 +21,10 @@ fn groups(
     field: &PivotField,
     values: &Members,
 ) -> Result<()> {
+    // The labels of an Excel group have no place in this format.
+    if field.texts.is_some() {
+        return Err(Error::Unrepresentable);
+    }
     append(xml, "<table:data-pilot-groups")?;
     attr(xml, "source-field-name", source)?;
     match field.group.as_ref().ok_or(Error::Unrepresentable)? {
@@ -39,6 +43,7 @@ fn groups(
                 PivotPeriod::Quarter => "quarters",
                 PivotPeriod::Month => "months",
                 PivotPeriod::Day => "days",
+                _ => return Err(Error::Unrepresentable),
             };
             attr(xml, "grouped-by", unit)?;
             append(

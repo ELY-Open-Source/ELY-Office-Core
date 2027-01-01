@@ -192,11 +192,11 @@ fn pivot_layout(model: &Model, home: ObjectId, spec: &Value) -> Step<PivotLayout
         if item["function"] != "sum" {
             return Err(broken(("pivot function", item)));
         }
-        layout.values.push(PivotMeasure {
-            field: field(&item["field"])?,
-            function: PivotFunction::Sum,
-            caption: "Total".into(),
-        });
+        layout.values.push(PivotMeasure::new(
+            field(&item["field"])?,
+            PivotFunction::Sum,
+            "Total",
+        ));
     }
     Ok(layout)
 }

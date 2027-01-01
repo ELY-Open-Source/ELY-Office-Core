@@ -22,7 +22,7 @@ use crate::recovery::{Rebuilt, RecordedSelection};
 use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport};
 use crate::table::calculation::{self, Calculator};
 use crate::table::eval::Context;
-use crate::text::{Fonts, LayoutError};
+use crate::text::{ChartWord, Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
     FileError, FindError, FindScope, Input, Movement, Position, Search, SearchError, SearchOptions,
@@ -652,9 +652,9 @@ impl Desk {
         Ok(())
     }
 
-    /// See `Fonts::set_chart_title`.
-    pub fn set_chart_title(&mut self, title: &str) {
-        self.fonts.set_chart_title(title);
+    /// See `Fonts::set_chart_word`.
+    pub fn set_chart_word(&mut self, word: ChartWord, text: &str) {
+        self.fonts.set_chart_word(word, text);
         self.forget();
     }
 
@@ -729,7 +729,8 @@ impl Desk {
                 (None, 0)
             }
             Command::SetWords(ref words) => {
-                self.fonts.set_chart_title(&words.chart_title);
+                let title = ChartWord::Title;
+                self.fonts.set_chart_word(title, &words.chart_title);
                 self.words.clone_from(words);
                 self.forget();
                 (None, 0)

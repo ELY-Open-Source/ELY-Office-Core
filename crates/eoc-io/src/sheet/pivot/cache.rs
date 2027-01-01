@@ -7,10 +7,10 @@ use roxmltree::Node;
 use super::records::{ITEMS, records, value};
 
 use super::{
-    Bound, Field, PartsRef, attr, child, children, count, decode_name, extension, fields, flag,
-    known, number, range, root, spend,
+    Bound, Field, PartsRef, Reader, attr, child, children, count, decode_name, extension, fields,
+    flag, known, number, range, root, spend,
 };
-use crate::{Error, Result, opc::Opc, xml};
+use crate::{Error, Result, xml};
 
 pub(super) fn items(
     list: Node<'_, '_>,
@@ -61,13 +61,10 @@ pub(super) fn items(
     Ok(result)
 }
 
-pub(super) fn read(
-    book: &Opc<'_>,
-    model: &Model,
-    parts: &PartsRef,
-    system: DateSystem,
-    budget: &mut usize,
-) -> Result<Bound> {
+pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef) -> Result<Bound> {
+    let (book, system) = (reader.book, reader.system);
+    let complete = reader.complete;
+    let budget = &mut *reader.remaining;
     let ns = book.class.sheet();
     let tree = xml::parse(book.xml(&parts.definition)?)?;
     let def = root(&tree, ns, "pivotCacheDefinition")?;
@@ -96,7 +93,6 @@ pub(super) fn read(
                     "cacheSource" | "cacheFields" | "extLst"
                 ))
     }) || flag(def, "enableRefresh")? == Some(false)
-        || flag(def, "refreshOnLoad")? == Some(true)
         || flag(def, "refreshOnChange")? == Some(true)
     {
         return Err(Error::Unsupported);
@@ -110,12 +106,32 @@ pub(super) fn read(
     }
     known(input, &["type"], &["worksheetSource"])?;
     let sheet = child(input, "worksheetSource")?.ok_or(Error::InvalidXml)?;
-    known(sheet, &["sheet", "ref"], &[])?;
-    let owner = decode_name(attr(sheet, "sheet")?)?;
-    let id = model.sheet_by_name(&owner).ok_or(Error::Incomplete)?;
-    let source = range(id, sheet)?;
     let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
     known(list, &["count"], &["cacheField"])?;
+    let (source, source_name) = if let Some(name) = sheet.attribute("name") {
+        known(sheet, &["name"], &[])?;
+        let name = decode_name(name)?;
+        let mut source = eoc_table::pivot::named_source(model, &name).ok_or(if complete {
+            Error::Unsupported
+        } else {
+            Error::Incomplete
+        })?;
+        // The table may have got further columns since the report was refreshed.
+        let mut width = 0;
+        for field in children(list, "cacheField") {
+            width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
+        }
+        if width > source.column_count {
+            return Err(Error::Unsupported);
+        }
+        source.column_count = width;
+        (source, Some(name))
+    } else {
+        known(sheet, &["sheet", "ref"], &[])?;
+        let owner = decode_name(attr(sheet, "sheet")?)?;
+        let id = model.sheet_by_name(&owner).ok_or(Error::Incomplete)?;
+        (range(id, sheet)?, None)
+    };
     let width = source.column_count as usize;
     let mut names = Vec::new();
     let mut fields = Vec::new();
@@ -129,7 +145,6 @@ pub(super) fn read(
         if flag(node, "databaseField")?.unwrap_or(true) != is_base {
             return Err(Error::Unsupported);
         }
-        let format = node.attribute("numFmtId").map(number).transpose()?;
         spend(budget, size_of::<Field>() + attr(node, "name")?.len())?;
         if is_base {
             names.push(decode_name(attr(node, "name")?)?);
@@ -141,7 +156,6 @@ pub(super) fn read(
         fields.push(Field {
             source: i as u32,
             raw,
-            formatted: format.is_some_and(|n| n != 0),
             ..Field::default()
         });
     }
@@ -151,7 +165,11 @@ pub(super) fn read(
     }
     for (i, node) in children(list, "cacheField").enumerate() {
         if let Some(group) = child(node, "fieldGroup")? {
-            fields::group(&mut fields, i, width, group, system, budget)?;
+            // Without the stamp of Excel the group takes the place of its source field.
+            let name = (i >= width && super::excel(def))
+                .then(|| decode_name(attr(node, "name")?))
+                .transpose()?;
+            fields::group(&mut fields, i, (width, name), group, system, budget)?;
         } else if i >= width {
             return Err(Error::Unsupported);
         }
@@ -172,6 +190,7 @@ pub(super) fn read(
     };
     Ok(Bound {
         source,
+        source_name,
         cache: Arc::new(cache),
         fields,
     })

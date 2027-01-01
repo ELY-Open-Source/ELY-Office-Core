@@ -5,7 +5,7 @@ use crate::{
     math::{GlyphLine, glyph_line},
 };
 use eoc_model::{ChartShape, DataLabels, LegendPosition, MarkerSymbol, SeriesData};
-use eoc_text::{FontIssue, LineBox, Paragraph};
+use eoc_text::{ChartWord, FontIssue, LineBox, Paragraph};
 use std::mem::{size_of, size_of_val};
 use tiny_skia::{Pixmap, Transform};
 
@@ -251,7 +251,7 @@ impl Builder<'_> {
             [first, rest @ ..] if rest.is_empty() || chart.series[0].kind == ChartKind::Pie => {
                 first.name.clone()
             }
-            _ => self.fonts.chart_title().to_owned(),
+            _ => self.fonts.chart_word(ChartWord::Title).to_owned(),
         };
         if text.is_empty() {
             return Ok(());

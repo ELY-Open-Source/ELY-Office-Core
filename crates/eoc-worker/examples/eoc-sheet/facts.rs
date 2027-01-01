@@ -323,7 +323,7 @@ fn drawings(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                 let more = if drawing.partial { " partly" } else { "" };
                 format!("shapes={}{more}", items.len())
             }
-            SheetGraphic::Chart(_) => "chart".to_owned(),
+            SheetGraphic::Chart(_) | SheetGraphic::Extended(_) => "chart".to_owned(),
             SheetGraphic::Unsupported => "unsupported".to_owned(),
         };
         lines.add(&["drawing", sheet, &drawing.name, &kind]);

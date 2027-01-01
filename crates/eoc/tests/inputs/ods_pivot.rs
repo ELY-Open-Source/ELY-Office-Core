@@ -71,11 +71,8 @@ fn sample(version: OdfVersion) -> Result<Vec<u8>> {
         anchor,
     );
     spec.rows.push(PivotField::new(0));
-    spec.values.push(PivotMeasure {
-        field: 2,
-        function: PivotFunction::Sum,
-        caption: "N".into(),
-    });
+    spec.values
+        .push(PivotMeasure::new(2, PivotFunction::Sum, "N"));
     let created = pivot::create(doc, &data, spec).unwrap();
     assert_eq!(pivot::status(&created, anchor), Ok(Status::Current));
     session.encode(&created, SaveTarget::NewFile)
@@ -212,11 +209,8 @@ fn date_groups_selected_page_hidden_members_and_measure_labels_are_bound_to_live
         let mut q = PivotField::new(1);
         q.include = Some(vec![PivotItem::number(2.)?]);
         spec.pages.push(q);
-        spec.values.push(PivotMeasure {
-            field: 1,
-            function: PivotFunction::CountNumbers,
-            caption: "C".into(),
-        });
+        spec.values
+            .push(PivotMeasure::new(1, PivotFunction::CountNumbers, "C"));
         spec.grand_total_caption = Some("N".into());
         let edited = pivot::update(doc, &ready, spec.clone()).unwrap();
         let bytes = session.encode(&edited, SaveTarget::NewFile)?;
@@ -430,11 +424,8 @@ fn converting_to_xlsx_requires_an_explicit_refresh_and_preserves_the_confirmed_r
             excel1904: false,
         });
         spec.columns.push(dates);
-        spec.values.push(PivotMeasure {
-            field: 1,
-            function: PivotFunction::Average,
-            caption: "Q".into(),
-        });
+        spec.values
+            .push(PivotMeasure::new(1, PivotFunction::Average, "Q"));
         let before = pivot::update(doc, &ready, spec).unwrap();
         let cached = &pivot::get(&before, anchor).unwrap().cache;
         assert_eq!(cached.value(0, 2), Some(Value::Number(37500.)));

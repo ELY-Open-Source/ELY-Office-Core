@@ -660,6 +660,19 @@ impl GridLayout<'_> {
         Ok([a.min(b), a.max(b)])
     }
 
+    fn ink(&self, item: &GridDrawing, art: &Artwork, fonts: &Fonts) -> Result<GlyphCanvas> {
+        let mut ink = GlyphCanvas::new(item.area.width, item.area.height, GlyphCanvas::MAX_BYTES)?;
+        let [x, y] = [item.area.x, item.area.y].map(f64::from);
+        let frame = Rect {
+            left: item.frame.left - x,
+            top: item.frame.top - y,
+            right: item.frame.right - x,
+            bottom: item.frame.bottom - y,
+        };
+        art.paint(&mut ink, frame, self.scale, fonts)?;
+        Ok(ink)
+    }
+
     fn draw(&self, tile: &mut GridTile, fonts: &mut Fonts, style: &TextStyle) -> Result<()> {
         for item in &self.drawings {
             let Some(clip) = intersect(item.area, tile.area) else {
@@ -668,29 +681,24 @@ impl GridLayout<'_> {
             let drawing = &self.table.drawings()[item.index];
             // One surface per frame serves every tile, so their edges meet.
             let ink = item.ink.get_or_init(|| {
-                let mut ink =
-                    GlyphCanvas::new(item.area.width, item.area.height, GlyphCanvas::MAX_BYTES)?;
                 let form = ChartForm::Screen;
-                let art = Artwork::new(form, self.snapshot, drawing, item.size, fonts, style)?;
-                let [x, y] = [item.area.x, item.area.y].map(f64::from);
-                let frame = Rect {
-                    left: item.frame.left - x,
-                    top: item.frame.top - y,
-                    right: item.frame.right - x,
-                    bottom: item.frame.bottom - y,
-                };
-                art.paint(&mut ink, frame, self.scale, fonts)?;
-                Ok((ink, art.complete()))
+                Artwork::new(form, self.snapshot, drawing, item.size, fonts, style)
+                    .and_then(|art| Ok((self.ink(item, &art, fonts)?, art.complete())))
+                    .inspect_err(|error| {
+                        if drawing.graphic != SheetGraphic::Unsupported {
+                            eprintln!(
+                                "stage=sheet_drawing sheet={:?} index={} code={error:?}",
+                                self.sheet, item.index
+                            );
+                        }
+                    })
+                    .or_else(|_| {
+                        let mark = Artwork::missing(item.size);
+                        Ok((self.ink(item, &mark, fonts)?, false))
+                    })
             });
-            match ink {
-                Ok((ink, _)) => tile.overlay(clip, item.area, ink),
-                Err(error) if drawing.graphic != SheetGraphic::Unsupported => {
-                    eprintln!(
-                        "stage=sheet_drawing sheet={:?} index={} code={error:?}",
-                        self.sheet, item.index
-                    );
-                }
-                Err(_) => {}
+            if let Ok((ink, _)) = ink {
+                tile.overlay(clip, item.area, ink);
             }
             let whole = ink.as_ref().is_ok_and(|(_, complete)| *complete);
             if !whole || drawing.partial {

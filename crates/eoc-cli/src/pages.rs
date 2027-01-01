@@ -11,7 +11,7 @@ use eoc::export::sheet::{BannerValues, SheetOptions};
 use eoc::export::{PageSelection, PaginationMetrics, show};
 use eoc::model::{Location, SlideId, Snapshot};
 use eoc::table::format::Locale;
-use eoc::text::{FontId, FontIssue, Fonts, TextStyle};
+use eoc::text::{ChartWord, FontId, FontIssue, Fonts, TextStyle};
 use serde_json::{Value, json};
 
 use crate::args::Args;
@@ -30,6 +30,20 @@ pub struct Typeface {
     pub fonts: Fonts,
     pub failures: Vec<Value>,
     style: TextStyle,
+}
+
+/// A word of charts and its text, given as `NAME=TEXT`.
+fn chart_word(given: &str) -> Option<(ChartWord, &str)> {
+    let (name, text) = given.split_once('=')?;
+    let word = match name {
+        "title" => ChartWord::Title,
+        "axis-title" => ChartWord::AxisTitle,
+        "increase" => ChartWord::Increase,
+        "decrease" => ChartWord::Decrease,
+        "total" => ChartWord::Total,
+        _ => return None,
+    };
+    Some((word, text))
 }
 
 impl Typeface {
@@ -52,11 +66,12 @@ impl Typeface {
                 "reason": format!("{error:?}"),
             }));
         }
-        for title in args.all("--chart-title") {
-            let title = title
+        for given in args.all("--chart-word") {
+            let (word, text) = given
                 .to_str()
-                .ok_or_else(|| Failure::argument("InvalidValue").with("option", "--chart-title"))?;
-            fonts.set_chart_title(title);
+                .and_then(chart_word)
+                .ok_or_else(|| Failure::argument("InvalidValue").with("option", "--chart-word"))?;
+            fonts.set_chart_word(word, text);
         }
         let mut families = Vec::new();
         for family in args.all("--font") {
@@ -363,11 +378,31 @@ impl Names {
             }
         }
         let pages = receipt.pages.iter().map(|&page| self.number(page));
+        let numbers =
+            |pages: &[u32]| -> Vec<u32> { pages.iter().map(|&page| self.number(page)).collect() };
+        let embedding = &receipt.embedding;
+        let replaced: Vec<_> = (embedding.replaced.iter())
+            .map(|font| {
+                let now = font.replacements.iter().map(|font| font.names.first());
+                json!({
+                    "font": font.names.first(),
+                    "requested": font.requested,
+                    "replacements": now.collect::<Vec<_>>(),
+                    "pages": numbers(&font.pages),
+                })
+            })
+            .collect();
         Ok(json!({
             "pages": pages.collect::<Vec<_>>(),
             "metrics": metrics,
             "font_issues": fonts,
             "font_failures": self.failures,
+            "replaced_fonts": {
+                "fonts": replaced,
+                "changed_pages": numbers(&embedding.changed),
+                "new_breaks_on_pages": numbers(&embedding.rebroken),
+                "page_count": [embedding.original_pages, embedding.pages],
+            },
             "font_versions": self.versions,
             "omitted_links": links,
             "truncated_cells": truncated,

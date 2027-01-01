@@ -19,6 +19,8 @@ use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, MAX_EXPANDED_BYTES, Result,
 };
 
+const PARAGRAPH_END: &str = "\\par\n";
+
 /// Entries of the font table and of the color table.
 const MAX_TABLE: usize = 32_767;
 
@@ -56,20 +58,7 @@ fn body(model: &Model, parts: &[ClipPart]) -> Result<(Vec<u8>, Vec<ConversionDif
         listing: Listing::default(),
         losses: Vec::new(),
     };
-    let (blocks, inline) = blocks(model, parts)?;
-    for block in &blocks {
-        match block {
-            Block::Paragraph(text) => writer.paragraph(text, inline)?,
-            Block::Table(id, table) => writer.table(Some(*id), table, 1)?,
-            Block::Picture(id, drawing) => {
-                writer.out.push_str("\\pard\\plain ");
-                writer.picture(*id, drawing)?;
-                writer.out.push_str("\\par\n");
-            }
-            Block::Other(id) => writer.lose(*id, ConversionEffect::Discard),
-        }
-        writer.check()?;
-    }
+    writer.blocks(parts, 0, PARAGRAPH_END)?;
     // The tables of fonts, colors and lists are known only now, and stand before the text.
     let mut head = String::from("{\\rtf1\\ansi\\ansicpg1252\\uc1\n");
     if !writer.fonts.is_empty() {
@@ -106,7 +95,8 @@ fn escape(text: &str, out: &mut String) {
             c if c.is_control() => {}
             c => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
-                    let _ = write!(out, "\\u{}?", *unit as i16);
+                    // Without the space Word gives up on a list mark with letters on both sides of its number.
+                    let _ = write!(out, "\\u{} ?", *unit as i16);
                 }
             }
         }
@@ -190,6 +180,45 @@ fn link(target: &str) -> String {
 }
 
 impl Writer<'_> {
+    /// Blocks inside so many tables. The last paragraph has the end of its cell.
+    fn blocks(&mut self, parts: &[ClipPart], depth: usize, end: &str) -> Result<()> {
+        let (blocks, inline) = blocks(self.model, parts)?;
+        let place = match depth {
+            0 => String::new(),
+            depth => format!("\\intbl\\itap{depth}"),
+        };
+        let mut open = depth > 0;
+        for (index, block) in blocks.iter().enumerate() {
+            let last = index + 1 == blocks.len();
+            let end = if last { end } else { PARAGRAPH_END };
+            match block {
+                Block::Paragraph(text) if inline => {
+                    self.out.push_str("\\plain ");
+                    self.pieces(text.pieces(self.model)?)?;
+                }
+                Block::Paragraph(text) => {
+                    self.paragraph(text, &place)?;
+                    self.out.push_str(end);
+                    open &= !last;
+                }
+                Block::Table(id, table) => self.table(Some(*id), table, depth + 1)?,
+                Block::Picture(id, drawing) => {
+                    let _ = write!(self.out, "\\pard\\plain{place} ");
+                    self.picture(*id, drawing)?;
+                    self.out.push_str(end);
+                    open &= !last;
+                }
+                Block::Other(id) => self.lose(*id, ConversionEffect::Discard),
+            }
+            self.check()?;
+        }
+        if open {
+            // A cell ends with a paragraph, also behind a table.
+            let _ = write!(self.out, "\\pard\\plain{place} {end}");
+        }
+        Ok(())
+    }
+
     fn lose(&mut self, id: ObjectId, effect: ConversionEffect) {
         self.losses.push(ConversionDifference {
             subject: ConversionSubject::Diagnostic(Location::Object(id)),
@@ -277,15 +306,11 @@ impl Writer<'_> {
         Ok(out)
     }
 
-    fn paragraph(&mut self, text: &Text<'_>, inline: bool) -> Result<()> {
+    fn paragraph(&mut self, text: &Text<'_>, place: &str) -> Result<()> {
         let id = text.id;
         let pieces = text.pieces(self.model)?;
-        if inline {
-            self.out.push_str("\\plain ");
-            return self.pieces(pieces);
-        }
         let (format, flow) = self.model.resolved_paragraph(id)?;
-        self.out.push_str("\\pard\\plain");
+        let _ = write!(self.out, "\\pard\\plain{place}");
         let mut listed = None;
         if let Some(numbering) = &flow.numbering {
             let (number, mark) = self.listing.item(numbering)?;
@@ -306,9 +331,7 @@ impl Writer<'_> {
             escape(&mark, &mut self.out);
             self.out.push_str("\\tab}");
         }
-        self.pieces(pieces)?;
-        self.out.push_str("\\par\n");
-        Ok(())
+        self.pieces(pieces)
     }
 
     fn pieces(&mut self, pieces: Vec<Piece<'_>>) -> Result<()> {

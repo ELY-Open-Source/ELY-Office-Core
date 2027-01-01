@@ -11,7 +11,7 @@ use eoc::model::{
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::eval::Context;
 use eoc::table::{edit, workbook};
-use eoc::text::Fonts;
+use eoc::text::{ChartWord, Fonts};
 use eoc::{
     Conformance, DocumentApp, FileError, FileFormat, ImportFormat, Input, OdfVersion, SavePlan,
     SaveTarget, Session,
@@ -596,6 +596,17 @@ fn apply(
     Ok(target.object())
 }
 
+fn chart_word(word: u32) -> Result<ChartWord, Failure> {
+    match word {
+        EOC_CHART_WORD_TITLE => Ok(ChartWord::Title),
+        EOC_CHART_WORD_AXIS_TITLE => Ok(ChartWord::AxisTitle),
+        EOC_CHART_WORD_INCREASE => Ok(ChartWord::Increase),
+        EOC_CHART_WORD_DECREASE => Ok(ChartWord::Decrease),
+        EOC_CHART_WORD_TOTAL => Ok(ChartWord::Total),
+        _ => Err(Failure::argument("document.chart_word")),
+    }
+}
+
 fn save_target(target: u32) -> Result<SaveTarget, Failure> {
     match target {
         EOC_SAVE_ORIGINAL => Ok(SaveTarget::Original),
@@ -860,19 +871,21 @@ pub unsafe extern "C" fn eoc_document_add_font(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn eoc_document_set_chart_title(
+pub unsafe extern "C" fn eoc_document_set_chart_word(
     document: eoc_document,
-    title: *const c_char,
+    word: u32,
+    value: *const c_char,
     length: u64,
 ) -> eoc_status {
     guard(|| {
         // SAFETY: eoc.h requires a readable range.
-        let title = unsafe { text(title, length)? };
+        let value = unsafe { text(value, length)? };
+        let word = chart_word(word)?;
         let cell = registry::get::<DocumentCell>(document)?;
         cell.engine().limits.check_input(length)?;
         cell.read(|session| {
             cell.with_fonts(session, |fonts| {
-                fonts.set_chart_title(title);
+                fonts.set_chart_word(word, value);
                 Ok(())
             })
         })?;

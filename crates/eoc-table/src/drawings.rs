@@ -1,7 +1,7 @@
 //! Worksheet drawings at their anchors, shared by the grid and the printed page.
 use eoc_model::{
-    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, Fill, ObjectId, Picture, Segment,
-    Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
+    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, EMU_PER_PT, Fill, ObjectId,
+    Picture, Segment, Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
 };
 use eoc_render::{DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart};
 use eoc_text::{FontIssue, Fonts, TextStyle};
@@ -128,8 +128,43 @@ impl Artwork {
                     chart::layout_drawing(form, snapshot, (source, theme), fonts, style, [w, h])?;
                 Ink::Chart(Box::new(layout), [w, h])
             }
+            SheetGraphic::Extended(source) => {
+                let [w, h] = size.map(|v| (v / EMU_PER_LOGICAL_PX as f64).round().max(1.) as u32);
+                let layout = chart::extended_layout(
+                    snapshot,
+                    source,
+                    drawing.theme.as_deref(),
+                    fonts,
+                    style,
+                    w,
+                    h,
+                )?;
+                Ink::Chart(Box::new(layout), [w, h])
+            }
             SheetGraphic::Unsupported => return Err(RenderError::InvalidGrid),
         }))
+    }
+
+    /// The grey box that marks a drawing without a drawn form, as in documents.
+    pub fn missing(size: [f64; 2]) -> Self {
+        let extent = size.map(|v| v.round().max(1.) as u64);
+        let edge = EMU_PER_PT.unsigned_abs().min(extent[0]).min(extent[1]);
+        let drawing = Drawing {
+            left_emu: (edge / 2) as i64,
+            top_emu: (edge / 2) as i64,
+            width_emu: extent[0] - edge,
+            height_emu: extent[1] - edge,
+            shape: Shape::Rectangle,
+        };
+        let style = DrawingStyle {
+            fill: Some(Fill::Solid([238, 238, 238, 255])),
+            stroke: Some(Stroke {
+                width_emu: edge,
+                rgba: [128, 128, 128, 255],
+            }),
+            ..DrawingStyle::default()
+        };
+        Self(Ink::Shapes(extent, vec![(drawing, style)]))
     }
 
     /// Whether everything that the drawing asks for is drawn.

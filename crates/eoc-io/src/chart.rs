@@ -11,7 +11,10 @@ pub(crate) use embedded::{EmbeddedChart, Embedding, bind, open_embedded};
 pub use embedded::{read_embedded, write_embedded};
 pub(crate) use odf::{local, plain, read_noted};
 pub use odf::{read_odf, write_odf};
-pub(crate) use ooxml::{Notes, Target, namespace, patch, read_bound};
+pub(crate) use ooxml::{
+    CHARTEX, Names, Notes, Styles, Target, namespace, patch, patch_extended, read_bound,
+    read_extended,
+};
 pub use ooxml::{read_ooxml, write_ooxml};
 
 use crate::{Error, Result, sheet};

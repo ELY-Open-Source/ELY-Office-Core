@@ -231,11 +231,7 @@ pub(super) fn read(
                 .find(|(_, name)| *name == key)
                 .ok_or(Error::Unsupported)?
                 .0;
-            layout.values.push(PivotMeasure {
-                field: id,
-                function,
-                caption: source.into(),
-            });
+            layout.values.push(PivotMeasure::new(id, function, source));
             continue;
         }
         if item.has_attribute((TABLE, "function")) || name != source {

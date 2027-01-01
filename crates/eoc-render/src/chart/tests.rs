@@ -3,6 +3,7 @@ use eoc_model::{
     CalculatedValue, Cell, CellAddress, CellRange, Crossing, DataLabels, Document, Format,
     LegendPosition, Model, Series, Style, Table, TickMark, Trendline,
 };
+use eoc_text::ChartWord;
 
 const LATN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
 const VALUES: [[&str; 4]; 4] = [
@@ -591,7 +592,7 @@ fn an_automatic_title_is_the_only_shown_series_or_the_word_of_the_host() -> Resu
             });
             let title = |word: &str| -> Result<Option<String>> {
                 let mut fonts = fonts();
-                fonts.set_chart_title(word);
+                fonts.set_chart_word(ChartWord::Title, word);
                 let style = TextStyle::default();
                 let chart = layout(&doc.snapshot()?, id, &mut fonts, &style, 680, 416)?;
                 let mut labels = chart.labels().iter();

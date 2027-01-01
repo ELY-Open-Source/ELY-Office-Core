@@ -3,30 +3,41 @@ mod aggregate;
 mod axis;
 mod charts;
 mod form;
+mod grouping;
+mod keep;
+mod limit;
 mod output;
 mod report;
 mod resize;
-pub(crate) use resize::resize;
+pub(crate) use resize::{rename_source, resize};
+mod show;
 mod source;
+#[cfg(test)]
+mod tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_model::{
-    CellAddress, Document, ModelError, PivotLayout, PivotTable, Snapshot, TableError, tasks,
+    CellAddress, CellRange, Document, ModelError, Object, PivotCache, PivotLayout, PivotTable,
+    Snapshot, TableError, Transaction, tasks,
 };
 
 use crate::workbook::table;
 pub use axis::{arrange_keys, grouped_items};
 pub use form::{Frame, label_text, repeated};
+pub use grouping::{Grouping, date_pattern, word_count};
+pub use keep::{Keep, Keys};
 pub use report::{AxisItem, ItemKind, Report, summarize, summarize_until};
-pub use source::{Status, fields, status};
+pub use source::{Status, fields, named_source, status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     Model(ModelError),
     Table(TableError),
     Missing(CellAddress),
+    /// The table or name that the report at this cell reads from does not exist.
+    MissingSource(CellAddress),
     Conflict(CellAddress),
     InvalidHeader(CellAddress),
     HeaderChanged(CellAddress),
@@ -98,7 +109,7 @@ pub fn create_until(
         cache,
         old: None,
     };
-    output::publish(doc, &latest, vec![draft], stop)
+    output::publish(doc, &latest, vec![draft], None, stop)
 }
 
 /// Changes to field order, grouping or filtering use the current cache. Changing source reads it anew.
@@ -108,6 +119,20 @@ pub fn update(doc: &Document, base: &Snapshot, layout: PivotLayout) -> Result<Sn
 
 /// Changes several reports in one edit, as one slicer does. When one is refused, none changes.
 pub fn update_all(doc: &Document, base: &Snapshot, layouts: Vec<PivotLayout>) -> Result<Snapshot> {
+    update_with(doc, base, layouts, None)
+}
+
+/// A further change that belongs to the same edit. It sees the new reports.
+pub(crate) type Also<'a> =
+    Box<dyn FnOnce(&mut Transaction<'_>) -> std::result::Result<(), ModelError> + 'a>;
+
+/// Like `update_all`. The further change runs even when no report changes, and its failure changes nothing.
+pub(crate) fn update_with(
+    doc: &Document,
+    base: &Snapshot,
+    layouts: Vec<PivotLayout>,
+    also: Option<Also<'_>>,
+) -> Result<Snapshot> {
     let latest = doc.checked_snapshot(base.version())?;
     let stop = AtomicBool::new(false);
     let mut drafts = Vec::<output::Draft>::with_capacity(layouts.len());
@@ -128,7 +153,7 @@ pub fn update_all(doc: &Document, base: &Snapshot, layouts: Vec<PivotLayout>) ->
             old: Some(previous.output),
         });
     }
-    output::publish(doc, &latest, drafts, &stop)
+    output::publish(doc, &latest, drafts, also, &stop)
 }
 
 pub fn refresh(doc: &Document, base: &Snapshot, anchor: CellAddress) -> Result<Snapshot> {
@@ -143,10 +168,32 @@ pub fn refresh_until(
 ) -> Result<Snapshot> {
     cancelled(stop)?;
     let latest = doc.checked_snapshot(base.version())?;
-    let previous = get(&latest, anchor)?;
-    let source = previous.layout.source;
-    let cache = source::read(&latest, source, stop)?;
+    let asked = get(&latest, anchor)?;
+    let source = source::current(latest.model(), &asked.layout)?;
+    let cache = Arc::new(source::read(&latest, source, stop)?);
+    let mut drafts = Vec::new();
+    // As in Excel, all reports on the same cache are refreshed together.
+    for &id in latest.model().order() {
+        let Object::Table(sheet) = latest.model().object(id)? else {
+            continue;
+        };
+        for report in sheet.pivots() {
+            if Arc::ptr_eq(&report.cache, &asked.cache) {
+                drafts.push(output::Draft {
+                    layout: rebound(report, source, &cache)?,
+                    cache: Arc::clone(&cache),
+                    old: Some(report.output),
+                });
+            }
+        }
+    }
+    output::publish(doc, &latest, drafts, None, stop)
+}
+
+/// The layout for the values its source has now. Fields are found by their names.
+fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Result<PivotLayout> {
     let mut layout = previous.layout.clone();
+    layout.source = source;
     if previous.cache.fields() != cache.fields() {
         let rebind = |field: &mut u32| -> Result<()> {
             let name = &previous.cache.fields()[*field as usize];
@@ -175,16 +222,7 @@ pub fn refresh_until(
             rebind(&mut measure.field)?;
         }
     }
-    output::publish(
-        doc,
-        &latest,
-        vec![output::Draft {
-            layout,
-            cache: Arc::new(cache),
-            old: Some(previous.output),
-        }],
-        stop,
-    )
+    Ok(layout)
 }
 
 pub fn delete(doc: &Document, base: &Snapshot, anchor: CellAddress) -> Result<Snapshot> {

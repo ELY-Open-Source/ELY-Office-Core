@@ -656,6 +656,102 @@ fn chart(
     Ok(framed)
 }
 
+const CHARTEX_LINK: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
+
+/// The frame of a newer chart, which older programs replace with a note.
+fn extended_frame<'a, 'i>(anchor: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    anchor
+        .children()
+        .filter(|n| n.has_tag_name((xml::MC, "AlternateContent")))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name((xml::MC, "Choice"))))
+        .filter_map(|n| n.first_element_child())
+        .find(|n| {
+            n.descendants()
+                .any(|n| n.has_tag_name((chart::CHARTEX, "chart")))
+        })
+}
+
+fn extended_part(book: &Opc<'_>, path: &str, frame: Node<'_, '_>) -> Result<Option<String>> {
+    frame
+        .descendants()
+        .find(|n| n.has_tag_name((chart::CHARTEX, "chart")))
+        .and_then(|n| n.attribute((book.class.rel(), "id")))
+        .map(|link| book.linked(path, link, CHARTEX_LINK))
+        .transpose()
+}
+
+fn styles<'a>(book: &Opc<'a>, part: &str) -> Result<chart::Styles<'a>> {
+    let find = |kind: &str| {
+        let base = "http://schemas.microsoft.com/office/2011/relationships";
+        book.extra(part, &format!("{base}/{kind}"))
+    };
+    Ok(chart::Styles {
+        style: find("chartStyle")?,
+        colors: find("chartColorStyle")?,
+    })
+}
+
+/// None when the kind has no drawn form, which leaves the note for older programs.
+fn extended(
+    book: &Opc<'_>,
+    path: &str,
+    frame: Node<'_, '_>,
+    names: &chart::Names<'_>,
+    remaining: &mut usize,
+) -> Result<Option<(SheetGraphic, bool)>> {
+    let Some(part) = extended_part(book, path, frame)? else {
+        return Ok(None);
+    };
+    let source = book.xml(&part)?;
+    let notes = chart::Notes::default();
+    let styles = styles(book, &part)?;
+    match chart::read_extended(source, book.class, names, styles, &notes) {
+        Ok(chart) => {
+            *remaining = remaining.checked_sub(source.len()).ok_or(Error::Limit)?;
+            let partial = notes.partial();
+            Ok(Some((SheetGraphic::Extended(Box::new(chart)), partial)))
+        }
+        Err(error) if error.interrupted() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether an undrawn newer chart names cells itself, or a worksheet that is not loaded yet.
+/// Names of the workbook follow their cells.
+fn extended_cells(
+    book: &Opc<'_>,
+    path: &str,
+    frame: Node<'_, '_>,
+    names: &chart::Names<'_>,
+) -> Result<bool> {
+    let Some(part) = extended_part(book, path, frame)? else {
+        return Ok(false);
+    };
+    let doc = xml::parse(book.xml(&part)?)?;
+    let mut formulas = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((chart::CHARTEX, "f")));
+    Ok(formulas.any(|n| {
+        let text = n.text().unwrap_or_default().trim();
+        match names.defined.get(text) {
+            Some(range) => !range.contains("#REF!") && names.range(text).is_err(),
+            None => !text.is_empty(),
+        }
+    }))
+}
+
+/// Workbook names without the ones of single sheets.
+fn defined(workbook: &str) -> Result<BTreeMap<String, String>> {
+    let doc = xml::parse(workbook)?;
+    let Some(list) = child(doc.root_element(), "definedNames")? else {
+        return Ok(BTreeMap::new());
+    };
+    let named = elements(list).filter(|n| !n.has_attribute("localSheetId"));
+    Ok(named
+        .filter_map(|n| Some((n.attribute("name")?.to_owned(), n.text()?.trim().to_owned())))
+        .collect())
+}
+
 /// Every drawing of a worksheet, in the order they are stacked.
 pub(super) fn read(
     book: &Opc<'_>,
@@ -695,10 +791,20 @@ pub(super) fn read(
         let named = [&theme.major, &theme.minor];
         (!named.iter().any(|name| name.trim().is_empty())).then(|| Arc::new(theme))
     });
+    let names = book
+        .xml(&part)?
+        .contains(chart::CHARTEX)
+        .then(|| defined(book.xml(book.main)?))
+        .transpose()?;
+    let names = names
+        .as_ref()
+        .map(|defined| chart::Names { sheets, defined });
     let mut drawings = Vec::new();
     for (node, anchor, object) in placed(root(&doc, x, "wsDr")?, x)? {
         crate::stream::checkpoint()?;
-        let named = object.descendants().find(|n| n.has_tag_name((x, "cNvPr")));
+        let frame = extended_frame(node);
+        let mut labelled = frame.unwrap_or(object).descendants();
+        let named = labelled.find(|n| n.has_tag_name((x, "cNvPr")));
         let visible = !named.is_some_and(|n| matches!(n.attribute("hidden"), Some("1" | "true")));
         let follow = match node.attribute("editAs") {
             Some("oneCell") => DrawingFollow::Move,
@@ -715,7 +821,18 @@ pub(super) fn read(
         let partial;
         let mut references = Vec::new();
         let mut untracked = false;
-        let graphic = if object.has_tag_name((x, "graphicFrame")) {
+        let newer = match frame.zip(names.as_ref()) {
+            Some((frame, names)) => {
+                let drawn = extended(book, &part, frame, names, remaining)?;
+                untracked = drawn.is_none() && extended_cells(book, &part, frame, names)?;
+                drawn
+            }
+            None => None,
+        };
+        let graphic = if let Some((graphic, missing)) = newer {
+            partial = missing;
+            graphic
+        } else if object.has_tag_name((x, "graphicFrame")) {
             let framed = chart(book, &part, object, sheets, remaining)?;
             partial = framed.partial;
             references = framed.references;
@@ -738,7 +855,8 @@ pub(super) fn read(
                 Err(error) if error.interrupted() => return Err(error),
                 Err(_) => false,
             };
-            partial = reader.partial;
+            // The note for older programs stands in for a chart that is not drawn.
+            partial = reader.partial || frame.is_some();
             let group = object.has_tag_name((x, "grpSp"));
             let extent = if group {
                 get(object, x, "grpSpPr")
@@ -776,7 +894,7 @@ pub(super) fn read(
             anchor,
             theme: chart_theme
                 .clone()
-                .filter(|_| matches!(graphic, SheetGraphic::Chart(_))),
+                .filter(|_| matches!(graphic, SheetGraphic::Chart(_) | SheetGraphic::Extended(_))),
             references,
             untracked,
             follow,

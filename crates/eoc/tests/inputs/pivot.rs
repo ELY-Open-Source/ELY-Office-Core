@@ -26,11 +26,7 @@ fn member(value: Value) -> PivotItem {
 }
 
 fn measure(field: u32, function: PivotFunction, name: &str) -> PivotMeasure {
-    PivotMeasure {
-        field,
-        function,
-        caption: name.into(),
-    }
+    PivotMeasure::new(field, function, name)
 }
 
 fn ids(snapshot: &Snapshot) -> (ObjectId, Address) {
@@ -371,9 +367,9 @@ fn opaque_report_extensions_survive_neighbor_edits_without_enabling_report_overw
     Ok(())
 }
 
+/// Excel 16.0.20625 updates every report on a cache when one is refreshed, see `source_shared.xlsx`.
 #[test]
-fn refreshing_one_of_two_native_reports_splits_their_shared_cache_without_updating_the_other()
--> Result<()> {
+fn refreshing_one_of_two_reports_on_a_shared_cache_updates_both() -> Result<()> {
     const OTHER: &str = "xl/pivotTables/pivotTable2.xml";
     const REL: &str = "xl/pivotTables/_rels/pivotTable2.xml.rels";
     let bytes = source(Strict, false, true)?;
@@ -399,19 +395,19 @@ fn refreshing_one_of_two_native_reports_splits_their_shared_cache_without_updati
     })?;
     let refreshed = pivot::refresh(doc, &changed, a).unwrap();
     let saved = session.encode(&refreshed, SaveTarget::NewFile)?;
-    assert_eq!(part(&saved, OTHER)?, report);
     assert_eq!(part(&saved, REL)?, relations);
-    assert_eq!(part(&saved, RECORDS)?, part(&shared, RECORDS)?);
+    assert_ne!(part(&saved, RECORDS)?, part(&shared, RECORDS)?);
     let state = reopened(&saved)?;
-    let (sheet, a) = ids(&state);
+    let (_, a) = ids(&state);
     let b = addr(a.table, 0, 9);
-    assert_eq!(pivot::status(&state, a), Ok(Status::Current));
-    assert_eq!(
-        pivot::status(&state, b),
-        Ok(Status::SourceChanged(addr(sheet, 1, 2)))
-    );
+    assert!(std::sync::Arc::ptr_eq(
+        &pivot::get(&state, a).unwrap().cache,
+        &pivot::get(&state, b).unwrap().cache
+    ));
     let t = workbook::table(state.model(), a.table)?;
-    assert_eq!(t.value(1, 1), CellValue::Number(45500.));
-    assert_eq!(t.value(1, 10), CellValue::Number(33000.));
+    for (at, column) in [(a, 1), (b, 10)] {
+        assert_eq!(pivot::status(&state, at), Ok(Status::Current));
+        assert_eq!(t.value(1, column), CellValue::Number(45500.));
+    }
     Ok(())
 }

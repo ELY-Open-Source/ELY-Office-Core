@@ -2,21 +2,21 @@ use std::collections::{BTreeMap, HashSet};
 
 use eoc_model::{
     CalculatedValue, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod, PivotSort,
+    PivotTexts,
 };
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
+use super::show::Formats;
 use super::{Field, attr, cache, child, children, count, flag, index, known, number, spend};
 use crate::{Error, Result, xml};
 
 pub(super) fn members(
-    group: &PivotGroup,
+    field: &PivotField,
     raw: &[PivotItem],
     labels: &[PivotItem],
 ) -> Result<Vec<Vec<PivotItem>>> {
-    let mut field = PivotField::new(0);
-    field.group = Some(group.clone());
-    let keys = eoc_table::pivot::grouped_items(&field, raw).map_err(|_| Error::Unsupported)?;
+    let keys = eoc_table::pivot::grouped_items(field, raw).map_err(|_| Error::Unsupported)?;
     let lookup: BTreeMap<_, _> = labels
         .iter()
         .enumerate()
@@ -80,6 +80,120 @@ fn numeric_or_date(range: Node<'_, '_>, system: DateSystem) -> Result<PivotGroup
     })
 }
 
+/// Excel stores the labels of a group as texts. Other programs store its numbers.
+fn labelled(
+    range: Node<'_, '_>,
+    labels: &[PivotItem],
+    system: DateSystem,
+) -> Result<Option<(PivotGroup, PivotTexts)>> {
+    let words: Option<Vec<_>> = labels
+        .iter()
+        .map(|label| match label.value() {
+            CalculatedValue::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let Some([below, words @ .., above]) = words.as_deref() else {
+        return Ok(None);
+    };
+    known(
+        range,
+        &[
+            "groupBy",
+            "autoStart",
+            "autoEnd",
+            "startNum",
+            "endNum",
+            "startDate",
+            "endDate",
+            "groupInterval",
+        ],
+        &[],
+    )?;
+    let period = match range.attribute("groupBy").unwrap_or("range") {
+        "range" => None,
+        "years" => Some(PivotPeriod::Year),
+        "quarters" => Some(PivotPeriod::Quarter),
+        "months" => Some(PivotPeriod::Month),
+        "days" => Some(PivotPeriod::Day),
+        "hours" => Some(PivotPeriod::Hour),
+        "minutes" => Some(PivotPeriod::Minute),
+        "seconds" => Some(PivotPeriod::Second),
+        _ => return Err(Error::InvalidXml),
+    };
+    let step = range
+        .attribute("groupInterval")
+        .map(xml::finite_number)
+        .transpose()?
+        .unwrap_or(1.);
+    let limit = |number, date| match period {
+        None => xml::finite_number(attr(range, number)?),
+        Some(_) => crate::odf::sheet::dates::date(attr(range, date)?, system),
+    };
+    let first = limit("startNum", "startDate")?;
+    let last = limit("endNum", "endDate")?;
+    let fixed = |name, value| {
+        Ok::<_, Error>(if flag(range, name)? == Some(false) {
+            Some(PivotItem::number(value)?)
+        } else {
+            None
+        })
+    };
+    let mut texts = PivotTexts {
+        first: fixed("autoStart", first)?,
+        last: fixed("autoEnd", last)?,
+        days: 1,
+        ..PivotTexts::default()
+    };
+    let Some(period) = period else {
+        let group = PivotGroup::numbers(first, last, step).map_err(|_| Error::Unsupported)?;
+        return Ok(Some((group, texts)));
+    };
+    if step.fract() != 0. || !(1. ..=32_767.).contains(&step) {
+        return Err(Error::Unsupported);
+    }
+    texts.days = step as u32;
+    if texts.days > 1 && period != PivotPeriod::Day {
+        return Err(Error::Unsupported);
+    }
+    if eoc_table::pivot::word_count(period, texts.days).is_some() {
+        texts.words = words.to_vec();
+    }
+    let sides = [
+        (first, below.strip_prefix('<').ok_or(Error::Unsupported)?),
+        (last, above.strip_prefix('>').ok_or(Error::Unsupported)?),
+    ];
+    texts.pattern = eoc_table::pivot::date_pattern(&sides, system).ok_or(Error::Unsupported)?;
+    let group = PivotGroup::Date {
+        period,
+        excel1904: system == DateSystem::Excel1904,
+    };
+    Ok(Some((group, texts)))
+}
+
+/// The same group with the limits of the file, whether they follow the values or not.
+fn limited(field: &PivotField, range: Node<'_, '_>, system: DateSystem) -> Result<PivotField> {
+    let mut field = field.clone();
+    let names = if matches!(field.group, Some(PivotGroup::Date { .. })) {
+        ["startDate", "endDate"]
+    } else {
+        ["startNum", "endNum"]
+    };
+    let value = |name: &str| {
+        let text = attr(range, name)?;
+        let number = if name.ends_with("Date") {
+            crate::odf::sheet::dates::date(text, system)?
+        } else {
+            xml::finite_number(text)?
+        };
+        Ok::<_, Error>(Some(PivotItem::number(number)?))
+    };
+    if let Some(texts) = &mut field.texts {
+        (texts.first, texts.last) = (value(names[0])?, value(names[1])?);
+    }
+    Ok(field)
+}
+
 fn manual(
     map: Node<'_, '_>,
     raw: &[PivotItem],
@@ -123,7 +237,7 @@ fn manual(
 pub(super) fn group(
     fields: &mut [Field],
     i: usize,
-    width: usize,
+    (width, name): (usize, Option<String>),
     node: Node<'_, '_>,
     system: DateSystem,
     budget: &mut usize,
@@ -162,17 +276,39 @@ pub(super) fn group(
             .saturating_mul(size_of::<Vec<PivotItem>>())
             .saturating_add(raw.len().saturating_mul(2 * size_of::<PivotItem>())),
     )?;
-    let (group, members) = match (child(node, "discretePr")?, child(node, "rangePr")?) {
-        (Some(map), None) => manual(map, raw, &labels)?,
+    let mut field = PivotField::new(base as u32);
+    let members = match (child(node, "discretePr")?, child(node, "rangePr")?) {
+        (Some(map), None) => {
+            let (group, members) = manual(map, raw, &labels)?;
+            field.group = Some(group);
+            field.texts = name.is_some().then(PivotTexts::default);
+            members
+        }
         (None, Some(range)) => {
-            let group = numeric_or_date(range, system)?;
-            let members = members(&group, raw, &labels)?;
-            (group, members)
+            let source = if let Some((group, texts)) = labelled(range, &labels, system)? {
+                field.group = Some(group);
+                field.texts = Some(texts);
+                let limited = limited(&field, range, system)?;
+                let found = eoc_table::pivot::Grouping::new(&limited, raw.iter());
+                // Labels that do not follow from the limits cannot be written again after a refresh.
+                if !found.is_ok_and(|grouping| grouping.labels == labels) {
+                    return Err(Error::Unsupported);
+                }
+                limited
+            } else {
+                field.group = Some(numeric_or_date(range, system)?);
+                field.clone()
+            };
+            members(&source, raw, &labels)?
         }
         _ => return Err(Error::Unsupported),
     };
+    if let Some(texts) = &mut field.texts {
+        texts.name = name;
+    }
     fields[i].source = base as u32;
-    fields[i].group = Some(group);
+    fields[i].group = field.group;
+    fields[i].texts = field.texts;
     fields[i].labels = labels;
     fields[i].members = members;
     Ok(())
@@ -183,21 +319,25 @@ pub(super) fn field(
     binding: &Field,
     axis: &str,
     selected: Option<usize>,
-    excel: bool,
+    (excel, formats): (bool, &Formats),
     budget: &mut usize,
 ) -> Result<(PivotField, Vec<Option<PivotItem>>)> {
     if node.attribute("axis").is_some_and(|stored| stored != axis) {
         return Err(Error::InvalidXml);
     }
-    let format = node.attribute("numFmtId").map(number).transpose()?;
     // A field without an axis shows no labels.
     let shown = !axis.is_empty();
-    if shown && (binding.formatted || format.is_some_and(|n| n != 0)) {
-        return Err(Error::Unsupported);
-    }
     let mut result = PivotField::new(binding.source);
+    if shown {
+        let format = node.attribute("numFmtId").map(number).transpose()?;
+        result.format = formats.code(format.unwrap_or(0))?;
+        if result.format.is_some() && !excel {
+            return Err(Error::Unsupported);
+        }
+    }
     result.subtotal = flag(node, "defaultSubtotal")?.unwrap_or(true);
     result.group = binding.group.clone();
+    result.texts = binding.texts.clone();
     let Some(list) = child(node, "items")? else {
         if selected.is_some() {
             return Err(Error::Unsupported);
@@ -215,8 +355,8 @@ pub(super) fn field(
     let mut seen = HashSet::new();
     for item in children(list, "item") {
         known(item, &["x", "h", "t", "m", "sd"], &[])?;
-        // A collapsed item hides rows the report would write.
-        if shown && flag(item, "sd")? == Some(false) {
+        let closed = shown && flag(item, "sd")? == Some(false);
+        if closed && !excel {
             return Err(Error::Unsupported);
         }
         match item.attribute("t").unwrap_or("data") {
@@ -233,7 +373,11 @@ pub(super) fn field(
                 filtered |= hidden;
                 items.push((!hidden).then_some(i));
                 spend(budget, size_of::<PivotItem>())?;
-                keys.push(Some(binding.items()[i].clone()));
+                let key = &binding.items()[i];
+                if closed {
+                    result.closed.push(key.clone());
+                }
+                keys.push(Some(key.clone()));
             }
             _ => return Err(Error::Unsupported),
         }
@@ -248,9 +392,9 @@ pub(super) fn field(
             if let Some(index) = item
                 && selected.is_none_or(|j| j == i)
             {
-                if binding.group.is_none() {
+                if binding.group.is_none() || result.labelled() {
                     spend(budget, size_of::<PivotItem>())?;
-                    visible.push(binding.raw[index].clone());
+                    visible.push(binding.items()[index].clone());
                 } else {
                     let members = &binding.members[index];
                     spend(budget, members.len() * size_of::<PivotItem>())?;

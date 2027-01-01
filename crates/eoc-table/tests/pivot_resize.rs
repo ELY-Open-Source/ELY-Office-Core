@@ -51,11 +51,9 @@ fn create(same_sheet: bool) -> (Document, Snapshot, CellRange, CellAddress) {
     let anchor = at(owner, 10, 6);
     let mut layout = PivotLayout::new("Pivot", source, anchor);
     layout.rows.push(PivotField::new(0));
-    layout.values.push(PivotMeasure {
-        field: 1,
-        function: PivotFunction::Sum,
-        caption: "N".into(),
-    });
+    layout
+        .values
+        .push(PivotMeasure::new(1, PivotFunction::Sum, "N"));
     let saved = pivot::create(&doc, &initial, layout).unwrap();
     (doc, saved, source, anchor)
 }

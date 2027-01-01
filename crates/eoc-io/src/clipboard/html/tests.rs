@@ -5,7 +5,10 @@ use eoc_model::{
 use eoc_model::{CellRange, CellValue, Clip, ClipContent, Document, Model, ObjectId, Table};
 
 use super::super::Html;
-use super::super::tests::{Found, bytes, cells, clip, content, labels, losses, outline};
+use super::super::tests::{
+    Found, bytes, cells, check_word_chapters, check_word_lists, clip, content, labels, losses,
+    outline,
+};
 use super::*;
 
 fn try_read(source: &str, fragment: Option<Range<usize>>) -> Option<Found> {
@@ -650,4 +653,18 @@ fn lists_and_tables_that_word_saved_keep_their_numbers_and_sides() {
     assert_eq!(first.horizontal, Some(Alignment::End));
     assert_eq!(first.borders[0].unwrap().width_eighth_pt, 4);
     assert_eq!(layout.cells[&(0, 1)].vertical, VerticalAlign::Top);
+}
+
+/// One list for each number format of Word, from a file that Word 16 saved.
+#[test]
+fn every_list_that_word_saved_has_its_number_format() {
+    check_word_lists(
+        &read(include_str!("word-lists.html")),
+        "mso-level-number-format",
+    );
+}
+
+#[test]
+fn marks_around_numbers_restarts_and_plain_lists_of_word_keep_their_labels() {
+    check_word_chapters(&read(include_str!("word-chapters.html")));
 }

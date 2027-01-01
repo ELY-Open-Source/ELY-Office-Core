@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use eoc::doc::{PrintOptions, reference_index};
-use eoc::export::{DocumentOutput, PageSelection};
+use eoc::export::{DocumentPdf, PageSelection, PdfOptions};
 use eoc::model::{CellAddress, CellValue, ModelError, Snapshot, Transaction, Version};
 use eoc::table::calculation::Calculator;
 use eoc::table::edit::set_value;
@@ -83,12 +83,16 @@ fn pdf(session: &Session<'_>, snapshot: &Snapshot, fonts: &Path) -> Outcome<Vec<
         date: "2026-01-02".into(),
         ..PrintOptions::default()
     };
-    let output =
-        DocumentOutput::new(snapshot, &mut loaded, &options).map_err(|e| format!("{e:?}"))?;
-    let job = output
-        .select(&PageSelection::default())
-        .map_err(|e| format!("{e:?}"))?;
-    Ok(job.pdf(&mut || false).map_err(|e| format!("{e:?}"))?)
+    let made = DocumentPdf::new(
+        snapshot,
+        &mut loaded,
+        &options,
+        &PageSelection::default(),
+        &PdfOptions::default(),
+        &mut |_| {},
+        &mut || false,
+    );
+    Ok(made.map_err(|e| format!("{e:?}"))?.file.bytes)
 }
 
 fn copy(session: &Session<'_>, snapshot: &Snapshot) -> Outcome<Vec<u8>> {

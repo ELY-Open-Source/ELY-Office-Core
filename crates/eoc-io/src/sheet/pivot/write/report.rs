@@ -1,12 +1,12 @@
 //! The definition of a report in the layout of Excel, ECMA-376 Part 1 §18.10.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eoc_model::{PivotField, PivotForm, PivotItem, PivotReport, PivotSort, PivotTable};
 use eoc_table::pivot::{AxisItem, Frame, ItemKind, Report, arrange_keys, repeated};
 
 use super::notes::{Notes, carry, copy, prefixes};
 use super::{dictionary::Fields, filters, name, pair};
-use crate::sheet::pivot::layout;
+use crate::sheet::pivot::{layout, limits, show, show::Formats};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
 /// The place of each key in the item list of its field.
@@ -18,6 +18,7 @@ struct Writer<'a> {
     maps: &'a Fields<'a>,
     notes: Option<&'a Notes<'a, 'a>>,
     places: Places,
+    formats: &'a Formats,
 }
 
 impl Writer<'_> {
@@ -129,17 +130,18 @@ impl Writer<'_> {
         let names = self.pivot.cache.fields();
         let maps = self.maps;
         self.xml
-            .push_str(&format!(r#"<pivotFields count="{}">"#, maps.source.len()));
-        for (index, &source) in maps.source.iter().enumerate() {
-            let column = &maps.columns[source];
-            let own = index == source;
+            .push_str(&format!(r#"<pivotFields count="{}">"#, maps.slots.len()));
+        for (slot, column) in maps.slots.iter().enumerate() {
+            let source = column.source;
+            let own = slot < maps.sources.len();
+            let title = column.name.as_ref().unwrap_or(&names[source]);
             let old = self
                 .notes
-                .filter(|_| own)
-                .and_then(|n| n.field(&names[source]))
+                .filter(|_| own || column.name.is_some())
+                .and_then(|n| n.field(title))
                 .map(|[view, _]| view);
             self.xml.push_str("<pivotField");
-            let shown = column.field.filter(|_| index == column.slot);
+            let shown = column.field;
             if let Some(field) = shown {
                 if !column.axis.is_empty() {
                     self.put("axis", column.axis);
@@ -160,6 +162,8 @@ impl Writer<'_> {
                     "showAll",
                     "multipleItemSelectionAllowed",
                     "includeNewItemsInFilter",
+                    "measureFilter",
+                    "numFmtId",
                 ]);
             }
             match old {
@@ -171,14 +175,27 @@ impl Writer<'_> {
                 self.xml.push_str("/>");
                 continue;
             };
+            if let Some(code) = &field.format {
+                self.put("numFmtId", &self.formats.id(code)?.to_string());
+            }
+            let measured = spec.limits.iter().any(|limit| {
+                limit.rule.measure().is_some()
+                    && maps.key(&limit.field).is_ok_and(|own| own == slot)
+            });
+            if measured {
+                self.put("measureFilter", "1");
+            }
             let single = spec.pages.contains(field) && one_page(field);
             if field.include.is_some() && !single {
                 self.put("multipleItemSelectionAllowed", "1");
             }
-            let mut order = vec![0; column.keys().values.len()];
-            for (index, key) in column.keys().values.iter().enumerate() {
-                order[self.places[source][key]] = index;
+            let keys = &maps.keys(slot).values;
+            let mut order = vec![0; keys.len()];
+            for (index, key) in keys.iter().enumerate() {
+                order[self.places[slot][key]] = index;
             }
+            let closed: HashSet<_> = field.closed.iter().collect();
+            let shut = |on: bool| if on { r#" sd="0""# } else { "" };
             let count = order.len() + usize::from(field.subtotal);
             self.xml.push_str(&format!(r#"><items count="{count}">"#));
             for index in order {
@@ -187,13 +204,26 @@ impl Writer<'_> {
                 } else {
                     ""
                 };
+                let shut = shut(closed.contains(&keys[index]));
                 self.xml
-                    .push_str(&format!(r#"<item{hidden} x="{index}"/>"#));
+                    .push_str(&format!(r#"<item{hidden}{shut} x="{index}"/>"#));
             }
             if field.subtotal {
-                self.xml.push_str(r#"<item t="default"/>"#);
+                // Excel marks the subtotal too when the whole field is closed.
+                let shut = shut(!keys.is_empty() && keys.iter().all(|key| closed.contains(key)));
+                self.xml.push_str(&format!(r#"<item t="default"{shut}/>"#));
             }
-            self.xml.push_str("</items></pivotField>");
+            self.xml.push_str("</items>");
+            if let Some(by) = &field.by {
+                let mut line = Vec::new();
+                for (key, item) in &by.line {
+                    let slot = maps.key(key)?;
+                    let place = self.places[slot].get(item).ok_or(Error::Unrepresentable)?;
+                    line.push((slot, *place));
+                }
+                self.xml.push_str(&limits::scope(by, &line));
+            }
+            self.xml.push_str("</pivotField>");
             self.check()?;
         }
         self.xml.push_str("</pivotFields>");
@@ -231,7 +261,7 @@ impl Writer<'_> {
             self.xml
                 .push_str(&format!(r#"<{axis}Fields count="{count}">"#));
             for field in fields {
-                let slot = self.maps.columns[field.field as usize].slot;
+                let slot = self.maps.find(field)?;
                 self.xml.push_str(&format!(r#"<field x="{slot}"/>"#));
             }
             if several {
@@ -282,7 +312,7 @@ impl Writer<'_> {
         }
         let mut members = Vec::new();
         for (field, key) in fields.iter().zip(&item.path).skip(shared) {
-            let place = self.places[field.field as usize].get(key);
+            let place = self.places[self.maps.find(field)?].get(key);
             members.push(*place.ok_or(Error::Unrepresentable)?);
         }
         if data {
@@ -314,16 +344,15 @@ impl Writer<'_> {
         self.xml
             .push_str(&format!(r#"<pageFields count="{}">"#, pages.len()));
         for page in pages {
-            let source = page.field as usize;
-            let column = &self.maps.columns[source];
-            self.xml
-                .push_str(&format!(r#"<pageField fld="{}""#, column.slot));
+            let slot = self.maps.find(page)?;
+            let column = &self.maps.slots[slot];
+            self.xml.push_str(&format!(r#"<pageField fld="{slot}""#));
             if one_page(page) {
-                let keys = column.keys();
+                let keys = self.maps.keys(slot);
                 let index = (0..keys.values.len())
                     .find(|i| !column.hidden.contains(i))
                     .ok_or(Error::Unrepresentable)?;
-                let place = self.places[source][&keys.values[index]];
+                let place = self.places[slot][&keys.values[index]];
                 self.put("item", &place.to_string());
             }
             self.xml.push_str(r#" hier="-1"/>"#);
@@ -352,6 +381,25 @@ impl Writer<'_> {
             if function != "sum" {
                 self.put("subtotal", function);
             }
+            let mut written = vec!["name", "fld", "subtotal", "showDataAs", "numFmtId"];
+            let mut later = None;
+            if let Some(show) = &value.show {
+                let (kind, extended, field, base) = show::parts(show);
+                if extended {
+                    later = Some(kind);
+                } else {
+                    self.put("showDataAs", kind);
+                }
+                let field = field.map(|key| self.maps.key(key)).transpose()?;
+                let places = &self.places[field.unwrap_or(0)];
+                let item = show::line(base, |item| places.get(item).copied())?;
+                self.put("baseField", &field.unwrap_or(0).to_string());
+                self.put("baseItem", &item.to_string());
+                written.extend(["baseField", "baseItem"]);
+            }
+            if let Some(code) = &value.format {
+                self.put("numFmtId", &self.formats.id(code)?.to_string());
+            }
             let mut stored = old
                 .into_iter()
                 .flat_map(|list| super::super::children(list, "dataField"));
@@ -359,9 +407,16 @@ impl Writer<'_> {
                 n.attribute("name") == Some(value.caption.as_str())
                     && n.attribute("fld") == Some(value.field.to_string().as_str())
             }) {
-                carry(&mut self.xml, node, &["name", "fld", "subtotal"]);
+                carry(&mut self.xml, node, &written);
             }
-            self.xml.push_str("/>");
+            if let Some(kind) = later {
+                let (uri, space) = (show::LATER, show::X14);
+                self.xml.push_str(&format!(
+                    r#"><extLst><ext uri="{uri}" xmlns:x14="{space}"><x14:dataField pivotShowAs="{kind}"/></ext></extLst></dataField>"#
+                ));
+            } else {
+                self.xml.push_str("/>");
+            }
         }
         self.xml.push_str("</dataFields>");
         Ok(())
@@ -370,7 +425,8 @@ impl Writer<'_> {
 
 // Excel names the one selected item of a filter instead of hiding the others.
 fn one_page(field: &PivotField) -> bool {
-    field.group.is_none() && field.include.as_ref().is_some_and(|items| items.len() == 1)
+    (field.group.is_none() || field.labelled())
+        && field.include.as_ref().is_some_and(|items| items.len() == 1)
 }
 
 pub(super) fn definition<'a>(
@@ -380,14 +436,15 @@ pub(super) fn definition<'a>(
     maps: &'a Fields<'a>,
     id: u32,
     notes: Option<&'a Notes<'a, 'a>>,
+    formats: &'a Formats,
 ) -> Result<String> {
     let spec = &pivot.layout;
     let texts = spec.report.as_ref().ok_or(Error::Unrepresentable)?;
     let mut places = Vec::new();
-    for column in &maps.columns {
+    for (slot, column) in maps.slots.iter().enumerate() {
         let mut keys = column
             .field
-            .map_or_else(Vec::new, |_| column.keys().values.clone());
+            .map_or_else(Vec::new, |_| maps.keys(slot).values.clone());
         if let Some(field) = column.field {
             arrange_keys(field, &mut keys);
         }
@@ -399,6 +456,7 @@ pub(super) fn definition<'a>(
         maps,
         notes,
         places,
+        formats,
     };
     writer.root(class, texts, id)?;
     writer.location(texts)?;

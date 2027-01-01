@@ -1,7 +1,7 @@
 //! Anchors and chart ranges of worksheet drawings after rows, columns or cells move.
 use eoc_model::{
-    Capability, CellRange, Chart, DiagnosticKind, DrawingAnchor, DrawingFollow, Model, ModelError,
-    SheetGraphic,
+    Capability, CellRange, Chart, DiagnosticKind, DrawingAnchor, DrawingFollow, ExtendedChart,
+    Model, ModelError, SheetGraphic,
 };
 
 use super::{Axis, Change, Resize, Result, Tables, error, first, pending, single, table};
@@ -113,6 +113,25 @@ impl Change<'_> {
         chart.validate()
     }
 
+    fn shown_extended(self, chart: &mut ExtendedChart) -> Result<()> {
+        for series in &mut chart.series {
+            for range in [&mut series.values, &mut series.categories]
+                .into_iter()
+                .flatten()
+            {
+                *range = self.shown_range(*range)?;
+            }
+            if let Some(at) = &mut series.name_cell {
+                *at = first(self.shown_range(single(*at))?);
+            }
+        }
+        let axes = chart.axes.iter_mut().filter_map(|axis| axis.title.as_mut());
+        for at in (chart.title.iter_mut().chain(axes)).filter_map(|title| title.cell.as_mut()) {
+            *at = first(self.shown_range(single(*at))?);
+        }
+        chart.validate()
+    }
+
     pub(super) fn drawings(self, model: &Model, plans: &mut Tables) -> Result<()> {
         if !self.changes_targets() {
             return Ok(());
@@ -127,8 +146,10 @@ impl Change<'_> {
             }
             let mut drawings = source.drawings().to_vec();
             for drawing in &mut drawings {
-                if let SheetGraphic::Chart(chart) = &mut drawing.graphic {
-                    self.shown_chart(chart)?;
+                match &mut drawing.graphic {
+                    SheetGraphic::Chart(chart) => self.shown_chart(chart)?,
+                    SheetGraphic::Extended(chart) => self.shown_extended(chart)?,
+                    SheetGraphic::Shapes { .. } | SheetGraphic::Unsupported => {}
                 }
                 if drawing.untracked {
                     return Err(ModelError::Restricted {

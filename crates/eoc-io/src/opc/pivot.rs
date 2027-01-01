@@ -181,6 +181,26 @@ pub(crate) fn attach(book: &Opc<'_>, out: &mut Parts, sheet: &str) -> Result<Par
         RECORDS,
         format!(r#"<pivotCacheRecords xmlns="{ns}"/>"#),
     )?;
+    index_cache(book, out, &rid, cache_id)?;
+    let cache = PartsRef {
+        table: String::new(),
+        definition,
+        cache_id,
+        records: Some(records),
+        records_rel: Some(records_rel),
+    };
+    join(book, out, sheet, &cache)
+}
+
+/// Adds the part of a further report to a cache that is in the package.
+pub(crate) fn join(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    sheet: &str,
+    cache: &PartsRef,
+) -> Result<PartsRef> {
+    let ns = book.class.sheet();
+    let cache_id = cache.cache_id;
     let (_, table) = allocate(
         book,
         out,
@@ -196,15 +216,11 @@ pub(crate) fn attach(book: &Opc<'_>, out: &mut Parts, sheet: &str) -> Result<Par
         .map(|i| format!("rId{i}"))
         .find(|id| !existing.contains(id))
         .ok_or(Error::Limit)?;
-    let link = attach::relationship_xml(book.class, &id, &definition, DEFINITION)?;
+    let link = attach::relationship_xml(book.class, &id, &cache.definition, DEFINITION)?;
     out.add(&path, attach::append_relationships(out, &path, link)?)?;
-    index_cache(book, out, &rid, cache_id)?;
     Ok(PartsRef {
         table,
-        definition,
-        cache_id,
-        records: Some(records),
-        records_rel: Some(records_rel),
+        ..cache.clone()
     })
 }
 

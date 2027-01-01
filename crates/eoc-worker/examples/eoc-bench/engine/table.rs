@@ -535,7 +535,21 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
                 ..Reply::default()
             })
         }
-        ExportPdf | ExportImage => {
+        ExportPdf => {
+            let at = address(&snapshot, &job.target["cell"])?;
+            let content = Content::Workbook {
+                sheets: vec![at.table],
+                locale: Default::default(),
+                context: context(),
+                page_limit: 100_000,
+                options: SheetOptions {
+                    style: open.style(),
+                    ..SheetOptions::default()
+                },
+            };
+            portable(&snapshot, &open.fonts, content, job)
+        }
+        ExportImage => {
             let output = [printed(&snapshot, job)?];
             let options = SheetOptions {
                 style: open.style(),
@@ -546,7 +560,7 @@ pub(super) fn run(session: &Session<'_>, open: &mut Open, job: &Job) -> Outcome 
             let pages = SheetPages::new(&output, fonts, &options, &selection, &mut || false)
                 .and_then(PageSet::sheets)
                 .map_err(code)?;
-            export(pages, job)
+            picture(pages, job)
         }
         PrintLayout => {
             let output = printed(&snapshot, job)?;

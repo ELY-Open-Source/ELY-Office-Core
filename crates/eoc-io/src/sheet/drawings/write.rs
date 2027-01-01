@@ -123,6 +123,11 @@ pub(crate) fn charts(
     let book = Opc::open(source)?;
     let (_, paths) = crate::sheet::worksheets(&book)?;
     let (was, now) = (names(old), names(new));
+    let defined = [book.xml(book.main)?, out.text(book.main)?].map(defined);
+    let [first, second] = defined;
+    let (first, second) = (first?, second?);
+    let bound =
+        [(&was, &first), (&now, &second)].map(|(sheets, defined)| chart::Names { sheets, defined });
     for (&id, path) in old.order().iter().zip(&paths) {
         // A removed worksheet takes its charts with it.
         let (Some(first), Some(second)) = (drawn(old, id), drawn(new, id)) else {
@@ -139,7 +144,25 @@ pub(crate) fn charts(
         if nodes.len() != drawings.0.len() || nodes.len() > drawings.1.len() {
             return Err(Error::Unrepresentable);
         }
-        for ((_, _, object), (a, b)) in nodes.iter().zip(drawings.0.iter().zip(drawings.1)) {
+        for ((node, _, object), (a, b)) in nodes.iter().zip(drawings.0.iter().zip(drawings.1)) {
+            if let (SheetGraphic::Extended(a), SheetGraphic::Extended(b)) = (&a.graphic, &b.graphic)
+            {
+                let frame = extended_frame(*node).ok_or(Error::Unrepresentable)?;
+                let path = extended_part(&book, &part, frame)?.ok_or(Error::Unrepresentable)?;
+                let text = book.xml(&path)?;
+                let known = before.extended_chart_data(a).ok();
+                let stale = known.is_none() || known != after.extended_chart_data(b).ok();
+                let shown = |cell| after.linked_text(cell);
+                let [was, now] = &bound;
+                let styles = styles(&book, &path)?;
+                let pair = ((a.as_ref(), was), (b.as_ref(), now));
+                let updated =
+                    chart::patch_extended(text, book.class, pair.0, pair.1, styles, &shown, stale)?;
+                if updated != text {
+                    save(&book, &path, updated, out)?;
+                }
+                continue;
+            }
             let Some(path) = chart_part(&book, &part, *object)? else {
                 continue;
             };
@@ -212,9 +235,11 @@ pub(in crate::sheet) fn write(
         if moved != *before {
             return Err(Error::Unrepresentable);
         }
-        let charts = [before, after]
-            .iter()
-            .all(|drawing| matches!(drawing.graphic, SheetGraphic::Chart(_)));
+        let charts = matches!(
+            (&before.graphic, &after.graphic),
+            (SheetGraphic::Chart(_), SheetGraphic::Chart(_))
+                | (SheetGraphic::Extended(_), SheetGraphic::Extended(_))
+        );
         if before.graphic != after.graphic && !charts {
             return Err(Error::Unrepresentable);
         }

@@ -11,7 +11,7 @@ use eoc_table::grid::shown_text;
 
 use super::super::super::Html;
 use super::super::super::cells::{cell_layout, lost_looks, used};
-use super::{Edge, HEAD, cell_style, characters, close, escape, plain};
+use super::{Edge, cell_style, characters, close, escape, head, plain};
 
 use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, MAX_EXPANDED_BYTES, Result,
@@ -26,7 +26,10 @@ pub(super) fn write(source: &Snapshot, range: CellRange) -> Result<Html> {
         return Err(Error::Unrepresentable);
     };
     let range = used(table, range)?;
-    let mut html = format!("<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\">{HEAD}");
+    let mut html = format!(
+        "<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\">{}",
+        head("")
+    );
     let start = html.len();
     html.push_str(
         "<table style=\"border-collapse:collapse;\" cellspacing=\"0\" cellpadding=\"0\">",

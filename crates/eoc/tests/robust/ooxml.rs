@@ -384,6 +384,80 @@ fn sheet(rng: &mut Rng, ns: &Names, count: usize, expect: &mut Vec<String>) -> S
     )
 }
 
+/// A newer chart above the first worksheet, with the note that older programs show.
+fn extended_chart(
+    rng: &mut Rng,
+    ns: &Names,
+    count: usize,
+    items: &mut Vec<(String, String, Vec<u8>)>,
+) {
+    const OFFICE: &str = "http://schemas.microsoft.com/office";
+    let cx = format!("{OFFICE}/drawing/2014/chartex");
+    let (layout, other) = match rng.below(8) {
+        0 => (
+            r#"layoutId="waterfall""#,
+            r#"<cx:layoutPr><cx:subtotals><cx:idx val="2"/></cx:subtotals></cx:layoutPr></cx:series>"#,
+        ),
+        1 => (
+            r#"layoutId="clusteredColumn""#,
+            r#"<cx:layoutPr><cx:binning underflow="2"><cx:binCount val="3"/></cx:binning></cx:layoutPr></cx:series>"#,
+        ),
+        2 => (
+            r#"layoutId="clusteredColumn""#,
+            r#"<cx:layoutPr><cx:aggregation/></cx:layoutPr><cx:axisId val="1"/></cx:series><cx:series layoutId="paretoLine" ownerIdx="0"><cx:axisId val="2"/></cx:series>"#,
+        ),
+        3 => (r#"layoutId="sunburst""#, "</cx:series>"),
+        4 => (r#"layoutId="treemap""#, "</cx:series>"),
+        5 => (r#"layoutId="boxWhisker""#, "</cx:series>"),
+        6 => (r#"layoutId="funnel""#, "</cx:series>"),
+        _ => (r#"layoutId="regionMap""#, "</cx:series>"),
+    };
+    let data = 1 + rng.below(count);
+    let chart = format!(
+        r#"<cx:chartSpace xmlns:cx="{cx}"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:f>S{data}!$A$1:$A$4</cx:f></cx:strDim><cx:numDim type="val"><cx:f>S{data}!$B$1:$B$4</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:title/><cx:plotArea><cx:plotAreaRegion><cx:series {layout}><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx><cx:dataLabels><cx:visibility value="1"/></cx:dataLabels><cx:dataId val="0"/>{other}</cx:plotAreaRegion><cx:axis id="0"><cx:catScaling gapWidth="0.5"/><cx:tickLabels/></cx:axis><cx:axis id="1"><cx:valScaling/><cx:majorGridlines/><cx:tickLabels/></cx:axis><cx:axis id="2"><cx:valScaling max="1" min="0"/><cx:units unit="percentage"/></cx:axis></cx:plotArea><cx:legend/></cx:chart></cx:chartSpace>"#,
+        escape(&rng.text())
+    );
+    let (x, a) = (
+        format!("{}/spreadsheetDrawing", ns.draw),
+        format!("{}/main", ns.draw),
+    );
+    let drawing = format!(
+        r#"<x:wsDr xmlns:x="{x}" xmlns:a="{a}"><x:twoCellAnchor><x:from><x:col>0</x:col><x:colOff>0</x:colOff><x:row>0</x:row><x:rowOff>0</x:rowOff></x:from><x:to><x:col>3</x:col><x:colOff>0</x:colOff><x:row>9</x:row><x:rowOff>0</x:rowOff></x:to><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="{OFFICE}/drawing/2015/9/8/chartex" Requires="cx1"><x:graphicFrame macro=""><x:nvGraphicFramePr><x:cNvPr id="2" name="Chart"/><x:cNvGraphicFramePr/></x:nvGraphicFramePr><x:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></x:xfrm><a:graphic><a:graphicData uri="{cx}"><cx:chart xmlns:cx="{cx}" xmlns:r="{}" r:id="rId1"/></a:graphicData></a:graphic></x:graphicFrame></mc:Choice><mc:Fallback><x:sp macro="" textlink=""><x:nvSpPr><x:cNvPr id="0" name=""/><x:cNvSpPr/></x:nvSpPr><x:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="99" cy="99"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></x:spPr></x:sp></mc:Fallback></mc:AlternateContent><x:clientData/></x:twoCellAnchor></x:wsDr>"#,
+        ns.rel
+    );
+    let sheet = &mut items[2].2;
+    let text = String::from_utf8(std::mem::take(sheet)).unwrap();
+    *sheet = text
+        .replace("</worksheet>", r#"<drawing r:id="rId1"/></worksheet>"#)
+        .into_bytes();
+    items.extend([
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels".into(),
+            String::new(),
+            ns.rels(&[("rId1", "drawing", "../drawings/drawing1.xml")]),
+        ),
+        (
+            "xl/drawings/drawing1.xml".into(),
+            "application/vnd.openxmlformats-officedocument.drawing+xml".into(),
+            drawing.into_bytes(),
+        ),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels".into(),
+            String::new(),
+            relationships(&[(
+                "rId1",
+                &format!("{OFFICE}/2014/relationships/chartEx"),
+                "../charts/chartEx1.xml",
+            )]),
+        ),
+        (
+            "xl/charts/chartEx1.xml".into(),
+            "application/vnd.ms-office.chartex+xml".into(),
+            chart.into_bytes(),
+        ),
+    ]);
+}
+
 /// Damaged workbooks repeat a name. Only the first sheet keeps it, and the document is read-only.
 pub fn title(rng: &mut Rng, n: usize) -> usize {
     if rng.one_in(16) { 1 } else { n }
@@ -440,6 +514,9 @@ pub fn workbook(rng: &mut Rng, kind: Kind) -> Case {
     ));
     if kind == Kind::Macro {
         macros(rng, "xl", &mut items);
+    }
+    if rng.one_in(3) {
+        extended_chart(rng, &ns, count, &mut items);
     }
     let deflate = rng.one_in(2);
     Case::valid(office(items, deflate), expect)

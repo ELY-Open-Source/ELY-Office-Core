@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use eoc_model::{CalculatedValue as Value, PivotGroup, PivotItem, PivotPeriod, PivotTable};
 use eoc_table::format::DateSystem;
 
-use super::dictionary::{Column, Fields, datetime};
+use super::dictionary::{Dictionary, Fields, Slot, datetime};
 use super::notes::{Notes, carry, copy, prefixes};
 use super::{name, pair};
 use crate::{
@@ -78,16 +78,33 @@ fn items(
     Ok(())
 }
 
-fn grouping(xml: &mut String, base: usize, col: &Column<'_>) -> Result<()> {
-    let field = col.field.ok_or(Error::Unrepresentable)?;
+fn grouping(
+    xml: &mut String,
+    col: &Slot<'_>,
+    values: &[PivotItem],
+    labels: &Dictionary,
+) -> Result<()> {
+    let base = col.source;
+    let field = col.maker.ok_or(Error::Unrepresentable)?;
     let group = field.group.as_ref().ok_or(Error::Unrepresentable)?;
     xml.push_str(&format!(r#"<fieldGroup base="{base}">"#));
+    let texts = field.texts.as_ref().filter(|_| field.labelled());
+    let mut fixed = String::new();
+    if let Some(texts) = texts {
+        for (name, limit) in [("autoStart", &texts.first), ("autoEnd", &texts.last)] {
+            if limit.is_some() {
+                fixed.push_str(&format!(r#" {name}="0""#));
+            }
+        }
+    } else if matches!(group, PivotGroup::Numbers { .. }) {
+        fixed.push_str(r#" autoStart="0" autoEnd="0""#);
+    }
     match group {
         PivotGroup::Numbers { start, end, step } => {
             let a = start.as_number().ok_or(Error::Unrepresentable)?;
             let b = end.as_number().ok_or(Error::Unrepresentable)?;
             let n = step.as_number().ok_or(Error::Unrepresentable)?;
-            xml.push_str(&format!(r#"<rangePr groupBy="range" autoStart="0" autoEnd="0" startNum="{a}" endNum="{b}" groupInterval="{n}"/>"#));
+            xml.push_str(&format!(r#"<rangePr groupBy="range"{fixed} startNum="{a}" endNum="{b}" groupInterval="{n}"/>"#));
         }
         PivotGroup::Date { period, .. } => {
             let by = match period {
@@ -95,24 +112,31 @@ fn grouping(xml: &mut String, base: usize, col: &Column<'_>) -> Result<()> {
                 PivotPeriod::Quarter => "quarters",
                 PivotPeriod::Month => "months",
                 PivotPeriod::Day => "days",
+                PivotPeriod::Hour => "hours",
+                PivotPeriod::Minute => "minutes",
+                PivotPeriod::Second => "seconds",
             };
             let (a, b) = col.dates.as_ref().ok_or(Error::Unrepresentable)?;
+            let step = match texts {
+                Some(texts) if texts.days > 1 => format!(r#" groupInterval="{}""#, texts.days),
+                _ => String::new(),
+            };
             xml.push_str(&format!(
-                r#"<rangePr groupBy="{by}" startDate="{a}" endDate="{b}"/>"#
+                r#"<rangePr groupBy="{by}"{fixed} startDate="{a}" endDate="{b}"{step}/>"#
             ));
         }
         PivotGroup::Items(_) => {
-            let keys = eoc_table::pivot::grouped_items(field, &col.raw.values)
+            let keys = eoc_table::pivot::grouped_items(field, values)
                 .map_err(|_| Error::Unrepresentable)?;
             xml.push_str(&format!(r#"<discretePr count="{}">"#, keys.len()));
             for key in keys {
-                let index = col.keys().indexes.get(&key).ok_or(Error::Unrepresentable)?;
+                let index = labels.indexes.get(&key).ok_or(Error::Unrepresentable)?;
                 xml.push_str(&format!(r#"<x v="{index}"/>"#));
             }
             xml.push_str("</discretePr>");
         }
     }
-    items(xml, "groupItems", &col.keys().values, None)?;
+    items(xml, "groupItems", &labels.values, None)?;
     xml.push_str("</fieldGroup>");
     Ok(())
 }
@@ -130,10 +154,21 @@ pub(super) fn definition(
     let rel = class.rel();
     let id = escape(rid)?;
     let rows = report.cache.len();
-    let fields = maps.source.len();
-    let source = pair(report.layout.source);
-    let sheet = name(sheet)?;
+    let fields = maps.slots.len();
+    let width = maps.sources.len();
+    let source = match &report.layout.source_name {
+        Some(own) => format!(r#"name="{}""#, name(own)?),
+        None => {
+            let area = pair(report.layout.source);
+            format!(r#"sheet="{}" ref="{area}""#, name(sheet)?)
+        }
+    };
     let excel = report.layout.report.is_some();
+    let load = match notes {
+        Some(notes) => crate::sheet::constraints::flag(notes.cache, "refreshOnLoad")? == Some(true),
+        None => false,
+    };
+    let load = u8::from(load);
     let mut versions = String::new();
     if let Some(notes) = notes {
         prefixes(&mut versions, notes.cache, &["r"])?;
@@ -152,7 +187,7 @@ pub(super) fn definition(
         versions.push_str(r#" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3""#);
     }
     let mut xml = format!(
-        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="0" enableRefresh="1"{versions}><cacheSource type="worksheet"><worksheetSource sheet="{sheet}" ref="{source}"/></cacheSource><cacheFields count="{fields}">"#
+        r#"<pivotCacheDefinition xmlns="{ns}" xmlns:r="{rel}" r:id="{id}" recordCount="{rows}" saveData="1" refreshOnLoad="{load}" enableRefresh="1"{versions}><cacheSource type="worksheet"><worksheetSource {source}/></cacheSource><cacheFields count="{fields}">"#
     );
     let mut names: HashSet<_> = report
         .cache
@@ -160,10 +195,11 @@ pub(super) fn definition(
         .iter()
         .map(|s| s.to_lowercase())
         .collect();
-    for (i, &index) in maps.source.iter().enumerate() {
-        let field = &report.cache.fields()[index];
-        let col = &maps.columns[index];
-        if i == index {
+    for (i, slot) in maps.slots.iter().enumerate() {
+        let field = &report.cache.fields()[slot.source];
+        let source = &maps.sources[slot.source];
+        let values = &source.items.values;
+        if i < width {
             xml.push_str(&format!(r#"<cacheField name="{}""#, name(field)?));
             match notes.and_then(|n| n.field(field)) {
                 Some([_, old]) => carry(&mut xml, old, &["name", "databaseField"]),
@@ -171,29 +207,38 @@ pub(super) fn definition(
                 None => {}
             }
             xml.push('>');
-            if !col.raw.values.is_empty() {
-                items(
-                    &mut xml,
-                    "sharedItems",
-                    &col.raw.values,
-                    col.date().then_some(system),
-                )?;
+            if !values.is_empty() {
+                let dates = source.dated.then_some(system);
+                items(&mut xml, "sharedItems", values, dates)?;
             }
-            if col.slot != index {
-                xml.push_str(&format!(r#"<fieldGroup par="{}"/>"#, col.slot));
-            } else if col.groups.is_some() {
-                grouping(&mut xml, index, col)?;
+            match maps.parent(i) {
+                // A field cannot be grouped in place and be the base of another group.
+                Some(_) if slot.groups.is_some() => return Err(Error::Unrepresentable),
+                Some(parent) => xml.push_str(&format!(r#"<fieldGroup par="{parent}"/>"#)),
+                None if slot.groups.is_some() => {
+                    grouping(&mut xml, slot, values, maps.keys(i))?;
+                }
+                None => {}
             }
         } else {
-            let label = (2..=u16::MAX)
-                .map(|v| format!("{field}{v}"))
-                .find(|n| names.insert(n.to_lowercase()))
-                .ok_or(Error::Limit)?;
+            let label = match &slot.name {
+                Some(own) if names.insert(own.to_lowercase()) => own.clone(),
+                Some(_) => return Err(Error::Unrepresentable),
+                None => (2..=u16::MAX)
+                    .map(|v| format!("{field}{v}"))
+                    .find(|n| names.insert(n.to_lowercase()))
+                    .ok_or(Error::Limit)?,
+            };
+            let format = if slot.name.is_some() {
+                r#" numFmtId="0""#
+            } else {
+                ""
+            };
             xml.push_str(&format!(
-                r#"<cacheField name="{}" databaseField="0">"#,
+                r#"<cacheField name="{}"{format} databaseField="0">"#,
                 name(&label)?
             ));
-            grouping(&mut xml, index, col)?;
+            grouping(&mut xml, slot, values, maps.keys(i))?;
         }
         xml.push_str("</cacheField>");
         if xml.len() > MAX_EXPANDED_BYTES {
@@ -221,10 +266,10 @@ pub(super) fn records(
     for row in 0..rows {
         let record = report.cache.record(row).ok_or(Error::Unrepresentable)?;
         xml.push_str("<r>");
-        for (value, column) in record.iter().zip(&maps.columns) {
-            if column.field.is_some() {
-                let index = column
-                    .raw
+        for (value, source) in record.iter().zip(maps.sources.iter()) {
+            if source.listed {
+                let index = source
+                    .items
                     .indexes
                     .get(value)
                     .ok_or(Error::Unrepresentable)?;

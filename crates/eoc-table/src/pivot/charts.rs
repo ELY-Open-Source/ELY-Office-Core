@@ -1,7 +1,7 @@
 //! Charts of a pivot table after its report changed, as Excel 16.0.20625 updates them.
 use eoc_model::{
-    CalculatedValue, CategorySpan, CellRange, Chart, ModelError, Object, PivotItem, PivotLayout,
-    PivotSeries, Scalar, Series, SheetGraphic, Transaction,
+    CalculatedValue, CategorySpan, CellRange, Chart, ModelError, Object, PivotField, PivotItem,
+    PivotLayout, PivotSeries, Scalar, Series, SheetGraphic, Transaction,
 };
 
 use super::{AxisItem, Frame, ItemKind, Report, label_text};
@@ -51,12 +51,15 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
         ..area
     };
     let named = !layout.rows.is_empty();
-    let label = |item: &PivotItem| label_text(item, &texts);
+    let label = |item: &PivotItem, field: &PivotField| label_text(item, field, &texts);
     // A closed item has a shorter path and no label on the levels below. Excel drops a level
     // without any label.
     let depth = rows.iter().map(|(_, row)| row.path.len()).max();
     let depth = depth.unwrap_or(0);
-    let at = |index: usize, level: usize| rows[index].1.path.get(level).map(label);
+    let at = |index: usize, level: usize| {
+        let item = rows[index].1.path.get(level)?;
+        Some(label(item, &layout.rows[level]))
+    };
     let inner = (0..rows.len()).map(|index| {
         let text = at(index, depth.checked_sub(1)?)?;
         (!text.is_empty()).then_some(text)
@@ -87,7 +90,8 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
     let mut result = Vec::new();
     for (column, item) in columns {
         for (measure, value) in layout.values.iter().enumerate() {
-            let mut names: Vec<_> = item.path.iter().map(label).collect();
+            let keys = item.path.iter().zip(&layout.columns);
+            let mut names: Vec<_> = keys.map(|(key, field)| label(key, field)).collect();
             if several || (names.is_empty() && word.is_none()) {
                 names.push(value.caption.clone());
             }

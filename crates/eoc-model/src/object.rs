@@ -20,6 +20,18 @@ pub struct CellRange {
     pub column_count: u32,
 }
 
+impl From<CellAddress> for CellRange {
+    fn from(at: CellAddress) -> Self {
+        Self {
+            table: at.table,
+            first_row: at.row,
+            first_column: at.column,
+            row_count: 1,
+            column_count: 1,
+        }
+    }
+}
+
 impl CellRange {
     pub fn start(self) -> CellAddress {
         CellAddress {

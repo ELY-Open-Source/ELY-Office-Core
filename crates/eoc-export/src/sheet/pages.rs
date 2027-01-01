@@ -405,13 +405,23 @@ impl<'a> SheetPages<'a> {
         options: &PdfOptions,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> std::result::Result<PdfFile, PdfError> {
-        crate::pdf::sheet::encode(self, options, cancelled).inspect_err(|code| {
+        let (uses, result) = self.encoded(options, cancelled);
+        result.inspect_err(|code| {
             eprintln!(
-                "stage=pdf version={:?} pages={} code={code:?}",
+                "stage=pdf version={:?} pages={} fonts={:?} code={code:?}",
                 self.version(),
-                self.pages.len()
+                self.pages.len(),
+                crate::embedding::names(self.fonts, &uses),
             );
         })
+    }
+
+    pub(crate) fn encoded(
+        &self,
+        options: &PdfOptions,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> (crate::pdf::FontUses, std::result::Result<PdfFile, PdfError>) {
+        crate::pdf::tracked(|uses| crate::pdf::sheet::encode(self, options, uses, cancelled))
     }
 
     pub(crate) fn render(
@@ -611,7 +621,7 @@ impl Placer<'_, '_> {
         output: &SheetOutput,
         data: &Table,
         index: usize,
-        art: &mut BTreeMap<usize, Option<Arc<Artwork>>>,
+        art: &mut BTreeMap<usize, (Arc<Artwork>, bool)>,
         page: &mut PlacedPage,
     ) -> Result<()> {
         for (number, drawing) in data.drawings().iter().enumerate() {
@@ -623,7 +633,7 @@ impl Placer<'_, '_> {
                 continue;
             }
             let cells = output.layout.drawing_cells(data, &drawing.anchor);
-            let ink = match art.get(&number) {
+            let (ink, whole) = match art.get(&number) {
                 Some(ink) => ink.clone(),
                 None => {
                     let size = output
@@ -638,20 +648,19 @@ impl Placer<'_, '_> {
                         self.fonts,
                         self.style,
                     );
-                    let made = made
-                        .inspect_err(|error| {
-                            eprintln!("stage=sheet_drawing at={cells:?} code={error:?}");
-                        })
-                        .ok()
-                        .map(Arc::new);
+                    let made = made.inspect_err(|error| {
+                        eprintln!("stage=sheet_drawing at={cells:?} code={error:?}");
+                    });
+                    let whole = made.as_ref().is_ok_and(Artwork::complete);
+                    let ink = made.unwrap_or_else(|_| Artwork::missing(size));
+                    let made = (Arc::new(ink), whole);
                     art.insert(number, made.clone());
                     made
                 }
             };
-            if drawing.partial || ink.as_ref().is_none_or(|ink| !ink.complete()) {
+            if !whole || drawing.partial {
                 self.omit(Location::Cells(cells))?;
             }
-            let Some(ink) = ink else { continue };
             for [frame, clip] in frames {
                 let factor = f64::from(output.pages[index].page.percent) / 100.;
                 page.drawings.push(PlacedDrawing {

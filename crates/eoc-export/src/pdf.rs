@@ -24,9 +24,10 @@ use eoc_model::{EMU_PER_PT, ModelError, ObjectId, Snapshot};
 use eoc_render::ImageError;
 use eoc_text::{FontId, Fonts, LayoutError};
 use font::Subsets;
-pub(crate) use font::permitted_face;
+pub(crate) use font::{FontUses, embeddable, tracked};
 pub use metadata::{PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
 use navigation::Navigation;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::ops::Range;
@@ -495,6 +496,7 @@ pub(super) fn encode(
     fonts: &Fonts,
     pages: &[&OutputPage],
     options: &PdfOptions,
+    uses: &RefCell<FontUses>,
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
@@ -510,12 +512,13 @@ pub(super) fn encode(
         headings,
     } = build(model, pages, language.clone(), out.cancelled())?;
     let mut book = Book::new(&mut out)?;
-    let mut subsets = Subsets::new(fonts);
+    let mut subsets = Subsets::new(fonts, uses);
     let mut tags = Tags::new(&mut out, content)?;
     let mut navigation = Navigation::new(model, links, headings);
     let order = equation::order(&mut out, model, pages)?;
     for (&source, roles) in pages.iter().zip(&roles) {
         out.check()?;
+        subsets.turn(source.physical);
         let mut page = Page::new(&mut out, source)?;
         book.add(&page)?;
         let mut images = |behind, page: &mut Page, out: &mut Writer<'_>, tags: &mut Tags| {

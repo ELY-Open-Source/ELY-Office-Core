@@ -1,3 +1,4 @@
+mod extended;
 mod levels;
 mod look;
 mod paint;
@@ -9,6 +10,7 @@ use crate::{
     CalculatedValue, CellAddress, CellKind, CellRange, CellValue, DiagnosticKind, Location, Model,
     ModelError, Object, ObjectId, Relation, Snapshot, Theme, Version,
 };
+pub use extended::*;
 pub use levels::*;
 pub use look::*;
 pub use paint::*;
@@ -291,6 +293,11 @@ impl Model {
 }
 
 impl Snapshot {
+    /// What a chart shows for a name or title that is linked to a cell.
+    pub fn linked_text(&self, cell: CellAddress) -> Result<Option<String>, ModelError> {
+        self.chart_text(cell, &mut (256 * 1024 * 1024), false)
+    }
+
     fn chart_text(
         &self,
         addr: CellAddress,

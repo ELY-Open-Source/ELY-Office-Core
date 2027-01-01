@@ -9,11 +9,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use eoc_model::memory::{MemoryError, Room, Scope, collect, on_behalf};
 use eoc_model::{ObjectId, UnreadContent, Version};
 use eoc_render::{ImagePage, RenderError};
+use eoc_text::Fonts;
 
+use crate::embedding::{NamedFont, Rounds, Trace};
 use crate::print::PrintError;
 use crate::screen::Window;
 use crate::sheet::{SheetError, SheetPages};
-use crate::{DocumentOutput, OutputError, PageSelection, PdfError, PrintJob, show};
+use crate::{
+    DocumentOutput, OutputError, PageSelection, PdfError, PdfFile, PdfOptions, PrintJob, show,
+};
 
 pub(crate) const LIMIT: usize = 256 * 1024 * 1024;
 pub(crate) const INCH: u64 = 914_400;
@@ -24,6 +28,8 @@ pub enum PageError {
     Sheet(SheetError),
     Show(show::Error),
     Pdf(PdfError),
+    /// These fonts forbid embedding, and no other font has all of their characters.
+    NoReplacement(Vec<NamedFont>),
     Render(RenderError),
     Print(PrintError),
     /// Content on this one-based physical page that has no faithful image.
@@ -530,6 +536,40 @@ impl<'a> PageSet<'a> {
         })
     }
 
+    fn fonts(&self) -> &Fonts {
+        match &self.source {
+            Source::Document(job) => job.fonts(),
+            Source::Slides(pages) => pages.output.fonts,
+            Source::Sheets(pages) => pages.fonts(),
+        }
+    }
+
+    /// One attempt of `embed`. A text document brings the trace of all its pages.
+    pub(crate) fn embedded(
+        &self,
+        rounds: &mut Rounds,
+        document: Option<Trace>,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<PdfFile>> {
+        let options = PdfOptions::default();
+        let (uses, result) = match &self.source {
+            Source::Document(job) => job.encoded(&options, cancelled),
+            Source::Slides(pages) => {
+                let (mut uses, result) = pages.output.encoded(&options, cancelled);
+                uses.renumber(&pages.physical);
+                (uses, result)
+            }
+            Source::Sheets(pages) => pages.encoded(&options, cancelled),
+        };
+        let trace = match &self.source {
+            Source::Document(_) => document.unwrap_or_default(),
+            Source::Slides(pages) => Trace::slides(&pages.output, |index| pages.physical[index]),
+            Source::Sheets(pages) => Trace::sheets(pages),
+        };
+        rounds.file(self.fonts(), trace, uses, result)
+    }
+
+    /// Refuses fonts that forbid embedding. `batch::run` and `with_embeddable_fonts` replace them.
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
         match &self.source {
             Source::Document(job) => Ok(job.pdf(cancelled)?),

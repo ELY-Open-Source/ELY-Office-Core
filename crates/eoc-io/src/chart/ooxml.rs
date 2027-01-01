@@ -13,8 +13,9 @@ mod tests;
 
 pub(crate) use merge::{Target, patch};
 pub(crate) use read::Notes;
-pub(crate) use read::read_bound;
 pub use read::read_ooxml;
+pub(crate) use read::{CHARTEX, Names, Styles, read_bound, read_extended};
+pub(crate) use write::patch_extended;
 pub use write::write_ooxml;
 
 const STRICT: &str = "http://purl.oclc.org/ooxml/drawingml/chart";

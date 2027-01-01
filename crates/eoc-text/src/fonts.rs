@@ -32,14 +32,24 @@ pub struct FontId {
 type FamilyNames = Arc<BTreeSet<String>>;
 type RegisteredFaces = Arc<[(FontId, FamilyNames)]>;
 
+/// Text that a chart shows when its file leaves the wording to the application.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChartWord {
+    Title,
+    AxisTitle,
+    Increase,
+    Decrease,
+    Total,
+}
+
 /// Immutable matching inputs, independent of registration order and shaping caches.
 #[derive(Clone, Eq, PartialEq)]
 pub struct FontEnvironment {
     faces: RegisteredFaces,
     aliases: Arc<HashMap<String, String>>,
-    chart_title: Arc<str>,
     office: Option<Arc<OfficeFonts>>,
     substitutes: Arc<HashMap<String, String>>,
+    chart_words: [Arc<str>; 5],
 }
 
 impl fmt::Debug for FontEnvironment {
@@ -73,9 +83,9 @@ pub struct Fonts {
     records: BTreeMap<FontId, Record>,
     registered: OnceLock<RegisteredFaces>,
     aliases: Arc<HashMap<String, String>>,
-    chart_title: Arc<str>,
     office: Option<Arc<OfficeFonts>>,
     substitutes: Arc<HashMap<String, String>>,
+    chart_words: [Arc<str>; 5],
     pub(crate) cache: Arc<Store>,
     pub(crate) home: OnceLock<Scope>,
 }
@@ -229,9 +239,9 @@ impl Fonts {
             records: self.records.clone(),
             registered: self.registered.clone(),
             aliases: self.aliases.clone(),
-            chart_title: self.chart_title.clone(),
             office: self.office.clone(),
             substitutes: self.substitutes.clone(),
+            chart_words: self.chart_words.clone(),
             cache: Arc::default(),
             home: OnceLock::new(),
         }
@@ -248,20 +258,19 @@ impl Fonts {
         FontEnvironment {
             faces: faces.clone(),
             aliases: self.aliases.clone(),
-            chart_title: self.chart_title.clone(),
             office: self.office.clone(),
             substitutes: self.substitutes.clone(),
+            chart_words: self.chart_words.clone(),
         }
     }
 
-    /// Automatic title of a chart with several series, in the language of the user.
-    /// Without it such a chart shows no title.
-    pub fn set_chart_title(&mut self, title: &str) {
-        self.chart_title = title.into();
+    /// Sets a word in the language of the user. Every one is empty at first.
+    pub fn set_chart_word(&mut self, word: ChartWord, text: &str) {
+        self.chart_words[word as usize] = text.into();
     }
 
-    pub fn chart_title(&self) -> &str {
-        &self.chart_title
+    pub fn chart_word(&self, word: ChartWord) -> &str {
+        &self.chart_words[word as usize]
     }
 
     pub fn add_embedded(&mut self, bytes: Arc<[u8]>) -> Result<Vec<FontId>, LayoutError> {

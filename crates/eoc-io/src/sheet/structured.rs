@@ -114,12 +114,12 @@ fn bounds(node: Node<'_, '_>) -> Result<(std::ops::Range<u32>, std::ops::Range<u
 }
 
 fn definition(node: Node<'_, '_>, remaining: &mut usize) -> Result<StructuredTable> {
+    // The cells hold what a query or an XML map has loaded.
     if node
         .attribute("tableType")
-        .is_some_and(|v| v != "worksheet")
-        || node.attribute("connectionId").is_some()
+        .is_some_and(|kind| !["worksheet", "queryTable", "xml"].contains(&kind))
     {
-        return Err(Error::Unsupported);
+        return Err(Error::InvalidXml);
     }
     let (rows, cols) = bounds(node)?;
     let header = single(node, "headerRowCount", 1)?;

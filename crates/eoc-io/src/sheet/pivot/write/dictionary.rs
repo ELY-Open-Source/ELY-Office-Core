@@ -1,11 +1,16 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use eoc_model::{CalculatedValue, PivotField, PivotGroup, PivotItem, PivotPeriod, PivotTable};
+use eoc_model::{
+    CalculatedValue, PivotBase, PivotCache, PivotField, PivotFieldKey, PivotGroup, PivotItem,
+    PivotPeriod, PivotTable,
+};
 use eoc_table::format::DateSystem;
+use eoc_table::pivot::Grouping;
 
 use super::notes::Notes;
 use crate::sheet::child;
-use crate::sheet::pivot::{cache, fields, spend};
+use crate::sheet::pivot::{cache, fields, show, spend};
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
 #[derive(Default)]
@@ -29,31 +34,70 @@ impl Dictionary {
     }
 }
 
-pub(super) struct Column<'a> {
-    pub field: Option<&'a PivotField>,
-    pub axis: &'static str,
-    pub slot: usize,
-    pub raw: Dictionary,
-    pub groups: Option<Dictionary>,
-    pub hidden: HashSet<usize>,
-    pub dates: Option<(String, String)>,
-    /// The numbers are stored as dates, as a date filter and a timeline need them.
+/// The distinct values of one source field.
+#[derive(Default)]
+pub(super) struct Source {
+    pub items: Dictionary,
+    /// Some pivot field lists the values, so records refer to them by number.
+    pub listed: bool,
+    /// The numbers are stored as dates, as groups, date filters and timelines need them.
     pub dated: bool,
 }
 
-impl Column<'_> {
-    pub fn keys(&self) -> &Dictionary {
-        self.groups.as_ref().unwrap_or(&self.raw)
-    }
-
-    pub fn date(&self) -> bool {
-        self.dated || self.dates.is_some()
-    }
+/// One entry of pivotFields and cacheFields. The source fields come first, then the groups made from them.
+#[derive(Clone, Default)]
+pub(super) struct Slot<'a> {
+    pub source: usize,
+    pub name: Option<String>,
+    /// The field whose group this is, of any report on the cache.
+    pub maker: Option<&'a PivotField>,
+    /// The field of this report. Without one the report does not show the entry.
+    pub field: Option<&'a PivotField>,
+    pub axis: &'static str,
+    pub groups: Option<Rc<Dictionary>>,
+    pub hidden: HashSet<usize>,
+    /// The limits of a group of dates.
+    pub dates: Option<(String, String)>,
 }
 
+/// The entries of one report. Reports on one cache have the same entries.
 pub(super) struct Fields<'a> {
-    pub columns: Vec<Column<'a>>,
-    pub source: Vec<usize>,
+    pub sources: Rc<Vec<Source>>,
+    pub slots: Vec<Slot<'a>>,
+}
+
+impl Fields<'_> {
+    pub fn keys(&self, slot: usize) -> &Dictionary {
+        let slot = &self.slots[slot];
+        let raw = &self.sources[slot.source].items;
+        slot.groups.as_deref().unwrap_or(raw)
+    }
+
+    pub fn find(&self, field: &PivotField) -> Result<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.field.is_some_and(|own| std::ptr::eq(own, field)))
+            .ok_or(Error::Unrepresentable)
+    }
+
+    /// The entry of a base field.
+    pub fn key(&self, key: &PivotFieldKey) -> Result<usize> {
+        let name = key.name.as_deref();
+        self.slots
+            .iter()
+            .position(|slot| {
+                let own = |field: &PivotField| field.field == key.field && field.name() == name;
+                slot.field.is_some_and(own)
+            })
+            .ok_or(Error::Unrepresentable)
+    }
+
+    /// The last group made from a source field.
+    pub fn parent(&self, source: usize) -> Option<usize> {
+        let mut groups = self.slots.iter().skip(self.sources.len());
+        let last = groups.rposition(|slot| slot.source == source)?;
+        Some(self.sources.len() + last)
+    }
 }
 
 fn text(s: String) -> Result<PivotItem> {
@@ -71,12 +115,29 @@ pub(super) fn datetime(n: f64, system: DateSystem) -> Result<String> {
 fn groups(
     field: &PivotField,
     group: &PivotGroup,
-    column: &mut Column<'_>,
+    values: &[PivotItem],
+    records: &PivotCache,
     system: DateSystem,
     budget: &mut usize,
-) -> Result<Dictionary> {
+) -> Result<(Dictionary, Option<(String, String)>)> {
     let mut grouped = Dictionary::default();
+    let mut dates = None;
     match group {
+        PivotGroup::Date { .. } | PivotGroup::Numbers { .. } if field.labelled() => {
+            let grouping = Grouping::new(field, records.column(field.field))
+                .map_err(|_| Error::Unrepresentable)?;
+            for label in &grouping.labels {
+                grouped.insert(label, budget)?;
+            }
+            if let PivotGroup::Date { excel1904, .. } = group {
+                if *excel1904 != (system == DateSystem::Excel1904) {
+                    return Err(Error::Unrepresentable);
+                }
+                let limit = |serial| datetime(serial, system);
+                dates = Some((limit(grouping.first)?, limit(grouping.last)?));
+            }
+            return Ok((grouped, dates));
+        }
         PivotGroup::Items(items) => {
             for (name, _) in items {
                 grouped.insert(&text(name.clone())?, budget)?;
@@ -107,7 +168,7 @@ fn groups(
             if *excel1904 != (system == DateSystem::Excel1904) {
                 return Err(Error::Unrepresentable);
             }
-            let mut numbers = column.raw.values.iter().filter_map(PivotItem::as_number);
+            let mut numbers = values.iter().filter_map(PivotItem::as_number);
             let first = numbers.next().ok_or(Error::Unrepresentable)?;
             let (low, high) =
                 numbers.fold((first, first), |(low, high), n| (low.min(n), high.max(n)));
@@ -125,6 +186,7 @@ fn groups(
                 PivotPeriod::Quarter => 1..=4,
                 PivotPeriod::Month => 1..=12,
                 PivotPeriod::Day => low.floor() as i32..=high.floor() as i32,
+                _ => return Err(Error::Unrepresentable),
             };
             if *units.end() - *units.start() > 1_048_573 {
                 return Err(Error::Limit);
@@ -133,25 +195,26 @@ fn groups(
                 grouped.insert(&PivotItem::number(f64::from(value))?, budget)?;
             }
             grouped.insert(&text(format!(">{end}"))?, budget)?;
-            column.dates = Some((start, end));
+            dates = Some((start, end));
         }
     }
-    let keys = eoc_table::pivot::grouped_items(field, &column.raw.values)
-        .map_err(|_| Error::Unrepresentable)?;
+    let keys =
+        eoc_table::pivot::grouped_items(field, values).map_err(|_| Error::Unrepresentable)?;
     for key in keys {
         grouped.insert(&key, budget)?;
     }
-    Ok(grouped)
+    Ok((grouped, dates))
 }
 
-fn selection(column: &mut Column<'_>, field: &PivotField) -> Result<()> {
+/// The keys that a selection leaves out.
+fn hidden(field: &PivotField, values: &[PivotItem], keys: &Dictionary) -> Result<HashSet<usize>> {
     let Some(include) = &field.include else {
-        return Ok(());
+        return Ok(HashSet::new());
     };
     let selected: HashSet<_> = include.iter().collect();
     let mut hidden = HashSet::new();
-    if let Some(group) = &field.group {
-        let partitions = fields::members(group, &column.raw.values, &column.keys().values)?;
+    if field.group.is_some() && !field.labelled() {
+        let partitions = fields::members(field, values, &keys.values)?;
         for (i, bucket) in partitions.iter().enumerate() {
             let n = bucket.iter().filter(|v| selected.contains(*v)).count();
             if n == 0 {
@@ -161,14 +224,18 @@ fn selection(column: &mut Column<'_>, field: &PivotField) -> Result<()> {
             }
         }
     } else {
-        for (i, item) in column.raw.values.iter().enumerate() {
+        let items = if field.labelled() {
+            &keys.values
+        } else {
+            values
+        };
+        for (i, item) in items.iter().enumerate() {
             if !selected.contains(item) {
                 hidden.insert(i);
             }
         }
     }
-    column.hidden = hidden;
-    Ok(())
+    Ok(hidden)
 }
 
 /// The items a field had in the file, and whether some were dates. Slicers refer to them by number.
@@ -188,83 +255,198 @@ fn stored(
     Ok((cache::items(list, system, budget)?, dated))
 }
 
-pub(super) fn build<'a>(
-    report: &'a PivotTable,
+/// Collects the values of a source field: those the file had, those its groups and selections name, those in use.
+fn collect(
+    reports: &[&PivotTable],
+    index: usize,
     system: DateSystem,
     notes: Option<&Notes<'_, '_>>,
-) -> Result<Fields<'a>> {
-    let mut budget = MAX_EXPANDED_BYTES;
-    let mut columns: Vec<_> = (0..report.cache.fields().len())
-        .map(|slot| Column {
-            field: None,
-            axis: "",
-            slot,
-            raw: Dictionary::default(),
-            groups: None,
-            hidden: HashSet::new(),
-            dates: None,
-            dated: false,
-        })
+    budget: &mut usize,
+) -> Result<Source> {
+    let cache = &reports[0].cache;
+    let fields: Vec<_> = reports
+        .iter()
+        .flat_map(|report| report.layout.placed())
+        .filter(|field| field.field as usize == index)
         .collect();
-    let mut source: Vec<_> = (0..columns.len()).collect();
-    let layout = &report.layout;
-    for (axis, fields) in [
-        ("axisRow", &layout.rows),
-        ("axisCol", &layout.columns),
-        ("axisPage", &layout.pages),
-        ("", &layout.filters),
-    ] {
-        for field in fields {
-            let index = field.field as usize;
-            let column = columns.get_mut(index).ok_or(Error::Unrepresentable)?;
-            column.field = Some(field);
-            column.axis = axis;
-            let name = &report.cache.fields()[index];
-            let (items, dated) = stored(notes, name, system, &mut budget)?;
-            // The limits of a group follow from its items, so only those still in use count.
-            let used: HashSet<_> = if field.group.is_some() {
-                (0..report.cache.len())
-                    .filter_map(|row| Some(&report.cache.record(row)?[index]))
-                    .collect()
-            } else {
-                items.iter().collect()
-            };
-            for item in items.iter().filter(|item| used.contains(item)) {
-                column.raw.insert(item, &mut budget)?;
-            }
-            if let Some(PivotGroup::Items(groups)) = &field.group {
-                column.slot = source.len();
-                source.push(index);
-                for (_, items) in groups {
-                    for item in items {
-                        column.raw.insert(item, &mut budget)?;
-                    }
-                }
-            }
-            if let Some(items) = &field.include {
-                for item in items {
-                    column.raw.insert(item, &mut budget)?;
-                }
-            }
-            for row in 0..report.cache.len() {
-                let record = report.cache.record(row).ok_or(Error::Unrepresentable)?;
-                column.raw.insert(&record[index], &mut budget)?;
-            }
-            column.dated = dated
-                && column
-                    .raw
-                    .values
-                    .iter()
-                    .filter_map(PivotItem::as_number)
-                    .all(|n| datetime(n, system).is_ok());
-            if let Some(group) = &field.group {
-                column.groups = Some(groups(field, group, column, system, &mut budget)?);
-            }
-            selection(column, field)?;
+    let mut source = Source {
+        listed: !fields.is_empty(),
+        ..Source::default()
+    };
+    if !source.listed {
+        return Ok(source);
+    }
+    let (items, dated) = stored(notes, &cache.fields()[index], system, budget)?;
+    // The limits of a group without labels follow from its items, so only those still in use count.
+    let plain = |field: &&PivotField| field.group.is_some() && field.texts.is_none();
+    if fields.iter().any(plain) {
+        let used: HashSet<_> = cache.column(index as u32).collect();
+        for item in items.iter().filter(|item| used.contains(item)) {
+            source.items.insert(item, budget)?;
+        }
+    } else {
+        for item in &items {
+            source.items.insert(item, budget)?;
         }
     }
-    for dates in &layout.dates {
-        columns[dates.field as usize].dated = true;
+    for field in &fields {
+        if let Some(PivotGroup::Items(groups)) = &field.group {
+            for item in groups.iter().flat_map(|(_, items)| items) {
+                source.items.insert(item, budget)?;
+            }
+        }
+        let chosen = field.include.iter().filter(|_| !field.labelled());
+        let closed = field.closed.iter().filter(|_| field.group.is_none());
+        for item in chosen.flatten().chain(closed) {
+            source.items.insert(item, budget)?;
+        }
     }
-    Ok(Fields { columns, source })
+    // A base item can be one that the records no longer have.
+    let shows = reports.iter().flat_map(|report| &report.layout.values);
+    for show in shows.filter_map(|value| value.show.as_ref()) {
+        if let (_, _, Some(key), Some(PivotBase::Item(item))) = show::parts(show)
+            && key.field as usize == index
+            && key.name.is_none()
+            && fields
+                .iter()
+                .all(|field| field.name().is_some() || field.group.is_none())
+        {
+            source.items.insert(item, budget)?;
+        }
+    }
+    for item in cache.column(index as u32) {
+        source.items.insert(item, budget)?;
+    }
+    let mut numbers = source.items.values.iter().filter_map(PivotItem::as_number);
+    source.dated = dated && numbers.all(|n| datetime(n, system).is_ok())
+        || reports
+            .iter()
+            .flat_map(|report| &report.layout.dates)
+            .any(|d| d.field as usize == index)
+        || fields
+            .iter()
+            .any(|field| matches!(field.group, Some(PivotGroup::Date { .. })));
+    Ok(source)
+}
+
+/// The entries of each report. All reports have the same cache, and their groups do not contradict each other.
+/// `notes` are those of the cache part that is replaced.
+pub(super) fn build<'a>(
+    reports: &[&'a PivotTable],
+    system: DateSystem,
+    notes: Option<&Notes<'_, '_>>,
+) -> Result<Vec<Fields<'a>>> {
+    let mut budget = MAX_EXPANDED_BYTES;
+    let cache = &reports[0].cache;
+    if !cache.available() {
+        return Err(Error::Unrepresentable);
+    }
+    let width = cache.fields().len();
+    let sources = (0..width)
+        .map(|index| collect(reports, index, system, notes, &mut budget))
+        .collect::<Result<Vec<_>>>()?;
+    let blank = |source| Slot {
+        source,
+        ..Slot::default()
+    };
+    let mut slots: Vec<_> = (0..width).map(blank).collect();
+    let mut derived = Vec::<Slot<'_>>::new();
+    for field in reports.iter().flat_map(|report| report.layout.placed()) {
+        let Some(group) = &field.group else { continue };
+        let source = field.field as usize;
+        let slot = if apart(field) {
+            if derived.iter().any(|slot| makes(slot, field)) {
+                continue;
+            }
+            derived.push(blank(source));
+            derived.last_mut()
+        } else {
+            slots.get_mut(source)
+        };
+        let slot = slot.ok_or(Error::Unrepresentable)?;
+        if slot.maker.is_some() {
+            if !makes(slot, field) {
+                return Err(Error::Unrepresentable);
+            }
+            continue;
+        }
+        let values = &sources[source].items.values;
+        let (keys, dates) = groups(field, group, values, cache, system, &mut budget)?;
+        slot.name = field.name().map(str::to_owned);
+        slot.maker = Some(field);
+        (slot.groups, slot.dates) = (Some(Rc::new(keys)), dates);
+    }
+    // Groups keep the order of the file. Later ones are made from earlier ones.
+    let place = |slot: &Slot<'_>| {
+        let name = slot.name.as_deref()?;
+        notes?.place(name)
+    };
+    derived.sort_by_key(|slot| place(slot).unwrap_or(usize::MAX));
+    slots.extend(derived);
+    let sources = Rc::new(sources);
+    reports
+        .iter()
+        .map(|report| {
+            let mut own = slots.clone();
+            let layout = &report.layout;
+            for (axis, fields) in [
+                ("axisRow", &layout.rows),
+                ("axisCol", &layout.columns),
+                ("axisPage", &layout.pages),
+                ("", &layout.filters),
+            ] {
+                for field in fields {
+                    let source = field.field as usize;
+                    let index = if apart(field) {
+                        let found = own.iter().skip(width).position(|slot| makes(slot, field));
+                        width + found.ok_or(Error::Unrepresentable)?
+                    } else {
+                        source
+                    };
+                    let slot = &mut own[index];
+                    // A field grouped in place shows its groups in every report.
+                    if slot.field.is_some() || slot.maker.is_some() != field.group.is_some() {
+                        return Err(Error::Unrepresentable);
+                    }
+                    let raw = &sources[source].items;
+                    let keys = slot.groups.as_deref().unwrap_or(raw);
+                    slot.hidden = hidden(field, &raw.values, keys)?;
+                    (slot.field, slot.axis) = (Some(field), axis);
+                }
+            }
+            Ok(Fields {
+                sources: Rc::clone(&sources),
+                slots: own,
+            })
+        })
+        .collect()
+}
+
+/// Whether the group is an entry of its own beside its source field.
+fn apart(field: &PivotField) -> bool {
+    field.name().is_some() || matches!(field.group, Some(PivotGroup::Items(_)))
+}
+
+fn makes(slot: &Slot<'_>, field: &PivotField) -> bool {
+    slot.maker.is_some_and(|maker| {
+        maker.field == field.field && maker.group == field.group && maker.texts == field.texts
+    })
+}
+
+/// Whether one cache part can hold the groups of both reports.
+pub(super) fn compatible(a: &PivotTable, b: &PivotTable) -> bool {
+    // A reader gives every report the named groups of its cache.
+    let named = |report: &PivotTable| -> HashSet<_> {
+        let names = report.layout.placed().filter(|field| apart(field));
+        names
+            .map(|field| (field.field, field.name().map(str::to_lowercase)))
+            .collect()
+    };
+    named(a) == named(b)
+        && a.layout.placed().all(|left| {
+            b.layout
+                .placed()
+                .filter(|right| right.field == left.field && right.name() == left.name())
+                .all(|right| right.group == left.group && right.texts == left.texts)
+        })
 }

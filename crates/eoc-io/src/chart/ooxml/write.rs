@@ -10,7 +10,10 @@ use crate::sheet::encode_name;
 use crate::xml::{escape, number};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
+mod extended;
 mod shape;
+
+pub(crate) use extended::patch_extended;
 
 pub(super) const AXIS_IDS: [[u32; 2]; 2] = [[1, 2], [3, 4]];
 

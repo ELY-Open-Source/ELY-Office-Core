@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use super::super::lists::Stated;
+
 /// A declaration with a lower-case name. The value keeps its quotes and escapes.
 pub(super) type Declaration<'a> = (String, &'a str);
 
@@ -13,6 +15,8 @@ type Rule<'a> = (usize, Vec<Declaration<'a>>);
 pub(super) struct Sheet<'a> {
     rules: HashMap<(String, String), Vec<Rule<'a>>>,
     order: usize,
+    /// What Word states about a level of a list, for the list alone or for one of its overrides.
+    lists: HashMap<(String, u8), Stated>,
 }
 
 impl<'a> Sheet<'a> {
@@ -26,7 +30,10 @@ impl<'a> Sheet<'a> {
             let head = head.rsplit([';', '}']).next().unwrap_or_default();
             let head = trim(head);
             if head.starts_with('@') {
-                // Definitions of lists, pages and fonts are not rules for elements.
+                // Definitions of pages and fonts say nothing about elements.
+                if let Some(key) = list_level(head) {
+                    self.state(key, body);
+                }
                 continue;
             }
             let list: Vec<_> = declarations(body).collect();
@@ -43,6 +50,31 @@ impl<'a> Sheet<'a> {
             }
         }
         skipped
+    }
+
+    fn state(&mut self, key: (String, u8), body: &str) {
+        let stated = self.lists.entry(key).or_default();
+        for (name, value) in declarations(body) {
+            match name.as_str() {
+                "mso-level-number-format" => stated.format = Some(value.to_ascii_lowercase()),
+                "mso-level-text" => stated.pattern = Some(number_format(value)),
+                "mso-level-start-at" => stated.start = value.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+
+    /// A level of a list named as `l0.lfo1`, where the second part can change what the first states.
+    pub(super) fn list(&self, name: &str, level: u8) -> Option<Stated> {
+        let list = name.split('.').next().unwrap_or_default();
+        let base = self.lists.get(&(list.to_owned(), level));
+        let over = self.lists.get(&(name.to_owned(), level));
+        let (base, over) = (base.or(over)?.clone(), over.cloned().unwrap_or_default());
+        Some(Stated {
+            format: over.format.or(base.format),
+            pattern: over.pattern.or(base.pattern),
+            start: over.start.or(base.start),
+        })
     }
 
     /// Declarations for an element, from the weakest to the strongest.
@@ -63,6 +95,19 @@ impl<'a> Sheet<'a> {
         found.sort_by_key(|(weight, order, _)| (*weight, *order));
         found.into_iter().flat_map(|(_, _, list)| list).collect()
     }
+}
+
+/// The list and the level, counted from zero, in `@list l0:level1` and `@list l0:level1 lfo2`.
+fn list_level(head: &str) -> Option<(String, u8)> {
+    let head = head.to_ascii_lowercase();
+    let mut words = head.strip_prefix("@list")?.split_ascii_whitespace();
+    let (list, level) = words.next()?.split_once(":level")?;
+    let level: u8 = level.parse().ok().filter(|level| (1..=9).contains(level))?;
+    let name = match words.next() {
+        Some(over) => format!("{list}.{over}"),
+        None => list.to_owned(),
+    };
+    Some((name, level - 1))
 }
 
 /// `name`, `.class`, `name.class` and `*`. Namespaces are written with an escaped colon.
@@ -521,6 +566,25 @@ o\:p {display:none}
         for broken in ["a{b:c", "a{", "{}", "}}a{b:c}", "a{b:'c}", "@x{y{z:1}"] {
             Sheet::default().add(broken);
         }
+    }
+
+    #[test]
+    fn overrides_of_a_list_change_only_what_they_state() {
+        let mut sheet = Sheet::default();
+        let skipped = sheet.add(
+            "@list l0\n\t{mso-list-id:1;}\n@list l0:level2\n\t{mso-level-number-format:chinese-counting;\n\tmso-level-text:\"\\7B2C%2\\)\";}\n\
+             @list l0:level2 lfo3\n\t{mso-level-start-at:8;}\n@list l0:level10{mso-level-start-at:1}\n@list :level1{}\n@list",
+        );
+        assert_eq!(skipped, 0);
+        let mut expected = Stated {
+            format: Some("chinese-counting".into()),
+            pattern: Some("\u{7b2c}%2)".into()),
+            start: None,
+        };
+        assert_eq!(sheet.list("l0.lfo1", 1), Some(expected.clone()));
+        expected.start = Some(8);
+        assert_eq!(sheet.list("l0.lfo3", 1), Some(expected));
+        assert_eq!(sheet.list("l0.lfo3", 0), None);
     }
 
     #[test]

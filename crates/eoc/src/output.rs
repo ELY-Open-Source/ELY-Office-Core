@@ -5,7 +5,11 @@ use eoc_io::{Package, Result};
 
 use crate::doc::PrintOptions;
 use crate::documents::file_error;
-use crate::export::{DocumentOutput, OutputError, PageSelection, PaginationMetrics, PdfError};
+use crate::export::image::PageError;
+use crate::export::{
+    DocumentPdf, EmbeddingReport, OutputError, PageSelection, PaginationMetrics, PdfError,
+    PdfOptions,
+};
 use crate::files::{check_formulas, check_target};
 use crate::model::memory::{Category, Charge, Priority, Scope};
 use crate::model::tasks::TaskSpec;
@@ -142,6 +146,8 @@ impl OutputJob {
 pub enum ExportError {
     Output(OutputError),
     Pdf(PdfError),
+    /// For example fonts that forbid embedding while no other font has their characters.
+    Page(PageError),
 }
 
 pub struct PdfOutput {
@@ -153,6 +159,8 @@ pub struct PdfOutput {
     pub metrics: PaginationMetrics,
     /// Left out after the selection allowed it.
     pub unread: Vec<crate::model::UnreadContent>,
+    /// Fonts replaced because they forbid embedding, and the pages this changed.
+    pub embedding: EmbeddingReport,
     memory: Reservation,
 }
 
@@ -232,24 +240,37 @@ impl Engine {
         self.start(spec, move |context: &TaskContext| {
             context.check()?;
             let scope = context.scope_on(snapshot.scope().as_ref(), Priority::Ordinary);
-            let output = |error| TaskError::Failed(ExportError::Output(error));
-            let laid_out = DocumentOutput::new(&snapshot, &mut fonts, &options).map_err(output)?;
-            let print = laid_out.select(&selection).map_err(output)?;
-            let pages: Vec<_> = print.pages().iter().map(|page| page.physical).collect();
-            context.progress(0, Some(pages.len() as u64));
-            let bytes = print
-                .pdf(&mut || context.cancelled())
-                .map_err(|error| match error {
-                    PdfError::Cancelled => TaskError::Cancelled,
-                    error => TaskError::Failed(ExportError::Pdf(error)),
-                })?;
+            let DocumentPdf {
+                file,
+                pages,
+                metrics,
+                unread,
+                embedding,
+            } = DocumentPdf::new(
+                &snapshot,
+                &mut fonts,
+                &options,
+                &selection,
+                &PdfOptions::default(),
+                &mut |pages| context.progress(0, Some(pages as u64)),
+                &mut || context.cancelled(),
+            )
+            .map_err(|error| match error {
+                PageError::Cancelled => TaskError::Cancelled,
+                PageError::Output(error) => TaskError::Failed(ExportError::Output(error)),
+                PageError::Pdf(error) => TaskError::Failed(ExportError::Pdf(error)),
+                PageError::Limit => TaskError::Failed(ExportError::Pdf(PdfError::ResourceLimit)),
+                error => TaskError::Failed(ExportError::Page(error)),
+            })?;
+            let bytes = file.bytes;
             context.progress(pages.len() as u64, Some(pages.len() as u64));
             Ok(PdfOutput {
                 version: snapshot.version(),
                 fingerprint: Fingerprint::of(&bytes),
                 memory: context.hold(result_room(&scope, &bytes)?),
-                metrics: laid_out.metrics().clone(),
-                unread: print.unread().to_vec(),
+                metrics,
+                unread,
+                embedding,
                 pages,
                 bytes,
             })

@@ -1,9 +1,11 @@
 //! Lists of a fragment. Every paragraph of a list gets the same definition, so all levels are collected first.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock};
 
-use eoc_model::{ListLevel, ListSuffix, Marker, Model, NumberFormat, Numbering, ObjectId};
+use eoc_model::{
+    ListLevel, ListSuffix, Marker, Model, NumberFormat, Numbering, ObjectId, format_number,
+};
 
 use crate::Result;
 
@@ -34,6 +36,115 @@ pub(super) struct Lists {
     items: Vec<Item>,
     /// Lists of Word by the name of their definition.
     named: HashMap<String, usize>,
+    /// The numbers behind the labels of each format that a mark was looked up in.
+    values: BTreeMap<NumberFormat, HashMap<String, u32>>,
+}
+
+/// One level of a list as a style sheet of Word states it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Stated {
+    /// A name of `mso-level-number-format`. Word leaves out the one of plain numbers.
+    pub format: Option<String>,
+    pub pattern: Option<String>,
+    pub start: Option<u32>,
+}
+
+/// The name in `mso-level-number-format`, as Word 16 writes it. Plain numbers have none.
+pub(super) fn word_name(format: NumberFormat) -> Option<&'static str> {
+    use NumberFormat::*;
+    Some(match format {
+        Decimal => return None,
+        UpperRoman => "roman-upper",
+        LowerRoman => "roman-lower",
+        UpperLetter => "alpha-upper",
+        LowerLetter => "alpha-lower",
+        Ordinal => "ordinal",
+        CardinalText => "cardinal-text",
+        OrdinalText => "ordinal-text",
+        Hex => "hexadecimal",
+        DecimalZero => "arabic-leading-zero",
+        NumberInDash => "num-in-dash",
+        FullWidth => "decimal-full-width",
+        // Word has one name for both, and they look the same.
+        FullWidthOther => "decimal-full-width",
+        HalfWidth => "decimal-half-width",
+        Circled => "decimal-enclosed-circle",
+        CircledChinese => "decimal-enclosed-circle-chinese",
+        FullStop => "decimal-enclosed-fullstop",
+        Parenthesis => "decimal-enclosed-paren",
+        IdeographParenthesis => "ideograph-enclosed-circle",
+        ChineseCounting => "chinese-counting",
+        ChineseCountingThousand => "chinese-counting-thousand",
+        ChineseLegal => "chinese-legal-simplified",
+        TaiwaneseCounting => "taiwanese-counting",
+        TaiwaneseCountingThousand => "taiwanese-counting-thousand",
+        TaiwaneseDigital => "taiwanese-digital",
+        TraditionalLegal => "ideograph-legal-traditional",
+        IdeographDigital => "ideograph-digital",
+        HeavenlyStem => "ideograph-traditional",
+        EarthlyBranch => "ideograph-zodiak",
+        StemBranch => "ideograph-zodiak-traditional",
+        JapaneseCounting => "japanese-counting",
+        JapaneseLegal => "japanese-legal",
+        Aiueo => "aiueo",
+        AiueoFullWidth => "aiueo-full-width",
+        Iroha => "iroha",
+        IrohaFullWidth => "iroha-full-width",
+        KoreanDigital => "hangul-digital",
+        KoreanDigitalHanja => "korean-digital",
+        KoreanCounting => "korean-counting",
+        KoreanLegal => "korean-legal",
+        Ganada => "ganada",
+        Chosung => "chosung",
+        ThaiNumbers => "thai-2",
+        HindiNumbers => "hindi-3",
+    })
+}
+
+/// Labels that name their format without a style sheet. Where two formats share one, the first counts.
+static MARKS: LazyLock<HashMap<String, (NumberFormat, u32)>> = LazyLock::new(|| {
+    use NumberFormat::*;
+    let mut marks = HashMap::new();
+    for format in [
+        ChineseCountingThousand,
+        ChineseLegal,
+        TraditionalLegal,
+        TaiwaneseCountingThousand,
+        Circled,
+        IdeographParenthesis,
+        Parenthesis,
+        FullStop,
+        FullWidth,
+        HeavenlyStem,
+        EarthlyBranch,
+    ] {
+        for (label, value) in labels(format) {
+            if !label.is_ascii() {
+                marks.entry(label).or_insert((format, value));
+            }
+        }
+    }
+    marks
+});
+
+/// The labels of the first numbers. Formats that repeat themselves give the lowest number.
+fn labels(format: NumberFormat) -> HashMap<String, u32> {
+    let mut found = HashMap::new();
+    for value in 1..1000 {
+        if let Ok(label) = format_number(format, value) {
+            found.entry(label).or_insert(value);
+        }
+    }
+    found
+}
+
+/// The length of the longest label at the start of the text.
+fn east_asian(text: &str) -> Option<usize> {
+    let ends = text.char_indices().map(|(at, c)| at + c.len_utf8()).take(9);
+    let ends: Vec<_> = ends.collect();
+    ends.into_iter()
+        .rev()
+        .find(|&end| MARKS.contains_key(&text[..end]))
 }
 
 /// The nearest counter style of CSS, and whether it counts as Word does.
@@ -112,6 +223,21 @@ pub(super) fn level(marker: Marker, name: &str, depth: usize, start: u32) -> Lev
     }
 }
 
+/// A bullet with the letters of Symbol, Courier New and Wingdings that Word uses replaced by what they show.
+fn bullet(mark: &str) -> Level {
+    let pattern = match mark {
+        "" | "\u{b7}" | "\u{f0b7}" => "\u{2022}",
+        "o" => "\u{25e6}",
+        "\u{a7}" | "\u{f0a7}" => "\u{25aa}",
+        mark => mark,
+    };
+    Level {
+        marker: Marker::Bullet,
+        pattern: pattern.to_owned(),
+        start: 1,
+    }
+}
+
 /// The definition behind the mark that Word wrote into the text, such as `1.1.`, `(a)` or a bullet.
 pub(super) fn from_text(mark: &str, depth: usize) -> Level {
     let mark: String = mark
@@ -120,27 +246,26 @@ pub(super) fn from_text(mark: &str, depth: usize) -> Level {
         .take(64)
         .filter(|c| !c.is_control())
         .collect();
-    let bullet = |pattern: &str| Level {
-        marker: Marker::Bullet,
-        pattern: pattern.to_owned(),
-        start: 1,
-    };
-    match mark.as_str() {
-        // The letters of Symbol, Courier New and Wingdings that Word uses as bullets.
-        "" | "\u{b7}" | "\u{f0b7}" => return bullet("\u{2022}"),
-        "o" => return bullet("\u{25e6}"),
-        "\u{a7}" | "\u{f0a7}" => return bullet("\u{25aa}"),
-        _ => {}
+    if matches!(
+        mark.as_str(),
+        "" | "\u{b7}" | "\u{f0b7}" | "o" | "\u{a7}" | "\u{f0a7}"
+    ) {
+        return bullet(&mark);
     }
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for (at, c) in mark
-        .char_indices()
-        .filter(|(_, c)| c.is_ascii_alphanumeric())
-    {
-        match runs.last_mut() {
-            Some((_, end)) if *end == at => *end += c.len_utf8(),
-            _ => runs.push((at, at + 1)),
-        }
+    let mut at = 0;
+    while let Some(c) = mark[at..].chars().next() {
+        let length = if c.is_ascii_alphanumeric() {
+            let rest = &mark[at..];
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
+            Some(end.unwrap_or(rest.len()))
+        } else if c.is_ascii() {
+            None
+        } else {
+            east_asian(&mark[at..])
+        };
+        runs.extend(length.map(|length| (at, at + length)));
+        at += length.unwrap_or(c.len_utf8());
     }
     let Some((format, start)) = runs.last().and_then(|&(from, to)| number(&mark[from..to])) else {
         return bullet(&mark);
@@ -163,6 +288,9 @@ pub(super) fn from_text(mark: &str, depth: usize) -> Level {
 }
 
 fn number(text: &str) -> Option<(NumberFormat, u32)> {
+    if !text.is_ascii() {
+        return MARKS.get(text).copied();
+    }
     if text.bytes().all(|b| b.is_ascii_digit()) {
         return Some((NumberFormat::Decimal, text.parse().ok()?));
     }
@@ -257,6 +385,71 @@ impl Lists {
         self.lists.len() - 1
     }
 
+    /// Whether this level of a Word list is defined already.
+    pub(super) fn knows(&self, name: &str, depth: usize) -> bool {
+        self.named
+            .get(name)
+            .is_some_and(|&list| self.lists[list].levels[depth.min(LEVELS - 1)].is_some())
+    }
+
+    /// The level that a style sheet states, and whether its format has a rule here. Plain numbers replace one without.
+    pub(super) fn stated(&mut self, stated: &Stated, depth: usize, mark: &str) -> (Level, bool) {
+        let name = stated.format.as_deref();
+        if name == Some("bullet") {
+            let pattern = stated.pattern.as_deref().unwrap_or(mark);
+            return (bullet(pattern), true);
+        }
+        let known = NumberFormat::ALL
+            .iter()
+            .copied()
+            .find(|&format| word_name(format) == name);
+        let format = known.unwrap_or_default();
+        let pattern = match &stated.pattern {
+            Some(pattern) => pattern.clone(),
+            None => format!("%{}.", depth + 1),
+        };
+        // A copied part of a list can begin later than the list does.
+        let start = self
+            .value(format, &pattern, depth, mark)
+            .or(stated.start)
+            .unwrap_or(1);
+        let level = Level {
+            marker: Marker::Number(format),
+            pattern,
+            start,
+        };
+        (level, known.is_some())
+    }
+
+    /// The number of this level in a mark that follows the pattern.
+    fn value(
+        &mut self,
+        format: NumberFormat,
+        pattern: &str,
+        depth: usize,
+        mark: &str,
+    ) -> Option<u32> {
+        let trim = |text: &str| -> String {
+            let space = |c: char| c.is_whitespace() || c == '\u{a0}';
+            text.trim_matches(space).replace('\u{a0}', " ")
+        };
+        let (before, after) = pattern.split_once(&format!("%{}", depth + 1))?;
+        let mark = trim(mark);
+        let body = mark.strip_suffix(&trim(after))?;
+        let fixed = before.split('%').next().unwrap_or_default();
+        let body = body.strip_prefix(trim(fixed).as_str())?.trim_start();
+        let values = self.values.entry(format).or_insert_with(|| labels(format));
+        let alone = !before.contains('%');
+        body.char_indices()
+            .take_while(|(at, _)| !alone || *at == 0)
+            .find_map(|(at, _)| values.get(&body[at..]).copied())
+            .or_else(|| {
+                body.parse()
+                    .ok()
+                    .filter(|_| format == NumberFormat::Decimal)
+            })
+    }
+
     /// The list of a Word paragraph. Its first mark at each level defines that level.
     pub(super) fn word(&mut self, name: &str, depth: usize, level: Level) -> usize {
         let known = self.named.get(name).copied();
@@ -332,7 +525,7 @@ mod tests {
 
     #[test]
     fn marks_written_by_word_become_patterns() {
-        use NumberFormat::{Decimal, LowerLetter, LowerRoman, UpperLetter, UpperRoman};
+        use NumberFormat::*;
         for (mark, depth, marker, pattern, start) in [
             ("1.\u{a0}\u{a0}", 0, Marker::Number(Decimal), "%1.", 1),
             ("2.13.", 1, Marker::Number(Decimal), "%1.%2.", 13),
@@ -341,6 +534,38 @@ mod tests {
             ("i.", 2, Marker::Number(LowerRoman), "%3.", 1),
             ("XIV", 0, Marker::Number(UpperRoman), "%1", 14),
             ("v.", 0, Marker::Number(LowerLetter), "%1.", 22),
+            (
+                "\u{4e00}\u{3001}",
+                0,
+                Marker::Number(ChineseCountingThousand),
+                "%1\u{3001}",
+                1,
+            ),
+            (
+                "\u{7b2c}\u{5341}\u{4e8c}\u{7ae0}",
+                0,
+                Marker::Number(ChineseCountingThousand),
+                "\u{7b2c}%1\u{7ae0}",
+                12,
+            ),
+            (
+                "\u{ff08}\u{4e09}\u{ff09}",
+                1,
+                Marker::Number(ChineseCountingThousand),
+                "\u{ff08}%2\u{ff09}",
+                3,
+            ),
+            ("\u{8d30}.", 0, Marker::Number(ChineseLegal), "%1.", 2),
+            ("\u{2462}", 2, Marker::Number(Circled), "%3", 3),
+            ("\u{3220}", 0, Marker::Number(IdeographParenthesis), "%1", 1),
+            (
+                "\u{7532}\u{3001}",
+                0,
+                Marker::Number(HeavenlyStem),
+                "%1\u{3001}",
+                1,
+            ),
+            ("\u{4e00}.2", 1, Marker::Number(Decimal), "%1.%2", 2),
             ("\u{b7}", 0, Marker::Bullet, "\u{2022}", 1),
             ("o", 1, Marker::Bullet, "\u{25e6}", 1),
             ("\u{2013}", 0, Marker::Bullet, "\u{2013}", 1),

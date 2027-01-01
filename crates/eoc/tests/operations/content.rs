@@ -411,6 +411,7 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
     assert!(pdf.bytes.starts_with(b"%PDF-"));
     assert_eq!((pdf.version, &pdf.pages[..]), (later.version(), &[1][..]));
     assert_eq!(pdf.fingerprint, Fingerprint::of(&pdf.bytes));
+    assert!(pdf.embedding.replaced.is_empty());
     assert!(matches!(
         export(9..=9),
         Err(TaskError::Failed(ExportError::Output(_)))

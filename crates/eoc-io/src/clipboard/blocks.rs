@@ -138,6 +138,16 @@ impl<'a> Text<'a> {
     }
 }
 
+/// The blocks that a cell of a text document holds in place of plain text.
+pub(super) fn story(table: &Table, row: u32, column: u32) -> Vec<ClipPart> {
+    let ids = table.story(row, column).iter();
+    ids.map(|&object| ClipPart {
+        object,
+        bytes: None,
+    })
+    .collect()
+}
+
 /// The format that the text of a cell begins with. Inner tables have only what their cells state.
 pub(super) fn cell_format(
     model: &Model,
@@ -145,7 +155,8 @@ pub(super) fn cell_format(
     table: &Table,
     (row, column): (u32, u32),
 ) -> Result<Format> {
-    if let Some(table) = id {
+    // The blocks of a cell state their own formats.
+    if let Some(table) = id.filter(|_| table.story(row, column).is_empty()) {
         let cell = EditTarget::Cell(CellAddress { table, row, column });
         if let Some(run) = model.layout_formats(cell)?.into_iter().next() {
             return Ok(run.format);

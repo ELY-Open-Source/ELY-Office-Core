@@ -118,11 +118,9 @@ impl Book {
         let target = insert(&mut model, Table::new(8, 6).unwrap(), "Pivot");
         let mut layout = PivotLayout::new("Pivot", area(at(id, 0, 0), 3, 2), at(target, 0, 0));
         layout.rows.push(PivotField::new(0));
-        layout.values.push(PivotMeasure {
-            field: 1,
-            function: PivotFunction::Sum,
-            caption: "N".into(),
-        });
+        layout
+            .values
+            .push(PivotMeasure::new(1, PivotFunction::Sum, "N"));
         let mut series = Series::new("N".into(), ChartKind::Column, area(at(id, 1, 1), 2, 1));
         series.categories = Some(area(at(id, 1, 0), 2, 1));
         let chart = model
@@ -452,11 +450,9 @@ fn a_single_array_member_drives_a_chart_and_a_pivot_without_exposing_the_anchor(
         let source = area(at(member.table, 0, 2), 2, 1);
         let anchor = at(target, 0, 0);
         let mut layout = PivotLayout::new("Pivot", source, anchor);
-        layout.values.push(PivotMeasure {
-            field: 0,
-            function: PivotFunction::Sum,
-            caption: "N".into(),
-        });
+        layout
+            .values
+            .push(PivotMeasure::new(0, PivotFunction::Sum, "N"));
         let series = Series::new("N".into(), ChartKind::Column, area(member, 1, 1));
         let chart = model
             .insert(Object::Chart(Chart::new(String::new(), vec![series])))
