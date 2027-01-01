@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use eoc_model::{ModelError, Object, ReferenceKind, Shape, Snapshot, Table, TableLayout};
+use eoc_model::{ModelError, Object, ReferenceKind, Shape, Snapshot, Table, TableLayout, tasks};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{ReviewView, review_text};
@@ -100,6 +100,7 @@ pub fn statistics(
     let model = snapshot.model();
     let mut nested = HashMap::new();
     for &id in model.order() {
+        tasks::checkpoint()?;
         match model.object(id)? {
             Object::Paragraph(text) => {
                 add(&mut count.paragraphs, 1)?;

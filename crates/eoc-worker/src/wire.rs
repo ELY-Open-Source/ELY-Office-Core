@@ -55,6 +55,8 @@ pub(super) enum Op {
     CreateDocument = 64,
     Apply,
     Ask,
+    /// Compute threads the whole process may use. Takes effect while a request runs.
+    SetSlots,
 }
 
 /// Whose numbering a request follows, and whether a repeat may run again.
@@ -128,6 +130,7 @@ impl Op {
             CreateDocument,
             Apply,
             Ask,
+            SetSlots,
         ]
         .into_iter()
         .find(|op| *op as u8 == value)
@@ -150,7 +153,9 @@ impl Op {
             | Encode | Capture | Ask => Class::Query,
             #[cfg(feature = "isolation-probe")]
             Probe => Class::Query,
-            Confirm | Cancel | Credit | Release | Chunk | Event | Withdraw => Class::Notice,
+            Confirm | Cancel | Credit | Release | Chunk | Event | Withdraw | SetSlots => {
+                Class::Notice
+            }
         }
     }
 

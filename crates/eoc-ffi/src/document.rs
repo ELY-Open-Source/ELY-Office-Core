@@ -2,11 +2,11 @@ use std::cell::Cell;
 use std::fs::File;
 use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 
 use eoc::model::{
     CellAddress, CellValue, DocumentId, EditTarget, Model, ModelError, Object, ObjectId, Snapshot,
-    Transaction, Version,
+    Transaction, Version, tasks,
 };
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::eval::Context;
@@ -127,13 +127,20 @@ impl DocumentCell {
         Ok(())
     }
 
+    /// Waiting for a writer gives up the slot, which the readers before it may need to finish.
+    fn session(&self) -> Result<RwLockReadGuard<'_, Session<'static>>, Failure> {
+        tasks::read(&self.session)
+            .map_err(ModelError::from)?
+            .map_err(Failure::poisoned)
+    }
+
     /// Run a query. A panic isolates the document.
     pub(crate) fn read<R>(
         &self,
         work: impl FnOnce(&Session<'static>) -> Result<R, Failure>,
     ) -> Result<R, Failure> {
         self.enter()?;
-        let session = self.session.read().map_err(Failure::poisoned)?;
+        let session = self.session()?;
         contain(|| work(&session)).unwrap_or_else(|| {
             self.isolated.store(true, Ordering::Release);
             Err(Failure::internal("document.panic"))
@@ -147,7 +154,7 @@ impl DocumentCell {
         work: impl FnOnce(&Session<'static>) -> Result<(Version, R), Failure>,
     ) -> Result<(Version, R), Failure> {
         self.enter()?;
-        let session = self.session.read().map_err(Failure::poisoned)?;
+        let session = self.session()?;
         let result = contain(|| work(&session)).unwrap_or_else(|| {
             self.isolated.store(true, Ordering::Release);
             let unchanged = contain(|| {
@@ -235,9 +242,10 @@ impl DocumentCell {
 }
 
 fn session_only(
+    engine: &Engine,
     open: impl FnOnce(&mut Session<'static>) -> Result<DocumentId, FileError>,
 ) -> Result<Opened, Failure> {
-    let mut session = Session::default();
+    let mut session = Session::with_scheduler(engine.scheduler.clone());
     let id = open(&mut session)?;
     Ok(Opened {
         session,
@@ -345,16 +353,17 @@ impl<'a> Request<'a> {
         })
     }
 
-    fn open(self) -> Result<Opened, Failure> {
+    fn open(self, engine: &Engine) -> Result<Opened, Failure> {
         match self.file {
             Some(file) => open_file(
+                engine,
                 Arc::new(Source {
                     file,
                     credential: secret(self.credential)?,
                 }),
                 None,
             ),
-            None => open_bytes(self.data, self.credential, None),
+            None => open_bytes(engine, self.data, self.credential, None),
         }
     }
 }
@@ -364,8 +373,13 @@ fn streams(input: Input) -> bool {
     matches!(input, Input::Document(_) | Input::Template(_)) && input.app() == DocumentApp::Table
 }
 
-fn open_bytes(data: &[u8], credential: &[u8], task: Option<&Arc<Task>>) -> Result<Opened, Failure> {
-    session_only(|session| {
+fn open_bytes(
+    engine: &Engine,
+    data: &[u8],
+    credential: &[u8],
+    task: Option<&Arc<Task>>,
+) -> Result<Opened, Failure> {
+    session_only(engine, |session| {
         if !credential.is_empty() {
             return session.open_encrypted_bytes(data, credential);
         }
@@ -379,14 +393,18 @@ fn open_bytes(data: &[u8], credential: &[u8], task: Option<&Arc<Task>>) -> Resul
     })
 }
 
-fn open_file(source: Arc<Source>, task: Option<&Arc<Task>>) -> Result<Opened, Failure> {
+fn open_file(
+    engine: &Engine,
+    source: Arc<Source>,
+    task: Option<&Arc<Task>>,
+) -> Result<Opened, Failure> {
     // SAFETY: The allocation is never moved or changed, and `Opened` and `DocumentCell` drop the session before their share of it.
     let lent: &'static Source = unsafe { &*Arc::as_ptr(&source) };
     let borrowed = || eoc::Source {
         file: &lent.file,
         credential: lent.credential.as_ref().map(|c| c.as_slice()),
     };
-    let mut session = Session::default();
+    let mut session = Session::with_scheduler(engine.scheduler.clone());
     let id = match task {
         Some(task)
             if lent.credential.is_none() && streams(eoc::probe_file(&lent.file, None)?.input) =>
@@ -654,7 +672,7 @@ pub unsafe extern "C" fn eoc_document_create(
         let engine = registry::get::<Engine>(engine)?;
         let format =
             file_format(format, variant).ok_or_else(|| Failure::argument("document.format"))?;
-        let opened = session_only(|session| session.create(format))?;
+        let opened = session_only(&engine, |session| session.create(format))?;
         output.write(DocumentCell::new(&engine, opened).register()?);
         Ok(())
     })
@@ -671,7 +689,7 @@ pub unsafe extern "C" fn eoc_document_open(
         let (options, output) = unsafe { (input(options)?, Place::new(document)?) };
         let engine = registry::get::<Engine>(engine)?;
         // SAFETY: eoc.h requires the ranges to stay readable until this call returns.
-        let opened = unsafe { Request::new(&engine, &options)? }.open()?;
+        let opened = unsafe { Request::new(&engine, &options)? }.open(&engine)?;
         output.write(DocumentCell::new(&engine, opened).register()?);
         Ok(())
     })
@@ -694,14 +712,14 @@ pub unsafe extern "C" fn eoc_document_open_async(
             let opened = match origin {
                 Origin::Bytes(data, credential) => {
                     let credential = credential.as_ref().map_or(&[][..], |c| c.as_slice());
-                    open_bytes(&data, credential, Some(task))?
+                    open_bytes(&owner, &data, credential, Some(task))?
                 }
-                Origin::File(source) => open_file(source, Some(task))?,
+                Origin::File(source) => open_file(&owner, source, Some(task))?,
             };
             task.check()?;
             Ok(Outcome::Document(DocumentCell::new(&owner, opened)))
         };
-        let (handle, _) = Task::start(&engine, 0, EOC_TASK_OPEN, Box::new(job))?;
+        let (handle, _) = Task::start(&engine, None, EOC_TASK_OPEN, Box::new(job))?;
         output.write(handle);
         Ok(())
     })
@@ -873,7 +891,10 @@ pub unsafe extern "C" fn eoc_document_recalculate_async(
         let parallelism = std::num::NonZeroUsize::new(options.parallelism as usize);
         let owner = Arc::clone(&cell);
         let job = move |task: &Arc<Task>| {
-            let mut calculator = owner.calculator.lock().map_err(Failure::poisoned)?;
+            // Another task keeps this lock across its checkpoints.
+            let mut calculator = tasks::lock(&owner.calculator)
+                .map_err(ModelError::from)?
+                .map_err(Failure::poisoned)?;
             calculator.parallelism = parallelism;
             let (version, failed) = owner.write(expected, |session| {
                 let document = session.document(owner.id)?;
@@ -888,8 +909,12 @@ pub unsafe extern "C" fn eoc_document_recalculate_async(
             })?;
             Ok(Outcome::Revision(version, failed))
         };
-        let (started, task) =
-            Task::start(cell.engine(), handle, EOC_TASK_RECALCULATE, Box::new(job))?;
+        let (started, task) = Task::start(
+            cell.engine(),
+            Some(&cell),
+            EOC_TASK_RECALCULATE,
+            Box::new(job),
+        )?;
         cell.track(&task)?;
         output.write(started);
         Ok(())
@@ -940,7 +965,8 @@ pub unsafe extern "C" fn eoc_document_save_async(
             task.check()?;
             Ok(bytes.map_or(Outcome::Unchanged, Outcome::Bytes))
         };
-        let (started, task) = Task::start(cell.engine(), handle, EOC_TASK_SAVE, Box::new(job))?;
+        let (started, task) =
+            Task::start(cell.engine(), Some(&cell), EOC_TASK_SAVE, Box::new(job))?;
         cell.track(&task)?;
         output.write(started);
         Ok(())

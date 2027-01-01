@@ -3,7 +3,7 @@ use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use super::hold::{self, Hold};
@@ -471,6 +471,7 @@ pub(super) struct Shared {
     wake: Condvar,
     work: [Condvar; 2],
     signals: [Signal; 2],
+    handles: Mutex<Vec<JoinHandle<()>>>,
     pub ledger: Ledger,
 }
 
@@ -496,6 +497,7 @@ impl Shared {
             wake: Condvar::new(),
             work: Default::default(),
             signals: Default::default(),
+            handles: Mutex::default(),
             ledger,
         };
         shared.signal(&shared.lock());
@@ -511,6 +513,20 @@ impl Shared {
         self.wake
             .wait(state)
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn handles(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait until the threads that left their loop have ended, so their code may be unloaded.
+    pub fn join(&self) {
+        let handles = std::mem::take(&mut *self.handles());
+        for handle in handles {
+            if handle.join().is_err() {
+                eprintln!("stage=task_thread error=panic");
+            }
+        }
     }
 
     fn signal(&self, state: &State) {
@@ -573,12 +589,19 @@ impl Shared {
             let mut failed = Vec::new();
             for (work, id, job) in launch {
                 let shared = self.clone();
-                if let Err(error) = thread::Builder::new()
+                let started = thread::Builder::new()
                     .name(format!("eoc-{work:?}").to_lowercase())
-                    .spawn(move || shared.serve(work, id, job))
-                {
-                    eprintln!("stage=task_thread task={id:?} error={error}");
-                    failed.push((work, id, error.kind()));
+                    .spawn(move || shared.serve(work, id, job));
+                match started {
+                    Ok(handle) => {
+                        let mut handles = self.handles();
+                        handles.retain(|handle| !handle.is_finished());
+                        handles.push(handle);
+                    }
+                    Err(error) => {
+                        eprintln!("stage=task_thread task={id:?} error={error}");
+                        failed.push((work, id, error.kind()));
+                    }
                 }
             }
             if failed.is_empty() {

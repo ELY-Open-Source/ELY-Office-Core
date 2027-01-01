@@ -797,3 +797,28 @@ fn a_cancellation_inside_a_commit_section_never_hides_how_it_failed() {
     assert_eq!(ended(&task), Err(failure));
     assert!(!task.committed());
 }
+
+#[test]
+fn waiting_for_a_shared_lock_hands_the_only_slot_to_other_work() {
+    let scheduler = Scheduler::new(slots(1));
+    let value = Arc::new(std::sync::RwLock::new(1));
+    let writer = value.write().unwrap();
+    let (entered, running) = channel();
+    let reader: Plain<i32> = {
+        let value = value.clone();
+        scheduler
+            .submit(asked(), &[], move |_| {
+                entered.send(()).unwrap();
+                let guard = eoc_model::tasks::read(&value).map_err(ModelError::from)?;
+                Ok(*guard.unwrap())
+            })
+            .unwrap()
+    };
+    running.recv().unwrap();
+    // Runs only because the reader gave its slot back.
+    let other: Plain<()> = scheduler.submit(asked(), &[], |_| Ok(())).unwrap();
+    done(&other);
+    drop(writer);
+    assert_eq!(done(&reader), 1);
+    assert_eq!(scheduler.stats().peak, 1);
+}

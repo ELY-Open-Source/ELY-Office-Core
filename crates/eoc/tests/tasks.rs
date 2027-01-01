@@ -4,21 +4,28 @@ use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::thread;
 
-use eoc::doc::{PaginationError, PrintOptions, paginate};
+use eoc::doc::{
+    PaginationError, PrintOptions, ReviewView, Spelling, SpellingCache, SpellingLanguage, paginate,
+};
 use eoc::model::tasks::{
     self, Queue, Scheduler, Task, TaskContext, TaskError, TaskSpec, mark_interface_thread,
 };
-use eoc::model::{CellValue, Model, ModelError, Object, ObjectId};
+use eoc::model::{
+    CellAddress, CellRange, CellValue, Model, ModelError, Object, ObjectId, PivotField,
+    PivotLayout, Snapshot,
+};
 use eoc::render::Viewport;
 use eoc::table::calculation::Calculator;
 use eoc::table::edit::set_value;
 use eoc::table::eval::Context;
+use eoc::table::{organize, pivot};
 use eoc::text::Fonts;
 use eoc::{
-    BoundSnapshot, Conformance, FileError, FileFormat, Layout, RequestError, SavePlan, SaveTarget,
-    Session, Source, View, ViewTask,
+    BoundSnapshot, Conformance, FileError, FileFormat, FindScope, Layout, RequestError, SavePlan,
+    SaveTarget, Search, SearchOptions, Session, Source, View, ViewTask,
 };
 
+const DOCX: FileFormat = FileFormat::Docx(Conformance::Transitional);
 const XLSX: FileFormat = FileFormat::Xlsx(Conformance::Transitional);
 const FIXED: Context = Context {
     now: 45_888.25,
@@ -263,4 +270,154 @@ fn the_interface_thread_edits_and_selects_but_never_reads_parses_or_encodes() {
     })
     .join()
     .unwrap();
+}
+
+struct Office {
+    session: Session<'static>,
+    before: Snapshot,
+    after: Snapshot,
+    book: Snapshot,
+    pivot: CellAddress,
+    words: Spelling,
+}
+
+fn area(table: ObjectId, first_column: u32, row_count: u32, column_count: u32) -> CellRange {
+    CellRange {
+        table,
+        first_row: 0,
+        first_column,
+        row_count,
+        column_count,
+    }
+}
+
+fn office() -> Office {
+    let mut session = Session::default();
+    let id = session.create(DOCX).unwrap();
+    let text = session.document(id).unwrap();
+    let before = text.snapshot().unwrap();
+    let after = text
+        .edit(before.version(), |tx| {
+            (0..40).try_for_each(|n| {
+                let words = format!("an ordinary wrod {n}");
+                tx.insert(Object::Paragraph(words)).map(drop)
+            })
+        })
+        .unwrap();
+    let id = session.create(XLSX).unwrap();
+    let table = fill(&session, id);
+    let sheet = session.document(id).unwrap();
+    let source = sheet
+        .edit(sheet.snapshot().unwrap().version(), |tx| {
+            for (column, name) in [(4, "K"), (5, "N")] {
+                let at = |row| CellAddress { table, row, column };
+                set_value(tx, at(0), CellValue::Text(name.into()))?;
+                for row in 1..300 {
+                    set_value(tx, at(row), CellValue::Number(f64::from(row % 7)))?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let pivot = CellAddress {
+        table,
+        row: 0,
+        column: 8,
+    };
+    let mut layout = PivotLayout::new("Pivot", area(table, 4, 300, 2), pivot);
+    layout.rows.push(PivotField::new(0));
+    let book = pivot::create(sheet, &source, layout).unwrap();
+    Office {
+        session,
+        before,
+        after,
+        book,
+        pivot,
+        words: Spelling::bundled().unwrap(),
+    }
+}
+
+#[test]
+fn search_pivots_comparison_and_spelling_make_room_for_input_and_stop_when_cancelled() {
+    type Work = fn(&Office) -> bool;
+    let work: [(&str, Work); 7] = [
+        ("find", |o| {
+            let search = Search::new("wrod", SearchOptions::default()).unwrap();
+            let version = o.after.version();
+            let hits = o
+                .session
+                .find_text(version, &search, FindScope::Document, || false);
+            hits.is_ok_and(|hits| hits.len() == 40)
+        }),
+        ("cells", |o| {
+            let query = organize::Find {
+                text: "3",
+                search_in: organize::SearchIn::Values,
+                whole_cell: true,
+                case_sensitive: true,
+            };
+            let cells = area(o.pivot.table, 4, 300, 2);
+            let found = organize::find(&o.book, cells, query, 1000);
+            found.is_ok_and(|cells| !cells.is_empty())
+        }),
+        ("pivot", |o| {
+            let layout = &pivot::get(&o.book, o.pivot).unwrap().layout;
+            let cache = &pivot::get(&o.book, o.pivot).unwrap().cache;
+            pivot::summarize(layout, cache).is_ok()
+        }),
+        ("status", |o| {
+            pivot::status(&o.book, o.pivot) == Ok(pivot::Status::Current)
+        }),
+        ("compare", |o| {
+            eoc::doc::compare(&o.before, &o.after).is_ok_and(|found| found.len() == 40)
+        }),
+        ("statistics", |o| {
+            eoc::doc::statistics(&o.after, ReviewView::Final, None).is_ok()
+        }),
+        ("spelling", |o| {
+            let mut cache = SpellingCache::default();
+            let checked = cache.refresh_document(&o.words, &o.after, SpellingLanguage::EnUs);
+            checked.is_ok_and(|found| found.report.issues.len() == 40)
+        }),
+    ];
+    let office = Arc::new(office());
+    let scheduler = Scheduler::new(slots(1));
+    let spec = TaskSpec::new(Queue::Standard);
+    let input = || -> Task<(), ModelError> {
+        let spec = TaskSpec::new(Queue::Interactive);
+        scheduler.submit(spec, &[], |_| Ok(())).unwrap()
+    };
+    for (name, run) in work {
+        scheduler
+            .enter(spec, || {
+                let input = input();
+                assert_eq!(input.status().state, tasks::TaskState::Queued);
+                assert!(run(&office), "{name}");
+                assert_eq!(input.status().state, tasks::TaskState::Completed, "{name}");
+            })
+            .unwrap();
+        // The body never looks at its own cancellation, so only the work itself can end it.
+        let office = office.clone();
+        let endless: Task<(), ()> = scheduler
+            .submit(spec, &[], move |_| {
+                while run(&office) {}
+                Err(TaskError::Failed(()))
+            })
+            .unwrap();
+        input().wait().unwrap();
+        endless.cancel();
+        endless.wait_finished().unwrap();
+        assert_eq!(
+            endless.status().state,
+            tasks::TaskState::Cancelled,
+            "{name}"
+        );
+    }
+    let refused = thread::spawn(move || {
+        mark_interface_thread();
+        work.map(|(name, run)| (name, run(&office)))
+    });
+    for (name, ran) in refused.join().unwrap() {
+        assert!(!ran, "{name}");
+    }
 }

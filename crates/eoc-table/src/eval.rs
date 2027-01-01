@@ -6,13 +6,17 @@ mod call;
 pub(crate) use call::function as function_name;
 mod execute;
 mod lookup;
+mod mathematics;
 mod ordinary;
 mod reference;
 mod scalar;
 mod scans;
 pub use scans::ScanStats;
 pub(crate) use scans::Scans;
+mod signature;
+pub(crate) use signature::find as signature;
 mod special;
+mod statistics;
 #[cfg(test)]
 mod tests;
 

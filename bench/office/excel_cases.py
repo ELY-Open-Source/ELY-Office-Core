@@ -4,6 +4,7 @@ A case is one formula with arguments that no other case of the same date system 
 Formulas are written the way a user types them. excel_book.py adds the storage prefixes.
 """
 import csv
+import importlib
 import itertools
 import random
 import re
@@ -15,6 +16,7 @@ EXCLUDED = {
     "CUBEVALUE": "needs a server", "DDE": "needs another program",
     "TRANSLATE": "needs a server", "WEBSERVICE": "needs a server",
 }
+MODULES = ("excel_numeric",)
 ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A")
 
 # Input sheet D, by column from row 1. None leaves the cell empty.
@@ -589,6 +591,10 @@ def database(c):
         c.product(name, [data, fields, (rules, lone)], 1000, None, (1, 1))
 
 
+def later():
+    return [make for module in MODULES for make in importlib.import_module(module).GROUPS]
+
+
 def build(seed=20625):
     """Every case in the order of its group."""
     c = Cases(seed)
@@ -596,8 +602,16 @@ def build(seed=20625):
                  database):
         c.group = make.__name__
         make(c)
+    # Each group of these modules draws its own random numbers, so that a new case leaves the other groups alone.
     with (ROOT / "specs/functions.tsv").open(encoding="utf-8", newline="") as src:
         names = {row["function"] for row in csv.DictReader(src, delimiter="\t", quoting=csv.QUOTE_NONE)}
+    for make in later():
+        own = Cases(f"{seed} {make.__name__}")
+        own.group = make.__name__
+        make(own)
+        for formula, case in own.seen.items():
+            if case[1] in names:
+                c.seen.setdefault(formula, case)
     covered = {function for _, function, _ in c.seen.values()}
     missing = names - covered - set(EXCLUDED)
     if missing:

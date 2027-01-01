@@ -256,6 +256,8 @@ pub struct Model {
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, diagnostics::FontRuns>,
+    /// Cells whose whole text has one family. The others are in `fonts`.
+    cell_fonts: CellMap<Arc<str>>,
 }
 
 impl Model {
@@ -298,6 +300,7 @@ impl Model {
             calculation_chain: self.calculation_chain.clone(),
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
+            cell_fonts: self.cell_fonts.clone(),
         }
     }
 

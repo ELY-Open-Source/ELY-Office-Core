@@ -5,7 +5,7 @@ use super::lexer::{self, Syntax};
 use super::operators::Operators;
 use super::{
     ErrorKind, ExpressionKind as Expr, Formula, NodeId, Result, Target, error, microsoft_extension,
-    parser, valid_name,
+    names, parser, valid_name,
 };
 
 const PARAM: &str = "_xlpm.";
@@ -15,7 +15,7 @@ fn future(name: &str) -> Option<&'static str> {
     match name {
         "FILTER" | "SORT" => Some("_xlfn._xlws."),
         "LAMBDA" => Some("_xlfn."),
-        _ if microsoft_extension(name) => Some("_xlfn."),
+        _ if microsoft_extension(name) || names::future(name) => Some("_xlfn."),
         _ => None,
     }
 }

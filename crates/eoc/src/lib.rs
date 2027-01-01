@@ -3,6 +3,7 @@
 mod accessibility;
 mod actions;
 mod autosave;
+mod clip;
 pub mod desk;
 mod documents;
 mod drag;
@@ -42,6 +43,7 @@ pub use autosave::{
     Request, RequestId, Running, Status as AutosaveStatus, Task as AutosaveTask, Waiting,
     WriteProgress, Written,
 };
+pub use clip::Copied;
 pub use documents::{Credential, DocumentInfo, OpenOptions, Opened};
 pub use drag::DrawingDrag;
 pub use engine::{

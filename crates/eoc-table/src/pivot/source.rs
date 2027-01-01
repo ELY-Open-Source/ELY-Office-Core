@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 
 use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, CellValue, ModelError, PivotCache, Snapshot,
-    Table,
+    Table, tasks,
 };
 
 use super::{Error, Result, cancelled, get};
@@ -104,6 +104,9 @@ pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
     let sheet = source_table(snapshot, source)?;
     let mut pending = None;
     for row in 0..source.row_count {
+        if row.is_multiple_of(1024) {
+            tasks::checkpoint()?;
+        }
         if row as usize > cache.len() {
             return Ok(Status::SourceChanged(address(source, row, 0)));
         }

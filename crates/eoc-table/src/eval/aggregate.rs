@@ -356,10 +356,22 @@ impl Engine<'_> {
             "OR" => Or,
             "SUMSQ" => Squares,
             "STDEV" | "STDEV.S" => SampleDeviation,
+            "STDEVP" | "STDEV.P" => PopulationDeviation,
+            "VAR" | "VAR.S" => SampleVariance,
+            "VARP" | "VAR.P" => PopulationVariance,
+            "MODE" | "MODE.SNGL" => Mode,
             "MEDIAN" => Median,
-            "LARGE" => {
+            "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE"
+            | "QUARTILE.INC" | "QUARTILE.EXC" => {
                 k = args.pop();
-                Rank(14)
+                Rank(match name {
+                    "LARGE" => 14,
+                    "SMALL" => 15,
+                    "PERCENTILE" | "PERCENTILE.INC" => 16,
+                    "QUARTILE" | "QUARTILE.INC" => 17,
+                    "PERCENTILE.EXC" => 18,
+                    _ => 19,
+                })
             }
             "PERMUT" => {
                 let culture = self.culture;

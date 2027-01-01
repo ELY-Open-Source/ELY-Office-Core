@@ -54,9 +54,13 @@ pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
         };
         nodes = left;
         if tree.nodes().iter().any(|expr| {
-            matches!(&expr.kind, Expr::Call { name, .. } if matches!(
-                super::call::function(name).as_str(), "NOW" | "TODAY" | "RAND" | "OFFSET" | "INDIRECT"
-            ))
+            let Expr::Call { name, .. } = &expr.kind else {
+                return false;
+            };
+            match super::call::function(name).as_str() {
+                "NOW" | "TODAY" | "RAND" | "OFFSET" | "INDIRECT" => true,
+                name => super::signature(name).is_some_and(|row| row.volatile),
+            }
         }) {
             return true;
         }

@@ -367,6 +367,11 @@ impl Transaction<'_> {
             diagnostics::rebase_edits(&mut fonts, key, edits, old, length == 0);
             self.0.fonts = fonts;
         }
+        if let EditTarget::Cell(cell) = target
+            && length == 0
+        {
+            self.0.cell_fonts.remove(&cell);
+        }
         self.0.retarget_text(id, &object, Some(edits))?;
         let entry = self
             .0

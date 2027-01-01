@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use eoc_model::{
     Affinity, CommentId, EditTarget, ModelError, Object, ObjectId, RevisionId, Shape, Snapshot,
-    TextAnchor, Version,
+    TextAnchor, Version, tasks,
 };
 
 pub use counts::{Statistics, statistics};
@@ -220,6 +220,7 @@ pub fn compare(before: &Snapshot, after: &Snapshot) -> Result<Vec<Difference>, M
     let paired: HashSet<_> = mapped.values().copied().collect();
     let mut cursor = 0;
     for (&id, pair) in left.iter().zip(pairs) {
+        tasks::checkpoint()?;
         let Some((index, moved)) = pair else {
             result.push(Difference::whole(before, id, false)?);
             continue;

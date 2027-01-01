@@ -116,6 +116,7 @@ impl Model {
             + self.stale_caches.len() * size_of::<crate::CellAddress>()
             + self.fonts.len()
                 * size_of::<(crate::diagnostics::FontKey, crate::diagnostics::FontRuns)>()
+            + self.cell_fonts.len() * size_of::<std::sync::Arc<str>>()
             + self
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())

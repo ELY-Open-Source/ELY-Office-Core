@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LockResult, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, RwLock, RwLockReadGuard, TryLockError};
 use std::time::Instant;
 
 use super::record::TaskState;
@@ -399,6 +399,15 @@ pub fn lock<T: ?Sized>(mutex: &Mutex<T>) -> Result<LockResult<MutexGuard<'_, T>>
         Ok(guard) => Ok(Ok(guard)),
         Err(TryLockError::Poisoned(error)) => Ok(Err(error)),
         Err(TryLockError::WouldBlock) => park(|| mutex.lock()),
+    }
+}
+
+/// As [`lock`], for shared access.
+pub fn read<T: ?Sized>(lock: &RwLock<T>) -> Result<LockResult<RwLockReadGuard<'_, T>>, Error> {
+    match lock.try_read() {
+        Ok(guard) => Ok(Ok(guard)),
+        Err(TryLockError::Poisoned(error)) => Ok(Err(error)),
+        Err(TryLockError::WouldBlock) => park(|| lock.read()),
     }
 }
 

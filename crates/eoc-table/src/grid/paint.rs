@@ -9,8 +9,8 @@ use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
 use crate::surface::{self, Track, Tracks};
 use eoc_model::{
     CalculatedValue, CellAddress, CellDirection, CellHorizontal, CellValue, CellVertical,
-    ConditionalStyle, EditTarget, Format, Location, Model, SheetGraphic, Snapshot, Table,
-    TextFormat, Version,
+    ConditionalStyle, EditTarget, Format, Location, Model, ModelError, Object, SheetGraphic,
+    Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::{
     CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU,
@@ -323,6 +323,22 @@ pub(crate) fn natural_width(
             .ok_or(RenderError::InvalidGeometry)?,
     )
     .map_err(|_| RenderError::InvalidGeometry)
+}
+
+/// What a cell shows with its number format, before its column width limits it.
+pub fn shown_text(snapshot: &Snapshot, at: CellAddress) -> std::result::Result<String, ModelError> {
+    let Object::Table(table) = snapshot.model().object(at.table)? else {
+        return Err(ModelError::InvalidCell(at));
+    };
+    let dates = snapshot.model().calculation_settings().date_system;
+    let locale = crate::format::Locale::default();
+    shown_value(snapshot, table, at, locale, dates)
+        .map(|shown| shown.text)
+        .map_err(|error| match error {
+            RenderError::Model(error) => error,
+            RenderError::ResourceLimit => ModelError::ResourceLimit,
+            _ => ModelError::InvalidCell(at),
+        })
 }
 
 pub(crate) fn shown_value(

@@ -1,6 +1,7 @@
 //! The views and edits of one document by number, the same in the host's process and in a worker.
 
 mod areas;
+mod clipboard;
 mod compose;
 mod operation;
 mod query;
@@ -23,6 +24,7 @@ use crate::{
     SelectMode, Session, TextRange, View,
 };
 
+pub use clipboard::{Clipboard, CopyReport};
 pub use operation::{Figure, Operation, Selected};
 pub use row::Quad;
 pub use screen::{Geometry, Hit, PAGE_GAP_EMU};
@@ -210,6 +212,16 @@ pub enum Command {
     Batch(Vec<Edit>),
     /// One revision and one undo step. Each operation sees the result of those before it.
     Transaction(Vec<Operation>),
+    /// Holds the selection as a clip for every document of the session.
+    Copy,
+    /// Like `Copy`. The content stays until `FinishCut`.
+    Cut,
+    /// The host has stored the cut content. A document changed since then keeps it.
+    FinishCut(u64),
+    /// The host could not store it, so nothing is removed.
+    AbandonCut(u64),
+    /// Pastes a clip at the selection as one undo step.
+    PasteClip(u64),
     Undo,
     Redo,
     ReplaceAll {
@@ -236,6 +248,8 @@ impl Command {
                 | Self::Paste(_)
                 | Self::Delete(_)
                 | Self::DropText { .. }
+                | Self::FinishCut(_)
+                | Self::PasteClip(_)
                 | Self::Batch(_)
                 | Self::Transaction(_)
                 | Self::Undo
@@ -261,6 +275,7 @@ impl Command {
                 | Self::ShowSlide(_)
                 | Self::SetReview(_)
                 | Self::SetDate(_)
+                | Self::AbandonCut(_)
                 | Self::CancelComposition(_)
         )
     }
@@ -333,6 +348,8 @@ pub struct Update {
     /// `None` when all of it has to be drawn again, or without a view.
     pub areas: Option<Vec<DeviceRect>>,
     pub replaced: u64,
+    /// The clip of a copy or a cut.
+    pub copied: Option<CopyReport>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -343,6 +360,8 @@ pub enum Cause {
     InvalidPattern,
     MissingView,
     ViewInUse,
+    /// The clip was replaced by a later copy, or its cut has ended.
+    MissingClip,
 }
 
 /// The part of the document an operation was meant for.
@@ -486,6 +505,18 @@ fn transact(
     result.map_err(|error| failed.get().unwrap_or_else(|| error.into()))
 }
 
+/// A cut that names another version or another document.
+fn stale(cut: Version, current: Version) -> Refused {
+    if cut.document != current.document {
+        return ModelError::WrongDocument.into();
+    }
+    let error = ModelError::StaleRevision {
+        expected: cut.revision,
+        actual: current.revision,
+    };
+    error.into()
+}
+
 /// The views of one open document with the layout and the fonts they share.
 #[derive(Default)]
 pub struct Desk {
@@ -535,6 +566,7 @@ impl Desk {
         &mut self,
         session: &Session<'_>,
         id: DocumentId,
+        clipboard: &mut Clipboard,
         request: &Request,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Update> {
@@ -549,9 +581,50 @@ impl Desk {
         {
             self.view(number)?;
         }
-        let (snapshot, replaced) = self.run(session, id, expected, request, cancelled)?;
+        let mut copied = None;
+        let (snapshot, replaced) = match request.command {
+            Command::Copy | Command::Cut => {
+                let number = request.view.ok_or(Cause::MissingView)?;
+                let cut = request.command == Command::Cut;
+                if cut && document.is_read_only() {
+                    return Err(ModelError::ReadOnly.into());
+                }
+                let content = session.copy_selection(self.view(number)?, expected)?;
+                copied = Some(clipboard.hold(session, content, cut)?);
+                (None, 0)
+            }
+            Command::FinishCut(number) => {
+                let content = clipboard.cut(number)?;
+                if content.version() != expected {
+                    return Err(stale(content.version(), expected));
+                }
+                let snapshot = session.finish_cut(content)?;
+                clipboard.settle(number)?;
+                (Some(snapshot), 0)
+            }
+            Command::AbandonCut(number) => {
+                clipboard.settle(number)?;
+                (None, 0)
+            }
+            Command::PasteClip(number) => {
+                let clip = clipboard.clip(number)?;
+                let seat = request.view.and_then(|view| self.views.get_mut(&view));
+                let seat = seat.ok_or(Cause::MissingView)?;
+                let current = document.snapshot()?;
+                let slide = match screen::shown(current.model(), seat) {
+                    Some(Shown::Slide(slide)) => Some(slide),
+                    _ => None,
+                };
+                let snapshot = session.paste_clip(&mut seat.view, expected, clip, slide)?;
+                (Some(snapshot), 0)
+            }
+            _ => self.run(session, id, expected, request, cancelled)?,
+        };
         let version = snapshot.as_ref().map_or(current, Snapshot::version);
-        Ok(self.update(session, request.view, version, snapshot.as_ref(), replaced))
+        Ok(Update {
+            copied,
+            ..self.update(session, request.view, version, snapshot.as_ref(), replaced)
+        })
     }
 
     fn run(
@@ -693,6 +766,7 @@ impl Desk {
             view: None,
             areas: None,
             replaced,
+            copied: None,
         };
         let Some((number, view)) =
             number.and_then(|number| Some((number, &mut self.views.get_mut(&number)?.view)))
@@ -838,6 +912,11 @@ fn change_view(
         | Command::Paste(_)
         | Command::Delete(_)
         | Command::DropText { .. }
+        | Command::Copy
+        | Command::Cut
+        | Command::FinishCut(_)
+        | Command::AbandonCut(_)
+        | Command::PasteClip(_)
         | Command::Batch(_)
         | Command::Transaction(_)
         | Command::Undo

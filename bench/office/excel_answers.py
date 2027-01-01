@@ -1,7 +1,8 @@
-"""excel_answers.py screen|make|ask|join|freeze|all: compare formula cases with Excel. screen and ask need Excel.
+"""excel_answers.py screen|make|ask|join|freeze|all [group...]: compare formula cases with Excel. screen and ask need Excel.
 
 screen finds the formulas Excel refuses to accept, make writes the others as workbooks, ask lets Excel answer them, join
-writes one answer file for each workbook, freeze keeps one case for each behaviour in tests/excel. The Rust test
+writes one answer file for each workbook, freeze keeps one case for each behaviour in tests/excel. Named groups are
+handled alone. The Rust test
 crates/eoc/tests/excel_answers.rs reads both.
 """
 import itertools
@@ -13,15 +14,25 @@ from collections import defaultdict
 from pathlib import Path
 
 from excel_book import ACROSS, BLOCK, column, place, write
-from excel_cases import NUMBER, ROOT, SMALL, build, dated, fixture
+from excel_cases import NUMBER, ROOT, SMALL, dated, fixture, later
+from excel_cases import build as every
 
 OUT = ROOT / "bench/out/excel"
 FROZEN = ROOT / "tests/excel"
 OFFICE = ROOT.parents[1] / "office.py"
 
 
+SELECTED = set(sys.argv[2:])
 CURATED = {*NUMBER, *SMALL}
 MOST = 1450
+MOST_LATER = 200
+
+
+def build():
+    made = every()
+    if SELECTED - {case[0] for case in made}:
+        raise ValueError(f"unknown groups {sorted(SELECTED - {case[0] for case in made})}")
+    return [case for case in made if not SELECTED or case[0] in SELECTED]
 
 
 def script(name, limit, *args):
@@ -31,18 +42,24 @@ def script(name, limit, *args):
 
 def screen():
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "enter.txt").write_text("".join(case[2] + "\n" for case in build()), encoding="utf-8", newline="\n")
-    script("excel_enter.ps1", 600, "-In", OUT / "enter.txt", "-Out", OUT / "refused.txt")
+    groups = defaultdict(list)
+    for case in build():
+        groups[case[0]].append(case[2])
+    (OUT / "enter.txt").write_text("".join(f + "\n" for g in groups.values() for f in g), encoding="utf-8", newline="\n")
+    script("excel_enter.ps1", 1100, "-In", OUT / "enter.txt", "-Out", OUT / "refused.txt")
+    wrong = refused(OUT / "refused.txt")
+    for group, formulas in groups.items():
+        (OUT / f"{group}.refused.txt").write_text("".join(f"-\t{f}\n" for f in formulas if f in wrong), encoding="utf-8", newline="\n")
 
 
-def refused():
-    lines = (OUT / "refused.txt").read_text("utf-8").splitlines()
-    return {line.split("\t", 1)[1] for line in lines}
+def refused(path):
+    return {line.split("\t", 1)[1] for line in path.read_text("utf-8").splitlines()}
 
 
 def books():
-    wrong = refused()
-    cases = [case for case in build() if case[2] not in wrong]
+    made = build()
+    wrong = set().union(*(refused(OUT / f"{group}.refused.txt") for group in {case[0] for case in made}))
+    cases = [case for case in made if case[2] not in wrong]
     groups = defaultdict(list)
     for case in cases:
         groups[case[0], False].append(case)
@@ -65,7 +82,8 @@ def run(jobs, name="jobs", limit=1100):
 
 
 def ask():
-    run([{"path": str(path), "out": str(path.with_suffix("")), "formulas": True} for path in sorted(OUT.glob("*-19??.xlsx"))])
+    paths = sorted(OUT / f"{name}.xlsx" for name, _, _ in books())
+    run([{"path": str(path), "out": str(path.with_suffix("")), "formulas": True} for path in paths])
 
 
 def cells(path):
@@ -162,6 +180,7 @@ def behaviours(case):
 def freeze():
     FROZEN.mkdir(parents=True, exist_ok=True)
     seen, kept, total = set(), 0, 0
+    small = {make.__name__ for make in later()}
     for name, old, placed in books():
         cases = []
         found = cells(OUT / f"{name}.after.tsv")
@@ -184,7 +203,7 @@ def freeze():
             groups[case[1]].append(case)
         # Large families are thinned evenly. The generator still makes them in full.
         cases = [group[i * len(group) // count] for function, group in groups.items()
-                 for count in [len(group) if function == "TEXT" else min(len(group), MOST)] for i in range(count)]
+                 for count in [len(group) if function == "TEXT" else min(len(group), MOST_LATER if name.rsplit("-", 1)[0] in small else MOST)] for i in range(count)]
         kept += len(cases)
         (FROZEN / f"{name}.tsv").write_text(text(name, old, cases), encoding="utf-8", newline="\n")
     size = sum(path.stat().st_size for path in FROZEN.glob("*.tsv"))

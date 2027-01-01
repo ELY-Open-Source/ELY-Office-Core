@@ -1,0 +1,43 @@
+# The layout limits of PRD 13.3 (L846-L866), unchanged. They may only be made stricter.
+# A limit under `open` has no value yet. Until it has one, nothing that depends on it passes.
+
+[picture]
+dpi = 144
+color = "sRGB"
+# A page or object below this similarity is judged by two people.
+review_below_ssim = 0.995
+
+[geometry]
+# Largest absolute difference of any coordinate, in points. Reported as P50, P95, maximum and the share within the limit.
+within_pt = 0.5
+key_anchor_pt = 0.5
+key_page_edge_pt = 0.5
+moving_object_edge_pt = 0.5
+# A moving object has to lie within the reference path of this many display refreshes before and after.
+moving_object_refreshes = 1
+
+# The mean over files of 2 * matched / (reference + actual). Each holds for the whole set and the blind set, in EOC and after
+# the saved file is opened again.
+[docx]
+page_boundary_score = 0.95
+line_break_score = 0.98
+key_page_boundaries = 1.0
+key_line_ends = 1.0
+
+[pptx]
+line_break_score = 0.98
+show_trace_pass_rate = 0.99
+# Presets, required media, listed interactions and the show steps of PRD 14.1.
+required_show_steps = 1.0
+
+# One occurrence blocks the delivery.
+[blocking]
+document = ["lost text", "lost object", "wrong overlap", "color that changes the meaning", "text cut off against the source", "notes on the audience screen"]
+show = ["notes on the wrong screen", "unexpected page change", "button that ends the show's progress", "sound after the end", "external link without permission"]
+
+# PRD L864: fixed on a calibration set of its own before the candidate is frozen. The lower limit of a rate is the largest of the
+# product's requirement and the one-sided 95 % lower bounds of both references, the upper limit of a difference the smallest of the
+# product's requirement and the one-sided 95 % upper bounds of both references' P95.
+[open]
+formats = ["docx", "xlsx", "pptx", "odt", "ods", "odp"]
+values = ["lowest agreement rate", "largest difference", "measuring error of the reference", "edges where smoothing may differ"]

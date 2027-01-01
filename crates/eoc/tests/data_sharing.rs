@@ -7,9 +7,9 @@ use eoc::Conformance::Transitional;
 use eoc::FileFormat::Xlsx;
 use eoc::doc::{Pagination, PrintOptions, paginate};
 use eoc::model::{
-    CellAddress, CellValue, Document, Drawing, HeaderFooter, HeaderRun, MediaKind, MediaSource,
-    Model, Object, ObjectId, ParagraphProperties, Section, Shape, SlideMedia, Snapshot, Table,
-    WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    CellAddress, CellValue, Document, Drawing, EditTarget, HeaderFooter, HeaderRun, MediaKind,
+    MediaSource, Model, Object, ObjectId, ParagraphProperties, Section, Shape, SlideMedia,
+    Snapshot, Table, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc::table::{
     calculation::{Calculator, Command},
@@ -358,6 +358,78 @@ fn opening_a_large_sheet_holds_one_block_of_markup() {
     for ((row, column), _) in old.cells() {
         assert_eq!(old.value(row, column), new.value(row, column));
     }
+}
+
+/// The package with a style sheet whose default cell font has these properties.
+fn with_font(package: &[u8], font: &str) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    const STYLES: &str = "xl/styles.xml";
+    let mut input = zip::ZipArchive::new(Cursor::new(package)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = String::from_utf8(entry.name_raw().to_vec()).unwrap();
+        assert_ne!(name, STYLES);
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        let (end, extra) = match name.as_str() {
+            "[Content_Types].xml" => (
+                "</Types>",
+                r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#,
+            ),
+            "xl/_rels/workbook.xml.rels" => (
+                "</Relationships>",
+                r#"<Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+            ),
+            _ => ("", ""),
+        };
+        if !end.is_empty() {
+            assert!(text.ends_with(end), "{text}");
+            text.insert_str(text.len() - end.len(), extra);
+        }
+        output.start_file(name, options).unwrap();
+        output.write_all(text.as_bytes()).unwrap();
+    }
+    output.start_file(STYLES, options).unwrap();
+    write!(
+        output,
+        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font>{font}</font></fonts><cellXfs count="1"><xf fontId="0"/></cellXfs></styleSheet>"#
+    )
+    .unwrap();
+    output.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_named_font_on_every_cell_costs_little_more_than_its_shared_name() {
+    let rows = 30_000;
+    let mut session = Session::default();
+    let (id, _) = workbook(&mut session, rows);
+    let snapshot = session.document(id).unwrap().snapshot().unwrap();
+    let bytes = session.encode(&snapshot, SaveTarget::NewFile).unwrap();
+    let [plain, named] = ["", r#"<name val="EOC-Latn"/>"#].map(|font| {
+        let package = with_font(&bytes, font);
+        let mut opened = Session::default();
+        let (id, usage) = measure(|| opened.open_bytes(&package).unwrap());
+        let snapshot = opened.document(id).unwrap().snapshot().unwrap();
+        let at = CellAddress {
+            table: snapshot.model().order()[0],
+            row: rows - 1,
+            column: 2,
+        };
+        let formats = snapshot.model().layout_formats(EditTarget::Cell(at));
+        let family = formats
+            .unwrap()
+            .into_iter()
+            .find_map(|f| f.format.font_family);
+        assert_eq!(family.is_some(), !font.is_empty());
+        usage.retained
+    });
+    // Formulas without a stored result have no text and no font.
+    let cells = 3 * rows as usize;
+    let cost = (named - plain) / cells;
+    println!("measure=cell_font plain={plain} named={named} cells={cells} cost={cost}");
+    assert!(cost <= 24, "{cost}");
 }
 
 // Shared strings, inline text, styles and formulas in more markup than one tree may hold.

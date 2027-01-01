@@ -3,14 +3,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use eoc::model::{EditTarget, ModelError, Version};
 use eoc::render::{
-    CpuTile, DevicePoint, DeviceRect, DisplayList, Draw, Overlay, Point, Rect, RenderError, Target,
-    Viewport,
+    CpuTile, DevicePoint, DeviceRect, DisplayList, Draw, Overlay, Point, Rect, Target, Viewport,
 };
 use eoc::{DeleteDirection, Layout, Position, SelectMode, View};
 
 use crate::abi::*;
 use crate::buffer::Buffer;
 use crate::document::{DocumentCell, revision, target};
+use crate::engine::Engine;
 use crate::failure::{Failure, guard};
 use crate::raw::{Output, Place, input, inputs, text, value};
 use crate::registry;
@@ -21,8 +21,8 @@ pub(crate) struct ViewCell {
 }
 
 pub(crate) struct FrameCell {
+    engine: Arc<Engine>,
     list: DisplayList,
-    tile_bytes: usize,
 }
 
 impl ViewCell {
@@ -350,14 +350,16 @@ pub unsafe extern "C" fn eoc_view_frame(
                     .map(|(index, item)| draw(snapshot.model(), item).map_err(|e| e.edit(index)))
                     .collect::<Result<Vec<_>, _>>()?;
                 document.with_fonts(session, |fonts| {
-                    Ok(session.frame_with_fonts(&mut view, viewport, &draws, fonts)?)
+                    document
+                        .engine()
+                        .enter(|| Ok(session.frame_with_fonts(&mut view, viewport, &draws, fonts)?))
                 })
             })?
         };
         let engine = document.engine();
         let shared = Arc::new(FrameCell {
+            engine: Arc::clone(engine),
             list,
-            tile_bytes: usize::try_from(engine.limits.tile_bytes).unwrap_or(usize::MAX),
         });
         output.write(registry::insert(engine.handle(), 0, shared)?);
         Ok(())
@@ -422,10 +424,8 @@ pub unsafe extern "C" fn eoc_frame_paint(
             width: area.width,
             height: area.height,
         };
-        let painted = frame
-            .list
-            .paint(area, frame.tile_bytes)
-            .map_err(|error: RenderError| Failure::from(error))?;
+        let limit = usize::try_from(frame.engine.limits.tile_bytes).unwrap_or(usize::MAX);
+        let painted = frame.engine.enter(|| Ok(frame.list.paint(area, limit)?))?;
         let info = describe_tile(&painted);
         buffer.write(registry::insert_buffer(Buffer::Tile(Box::new(painted)))?);
         output.write(info);

@@ -11,7 +11,9 @@ mod source;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eoc_model::{CellAddress, Document, ModelError, PivotLayout, PivotTable, Snapshot, TableError};
+use eoc_model::{
+    CellAddress, Document, ModelError, PivotLayout, PivotTable, Snapshot, TableError, tasks,
+};
 
 use crate::workbook::table;
 pub use axis::{arrange_keys, grouped_items};
@@ -56,6 +58,7 @@ fn cancelled(stop: &AtomicBool) -> Result<()> {
     if stop.load(Ordering::Relaxed) {
         return Err(Error::Model(ModelError::Cancelled));
     }
+    tasks::checkpoint()?;
     Ok(())
 }
 

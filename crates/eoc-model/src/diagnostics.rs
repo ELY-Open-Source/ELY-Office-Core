@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -412,12 +413,22 @@ impl Model {
                 .collect();
             self.issues.insert(Some(copy), rows);
         }
-        let fonts = self.fonts.clone();
+        let source = self.fork();
+        self.copy_fonts(&source, id, copy);
+    }
+
+    pub(crate) fn copy_fonts(&mut self, source: &Self, id: ObjectId, copy: ObjectId) {
         self.fonts.extend(
-            fonts
+            source
+                .fonts
                 .range((id, None)..=(id, Some((u32::MAX, u32::MAX))))
                 .map(|(&(_, cell), runs)| ((copy, cell), runs.clone())),
         );
+        for strip in source.cell_fonts.strips().filter(|s| s.table == id) {
+            let values = strip.values.to_vec();
+            self.cell_fonts
+                .put(copy, strip.first_row, strip.column, strip.rows, values);
+        }
     }
 
     pub(crate) fn merge_diagnostics(&mut self, chunk: &Model) {
@@ -444,6 +455,7 @@ impl Model {
             self.issues.insert(None, combined);
         }
         self.fonts = self.fonts.clone().union(chunk.fonts.clone());
+        self.cell_fonts.merge(&chunk.cell_fonts);
     }
 
     pub(crate) fn is_loading(&self) -> bool {
@@ -720,6 +732,21 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
+        if let (Some((row, column)), FontSource::Single(family)) = (key.1, &source) {
+            let cell = CellAddress {
+                table: key.0,
+                row,
+                column,
+            };
+            if self.cell_fonts.contains_key(&cell) {
+                return Err(ModelError::InvalidLocation);
+            }
+            let whole = bytes.start == 0 && value.is_some_and(|text| text.len() == bytes.end);
+            if whole && !self.fonts.contains_key(&key) {
+                self.cell_fonts.insert(cell, family.clone());
+                return Ok(());
+            }
+        }
         let Some(runs) = self.fonts.get_mut(&key) else {
             self.fonts
                 .insert(key, FontRuns::One(FontRun { bytes, source }));
@@ -754,24 +781,52 @@ impl Model {
         for key in keys {
             self.fonts.remove(&key);
         }
+        self.cell_fonts.remove_table(id);
+    }
+
+    /// The recorded fonts of a paragraph or of a cell with this text.
+    fn font_runs(&self, key: FontKey, text: &str) -> Option<Cow<'_, FontRuns>> {
+        if let Some((row, column)) = key.1 {
+            let cell = CellAddress {
+                table: key.0,
+                row,
+                column,
+            };
+            if let Some(family) = self.cell_fonts.get(&cell) {
+                let source = FontSource::Single(family.clone());
+                let bytes = 0..text.len();
+                return Some(Cow::Owned(FontRuns::One(FontRun { bytes, source })));
+            }
+        }
+        self.fonts.get(&key).map(Cow::Borrowed)
     }
 
     pub(super) fn rebase_fonts(&mut self, id: ObjectId, object: &Object) {
-        if self.fonts.is_empty() {
+        if self.fonts.is_empty() && self.cell_fonts.is_empty() {
             return;
         }
         let old = self.objects[&id].object.as_ref();
         if let (Object::Table(a), Object::Table(b)) = (old, object) {
+            let address = |(row, column)| CellAddress {
+                table: id,
+                row,
+                column,
+            };
             for change in a.cells.diff(&b.cells) {
                 match change {
                     DiffItem::Add(..) => {}
                     DiffItem::Remove(&key, _) => {
                         self.fonts.remove(&(id, Some(key)));
+                        self.cell_fonts.remove(&address(key));
                     }
                     DiffItem::Update {
                         old: (&key, before),
                         new: (_, after),
                     } => {
+                        // One family over the whole text stays so until no text is left.
+                        if after.text.is_empty() {
+                            self.cell_fonts.remove(&address(key));
+                        }
                         rebase(&mut self.fonts, (id, Some(key)), &before.text, &after.text);
                     }
                 }
@@ -991,7 +1046,7 @@ impl Model {
                 (Some((address.row, address.column)), &[][..])
             }
         };
-        let runs = self.fonts.get(&(id, cell));
+        let runs = self.font_runs((id, cell), value);
         let blank = Format::default();
         let mut result: Vec<TextFormat> = Vec::new();
         let fallback = self.default_fonts();
@@ -1008,7 +1063,7 @@ impl Model {
         let mut resolve = run_at(
             self.theme(),
             inherited.font_family.as_deref(),
-            runs,
+            runs.as_deref(),
             formats,
             direct,
             fallback,
@@ -1158,7 +1213,9 @@ impl Snapshot {
                             model.theme(),
                             model.default_fonts(),
                         ),
-                        model.fonts.get(&(id, Some((row, column)))),
+                        model
+                            .font_runs((id, Some((row, column))), &cell.text)
+                            .as_deref(),
                         (&[], &[]),
                         |bytes, family| Location::CellText {
                             cell: cell_id,

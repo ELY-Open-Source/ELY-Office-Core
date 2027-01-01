@@ -140,6 +140,14 @@ pub enum Parameter {
     SourceLanguage,
     TargetLanguage,
     Url,
+    Base,
+    Exponent,
+    Multiple,
+    XNumber,
+    YNumber,
+    Lowest,
+    Highest,
+    Whole,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,7 +195,7 @@ fn parameter(
         "MOD" => (&[Number, Divisor], 2),
         "PERMUT" => (&[Number, Chosen], 2),
         "LARGE" => (&[Range, Rank], 2),
-        "ROUND" | "ROUNDUP" | "ROUNDDOWN" => (&[Number, Digits], 2),
+        "ROUND" => (&[Number, Digits], 2),
         "SUMIF" => (&[Range, Criteria, SumRange], 2),
         "AVERAGEIF" => (&[Range, Criteria, AverageRange], 2),
         "COUNTIF" => (&[Range, Criteria], 2),
@@ -362,7 +370,7 @@ fn parameter(
         "DDE" => (&[Server, Topic, Item, Mode], 3),
         "TRANSLATE" => (&[Text, SourceLanguage, TargetLanguage], 1),
         "WEBSERVICE" => (&[Url], 1),
-        _ => return None,
+        _ => return crate::eval::signature(&base)?.parameter(index),
     };
     list.get(index).map(|&value| (value, index >= required))
 }

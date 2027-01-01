@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use eoc_doc::{list_labels, paste_paragraphs};
+use eoc_doc::{BodyPaste, list_labels, paste_body, paste_paragraphs};
 use eoc_model::{
-    Alignment, Break, CharacterStyle, ContentControl, DiagnosticKind, Document, Equation, Format,
-    ListLevel, ListSuffix, Location, Marker, Model, ModelError, NamedStyle, NumberFormat,
-    Numbering, Object, ObjectId, ParagraphFlow, ParagraphFormat, ParagraphProperties, Script,
-    Section, Snapshot, Style, StyleId, StyleKind, TextFormat, Theme, ThemeColor, ThemeFont,
+    Alignment, Break, CharacterStyle, Clip, ClipContent, ClipPart, ContentControl, DiagnosticKind,
+    Document, EditTarget, Equation, Format, ListLevel, ListSuffix, Location, Marker, Model,
+    ModelError, NamedStyle, NumberFormat, Numbering, Object, ObjectId, ParagraphFlow,
+    ParagraphFormat, ParagraphProperties, ReferenceKind, Script, Section, Snapshot, Style, StyleId,
+    StyleKind, TextFormat, TextReference, Theme, ThemeColor, ThemeFont,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -546,5 +547,157 @@ fn rejected_sources_positions_and_commits_leave_no_partial_objects_or_styles() -
         paste_paragraphs(&readonly, version, 0, &from, &[first]).err(),
         Some(ModelError::ReadOnly)
     );
+    Ok(())
+}
+
+fn link(bytes: std::ops::Range<usize>) -> TextReference {
+    TextReference {
+        bytes,
+        kind: ReferenceKind::Hyperlink("https://example.org/".into()),
+    }
+}
+
+fn refer(model: &mut Model, id: ObjectId, references: Vec<TextReference>) -> Result<()> {
+    let properties = ParagraphProperties {
+        references,
+        ..ParagraphProperties::default()
+    };
+    model.set_paragraph_properties(id, properties)
+}
+
+fn bold(model: &mut Model, id: ObjectId, bytes: std::ops::Range<usize>) -> Result<()> {
+    let format = Format {
+        bold: Some(true),
+        ..Format::default()
+    };
+    model.set_text_format(id, bytes, format)
+}
+
+fn words(model: &Model, id: ObjectId) -> Result<&str> {
+    EditTarget::Object(id).text(model)
+}
+
+fn strong(model: &Model, id: ObjectId) -> Result<Vec<std::ops::Range<usize>>> {
+    let runs = model.text_formats(id)?.iter();
+    let runs = runs.filter(|run| run.format.bold == Some(true));
+    Ok(runs.map(|run| run.bytes.clone()).collect())
+}
+
+fn put(
+    doc: &Document,
+    clip: &Clip,
+    local: bool,
+    at: (ObjectId, std::ops::Range<usize>),
+) -> Result<(Snapshot, BodyPaste)> {
+    let mut done = None;
+    let next = doc.edit(doc.snapshot()?.version(), |tx| {
+        done = Some(paste_body(tx, clip, local, at)?);
+        Ok(())
+    })?;
+    Ok((next, done.unwrap()))
+}
+
+#[test]
+fn a_part_of_a_line_keeps_its_letters_and_links_and_not_those_of_its_neighbours() -> Result<()> {
+    let mut source = Model::default();
+    let from = paragraph(&mut source, "red link end", None)?;
+    bold(&mut source, from, 0..3)?;
+    refer(&mut source, from, vec![link(4..8)])?;
+    let part = ClipPart {
+        object: from,
+        bytes: Some(1..6),
+    };
+    let source = Document::new(source)?.snapshot()?;
+    let clip = Clip::new(source, ClipContent::Body(vec![part]))?;
+
+    let mut target = Model::default();
+    let plain = paragraph(&mut target, "abXcd", None)?;
+    let loud = paragraph(&mut target, "abcd", None)?;
+    bold(&mut target, loud, 0..4)?;
+    let linked = paragraph(&mut target, "abcd", None)?;
+    refer(&mut target, linked, vec![link(0..4)])?;
+    let edge = paragraph(&mut target, "abcd", None)?;
+    refer(&mut target, edge, vec![link(0..4)])?;
+    let doc = Document::new(target)?;
+
+    let (next, done) = put(&doc, &clip, false, (plain, 2..3))?;
+    assert_eq!(words(next.model(), plain)?, "abed licd");
+    assert_eq!(done.end, (plain, 7));
+    assert!(done.objects.is_empty());
+    assert!(strong(next.model(), plain)?.iter().eq([&(2..4)]));
+    let references = &next.model().paragraph_properties(plain)?.references;
+    assert_eq!(references, &[link(5..7)]);
+
+    let (next, _) = put(&doc, &clip, false, (loud, 2..2))?;
+    assert_eq!(strong(next.model(), loud)?, [0..4, 7..9]);
+
+    // Inside a link the text joins that link.
+    let (next, _) = put(&doc, &clip, false, (linked, 2..2))?;
+    let references = &next.model().paragraph_properties(linked)?.references;
+    assert_eq!(references, &[link(0..9)]);
+    // At either edge it stays outside.
+    for (at, expected) in [(0, [link(3..5), link(5..9)]), (4, [link(0..4), link(7..9)])] {
+        let (next, _) = put(&doc, &clip, false, (edge, at..at))?;
+        let references = &next.model().paragraph_properties(edge)?.references;
+        assert_eq!(references, &expected);
+        doc.undo(next.version())?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_split_moves_the_rest_with_its_link_and_a_bookmark_stays_unique() -> Result<()> {
+    let mut model = Model::default();
+    let first = paragraph(&mut model, "one two", None)?;
+    let middle = paragraph(&mut model, "named", None)?;
+    let name = TextReference {
+        bytes: 0..5,
+        kind: ReferenceKind::Bookmark("here".into()),
+    };
+    refer(&mut model, middle, vec![name.clone()])?;
+    let last = paragraph(&mut model, "three four", None)?;
+    let into = paragraph(&mut model, "abcd", None)?;
+    refer(&mut model, into, vec![link(2..4)])?;
+    bold(&mut model, into, 3..4)?;
+    let doc = Document::new(model)?;
+    let part = |object, bytes| ClipPart { object, bytes };
+    let parts = vec![
+        part(first, Some(4..7)),
+        part(middle, None),
+        part(last, Some(0..5)),
+    ];
+    let clip = Clip::new(doc.snapshot()?, ClipContent::Body(parts))?;
+    let before = doc.snapshot()?;
+    let (next, done) = put(&doc, &clip, true, (into, 2..2))?;
+    let model = next.model();
+    let order = model.order();
+    let texts: Vec<_> = order
+        .iter()
+        .map(|&id| words(model, id))
+        .collect::<Result<_>>()?;
+    assert_eq!(
+        texts,
+        [
+            "one two",
+            "named",
+            "three four",
+            "abtwo",
+            "named",
+            "threecd"
+        ]
+    );
+    assert_eq!(done.end, (order[5], 5));
+    assert_eq!(done.objects, [order[4]]);
+    assert_eq!(model.paragraph_properties(into)?.references, []);
+    assert_eq!(
+        model.paragraph_properties(order[5])?.references,
+        [link(5..7)]
+    );
+    assert!(strong(model, order[5])?.iter().eq([&(6..7)]));
+    assert_eq!(model.paragraph_properties(middle)?.references, [name]);
+    assert_eq!(model.paragraph_properties(order[4])?.references, []);
+    let undone = doc.undo(next.version())?;
+    assert_eq!(undone.model().order(), before.model().order());
+    assert_eq!(words(undone.model(), into)?, "abcd");
     Ok(())
 }

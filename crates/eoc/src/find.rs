@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use crate::model::{BatchEdit, CellAddress, Model, ModelError, Object, Shape, Snapshot, Version};
+use crate::model::{
+    BatchEdit, CellAddress, Model, ModelError, Object, Shape, Snapshot, Version, tasks,
+};
 use crate::text::search::SearchHit;
 use crate::{Direction, EditTarget, Position, Search, SearchError, Session, TextRange};
 
@@ -33,6 +35,11 @@ impl From<SearchError> for FindError {
     fn from(error: SearchError) -> Self {
         Self::Search(error)
     }
+}
+
+/// Stop with the caller or with the task, and let other work use the slot in between.
+fn stopping(mut cancelled: impl FnMut() -> bool) -> impl FnMut() -> bool {
+    move || cancelled() || tasks::checkpoint().is_err()
 }
 
 fn scan(
@@ -99,8 +106,10 @@ impl Session<'_> {
         expected: Version,
         search: &Search,
         scope: FindScope,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<Vec<TextRange>, FindError> {
+        tasks::require_background()?;
+        let mut cancelled = stopping(cancelled);
         let snapshot = self.checked_snapshot(expected)?;
         let hits = scan(snapshot.model(), search, scope, None, &mut cancelled)?;
         let ranges = hits
@@ -121,8 +130,10 @@ impl Session<'_> {
         search: &Search,
         scope: FindScope,
         replacement: &str,
-        mut cancelled: impl FnMut() -> bool,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<(Snapshot, usize), FindError> {
+        tasks::require_background()?;
+        let mut cancelled = stopping(cancelled);
         let doc = self.document(expected.document)?;
         let snapshot = doc.checked_snapshot(expected)?;
         let matches = scan(

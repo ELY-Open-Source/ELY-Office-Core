@@ -3,9 +3,10 @@ use std::fs::File;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
-use eoc::desk::{self as shared, Desk, Question, Request};
+use eoc::desk::{self as shared, Clipboard, Desk, Question, Request};
 use eoc::model::memory::{self, Category, Priority};
 use eoc::model::quota::{self, Exceeded, Limits, Quota, Report};
+use eoc::model::tasks::Scheduler;
 use eoc::model::{
     CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, SlideId, Snapshot,
 };
@@ -64,6 +65,7 @@ impl Opened {
 
 struct Access {
     session: Session<'static>,
+    clipboard: Clipboard,
     documents: BTreeMap<u64, Opened>,
     limits: Limits,
     /// What the last measured task used, and the limit that stopped it.
@@ -78,7 +80,7 @@ pub(super) struct Process {
     pub features: u64,
     pub resources: Arc<Mutex<Resources>>,
     pub inbox: Option<Inbox>,
-    memory: memory::Ledger,
+    scheduler: Scheduler,
     opened_session: bool,
     created_document: bool,
     next_document: u64,
@@ -439,7 +441,7 @@ impl Process {
         batch: bool,
         background: Option<Background>,
         resources: Arc<Mutex<Resources>>,
-        memory: memory::Ledger,
+        scheduler: Scheduler,
     ) -> Self {
         Self {
             generation,
@@ -448,7 +450,7 @@ impl Process {
             features,
             resources,
             inbox: None,
-            memory,
+            scheduler,
             opened_session: false,
             created_document: false,
             next_document: 0,
@@ -514,7 +516,8 @@ impl Process {
             .try_reserve(1)
             .map_err(|_| Error::ResourceLimit)?;
         let access = Access {
-            session: Session::with_ledger(self.memory.clone()),
+            session: Session::with_scheduler(self.scheduler.clone()),
+            clipboard: Clipboard::default(),
             documents: BTreeMap::new(),
             limits: Limits::default(),
             report: Report::default(),
@@ -544,7 +547,7 @@ impl Process {
             }
             Op::OpenFile => {
                 self.require(Handshake::GRANTED_FILES)?;
-                let scope = self.memory.scope(Priority::Ordinary);
+                let scope = self.scheduler.ledger().scope(Priority::Ordinary);
                 read = tasks::read(&granted.ok_or(Error::Corrupt)?, &scope)?;
                 Some(&read)
             }
@@ -740,7 +743,8 @@ impl Process {
             .get_mut(&frame.document)
             .ok_or(Error::InvalidHandle)?;
         let (session, id) = (&access.session, opened.id);
-        let update = desk::apply(session, id, &mut opened.desk, &before, &request)?;
+        let desk = (&mut opened.desk, &mut access.clipboard);
+        let update = desk::apply(session, id, desk, &before, &request)?;
         if let (shared::Command::DetachView, Some(view)) = (&request.command, request.view) {
             opened.views.remove(&view);
         }
@@ -769,7 +773,7 @@ impl Process {
         let answer = desk::ask(
             &access.session,
             opened.id,
-            &mut opened.desk,
+            (&mut opened.desk, &access.clipboard),
             &before,
             &question,
         )?;

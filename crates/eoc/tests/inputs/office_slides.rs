@@ -65,8 +65,7 @@ fn deck() -> Result<Vec<u8>> {
     let office = own
         .replace(title, TITLE)
         .replace("<c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>", "<c:gapWidth val=\"50\"/><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart>")
-        .replace("<c:axPos val=\"b\"/>", "<c:axPos val=\"b\"/><c:tickLblPos val=\"nextTo\"/>")
-        .replace("<c:axPos val=\"l\"/>", "<c:axPos val=\"l\"/><c:majorGridlines/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:tickLblPos val=\"nextTo\"/>");
+        .replace("<c:axPos val=\"l\"/>", "<c:axPos val=\"l\"/><c:majorGridlines/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>");
     assert_eq!(office.matches("tickLblPos").count(), 2);
     assert!(office.contains("gapWidth") && office.contains(TITLE));
     with_parts(&bytes, &[(CHART, office.as_bytes())])
@@ -154,7 +153,8 @@ fn an_office_chart_is_exported_edited_and_does_not_lock_the_slide() -> Result<()
 #[test]
 fn an_opaque_object_blocks_only_what_depends_on_it() -> Result<()> {
     let bytes = deck()?;
-    let opaque = part(&bytes, CHART)?.replace(r#"val="clustered""#, r#"val="stacked""#);
+    let opaque = part(&bytes, CHART)?.replace("c:barChart>", "c:bar3DChart>");
+    assert_eq!(opaque.matches("bar3DChart").count(), 2);
     let bytes = with_parts(&bytes, &[(CHART, opaque.as_bytes())])?;
     let mut session = Session::default();
     let id = session.open_bytes(&bytes)?;

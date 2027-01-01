@@ -1,6 +1,6 @@
 use super::{
-    Availability, Basis, Desk, Geometry, Hit, Refused, Result, SearchFor, ViewReport, actions,
-    describe,
+    Availability, Basis, Clipboard, Desk, Geometry, Hit, Refused, Result, SearchFor, ViewReport,
+    actions, describe,
 };
 use crate::model::{
     CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape, SlideId,
@@ -34,6 +34,13 @@ pub enum Query {
     ImeAnchor {
         view: u64,
         id: CompositionId,
+    },
+    /// The plain text of a clip, with tabs between cells.
+    ClipText(u64),
+    /// The original bytes of one picture of a clip.
+    ClipPicture {
+        clip: u64,
+        index: usize,
     },
     /// Carets and selections of a view in its window.
     Geometry(u64),
@@ -113,6 +120,7 @@ pub enum Answer {
     ImeAnchor { target: EditTarget, at: Boundary },
     Geometry(Geometry),
     Hit(Option<Hit>),
+    Picture(Vec<u8>),
 }
 
 fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelError> {
@@ -145,6 +153,7 @@ impl Desk {
         &mut self,
         session: &Session<'_>,
         id: DocumentId,
+        clipboard: &Clipboard,
         question: &Question,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Answer> {
@@ -217,6 +226,12 @@ impl Desk {
             Query::ImeAnchor { view, id } => {
                 let (target, at) = session.ime_anchor(self.view(*view)?, *id)?;
                 Answer::ImeAnchor { target, at }
+            }
+            Query::ClipText(clip) => Answer::Text(session.clip_text(clipboard.clip(*clip)?)?),
+            Query::ClipPicture { clip, index } => {
+                let pictures = session.clip_pictures(clipboard.clip(*clip)?)?;
+                let picture = pictures.get(*index).ok_or(ModelError::InvalidLocation)?;
+                Answer::Picture(picture.to_vec())
             }
             Query::Geometry(view) => {
                 Answer::Geometry(self.geometry(session, id, *view, cancelled)?)

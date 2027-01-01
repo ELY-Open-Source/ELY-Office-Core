@@ -312,7 +312,10 @@ typedef struct eoc_error {
     uint64_t actual;   /* Since 1.1. */
 } eoc_error;
 
-/* 0 selects the default: 1 thread, 64 tasks, 256 MiB, 256 MiB. */
+/*
+ * 0 selects the default: 1 thread, 64 tasks, 256 MiB, 256 MiB. task_threads limits the tasks, calculations and
+ * calls of the engine that compute at the same time. A call waits for a free thread before queued tasks do.
+ */
 typedef struct eoc_engine_options {
     uint32_t size;
     uint32_t version;
@@ -476,7 +479,7 @@ typedef struct eoc_recalculate_options {
     uint64_t seed;
     uint64_t cell_limit;
     uint32_t command;
-    uint32_t parallelism; /* 0 uses the available processors. */
+    uint32_t parallelism; /* 0 uses task_threads of the engine, which is also the most that run. */
 } eoc_recalculate_options;
 
 /* status and result are only meaningful when state is EOC_TASK_FINISHED. */

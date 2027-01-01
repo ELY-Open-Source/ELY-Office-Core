@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
-use eoc_model::{ModelError, Object, ObjectId, Snapshot, Version};
+use eoc_model::{ModelError, Object, ObjectId, Snapshot, Version, tasks};
 
 use super::{
     Spelling, SpellingError, SpellingIssue, SpellingLanguage, SpellingReport, SpellingSpan,
@@ -133,6 +133,7 @@ impl SpellingCache {
         let mut missing = BTreeSet::new();
         let mut rechecked = Vec::new();
         for &id in model.order() {
+            tasks::checkpoint()?;
             let Object::Paragraph(text) = model.object(id)? else {
                 continue;
             };

@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use eoc_model::{
-    Cell, CellAddress, CellLayout, EditTarget, ModelError, Snapshot, Table, TableLayout,
+    Cell, CellAddress, CellLayout, EditTarget, ModelError, Snapshot, Table, TableLayout, tasks,
 };
 
 use super::{Difference, DifferenceKind, DifferenceSite, objects::same_style, text};
@@ -84,6 +84,7 @@ fn walk(
     let empty = Cell::default();
     let blank = CellLayout::default();
     for key @ (row, column) in addresses {
+        tasks::checkpoint()?;
         let x = location(old, row, column);
         let y = location(new, row, column);
         let in_first = left.is_anchor(row, column);

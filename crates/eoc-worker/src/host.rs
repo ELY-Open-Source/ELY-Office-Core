@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc::desk::{Answer, Desk, Question, Request, Update};
+use eoc::desk::{Answer, Clipboard, Desk, Question, Request, Update};
 use eoc::model::quota::{self, Limits};
 use eoc::model::{DocumentId, Snapshot};
 use eoc::{FileFormat, Session};
@@ -29,6 +29,7 @@ pub struct Picture {
 #[derive(Default)]
 struct Local {
     session: Session<'static>,
+    clipboard: Clipboard,
     documents: BTreeMap<u64, Opened>,
     limits: Limits,
     last: u64,
@@ -85,19 +86,19 @@ impl Local {
         &mut self,
         document: u64,
         revision: u64,
-        task: impl FnOnce(&Session<'_>, &mut Opened, &Snapshot) -> Result<T, Refusal>,
+        task: impl FnOnce(&Session<'_>, (&mut Opened, &mut Clipboard), &Snapshot) -> Result<T, Refusal>,
     ) -> Result<T, Failure> {
         let opened = self
             .documents
             .get_mut(&document)
             .ok_or_else(|| missing(document))?;
-        let session = &self.session;
+        let (session, clipboard) = (&self.session, &mut self.clipboard);
         let (result, _) = limited(self.limits, || {
             let before = session
                 .document(opened.id)
                 .and_then(|document| document.snapshot())
                 .map_err(model_error)?;
-            task(session, opened, &before)
+            task(session, (opened, clipboard), &before)
         });
         result.map_err(|refusal| locate(refusal, Some(document), Some(revision)))
     }
@@ -193,8 +194,14 @@ impl Host {
             Side::Local(local) => local.run(
                 document,
                 request.basis.revision,
-                |session, opened, before| {
-                    desk::apply(session, opened.id, &mut opened.desk, before, request)
+                |session, (opened, clipboard), before| {
+                    desk::apply(
+                        session,
+                        opened.id,
+                        (&mut opened.desk, clipboard),
+                        before,
+                        request,
+                    )
                 },
             ),
             Side::Remote(remote) => {
@@ -209,8 +216,14 @@ impl Host {
             Side::Local(local) => local.run(
                 document,
                 question.basis.revision,
-                |session, opened, before| {
-                    desk::ask(session, opened.id, &mut opened.desk, before, question)
+                |session, (opened, clipboard), before| {
+                    desk::ask(
+                        session,
+                        opened.id,
+                        (&mut opened.desk, clipboard),
+                        before,
+                        question,
+                    )
                 },
             ),
             Side::Remote(remote) => {
@@ -243,7 +256,7 @@ impl Host {
     /// Draws an attached view at exactly this revision.
     pub fn paint(&mut self, document: u64, view: u64, revision: u64) -> Result<Picture, Failure> {
         match &mut self.0 {
-            Side::Local(local) => local.run(document, revision, |session, opened, before| {
+            Side::Local(local) => local.run(document, revision, |session, (opened, _), before| {
                 if before.version().revision != revision {
                     return Err(Error::StaleRevision.into());
                 }

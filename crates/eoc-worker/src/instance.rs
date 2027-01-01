@@ -2,6 +2,7 @@ mod custody;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
+use std::num::NonZeroUsize;
 
 use custody::Kept;
 pub use custody::{
@@ -212,6 +213,7 @@ pub struct Instance<'a> {
     restoring: Option<Restoring>,
     affected: Vec<Affected>,
     custody: Option<Custody>,
+    slots: Option<NonZeroUsize>,
     /// The branches found after the last loss, which every document compares itself with.
     listed: Option<Vec<Listed>>,
 }
@@ -231,8 +233,19 @@ impl<'a> Instance<'a> {
             restoring: None,
             affected: Vec::new(),
             custody: None,
+            slots: None,
             listed: None,
         })
+    }
+
+    /// Limits the compute threads of the current process and of those that replace it.
+    pub fn set_compute_limit(&mut self, limit: NonZeroUsize) -> Result<(), Error> {
+        self.slots = Some(limit);
+        self.detect_exit()?;
+        match &mut self.worker {
+            Some(worker) => worker.set_compute_limit(limit),
+            None => Ok(()),
+        }
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -247,7 +260,11 @@ impl<'a> Instance<'a> {
 
     fn ensure_worker(&mut self) -> Result<&mut Worker, Error> {
         if self.worker.is_none() {
-            self.worker = Some(self.pool.open(self.app, local_handshake())?);
+            let mut worker = self.pool.open(self.app, local_handshake())?;
+            if let Some(limit) = self.slots {
+                worker.set_compute_limit(limit)?;
+            }
+            self.worker = Some(worker);
         }
         self.worker.as_mut().ok_or(Error::InternalError)
     }

@@ -158,7 +158,11 @@ fn serve(engine: &Arc<Engine>, startup: Startup) -> Result<(), Failure> {
         Ok(pool) => pool,
         Err(error) => return refuse(&startup.ready, error),
     };
-    let instance = match Instance::start(&pool, app) {
+    let started = Instance::start(&pool, app).and_then(|mut instance| {
+        instance.set_compute_limit(engine.slots())?;
+        Ok(instance)
+    });
+    let instance = match started {
         Ok(instance) => instance,
         Err(error) => return refuse(&startup.ready, error),
     };

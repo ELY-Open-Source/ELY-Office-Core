@@ -17,7 +17,7 @@ use eoc_model::{
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, MergeIndex, Point, Rect, RenderError, Viewport,
 };
-pub use paint::{CELL_INSET, CellFrame, CellText, GridTile, PlacedText, shape_cell};
+pub use paint::{CELL_INSET, CellFrame, CellText, GridTile, PlacedText, shape_cell, shown_text};
 pub(crate) use paint::{natural_width, shown_value};
 use panes::Pane;
 pub use place::{Placement, TextFrame, centered_columns, is_empty, place};

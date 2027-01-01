@@ -1,5 +1,5 @@
 use super::{
-    Engine, EvalError, Operand, Result, Value,
+    Engine, EvalError, Operand, Result, Shape, Value,
     scalar::{Scalar, error, number, numeric, text},
 };
 use crate::format::Culture;
@@ -33,6 +33,56 @@ impl Engine<'_> {
             }),
             _ => Err(EvalError::Unsupported(name.into())),
         }
+    }
+
+    /// The arguments of a former Analysis ToolPak function that takes single values.
+    pub(super) fn toolpak_inputs(&mut self, args: Vec<Operand>) -> Result<Vec<Operand>> {
+        args.into_iter()
+            .map(|arg| {
+                Ok(match arg {
+                    Operand::Missing => Operand::error("#N/A"),
+                    Operand::Areas(_) => Operand::Scalar(self.scalar(arg)?),
+                    other => other,
+                })
+            })
+            .collect()
+    }
+
+    /// The numbers of a former Analysis ToolPak function that takes ranges. Only their empty cells are skipped.
+    pub(super) fn plain_numbers(&mut self, args: Vec<Operand>) -> Result<Scalar<Vec<f64>>> {
+        let culture = self.culture;
+        let mut numbers = Vec::new();
+        for (index, arg) in args.into_iter().enumerate() {
+            let values = match arg {
+                Operand::Missing if index == 0 => return Ok(Err(error("#N/A"))),
+                Operand::Missing => continue,
+                Operand::Scalar(value) => vec![value],
+                Operand::Array(grid) => grid.values,
+                Operand::Areas(areas) => {
+                    let single = matches!(areas.as_slice(), [area] if Shape::of(*area).single());
+                    let mut values = Vec::new();
+                    for area in areas {
+                        for cell in self.populated(area)? {
+                            self.charge(size_of::<Value>())?;
+                            values.push(self.value(cell)?);
+                        }
+                    }
+                    values.retain(|value| *value != Value::Blank);
+                    if single && values.is_empty() {
+                        return Ok(Err(error("#VALUE!")));
+                    }
+                    values
+                }
+            };
+            self.charge(size_of::<f64>() * values.len())?;
+            for value in &values {
+                match plain(value, culture) {
+                    Ok(n) => numbers.push(n),
+                    Err(found) => return Ok(Err(found)),
+                }
+            }
+        }
+        Ok(Ok(numbers))
     }
 
     /// The former Analysis ToolPak refuses ranges and logical values, and an omitted argument is #N/A.
@@ -74,7 +124,7 @@ impl Engine<'_> {
     }
 }
 
-fn plain(value: &Value, culture: Culture) -> Scalar<f64> {
+pub(super) fn plain(value: &Value, culture: Culture) -> Scalar<f64> {
     match value {
         Value::Boolean(_) => Err(error("#VALUE!")),
         _ => numeric(value, culture),

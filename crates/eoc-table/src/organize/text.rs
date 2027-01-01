@@ -2,6 +2,7 @@ use super::*;
 use std::ops::Range;
 use std::str::Chars;
 
+use eoc_model::tasks;
 use eoc_render::simd::Kernels;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -72,6 +73,7 @@ pub fn find(
     let columns = range.first_column..range.first_column + range.column_count;
     let mut found = BTreeSet::new();
     let mut check = |at: CellAddress| -> Result<()> {
+        tasks::checkpoint()?;
         let v = match query.search_in {
             SearchIn::Values => value(source, sheet, at)?,
             SearchIn::Formulas => sheet.value(at.row, at.column),
@@ -117,6 +119,7 @@ pub fn replace_all(
     let mut next = sheet.clone();
     let mut count = 0usize;
     for at in found {
+        tasks::checkpoint()?;
         check_target(source, sheet, at)?;
         let original = sheet.value(at.row, at.column);
         if matches!(original, CellValue::Formula(_)) && query.search_in == SearchIn::Values {

@@ -229,12 +229,7 @@ impl Copy<'_> {
         if !kept.is_empty() {
             model.issues.insert(Some(new), kept);
         }
-        for (&(_, cell), runs) in source
-            .fonts
-            .range((old, None)..=(old, Some((u32::MAX, u32::MAX))))
-        {
-            model.fonts.insert((new, cell), runs.clone());
-        }
+        model.copy_fonts(source, old, new);
         let edge = |n| CellAddress {
             table: old,
             row: n,

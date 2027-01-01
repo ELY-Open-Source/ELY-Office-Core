@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 
 use eoc_model::{
-    Cell, CellAddress, DiagnosticKind, Document, Drawing, EditTarget, Format, Location, Model,
-    ModelError, Object, Shape, Style, Table, TextFormat, WordFonts,
+    Cell, CellAddress, CellValue, DiagnosticKind, Document, Drawing, EditTarget, Format, Location,
+    Model, ModelError, Object, Shape, Style, Table, TextFormat, WordFonts,
 };
 
 fn span(bytes: Range<usize>, format: Format) -> TextFormat {
@@ -418,5 +418,69 @@ fn text_boxes_follow_edits_and_undo_without_stale_ranges() -> Result<(), ModelEr
         undone.model().layout_formats(target)?,
         [span(1..2, expected)]
     );
+    Ok(())
+}
+
+#[test]
+fn a_font_over_a_whole_cell_follows_edits_and_copies_until_the_cell_is_empty()
+-> Result<(), ModelError> {
+    let mut table = Table::new(200, 3).unwrap();
+    for row in 0..200 {
+        let text = CellValue::Text(format!("text {row}"));
+        table.set_value(row, 1, text).unwrap();
+    }
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table))?;
+    let at = |table, row| CellAddress {
+        table,
+        row,
+        column: 1,
+    };
+    for row in 0..200 {
+        let end = format!("text {row}").len();
+        model.record_cell_font(at(id, row), 0..end, "Whole")?;
+        for again in [0..end, 1..2] {
+            assert_eq!(
+                model.record_cell_font(at(id, row), again, "Whole"),
+                Err(ModelError::InvalidLocation)
+            );
+        }
+    }
+    let copy = model.duplicate(id)?;
+    let family = |model: &Model, cell| -> Result<Option<(std::ops::Range<usize>, String)>, _> {
+        let formats = model.layout_formats(EditTarget::Cell(cell))?;
+        assert!(formats.len() < 2);
+        let found = formats
+            .into_iter()
+            .find_map(|f| Some((f.bytes, f.format.font_family?)));
+        Ok::<_, ModelError>(found)
+    };
+    let doc = Document::new(model)?;
+    let write = |row, text: &str| {
+        doc.edit(doc.snapshot()?.version(), |tx| {
+            let Object::Table(mut table) = tx.model().object(id)?.clone() else {
+                unreachable!()
+            };
+            table
+                .set_value(row, 1, CellValue::Text(text.into()))
+                .unwrap();
+            tx.replace(id, Object::Table(table))
+        })
+    };
+    for text in ["another", "a", "longer than before"] {
+        let edited = write(70, text)?;
+        let expected = Some((0..text.len(), "Whole".to_owned()));
+        assert_eq!(family(edited.model(), at(id, 70))?, expected);
+    }
+    write(70, "")?;
+    let refilled = write(70, "new")?;
+    assert_eq!(family(refilled.model(), at(id, 70))?, None);
+    for cell in [at(id, 71), at(copy, 70), at(copy, 199)] {
+        let end = format!("text {}", cell.row).len();
+        let expected = Some((0..end, "Whole".to_owned()));
+        assert_eq!(family(refilled.model(), cell)?, expected);
+    }
+    let issues = refilled.diagnostics(&BTreeMap::new())?;
+    assert_eq!(issues.len(), 399);
     Ok(())
 }

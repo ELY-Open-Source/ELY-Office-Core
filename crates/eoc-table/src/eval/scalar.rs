@@ -159,7 +159,7 @@ fn concatenate(a: &Value, b: &Value, culture: Culture) -> Scalar<Value> {
     Ok(Value::Text(result))
 }
 
-fn power(x: f64, y: f64) -> Scalar<f64> {
+pub(super) fn power(x: f64, y: f64) -> Scalar<f64> {
     if x == 0.0 && y == 0.0 {
         return Err(error("#NUM!"));
     }

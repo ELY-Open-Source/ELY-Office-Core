@@ -18,7 +18,12 @@ pub struct PasteOptions {
     pub skip_blanks: bool,
 }
 
-fn copy_style(from: &Table, to: &mut Table, input: CellAddress, output: CellAddress) -> Result<()> {
+pub(super) fn copy_style(
+    from: &Table,
+    to: &mut Table,
+    input: CellAddress,
+    output: CellAddress,
+) -> Result<()> {
     let (r, c) = (input.row, input.column);
     let (row, column) = (output.row, output.column);
     let mut cell = to.cell(row, column).cloned().unwrap_or_default();

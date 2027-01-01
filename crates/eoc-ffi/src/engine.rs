@@ -1,16 +1,19 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::mem;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use eoc::model::ModelError;
+use eoc::model::tasks::{Queue, Scheduler, TaskSpec};
+
 use crate::abi::*;
 use crate::failure::{Failure, contain, guard};
 use crate::raw::{Output, Place, input};
 use crate::registry::{self, Object};
-use crate::task::Task;
 
 const MAX_TASK_THREADS: u32 = 64;
 const DEFAULT_PENDING_TASKS: u32 = 64;
@@ -129,7 +132,6 @@ struct State {
     ended: bool,
     sequence: u64,
     producers: usize,
-    queue: VecDeque<Arc<Task>>,
     events: VecDeque<eoc_event>,
     subscribers: Vec<Arc<Subscription>>,
     delivering: Option<Arc<Subscription>>,
@@ -186,8 +188,8 @@ pub(crate) struct Engine {
     handle: OnceLock<u64>,
     created: Instant,
     pub(crate) limits: Limits,
+    pub(crate) scheduler: Scheduler,
     state: Mutex<State>,
-    work: Condvar,
     events: Condvar,
     settled: Condvar,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -198,7 +200,7 @@ pub(crate) struct Engine {
 pub(crate) struct Producer(Arc<Engine>);
 
 impl Producer {
-    fn new(engine: &Arc<Engine>) -> Result<Self, Failure> {
+    pub(crate) fn new(engine: &Arc<Engine>) -> Result<Self, Failure> {
         let mut state = engine.state()?;
         if state.closing {
             return Err(closing());
@@ -221,18 +223,24 @@ impl Drop for Producer {
     }
 }
 
+fn slots(count: u32) -> NonZeroUsize {
+    NonZeroUsize::new(count as usize).unwrap_or(NonZeroUsize::MIN)
+}
+
 fn closing() -> Failure {
     Failure::new(EOC_CANCELLED, "engine.closing")
 }
 
 impl Engine {
     fn start(limits: Limits) -> Result<u64, Failure> {
+        let scheduler = Scheduler::new(slots(limits.task_threads));
+        scheduler.set_queue_limit(slots(limits.pending_tasks));
         let engine = Arc::new(Self {
             handle: OnceLock::new(),
             created: Instant::now(),
             limits,
+            scheduler,
             state: Mutex::default(),
-            work: Condvar::new(),
             events: Condvar::new(),
             settled: Condvar::new(),
             threads: Mutex::default(),
@@ -244,28 +252,18 @@ impl Engine {
         let thread = thread::Builder::new()
             .name("eoc-events".into())
             .spawn(move || events.deliver());
-        let started = match thread {
+        match thread {
             Ok(thread) => {
-                engine
-                    .threads
-                    .lock()
-                    .map_err(Failure::poisoned)?
-                    .push(thread);
-                (0..limits.task_threads).try_for_each(|_| engine.spawn("eoc-task", |e| e.work()))
+                let mut threads = engine.threads.lock().map_err(Failure::poisoned)?;
+                threads.push(thread);
+                Ok(handle)
             }
             Err(error) => {
                 registry::retire(handle)?;
                 registry::remove::<Self>(handle)?;
-                return Err(error.into());
+                Err(error.into())
             }
-        };
-        if let Err(error) = started {
-            engine.request_close()?;
-            engine.join()?;
-            registry::remove::<Self>(handle)?;
-            return Err(error);
         }
-        Ok(handle)
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>, Failure> {
@@ -297,37 +295,16 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn submit(&self, task: Arc<Task>) -> Result<(), Failure> {
-        let mut state = self.state()?;
-        if state.closing {
-            return Err(closing());
-        }
-        if state.queue.len() >= self.limits.pending_tasks as usize {
-            return Err(Failure::new(EOC_RESOURCE_LIMIT, "engine.pending_tasks"));
-        }
-        state.queue.try_reserve(1).map_err(Failure::memory)?;
-        state.queue.push_back(task);
-        self.work.notify_one();
-        Ok(())
+    /// The thread limit, which each worker process gets as well.
+    pub(crate) fn slots(&self) -> NonZeroUsize {
+        slots(self.limits.task_threads)
     }
 
-    fn work(&self) {
-        while let Ok(mut state) = self.state() {
-            let task = loop {
-                if let Some(task) = state.queue.pop_front() {
-                    break task;
-                }
-                if state.closing {
-                    return;
-                }
-                state = match self.work.wait(state) {
-                    Ok(state) => state,
-                    Err(_) => return,
-                };
-            };
-            drop(state);
-            task.run();
-        }
+    /// Run a synchronous call within the thread limit, before queued tasks.
+    /// The caller takes its locks first, so nothing waits for a lock on a slot.
+    pub(crate) fn enter<R>(&self, work: impl FnOnce() -> Result<R, Failure>) -> Result<R, Failure> {
+        let spec = TaskSpec::new(Queue::Interactive);
+        self.scheduler.enter(spec, work).map_err(ModelError::from)?
     }
 
     pub(crate) fn publish(&self, mut event: eoc_event) {
@@ -476,7 +453,6 @@ impl Engine {
                 task.cancel();
             }
         }
-        self.work.notify_all();
         Ok(())
     }
 
@@ -486,6 +462,7 @@ impl Engine {
             state = self.settled.wait(state).map_err(Failure::poisoned)?;
         }
         drop(state);
+        self.scheduler.close().map_err(ModelError::from)?;
         let threads = mem::take(&mut *self.threads.lock().map_err(Failure::poisoned)?);
         for thread in threads {
             thread
@@ -570,7 +547,7 @@ pub unsafe extern "C" fn eoc_engine_info_get(
             documents,
             subscriptions: state.subscribers.len() as u32,
             max_tile_bytes: engine.limits.tile_bytes,
-            pending_tasks: state.queue.len() as u32,
+            pending_tasks: engine.scheduler.stats().waiting_tasks as u32,
             failed_callbacks: state.failed_callbacks,
         });
         Ok(())

@@ -157,8 +157,8 @@ def check(host, worker):
             observed = [line for line in error.splitlines() if line.startswith(f"case={key} ")
                         and "stage=peer_close " not in line]
             if observed != [
-                f"case={key} stage=wire18 status=Corrupt replies=0",
-                f"case={key} stage=control status=Corrupt replies=0",
+                f"case={key} stage=wire18 status=Corrupt replies=0 document=unchanged",
+                f"case={key} stage=control status=Corrupt replies=0 document=unchanged",
                 f"case={key} stage=dev status=Unauthorized ready=0",
             ]:
                 raise AssertionError((key, observed))

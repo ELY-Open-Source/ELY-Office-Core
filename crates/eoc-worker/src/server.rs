@@ -2,8 +2,11 @@ use std::io::{self, IsTerminal, Read};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+#[cfg(windows)]
+use std::time::Duration;
 use std::time::Instant;
 
+use eoc::model::tasks::{Queue, TaskSpec};
 use eoc::model::{Equation, Model, ModelError, Object};
 use eoc::{NegotiationError, Session};
 
@@ -217,6 +220,14 @@ fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Resu
         }
     };
     hub.disconnect()?;
+    // The host has to see the end of the link, even if it reads nothing and the process lives on.
+    #[cfg(unix)]
+    channel.close()?;
+    #[cfg(windows)]
+    while !sender.is_finished() {
+        channel.cancel()?;
+        thread::sleep(Duration::from_millis(1));
+    }
     sender.join().map_err(|_| Error::InternalError)?;
     Ok(ending)
 }
@@ -272,7 +283,14 @@ pub(super) fn step(hub: &Hub, process: &mut Process, job: Job) -> Result<Option<
         reply.document = request.document;
     }
     let mut output = Output::default();
-    let result = process.handle(&request, &mut reply, &mut output);
+    let work = || process.handle(&request, &mut reply, &mut output);
+    let result = hub
+        .scheduler
+        .enter(TaskSpec::new(Queue::Standard), work)
+        .unwrap_or_else(|error| {
+            eprintln!("stage=request_slot error={error:?}");
+            Err(Error::InternalError.into())
+        });
     let status = hub.finish(&request, link, result, reply, output)?;
     if status != Status::Success {
         eprintln!("stage={:?} status={status:?}", request.op);
@@ -328,7 +346,7 @@ fn serve(lifeline: Lifeline, channel: Channel, inbox: Inbox, key: u128) -> Resul
         first == Op::Batch,
         background,
         Arc::clone(&hub.resources),
-        hub.memory.clone(),
+        hub.scheduler.clone(),
     );
     process.inbox = Some(inbox);
     hub.activate(process.generation)?;
@@ -341,10 +359,7 @@ fn serve(lifeline: Lifeline, channel: Channel, inbox: Inbox, key: u128) -> Resul
 
 #[cfg(windows)]
 fn inherited(parent_pid: u32) -> io::Result<Channel> {
-    use std::fs::File;
-    use std::os::windows::io::AsHandle;
-
-    let client = File::from(io::stdout().as_handle().try_clone_to_owned()?);
+    let client = windows::take_output()?;
     windows::verify_client(&client, parent_pid)?;
     Channel::new(client)
 }
@@ -487,7 +502,7 @@ mod tests {
                 false,
                 None,
                 resources,
-                hub.memory.clone(),
+                hub.scheduler.clone(),
             );
             Self { hub, process, link }
         }
@@ -691,13 +706,18 @@ mod tests {
             bench.hub.disconnect().unwrap();
             let insert = edit(Op::InsertAtom, session, document, 2, 0, b"x");
             let (mut host, worker) = pair();
+            // A worker holds its first link as standard output too, which must not keep it open.
+            #[cfg(unix)]
+            let _output = worker.try_clone().unwrap();
             let ending = thread::scope(|scope| {
                 let serving = scope.spawn(|| receive(&bench.hub, worker, 7, false));
                 greeting().write(&mut host).unwrap();
                 assert_eq!(Frame::read(&mut host, true).unwrap().op, Op::Resume);
                 insert.write(&mut host).unwrap();
                 host.write_all(&broken).unwrap();
-                serving.join().unwrap()
+                let ending = serving.join().unwrap();
+                assert!(matches!(host.read(&mut [0]), Ok(0) | Err(_)));
+                ending
             });
             assert!(matches!(ending, Ok(Ending::Lost(Error::Corrupt))));
             // Nobody has run the write yet. It must still happen, and only once.
@@ -812,6 +832,29 @@ mod tests {
             frame.payload.extend(value.to_le_bytes());
         }
         frame
+    }
+
+    #[test]
+    fn requests_run_on_a_slot_and_the_host_sets_how_many_there_are() {
+        let mut bench = Bench::new();
+        let slots = bench.hub.scheduler.clone();
+        let set = |values: &[u64]| bench.hub.accept(body(Op::SetSlots, (0, 0), 0, values));
+        for wrong in [&[][..], &[0], &[2, 2]] {
+            assert!(matches!(set(wrong), Err(Error::Corrupt)), "{wrong:?}");
+        }
+        // The limit changes at once, also while a request holds a slot.
+        slots
+            .enter(TaskSpec::new(Queue::Standard), || {
+                set(&[3]).unwrap();
+                assert_eq!((slots.stats().limit, slots.stats().running), (3, 1));
+            })
+            .unwrap();
+        set(&[1]).unwrap();
+        let session = bench.session(2);
+        let created = bench.send(create(session, 1));
+        assert_eq!(created.status, Status::Success);
+        let used = slots.stats();
+        assert_eq!((used.limit, used.peak, used.running), (1, 1, 0));
     }
 
     #[test]

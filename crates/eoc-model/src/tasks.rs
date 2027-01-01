@@ -20,8 +20,8 @@ use std::time::Instant;
 use handle::Outcome;
 pub use handle::{Canceller, Handle, Subscription, Task, TaskError};
 pub use hold::{
-    blocking, charge, checkpoint, commit, compute, lock, mark_interface_thread, require_background,
-    slot_limit,
+    blocking, charge, checkpoint, commit, compute, lock, mark_interface_thread, read,
+    require_background, slot_limit,
 };
 use record::Record;
 pub use record::{TaskProgress, TaskState, TaskStatus, TaskUsage, Timeline};
@@ -408,6 +408,8 @@ impl Scheduler {
         while state.threads > 0 {
             state = self.shared().sleep(state);
         }
+        drop(state);
+        self.shared().join();
         Ok(())
     }
 }

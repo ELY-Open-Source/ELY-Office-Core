@@ -5,8 +5,8 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
 
 use eoc::desk::{
-    Answer, Availability, Basis, Command, Composing, Edit, Figure, Geometry, Hit, Info, Inputs,
-    ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, Revision, SearchFor,
+    Answer, Availability, Basis, Command, Composing, CopyReport, Edit, Figure, Geometry, Hit, Info,
+    Inputs, ObjectInfo, ObjectKind, Operation, Quad, Query, Question, Request, Revision, SearchFor,
     Selected, SlideInfo, Update, ViewReport,
 };
 use eoc::doc::ReviewView;
@@ -459,7 +459,8 @@ records! {
         comments, external, cells
     }
     DeviceRect { x, y, width, height }
-    Update { version, changes, actions, view, areas, replaced }
+    Update { version, changes, actions, view, areas, replaced, copied }
+    CopyReport { clip, pictures }
     Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
     ObjectInfo { id, slide, kind }
     SlideInfo { id, hidden, notes }
@@ -627,7 +628,12 @@ choices! {
         28 => ShowSlide { 0: slide },
         29 => SetDate { 0: date },
         30 => SelectPoint { point: point, mode: mode },
-        31 => SetReview { 0: review }
+        31 => SetReview { 0: review },
+        32 => Copy,
+        33 => Cut,
+        34 => FinishCut { 0: clip },
+        35 => AbandonCut { 0: clip },
+        36 => PasteClip { 0: clip }
     }
     Action {
         0 => Undo, 1 => Redo, 2 => Copy, 3 => Cut, 4 => Paste, 5 => DeleteBackward,
@@ -654,7 +660,9 @@ choices! {
         10 => Region { 0: range },
         11 => ImeAnchor { view: view, id: id },
         12 => Geometry { 0: view },
-        13 => Hit { view: view, point: point }
+        13 => Hit { view: view, point: point },
+        14 => ClipText { 0: clip },
+        15 => ClipPicture { clip: clip, index: index }
     }
     Answer {
         0 => Info { 0: info },
@@ -670,7 +678,8 @@ choices! {
         10 => Region { 0: region },
         11 => ImeAnchor { target: target, at: at },
         12 => Geometry { 0: geometry },
-        13 => Hit { 0: hit }
+        13 => Hit { 0: hit },
+        14 => Picture { 0: bytes }
     }
     ObjectKind {
         0 => Paragraph { bytes: bytes },
@@ -890,6 +899,7 @@ mod tests {
                 16
             ]),
             replaced: 0,
+            copied: None,
         };
         let bytes = encode(&update);
         assert_eq!(decode::<Update>(&bytes).unwrap(), update);

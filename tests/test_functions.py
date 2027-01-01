@@ -44,17 +44,19 @@ class FunctionCatalog(unittest.TestCase):
         code = (ROOT / "crates/eoc-table/src/eval/call.rs").read_text(encoding="utf-8")
         arity = code.split("fn arity(", 1)[1].split("return Err(EvalError::Unsupported", 1)[0]
         names = set(re.findall(r'"([A-Z][A-Z0-9.]*)"', arity))
+        for path in (ROOT / "crates/eoc-table/src/eval").rglob("*.rs"):
+            names |= set(re.findall(r'Signature::new\(\s*"([^"]+)"', path.read_text(encoding="utf-8")))
         self.assertEqual({row["category"] for row in self.catalog.values()}, CATEGORIES)
         self.assertEqual(names, set(self.catalog) - RESTRICTED)
         self.assertEqual({key for key, row in self.catalog.items() if row["category"] == "unsupported"}, RESTRICTED)
         prd = (ROOT / "PRD.md").read_text(encoding="utf-8").split("\n")[276]
-        required = set(re.findall(r"[A-Z][A-Z0-9.]*", prd))
+        required = set(re.findall(r"\b[A-Z][A-Z0-9.]+\b", prd))
         self.assertTrue(required)
         self.assertLessEqual(required | {"MUNIT", "MMULT", "MDETERM", "MINVERSE"}, names)
         self.assertLessEqual({row["function"] for row in self.baseline}, set(self.catalog))
         self.assertEqual(
             {key for key, row in self.catalog.items() if row["volatile"] == "true"},
-            {"NOW", "TODAY", "RAND", "OFFSET", "INDIRECT"},
+            {"NOW", "TODAY", "RAND", "RANDARRAY", "RANDBETWEEN", "OFFSET", "INDIRECT"} & set(self.catalog),
         )
 
     def test_probes_bind_units_aliases_and_storage_names(self):

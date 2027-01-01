@@ -1,7 +1,7 @@
 use eoc_model::{
     CellAddress, CellRange, CellValue as V, Document, FilterColumn, FilterCondition,
-    FilterCriterion, FilterOperator, ModelError, ObjectId, Snapshot, Table, Transaction,
-    WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    FilterCriterion, FilterOperator, Format, ModelError, Object, ObjectId, Snapshot, Style, Table,
+    Transaction, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc_table::{
     calculation::{Calculator, Command},
@@ -586,4 +586,69 @@ fn removing_a_duplicate_moves_totals_only_once_and_compacts_the_table_filter() {
         data(&doc.undo(ready.version()).unwrap(), id),
         data(&filtered, id)
     );
+}
+
+#[test]
+fn foreign_cells_keep_complete_formulas_results_merges_and_their_look() {
+    let (from, a) = book();
+    let start = edit(&from, |tx| {
+        let parent = tx.insert_style(Style {
+            parent: None,
+            format: Format {
+                bold: Some(true),
+                ..Format::default()
+            },
+        })?;
+        let style = tx.insert_style(Style {
+            parent: Some(parent),
+            format: Format {
+                italic: Some(true),
+                ..Format::default()
+            },
+        })?;
+        set_value(tx, at(a, 0, 0), V::Number(2.))?;
+        set_value(tx, at(a, 0, 1), V::Formula("=A1*3".into()))?;
+        set_value(tx, at(a, 1, 0), V::Formula("=A1+Z9".into()))?;
+        set_value(tx, at(a, 8, 25), V::Number(40.))?;
+        set_value(tx, at(a, 2, 0), V::Text("wide".into()))?;
+        merge(tx, area(a, 2, 0, 1, 3))?;
+        let mut sheet = table(tx.model(), a)?.clone();
+        let mut cell = sheet.cell(0, 0).unwrap().clone();
+        cell.style = Some(style);
+        sheet.set_typed(0, 0, cell, V::Number(2.)).unwrap();
+        tx.replace(a, Object::Table(sheet))
+    });
+    let (to, b) = book();
+    let range = area(a, 0, 0, 3, 2);
+    let version = to.snapshot().unwrap().version();
+    // The formula that loses its source has no result that could take its place.
+    assert_eq!(
+        paste_cells(&to, version, &start, range, at(b, 4, 2), 16).err(),
+        Some(ModelError::UnconfirmedCell(at(a, 1, 0)))
+    );
+    let done = run(&from);
+    assert_eq!(
+        paste_cells(&to, version, &done, range, at(b, 4, 2), 5).err(),
+        Some(ModelError::ResourceLimit)
+    );
+    assert_eq!(to.snapshot().unwrap().version(), version);
+
+    let next = paste_cells(&to, version, &done, range, at(b, 4, 2), 16).unwrap();
+    let sheet = data(&next, b);
+    assert_eq!(sheet.value(4, 2), V::Number(2.));
+    assert_eq!(sheet.value(4, 3), V::Formula("=C5*3".into()));
+    assert_eq!(sheet.value(5, 2), V::Number(42.));
+    let wide = sheet.cell(6, 2).unwrap();
+    assert_eq!((wide.row_span, wide.column_span), (1, 2));
+    let style = sheet.cell(4, 2).unwrap().style.unwrap();
+    let look = next.model().resolve_style(style).unwrap();
+    assert_eq!((look.bold, look.italic), (Some(true), Some(true)));
+    assert_eq!(next.model().style(style).unwrap().parent, None);
+
+    // A second paste finds the same style again.
+    let count = next.model().style_ids().count();
+    let again = paste_cells(&to, next.version(), &done, range, at(b, 10, 2), 16).unwrap();
+    assert_eq!(again.model().style_ids().count(), count);
+    let undone = to.undo(again.version()).unwrap();
+    assert_eq!(data(&undone, b).value(10, 2), V::Blank);
 }

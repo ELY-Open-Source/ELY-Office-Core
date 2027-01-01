@@ -2,6 +2,7 @@ use eoc_model::WORKSHEET_ROWS;
 
 use super::{
     CellRange, Engine, EvalError, ObjectId, Operand, Result, Shape, Value, reference::Load, scalar,
+    signature,
 };
 
 pub(crate) fn function(name: &str) -> String {
@@ -11,6 +12,10 @@ pub(crate) fn function(name: &str) -> String {
     let bare = bare
         .strip_prefix("COM.MICROSOFT.")
         .filter(|n| crate::formula::microsoft_extension(n))
+        .or_else(|| {
+            let extended = bare.starts_with("COM.MICROSOFT.") || bare.starts_with("LEGACY.");
+            crate::formula::names::from_open(bare).filter(|_| extended)
+        })
         .unwrap_or(bare);
     bare.to_owned()
 }
@@ -52,7 +57,10 @@ pub(super) fn arity(name: &str, count: usize) -> Result<bool> {
         "VLOOKUP" => (3..=4).contains(&count),
         "XLOOKUP" => (3..=6).contains(&count),
         "ROW" | "COLUMN" => count <= 1,
-        _ => return Err(EvalError::Unsupported(name.to_owned())),
+        _ => match signature::find(name) {
+            Some(row) => row.accepts(count),
+            None => return Err(EvalError::Unsupported(name.to_owned())),
+        },
     })
 }
 
@@ -62,6 +70,16 @@ pub(super) fn position(seed: u64, index: u64) -> u64 {
     word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     word ^ (word >> 31)
+}
+
+/// A number from 0 up to but not including 1, drawn from a stream.
+pub(super) fn fraction(stream: u64, index: u64) -> f64 {
+    let word = if index == 0 {
+        stream
+    } else {
+        position(stream, index)
+    };
+    (word >> 11) as f64 / (1_u64 << 53) as f64
 }
 
 impl Engine<'_> {
@@ -80,24 +98,7 @@ impl Engine<'_> {
             "FALSE" => Operand::Scalar(Value::Boolean(false)),
             "NOW" => Operand::Scalar(scalar::number(self.context.now)),
             "TODAY" => Operand::Scalar(scalar::number(self.context.now.floor())),
-            "RAND" => {
-                let sheet = if let Some(sheet) = self.model.sheet(self.at.table) {
-                    sheet.name.bytes().fold(position(site, 0), |state, byte| {
-                        position(state, u64::from(byte))
-                    })
-                } else {
-                    let order = self
-                        .model
-                        .order()
-                        .iter()
-                        .position(|&id| id == self.at.table)
-                        .ok_or(EvalError::Limit)?;
-                    position(position(site, 1), order as u64)
-                };
-                let cell = (u64::from(self.at.row) << 32) | u64::from(self.at.column);
-                let bits = position(sheet, cell) >> 11;
-                Operand::Scalar(Value::Number(bits as f64 / (1_u64 << 53) as f64))
-            }
+            "RAND" => Operand::Scalar(Value::Number(fraction(self.random_cell(site)?, 0))),
             "NOT" => {
                 let mut grid =
                     self.materialize(args.into_iter().next().ok_or(EvalError::Limit)?)?;
@@ -134,9 +135,31 @@ impl Engine<'_> {
             | "TRANSPOSE" | "MMULT" | "MDETERM" | "MINVERSE" | "MUNIT" => {
                 self.lookup(name, args)?
             }
-            _ => self.aggregate(name, args)?,
+            _ => match signature::evaluator(name) {
+                Some(evaluate) => evaluate(self, name, args, site)?,
+                None => self.aggregate(name, args)?,
+            },
         };
         Ok(Load::Done(value))
+    }
+
+    /// The random stream of one call. It depends on the sheet, the cell and the place in the formula.
+    pub(super) fn random_cell(&self, site: u64) -> Result<u64> {
+        let sheet = if let Some(sheet) = self.model.sheet(self.at.table) {
+            sheet.name.bytes().fold(position(site, 0), |state, byte| {
+                position(state, u64::from(byte))
+            })
+        } else {
+            let order = self
+                .model
+                .order()
+                .iter()
+                .position(|&id| id == self.at.table)
+                .ok_or(EvalError::Limit)?;
+            position(position(site, 1), order as u64)
+        };
+        let cell = (u64::from(self.at.row) << 32) | u64::from(self.at.column);
+        Ok(position(sheet, cell))
     }
 
     /// An array where a function takes one value gives one result for each element.
@@ -155,7 +178,7 @@ impl Engine<'_> {
             "TAKE" | "UNIQUE" => index == 1 || index == 2,
             "SORT" => index == 3,
             "SORTBY" => index > 0 && index.is_multiple_of(2),
-            _ => false,
+            _ => signature::find(name).is_some_and(|row| row.lifts(index)),
         };
         let mut shape = Shape::ONE;
         for (index, arg) in args.iter().enumerate() {
@@ -219,7 +242,7 @@ impl Engine<'_> {
         Ok(Some(output.result()))
     }
 
-    fn numbers(
+    pub(super) fn numbers(
         &mut self,
         args: impl Iterator<Item = Operand>,
         numbers: &mut [f64],

@@ -2,11 +2,11 @@
 
 use std::cell::Cell;
 
-use eoc::desk::{Answer, Cause, Desk, Question, Refused, Request, Site, Update};
+use eoc::desk::{Answer, Cause, Clipboard, Desk, Question, Refused, Request, Site, Update};
 use eoc::model::quota::{self, Limits, Quota, Report};
 use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot};
 use eoc::render::RenderError;
-use eoc::{EditTarget, SaveTarget, Session};
+use eoc::{EditTarget, FileError, SaveTarget, Session};
 
 use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::codec::{Body, Fields};
@@ -46,7 +46,9 @@ fn refusal(refused: Refused, model: &Model) -> Refusal {
         eprintln!("stage=view error={error:?}");
     }
     let refusal = match cause {
-        Cause::Model(error) | Cause::Render(RenderError::Model(error)) => model_cause(error, model),
+        Cause::Model(error)
+        | Cause::File(FileError::Model(error))
+        | Cause::Render(RenderError::Model(error)) => model_cause(error, model),
         Cause::File(error) => file_refusal(error, Some(model)),
         Cause::Render(RenderError::ResourceLimit) => Error::ResourceLimit.into(),
         Cause::Render(RenderError::Memory(error)) => Error::from(error).into(),
@@ -56,7 +58,7 @@ fn refusal(refused: Refused, model: &Model) -> Refusal {
             Error::Unsupported.into()
         }
         Cause::Render(_) | Cause::InvalidPattern | Cause::ViewInUse => Error::Conflict.into(),
-        Cause::MissingView => Error::InvalidHandle.into(),
+        Cause::MissingView | Cause::MissingClip => Error::InvalidHandle.into(),
     };
     let place = || match site? {
         Site::Object(id) => object_place(model, id),
@@ -120,23 +122,23 @@ fn stoppable<T>(task: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
 pub(super) fn apply(
     session: &Session<'_>,
     id: DocumentId,
-    desk: &mut Desk,
+    (desk, clipboard): (&mut Desk, &mut Clipboard),
     before: &Snapshot,
     request: &Request,
 ) -> Result<Update, Refusal> {
     quota::poll()?;
-    stoppable(|cancelled| desk.apply(session, id, request, cancelled))
+    stoppable(|cancelled| desk.apply(session, id, clipboard, request, cancelled))
         .map_err(|refused| refusal(refused, before.model()))
 }
 
 pub(super) fn ask(
     session: &Session<'_>,
     id: DocumentId,
-    desk: &mut Desk,
+    (desk, clipboard): (&mut Desk, &Clipboard),
     before: &Snapshot,
     question: &Question,
 ) -> Result<Answer, Refusal> {
-    let answer = stoppable(|cancelled| desk.ask(session, id, question, cancelled))
+    let answer = stoppable(|cancelled| desk.ask(session, id, clipboard, question, cancelled))
         .map_err(|refused| refusal(refused, before.model()))?;
     quota::poll()?;
     Ok(answer)

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{EditTarget, Object, Snapshot};
+use eoc_model::{EditTarget, Object, Snapshot, tasks};
 
 use super::{
     Spelling, SpellingCache, SpellingError, SpellingLanguage, SpellingRefresh, SpellingSpan,
@@ -30,6 +30,7 @@ impl SpellingCache {
         };
         let mut overrides = BTreeMap::new();
         for &id in model.order() {
+            tasks::checkpoint()?;
             if !matches!(model.object(id)?, Object::Paragraph(_)) {
                 continue;
             }

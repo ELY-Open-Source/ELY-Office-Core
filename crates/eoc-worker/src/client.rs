@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
@@ -166,6 +167,8 @@ pub struct Worker {
     pub(super) lent: u64,
     /// Numbers the requests that were too long for a frame.
     pub(super) messages: u64,
+    /// The compute limit the host chose. A new link repeats it.
+    slots: Option<NonZeroUsize>,
     link: Owner,
     alive: bool,
     generation: u128,
@@ -208,6 +211,7 @@ impl Worker {
             lifeline: None,
             lent: 0,
             messages: 0,
+            slots: None,
             link,
             alive: true,
             generation: 0,
@@ -334,6 +338,7 @@ impl Worker {
         for session in sessions {
             self.reconcile(session)?;
         }
+        self.send_slots()?;
         eprintln!("stage=reconnected pid={}", self.pid());
         Ok(())
     }
@@ -926,6 +931,22 @@ impl Worker {
             generation,
             range: 0..size,
         })
+    }
+
+    /// Limits the threads that compute at the same time in this process, also for running work.
+    /// It starts with the available processors.
+    pub fn set_compute_limit(&mut self, limit: NonZeroUsize) -> Result<(), Error> {
+        self.slots = Some(limit);
+        self.connected(Op::SetSlots)?;
+        self.send_slots()
+    }
+
+    fn send_slots(&mut self) -> Result<(), Error> {
+        let Some(limit) = self.slots else {
+            return Ok(());
+        };
+        let payload = Body::default().u64(limit.get() as u64).finish();
+        self.link.notice(self.frame(Op::SetSlots, 0, 0, payload))
     }
 
     /// Lets the worker drop shared bytes. Documents that already use them keep their copy.

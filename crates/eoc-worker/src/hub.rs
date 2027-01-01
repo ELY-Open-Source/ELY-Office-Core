@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use eoc::model::memory::{self, Category, Charge, Priority};
 use eoc::model::quota::{COMMIT_RESERVE, Quota};
+use eoc::model::tasks::{self, Scheduler};
 
 use crate::block::Block;
 use crate::codec::{Body, Fields};
@@ -74,6 +76,8 @@ pub(super) struct Hub {
     pub resources: Arc<Mutex<Resources>>,
     /// Every document, picture and queue of this process is charged here.
     pub memory: memory::Ledger,
+    /// Every request and the threads it starts run within this limit.
+    pub scheduler: Scheduler,
 }
 
 /// The memory quota applies to ordinary work. Accepted writes may also use the reserve.
@@ -222,6 +226,10 @@ impl Hub {
     pub(super) fn new() -> Self {
         let memory = memory::Ledger::new(memory_limits()).expect("ordered memory limits");
         let scope = memory.scope(Priority::Ordinary);
+        let limit = tasks::available_compute().unwrap_or_else(|error| {
+            eprintln!("stage=compute_limit error={error:?}");
+            NonZeroUsize::MIN
+        });
         Self {
             state: Mutex::new(State {
                 generation: 0,
@@ -242,6 +250,7 @@ impl Hub {
             work: Condvar::new(),
             output: Condvar::new(),
             resources: Arc::new(Mutex::new(Resources::new(scope))),
+            scheduler: Scheduler::with_ledger(limit, memory.clone()),
             memory,
         }
     }
@@ -422,6 +431,13 @@ impl Hub {
                     .withdraw(frame.session, id, generation);
             }
             Op::Chunk => self.chunk(state, &frame)?,
+            Op::SetSlots => {
+                let mut fields = Fields(&frame.payload);
+                let slots = usize::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;
+                fields.end()?;
+                let slots = NonZeroUsize::new(slots).ok_or(Error::Corrupt)?;
+                self.scheduler.set_limit(slots.get());
+            }
             _ => return Err(Error::Corrupt),
         }
         Ok(())

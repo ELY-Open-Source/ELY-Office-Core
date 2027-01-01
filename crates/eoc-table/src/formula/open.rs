@@ -282,7 +282,7 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
         {
             out.push_str(name);
         } else {
-            out.push_str(text);
+            out.push_str(super::names::from_open(&upper).unwrap_or(text));
         }
         return Ok(());
     }
@@ -291,6 +291,10 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
     }
     let name = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
     let name = name.strip_prefix("_XLWS.").unwrap_or(name);
+    if let Some(open) = super::names::to_open(name) {
+        out.push_str(open);
+        return Ok(());
+    }
     match name {
         "LAMBDA" => return Err(error(ErrorKind::Unrepresentable, bytes)),
         "STDEV.S" => out.push_str("STDEV"),

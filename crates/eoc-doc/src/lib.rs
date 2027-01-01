@@ -16,7 +16,7 @@ pub use compare::*;
 pub use lists::{ListLabel, list_labels};
 pub use pages::{FieldError, PageContext, PageLayout, PageText, page_layout, page_text};
 pub use paginate::*;
-pub use paste::paste_paragraphs;
+pub use paste::{BodyPaste, paste_body, paste_paragraphs};
 pub use references::*;
 pub use review::*;
 pub use spelling::*;

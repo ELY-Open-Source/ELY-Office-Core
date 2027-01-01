@@ -1,13 +1,14 @@
 use std::io::{self, PipeReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eoc_worker::{Error, Start, Worker, local_handshake};
 use serde_json::json;
 
-use super::launch::{self, Child};
+use super::launch::{self, Child, Lifeline};
 use super::wire::{CONTROL_BYTES, Frame, Op, Status};
 use super::{Case, Failure, Outcome, check, invalid};
 
@@ -51,7 +52,12 @@ fn old_frame(case: &Case, document: u64) -> Result<Vec<u8>, Failure> {
 
 fn exchange(channel: &mut (impl Read + Write), request: Frame) -> Result<Frame, Error> {
     request.write(channel)?;
-    let reply = Frame::read(channel, request.op.greeting())?;
+    let reply = loop {
+        let next = Frame::read(channel, request.op.greeting())?;
+        if next.op != Op::Event {
+            break next;
+        }
+    };
     reply.status.check()?;
     if reply.op != request.op
         || reply.request != request.request
@@ -63,66 +69,133 @@ fn exchange(channel: &mut (impl Read + Write), request: Frame) -> Result<Frame, 
     Ok(reply)
 }
 
-fn send(mut channel: impl Read + Write, key: u128, case: &Case, control: bool) -> Outcome {
+/// Reads to the end of the link. Changes reported before are no reply to the frame.
+fn closed(channel: &mut impl Read, case: &Case) -> Outcome {
+    loop {
+        match Frame::read(channel, false) {
+            Ok(frame) if frame.op == Op::Event => {}
+            Ok(_) => return Err(Failure::assertion("reply", "unexpected_frame")),
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                eprintln!(
+                    "case={} stage=peer_close kind={:?} os={:?}",
+                    case.id,
+                    e.kind(),
+                    e.raw_os_error()
+                );
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// The worker refuses the frame by closing the link, then continues unchanged on the next one.
+fn send(
+    mut channel: impl Read + Write,
+    key: u128,
+    (mut lifeline, child): (Lifeline, &Mutex<Child>),
+    case: &Case,
+    control: bool,
+) -> Outcome {
     let mut first = Frame::new(Op::Start, 1, 0);
     first.session = key;
     first.hello = Some(local_handshake());
     let ready = exchange(&mut channel, first)?;
     check(ready.hello == Some(local_handshake()), "negotiate", "build")?;
-    let open = Frame::new(Op::OpenSession, 2, ready.generation);
+    let generation = ready.generation;
+    let open = Frame::new(Op::OpenSession, 2, generation);
     let session = exchange(&mut channel, open)?.session;
     check(session != 0, "session", "empty")?;
-    let mut new = Frame::new(Op::NewDocument, 1, ready.generation);
-    new.session = session;
-    let document = exchange(&mut channel, new)?.document;
+    let request = |op, number, document| {
+        let mut frame = Frame::new(op, number, generation);
+        frame.session = session;
+        frame.document = document;
+        frame
+    };
+    let document = exchange(&mut channel, request(Op::NewDocument, 1, 0))?.document;
     check(document == 1, "document", "id")?;
+    let insert = |number| {
+        let mut frame = request(Op::InsertAtom, number, document);
+        frame.payload = vec![0; 32];
+        frame.payload.extend(b"kept");
+        frame
+    };
+    let state = exchange(&mut channel, insert(2))?.payload;
+    check(state.ends_with(b"kept"), "edit", "state")?;
+
     let mut bytes = old_frame(case, document)?;
     if control {
         let tag = bytes[4];
-        let mut request = Frame::new(Op::CloseDocument, REQUEST, ready.generation);
-        request.session = session;
-        request.document = document;
         bytes.clear();
-        request.write(&mut bytes)?;
+        request(Op::CloseDocument, REQUEST, document).write(&mut bytes)?;
         bytes[4] = tag;
     }
     channel.write_all(&bytes)?;
     channel.flush()?;
-    match channel.read(&mut [0]) {
-        Ok(0) => Ok(()),
-        Ok(_) => Err(Failure::assertion("reply", "unexpected_bytes")),
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-            ) =>
-        {
-            eprintln!(
-                "case={} stage=peer_close kind={:?} os={:?}",
-                case.id,
-                e.kind(),
-                e.raw_os_error()
-            );
-            Ok(())
-        }
-        Err(e) => Err(e.into()),
-    }
+    closed(&mut channel, case)?;
+
+    let next = {
+        let child = child
+            .lock()
+            .map_err(|_| Failure::assertion("resume", "lock"))?;
+        lifeline.reopen(&child)?
+    };
+    let mut channel = next.channel;
+    let mut again = Frame::new(Op::Resume, 1, generation);
+    again.session = next.key;
+    again.hello = Some(local_handshake());
+    let resumed = exchange(&mut channel, again)?;
+    // The worker holds its end now. This copy would hide the end of the link.
+    #[cfg(unix)]
+    drop(next.passed);
+    check(
+        resumed.generation == generation && resumed.hello == Some(local_handshake()),
+        "resume",
+        "terms",
+    )?;
+    let mut inspect = request(Op::Inspect, 1, document);
+    inspect.payload = vec![0; 32];
+    inspect.payload[0] = 1;
+    let kept = exchange(&mut channel, inspect)?.payload;
+    check(kept == state, "resume", "document")?;
+    // The same write again returns its first answer and changes nothing.
+    let repeated = exchange(&mut channel, insert(2))?.payload;
+    check(repeated == state, "resume", "repeat")?;
+    exchange(&mut channel, request(Op::CloseDocument, 3, document))?;
+    let mut close = Frame::new(Op::CloseSession, 3, generation);
+    close.session = session;
+    exchange(&mut channel, close)?;
+    exchange(&mut channel, Frame::new(Op::Shutdown, 4, generation))?;
+    closed(&mut channel, case)
 }
 
-fn wait(mut child: Child, mut errors: PipeReader) -> Result<Output, Failure> {
+fn wait(child: &Mutex<Child>, mut errors: PipeReader) -> Result<Output, Failure> {
     let start = Instant::now();
-    while child.try_wait()?.is_none() {
+    let status = loop {
+        let mut child = child
+            .lock()
+            .map_err(|_| Failure::assertion("wait", "lock"))?;
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
         if start.elapsed() > Duration::from_secs(10) {
             child.kill()?;
             child.wait()?;
             return Err(Error::Timeout.into());
         }
+        drop(child);
         thread::sleep(Duration::from_millis(1));
-    }
+    };
     let mut stderr = Vec::new();
     errors.read_to_end(&mut stderr)?;
     Ok(Output {
-        status: child.wait()?,
+        status,
         stdout: Vec::new(),
         stderr,
     })
@@ -136,11 +209,11 @@ fn reject(program: &Path, case: &Case, control: bool) -> Outcome {
     let mut child = command.spawn()?;
     drop(command);
     let identified = launch::identify(&mut child, key);
+    let child = Mutex::new(child);
     let output = thread::scope(|scope| {
-        let sender = scope.spawn(move || {
-            let _lifeline = identified?;
-            send(channel, secret, case, control)
-        });
+        let child = &child;
+        let sender =
+            scope.spawn(move || send(channel, secret, (identified?, child), case, control));
         let result = wait(child, errors);
         let sent = sender
             .join()
@@ -162,13 +235,17 @@ fn reject(program: &Path, case: &Case, control: bool) -> Outcome {
         "not_ready",
     )?;
     check(
-        output.status.code() == Some(Status::Corrupt as i32)
-            && lines.next() == Some("stage=exit status=Corrupt")
+        output.status.code() == Some(Status::Success as i32)
+            && lines.next() == Some("stage=link_broken code=Corrupt")
+            && lines.next() == Some("stage=exit status=Success")
             && lines.next().is_none(),
         stage,
         "exit",
     )?;
-    eprintln!("case={} stage={stage} status=Corrupt replies=0", case.id);
+    eprintln!(
+        "case={} stage={stage} status=Corrupt replies=0 document=unchanged",
+        case.id
+    );
     Ok(())
 }
 
@@ -176,7 +253,7 @@ pub fn run(program: &Path, case: &Case) -> Outcome {
     check(!cfg!(debug_assertions), "profile", "debug_assertions")?;
     if case.before != json!({"profile":"release","session":"open","document":"blank","peer":"open"})
         || case.observe
-            != json!({"paths":["wire18","control"],"status":"Corrupt","replies":0,"peer":"usable"})
+            != json!({"paths":["wire18","control"],"status":"Corrupt","replies":0,"document":"unchanged","peer":"usable"})
         || case.failure
             != json!({"input":{"argv":["--dev"]},"reject":"Unauthorized","keep":"not_ready"})
     {

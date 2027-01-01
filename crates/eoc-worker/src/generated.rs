@@ -111,8 +111,8 @@ impl Host {
         let link = hub.connect(Op::Start, local).unwrap();
         hub.activate(GENERATION).unwrap();
         let resources = Arc::clone(&hub.resources);
-        let memory = hub.memory.clone();
-        let process = Process::new(GENERATION, local.features, false, None, resources, memory);
+        let slots = hub.scheduler.clone();
+        let process = Process::new(GENERATION, local.features, false, None, resources, slots);
         Self {
             rng: Rng::new(seed),
             seed,

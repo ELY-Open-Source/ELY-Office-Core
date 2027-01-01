@@ -1,5 +1,8 @@
 //! Runs the same cases in this process and through a worker and compares every answer.
 
+#[path = "desk/clipboard.rs"]
+mod clipboard;
+
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::{DefaultHasher, Hash, Hasher};

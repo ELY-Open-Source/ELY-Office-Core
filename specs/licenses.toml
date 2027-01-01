@@ -336,7 +336,7 @@ text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = false
 
 [[resource]]
-file = "crates/eoc/tests/robust/corpus/ots/known-duplicate-names.ots"
+file = "crates/eoc/tests/robust/corpus/ots/found-duplicate-names.ots"
 sha256 = "ffe1a15f6cb92ffda76dccd06cdfaae382de8452383060944e80ef77eefea0ab"
 generator = "scripts/robust.py"
 source = "ELY Office Core"
@@ -376,8 +376,8 @@ text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = false
 
 [[resource]]
-file = "crates/eoc/tests/robust/corpus/xlsx/known-repeated-row-items.xlsx"
-sha256 = "45779cf7f0d55f317602c91bb25a4ff2b2a82d8b7d7d1c6ede0b272cc06a7845"
+file = "crates/eoc/tests/robust/corpus/xlsx/found-repeated-row-items.xlsx"
+sha256 = "62014e2123c6deb34e80eea35f36eedc8cda542077b390b4b1d2d8c0da959235"
 generator = "scripts/robust.py"
 source = "ELY Office Core"
 license = "MIT"
@@ -396,7 +396,7 @@ text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
 shipped = false
 
 [[resource]]
-file = "crates/eoc/tests/robust/corpus/xltx/known-duplicate-names.xltx"
+file = "crates/eoc/tests/robust/corpus/xltx/found-duplicate-names.xltx"
 sha256 = "3235284edb340ea62b0f1695ce4fdf7a7615a9c0249a9a3793f0c053a5f96267"
 generator = "scripts/robust.py"
 source = "ELY Office Core"

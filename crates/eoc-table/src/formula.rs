@@ -1,6 +1,7 @@
 //! Spreadsheet input and source-preserving references. All offsets are UTF-8 bytes.
 mod bar;
 mod lexer;
+pub(crate) mod names;
 mod open;
 mod operators;
 mod parser;
@@ -201,19 +202,21 @@ impl Formula {
                 operator: Unary::Spill,
                 ..
             } => true,
-            ExpressionKind::Call { name, .. } => matches!(
-                crate::eval::function_name(name).as_str(),
-                "FILTER"
-                    | "UNIQUE"
-                    | "TAKE"
-                    | "SORT"
-                    | "SORTBY"
-                    | "TRANSPOSE"
-                    | "MINVERSE"
-                    | "MMULT"
-                    | "MUNIT"
-                    | "SEQUENCE"
-            ),
+            ExpressionKind::Call { name, .. } => {
+                matches!(
+                    crate::eval::function_name(name).as_str(),
+                    "FILTER"
+                        | "UNIQUE"
+                        | "TAKE"
+                        | "SORT"
+                        | "SORTBY"
+                        | "TRANSPOSE"
+                        | "MINVERSE"
+                        | "MMULT"
+                        | "MUNIT"
+                        | "SEQUENCE"
+                ) || crate::eval::signature(name).is_some_and(|row| row.array)
+            }
             _ => false,
         }
     }

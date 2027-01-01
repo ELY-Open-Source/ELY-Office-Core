@@ -3,8 +3,11 @@ use std::sync::Arc;
 
 use eoc_model::{
     Document, EditTarget, ListLevel, Model, ModelError, NamedStyle, Numbering, Object, ObjectId,
-    Snapshot, Style, StyleId, StyleKind, Transaction, Version,
+    Snapshot, Style, StyleId, StyleKind, Table, Transaction, Version,
 };
+
+mod body;
+pub use body::{BodyPaste, paste_body};
 
 type ListKey = (String, Arc<[ListLevel]>);
 
@@ -22,6 +25,10 @@ impl Selection {
         let mut visited = BTreeSet::new();
         for &id in ids {
             source.check_edit_target(EditTarget::Object(id))?;
+            if let Object::Table(table) = source.object(id)? {
+                result.table(source, id, table, &mut visited)?;
+                continue;
+            }
             let props = source.paragraph_properties(id)?;
             if let Some(list) = &props.flow.numbering {
                 result.lists.insert(list.instance.clone());
@@ -31,27 +38,52 @@ impl Selection {
                 .into_iter()
                 .chain(props.characters.iter().map(|c| c.style));
             for style in styles {
-                let first = result.styles.len();
-                let mut current = Some(style);
-                while let Some(key) = current {
-                    if !visited.insert(key) {
-                        break;
-                    }
-                    if let Some(name) = source.named_style(key)? {
-                        result.keys.insert(name.key.clone());
-                        result.names.insert((name.kind, name.name.clone()));
-                        if let Some(list) = &name.flow.numbering {
-                            result.lists.insert(list.instance.clone());
-                        }
-                    }
-                    result.styles.push(key);
-                    current = source.style(key)?.parent;
-                }
-                // Resolve deep ancestry without recursion, sharing parents across the selection.
-                result.styles[first..].reverse();
+                result.chain(source, style, &mut visited)?;
             }
         }
         Ok(result)
+    }
+
+    fn table(
+        &mut self,
+        source: &Model,
+        id: ObjectId,
+        table: &Table,
+        visited: &mut BTreeSet<StyleId>,
+    ) -> Result<(), ModelError> {
+        let cells = table.cells().filter_map(|(_, cell)| cell.style);
+        for style in source.object_style(id)?.into_iter().chain(cells) {
+            self.chain(source, style, visited)?;
+        }
+        Ok(())
+    }
+
+    /// Adds a style behind its ancestors.
+    fn chain(
+        &mut self,
+        source: &Model,
+        style: StyleId,
+        visited: &mut BTreeSet<StyleId>,
+    ) -> Result<(), ModelError> {
+        let first = self.styles.len();
+        let mut current = Some(style);
+        while let Some(key) = current {
+            if !visited.insert(key) {
+                break;
+            }
+            if let Some(name) = source.named_style(key)? {
+                self.keys.insert(name.key.clone());
+                self.names.insert((name.kind, name.name.clone()));
+                if let Some(list) = &name.flow.numbering {
+                    self.lists.insert(list.instance.clone());
+                }
+            }
+            self.styles.push(key);
+            current = source.style(key)?.parent;
+        }
+        // Resolve deep ancestry without recursion, sharing parents across the selection.
+        self.styles[first..].reverse();
+        Ok(())
     }
 }
 

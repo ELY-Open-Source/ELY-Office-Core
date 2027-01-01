@@ -1,7 +1,9 @@
+mod clip;
 mod filter;
 mod paste;
 mod text;
 
+pub use clip::paste_cells;
 pub use filter::{
     FILTER_DATABASE, apply_filter, clear_filter, filter_database, read_filter_visibility,
     reapply_filters,
@@ -16,7 +18,7 @@ use std::collections::BTreeSet;
 
 use eoc_model::{
     CalculatedValue, CellAddress, CellRange, CellValue, Document, EditTarget, ModelError, Object,
-    ObjectId, Snapshot, Table, TableError,
+    ObjectId, Snapshot, Table, TableError, Version,
 };
 
 use crate::workbook::table;

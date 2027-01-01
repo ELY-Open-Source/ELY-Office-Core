@@ -2,13 +2,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use eoc::model::Version;
+use eoc::model::tasks::{self, Canceller, Queue, TaskSpec};
+use eoc::model::{ModelError, Version};
 use eoc::{StreamPhase, StreamProgress};
 
 use crate::abi::*;
 use crate::buffer::Buffer;
 use crate::document::{DocumentCell, revision};
-use crate::engine::{Engine, event, nanoseconds};
+use crate::engine::{Engine, Producer, event, nanoseconds};
 use crate::failure::{Failure, contain, guard, no_error};
 use crate::raw::{Output, Place};
 use crate::registry;
@@ -22,12 +23,44 @@ pub(crate) enum Outcome {
 
 type Job = Box<dyn FnOnce(&Arc<Task>) -> Result<Outcome, Failure> + Send>;
 
+/// Where a task is between its handle and the scheduler.
+enum Entry {
+    Offered,
+    /// The scheduler dropped the job before the task was accepted.
+    Refused,
+    Accepted(Canceller),
+}
+
+/// A job in the scheduler's queue. Dropping it there still finishes the task.
+struct Queued {
+    job: Option<Job>,
+    task: Arc<Task>,
+    _producer: Producer,
+}
+
+impl Queued {
+    fn run(mut self) {
+        if let Some(job) = self.job.take() {
+            self.task.run(job);
+        }
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            drop(job);
+            self.task.abandon();
+        }
+    }
+}
+
 struct Progress {
     created: Instant,
     started: Option<Instant>,
     finished: Option<Instant>,
     stream: StreamProgress,
-    job: Option<Job>,
+    entry: Entry,
     failure: Option<Failure>,
     result: u32,
     revision: eoc_revision,
@@ -50,6 +83,10 @@ pub(crate) struct Task {
     done: Condvar,
 }
 
+fn no_thread() -> Failure {
+    Failure::new(EOC_RESOURCE_LIMIT, "engine.task_threads")
+}
+
 fn phase(value: StreamPhase) -> u32 {
     match value {
         StreamPhase::Index => EOC_PHASE_INDEX,
@@ -61,17 +98,17 @@ fn phase(value: StreamPhase) -> u32 {
 }
 
 impl Task {
-    /// `document` is 0 for a task that opens one. The task counts against the queue limit until it starts.
+    /// `document` is `None` for a task that opens one. The task counts against the queue limit until it starts.
     pub(crate) fn start(
         engine: &Arc<Engine>,
-        document: u64,
+        document: Option<&DocumentCell>,
         kind: u32,
         job: Job,
     ) -> Result<(u64, Arc<Self>), Failure> {
         let task = Arc::new(Self {
             engine: Arc::clone(engine),
             handle: OnceLock::new(),
-            document,
+            document: document.map_or(0, DocumentCell::handle),
             kind,
             cancelled: Arc::default(),
             progress: Mutex::new(Progress {
@@ -79,7 +116,7 @@ impl Task {
                 started: None,
                 finished: None,
                 stream: StreamProgress::default(),
-                job: Some(job),
+                entry: Entry::Offered,
                 failure: None,
                 result: EOC_RESULT_NONE,
                 revision: event(0, 0).current,
@@ -90,12 +127,49 @@ impl Task {
         });
         let handle = registry::insert(engine.handle(), 0, Arc::clone(&task))?;
         task.handle.get_or_init(|| handle);
-        if let Err(error) = engine.submit(Arc::clone(&task)) {
+        // Queued work gives way to the calls a host waits for.
+        let spec = TaskSpec {
+            document: document.map(|cell| cell.id),
+            ..TaskSpec::new(Queue::Background).detached()
+        };
+        if let Err(error) = task.submit(spec, job) {
             // The engine may have retired the handle already.
             drop(registry::remove::<Self>(handle));
             return Err(error);
         }
         Ok((handle, task))
+    }
+
+    fn submit(self: &Arc<Self>, spec: TaskSpec, job: Job) -> Result<(), Failure> {
+        let queued = Queued {
+            job: Some(job),
+            task: Arc::clone(self),
+            _producer: Producer::new(&self.engine)?,
+        };
+        let accepted: tasks::Task<(), ()> = self
+            .engine
+            .scheduler
+            .submit(spec, &[], move |_| {
+                queued.run();
+                Ok(())
+            })
+            .map_err(|error| match error {
+                tasks::Error::QueueFull => Failure::new(EOC_RESOURCE_LIMIT, "engine.pending_tasks"),
+                error => ModelError::from(error).into(),
+            })?;
+        let canceller = accepted.canceller();
+        let mut progress = self.progress()?;
+        if matches!(progress.entry, Entry::Refused) {
+            return Err(no_thread());
+        }
+        progress.entry = Entry::Accepted(canceller.clone());
+        // A cancellation that came before the entry was set has not reached the scheduler.
+        let late = self.cancelled.load(Ordering::Acquire);
+        drop(progress);
+        if late {
+            canceller.cancel();
+        }
+        Ok(())
     }
 
     fn handle(&self) -> u64 {
@@ -108,6 +182,13 @@ impl Task {
 
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        let canceller = self.progress().ok().and_then(|p| match &p.entry {
+            Entry::Accepted(canceller) => Some(canceller.clone()),
+            _ => None,
+        });
+        if let Some(canceller) = canceller {
+            canceller.cancel();
+        }
     }
 
     pub(crate) fn cancelled(&self) -> &Arc<AtomicBool> {
@@ -142,16 +223,30 @@ impl Task {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    pub(crate) fn run(self: &Arc<Self>) {
-        let job = self.progress().ok().and_then(|mut progress| {
+    fn run(self: &Arc<Self>, job: Job) {
+        if let Ok(mut progress) = self.progress() {
             progress.started = Some(Instant::now());
-            progress.job.take()
-        });
+        }
         let outcome = contain(|| {
             self.check()?;
-            job.ok_or_else(|| Failure::internal("task.job"))?(self)
+            job(self)
         })
         .unwrap_or_else(|| Err(Failure::internal("abi.panic")));
+        self.conclude(outcome);
+    }
+
+    /// The scheduler gave up a job that never ran.
+    fn abandon(&self) {
+        if let Ok(mut progress) = self.progress()
+            && !matches!(progress.entry, Entry::Accepted(_))
+        {
+            progress.entry = Entry::Refused;
+            return;
+        }
+        self.conclude(self.check().and_then(|()| Err(no_thread())));
+    }
+
+    fn conclude(&self, outcome: Result<Outcome, Failure>) {
         if let Err(error) = self.finish(outcome) {
             eprintln!("stage=ffi_task task={} error={error:?}", self.handle());
         }
@@ -315,4 +410,76 @@ pub extern "C" fn eoc_task_release(task: eoc_task) -> eoc_status {
         task.cancel();
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::c_void;
+    use std::sync::atomic::AtomicU32;
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::engine::{eoc_engine_close, eoc_engine_create, eoc_engine_subscribe};
+
+    static FINISHED: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C-unwind" fn count(_: *mut c_void, _: *const eoc_event) -> eoc_status {
+        FINISHED.fetch_add(1, Ordering::SeqCst);
+        EOC_OK
+    }
+
+    #[test]
+    fn an_accepted_task_finishes_once_and_a_refused_one_never_shows() {
+        let options = eoc_engine_options {
+            size: size_of::<eoc_engine_options>() as u32,
+            version: EOC_STRUCT_VERSION,
+            task_threads: 1,
+            max_pending_tasks: 1,
+            max_input_bytes: 0,
+            max_tile_bytes: 0,
+        };
+        let listen = eoc_subscription_options {
+            size: size_of::<eoc_subscription_options>() as u32,
+            version: EOC_STRUCT_VERSION,
+            events: EOC_EVENT_TASK_FINISHED,
+            reserved: 0,
+            callback: Some(count),
+            release: None,
+            context: std::ptr::null_mut(),
+        };
+        let (mut handle, mut subscription) = (0, 0);
+        // SAFETY: Both options and both outputs are live locals.
+        unsafe {
+            let created = eoc_engine_create(EOC_ABI_VERSION, &options, &mut handle);
+            assert_eq!(created, EOC_OK);
+            let subscribed = eoc_engine_subscribe(handle, &listen, &mut subscription);
+            assert_eq!(subscribed, EOC_OK);
+        }
+        let engine = registry::get::<Engine>(handle).unwrap();
+        let start = |job: Job| Task::start(&engine, None, EOC_TASK_OPEN, job);
+        let unused = || -> Job { Box::new(|_| panic!("this job must not run")) };
+        let (entered, running) = mpsc::channel();
+        let (open, gate) = mpsc::channel();
+        let (_, first) = start(Box::new(move |_| {
+            entered.send(()).unwrap();
+            gate.recv().unwrap();
+            Ok(Outcome::Unchanged)
+        }))
+        .unwrap();
+        running.recv().unwrap();
+        let (_, second) = start(unused()).unwrap();
+        assert_eq!(engine.scheduler.stats().waiting_tasks, 1);
+        assert_eq!(start(unused()).err().unwrap().status, EOC_RESOURCE_LIMIT);
+        second.cancel();
+        second.wait(0).unwrap();
+        assert_eq!(second.info().unwrap().status, EOC_CANCELLED);
+        assert_eq!(first.info().unwrap().state, EOC_TASK_RUNNING);
+        open.send(()).unwrap();
+        first.wait(EOC_WAIT_FOREVER).unwrap();
+        assert_eq!(first.info().unwrap().result, EOC_RESULT_UNCHANGED);
+        assert_eq!(engine.scheduler.stats().peak, 1);
+        assert_eq!(eoc_engine_close(handle), EOC_OK);
+        assert_eq!(engine.scheduler.stats().threads, 0);
+        assert_eq!(FINISHED.load(Ordering::SeqCst), 2);
+    }
 }

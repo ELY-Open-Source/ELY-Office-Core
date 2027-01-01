@@ -9,7 +9,8 @@ use std::sync::Arc;
 use windows_sys::Win32::{
     Foundation::{
         DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-        ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+        ERROR_NOT_FOUND, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE,
+        INVALID_HANDLE_VALUE,
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, GetTokenInformation,
@@ -22,7 +23,8 @@ use windows_sys::Win32::{
         PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
     },
     System::{
-        IO::{GetOverlappedResult, OVERLAPPED},
+        Console::{STD_OUTPUT_HANDLE, SetStdHandle},
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
             GetNamedPipeInfo, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
@@ -101,6 +103,18 @@ impl Channel {
             pipe: Arc::clone(&self.pipe),
             done: event()?,
         })
+    }
+
+    /// Ends a write that the other end does not read.
+    pub(super) fn cancel(&self) -> io::Result<()> {
+        // SAFETY: The pipe handle is open, and a null state names every operation of this process on it.
+        if unsafe { CancelIoEx(self.pipe.as_raw_handle(), null()) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     /// Breaks both directions at once. Only the server end may call this.
@@ -249,6 +263,18 @@ fn server(path: &str) -> io::Result<File> {
     }
     // SAFETY: 新建的管道句柄有效且独占，无指针对齐要求，交给唯一的 File 在任意线程关闭。
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// Takes the inherited pipe out of the standard output, where a second handle would keep it open.
+pub(super) fn take_output() -> io::Result<File> {
+    let handle = io::stdout().as_raw_handle();
+    // SAFETY: The process owns its standard handle, which no longer names the pipe once it moves to the file.
+    unsafe {
+        if SetStdHandle(STD_OUTPUT_HANDLE, null_mut()) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(File::from_raw_handle(handle))
+    }
 }
 
 pub(super) fn verify_client(client: &File, parent_pid: u32) -> io::Result<()> {
