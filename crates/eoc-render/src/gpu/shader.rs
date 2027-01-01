@@ -251,17 +251,17 @@ fn within(at: vec2<i32>, size: vec2<u32>) -> bool {
 // The cases follow the order of Motion in passage.rs.
 fn passed(in: Varying, x: u32, y: u32, size: vec2<u32>) -> vec4<u32> {
     let black = vec4<u32>(0u, 0u, 0u, 255u);
-    let old = old_at(x, y);
-    let new = new_at(x, y);
+    let before = old_at(x, y);
+    let after = new_at(x, y);
     let at = vec2<i32>(vec2<u32>(x, y));
     let from_old = at + in.place.yz;
     let from_new = at + vec2<i32>(in.place.w, bitcast<i32>(in.tint.x));
     switch in.data.x {
-        case 0u: { return old; }
+        case 0u: { return before; }
         case 2u: { return black; }
-        case 3u: { return mixed(old, new, in.data.y); }
-        case 4u: { return mixed(black, old, in.data.y); }
-        case 5u: { return mixed(black, new, in.data.y); }
+        case 3u: { return mixed(before, after, in.data.y); }
+        case 4u: { return mixed(black, before, in.data.y); }
+        case 5u: { return mixed(black, after, in.data.y); }
         case 6u: {
             if within(from_new, size) {
                 return new_at(u32(from_new.x), u32(from_new.y));
@@ -273,24 +273,24 @@ fn passed(in: Varying, x: u32, y: u32, size: vec2<u32>) -> vec4<u32> {
         }
         case 7u: {
             if within(from_new, size) {
-                return stacked(new_at(u32(from_new.x), u32(from_new.y)), old);
+                return stacked(new_at(u32(from_new.x), u32(from_new.y)), before);
             }
-            return old;
+            return before;
         }
         case 8u: {
             if within(from_old, size) {
-                return stacked(old_at(u32(from_old.x), u32(from_old.y)), new);
+                return stacked(old_at(u32(from_old.x), u32(from_old.y)), after);
             }
-            return new;
+            return after;
         }
         case 9u: {
             let order = ordered(in, vec2<u32>(x, y), size);
             let sweep = in.data.y;
             let edge = in.data.z;
             let reached = min(sweep - min(sweep, order), edge);
-            return mixed(old, new, smoothed(reached * 4096u / edge));
+            return mixed(before, after, smoothed(reached * 4096u / edge));
         }
-        default: { return new; }
+        default: { return after; }
     }
 }
 
@@ -304,3 +304,21 @@ fn passage(in: Varying) -> @location(0) vec4<f32> {
     return vec4<f32>(color) / 255.0;
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga::front::wgsl;
+    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    /// Machines without a graphics card skip every other test that compiles the shader.
+    #[test]
+    fn the_shader_is_valid_without_a_graphics_card() {
+        let source = super::SOURCE;
+        let module =
+            wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+        if let Err(error) = validator.validate(&module) {
+            panic!("{}", error.emit_to_string(source));
+        }
+    }
+}
