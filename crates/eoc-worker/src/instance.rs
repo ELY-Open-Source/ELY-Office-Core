@@ -6,7 +6,8 @@ use std::num::NonZeroUsize;
 
 use custody::Kept;
 pub use custody::{
-    Custody, FileOpened, KeepError, KeptEvent, LostBranch, Recovered, Restored, Saved, Settlement,
+    Clocks, Custody, FileOpened, KeepError, KeptEvent, LostBranch, Recovered, Restored, Saved,
+    Settlement,
 };
 use eoc::recovery::{BranchId, Listed};
 
@@ -212,6 +213,7 @@ pub struct Instance<'a> {
     pending: VecDeque<SessionKey>,
     restoring: Option<Restoring>,
     affected: Vec<Affected>,
+    events: Vec<(SessionKey, KeptEvent)>,
     custody: Option<Custody>,
     slots: Option<NonZeroUsize>,
     /// The branches found after the last loss, which every document compares itself with.
@@ -232,6 +234,7 @@ impl<'a> Instance<'a> {
             pending: VecDeque::new(),
             restoring: None,
             affected: Vec::new(),
+            events: Vec::new(),
             custody: None,
             slots: None,
             listed: None,
@@ -507,6 +510,7 @@ impl<'a> Instance<'a> {
         if self.pending.is_empty() {
             return Ok(None);
         }
+        self.finish_saves();
         // A document whose commit has not reported yet waits, and the others go first.
         let next = self.pending.iter().position(|key| {
             let kept = self.sessions.get(key).and_then(|r| r.kept.as_ref());
@@ -686,6 +690,7 @@ impl<'a> Instance<'a> {
     }
 
     pub fn shutdown(mut self) -> Result<(), Error> {
+        self.finish_saves();
         if let Some(worker) = self.worker.take() {
             worker.shutdown()?;
         }

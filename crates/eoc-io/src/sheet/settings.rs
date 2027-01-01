@@ -4,7 +4,7 @@ use roxmltree::Node;
 use super::{child, constraints::flag, root};
 use crate::opc::{Opc, picture::set_attribute};
 use crate::xml::{self, Edits};
-use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
+use crate::{Error, MAX_PACKAGE_BYTES, Parts, Result};
 
 fn unsigned(node: Node<'_, '_>, name: &str) -> Result<Option<u32>> {
     xml::unqualified(node, name)
@@ -228,7 +228,7 @@ pub(super) fn write_cache(
     let path = book.main.to_owned();
     parts
         .entries()
-        .try_fold(MAX_EXPANDED_BYTES, |remaining, entry| {
+        .try_fold(MAX_PACKAGE_BYTES, |remaining, entry| {
             let size = if entry.name == path {
                 updated.len()
             } else {

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use eoc::FileFormat;
 use eoc::model::tasks::{self, blocking};
 
+use eoc::Credential;
+
 use crate::codec::{Body, Cause, Fields, decode_cause};
 use crate::frames::CLOSE_VIEW;
 use crate::launch::{Child, Lifeline};
@@ -23,6 +25,8 @@ use crate::{
     Handshake, Inputs, MAX_ATOM_BYTES, MAX_ATOMS, MAX_RESOURCE_BYTES, PlaybackState, Quota,
     SessionSnapshot, Start, Subject, Surface, ViewRequest, launch, typed,
 };
+
+const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 /// Waits of `TIMEOUT` that work on a whole document may take, with a sign of life in between.
 /// One more than the longest task time, so that the worker reports its own limit first.
@@ -134,6 +138,12 @@ pub struct Timings {
 struct Sent {
     serial: u64,
     frame: Frame,
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        self.frame.scrub();
+    }
 }
 
 /// The host's side of one write numbering.
@@ -353,7 +363,7 @@ impl Worker {
         writes.unreceived.clear();
         for (_, sent) in writes.sent.split_off(&accepted.saturating_add(1)) {
             self.link.take_answer(sent.frame.lane())?;
-            writes.unreceived.insert(sent.serial, sent.frame);
+            writes.unreceived.insert(sent.serial, sent.frame.clone());
         }
         writes.issued = accepted;
         if writes.confirmed != 0 {
@@ -967,7 +977,27 @@ impl Worker {
         session: SessionHandle,
         source: &ResourceRef,
     ) -> Result<DocumentHandle, Failure> {
-        let payload = source.encode(Body::default()).finish();
+        self.open_shared(session, source, None)
+    }
+
+    /// As `open_document`, for an encrypted package.
+    pub fn open_protected_document(
+        &mut self,
+        session: SessionHandle,
+        source: &ResourceRef,
+        credential: &Credential,
+    ) -> Result<DocumentHandle, Failure> {
+        self.open_shared(session, source, Some(credential))
+    }
+
+    fn open_shared(
+        &mut self,
+        session: SessionHandle,
+        source: &ResourceRef,
+        credential: Option<&Credential>,
+    ) -> Result<DocumentHandle, Failure> {
+        let payload = source.encode(Body::default());
+        let payload = with_credential(payload, credential)?;
         let frame = self.frame(Op::OpenResource, self.authorize(session)?, 0, payload);
         let reply = self
             .write(frame)
@@ -1251,6 +1281,85 @@ enum Known {
     Pending,
     Finished(Frame),
     Expired,
+}
+
+/// The answer to a download request that another thread waits for.
+pub(super) struct Awaited {
+    link: Arc<Link>,
+    generation: u128,
+    op: Op,
+    lane: Lane,
+    document: u64,
+    revision: u64,
+}
+
+impl Worker {
+    /// Sends a download request and returns at once.
+    pub(super) fn request_download(
+        &mut self,
+        op: Op,
+        (token, document): (u128, u64),
+        payload: Vec<u8>,
+        revision: u64,
+    ) -> Result<Awaited, Error> {
+        self.connected(op)?;
+        let frame = self.frame(op, token, document, payload);
+        let lane = self.query(frame, Bulk::Download)?;
+        Ok(Awaited {
+            link: self.link.share(),
+            generation: self.generation,
+            op,
+            lane,
+            document,
+            revision,
+        })
+    }
+}
+
+impl Awaited {
+    pub(super) fn read(self) -> Result<Vec<u8>, Failure> {
+        background(|| {
+            let mut rounds = LENGTHY_ROUNDS;
+            let reply = loop {
+                rounds -= 1;
+                match self.link.wait(self.lane) {
+                    Err(Error::Timeout) if rounds > 0 => {}
+                    reply => break reply?,
+                }
+            };
+            if (reply.op, reply.session, reply.document)
+                != (self.op, self.lane.session, self.document)
+            {
+                return Err(Error::Corrupt.into());
+            }
+            let reply = refuse(reply)
+                .map_err(|refusal| locate(refusal, Some(self.document), Some(self.revision)))?;
+            let mut fields = Fields(&reply.payload);
+            if fields.u64()? != self.revision {
+                return Err(Error::Corrupt.into());
+            }
+            let key = (self.lane.session, self.lane.request);
+            let transfer = Transfer::new(self.link, self.generation, key, fields.u64()?)?;
+            Ok(transfer.read_to_end()?)
+        })
+    }
+}
+
+/// A credential is the rest of the body it is sent in.
+pub(super) fn with_credential(
+    body: Body,
+    credential: Option<&Credential>,
+) -> Result<Vec<u8>, Error> {
+    let given = credential.map_or(&[][..], Credential::as_bytes);
+    if given.len() > MAX_CREDENTIAL_BYTES {
+        return Err(Error::InvalidPassword);
+    }
+    let body = body.finish();
+    // Room for the number of a lent file, since growing would leave a copy of the credential behind.
+    let mut payload = Vec::with_capacity(body.len() + given.len() + 8);
+    payload.extend_from_slice(&body);
+    payload.extend_from_slice(given);
+    Ok(payload)
 }
 
 pub(super) fn refuse(reply: Frame) -> Result<Frame, Refusal> {

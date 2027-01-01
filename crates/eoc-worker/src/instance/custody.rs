@@ -11,19 +11,21 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use eoc::desk::{Answer, Question, Request, Update};
-use eoc::model::memory::{Ledger, Priority};
+use eoc::model::memory::Priority;
+use eoc::model::tasks::{Queue, Scheduler, Task, TaskError, TaskSpec, available_compute};
 use eoc::model::{ContentId, DocumentId, ModelError, Version};
 use eoc::recovery::{
-    self, BranchId, BranchState, Evidence, Fault, Finding, Hooks, Limits, Origin, PointRef,
-    Recovery, RecoveryLog, Schedule, Store, Verdict,
+    self, BranchId, BranchState, Evidence, Fault, Finding, Hooks, Limits, Listed, Origin, PointRef,
+    Recovery, RecoveryLog, RecoverySecret, Schedule, Store, Verdict,
 };
 use eoc::storage::{
     CommitError, ConflictReason, Lookup, OperationId, Purpose, Receipt, Resolution, SaveError,
     Storage, Target, TargetError, Write,
 };
 use eoc::{
-    Access, Autosave, AutosaveAction, AutosaveError, AutosaveTask, FileError, FilePhase, FileState,
-    FileTarget, Fingerprint, RecoveryOutcome, SaveOutcome,
+    Access, Autosave, AutosaveAction, AutosaveError, AutosaveTask, Credential, FileError,
+    FilePhase, FileState, FileTarget, Fingerprint, RecoveryOutcome, Request as DueRequest,
+    RequestId, SaveOutcome,
 };
 
 use super::{Binding, Instance, Interruption, Record, SessionKey};
@@ -31,12 +33,16 @@ use crate::client::background;
 use crate::persist::Stored;
 use crate::{
     DocumentApp, DocumentHandle, DocumentState, Error, ErrorCode, Failure, FileStatus, IdlePool,
-    SessionHandle, Worker,
+    PlayCommand, PlaybackState, Resumed, SessionHandle, Worker,
 };
 
 /// How long recovery waits for a commit that is still running before it asks the host to retry.
 const SETTLE_TIME: Duration = Duration::from_secs(10);
 const SETTLE_STEP: Duration = Duration::from_millis(20);
+
+/// Section 9.2 allows two seconds from the time a point is due until it is durable.
+const POINT_TIME: Duration = Duration::from_secs(2);
+const WORK_POLL_MS: u64 = 50;
 
 static NEVER: AtomicBool = AtomicBool::new(false);
 
@@ -96,14 +102,28 @@ impl From<KeepError> for Error {
                 ErrorCode::Unsupported => Self::Unsupported,
                 ErrorCode::ResourceLimit => Self::ResourceLimit,
                 ErrorCode::PasswordRequired => Self::PasswordRequired,
+                ErrorCode::InvalidPassword => Self::InvalidPassword,
                 ErrorCode::ProtectionUnavailable => Self::ProtectionUnavailable,
                 ErrorCode::CommitUnknown => Self::CommitUnknown,
                 ErrorCode::IoError => Self::Io(io::ErrorKind::Other.into()),
                 ErrorCode::InvalidHandle => Self::InvalidHandle,
                 ErrorCode::Corrupt => Self::Corrupt,
-                _ => Self::InternalError,
+                ErrorCode::ReadOnly => Self::ReadOnly,
+                ErrorCode::StaleRevision => Self::StaleRevision,
+                ErrorCode::Conflict => Self::Conflict,
+                ErrorCode::CalculationFailed => Self::CalculationFailed,
+                ErrorCode::LossySave => Self::LossySave,
+                ErrorCode::Cancelled => Self::Cancelled,
+                ErrorCode::DeviceLost => Self::DeviceLost,
+                ErrorCode::VersionMismatch | ErrorCode::InternalError => Self::InternalError,
             },
             KeepError::Recovery(recovery::Error::Unavailable(_)) => Self::ProtectionUnavailable,
+            KeepError::Recovery(recovery::Error::File(FileError::CredentialRequired)) => {
+                Self::PasswordRequired
+            }
+            KeepError::Recovery(recovery::Error::File(FileError::InvalidCredential)) => {
+                Self::InvalidPassword
+            }
             KeepError::Recovery(recovery::Error::InUse | recovery::Error::Unsaved { .. })
             | KeepError::Unsettled(_) => Self::Conflict,
             KeepError::Recovery(recovery::Error::Fault(_) | recovery::Error::NothingToRecover) => {
@@ -125,7 +145,16 @@ pub struct Custody {
     pub storage: Arc<Storage>,
     pub store: Store,
     pub limits: Limits,
-    pub ledger: Ledger,
+    /// Writes points and automatic saves, within the limits of the whole host.
+    pub scheduler: Scheduler,
+}
+
+/// The host's clocks, which its background work reads as well.
+#[derive(Clone)]
+pub struct Clocks {
+    pub monotonic_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
+    /// Milliseconds since the Unix epoch.
+    pub wall_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
 }
 
 impl Custody {
@@ -135,7 +164,9 @@ impl Custody {
             storage: Arc::new(Storage::open(records)?),
             store: Store::open(points)?,
             limits,
-            ledger: Ledger::default(),
+            scheduler: Scheduler::new(
+                available_compute().map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?,
+            ),
         })
     }
 }
@@ -191,6 +222,8 @@ pub struct Recovered {
     pub last_revision: Option<u64>,
     /// The revision now shown, in the numbers of the lost process.
     pub held_revision: u64,
+    /// `None` when the document was read from its file again.
+    pub resumed: Option<Resumed>,
 }
 
 #[derive(Debug)]
@@ -223,7 +256,9 @@ pub(super) struct Kept {
     id: DocumentId,
     app: DocumentApp,
     file: Option<OwnFile>,
-    log: RecoveryLog,
+    /// Set for an encrypted document. Its recovery points are sealed with it.
+    credential: Option<Arc<Credential>>,
+    log: Arc<RecoveryLog>,
     schedule: Autosave,
     status: FileStatus,
     saving: Option<Saving>,
@@ -235,6 +270,22 @@ pub(super) struct Kept {
     opened_at: u64,
     /// Whether its own branch has a point. Until then a recovered copy lives in its parent.
     pointed: bool,
+    point: Option<PointJob>,
+    save: Option<SaveJob>,
+}
+
+struct PointJob {
+    request: DueRequest,
+    capture: u64,
+    /// Whether the content was sent as a change of an earlier point.
+    change: bool,
+    task: Task<Option<recovery::Written>, KeepError>,
+}
+
+struct SaveJob {
+    request: RequestId,
+    operation: OperationId,
+    task: Task<Result<Receipt, CommitError>, ()>,
 }
 
 fn version(document: DocumentId, status: &FileStatus) -> Version {
@@ -252,6 +303,7 @@ impl Kept {
         app: DocumentApp,
         file: Option<OwnFile>,
         parent: Option<PointRef>,
+        credential: Option<Arc<Credential>>,
         status: FileStatus,
         now_ms: u64,
     ) -> Result<Self, KeepError> {
@@ -260,20 +312,25 @@ impl Kept {
             path: file.path.clone(),
             fingerprint: file.target.fingerprint,
         });
+        let secret = credential.as_ref().map_or_else(RecoverySecret::none, |c| {
+            RecoverySecret::of_host(c.as_bytes())
+        });
         let log = RecoveryLog::for_worker(
             &custody.store,
             (id, app),
             (origin, parent),
             custody.limits,
-            custody.ledger.scope(Priority::Essential),
+            secret,
+            custody.scheduler.ledger().scope(Priority::Essential),
         )?;
         let state = state(id, &status, file.as_ref(), None, false);
         Ok(Self {
             id,
             app,
-            log,
+            log: Arc::new(log),
             schedule: Autosave::new(&state, now_ms),
             file,
+            credential,
             status,
             saving: None,
             conflict: false,
@@ -282,6 +339,8 @@ impl Kept {
             recovered: None,
             opened_at: status.revision,
             pointed: false,
+            point: None,
+            save: None,
         })
     }
 
@@ -359,10 +418,30 @@ struct Lost {
     branch: BranchId,
     app: DocumentApp,
     file: Option<PathBuf>,
+    credential: Option<Arc<Credential>>,
     /// `None` when the host itself was lost.
     last_revision: Option<u64>,
     saved_revision: u64,
     now_ms: u64,
+}
+
+impl Lost {
+    /// `None` for a branch that is not this application's to take over.
+    fn of(entry: &Listed, app: DocumentApp, now_ms: u64) -> Option<Result<Self, KeepError>> {
+        match &entry.state {
+            BranchState::Waiting(branch) if branch.app == app => Some(Ok(Self {
+                branch: entry.id,
+                app,
+                file: entry.target.clone(),
+                credential: None,
+                last_revision: None,
+                saved_revision: 0,
+                now_ms,
+            })),
+            BranchState::Faulty(fault) => Some(Err(recovery::Error::Fault(*fault).into())),
+            _ => None,
+        }
+    }
 }
 
 impl Record {
@@ -410,14 +489,39 @@ impl<'a> Instance<'a> {
 
     /// Open a file for editing, or find the document that has it open under any of its names.
     pub fn open_file(&mut self, path: &Path, now_ms: u64) -> Result<FileOpened, KeepError> {
+        self.open_owned(path, None, now_ms)
+    }
+
+    /// As `open_file`, for an encrypted file. The credential stays in memory until it is closed.
+    pub fn open_protected_file(
+        &mut self,
+        path: &Path,
+        credential: Credential,
+        now_ms: u64,
+    ) -> Result<FileOpened, KeepError> {
+        self.open_owned(path, Some(Arc::new(credential)), now_ms)
+    }
+
+    fn open_owned(
+        &mut self,
+        path: &Path,
+        credential: Option<Arc<Credential>>,
+        now_ms: u64,
+    ) -> Result<FileOpened, KeepError> {
         self.detect_exit()?;
         let file = OwnFile::pin(path)?;
         if let Some(key) = self.owner(&file.target) {
+            if let Some(held) = &self.keeping(key)?.credential {
+                let given = credential.ok_or(Error::PasswordRequired)?;
+                if given.as_bytes() != held.as_bytes() {
+                    return Err(Error::InvalidPassword.into());
+                }
+            }
             return Ok(FileOpened::Existing(key));
         }
-        let own = file.clone();
-        let open = |worker: &mut Worker, session| own.lend(worker, session);
-        self.open_kept(open, Some(file), now_ms)
+        let own = (file.clone(), credential.clone());
+        let open = |worker: &mut Worker, session| own.0.lend(worker, session, own.1.as_deref());
+        self.open_kept(open, Some(file), credential, now_ms)
             .map(FileOpened::New)
     }
 
@@ -425,13 +529,14 @@ impl<'a> Instance<'a> {
     pub fn open_untitled(&mut self, data: &[u8], now_ms: u64) -> Result<SessionKey, KeepError> {
         self.detect_exit()?;
         let open = |worker: &mut Worker, session| Ok(worker.open_data(session, data)?);
-        self.open_kept(open, None, now_ms)
+        self.open_kept(open, None, None, now_ms)
     }
 
     fn open_kept(
         &mut self,
         open: impl FnOnce(&mut Worker, SessionHandle) -> Result<DocumentHandle, KeepError>,
         file: Option<OwnFile>,
+        credential: Option<Arc<Credential>>,
         now_ms: u64,
     ) -> Result<SessionKey, KeepError> {
         let custody = self.custody()?;
@@ -442,7 +547,7 @@ impl<'a> Instance<'a> {
         let ready = worker
             .file_status(binding.session, binding.document)
             .map_err(KeepError::from)
-            .and_then(|status| Kept::new(&custody, app, file, None, status, now_ms));
+            .and_then(|status| Kept::new(&custody, app, file, None, credential, status, now_ms));
         let kept = match ready {
             Ok(kept) => kept,
             Err(error) => {
@@ -536,6 +641,20 @@ impl<'a> Instance<'a> {
         })
     }
 
+    /// Run one step of a show of a kept document. See `Worker::play`.
+    pub fn play(
+        &mut self,
+        key: SessionKey,
+        revision: u64,
+        now_ms: u64,
+        command: PlayCommand,
+    ) -> Result<PlaybackState, KeepError> {
+        self.with_worker(key, |worker, binding, _| {
+            let (session, document) = (binding.session, binding.document);
+            Ok(worker.play(session, document, revision, now_ms, command)?)
+        })
+    }
+
     /// The last revision of a kept document that its worker confirmed.
     pub fn revision(&self, key: SessionKey) -> Result<u64, KeepError> {
         let record = self.record(key)?;
@@ -559,8 +678,21 @@ impl<'a> Instance<'a> {
         &mut self,
         key: SessionKey,
         purpose: Purpose,
-        target: Target,
+        mut target: Target,
     ) -> Result<Option<Write>, KeepError> {
+        if purpose.owns_target() {
+            let own = |file: &OwnFile| file.target;
+            let before = self.keeping(key)?.file.as_ref().map(own);
+            self.collect_save(key, true, None)?;
+            // An automatic save may just have replaced the file that the caller pinned.
+            if let Some(file) = &self.keeping(key)?.file
+                && purpose == Purpose::Save
+                && target.pinned() == before
+                && before != Some(file.target)
+            {
+                target = Target::existing(&file.path)?;
+            }
+        }
         let status = self.refresh(key)?;
         let pinned = target.pinned();
         let owner = pinned.as_ref().and_then(|target| self.owner(target));
@@ -659,6 +791,7 @@ impl<'a> Instance<'a> {
     /// Ask the commit record about a save without a known result. Nothing is written again.
     pub fn settle(&mut self, key: SessionKey) -> Result<Settlement, KeepError> {
         self.detect_exit()?;
+        self.collect_save(key, false, None)?;
         let storage = self.custody()?.storage;
         let kept = self.keeping(key)?;
         let Some(saving) = &kept.saving else {
@@ -773,57 +906,7 @@ impl<'a> Instance<'a> {
         let operation = write.operation();
         let result = storage.commit(write, &NEVER);
         let saved = self.finish_save(key, operation, &result)?;
-        match result {
-            Err(CommitError::Conflict(conflict)) => {
-                Err(SaveError::Conflict(conflict.reason).into())
-            }
-            Err(CommitError::Io { kind, .. }) => Err(KeepError::Io(kind)),
-            Err(CommitError::Unsettled { operation, .. }) => Err(KeepError::Unsettled(operation)),
-            _ => Ok(saved),
-        }
-    }
-
-    /// Write one recovery point of the current revision. `None` when the file already holds it.
-    pub fn write_point(
-        &mut self,
-        key: SessionKey,
-        schedule: Schedule,
-        hooks: Hooks<'_>,
-    ) -> Result<Option<recovery::Written>, KeepError> {
-        let status = self.refresh(key)?;
-        let written = self.with_worker(key, |worker, binding, kept| {
-            let number = kept.captures + 1;
-            let request = (status.revision, number);
-            let (session, document) = (binding.session, binding.document);
-            kept.captures = number;
-            let mut write = |stored| -> Result<_, KeepError> {
-                let Some(data) = worker.capture(session, document, request, stored)? else {
-                    return Ok(None);
-                };
-                let capture = kept.log.receive(&data)?;
-                drop(data);
-                Ok(Some(kept.log.write(&capture, schedule, hooks, &NEVER)?))
-            };
-            let written = match write(kept.stored) {
-                // Stored blocks are gone, so this point has to bring everything again.
-                Err(KeepError::Recovery(recovery::Error::Fault(Fault::Missing)))
-                    if kept.stored.take().is_some() =>
-                {
-                    write(None)?
-                }
-                other => other?,
-            };
-            if let Some(written) = &written {
-                kept.stored = Some(Stored {
-                    capture: number,
-                    sequence: written.point.sequence,
-                });
-                kept.pointed = true;
-            }
-            Ok(written)
-        })?;
-        self.completed(key);
-        Ok(written)
+        conclude(saved, result)
     }
 
     /// Only losses that follow each other isolate a document, so finished work starts afresh.
@@ -835,75 +918,83 @@ impl<'a> Instance<'a> {
         }
     }
 
-    /// Do the work that is due for every open document. Trouble with one does not stop the others.
-    pub fn poll(&mut self, hooks: Hooks<'_>) -> Result<Vec<(SessionKey, KeptEvent)>, Error> {
+    /// Start the work that is due for every open document and report what has finished since.
+    ///
+    /// This asks the worker for short answers only. Points and automatic saves are written by tasks,
+    /// and trouble with one document does not stop the others.
+    pub fn poll(&mut self, clocks: &Clocks) -> Result<Vec<(SessionKey, KeptEvent)>, Error> {
         self.detect_exit()?;
-        let keys: Vec<_> = self
-            .sessions
-            .iter()
-            .filter(|(_, record)| record.kept.is_some() && record.binding.is_some())
+        let keys: Vec<_> = (self.sessions.iter())
+            .filter(|(_, record)| record.kept.is_some())
             .map(|(&key, _)| key)
             .collect();
-        let mut events = Vec::new();
         for key in keys {
-            if self.worker.is_none() {
-                break;
-            }
-            if let Err(error) = self.poll_one(key, hooks, &mut events) {
+            let polled = self
+                .collect(key, false, Some(clocks))
+                .and_then(|()| self.poll_one(key, clocks));
+            if let Err(error) = polled {
                 eprintln!("stage=custody_poll session={} error={error:?}", key.number);
-                events.push((key, KeptEvent::Failed(error)));
+                self.events.push((key, KeptEvent::Failed(error)));
             }
         }
-        Ok(events)
+        Ok(std::mem::take(&mut self.events))
     }
 
-    fn poll_one(
+    /// Wait for all running points and saves and report how they ended.
+    pub fn finish_work(
         &mut self,
-        key: SessionKey,
-        hooks: Hooks<'_>,
-        events: &mut Vec<(SessionKey, KeptEvent)>,
-    ) -> Result<(), KeepError> {
+        clocks: &Clocks,
+    ) -> Result<Vec<(SessionKey, KeptEvent)>, KeepError> {
+        let keys: Vec<_> = self.sessions.keys().copied().collect();
+        for key in keys {
+            while self.is_working(key) {
+                self.collect(key, true, Some(clocks))?;
+            }
+        }
+        Ok(std::mem::take(&mut self.events))
+    }
+
+    fn is_working(&self, key: SessionKey) -> bool {
+        let kept = self.sessions.get(&key).and_then(|r| r.kept.as_ref());
+        kept.is_some_and(|kept| kept.point.is_some() || kept.save.is_some())
+    }
+
+    /// A commit always ends with a result, so nothing that depends on it goes on before.
+    pub(super) fn finish_saves(&mut self) {
+        let keys: Vec<_> = self.sessions.keys().copied().collect();
+        for key in keys {
+            if let Err(error) = self.collect_save(key, true, None) {
+                eprintln!("stage=finish_save session={} error={error:?}", key.number);
+            }
+        }
+    }
+
+    fn poll_one(&mut self, key: SessionKey, clocks: &Clocks) -> Result<(), KeepError> {
+        if self.record(key)?.binding.is_none() {
+            return Ok(());
+        }
         self.refresh(key)?;
-        let now = (hooks.monotonic_ms)();
+        let now = (clocks.monotonic_ms)();
         let kept = self.keeping(key)?;
         let state = kept.state();
         for action in kept.schedule.poll(&state, now)? {
             match action {
                 AutosaveAction::Start(request) if request.task == AutosaveTask::Recovery => {
-                    let running = self.keeping(key)?.schedule.status().recovery;
-                    let running = running.ok_or(AutosaveError::UnknownRequest)?;
-                    let result = self.write_point(key, Schedule::of(&running), hooks);
-                    let outcome = match &result {
-                        Ok(Some(_)) => RecoveryOutcome::Written,
-                        // A save took this content in, which the next poll sees.
-                        Ok(None) => RecoveryOutcome::Cancelled,
-                        Err(KeepError::Recovery(error)) => error.into(),
-                        Err(error) => RecoveryOutcome::Failed(file_error(error)),
-                    };
-                    let end = (hooks.monotonic_ms)();
-                    let schedule = &mut self.keeping(key)?.schedule;
-                    schedule.finish_recovery(request.id, outcome, end)?;
-                    if let Some(event) = result.transpose() {
-                        events.push((key, KeptEvent::Point(event)));
+                    if let Err(error) = self.start_point(key, request, clocks) {
+                        self.end_point(key, request.id, Err(error), now)?;
                     }
                 }
-                AutosaveAction::Start(request) => {
-                    let result = self.save(key);
-                    let kept = self.keeping(key)?;
-                    let outcome = match (&result, &kept.file) {
-                        (Ok(_), Some(file)) => SaveOutcome::Committed(file.target),
-                        (Err(KeepError::Unsettled(_)), _) => SaveOutcome::Unknown,
-                        (Err(KeepError::Save(error)), _) => error.into(),
-                        (Err(error), _) => SaveOutcome::Failed(file_error(error).into()),
-                        (Ok(_), None) => SaveOutcome::Cancelled,
-                    };
-                    let end = (hooks.monotonic_ms)();
-                    kept.schedule.finish_save(request.id, outcome, end)?;
-                    events.push((key, KeptEvent::Save(result)));
-                }
-                // Work runs to its end inside this call, so nothing is left to cancel.
+                AutosaveAction::Start(request) => match self.start_save(key, request.id) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let saved = self.saved(key);
+                        self.end_save(key, request.id, saved, now)?;
+                    }
+                    Err(error) => self.end_save(key, request.id, Err(error), now)?,
+                },
+                // A commit cannot be recalled, and its result decides what happens next.
                 AutosaveAction::Cancel(_) => {}
-                AutosaveAction::Escalate { since, .. } => events.push((
+                AutosaveAction::Escalate { since, .. } => self.events.push((
                     key,
                     KeptEvent::Overdue {
                         since_ms: since.at_ms,
@@ -915,12 +1006,215 @@ impl<'a> Instance<'a> {
         Ok(())
     }
 
-    /// When `poll` next has work if nothing is edited before.
+    fn start_point(
+        &mut self,
+        key: SessionKey,
+        request: DueRequest,
+        clocks: &Clocks,
+    ) -> Result<(), KeepError> {
+        let scheduler = self.custody()?.scheduler;
+        let clocks = clocks.clone();
+        self.with_worker(key, |worker, binding, kept| {
+            let capture = kept.captures + 1;
+            kept.captures = capture;
+            let revision = kept.status.revision;
+            let (session, document) = (binding.session, binding.document);
+            let answer =
+                worker.request_capture(session, document, (revision, capture), kept.stored)?;
+            let running = kept.schedule.status().recovery;
+            let schedule = Schedule::of(&running.ok_or(AutosaveError::UnknownRequest)?);
+            let log = Arc::clone(&kept.log);
+            // The point has to be there whatever happens to the document or to this handle.
+            let spec = TaskSpec::new(Queue::Standard)
+                .document(kept.id)
+                .deadline(Instant::now() + POINT_TIME)
+                .detached();
+            let task = scheduler.submit(spec, &[], move |context| {
+                let data = answer.read().map_err(KeepError::from)?;
+                if data.is_empty() {
+                    return Ok(None);
+                }
+                let capture = log.receive(data).map_err(KeepError::from)?;
+                let hooks = Hooks {
+                    monotonic_ms: &*clocks.monotonic_ms,
+                    wall_ms: &*clocks.wall_ms,
+                    progress: &|done| context.progress(done.written, Some(done.total)),
+                };
+                let written = log.write(&capture, schedule, hooks, context.cancel_flag());
+                Ok(Some(written.map_err(KeepError::from)?))
+            });
+            kept.point = Some(PointJob {
+                request,
+                capture,
+                change: kept.stored.is_some(),
+                task: task.map_err(|_| Error::ResourceLimit)?,
+            });
+            Ok(())
+        })
+    }
+
+    /// False when the file is current already.
+    fn start_save(&mut self, key: SessionKey, request: RequestId) -> Result<bool, KeepError> {
+        let Custody {
+            storage, scheduler, ..
+        } = self.custody()?;
+        let path = self.file_path(key)?.map(Path::to_path_buf);
+        let path = path.ok_or(SaveError::File(FileError::NeedsNewFile))?;
+        let target = Target::existing(&path)?;
+        let Some(write) = self.prepare_save(key, Purpose::Save, target)? else {
+            return Ok(false);
+        };
+        let operation = write.operation();
+        let kept = self.keeping(key)?;
+        let spec = TaskSpec::new(Queue::Standard).document(kept.id).detached();
+        let task = scheduler.submit(spec, &[], move |context| {
+            Ok(storage.commit(write, context.cancel_flag()))
+        });
+        let Ok(task) = task else {
+            // Nothing was handed over, so this commit has never begun.
+            self.finish_save(key, operation, &Err(CommitError::Cancelled))?;
+            return Err(Error::ResourceLimit.into());
+        };
+        kept.save = Some(SaveJob {
+            request,
+            operation,
+            task,
+        });
+        Ok(true)
+    }
+
+    /// Take in the work of one document that has ended, or wait for it.
+    fn collect(
+        &mut self,
+        key: SessionKey,
+        wait: bool,
+        clocks: Option<&Clocks>,
+    ) -> Result<(), KeepError> {
+        let kept = self.keeping(key)?;
+        let ended = |job: &mut PointJob| wait || job.task.status().state.is_final();
+        if let Some(job) = kept.point.take_if(ended) {
+            let result = job.task.wait().map_err(|error| match error {
+                TaskError::Failed(error) => error,
+                TaskError::Cancelled => recovery::Error::Cancelled.into(),
+                error => {
+                    eprintln!("stage=recovery_task error={error:?}");
+                    Error::InternalError.into()
+                }
+            });
+            if let Ok(Some(written)) = &result {
+                kept.pointed = true;
+                kept.stored = Some(Stored {
+                    capture: job.capture,
+                    sequence: written.point.sequence,
+                });
+            }
+            let missing = matches!(
+                result,
+                Err(KeepError::Recovery(recovery::Error::Fault(Fault::Missing)))
+            );
+            if missing {
+                kept.stored = None;
+            }
+            let mut result = result;
+            if missing
+                && job.change
+                && let Some(clocks) = clocks
+            {
+                // Stored blocks are gone, so this point has to bring everything again.
+                match self.start_point(key, job.request, clocks) {
+                    Ok(()) => return self.collect_save(key, wait, Some(clocks)),
+                    Err(error) => result = Err(error),
+                }
+            }
+            let now = clocks.map(|clocks| (clocks.monotonic_ms)());
+            let now = now.unwrap_or(self.keeping(key)?.schedule.now_ms());
+            self.end_point(key, job.request.id, result, now)?;
+        }
+        self.collect_save(key, wait, clocks)
+    }
+
+    fn collect_save(
+        &mut self,
+        key: SessionKey,
+        wait: bool,
+        clocks: Option<&Clocks>,
+    ) -> Result<(), KeepError> {
+        let Some(kept) = self.sessions.get_mut(&key).and_then(|r| r.kept.as_mut()) else {
+            return Ok(());
+        };
+        let ended = |job: &mut SaveJob| wait || job.task.status().state.is_final();
+        let Some(job) = kept.save.take_if(ended) else {
+            return Ok(());
+        };
+        // A task that broke off may still have committed. The record knows.
+        let result = job.task.wait().unwrap_or(Err(CommitError::InternalError));
+        let now = clocks.map(|clocks| (clocks.monotonic_ms)());
+        let now = now.unwrap_or(kept.schedule.now_ms());
+        let saved = self
+            .finish_save(key, job.operation, &result)
+            .and_then(|saved| conclude(saved, result));
+        self.end_save(key, job.request, saved, now)
+    }
+
+    fn end_point(
+        &mut self,
+        key: SessionKey,
+        request: RequestId,
+        result: Result<Option<recovery::Written>, KeepError>,
+        now_ms: u64,
+    ) -> Result<(), KeepError> {
+        let outcome = match &result {
+            Ok(Some(_)) => RecoveryOutcome::Written,
+            // A save took this content in, which the next poll sees.
+            Ok(None) => RecoveryOutcome::Cancelled,
+            Err(KeepError::Recovery(error)) => error.into(),
+            Err(KeepError::Refused(failure))
+                if failure.code == ErrorCode::ProtectionUnavailable =>
+            {
+                RecoveryOutcome::Unavailable
+            }
+            Err(error) => RecoveryOutcome::Failed(file_error(error)),
+        };
+        if result.is_ok() {
+            self.completed(key);
+        }
+        if let Some(event) = result.transpose() {
+            self.events.push((key, KeptEvent::Point(event)));
+        }
+        let schedule = &mut self.keeping(key)?.schedule;
+        Ok(schedule.finish_recovery(request, outcome, now_ms)?)
+    }
+
+    fn end_save(
+        &mut self,
+        key: SessionKey,
+        request: RequestId,
+        result: Result<Saved, KeepError>,
+        now_ms: u64,
+    ) -> Result<(), KeepError> {
+        let kept = self.keeping(key)?;
+        let outcome = match (&result, &kept.file) {
+            (Ok(_), Some(file)) => SaveOutcome::Committed(file.target),
+            (Err(KeepError::Unsettled(_)), _) => SaveOutcome::Unknown,
+            (Err(KeepError::Save(error)), _) => error.into(),
+            (Err(error), _) => SaveOutcome::Failed(file_error(error).into()),
+            (Ok(_), None) => SaveOutcome::Cancelled,
+        };
+        let finished = kept.schedule.finish_save(request, outcome, now_ms);
+        self.events.push((key, KeptEvent::Save(result)));
+        Ok(finished?)
+    }
+
+    /// When `poll` next has work if nothing is edited before. Running work is asked about again soon.
     pub fn next_due_ms(&self) -> Option<u64> {
-        self.sessions
-            .values()
-            .filter(|record| record.binding.is_some())
-            .filter_map(|record| record.kept.as_ref()?.schedule.next_due_ms())
+        (self.sessions.values())
+            .filter_map(|record| {
+                let kept = record.kept.as_ref()?;
+                let working = kept.point.is_some() || kept.save.is_some();
+                let soon = working.then(|| kept.schedule.now_ms() + WORK_POLL_MS);
+                let due = (record.binding.is_some()).then(|| kept.schedule.next_due_ms());
+                [soon, due.flatten()].into_iter().flatten().min()
+            })
             .min()
     }
 
@@ -974,6 +1268,7 @@ impl<'a> Instance<'a> {
             branch,
             app: kept.app,
             file: kept.file.as_ref().map(|file| file.path.clone()),
+            credential: kept.credential.clone(),
             last_revision: Some(last_revision),
             saved_revision: kept.status.saved_revision,
             now_ms: kept.schedule.now_ms(),
@@ -1022,6 +1317,7 @@ impl<'a> Instance<'a> {
             Err(error) => return Err(error.into()),
         };
         let worker = self.worker.as_mut().ok_or(Error::InvalidHandle)?;
+        let credential = lost.credential.as_deref();
         let mut opened = None;
         while opened.is_none()
             && let Some(found) = &mut recovery
@@ -1031,9 +1327,9 @@ impl<'a> Instance<'a> {
             )
         {
             let rebuilt = found
-                .pack()
+                .pack(credential.map(Credential::as_bytes))
                 .map_err(KeepError::from)
-                .and_then(|packed| Ok(worker.rebuild(session, &packed)?));
+                .and_then(|packed| Ok(worker.rebuild(session, &packed, credential)?));
             match rebuilt {
                 Ok(document) => opened = Some(document),
                 Err(error) if damaged(&error) => {
@@ -1047,14 +1343,15 @@ impl<'a> Instance<'a> {
             .as_ref()
             .is_some_and(|f| matches!(f.verdict, Verdict::Saved | Verdict::Empty));
         let point = finding.as_ref().and_then(|found| found.point);
-        let (from, document, file, parent, held_revision) = match (opened, point, lost.file) {
+        let (document, resumed) = opened.unzip();
+        let (from, document, file, parent, held_revision) = match (document, point, lost.file) {
             (Some(document), Some(point), _) => {
                 let parent = Some(point.point);
                 (Restored::Point, document, None, parent, point.revision)
             }
             (_, _, Some(path)) if reads_file => {
                 let file = OwnFile::pin(&path)?;
-                let document = file.lend(worker, session)?;
+                let document = file.lend(worker, session, credential)?;
                 let held = finding.as_ref().and_then(|found| found.saved_revision);
                 let held = held.unwrap_or(lost.saved_revision);
                 (Restored::File, document, Some(file), None, held)
@@ -1067,12 +1364,21 @@ impl<'a> Instance<'a> {
         };
         let binding = Binding { session, document };
         let status = worker.file_status(session, document)?;
-        let mut kept = Kept::new(&custody, lost.app, file, parent, status, lost.now_ms)?;
+        let mut kept = Kept::new(
+            &custody,
+            lost.app,
+            file,
+            parent,
+            lost.credential,
+            status,
+            lost.now_ms,
+        )?;
         kept.recovered = Some(Recovered {
             from,
             finding,
             last_revision: lost.last_revision,
             held_revision,
+            resumed,
         });
         if saved {
             recovery.map(Recovery::finish).transpose()?;
@@ -1083,31 +1389,15 @@ impl<'a> Instance<'a> {
     /// Take over what an earlier host left behind. Each branch succeeds or fails on its own.
     ///
     /// `None` stands for a branch whose content is in its file. Branches of other applications and
-    /// of documents that are still open somewhere are left alone.
+    /// of documents that are still open somewhere are left alone. An encrypted document needs its
+    /// credential and is taken over with `recover_branch`.
     pub fn recover_lost(&mut self, now_ms: u64) -> Result<Vec<LostBranch>, KeepError> {
         self.detect_exit()?;
         let custody = self.custody()?;
         let settled = custody.storage.resolve()?;
         let listed = custody.store.branches()?;
-        let lost: Vec<_> = listed
-            .iter()
-            .filter_map(|entry| match &entry.state {
-                BranchState::Waiting(branch) if branch.app == self.app => Some((
-                    entry.id,
-                    Ok(Lost {
-                        branch: entry.id,
-                        app: branch.app,
-                        file: entry.target.clone(),
-                        last_revision: None,
-                        saved_revision: 0,
-                        now_ms,
-                    }),
-                )),
-                BranchState::Faulty(fault) => {
-                    Some((entry.id, Err(recovery::Error::Fault(*fault).into())))
-                }
-                _ => None,
-            })
+        let lost: Vec<_> = (listed.iter())
+            .filter_map(|entry| Some((entry.id, Lost::of(entry, self.app, now_ms)?)))
             .collect();
         self.listed = Some(listed);
         let mut found = Vec::new();
@@ -1118,17 +1408,51 @@ impl<'a> Instance<'a> {
             }
             found.push((branch, result));
         }
-        // The branches needed these records to tell a finished save from a lost one.
-        if found.iter().all(|(_, result)| result.is_ok()) {
-            for lookup in settled {
-                if let Lookup::Settled(settled) = lookup
-                    && settled.resolution == Resolution::Committed
-                {
-                    custody.storage.acknowledge(settled.operation)?;
-                }
+        self.forget_records(settled)?;
+        Ok(found)
+    }
+
+    /// Take over one branch of a lost host, with the credential of its document if it had one.
+    pub fn recover_branch(
+        &mut self,
+        branch: BranchId,
+        credential: Option<Credential>,
+        now_ms: u64,
+    ) -> Result<Option<SessionKey>, KeepError> {
+        self.detect_exit()?;
+        let custody = self.custody()?;
+        let settled = custody.storage.resolve()?;
+        let listed = custody.store.branches()?;
+        let lost = (listed.iter())
+            .find(|entry| entry.id == branch)
+            .and_then(|entry| Lost::of(entry, self.app, now_ms));
+        self.listed = Some(listed);
+        let lost = Lost {
+            credential: credential.map(Arc::new),
+            ..lost.ok_or(recovery::Error::NothingToRecover)??
+        };
+        let key = self.adopt(lost)?;
+        self.forget_records(settled)?;
+        Ok(key)
+    }
+
+    /// Drop the records of finished commits, except those an undecided branch still depends on.
+    fn forget_records(&self, settled: Vec<Lookup>) -> Result<(), KeepError> {
+        let custody = self.custody()?;
+        let branches = custody.store.branches()?;
+        if (branches.iter()).any(|branch| matches!(branch.state, BranchState::Faulty(_))) {
+            return Ok(());
+        }
+        let needed: Vec<_> = branches.iter().flat_map(|branch| &branch.open).collect();
+        for lookup in settled {
+            if let Lookup::Settled(settled) = lookup
+                && settled.resolution == Resolution::Committed
+                && !needed.contains(&&settled.operation)
+            {
+                custody.storage.acknowledge(settled.operation)?;
             }
         }
-        Ok(found)
+        Ok(())
     }
 
     fn adopt(&mut self, lost: Lost) -> Result<Option<SessionKey>, KeepError> {
@@ -1158,6 +1482,7 @@ impl<'a> Instance<'a> {
 
     /// End the recovery points of a document that closes. Unsaved work needs an explicit decision.
     pub(super) fn close_kept(&mut self, key: SessionKey, discard: bool) -> Result<(), KeepError> {
+        self.collect_save(key, true, None)?;
         let bound = self.record(key)?.binding.is_some();
         if self.keeping(key)?.saving.is_some() {
             self.settle_lost(key)?;
@@ -1177,6 +1502,16 @@ impl<'a> Instance<'a> {
         self.detect_exit()?;
         self.close_kept(key, true)?;
         Ok(self.release(key)?)
+    }
+}
+
+/// What a caller hears about a commit whose result has been taken in.
+fn conclude(saved: Saved, result: Result<Receipt, CommitError>) -> Result<Saved, KeepError> {
+    match result {
+        Err(CommitError::Conflict(conflict)) => Err(SaveError::Conflict(conflict.reason).into()),
+        Err(CommitError::Io { kind, .. }) => Err(KeepError::Io(kind)),
+        Err(CommitError::Unsettled { operation, .. }) => Err(KeepError::Unsettled(operation)),
+        _ => Ok(saved),
     }
 }
 
@@ -1212,8 +1547,9 @@ impl OwnFile {
         &self,
         worker: &mut Worker,
         session: SessionHandle,
+        credential: Option<&Credential>,
     ) -> Result<DocumentHandle, KeepError> {
-        let document = worker.open_file(session, &File::open(&self.path)?)?;
+        let document = worker.open_lent(session, &File::open(&self.path)?, credential)?;
         if Self::pin(&self.path)?.target != self.target {
             worker.close_document(session, document)?;
             return Err(SaveError::Conflict(ConflictReason::Changed).into());

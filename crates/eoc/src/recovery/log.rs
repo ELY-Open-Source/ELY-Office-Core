@@ -1,19 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use eoc_io::recovery::{RecoveryContent, RecoverySecret, Vault};
 
-use super::blocks::{ENTRY, Index, PackWriter, WRITE_BUFFER, numbered, split};
+use super::blocks::{ENTRY, Index, PackWriter, RAW_LIMIT, WRITE_BUFFER, numbered, split};
 use super::format::{self, BlockId, CursorRange, Manifest, SaveIntent, Saves, Table};
 use super::retention::{self, Limits, Retention};
-use super::transfer::Received;
+use super::transfer::{Block, Received};
 use super::{
     BRANCH, Branch, BranchId, Error, Fault, OWNER, Origin, PACKS, POINT, POINTS, PointRef, READERS,
-    SAVES, Store, close_branch, files, remove_closed, try_lock,
+    SAVES, Store, Unavailable, close_branch, files, remove_closed, try_lock,
 };
 use crate::model::memory::{Category, Charge, Priority, Scope};
 use crate::model::tasks::{self, Scheduler, TaskSpec};
@@ -111,20 +111,40 @@ pub(super) enum Content {
     Received(Received),
 }
 
-/// A stream, or only its name when it is the same as in the last point.
-type Piece<'a> = (String, Option<&'a [u8]>);
+/// Where the blocks of one stream come from.
+enum Piece<'a> {
+    /// It is the same as in the last point.
+    Same,
+    Raw(&'a [u8]),
+    Blocks(&'a [u8], &'a [Block]),
+}
+
+impl Piece<'_> {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Same => 0,
+            Self::Raw(bytes) => bytes.len() as u64,
+            Self::Blocks(_, blocks) => blocks.iter().map(Block::len).sum(),
+        }
+    }
+}
 
 impl Content {
-    fn pieces(&self, last: Option<&Last>) -> Result<Vec<Piece<'_>>, Error> {
+    fn pieces(&self, last: Option<&Last>) -> Result<Vec<(String, Piece<'_>)>, Error> {
         match self {
             Self::Own(content) => {
-                let earlier = last.and_then(|last| last.content.own());
+                let earlier = last.and_then(|last| last.content.as_deref()?.own());
                 Ok(content
                     .streams()?
                     .into_iter()
                     .map(|stream| {
                         let same = earlier.is_some_and(|e| content.shares(e, &stream.name));
-                        (stream.name, (!same).then_some(stream.bytes))
+                        let piece = if same {
+                            Piece::Same
+                        } else {
+                            Piece::Raw(stream.bytes)
+                        };
+                        (stream.name, piece)
                     })
                     .collect())
             }
@@ -137,13 +157,18 @@ impl Content {
                 Ok(received
                     .streams
                     .iter()
-                    .map(|(name, bytes)| (name.clone(), bytes.as_deref()))
+                    .map(|(name, blocks)| {
+                        let piece = blocks
+                            .as_deref()
+                            .map_or(Piece::Same, |blocks| Piece::Blocks(&received.data, blocks));
+                        (name.clone(), piece)
+                    })
                     .collect())
             }
         }
     }
 
-    fn own(&self) -> Option<&RecoveryContent> {
+    pub(super) fn own(&self) -> Option<&RecoveryContent> {
         match self {
             Self::Own(content) => Some(content),
             Self::Received(_) => None,
@@ -204,7 +229,8 @@ struct Last {
     sequence: u64,
     version: Version,
     streams: HashMap<String, Vec<BlockId>>,
-    content: Arc<Content>,
+    /// Kept only for comparing content of this process. What another one sent is on disk now.
+    content: Option<Arc<Content>>,
 }
 
 struct State {
@@ -467,22 +493,27 @@ impl RecoveryLog {
         })
     }
 
-    /// Open the branch of an unprotected document that lives in another process.
-    /// Its points are written on the slot of the caller.
+    /// Open the branch of a document that lives in another process. `secret` protects its points,
+    /// which are written on the slot of the caller.
     pub fn for_worker(
         store: &Store,
         document: (DocumentId, crate::DocumentApp),
         history: (Option<Origin>, Option<PointRef>),
         limits: Limits,
+        secret: RecoverySecret,
         scope: Scope,
     ) -> Result<Self, Error> {
-        let secret = RecoverySecret::none();
         Self::new(store, document, history, limits, secret, scope, None)
     }
 
     /// Take in what `Capture::encode` produced for this document.
-    pub fn receive(&self, data: &[u8]) -> Result<Capture, Error> {
-        Capture::decode(data, self.document, &self.scope)
+    pub fn receive(&self, data: Vec<u8>) -> Result<Capture, Error> {
+        let (capture, protected) = Capture::decode(data, self.document, &self.scope)?;
+        if protected && !self.secret.is_protected() {
+            // Without the document's credential this content would reach the disk in the clear.
+            return Err(Error::Unavailable(Unavailable::Protection));
+        }
+        Ok(capture)
     }
 
     /// End the branch of a document whose content is in its file.
@@ -523,7 +554,7 @@ impl RecoveryLog {
     }
 
     fn earlier(&self) -> Result<Option<Arc<Content>>, Error> {
-        Ok(self.state()?.last.as_ref().map(|l| Arc::clone(&l.content)))
+        Ok(self.state()?.last.as_ref().and_then(|l| l.content.clone()))
     }
 
     /// The last version that is complete on disk.
@@ -632,64 +663,76 @@ impl RecoveryLog {
         out: &mut Stored,
     ) -> Result<(), Error> {
         let packs = self.directory().join(PACKS);
-        let step = at(Step::Blocks);
         let mut fresh = HashSet::new();
         let streams = capture.content.pieces(last)?;
-        let total = streams.iter().map(|(_, b)| b.map_or(0, <[u8]>::len) as u64);
-        let total = total.sum();
+        let total = streams.iter().map(|(_, piece)| piece.len()).sum();
         let mut written = 0;
+        let (clear, _) = RecoverySecret::none().create()?;
         progress(WriteProgress { written, total });
-        for (name, bytes) in streams {
+        for (name, piece) in streams {
             self.check(cancel)?;
-            let same = last
-                .filter(|_| bytes.is_none())
-                .and_then(|last| last.streams.get(&name))
-                .filter(|ids| ids.iter().all(|id| disk.index.contains(id)));
-            let ids = if let Some(ids) = same {
-                out.reused_blocks += ids.len();
-                ids.clone()
-            } else {
-                // The blocks of an unchanged stream can be gone from disk, then it is written again.
-                let lost = match bytes {
-                    Some(_) => None,
-                    None => Some(capture.content.bytes(&name)?.ok_or(Fault::Missing)?),
-                };
-                let data = bytes.or(lost.as_deref()).unwrap_or_default();
-                let mut ids = Vec::new();
-                for data in split(data) {
-                    self.check(cancel)?;
-                    let id = disk.vault.name(data);
-                    if disk.index.contains(&id) || !fresh.insert(id) {
-                        out.reused_blocks += 1;
-                    } else {
-                        let sealed = disk.vault.seal(&id, data)?;
-                        let size = (sealed.len() + ENTRY) as u64;
-                        out.room
-                            .merge(self.scope.reserve(Category::TemporaryDisk, size)?);
-                        let pack = match &mut out.pack {
-                            Some(pack) => pack,
-                            None => out.pack.insert(
-                                PackWriter::create(&packs, disk.index.next_pack())
-                                    .map_err(&step)?,
-                            ),
-                        };
-                        pack.append(id, &sealed).map_err(&step)?;
-                        out.new_blocks += 1;
-                        if let Some(limit) = self.limits.bytes
-                            && pack.len > limit
-                        {
-                            return Err(Error::Capacity {
-                                needed: pack.len,
-                                limit,
-                            });
+            let before = last.and_then(|last| last.streams.get(&name));
+            let size = piece.len();
+            let mut ids = Vec::new();
+            let mut named = 0;
+            let mut keep = |raw: &[u8], ready: Option<&[u8]>, ids: &mut Vec<BlockId>| {
+                self.check(cancel)?;
+                let id = disk.vault.name(raw);
+                if disk.index.contains(&id) || !fresh.insert(id) {
+                    out.reused_blocks += 1;
+                } else {
+                    // Only a protected document needs another form than the one it travelled in.
+                    match ready.filter(|_| !self.secret.is_protected()) {
+                        Some(sealed) => self.append(disk, &packs, (id, sealed), out)?,
+                        None => {
+                            let sealed = disk.vault.seal(&id, raw)?;
+                            self.append(disk, &packs, (id, &sealed), out)?;
                         }
                     }
-                    ids.push(id);
                 }
-                ids
+                ids.push(id);
+                Ok::<_, Error>(())
             };
+            match piece {
+                Piece::Raw(bytes) => {
+                    for raw in split(bytes) {
+                        keep(raw, None, &mut ids)?;
+                    }
+                }
+                Piece::Blocks(data, blocks) => {
+                    for block in blocks {
+                        match block {
+                            Block::New(range) => {
+                                let sealed = &data[range.clone()];
+                                let raw = clear.unseal(&[], sealed, RAW_LIMIT)?;
+                                keep(&raw, Some(sealed), &mut ids)?;
+                            }
+                            Block::Known(place) => {
+                                let id = before.and_then(|ids| ids.get(*place));
+                                let id = id.filter(|id| disk.index.contains(id));
+                                ids.push(*id.ok_or(Fault::Missing)?);
+                                named += 1;
+                            }
+                        }
+                    }
+                }
+                Piece::Same => match before {
+                    Some(same) if same.iter().all(|id| disk.index.contains(id)) => {
+                        ids.clone_from(same);
+                        named = ids.len();
+                    }
+                    // Its blocks are gone from disk, so it is written again.
+                    _ => {
+                        let lost = capture.content.bytes(&name)?.ok_or(Fault::Missing)?;
+                        for raw in split(&lost) {
+                            keep(raw, None, &mut ids)?;
+                        }
+                    }
+                },
+            }
+            out.reused_blocks += named;
             out.streams.insert(name, ids);
-            written += bytes.map_or(0, <[u8]>::len) as u64;
+            written += size;
             progress(WriteProgress { written, total });
         }
         let mut positions = HashMap::new();
@@ -706,6 +749,36 @@ impl RecoveryLog {
                 places.push(place);
             }
             out.table.push((name.clone(), places));
+        }
+        Ok(())
+    }
+
+    fn append(
+        &self,
+        disk: &Disk,
+        packs: &Path,
+        (id, sealed): (BlockId, &[u8]),
+        out: &mut Stored,
+    ) -> Result<(), Error> {
+        let step = at(Step::Blocks);
+        let size = (sealed.len() + ENTRY) as u64;
+        out.room
+            .merge(self.scope.reserve(Category::TemporaryDisk, size)?);
+        let pack = match &mut out.pack {
+            Some(pack) => pack,
+            None => out
+                .pack
+                .insert(PackWriter::create(packs, disk.index.next_pack()).map_err(&step)?),
+        };
+        pack.append(id, sealed).map_err(&step)?;
+        out.new_blocks += 1;
+        if let Some(limit) = self.limits.bytes
+            && pack.len > limit
+        {
+            return Err(Error::Capacity {
+                needed: pack.len,
+                limit,
+            });
         }
         Ok(())
     }
@@ -841,7 +914,7 @@ impl RecoveryLog {
             sequence,
             version: capture.version,
             streams: stored.streams,
-            content: Arc::clone(&capture.content),
+            content: (capture.content.own().is_some()).then(|| Arc::clone(&capture.content)),
         });
         let (peak_bytes, retention, manifests) = on_disk(|| {
             if kind == PointKind::Base {
@@ -1086,7 +1159,7 @@ impl RecoveryLog {
     }
 }
 
-fn manifest_bytes(directory: &std::path::Path) -> io::Result<u64> {
+fn manifest_bytes(directory: &Path) -> io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(directory.join(POINTS))? {
         total += entry?.metadata()?.len();

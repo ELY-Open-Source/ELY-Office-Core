@@ -88,6 +88,11 @@ impl RecoveryContent {
         }
     }
 
+    /// Whether this content came out of an encrypted file.
+    pub fn is_protected(&self) -> bool {
+        self.envelope.is_some()
+    }
+
     /// What an imported file lost when its content was written in a current format.
     pub fn conversion(&self) -> &[ConversionDifference] {
         &self.converted

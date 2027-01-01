@@ -285,8 +285,10 @@ impl Link {
     }
 
     fn write(&self, mut channel: Channel) {
-        while let Some(frame) = self.next_output() {
-            if let Err(error) = frame.write(&mut channel) {
+        while let Some(mut frame) = self.next_output() {
+            let written = frame.write(&mut channel);
+            frame.scrub();
+            if let Err(error) = written {
                 self.fail(Fault::of(&error));
                 return;
             }

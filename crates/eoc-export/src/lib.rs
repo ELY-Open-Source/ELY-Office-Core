@@ -31,7 +31,7 @@ pub enum OutputError {
         physical: u32,
         first: eoc_doc::BodyOverflow,
     },
-    /// Content of these pages, or before them, that the document model cannot hold.
+    /// Text or tables of these pages, or before them, that the document model cannot hold.
     Unread(Vec<UnreadContent>),
     InvalidRange,
     /// Editable copies hold final text, so page breaks must be measured without markup.
@@ -54,7 +54,7 @@ pub struct PageSelection {
     pub ranges: Vec<RangeInclusive<u32>>,
     pub parity: PageParity,
     pub allow_clipping: bool,
-    /// Continue without content that could not be read. It stays listed in `PrintJob::unread`.
+    /// Continue without text that could not be read. It stays listed in `PrintJob::unread`.
     pub allow_omissions: bool,
 }
 
@@ -253,14 +253,16 @@ impl<'a> DocumentOutput<'a> {
             pages.push(page);
         }
         let unread = self.unread(&pages);
-        if !selection.allow_omissions && !unread.is_empty() {
+        // An object that cannot be drawn leaves a marked box, so nothing goes missing without a trace.
+        let mut lost = unread.clone();
+        lost.retain(|item| !item.kind.is_object());
+        if let Some(first) = lost.first().filter(|_| !selection.allow_omissions) {
             eprintln!(
-                "stage=output revision={} code=Unread count={} first={:?}",
+                "stage=output revision={} code=Unread count={} first={first:?}",
                 self.snapshot.version().revision,
-                unread.len(),
-                unread[0]
+                lost.len(),
             );
-            return Err(OutputError::Unread(unread));
+            return Err(OutputError::Unread(lost));
         }
         Ok(PrintJob {
             snapshot: &self.snapshot,
@@ -294,12 +296,49 @@ impl<'a> DocumentOutput<'a> {
     }
 }
 
+/// A grey box with a darker edge for each mark, inside the page.
+pub(crate) fn placeholders(
+    snapshot: &Snapshot,
+    page: &OutputPage,
+    all: bool,
+) -> Vec<eoc_doc::PrintedRect> {
+    let items = snapshot.model().unread();
+    let mut out = Vec::new();
+    for mark in &page.unread {
+        if !all && !items.get(mark.index).is_some_and(|i| i.kind.is_object()) {
+            continue;
+        }
+        let (left, right) = (mark.bounds.left.max(0), mark.bounds.right.min(page.width));
+        let (top, bottom) = (mark.bounds.top.max(0), mark.bounds.bottom.min(page.height));
+        let (width, height) = (right - left, bottom - top);
+        if width <= 0 || height <= 0 {
+            continue;
+        }
+        let edge = eoc_model::EMU_PER_PT.min(width).min(height);
+        let mut add = |x, y, width, height, color| {
+            out.push(eoc_doc::PrintedRect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            });
+        };
+        add(left, top, width, height, [238; 3]);
+        add(left, top, width, edge, [128; 3]);
+        add(left, bottom - edge, width, edge, [128; 3]);
+        add(left, top, edge, height, [128; 3]);
+        add(right - edge, top, edge, height, [128; 3]);
+    }
+    out
+}
+
 pub struct PrintJob<'a> {
     snapshot: &'a Snapshot,
     fonts: &'a Fonts,
     pages: Vec<&'a OutputPage>,
     unread: Vec<UnreadContent>,
-    /// Draw the places of unread content, as views do.
+    /// Mark the places of missing text as well, as views do. Missing objects always have a box.
     marks: bool,
 }
 
@@ -316,7 +355,7 @@ impl PrintJob<'_> {
         &self.pages
     }
 
-    /// What the output leaves out after the caller allowed it.
+    /// Objects shown as a marked box only, and text left out after the caller allowed it.
     pub fn unread(&self) -> &[UnreadContent] {
         &self.unread
     }

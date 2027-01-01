@@ -525,6 +525,43 @@ fn a_replaced_directory_is_a_conflict() -> Outcome {
     Ok(())
 }
 
+/// A removed disk looks like a missing folder or like the empty one under its mount.
+#[cfg(unix)]
+#[test]
+fn a_temporary_file_stays_on_record_while_its_folder_is_away() -> Outcome {
+    for covered in [false, true] {
+        let room = Room::new()?;
+        let storage = room.storage()?;
+        let (folder, away) = (room.file("folder"), room.file("away"));
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("a.docx"), b"old")?;
+        let write = save(&folder.join("a.docx"))?;
+        let (from, to) = (folder.clone(), away.clone());
+        once(Step::Hold, move || {
+            fs::rename(&from, &to)?;
+            if covered {
+                fs::create_dir(&from)?;
+            }
+            Ok(())
+        });
+        assert!(storage.commit(write, &NEVER).is_err());
+        for _ in 0..2 {
+            assert_eq!(room.records()?, 1);
+            assert_eq!(fs::read_dir(&away)?.count(), 2);
+            storage.resolve()?;
+        }
+        if covered {
+            fs::remove_dir(&folder)?;
+        }
+        fs::rename(&away, &folder)?;
+        storage.resolve()?;
+        assert_eq!(room.records()?, 0);
+        assert_eq!(fs::read_dir(&folder)?.count(), 1);
+        assert_eq!(fs::read(folder.join("a.docx"))?, b"old");
+    }
+    Ok(())
+}
+
 #[test]
 fn cancelling_works_before_the_commit_and_is_ignored_after_it_began() -> Outcome {
     for &step in STEPS {

@@ -105,6 +105,19 @@ pub(crate) fn finite_number(text: &str) -> Result<f64> {
     Ok(number)
 }
 
+/// Excel refuses a whole workbook for one number with more characters.
+pub(crate) const LONGEST_NUMBER: usize = 254;
+
+/// The shortest plain digits of a number, or its scientific form when Excel could not read them.
+pub(crate) fn number(value: f64) -> String {
+    let plain = value.to_string();
+    if plain.len() > LONGEST_NUMBER {
+        format!("{value:E}")
+    } else {
+        plain
+    }
+}
+
 // Upper bounds from the markup, at the approximate size of one roxmltree 0.21.1 record each.
 fn tree_bytes(text: &str) -> u64 {
     if memory::current().is_none() {
@@ -390,6 +403,27 @@ impl Edits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_keep_their_bits_within_the_length_that_excel_reads() {
+        for value in [
+            0.1,
+            -0.,
+            1e253,
+            1e254,
+            1e300,
+            f64::MAX,
+            -1e-300,
+            f64::MIN_POSITIVE,
+        ] {
+            let text = number(value);
+            assert!(text.len() <= LONGEST_NUMBER, "{text}");
+            assert_eq!(finite_number(&text).unwrap().to_bits(), value.to_bits());
+        }
+        assert_eq!(number(1e253).len(), LONGEST_NUMBER);
+        assert_eq!(number(1e254), "1E254");
+        assert_eq!(number(-1e-300), "-1E-300");
+    }
 
     #[test]
     fn depth_is_checked_on_elements_before_the_recursive_dom_pass() -> Result<()> {

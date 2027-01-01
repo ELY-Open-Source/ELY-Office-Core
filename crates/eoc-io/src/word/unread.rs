@@ -21,10 +21,16 @@ pub(super) struct Found {
 }
 
 fn shape(node: Node<'_, '_>) -> UnreadKind {
+    // Shapes often carry an empty text box, which loses nothing.
+    let texts = node.descendants().any(|n| match n.tag_name().name() {
+        "t" => n.text().is_some_and(|s| !s.trim().is_empty()),
+        "sym" => true,
+        _ => false,
+    });
     node.descendants()
         .filter(Node::is_element)
         .find_map(|n| match n.tag_name().name() {
-            "txbx" | "textbox" => Some(UnreadKind::TextBox),
+            "txbx" | "textbox" if texts => Some(UnreadKind::TextBox),
             "OLEObject" => Some(UnreadKind::Embedded),
             "chart" => Some(UnreadKind::Chart),
             _ => None,

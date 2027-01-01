@@ -8,7 +8,6 @@ use super::format::{
 };
 use super::*;
 use crate::rng::{self, Rng};
-use crate::storage::OperationId;
 
 fn seeds() -> u64 {
     std::env::var("EOC_ROBUST_CASES").map_or(100, |value| value.parse().unwrap())
@@ -282,22 +281,24 @@ fn content_from_another_process_is_stored_as_sent_or_refused() {
         let open = || {
             let scope = Ledger::default().scope(Priority::Essential);
             let document = (id, crate::DocumentApp::Doc);
-            RecoveryLog::for_worker(&store, document, (None, None), Limits::default(), scope)
-                .unwrap()
+            let secret = RecoverySecret::none();
+            let limits = Limits::default();
+            RecoveryLog::for_worker(&store, document, (None, None), limits, secret, scope).unwrap()
         };
         let log = open();
         type_text(&session, id, texts[0].clone() + "first");
         let first = session.capture_for_host(id, None, None).unwrap().unwrap();
-        let whole = first.encode(None).unwrap();
-        let capture = log.receive(&whole).unwrap();
+        let (whole, sent) = first.encode(None).unwrap();
+        let capture = log.receive(whole.clone()).unwrap();
         let point = log.write(&capture, schedule, hooks, &never).unwrap().point;
         type_text(&session, id, texts[1].clone());
         let earlier = Some(Earlier {
             sequence: point.sequence,
             capture: &first,
+            sent: &sent,
         });
         let second = session.capture_for_host(id, None, earlier).unwrap();
-        let change = second.unwrap().encode(earlier).unwrap();
+        let (change, _) = second.unwrap().encode(earlier).unwrap();
         assert!(
             change.len() < whole.len(),
             "unchanged parts were sent again"
@@ -305,7 +306,7 @@ fn content_from_another_process_is_stored_as_sent_or_refused() {
 
         // A change belongs to one point and cannot be stored without it.
         let other = open();
-        let capture = other.receive(&change).unwrap();
+        let capture = other.receive(change.clone()).unwrap();
         assert!(matches!(
             other.write(&capture, schedule, hooks, &never),
             Err(Error::Fault(Fault::Missing))
@@ -314,7 +315,7 @@ fn content_from_another_process_is_stored_as_sent_or_refused() {
             for _ in 0..8 {
                 let mut torn = bytes.clone();
                 damage(rng, &mut torn);
-                if let Ok(capture) = other.receive(&torn) {
+                if let Ok(capture) = other.receive(torn) {
                     // It may be accepted or not, but it stays in the branch of its sender.
                     let _ = other.write(&capture, schedule, hooks, &never);
                 }
@@ -322,13 +323,13 @@ fn content_from_another_process_is_stored_as_sent_or_refused() {
         }
         other.discard().unwrap();
 
-        let capture = log.receive(&change).unwrap();
+        let capture = log.receive(change).unwrap();
         log.write(&capture, schedule, hooks, &never).unwrap();
         log.release().unwrap();
         let recovery = store.inspect(log.branch(), &evidence).unwrap();
-        let packed = recovery.pack().unwrap();
+        let packed = recovery.pack(None).unwrap();
         let mut session = crate::Session::default();
-        let rebuilt = session.restore_packed(&packed).unwrap().document;
+        let rebuilt = session.restore_packed(&packed, None).unwrap().document;
         let snapshot = session.document(rebuilt).unwrap().snapshot().unwrap();
         let model = snapshot.model();
         assert_eq!(
@@ -338,11 +339,11 @@ fn content_from_another_process_is_stored_as_sent_or_refused() {
         for _ in 0..8 {
             let mut torn = packed.clone();
             damage(rng, &mut torn);
-            assert_eq!(session.restore_packed(&torn).is_ok(), torn == packed);
+            assert_eq!(session.restore_packed(&torn, None).is_ok(), torn == packed);
             let mut payload = packed[HEAD..packed.len() - 32].to_vec();
             damage(rng, &mut payload);
             let forged = frame(Kind::Transfer, &payload);
-            if let Ok(rebuilt) = session.restore_packed(&forged) {
+            if let Ok(rebuilt) = session.restore_packed(&forged, None) {
                 let document = session.document(rebuilt.document).unwrap();
                 assert!(document.is_modified().unwrap());
             }

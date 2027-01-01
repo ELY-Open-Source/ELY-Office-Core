@@ -7,7 +7,7 @@ use eoc_model::{
 use super::super::reference;
 use super::{Plane, UNITS, namespace, planes, valid_id};
 use crate::sheet::encode_name;
-use crate::xml::escape;
+use crate::xml::{escape, number};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
 mod shape;
@@ -150,7 +150,7 @@ impl Points<'_> {
         match self {
             Self::Name(s) => encode_name(s).map(Some),
             Self::Text(strings) => strings[index].as_deref().map(encode_name).transpose(),
-            Self::Numbers(values) => Ok(values[index].map(|v| v.to_string())),
+            Self::Numbers(values) => Ok(values[index].map(number)),
         }
     }
 }

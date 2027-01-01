@@ -112,8 +112,11 @@ pub struct Restored {
     pub skipped_results: usize,
     /// Progress of a show that was running, for `Show::restore`.
     pub show: Option<Result<Checkpoint, CheckpointError>>,
-    ranges: Vec<(EditTarget, Option<(usize, usize)>)>,
+    ranges: RecordedSelection,
 }
+
+/// Selected objects, or text with its fixed and its moving end.
+pub(crate) type RecordedSelection = Vec<(EditTarget, Option<(usize, usize)>)>;
 
 /// A document rebuilt from the content of a point alone.
 pub struct Rebuilt {
@@ -121,8 +124,8 @@ pub struct Rebuilt {
     /// Stored results whose cell no longer holds a formula.
     pub skipped_results: usize,
     pub(super) cursor: CursorScope,
-    show: Vec<u8>,
-    ranges: Vec<(EditTarget, Option<(usize, usize)>)>,
+    pub(super) show: Vec<u8>,
+    pub(super) ranges: RecordedSelection,
 }
 
 /// A branch held for reading. The last holder removes its files once it has been decided.
@@ -328,6 +331,10 @@ impl Recovery {
 
     pub fn finding(&self) -> &Finding {
         &self.finding
+    }
+
+    pub(super) fn wrap(&self) -> Option<&KeyWrap> {
+        self.wrap.as_ref()
     }
 
     /// Leave out the current point, whose content turned out to be unusable, and decide again.
@@ -602,12 +609,20 @@ impl Session<'_> {
         if view.document() != restored.document {
             return Err(ModelError::WrongDocument);
         }
-        let version = self.document(restored.document)?.snapshot()?.version();
-        if restored.ranges.iter().all(|(_, text)| text.is_none()) {
-            let targets: Vec<_> = restored.ranges.iter().map(|&(target, _)| target).collect();
+        self.select_recorded(view, &restored.ranges)
+    }
+
+    pub(crate) fn select_recorded(
+        &self,
+        view: &mut View,
+        ranges: &RecordedSelection,
+    ) -> Result<(), ModelError> {
+        let version = self.document(view.document())?.snapshot()?.version();
+        if ranges.iter().all(|(_, text)| text.is_none()) {
+            let targets: Vec<_> = ranges.iter().map(|&(target, _)| target).collect();
             return self.select_targets(view, version, &targets);
         }
-        for (index, &(target, text)) in restored.ranges.iter().enumerate() {
+        for (index, &(target, text)) in ranges.iter().enumerate() {
             let (anchor, focus) = text.ok_or(ModelError::InvalidLocation)?;
             let mode = if index == 0 {
                 SelectMode::Replace

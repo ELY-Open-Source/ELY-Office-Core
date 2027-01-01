@@ -41,6 +41,7 @@ EXAMPLES = {
     "presentation": ("order.pptx", "saved.pptx"),
 }
 SYSTEM_LIBRARIES = ("advapi32", "bcrypt", "dbghelp", "kernel32", "ntdll", "userenv", "ws2_32")
+C_RUNTIME = re.compile(r"(vcruntime|msvcp|msvcr|ucrtbase|concrt|api-ms-win-crt-)", re.I)
 # Settings of the caller that would change the build.
 FOREIGN = re.compile(r"CARGO_(PROFILE_|TARGET_|BUILD_(RUSTFLAGS|TARGET|RUSTC)|ENCODED_|INCREMENTAL$)|RUSTFLAGS$|RUSTC")
 
@@ -124,7 +125,7 @@ def sysroot(row, folder):
                                              f"-L{folder / 'lib' / row['folder']}")]
 
 
-def build(target, stamp):
+def build(target, stamp, work):
     """Build the programs and both C libraries with the recorded settings. Return the files and the settings."""
     home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     flags = [*target["rustflags"], f"--remap-path-prefix={home}=/cargo", f"--remap-path-prefix={ROOT}=/eoc"]
@@ -137,28 +138,43 @@ def build(target, stamp):
         recorded += [f"<sysroot {name}>" for name in target["sysroot"]["files"]]
     extra = {**target.get("env", {}), "SOURCE_DATE_EPOCH": stamp, "CARGO_INCREMENTAL": "0"}
     env = {key: value for key, value in os.environ.items() if not FOREIGN.match(key)}
-    env |= {**extra, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
+    env |= extra
+    contained = target.get("self_contained_rustflags", [])
     common = ["--profile", "dist", "--frozen", "--target", target["triple"], "--message-format=json-render-diagnostics"]
     programs = [part for name in BINARIES for part in ("-p", name)]
-    library = ["-p", "eoc-ffi", "--lib", "--crate-type", "cdylib,staticlib"]
+    library = ["-p", "eoc-ffi", "--lib", "--crate-type"]
     arguments = target.get("library_args", [])
-    messages = [
-        read("cargo", "build", *common, *programs, "--bins", cwd=ROOT, env=env),
-        # The Rust library of the crate would rule out link-time optimization of the C libraries.
-        read("cargo", "rustc", *common, *library, "--", *arguments, cwd=ROOT, env=env),
-    ]
-    built = {f"{name}{SUFFIX}": path for name, path in release_programs(messages[0]).items()}
-    for line in "".join(messages).splitlines():
-        record = json.loads(line)
-        if record["reason"] != "compiler-artifact":
-            continue
-        if record["target"]["name"] == "eoc_ffi" or record.get("executable") in map(str, built.values()):
-            built |= {Path(name).name: Path(name) for name in record["filenames"]
-                      if name.endswith((".pdb", ".dSYM", ".lib", ".dll", ".dylib", ".so", ".a"))}
+    # The Rust library of the crate would rule out link-time optimization of the C libraries.
+    # Both programs at once need more memory than a build machine may have. Naming both packages keeps one feature set.
+    steps = [([["build", *common, *programs, "--bin", name] for name in BINARIES.values()], contained)]
+    if contained:
+        steps += [([["rustc", *common, *library, "cdylib", "--", *arguments]], contained),
+                  ([["rustc", *common, *library, "staticlib"]], [])]
+    else:
+        steps += [([["rustc", *common, *library, "cdylib,staticlib", "--", *arguments]], [])]
+    built, kept = {}, work / "built"
+    kept.mkdir()
+    for commands, more in steps:
+        encoded = env | {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join([*flags, *more])}
+        messages = "".join(read("cargo", *command, cwd=ROOT, env=encoded) for command in commands)
+        programs_built = release_programs(messages) if commands[0][0] == "build" else {}
+        found = {f"{name}{SUFFIX}": path for name, path in programs_built.items()}
+        for line in messages.splitlines():
+            record = json.loads(line)
+            if record["reason"] != "compiler-artifact":
+                continue
+            if record["target"]["name"] == "eoc_ffi" or record.get("executable") in map(str, programs_built.values()):
+                found |= {Path(name).name: Path(name) for name in record["filenames"]
+                          if name.endswith((".pdb", ".dSYM", ".lib", ".dll", ".dylib", ".so", ".a"))}
+        # The next step may replace these files.
+        for name, path in found.items():
+            (shutil.copytree if path.is_dir() else shutil.copyfile)(path, kept / name)
+            built[name] = kept / name
     profiles = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["profile"]
     settings = {
-        "cargo": read("cargo", "--version", cwd=ROOT).strip(), "cargo_arguments": [*common, *programs, *library],
-        "rustflags": recorded, "library_arguments": arguments, "environment": extra,
+        "cargo": read("cargo", "--version", cwd=ROOT).strip(),
+        "cargo_commands": [command for commands, _ in steps for command in commands],
+        "rustflags": recorded, "self_contained_rustflags": contained, "environment": extra,
         "profile": profiles["release"] | profiles["dist"],
         "target_features": sorted(re.findall(r'target_feature="([^"]+)"', read(
             "rustc", "--print", "cfg", "--target", target["triple"], *target["rustflags"], cwd=ROOT))),
@@ -218,6 +234,8 @@ def check_baseline(target, path):
         if f"macOS {found}" != target["system"]:
             raise ValueError((path.name, found, target["system"]))
         return f"macOS {found}"
+    if runtime := [name for name in check_imports(path) if C_RUNTIME.match(name)]:
+        raise ValueError((path.name, runtime))
     return None
 
 
@@ -252,7 +270,7 @@ def assemble(target, compiler, commit, stamp, output, work):
     name = f"eoc-{version}-{target['triple']}"
     folder = work / name
     folder.mkdir()
-    built, settings = build(target, stamp)
+    built, settings = build(target, stamp, work)
     shipped, static = place_stripped(built, folder)
     system = {}
     for path in shipped:
@@ -275,7 +293,8 @@ def assemble(target, compiler, commit, stamp, output, work):
         *binaries, cwd=ROOT, env={**os.environ, "SOURCE_DATE_EPOCH": stamp})
     record = {
         "name": "ELY Office Core", "version": version, "commit": commit, "time": int(stamp), "target": target["triple"],
-        "versions": SPEC["versions"], "system": target["system"], "runtime": target["runtime"], "cpu": target["cpu"],
+        "versions": SPEC["versions"], "system": target["system"], "runtime": target["runtime"],
+        "static_library_runtime": target.get("static_library_runtime", target["runtime"]), "cpu": target["cpu"],
         "optional": target["optional"], "graphics": target["graphics"],
         "graphics_feature": target["graphics_feature"], "rustc": compiler.strip().splitlines(),
         **settings, "programs": system, "stripped_bytes": size, "size_limit": SPEC["size_limit"],

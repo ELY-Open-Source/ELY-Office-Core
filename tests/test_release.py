@@ -75,7 +75,12 @@ class Targets(unittest.TestCase):
                 self.assertNotIn("native", json.dumps(row))
                 self.assertFalse([flag for flag in row["rustflags"] if "target-feature" in flag])
                 self.assertEqual(row["optional"], sorted(used - {"sse2", "neon"}) if triple.startswith("x86_64") else [])
-                self.assertTrue(row["system"] and row["runtime"])
+                windows = triple.endswith("-windows-msvc")
+                self.assertTrue(row["system"])
+                # A clean Windows runs the programs. Elsewhere the C library belongs to the system.
+                self.assertEqual(bool(row["runtime"]), not windows)
+                self.assertEqual(row.get("self_contained_rustflags"), ["-Ctarget-feature=+crt-static"] if windows else None)
+                self.assertEqual("VCRUNTIME140.dll" in row.get("static_library_runtime", []), windows)
                 self.assertEqual(row["graphics"], ["cpu"])
                 self.assertLessEqual(set(row["graphics_feature"]), backends)
         for path in [ROOT / "Cargo.toml", *(ROOT / "crates").glob("*/Cargo.toml"), *(ROOT / "crates").glob("*/build.rs")]:
@@ -119,6 +124,16 @@ class Profile(unittest.TestCase):
 
 
 class Baseline(unittest.TestCase):
+    def test_a_windows_program_that_needs_a_c_runtime_dll_is_refused(self):
+        target = next(row for row in SPEC["target"] if row["triple"] == "x86_64-pc-windows-msvc")
+        own = ["KERNEL32.dll", "ntdll.dll", "bcryptprimitives.dll", "api-ms-win-core-synch-l1-2-0.dll"]
+        with patch.object(package, "MACOS", False), patch.object(package, "check_imports", lambda _: own):
+            self.assertIsNone(package.check_baseline(target, Path("eoc.exe")))
+        for name in ("VCRUNTIME140.dll", "vcruntime140_1.dll", "MSVCP140.dll", "ucrtbase.dll", "api-ms-win-crt-heap-l1-1-0.dll"):
+            with patch.object(package, "MACOS", False), patch.object(package, "check_imports", lambda _: [*own, name]), \
+                    self.subTest(name=name), self.assertRaises(ValueError):
+                package.check_baseline(target, Path("eoc.exe"))
+
     def test_a_program_that_needs_a_newer_c_library_is_refused(self):
         target = next(row for row in SPEC["target"] if row["triple"] == "x86_64-unknown-linux-gnu")
         listed = "  0x0010:   Name: GLIBC_2.2.5  Flags: none  Version: 3\n  0x0020:   Name: GLIBC_{}  Flags: none  Version: 2\n"

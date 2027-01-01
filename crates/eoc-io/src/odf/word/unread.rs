@@ -26,7 +26,7 @@ fn line_height(model: &Model) -> i64 {
 
 fn shape(node: Node<'_, '_>) -> UnreadKind {
     let child = |name| node.children().any(|n| n.has_tag_name((DRAW, name)));
-    if child("text-box") {
+    if node.descendants().any(|n| is_paragraph(n) && has_text(n)) {
         UnreadKind::TextBox
     } else if child("object") || child("object-ole") || child("plugin") || child("applet") {
         UnreadKind::Embedded

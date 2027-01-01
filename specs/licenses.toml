@@ -190,6 +190,13 @@ license = "MIT AND (Apache-2.0 WITH LLVM-exception) AND Unicode-3.0 AND Zlib"
 sha256 = "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799"
 unlinked = ["fortanix-sgx-abi-0.6.1"]
 
+# Microsoft's list of distributable files names the runtime DLLs and does not mention its static libraries.
+[c_runtime]
+targets = ["x86_64-pc-windows-msvc"]
+name = "Microsoft-C-runtime"
+provider = "Microsoft Corporation"
+dynamic = "vcruntime"
+
 [[system]]
 targets = ["x86_64-pc-windows-msvc"]
 library = '(kernel32|ntdll|advapi32|bcryptprimitives|vcruntime140(_1)?|api-ms-win-(core|crt)-[a-z0-9-]+)\.dll'
@@ -237,6 +244,12 @@ shipped = false
 
 [[data]]
 files = "crates/eoc/tests/powerpoint/*.tsv"
+source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "crates/eoc-render/tests/powerpoint_*.tsv"
 source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
 license = "MIT"
 shipped = false

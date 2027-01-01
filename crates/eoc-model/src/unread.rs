@@ -21,6 +21,13 @@ pub enum UnreadKind {
     Block,
 }
 
+impl UnreadKind {
+    /// A marked box can stand for it on a page. Text, tables and cells cannot be left out like that.
+    pub fn is_object(self) -> bool {
+        matches!(self, Self::Drawing | Self::Chart | Self::Embedded)
+    }
+}
+
 /// The pages on which a header or footer variant prints.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RunningPages {

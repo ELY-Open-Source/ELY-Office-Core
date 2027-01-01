@@ -1,6 +1,6 @@
 use eoc::model::{MediaTrack, ModelError, ObjectId, SlideId, Snapshot};
 use eoc::show::media::{self, Player};
-use eoc::show::session::{self, Command, Mode, Show, Start, Targets};
+use eoc::show::session::{self, Checkpoint, Command, Mode, Show, Start, Targets};
 use eoc::show::timeline;
 
 use crate::codec::{Body, Fields};
@@ -14,6 +14,10 @@ use crate::{
 pub enum PlayCommand {
     Start {
         slide: Option<u64>,
+        target: u64,
+    },
+    /// Shows a recovered document where its show had stopped. It stays paused until `Resume`.
+    Restore {
         target: u64,
     },
     Tick,
@@ -69,6 +73,7 @@ impl PlayCommand {
             Start { slide, target } => {
                 return body.u64(0).option(slide).u64(target);
             }
+            Restore { target } => (18, target, 0, 0),
             Tick => (1, 0, 0, 0),
             Advance => (2, 0, 0, 0),
             NextPage => (3, 0, 0, 0),
@@ -166,6 +171,7 @@ impl PlayCommand {
                 instance,
                 generation,
             },
+            18 => Restore { target: a },
             _ => return Err(Error::Corrupt),
         };
         Ok(command)
@@ -222,6 +228,8 @@ pub(super) struct Playback {
     issued: u64,
     page: u64,
     media: Vec<Instance>,
+    /// Where media of a restored show stood. A player takes its place when the host opens it.
+    points: Vec<(ObjectId, media::Point)>,
 }
 
 fn position<T: PartialEq>(items: &[T], wanted: &T) -> Result<u64, Error> {
@@ -266,7 +274,49 @@ impl Playback {
             issued: issued + 1,
             page: issued + 1,
             media: Vec::new(),
+            points: Vec::new(),
         })
+    }
+
+    /// Rebuilds a recorded show on a new output. Nothing plays until the host resumes it.
+    pub(super) fn restore(
+        snapshot: &Snapshot,
+        record: &Checkpoint,
+        target: u64,
+        now_ms: u64,
+        issued: u64,
+    ) -> Result<Self, Error> {
+        let session::Restored { mut show, media } =
+            Show::restore(snapshot, record, now_ms).map_err(show_error)?;
+        let targets = Targets {
+            audience: target,
+            presenter: None,
+        };
+        show.command(Command::Bind(targets), now_ms)
+            .map_err(show_error)?;
+        let entries = show.visit().map_err(show_error)?;
+        Ok(Self {
+            snapshot: snapshot.clone(),
+            show,
+            entries,
+            issued: issued + 1,
+            page: issued + 1,
+            media: Vec::new(),
+            points: media,
+        })
+    }
+
+    /// What a recovery point keeps of this show. A show that has ended has no progress.
+    pub(super) fn progress(&self) -> Option<Checkpoint> {
+        if self.show.status() == session::Status::Exited {
+            return None;
+        }
+        let players: Vec<_> = self.media.iter().map(|media| &media.player).collect();
+        let progress = self.show.checkpoint(&players);
+        // The document's content matters more, so a point is written without it.
+        progress
+            .inspect_err(|error| eprintln!("stage=show_progress error={error:?}"))
+            .ok()
     }
 
     pub(super) fn issued(&self) -> u64 {
@@ -386,7 +436,12 @@ impl Playback {
         Ok(())
     }
 
-    fn open_media(&mut self, object: u64, duration_ms: u64) -> Result<(u64, u64), Error> {
+    fn open_media(
+        &mut self,
+        object: u64,
+        duration_ms: u64,
+        now_ms: u64,
+    ) -> Result<(u64, u64), Error> {
         let object = item(self.snapshot.model().order(), object)?;
         if let Some(media) = self.media.iter().find(|media| media.object == object) {
             return Ok((media.id, media.generation));
@@ -395,12 +450,17 @@ impl Playback {
             return Err(Error::ResourceLimit);
         }
         let page = self.slide()?.ok_or(Error::Conflict)?;
-        let player =
+        let mut player =
             Player::open(&self.snapshot, page, object, duration_ms, None).map_err(media_error)?;
-        let pages = match player.media().track {
+        let mut pages = match player.media().track {
             MediaTrack::Across(pages) => u64::from(pages),
             MediaTrack::Slide | MediaTrack::Narration => 1,
         };
+        if let Some(at) = self.points.iter().position(|(id, _)| *id == object) {
+            let (_, point) = self.points.swap_remove(at);
+            player.recall(&point, now_ms).map_err(media_error)?;
+            pages = u64::from(point.pages_left);
+        }
         let id = self.issue()?;
         let generation = self.issue()?;
         self.media.push(Instance {
@@ -492,7 +552,9 @@ impl Playback {
         events: &mut Vec<PlaybackEvent>,
     ) -> Result<(), Error> {
         let show = match command {
-            PlayCommand::Start { .. } => return Err(Error::Conflict),
+            PlayCommand::Start { .. } | PlayCommand::Restore { .. } => {
+                return Err(Error::Conflict);
+            }
             PlayCommand::Presented { page } => {
                 if page != self.page {
                     return Err(Error::StaleRevision);
@@ -504,7 +566,7 @@ impl Playback {
                 object,
                 duration_ms,
             } => {
-                let media = self.open_media(object, duration_ms)?;
+                let media = self.open_media(object, duration_ms, now_ms)?;
                 return self.control(media, media::Command::Play, now_ms, events);
             }
             PlayCommand::MediaPause {

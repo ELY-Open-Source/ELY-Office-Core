@@ -173,10 +173,11 @@ impl<'a> Value<'a> {
                 let CellValue::Number(n) = table.value(r, c) else {
                     return Err(Error::InvalidXml);
                 };
-                if xml::finite_number(text).is_ok_and(|v| v.to_bits() == n.to_bits()) {
+                let same = || xml::finite_number(text).is_ok_and(|v| v.to_bits() == n.to_bits());
+                if text.len() <= xml::LONGEST_NUMBER && same() {
                     Self::Number(text.into())
                 } else {
-                    Self::Number(n.to_string().into())
+                    Self::Number(xml::number(n).into())
                 }
             }
             CellKind::Boolean => match table.value(r, c) {

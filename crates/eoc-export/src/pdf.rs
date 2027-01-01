@@ -532,6 +532,9 @@ pub(super) fn encode(
             out.check()?;
             page.rectangle(source, rect)?;
         }
+        for rect in crate::placeholders(snapshot, source, false) {
+            page.rectangle(source, &rect)?;
+        }
         let mut equations = source.equations.iter().zip(&roles.equations).peekable();
         for (line, role) in source.lines.iter().zip(&roles.lines) {
             out.check()?;

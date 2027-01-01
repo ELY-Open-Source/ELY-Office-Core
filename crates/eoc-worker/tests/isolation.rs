@@ -32,8 +32,10 @@ failures!(
 
 #[cfg(windows)]
 const PROGRAM: &str = r"C:\Windows\System32\whoami.exe";
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const PROGRAM: &str = "/bin/true";
+#[cfg(target_os = "macos")]
+const PROGRAM: &str = "/usr/bin/true";
 #[cfg(windows)]
 const NETWORK_DENIED: &[i32] = &[10013];
 #[cfg(unix)]

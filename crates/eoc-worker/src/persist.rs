@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use eoc::model::quota::{self, Quota};
 use eoc::model::{DocumentId, Snapshot};
-use eoc::recovery::{self, Capture, Earlier, Fault};
-use eoc::{SaveTarget, Session};
+use eoc::recovery::{self, Capture, CursorScope, Earlier, Fault, Rebuilt, Sent};
+use eoc::show::session::Checkpoint;
+use eoc::{Credential, SaveTarget, Session, View};
 
-use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
+use crate::client::{Awaited, DocumentHandle, SessionHandle, Worker, locate, with_credential};
 use crate::codec::{Body, Fields};
 use crate::edits::model_error;
 use crate::link::Bulk;
@@ -52,7 +53,54 @@ pub struct FileStatus {
 #[derive(Default)]
 pub(super) struct Kept {
     encoded: Option<Snapshot>,
-    captures: BTreeMap<u64, Capture>,
+    captures: BTreeMap<u64, (Capture, Sent)>,
+    /// Progress of a show that was running when this document was lost.
+    pub show: Option<Checkpoint>,
+}
+
+/// What came back with a rebuilt document besides its content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resumed {
+    /// The first view that is attached starts with the recorded selection.
+    pub cursor: CursorScope,
+    /// Stored results whose cell no longer holds a formula.
+    pub skipped_results: u64,
+    /// A show can go on with `PlayCommand::Restore`.
+    pub show: bool,
+}
+
+const SCOPES: [CursorScope; 3] = [
+    CursorScope::Restored,
+    CursorScope::NotRecorded,
+    CursorScope::Unavailable,
+];
+
+impl Kept {
+    pub(super) fn resume(&mut self, rebuilt: &Rebuilt) -> Vec<u8> {
+        self.show = rebuilt.show().and_then(|show| {
+            show.inspect_err(|error| eprintln!("stage=show_progress error={error:?}"))
+                .ok()
+        });
+        let scope = SCOPES.iter().position(|&scope| scope == rebuilt.cursor());
+        Body::default()
+            .u64(scope.unwrap_or(SCOPES.len() - 1) as u64)
+            .u64(rebuilt.skipped_results as u64)
+            .u64(u64::from(self.show.is_some()))
+            .finish()
+    }
+}
+
+impl Resumed {
+    fn decode(data: &[u8]) -> std::result::Result<Self, Error> {
+        let mut fields = Fields(data);
+        let resumed = Self {
+            cursor: SCOPES[fields.count(SCOPES.len() - 1)?],
+            skipped_results: fields.u64()?,
+            show: fields.flag()?,
+        };
+        fields.end()?;
+        Ok(resumed)
+    }
 }
 
 type Result<T> = std::result::Result<T, Refusal>;
@@ -202,6 +250,7 @@ pub(super) fn capture(
     session: &Session<'_>,
     id: DocumentId,
     kept: &mut Kept,
+    (view, show): (Option<&View>, Option<&Checkpoint>),
     payload: &[u8],
 ) -> Result<Answer> {
     let mut fields = Fields(payload);
@@ -214,16 +263,23 @@ pub(super) fn capture(
         .captures
         .values()
         .next()
-        .map(|capture| Earlier { sequence, capture });
-    let Some(capture) = session
-        .capture_for_host(id, None, earlier)
+        .map(|(capture, sent)| Earlier {
+            sequence,
+            capture,
+            sent,
+        });
+    let Some(mut capture) = session
+        .capture_for_host(id, view, earlier)
         .map_err(refusal)?
     else {
         return Ok((Body::default().u64(revision).u64(0).finish(), None));
     };
-    let data = capture.encode(earlier).map_err(refusal)?;
+    if let Some(show) = show {
+        capture = capture.with_show(show);
+    }
+    let (data, sent) = capture.encode(earlier).map_err(refusal)?;
     let answer = stream(revision, data, 0)?;
-    kept.captures.insert(number, capture);
+    kept.captures.insert(number, (capture, sent));
     Ok(answer)
 }
 
@@ -283,14 +339,14 @@ impl Worker {
         self.status_of(Op::MarkSaved, &reply)
     }
 
-    /// `None` when the file already holds this revision.
-    pub(super) fn capture(
+    /// The answer is empty when the file already holds this revision.
+    pub(super) fn request_capture(
         &mut self,
         session: SessionHandle,
         document: DocumentHandle,
         (revision, number): (u64, u64),
         stored: Option<Stored>,
-    ) -> std::result::Result<Option<Vec<u8>>, Failure> {
+    ) -> std::result::Result<Awaited, Error> {
         let target = self.target(session, document)?;
         let payload = Body::default()
             .u64(revision)
@@ -298,9 +354,7 @@ impl Worker {
             .option(stored.map(|stored| stored.capture))
             .u64(stored.map_or(0, |stored| stored.sequence))
             .finish();
-        let (transfer, _) = self.download(Op::Capture, target, payload, Some(revision))?;
-        let data = transfer.read_to_end()?;
-        Ok((!data.is_empty()).then_some(data))
+        self.request_download(Op::Capture, target, payload, revision)
     }
 
     /// Opens a packed recovery point as a document without a file.
@@ -308,7 +362,8 @@ impl Worker {
         &mut self,
         session: SessionHandle,
         packed: &[u8],
-    ) -> std::result::Result<DocumentHandle, Failure> {
+        credential: Option<&Credential>,
+    ) -> std::result::Result<(DocumentHandle, Resumed), Failure> {
         let parts = packed.chunks(MAX_RESOURCE_BYTES);
         if parts.len() > MAX_PARTS {
             return Err(Error::ResourceLimit.into());
@@ -321,13 +376,16 @@ impl Worker {
             shared.push(part);
         }
         let token = self.authorize(session)?;
-        let frame = self.frame(Op::Rebuild, token, 0, body.finish());
+        let payload = with_credential(body, credential)?;
+        let frame = self.frame(Op::Rebuild, token, 0, payload);
         let reply = self
             .write(frame)
             .map_err(|refusal| locate(refusal, None, None))?;
         for part in shared {
             self.withdraw(session, part.id, part.generation)?;
         }
-        Ok(self.created(&reply))
+        let resumed = Resumed::decode(&reply.payload)
+            .map_err(|error| self.abandon(Op::Rebuild, reply.request, error))?;
+        Ok((self.created(&reply), resumed))
     }
 }

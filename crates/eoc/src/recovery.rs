@@ -20,16 +20,17 @@ pub use eoc_io::recovery::RecoverySecret;
 use eoc_io::recovery::VaultError;
 pub use format::SaveIntent;
 pub use log::{Capture, Hooks, PointKind, RecoveryLog, Schedule, Step, Written};
+pub(crate) use reader::RecordedSelection;
 pub use reader::{
     CursorScope, DamagedPoint, Evidence, Finding, PointInfo, Reason, Rebuilt, Recovery, Restored,
     Uncovered, Verdict,
 };
 pub use retention::{Limits, Retention};
-pub use transfer::Earlier;
+pub use transfer::{Earlier, Sent};
 
 use crate::model::ModelError;
 use crate::model::memory::MemoryError;
-use crate::storage::Held;
+use crate::storage::{Held, OperationId};
 use crate::tasks::{disk, on_disk};
 use crate::{DocumentApp, FileError, Fingerprint, RecoveryOutcome};
 
@@ -270,6 +271,8 @@ pub struct Listed {
     /// The file this branch was last saved to or opened from.
     pub target: Option<PathBuf>,
     pub points: usize,
+    /// Saves whose result only their commit records may still tell.
+    pub open: Vec<OperationId>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -395,6 +398,7 @@ impl Store {
                         state: BranchState::Faulty(fault),
                         target: None,
                         points: 0,
+                        open: Vec::new(),
                     });
                 }
             }
@@ -410,13 +414,15 @@ impl Store {
         let (BranchState::Open(branch) | BranchState::Waiting(branch)) = &state else {
             return Err(Fault::Damaged);
         };
-        let saved = format::Saves::load(&directory.join(SAVES))?.committed;
-        let target = saved
+        let saves = format::Saves::load(&directory.join(SAVES))?;
+        let target = saves
+            .committed
             .map(|save| save.path)
             .or_else(|| branch.origin.as_ref().map(|origin| origin.path.clone()));
         Ok(Some(Listed {
             id,
             points: reader::points(&directory)?.len(),
+            open: saves.open.iter().map(|save| save.operation).collect(),
             state,
             target,
         }))

@@ -140,16 +140,23 @@ fn key(place: &Place) -> Key {
     (place.id, place.name.to_string_lossy().to_lowercase())
 }
 
-pub(super) fn removed(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+/// Remove the temporary file, or prove that it is not there. A disk that is away proves nothing.
+pub(super) fn clear_stage(intent: &Intent) -> io::Result<()> {
+    let Err(error) = fs::remove_file(intent.temporary_path()) else {
+        return Ok(());
+    };
+    if error.kind() == io::ErrorKind::NotFound {
+        let directory = sys::open_directory(&intent.place.directory)?;
+        if sys::facts(&directory)?.id == intent.place.id {
+            return Ok(());
+        }
     }
+    Err(error)
 }
 
 // The record stays when the temporary file does, so a later look can finish the cleanup.
 fn discard(record: Record, intent: &Intent) {
-    if let Err(error) = removed(&intent.temporary_path()).and_then(|()| record.remove()) {
+    if let Err(error) = clear_stage(intent).and_then(|()| record.remove()) {
         eprintln!(
             "stage=save_discard operation={} code={error:?}",
             intent.operation
@@ -200,7 +207,7 @@ pub(super) fn settle(intent: &Intent, armed: Option<FileTarget>) -> Verdict {
                 kept: Some(temporary),
             };
         }
-        let synced = removed(&temporary)
+        let synced = clear_stage(intent)
             .and_then(|()| sys::sync_found(&intent.place.path(), &intent.place.directory));
         return match synced {
             Ok(names_synced) => Verdict::Committed {

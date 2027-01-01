@@ -228,6 +228,23 @@ fn refused(snapshot: &Snapshot, name: &str) {
         .unwrap();
 }
 
+/// An object that cannot be drawn takes its place as a marked box. It is listed and stops nothing.
+fn boxed(snapshot: &Snapshot, name: &str) {
+    let items = snapshot.model().unread();
+    let mut fonts = fonts();
+    let output = DocumentOutput::new(snapshot, &mut fonts, &PrintOptions::default()).unwrap();
+    let job = output.select(&PageSelection::default()).unwrap();
+    assert_eq!(job.unread(), items, "{name}");
+    assert!(job.pdf(&mut || false).unwrap().starts_with(b"%PDF"));
+    let mut pages = PageSet::document(&output, &PageSelection::default()).unwrap();
+    assert_eq!(pages.unread(), items, "{name}");
+    let image = pages
+        .image(0, &ImageOptions::default(), &mut || false)
+        .unwrap();
+    let mut pixels = image.pixels.chunks_exact(image.layout.channels());
+    assert!(pixels.any(|p| p[..3] == [238; 3]), "{name}");
+}
+
 #[test]
 fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
     use UnreadKind::*;
@@ -277,6 +294,11 @@ fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
             vec![Drawing],
         ),
         (
+            "shape with an empty text box",
+            run(&text_box("inline").replace("boxed", "")),
+            vec![Drawing],
+        ),
+        (
             "ole",
             run(
                 r#"<w:r><w:object w:dxaOrig="1000" w:dyaOrig="500"><o:OLEObject ProgID="X"/></w:object></w:r>"#,
@@ -309,7 +331,11 @@ fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
         let bytes = docx(&format!("{}{body}{}", p("start"), p("end")), &NONE);
         let (_, snapshot) = open(&bytes);
         assert_eq!(kinds(&snapshot), expected, "{name}");
-        refused(&snapshot, name);
+        if expected.iter().all(|kind| kind.is_object()) {
+            boxed(&snapshot, name);
+        } else {
+            refused(&snapshot, name);
+        }
     }
     let complete = docx(
         &format!(
@@ -540,6 +566,11 @@ fn odt_content_outside_the_model_is_listed_and_refused() {
             vec![Drawing],
         ),
         (
+            "shape with text",
+            r#"<draw:custom-shape svg:width="2cm" svg:height="1cm"><text:p>inside</text:p></draw:custom-shape>"#,
+            vec![TextBox],
+        ),
+        (
             "ruby",
             "<text:ruby><text:ruby-base>a</text:ruby-base><text:ruby-text>b</text:ruby-text></text:ruby>",
             vec![Text],
@@ -552,7 +583,11 @@ fn odt_content_outside_the_model_is_listed_and_refused() {
     ] {
         let (_, snapshot) = open(&odt(inline, ""));
         assert_eq!(kinds(&snapshot), expected, "{name}");
-        refused(&snapshot, name);
+        if expected.iter().all(|kind| kind.is_object()) {
+            boxed(&snapshot, name);
+        } else {
+            refused(&snapshot, name);
+        }
     }
     let (_, snapshot) = open(&odt("", frame));
     let [item] = snapshot.model().unread() else {

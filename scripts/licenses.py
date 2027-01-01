@@ -501,7 +501,7 @@ def spdx(inventory, target, binaries, stamp):
     ))
     relate(root, "STATIC_LINK", standard)
     licences = spelling_elements(inventory, elements, files, relate, element("Package", f"eoc-doc-{version}"))
-    system = {}
+    system, runtimes = {}, {}
     for binary in binaries:
         data = binary.read_bytes()
         identity = element("File", binary.name)
@@ -511,10 +511,20 @@ def spdx(inventory, target, binaries, stamp):
         relate(identity, "STATIC_LINK", standard)
         # A static library has no imports. The program that links it does.
         static = data.startswith(b"!<arch>\n")
-        for library in [] if static else sorted(set(check_imports(binary))):
+        libraries = [] if static else sorted(set(check_imports(binary)))
+        runtime = inventory.policy["c_runtime"]
+        if not static and target in runtime["targets"] and not any(re.match(runtime["dynamic"], name, re.I) for name in libraries):
+            # A program without the runtime DLL contains the runtime.
+            relate(identity, "STATIC_LINK", element("Package", runtime["name"]))
+            runtimes[runtime["name"]] = runtime["provider"]
+        for library in libraries:
             provider = system_provider(inventory, target, library)
             system[library] = provider
             relate(identity, "DYNAMIC_LINK", element("Package", f"system-{library}"))
+    for name, provider in runtimes.items():
+        elements.append(package(
+            element("Package", name), name, "NOASSERTION", "NOASSERTION", supplier=f"Organization: {provider}",
+        ))
     for library, provider in system.items():
         elements.append(package(
             element("Package", f"system-{library}"), library, "NOASSERTION", "NOASSERTION",

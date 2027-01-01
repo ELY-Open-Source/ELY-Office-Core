@@ -24,8 +24,13 @@ fn sources(path: &Path, hash: &mut DefaultHasher) -> std::io::Result<()> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut hash = DefaultHasher::new();
-    for key in ["TARGET", "PROFILE", "CARGO_CFG_TARGET_FEATURE"] {
+    for key in ["TARGET", "PROFILE"] {
         env::var(key)?.hash(&mut hash);
+    }
+    // The static C library links another C runtime than the worker of the same release.
+    let features = env::var("CARGO_CFG_TARGET_FEATURE")?;
+    for feature in features.split(',').filter(|name| *name != "crt-static") {
+        feature.hash(&mut hash);
     }
     env::var_os("CARGO_FEATURE_ISOLATION_PROBE").hash(&mut hash);
     for path in [

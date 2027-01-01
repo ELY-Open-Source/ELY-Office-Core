@@ -1,25 +1,33 @@
 //! Saving, autosave and recovery of documents that live in a worker, with real process losses.
 
 mod common;
+#[cfg(target_os = "linux")]
+#[path = "custody/disks.rs"]
+mod disks;
+#[path = "custody/resume.rs"]
+mod resume;
 
-use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use common::stop_own_child;
 use eoc::desk::{Answer, Basis, Command, Operation, Query, Question, Request};
 use eoc::model::{CellAddress, CellValue, Object};
-use eoc::recovery::{Hooks, Limits, Reason, Uncovered, Verdict};
+use eoc::recovery::{Limits, Reason, Uncovered, Verdict};
 use eoc::storage::{CommitError, Purpose, SaveError, Target};
-use eoc::{Autosave, Conformance, EditTarget, FileFormat, FilePhase, SaveTarget, Session};
-use eoc_worker::{
-    Custody, DocumentApp, Error, FileOpened, IdlePool, Instance, KeepError, KeptEvent, Reclaim,
-    Restored, SessionKey, Settlement,
+use eoc::{
+    Autosave, Conformance, Credential, EditTarget, FileFormat, FilePhase, SaveTarget, Session,
 };
+use eoc_worker::{
+    Clocks, Custody, DocumentApp, Error, FileOpened, IdlePool, Instance, KeepError, KeptEvent,
+    Reclaim, Restored, SessionKey, Settlement,
+};
+use resume::{PASSWORD, SECRET_TEXT, password};
 
 const DOC: DocumentApp = DocumentApp::Doc;
 const APPS: [DocumentApp; 3] = [DOC, DocumentApp::Table, DocumentApp::Show];
@@ -32,7 +40,7 @@ struct Room {
     keep: bool,
     app: DocumentApp,
     pool: IdlePool,
-    clock: Cell<u64>,
+    clock: Arc<AtomicU64>,
 }
 
 impl Room {
@@ -44,7 +52,7 @@ impl Room {
             keep,
             app: DOC,
             pool: IdlePool::new(program, 0, &APPS, None).unwrap(),
-            clock: Cell::new(0),
+            clock: Arc::default(),
         }
     }
 
@@ -89,21 +97,31 @@ impl Room {
             .count()
     }
 
+    fn clocks(&self) -> Clocks {
+        let (now, wall) = (Arc::clone(&self.clock), Arc::clone(&self.clock));
+        Clocks {
+            monotonic_ms: Arc::new(move || now.load(Ordering::Relaxed)),
+            wall_ms: Arc::new(move || 1_800_000_000_000 + wall.load(Ordering::Relaxed)),
+        }
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::Relaxed)
+    }
+
+    /// Start what is due and wait until it has ended.
     fn poll(&self, host: &mut Instance<'_>, at_ms: u64) -> Vec<(SessionKey, KeptEvent)> {
-        self.clock.set(at_ms);
-        host.poll(Hooks {
-            monotonic_ms: &|| self.clock.get(),
-            wall_ms: &|| 1_800_000_000_000 + self.clock.get(),
-            progress: &|_| {},
-        })
-        .unwrap()
+        self.clock.store(at_ms, Ordering::Relaxed);
+        let mut events = host.poll(&self.clocks()).unwrap();
+        events.extend(host.finish_work(&self.clocks()).unwrap());
+        events
     }
 
     /// Write a point of everything that is not saved.
     fn points(&self, host: &mut Instance<'_>) -> usize {
-        let events = self.poll(host, self.clock.get());
+        let events = self.poll(host, self.now());
         assert!(events.is_empty(), "{events:?}");
-        let events = self.poll(host, self.clock.get() + Autosave::RECOVERY_INTERVAL_MS);
+        let events = self.poll(host, self.now() + Autosave::RECOVERY_INTERVAL_MS);
         for (_, event) in &events {
             assert!(matches!(event, KeptEvent::Point(Ok(_))), "{event:?}");
         }
@@ -296,6 +314,66 @@ fn due_points_are_written_for_every_open_document_within_twelve_seconds() {
         host.save(key).unwrap();
     }
     assert!(room.poll(&mut host, 60_000).is_empty());
+    host.shutdown().unwrap();
+}
+
+/// The disk may take its time. The host's thread goes on and so does editing.
+#[test]
+fn points_and_automatic_saves_are_not_written_on_the_thread_that_polls() {
+    let room = Room::new();
+    let path = room.document("report.docx", &["1"]);
+    let mut host = room.host();
+    let key = new(host.open_file(&path, 0).unwrap());
+    insert(&mut host, key, "2");
+    let caller = std::thread::current().id();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let slow = {
+        let gate = Arc::clone(&gate);
+        let clocks = room.clocks();
+        Clocks {
+            wall_ms: Arc::new(move || {
+                assert_ne!(std::thread::current().id(), caller);
+                let open = gate.0.lock().unwrap();
+                drop(gate.1.wait_while(open, |open| !*open).unwrap());
+                (clocks.wall_ms)()
+            }),
+            ..clocks
+        }
+    };
+    assert!(host.poll(&slow).unwrap().is_empty());
+    room.clock.store(10_000, Ordering::Relaxed);
+    // The log asks for the time before it writes, so this point stands still.
+    assert!(host.poll(&slow).unwrap().is_empty());
+    insert(&mut host, key, "3");
+    assert_eq!(host.next_due_ms(), Some(10_050));
+    assert!(host.poll(&slow).unwrap().is_empty());
+    let status = host.autosave(key).unwrap().status();
+    assert!(status.recovery.is_some());
+    assert_eq!(status.waiting.unwrap().version.revision, 2);
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    let events = host.finish_work(&slow).unwrap();
+    let [(_, KeptEvent::Point(Ok(written)))] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(written.version.revision, 1);
+
+    // A save the user asks for waits for an automatic one instead of colliding with it.
+    let state = host.file_state(key).unwrap();
+    host.autosave(key).unwrap().enable(&state, 1_000).unwrap();
+    room.clock.store(12_000, Ordering::Relaxed);
+    assert!(host.poll(&room.clocks()).unwrap().is_empty());
+    insert(&mut host, key, "4");
+    let saved = host.save(key).unwrap();
+    assert_eq!((saved.revision, saved.modified), (3, false));
+    assert_eq!(on_disk(&path), ["1", "2", "3", "4"]);
+    let events = host.poll(&room.clocks()).unwrap();
+    assert!(
+        matches!(&events[..], [(_, KeptEvent::Save(Ok(_)))]),
+        "{events:?}"
+    );
+    assert_eq!(room.records(), 0);
+    host.close(key).unwrap();
     host.shutdown().unwrap();
 }
 
@@ -587,8 +665,8 @@ fn a07_a_worker_lost_in_the_middle_of_its_work_keeps_everything_confirmed() {
                     interrupted += 1;
                     break;
                 }
-                room.poll(&mut host, room.clock.get());
-                let due = room.clock.get() + Autosave::RECOVERY_INTERVAL_MS;
+                room.poll(&mut host, room.now());
+                let due = room.now() + Autosave::RECOVERY_INTERVAL_MS;
                 for (_, event) in room.poll(&mut host, due) {
                     match event {
                         KeptEvent::Point(Ok(_)) => confirmed = n,
@@ -800,6 +878,16 @@ fn lost_host() {
     let path = room.file("report.docx");
     let mut host = room.host();
     println!("\nworker {}", host.pid().unwrap());
+    if stage == "protected" {
+        let opened = host.open_protected_file(&path, password(PASSWORD), 0);
+        let key = new(opened.unwrap());
+        mark(&mut host, key, DOC, SECRET_TEXT);
+        assert_eq!(room.points(&mut host), 1);
+        host.save(key).unwrap();
+        mark(&mut host, key, DOC, SECRET_TEXT);
+        assert_eq!(room.points(&mut host), 1);
+        reach("protected");
+    }
     let key = new(host.open_file(&path, 0).unwrap());
     reach("opened");
     insert(&mut host, key, "2");
@@ -836,7 +924,7 @@ fn lose_host(room: &Room, stage: &str, after: Duration) {
         .env(ROOM, &room.root)
         .env(STAGE, stage)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fs::File::create(room.root.join("log")).unwrap())
         .spawn()
         .unwrap();
     let lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -1065,8 +1153,8 @@ fn mark(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp, text: &str) 
     change(host, key, operation).unwrap();
 }
 
-fn marked(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp) -> String {
-    let target = match app {
+fn marked_target(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp) -> EditTarget {
+    match app {
         DocumentApp::Doc => {
             let query = Query::Objects {
                 first: 0,
@@ -1078,8 +1166,15 @@ fn marked(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp) -> String 
             EditTarget::Object(objects.last().unwrap().id)
         }
         DocumentApp::Table => EditTarget::Cell(first_table(host, key)),
-        DocumentApp::Show => return first_slide(host, key).notes,
-    };
+        DocumentApp::Show => panic!("notes are not a target"),
+    }
+}
+
+fn marked(host: &mut Instance<'_>, key: SessionKey, app: DocumentApp) -> String {
+    if app == DocumentApp::Show {
+        return first_slide(host, key).notes;
+    }
+    let target = marked_target(host, key, app);
     let Answer::Text(text) = ask(host, key, Query::Text(target)) else {
         unreachable!()
     };

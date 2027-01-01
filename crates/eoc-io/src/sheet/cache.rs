@@ -111,7 +111,7 @@ fn set_cache(
         CalculatedValue::Number(n) if strings::kind(cell) == "d" => {
             ("d", super::iso::write(*n, system)?, false)
         }
-        CalculatedValue::Number(n) if n.is_finite() => ("n", n.to_string(), false),
+        CalculatedValue::Number(n) if n.is_finite() => ("n", crate::xml::number(*n), false),
         CalculatedValue::Boolean(b) => ("b", u8::from(*b).to_string(), false),
         CalculatedValue::Text(s) => ("str", strings::encode(s)?, s.trim() != s),
         CalculatedValue::Error(code) if error_code(code) => ("e", strings::encode(code)?, false),

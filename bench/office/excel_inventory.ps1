@@ -68,7 +68,7 @@ function Add-Tables($Sheet) {
 function Add-Pivots($Sheet) {
   foreach ($pivot in $Sheet.PivotTables()) {
     $names = { param($fields) ($fields | ForEach-Object Name) -join '|' }
-    $source = $excel.ConvertFormula("=$($pivot.SourceData)", -4150, 1, 4).Substring(1) -replace '\[[^\]]*\]', ''
+    $source = $excel.ConvertFormula("=$($pivot.SourceData)", -4150, 1, 4).Substring(1) -replace "\[[^\]]*\]|'", ''
     $values = ($pivot.DataFields() | ForEach-Object { "$($_.Name):$($_.Function)" }) -join '|'
     Add-Fact 'pivot', $Sheet.Name, $pivot.Name, (Get-Place $pivot.TableRange1.Cells.Item(1)), $source, "rows=$(& $names $pivot.RowFields())",
       "columns=$(& $names $pivot.ColumnFields())", "pages=$(& $names $pivot.PageFields())", "values=$values", "grand=$($pivot.RowGrand),$($pivot.ColumnGrand)"
@@ -84,7 +84,7 @@ function Add-Cells($Sheet) {
     if ($cell.NumberFormat -ne 'General') { Add-Fact 'format', $Sheet.Name, $place, $cell.NumberFormat, $cell.Text }
     if ($cell.Font.Bold -eq $true) { Add-Fact 'bold', $Sheet.Name, $place }
     if ($cell.WrapText -eq $true) { Add-Fact 'wrap', $Sheet.Name, $place }
-    if (-not $cell.Locked) { Add-Fact 'unlocked', $Sheet.Name, $place }
+    if ($Sheet.ProtectContents -and $cell.AllowEdit) { Add-Fact 'editable', $Sheet.Name, $place }
     if ($cell.HasSpill -and (Get-Place $cell.SpillParent) -eq $place) { Add-Fact 'spill', $Sheet.Name, $place, (Get-Place $cell.SpillingToRange) }
     if ($cell.HasArray -or "$($cell.Formula)".StartsWith('=TABLE(')) {
       $area = Get-Place $cell.CurrentArray
@@ -124,7 +124,7 @@ foreach ($sheet in $Book.Worksheets) {
   foreach ($chart in $sheet.ChartObjects()) { Add-Fact 'chart', $sheet.Name, $chart.Name, $chart.Chart.SeriesCollection().Count }
 }
 foreach ($name in $Book.Names) {
-  if ($name.Name -notmatch '^_xlfn|(Print_Area|Print_Titles|_FilterDatabase)$') { Add-Fact 'name', $name.Name, $name.RefersTo, "visible=$($name.Visible)" }
+  if ($name.Name -notmatch '^_xl(fn|pm)|(Print_Area|Print_Titles|_FilterDatabase)$') { Add-Fact 'name', $name.Name, $name.RefersTo, "visible=$($name.Visible)" }
 }
 foreach ($link in @($Book.LinkSources(1)) -ne $null) { Add-Fact 'link', (Split-Path -Leaf $link) }
 , $facts.ToArray()

@@ -101,7 +101,7 @@ fn workbook(class: Conformance, sheets: &[Sheet]) -> Result<String> {
 
 fn formula_result(result: &CalculatedValue) -> Result<(&'static str, String)> {
     let (kind, text) = match result {
-        CalculatedValue::Number(n) if n.is_finite() => ("n", n.to_string()),
+        CalculatedValue::Number(n) if n.is_finite() => ("n", crate::xml::number(*n)),
         CalculatedValue::Boolean(b) => ("b", u8::from(*b).to_string()),
         CalculatedValue::Text(s) => ("str", strings::encode(s)?),
         CalculatedValue::Error(s) if cache::error_code(s) => ("e", strings::encode(s)?),

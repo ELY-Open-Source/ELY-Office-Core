@@ -343,3 +343,16 @@ fn a_later_calculation_request_only_overrides_the_load_flag() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_package_larger_than_one_tree_keeps_its_settings_writable() -> Result<()> {
+    let mut parts = fixture(Conformance::Transitional, "", "")?;
+    parts.add_bytes("xl/large.xml", vec![b' '; crate::MAX_EXPANDED_BYTES])?;
+    let expected = CalculationSettings {
+        full_calc_on_load: true,
+        ..CalculationSettings::default()
+    };
+    write_cache(&mut parts, expected, Some(false))?;
+    assert_eq!(settings(&parts)?, expected);
+    Ok(())
+}

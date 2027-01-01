@@ -1,5 +1,7 @@
 use std::io::{self, Read, Write};
 
+use eoc::Credential;
+
 use crate::{Error, Handshake, MAX_ATOM_BYTES, MAX_ATOMS};
 
 pub(super) const CONTROL_BYTES: usize = 54;
@@ -254,6 +256,11 @@ impl Op {
         self.locates() || self.edits()
     }
 
+    /// The payload may hold the credential of an encrypted document.
+    pub(super) fn takes_credential(self) -> bool {
+        matches!(self, Self::OpenFile | Self::OpenResource | Self::Rebuild)
+    }
+
     /// The payload ends with one lent file.
     pub(super) fn takes_file(self) -> bool {
         matches!(self, Self::OpenFile | Self::SaveFile)
@@ -417,6 +424,13 @@ impl Frame {
                 self.session
             },
             request: self.request,
+        }
+    }
+
+    /// Clears a credential from memory once the frame has served its purpose.
+    pub(super) fn scrub(&mut self) {
+        if self.op.takes_credential() {
+            drop(Credential::new(std::mem::take(&mut self.payload)));
         }
     }
 

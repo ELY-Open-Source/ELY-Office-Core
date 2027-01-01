@@ -1,8 +1,11 @@
 use std::fs::File;
 
+use eoc::Credential;
 use eoc::model::quota::{Limits, Report};
 
-use crate::client::{DocumentHandle, SessionHandle, Worker, background, locate, refuse};
+use crate::client::{
+    DocumentHandle, SessionHandle, Worker, background, locate, refuse, with_credential,
+};
 use crate::codec::{Body, Fields};
 use crate::link::Bulk;
 use crate::process::Refusal;
@@ -73,7 +76,27 @@ impl Worker {
         session: SessionHandle,
         file: &File,
     ) -> Result<DocumentHandle, Failure> {
-        let frame = self.frame(Op::OpenFile, self.authorize(session)?, 0, Vec::new());
+        self.open_lent(session, file, None)
+    }
+
+    /// As `open_file`, for an encrypted file.
+    pub fn open_protected_file(
+        &mut self,
+        session: SessionHandle,
+        file: &File,
+        credential: &Credential,
+    ) -> Result<DocumentHandle, Failure> {
+        self.open_lent(session, file, Some(credential))
+    }
+
+    pub(super) fn open_lent(
+        &mut self,
+        session: SessionHandle,
+        file: &File,
+        credential: Option<&Credential>,
+    ) -> Result<DocumentHandle, Failure> {
+        let payload = with_credential(Body::default(), credential)?;
+        let frame = self.frame(Op::OpenFile, self.authorize(session)?, 0, payload);
         let reply = self
             .lend(frame, file, Access::Read)
             .map_err(|refusal| locate(refusal, None, None))?;

@@ -11,12 +11,15 @@ recovery_format = 1
 [[target]]
 triple = "x86_64-pc-windows-msvc"
 system = "Windows 10 or Windows Server 2016"
-runtime = ["Universal C Runtime", "VCRUNTIME140.dll"]
+runtime = []
+static_library_runtime = ["Universal C Runtime", "VCRUNTIME140.dll"]
 cpu = "x86-64"
 optional = ["avx2", "avx512bw", "avx512f"]
 graphics = ["cpu"]
 graphics_feature = ["dx12", "vulkan"]
 rustflags = ["-Ctarget-cpu=x86-64", "-Clink-arg=/Brepro", "-Clink-arg=/PDBALTPATH:%_PDB%"]
+# A clean Windows runs the programs and the DLL. Hosts of the static library choose their own C runtime.
+self_contained_rustflags = ["-Ctarget-feature=+crt-static"]
 
 [[target]]
 triple = "aarch64-apple-darwin"

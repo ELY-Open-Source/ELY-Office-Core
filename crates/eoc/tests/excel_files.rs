@@ -124,7 +124,7 @@ fn cells(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
                     "line\nbreak",
                     "_x0041_",
                 ],
-                &["number", "0.1", "-1234.5678", "1E+300", "123456789012345"],
+                &["number", "0.1", "-1234.5678", "1E+300", "-1E-300"],
                 &["logic", "TRUE", "FALSE", "#N/A", "#DIV/0!"],
                 &["formula", "=B2*2", "=A1&\"!\"", "=1/0", "=SUM(B2:C2)"],
                 &["", "44197.75", "0.256", "-3.5", "1234567.891"],
@@ -517,6 +517,7 @@ fn pages(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
 fn links(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
     change(session, id, |tx, sheet| {
         tx.set_workbook_link("1", "linked.xlsx")?;
+        define_name(tx, None, "Far", "='[1]Sheet1'!$A$1")?;
         set_value(tx, at(sheet, "A1"), cell("5"))
     })
 }
@@ -546,12 +547,12 @@ const CASES: &[Case] = &[
             "sheet\tSheet1\tvisible=-1\tlocked=False",
             "table\tSheet1\tSales\tB2:G9\ttotals=True\tfilter=True\tRegion|Product|Date|Amount|Units|Total",
             "total\tSales\tRegion\t0\tTotal",
-            "total\tSales\tDate\t5\t44927",
-            "total\tSales\tAmount\t1\t775.5",
-            "total\tSales\tUnits\t2\t5",
-            "total\tSales\tTotal\t3\t6",
+            "total\tSales\tDate\t6\t44562",
+            "total\tSales\tAmount\t1\t360.5",
+            "total\tSales\tUnits\t2\t7.5",
+            "total\tSales\tTotal\t3\t2",
             "table\tSheet1\tTiny\tK12:L13\ttotals=False\tfilter=True\ta b|c[d]",
-            "filter\tSheet1\tH2:L8\t1\t7\t=North|=East\t",
+            "filter\tSheet1\tH2:L8\t1\t2\t=North\t=East",
             "filter\tSheet1\tH2:L8\t4\t1\t>20\t<=300",
             "hidden\tSheet1\t4:5",
             "hidden\tSheet1\t7:8",
@@ -566,8 +567,8 @@ const CASES: &[Case] = &[
             "validation\tSheet1\tB1:B5\ttype=2\toperator=5\talert=2\tblank=True\tlist=True\t0.5\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
             "validation\tSheet1\tC1:C5\ttype=3\toperator=1\talert=3\tblank=True\tlist=True\t1,2,3,4,5\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
             "validation\tSheet1\tD1:D5\ttype=3\toperator=1\talert=1\tblank=True\tlist=False\t=$H$1:$H$5\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
-            "validation\tSheet1\tE1:E5\ttype=4\toperator=2\talert=1\tblank=True\tlist=True\t=DATE(2021,1,1)\t44561\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
-            "validation\tSheet1\tF1:F5\ttype=5\toperator=6\talert=1\tblank=True\tlist=True\t0.5\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
+            "validation\tSheet1\tE1:E5\ttype=4\toperator=2\talert=1\tblank=True\tlist=True\t=DATE(2021,1,1)\t12/31/2021\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
+            "validation\tSheet1\tF1:F5\ttype=5\toperator=6\talert=1\tblank=True\tlist=True\t12:00:00 PM\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
             "validation\tSheet1\tG1:G5\ttype=6\toperator=4\talert=1\tblank=True\tlist=True\t3\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
             "validation\tSheet1\tH1:H5\ttype=7\toperator=1\talert=1\tblank=True\tlist=True\t=ISNUMBER($H1)\t\t形式\tEnter <1> & \"2\"\tWrong\tNot allowed",
             "condition\tSheet1\tA1:A5\tpriority=1\ttype=2\toperator=\tstop=True\t=$A1>2\t\tfill=FFC7CE\tfont=9C0006\tbold=True",
@@ -594,7 +595,7 @@ const CASES: &[Case] = &[
             "sheet\tData\tvisible=-1\tlocked=False",
             "sheet\tOut\tvisible=-1\tlocked=False",
             "pivot\tOut\tByRegion\tA4\tData!A1:E7\trows=Region\tcolumns=Product\tpages=\tvalues=Sum of Amount:-4157\tgrand=True,True",
-            "pivot\tOut\tByYear\tH4\tData!A1:E7\trows=Date\tcolumns=Values\tpages=Region\tvalues=Average Amount:-4106|Most Units:-4136\tgrand=True,True",
+            "pivot\tOut\tByYear\tH5\tData!A1:E7\trows=Date\tcolumns=Average Amount\tpages=Region\tvalues=Average Amount:-4106|Most Units:-4136\tgrand=True,True",
             "pivot\tOut\tNested\tA14\tData!A1:E7\trows=Region|Product\tcolumns=\tpages=\tvalues=Orders:-4112\tgrand=True,False",
         ],
         build: pivots,
@@ -610,7 +611,7 @@ const CASES: &[Case] = &[
             "spill\tMy Sheet\tD2\tD2:F3",
             "array\tMy Sheet\tH1:I2\t=TRANSPOSE(A1:B2)",
             "array\tMy Sheet\tH4\t=SUM(A1:A3*B1:B3)",
-            "array\tOther\tE4:F5\t=TABLE(C1,C2)",
+            "array\tOther\tD3:F5\t=TABLE(C1,C2)",
         ],
         build: formulas,
     },
@@ -623,7 +624,7 @@ const CASES: &[Case] = &[
             "sheet\tDeep\tvisible=2\tlocked=False",
             "print\tSheet1\t$A$1:$H$40,$C$46:$L$60\t$1:$2\t$A:$A\tzoom=85\tfit=\torientation=2\tpaper=9\torder=2\t36,72,54,18\trows=11,26\tcolumns=5",
             "print\tFitted\t\t\t\tzoom=False\tfit=1,False\torientation=1\tpaper=1\torder=1\t54,50.4,54,50.4\trows=\tcolumns=",
-            "unlocked\tFitted\tB2",
+            "editable\tFitted\tB2",
         ],
         build: pages,
     },

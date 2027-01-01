@@ -6,7 +6,10 @@ use eoc_table::format::DateSystem;
 use super::dictionary::{Column, Fields, datetime};
 use super::notes::{Notes, carry, copy, prefixes};
 use super::{name, pair};
-use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml::escape};
+use crate::{
+    Conformance, Error, MAX_EXPANDED_BYTES, Result,
+    xml::{escape, number},
+};
 
 fn item(value: &PivotItem, dates: Option<DateSystem>) -> Result<String> {
     Ok(match value.value() {
@@ -18,7 +21,7 @@ fn item(value: &PivotItem, dates: Option<DateSystem>) -> Result<String> {
             if let Some(system) = dates {
                 format!(r#"<d v="{}"/>"#, datetime(n, system)?)
             } else {
-                format!(r#"<n v="{n}"/>"#)
+                format!(r#"<n v="{}"/>"#, number(n))
             }
         }
     })

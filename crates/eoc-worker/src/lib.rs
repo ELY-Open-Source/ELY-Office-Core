@@ -60,11 +60,11 @@ pub use files::{Quotas, Staged};
 pub use frames::{Area, DOCUMENT_VIEWS, FrameInfo, MAX_FRAME_PIXEL_BYTES, VIEW_FRAMES};
 pub use host::{Host, Picture};
 pub use instance::{
-    Affected, Completion, Custody, FileOpened, Instance, KeepError, KeptEvent, LostBranch,
+    Affected, Clocks, Completion, Custody, FileOpened, Instance, KeepError, KeptEvent, LostBranch,
     QUEUE_LIMIT, Recovered, Restored, Saved, SessionKey, Settlement, Ticket,
 };
 pub use link::Transfer;
-pub use persist::FileStatus;
+pub use persist::{FileStatus, Resumed};
 pub use playback::PlayCommand;
 #[cfg(feature = "isolation-probe")]
 pub use probe::{Attempt, Probe};

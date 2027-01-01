@@ -43,7 +43,23 @@ pub struct KeyWrap {
 
 /// What new recovery data of one document has to be protected with.
 #[derive(Clone)]
-pub struct RecoverySecret(Option<Arc<Protection>>);
+pub struct RecoverySecret(Option<Source>);
+
+#[derive(Clone)]
+enum Source {
+    Document(Arc<Protection>),
+    /// A host that keeps the points of a document in another process holds only its credential.
+    Host(Arc<Zeroizing<Vec<u8>>>),
+}
+
+impl Source {
+    fn credential(&self) -> &[u8] {
+        match self {
+            Self::Document(protection) => protection.credential(),
+            Self::Host(credential) => credential,
+        }
+    }
+}
 
 struct Keys {
     cipher: Aes256Gcm,
@@ -132,9 +148,18 @@ impl RecoverySecret {
         Self(None)
     }
 
+    pub fn of_host(credential: &[u8]) -> Self {
+        let credential = Zeroizing::new(credential.to_vec());
+        Self(Some(Source::Host(Arc::new(credential))))
+    }
+
+    pub fn is_protected(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Deriving the key is slow on purpose. Call this away from the input thread.
     pub fn create(&self) -> Result<(Vault, Option<KeyWrap>), VaultError> {
-        let Some(protection) = &self.0 else {
+        let Some(source) = &self.0 else {
             return Ok((Vault(None), None));
         };
         let keys = Zeroizing::new(random::<KEYS>()?);
@@ -144,11 +169,7 @@ impl RecoverySecret {
             salt: random()?,
             locked: [0; NONCE + KEYS + TAG],
         };
-        let locked = encrypt(
-            &lock(protection.credential(), &wrap)?,
-            WRAP,
-            keys.as_slice(),
-        )?;
+        let locked = encrypt(&lock(source.credential(), &wrap)?, WRAP, keys.as_slice())?;
         wrap.locked = locked.try_into().map_err(|_| VaultError::KeyDerivation)?;
         Ok((Vault(Some(Keys::new(keys.as_slice())?)), Some(wrap)))
     }
@@ -156,7 +177,7 @@ impl RecoverySecret {
 
 impl Package {
     pub fn recovery_secret(&self) -> RecoverySecret {
-        RecoverySecret(self.protection.clone())
+        RecoverySecret(self.protection.clone().map(Source::Document))
     }
 }
 

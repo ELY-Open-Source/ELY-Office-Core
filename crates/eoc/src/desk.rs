@@ -16,6 +16,7 @@ use crate::model::{
     BatchEdit, CellAddress, ChangeSet, DocumentId, ModelError, ObjectId, SlideId, Snapshot,
     StyleId, Version,
 };
+use crate::recovery::{Rebuilt, RecordedSelection};
 use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport};
 use crate::text::{Fonts, LayoutError};
 use crate::{
@@ -529,9 +530,28 @@ pub struct Desk {
     /// A font of the document could not be used, so its text shows another one.
     fonts_failed: bool,
     pub fonts: Fonts,
+    /// The view a request named last.
+    recent: Option<u64>,
+    /// The selection of a recovered document, for the first view that shows it.
+    recovered: Option<(Version, RecordedSelection)>,
 }
 
 impl Desk {
+    /// Give the first view of a rebuilt document the selection that was recorded with it.
+    pub fn resume(&mut self, version: Version, rebuilt: &Rebuilt) {
+        let selected = rebuilt.selection();
+        self.recovered = (!selected.is_empty()).then(|| (version, selected.clone()));
+    }
+
+    /// The view the user works in: the focused one, or else the one used last.
+    pub fn active_view(&self) -> Option<&View> {
+        let focused = self.views.values().find(|seat| seat.view.focused());
+        focused
+            .or_else(|| self.views.get(&self.recent?))
+            .or_else(|| self.views.values().next_back())
+            .map(|seat| &seat.view)
+    }
+
     fn view(&self, number: u64) -> Result<&View> {
         Ok(&self.views.get(&number).ok_or(Cause::MissingView)?.view)
     }
@@ -620,6 +640,7 @@ impl Desk {
             }
             _ => self.run(session, id, expected, request, cancelled)?,
         };
+        self.recent = request.view.or(self.recent);
         let version = snapshot.as_ref().map_or(current, Snapshot::version);
         Ok(Update {
             copied,
@@ -672,7 +693,12 @@ impl Desk {
                 if self.views.len() >= MAX_VIEWS {
                     return Err(ModelError::ResourceLimit.into());
                 }
-                let view = session.attach_view(id, *layout)?;
+                let mut view = session.attach_view(id, *layout)?;
+                if let Some((version, selected)) = self.recovered.take()
+                    && version == document.snapshot()?.version()
+                {
+                    session.select_recorded(&mut view, &selected)?;
+                }
                 self.load_fonts(session, id);
                 self.views.insert(
                     number,

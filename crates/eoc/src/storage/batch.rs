@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-use super::commit::{Verdict, reach, removed, settle};
+use super::commit::{Verdict, clear_stage, reach, settle};
 use super::record::{Guard, Intent, Record, arm, forget};
 use super::sys::{self, Swap};
 use super::target::{Place, observe};
@@ -139,14 +139,14 @@ fn retract(intent: &Intent, ours: FileTarget) -> Result<(), Swap> {
         sys::publish(&other, &intent.place, &intent.temporary)?;
         return Err(Swap::Conflict(ConflictReason::Replaced));
     }
-    removed(&temporary)?;
+    clear_stage(intent)?;
     sys::sync_directory(&intent.place.directory)?;
     Ok(())
 }
 
 impl<N> BatchSink<'_, N> {
     fn clear(&self, intent: &Intent) -> io::Result<()> {
-        removed(&intent.temporary_path())?;
+        clear_stage(intent)?;
         forget(&self.storage.records, intent.operation)
     }
 

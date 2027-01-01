@@ -1,62 +1,145 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
-use eoc::model::{BatchEdit, CellAddress, CellValue, DocumentId, EditTarget, Object};
-use eoc::recovery::{Hooks, RecoveryLog, Schedule, Written};
+use eoc::model::{
+    BatchEdit, CellAddress, CellValue, Crop, DocumentId, EditTarget, Format, Object, Shape,
+};
+use eoc::recovery::{Error, Hooks, RecoveryLog, Schedule, Written};
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::edit::set_value;
 use eoc::table::eval::Context;
-use eoc::{Conformance, FileFormat, Session};
+use eoc::{Autosave, Conformance, FileFormat, Session};
 
 use super::common::*;
 
 const SAMPLES: usize = 100;
 
-fn capture_and_write(session: &Session<'_>, log: &RecoveryLog, begun: Instant) -> Result<Written> {
+/// Real time with the pauses between edits left out, so that a run need not wait ten seconds each.
+struct Clock {
+    begun: Instant,
+    skipped_ms: Cell<u64>,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            begun: Instant::now(),
+            skipped_ms: Cell::new(0),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.begun.elapsed().as_millis() as u64 + self.skipped_ms.get()
+    }
+
+    fn skip_to(&self, due_ms: u64) {
+        let wait = due_ms.saturating_sub(self.now_ms());
+        self.skipped_ms.set(self.skipped_ms.get() + wait);
+    }
+}
+
+fn capture_and_write(
+    session: &Session<'_>,
+    log: &RecoveryLog,
+    clock: &Clock,
+    schedule: Option<Schedule>,
+) -> Result<Written> {
     let hooks = Hooks {
         progress: &|_| {},
-        monotonic_ms: &|| begun.elapsed().as_millis() as u64,
+        monotonic_ms: &|| clock.now_ms(),
         wall_ms: &|| {
             let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
             now.unwrap().as_millis() as u64
         },
     };
-    let due = (hooks.monotonic_ms)();
-    let schedule = Schedule {
-        first_edit_ms: due,
-        due_ms: due,
-        queued_ms: due,
-    };
+    let now = clock.now_ms();
+    let schedule = schedule.unwrap_or(Schedule {
+        first_edit_ms: now,
+        due_ms: now,
+        queued_ms: now,
+    });
     let snapshot = session.document(log.document())?.snapshot()?;
     let capture = session.capture_recovery(log, &snapshot, None)?.unwrap();
     log.write(&capture, schedule, hooks, &NEVER)
 }
 
+/// The limits of section 9.2 for one increment.
+const LATE_MS: u64 = 2_000;
+const EXPOSED_MS: u64 = 12_000;
+const NEW_BYTES: u64 = 4 << 20;
+
+/// One edit, the wait for its request and the point, a hundred times over.
 fn sample(
     name: &str,
     session: &Session<'_>,
     log: &RecoveryLog,
     mut edit: impl FnMut(usize) -> Result,
 ) -> Result {
-    let begun = Instant::now();
-    let (mut times, mut bytes) = (Vec::new(), Vec::new());
+    let clock = Clock::new();
+    let state = || session.file_state(log.document()).unwrap();
+    let mut autosave = Autosave::new(&state(), clock.now_ms());
+    let first = capture_and_write(session, log, &clock, None);
+    assert!(matches!(first, Ok(_) | Err(Error::Superseded { .. })));
+    let (mut late, mut exposed, mut bytes) = (Vec::new(), Vec::new(), Vec::new());
     for n in 0..SAMPLES {
         edit(n)?;
-        let written = capture_and_write(session, log, begun)?;
-        times.push(written.lateness_ms());
+        let mut actions = autosave.poll(&state(), clock.now_ms()).unwrap();
+        while actions.is_empty() {
+            clock.skip_to(autosave.next_due_ms().unwrap());
+            actions = autosave.poll(&state(), clock.now_ms()).unwrap();
+        }
+        let running = autosave.status().recovery.unwrap();
+        let written = capture_and_write(session, log, &clock, Some(Schedule::of(&running)));
+        let end = clock.now_ms();
+        autosave
+            .finish_recovery(running.request.id, (&written).into(), end)
+            .unwrap();
+        let written = written?;
+        late.push(written.lateness_ms());
+        exposed.push(written.exposure_ms());
         bytes.push(written.new_bytes);
     }
-    times.sort_unstable();
-    bytes.sort_unstable();
-    let p95 = SAMPLES * 95 / 100 - 1;
-    println!(
-        "{name}: due to durable p95 {} ms max {} ms, new bytes p95 {} max {}",
-        times[p95],
-        times[SAMPLES - 1],
-        bytes[p95],
-        bytes[SAMPLES - 1]
-    );
+    for (what, values, limit) in [
+        ("due to durable ms", &mut late, LATE_MS),
+        ("first edit to durable ms", &mut exposed, EXPOSED_MS),
+        ("new bytes", &mut bytes, NEW_BYTES),
+    ] {
+        values.sort_unstable();
+        let p95 = values[SAMPLES * 95 / 100 - 1];
+        let verdict = if p95 <= limit { "within" } else { "OVER" };
+        let max = values[SAMPLES - 1];
+        println!("{name}: {what} p95 {p95} max {max} limit {limit} {verdict}");
+    }
+    // Times depend on the machine, bytes do not.
+    assert!(bytes[SAMPLES * 95 / 100 - 1] <= NEW_BYTES, "{name}");
+    Ok(())
+}
+
+/// Rebuild from the directory alone, then once more after the newest point was cut short.
+fn rebuild_checks(name: &str, session: &Session<'_>, log: &RecoveryLog, folder: &Folder) -> Result {
+    let expected = session.document(log.document())?.snapshot()?;
+    let objects = expected.model().order().len();
+    log.release()?;
+    let branch = log.branch();
+    let store = folder.store();
+    let newest = finding(&store, branch)?.point.unwrap();
+    assert_eq!(newest.revision, expected.version().revision);
+    let packed = inspect(&store, branch)?.pack(None)?.len();
+    println!("{name}: a packed point has {packed} bytes, {objects} objects");
+    assert!(packed < 128 << 20, "a worker takes at most 128 MiB");
+    let mut other = Session::default();
+    let restored = timed(&format!("{name} restore"), || {
+        inspect(&store, branch)?.restore(&mut other, None)
+    })?;
+    let found = other.document(restored.document)?.snapshot()?;
+    assert_eq!(found.model().order().len(), objects);
+    drop(other);
+    truncate(parts(&folder.branch(branch), "point").last().unwrap());
+    let older = finding(&store, branch)?;
+    assert_eq!(older.damaged.len(), 1);
+    assert!(older.point.unwrap().revision < newest.revision);
     Ok(())
 }
 
@@ -66,7 +149,7 @@ fn size(name: &str, default: usize) -> usize {
 
 fn base(name: &str, session: &Session<'_>, id: DocumentId, folder: &Folder) -> Result<RecoveryLog> {
     let log = start(session, id, &folder.store())?;
-    let written = capture_and_write(session, &log, Instant::now())?;
+    let written = capture_and_write(session, &log, &Clock::new(), None)?;
     println!(
         "{name} base: {} ms, {} bytes, peak {}",
         written.lateness_ms(),
@@ -209,9 +292,15 @@ fn a_million_row_workbook_is_rebuilt_from_its_recovery_points() -> Result {
             Ok(())
         };
         raise(1.)?;
+        {
+            let capture = session.capture_for_host(id, None, None)?.unwrap();
+            let sent = capture.encode(None)?.0.len();
+            println!("T2 capture for a host: {sent} bytes");
+            assert!(sent < 256 << 20, "a worker may send at most 256 MiB");
+        }
         let log = base("T2", &session, id, &folder)?;
         raise(2.)?;
-        let next = capture_and_write(&session, &log, Instant::now())?;
+        let next = capture_and_write(&session, &log, &Clock::new(), None)?;
         println!(
             "T2 increment: {} ms, {} bytes, peak {}",
             next.lateness_ms(),
@@ -221,6 +310,9 @@ fn a_million_row_workbook_is_rebuilt_from_its_recovery_points() -> Result {
         assert!(next.new_bytes <= 4 << 20);
         log.branch()
     };
+    let packed = inspect(&store, branch)?.pack(None)?.len();
+    println!("T2 packed point: {packed} bytes");
+    assert!(packed < 128 << 20, "a worker takes at most 128 MiB");
     let mut session = Session::default();
     let begun = Instant::now();
     let restored = inspect(&store, branch)?.restore(&mut session, None)?;
@@ -309,9 +401,63 @@ fn the_long_benchmark_document() -> Result {
         insert(plain[n], 0, "连")
     })?;
     let long = "连续编辑".repeat(1000);
-    sample("D2 across pages", &session, &log, |_| {
+    sample("D2 paste across pages", &session, &log, |_| {
         insert(4659, 61, &long)
-    })
+    })?;
+    let ids: Vec<_> = plain.iter().map(|&at| model.order()[at]).collect();
+    sample("D2 style", &session, &log, |n| {
+        let now = document.snapshot()?;
+        document.edit(now.version(), |tx| {
+            let bold = Format {
+                bold: Some(true),
+                ..Format::default()
+            };
+            let text = EditTarget::Object(ids[n]).text(tx.model())?.len();
+            tx.set_text_format(ids[n], 0..text, bold)
+        })?;
+        Ok(())
+    })?;
+    let of = |wanted: fn(&Object) -> bool| -> Vec<_> {
+        let found = model.order().iter().copied();
+        found
+            .filter(|&id| model.object(id).is_ok_and(wanted))
+            .collect()
+    };
+    let tables = of(|object| matches!(object, Object::Table(_)));
+    sample("D2 table", &session, &log, |n| {
+        let now = document.snapshot()?;
+        let id = tables[n % tables.len()];
+        document.edit(now.version(), |tx| {
+            let Object::Table(table) = tx.model().object(id)? else {
+                unreachable!()
+            };
+            let mut table = table.clone();
+            table
+                .set_value(1, 0, CellValue::Text(format!("第 {n} 次")))
+                .unwrap();
+            tx.replace(id, Object::Table(table))
+        })?;
+        Ok(())
+    })?;
+    let pictures =
+        of(|object| matches!(object, Object::Drawing(d) if matches!(d.shape, Shape::Picture(_))));
+    sample("D2 picture", &session, &log, |n| {
+        let now = document.snapshot()?;
+        let id = pictures[n % pictures.len()];
+        document.edit(now.version(), |tx| {
+            let Object::Drawing(drawing) = tx.model().object(id)? else {
+                unreachable!()
+            };
+            let mut drawing = drawing.clone();
+            let Shape::Picture(picture) = &mut drawing.shape else {
+                unreachable!()
+            };
+            picture.crop = Crop::new(n as u32 * 100 + 1, 0, 0, 0).unwrap();
+            tx.replace(id, Object::Drawing(drawing))
+        })?;
+        Ok(())
+    })?;
+    rebuild_checks("D2", &session, &log, &folder)
 }
 
 #[test]
@@ -348,5 +494,6 @@ fn the_large_benchmark_workbook() -> Result {
     })?;
     sample("T2 whole column parameter", &session, &log, |n| {
         enter("Params", 0, 0, n as f64 + 2.)
-    })
+    })?;
+    rebuild_checks("T2", &session, &log, &folder)
 }

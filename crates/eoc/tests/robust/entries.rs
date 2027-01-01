@@ -306,6 +306,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("sends a payload built by the client"),
     ),
     (
+        "eoc-worker/src/client.rs::request_download",
+        Exempt("sends a payload built by the client"),
+    ),
+    (
         "eoc-worker/src/codec.rs::bytes",
         Exempt("writes a value into a payload"),
     ),
@@ -520,6 +524,21 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("keeps a locked file without reading it"),
     ),
     ("eoc/src/storage/record.rs::plan", RECORDS),
+    (
+        "eoc-io/src/recovery/vault.rs::of_host",
+        Exempt("keeps a credential without reading it"),
+    ),
+    ("eoc-worker/src/files.rs::open_lent", Exempt(LENT)),
+    ("eoc-worker/src/files.rs::open_protected_file", Exempt(LENT)),
+    (
+        "eoc-worker/src/instance/custody.rs::open_owned",
+        Exempt(PLACE),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::open_protected_file",
+        Exempt(PLACE),
+    ),
+    ("eoc/src/recovery/transfer.rs::pack", STORE),
     (
         "eoc-model/src/format/entry.rs::text_number",
         Targets(&["number-format"]),

@@ -12,6 +12,14 @@ struct Entry {
     reply: Option<Frame>,
 }
 
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if let Some(request) = Arc::get_mut(&mut self.request) {
+            request.scrub();
+        }
+    }
+}
+
 /// Accepts the writes of one numbering in order and keeps each result until the host confirms it.
 #[derive(Default)]
 pub(super) struct Ledger {

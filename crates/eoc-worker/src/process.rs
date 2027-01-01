@@ -531,6 +531,7 @@ impl Process {
         &mut self,
         frame: &Frame,
         granted: Option<File>,
+        reply: &mut Frame,
         output: &mut Output,
     ) -> Result<u64> {
         self.require(Handshake::BLANK_DOCUMENTS)?;
@@ -538,27 +539,36 @@ impl Process {
             return Err(Error::ResourceLimit.into());
         }
         let (shared, read);
+        let mut credential: &[u8] = &[];
         let source: Option<&[u8]> = match frame.op {
             Op::OpenResource => {
                 let mut fields = Fields(&frame.payload);
                 shared = self.resource(frame.session, &mut fields)?;
-                fields.end()?;
+                credential = fields.0;
                 Some(&shared)
             }
             Op::OpenFile => {
                 self.require(Handshake::GRANTED_FILES)?;
                 let scope = self.scheduler.ledger().scope(Priority::Ordinary);
                 read = tasks::read(&granted.ok_or(Error::Corrupt)?, &scope)?;
+                (credential, _) = frame
+                    .payload
+                    .split_last_chunk::<8>()
+                    .ok_or(Error::Corrupt)?;
                 Some(&read)
             }
             _ => None,
         };
         let packed = if frame.op == Op::Rebuild {
             self.require(Handshake::KEPT_DOCUMENTS)?;
-            Some(self.packed(frame)?)
+            let packed;
+            (packed, credential) = self.packed(frame)?;
+            Some(packed)
         } else {
             None
         };
+        let credential = (!credential.is_empty()).then_some(credential);
+        let mut rebuilt = None;
         let number = self
             .next_document
             .checked_add(1)
@@ -575,13 +585,14 @@ impl Process {
         }
         let id = match (source, &packed) {
             (_, Some(packed)) => {
-                let rebuilt = access.session.restore_packed(packed);
-                rebuilt.map_err(persist::refusal)?.document
+                let made = access.session.restore_packed(packed, credential);
+                rebuilt.insert(made.map_err(persist::refusal)?).document
             }
-            (Some(bytes), _) => access
-                .session
-                .open_bytes(bytes)
-                .map_err(|error| file_refusal(error, None))?,
+            (Some(bytes), _) => match credential {
+                Some(credential) => access.session.open_encrypted_bytes(bytes, credential),
+                None => access.session.open_bytes(bytes),
+            }
+            .map_err(|error| file_refusal(error, None))?,
             (None, None) if frame.op == Op::CreateDocument => access
                 .session
                 .create(typed::decode(&frame.payload)?)
@@ -622,14 +633,21 @@ impl Process {
             .document(id)
             .and_then(|document| document.scope())
             .map_err(model_error)?;
-        access.documents.insert(number, Opened::new(id, scope));
+        let mut opened = Opened::new(id, scope);
+        if let Some(rebuilt) = &rebuilt {
+            let document = access.session.document(id).map_err(model_error)?;
+            let version = document.snapshot().map_err(model_error)?.version();
+            opened.desk.resume(version, rebuilt);
+            reply.payload = opened.kept.resume(rebuilt);
+        }
+        access.documents.insert(number, opened);
         self.next_document = number;
         self.created_document = true;
         Ok(number)
     }
 
     /// Joins the parts of one packed recovery point.
-    fn packed(&self, frame: &Frame) -> Result<Vec<u8>> {
+    fn packed<'f>(&self, frame: &'f Frame) -> Result<(Vec<u8>, &'f [u8])> {
         let mut fields = Fields(&frame.payload);
         let mut data = Vec::new();
         for _ in 0..fields.count(persist::MAX_PARTS)? {
@@ -638,8 +656,7 @@ impl Process {
                 .map_err(|_| Error::ResourceLimit)?;
             data.extend_from_slice(&part);
         }
-        fields.end()?;
-        Ok(data)
+        Ok((data, fields.0))
     }
 
     fn kept(&mut self, frame: &Frame, output: &mut Output) -> Result<Vec<u8>> {
@@ -657,7 +674,15 @@ impl Process {
                 persist::mark_saved(session, id, kept, &frame.payload)?,
                 None,
             ),
-            Op::Capture => persist::capture(session, id, kept, &frame.payload)?,
+            Op::Capture => {
+                // A recovered show that has not gone on yet keeps the progress it came with.
+                let show = match &opened.playback {
+                    Some(playback) => playback.progress(),
+                    None => kept.show.clone(),
+                };
+                let place = (opened.desk.active_view(), show.as_ref());
+                persist::capture(session, id, kept, place, &frame.payload)?
+            }
             _ => return Err(Error::Corrupt.into()),
         };
         if let Some(data) = data {
@@ -957,6 +982,19 @@ impl Process {
             }
             opened.playback = Some(playback);
             Ok(())
+        } else if let PlayCommand::Restore { target } = command {
+            if snapshot.version().revision != expected {
+                return Err(Error::StaleRevision.into());
+            }
+            let record = opened.kept.show.as_ref().ok_or(Error::InvalidHandle)?;
+            let issued = opened.playback.as_ref().map_or(0, Playback::issued);
+            let playback = Playback::restore(&snapshot, record, target, now_ms, issued)?;
+            for phase in [Phase::Accepted, Phase::FrameReady] {
+                events.push(playback.event(phase, None)?);
+            }
+            opened.playback = Some(playback);
+            opened.kept.show = None;
+            Ok(())
         } else {
             let playback = opened.playback.as_mut().ok_or(Error::InvalidHandle)?;
             if playback.revision() != expected {
@@ -1054,7 +1092,7 @@ impl Process {
     ) -> Result<()> {
         match frame.op {
             Op::OpenResource | Op::OpenFile | Op::Rebuild | Op::CreateDocument => {
-                reply.document = self.open_document(frame, granted, output)?;
+                reply.document = self.open_document(frame, granted, reply, output)?;
             }
             Op::SaveFile => reply.payload = self.save(frame, granted)?,
             Op::Encode | Op::Capture => reply.payload = self.kept(frame, output)?,
@@ -1153,7 +1191,7 @@ impl Process {
                     .remove(&frame.session)
                     .ok_or(Error::InvalidHandle)?;
             }
-            Op::NewDocument => reply.document = self.open_document(frame, None, output)?,
+            Op::NewDocument => reply.document = self.open_document(frame, None, reply, output)?,
             Op::CloseDocument => {
                 self.require(Handshake::BLANK_DOCUMENTS)?;
                 let (access, _) = self.find(frame)?;

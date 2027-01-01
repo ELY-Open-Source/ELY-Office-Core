@@ -340,6 +340,21 @@ class Documents(unittest.TestCase):
                   if row["spdxElementId"] == entry["SPDXID"] and row["relationshipType"] == "DYNAMIC_LINK"}
         self.assertEqual(linked, {"SPDXRef-Package-system-libc.so.6", "SPDXRef-Package-system-libgcc-s.so.1"})
 
+    def test_a_windows_program_without_the_runtime_dll_states_that_it_contains_the_runtime(self):
+        inventory = licenses.Inventory()
+        target = inventory.policy["targets"][0]
+        for imports, contained in ((["KERNEL32.dll"], True), (["KERNEL32.dll", "VCRUNTIME140.dll"], False)):
+            with self.subTest(imports=imports), TemporaryDirectory(prefix=".program-", dir=ROOT / "tests") as folder:
+                program, library = Path(folder) / "eoc.exe", Path(folder) / "eoc_ffi.lib"
+                program.write_bytes(b"MZ")
+                library.write_bytes(b"!<arch>\n")
+                with patch.object(licenses, "check_imports", return_value=imports):
+                    document, _ = licenses.spdx(inventory, target, [program, library], STAMP)
+                self.assert_document(inventory, document)
+                linked = {row["spdxElementId"] for row in document["relationships"]
+                          if row["relatedSpdxElement"] == "SPDXRef-Package-Microsoft-C-runtime"}
+                self.assertEqual(linked, {"SPDXRef-File-eoc.exe"} if contained else set())
+
     def test_dynamic_libraries_must_be_registered_for_the_target(self):
         inventory = licenses.Inventory()
         windows, mac, linux, arm = inventory.policy["targets"]
