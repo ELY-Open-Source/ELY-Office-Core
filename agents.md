@@ -124,6 +124,9 @@
 - 装入图片用 `eoc_render::stored_picture`，只量尺寸，绘制时才解码。损坏的图片只影响自身。
 - 修订逐条独立决定，规则以 Word 实测为准，见 `tests/fixtures/review`。
 - Office 保存的样本不得含用户姓名、账户或路径。登记来源并提交生成脚本。
+- 放映的 `Presenter` 由宿主建立，须传 `Limits::show()`，显卡 1 秒未完成即转 CPU。默认值用于编辑视图，等待 5 秒。
+- 新增保存文字格式的位置时，同步 `eoc-model` 的 `change_formats`，使一次遍历覆盖全部格式。
+- Windows 字体只取系统注册的文件。测试字体显式传入，不依赖字体目录。
 
 ## 构建环境
 
