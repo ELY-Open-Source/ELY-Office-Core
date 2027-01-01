@@ -729,17 +729,24 @@ fn text_and_workbook_pages_render_as_png_and_jpeg() {
     assert!(folder.files().contains(&"order.pdf".to_owned()));
 }
 
-/// A table whose cells hold differently aligned paragraphs, which the document model cannot hold.
+/// A table with text in a covered cell, which the document model cannot hold.
 fn unread_table() -> Vec<u8> {
     let cases = fixtures().join("../word");
-    let case = std::fs::read_to_string(cases.join("unread/table_cell_alignment.txt")).unwrap();
-    let body = case.split("=== body\n").nth(1).unwrap();
-    let body = body.split("\n===").next().unwrap();
+    let cell = |merge: &str, text: &str| {
+        format!(
+            "<w:tc><w:tcPr><w:hMerge{merge}/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+        )
+    };
+    let body = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:p><w:r><w:t>end</w:t></w:r></w:p>"#,
+        cell(r#" w:val="restart""#, "one"),
+        cell("", "two")
+    );
     let template = std::fs::read_to_string(cases.join("parts.xml")).unwrap();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for part in template.split("=== ").skip(1) {
         let (name, text) = part.split_once('\n').unwrap();
-        let mut text = text.trim().replace("{body}", body);
+        let mut text = text.trim().replace("{body}", &body);
         for key in ["section", "styles", "settings", "defaults", "numbering"] {
             text = text.replace(&format!("{{{key}}}"), "");
         }

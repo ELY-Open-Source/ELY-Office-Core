@@ -554,7 +554,10 @@ fn table_rows_outside_the_page_stay_out_and_repeated_headers_stay_in() {
         .order()
         .iter()
         .find_map(|&id| match copy.model().object(id).unwrap() {
-            Object::Table(t) => Some(t.cells().map(|(_, c)| c.text.clone()).collect()),
+            Object::Table(_) => {
+                let table = copy.model().plain_table(id).unwrap();
+                Some(table.cells().map(|(_, c)| c.text.clone()).collect())
+            }
             _ => None,
         })
         .unwrap();

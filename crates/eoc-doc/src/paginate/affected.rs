@@ -107,6 +107,18 @@ pub(super) fn changed(
             }
         }
     }
+    // A block in a cell is laid out with the tables around it.
+    let mut owners = Objects::new();
+    for model in [before, after] {
+        for &id in &affected {
+            let mut cell = model.cell_of(id);
+            while let Some(outer) = cell {
+                owners.insert(outer.table);
+                cell = model.cell_of(outer.table);
+            }
+        }
+    }
+    affected.extend(owners);
     Ok(affected)
 }
 
@@ -191,7 +203,7 @@ fn character_styles(
     affected: &mut Objects,
 ) -> Result<()> {
     let mut touched = BTreeMap::new();
-    for &id in right.model.order() {
+    for id in right.model.walk() {
         if affected.contains(&id) {
             continue;
         }

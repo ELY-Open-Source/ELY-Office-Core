@@ -46,7 +46,7 @@ pub enum Action {
 /// A place in the document at the revision the request named.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Place {
-    /// Position in the document's object order.
+    /// Position in the document's object order. Anything in a table cell counts as its outer table.
     Object(u64),
     /// Position in the slide order.
     Slide(u64),
@@ -153,6 +153,11 @@ impl Error {
 
     pub fn at(&self, subject: Subject) -> Failure {
         let code = self.code();
+        // The stable code says nothing about the system, and nobody can ask for it later.
+        if let Self::Io(error) = self {
+            let (kind, os) = (error.kind(), error.raw_os_error());
+            eprintln!("stage=io_refusal kind={kind:?} os={os:?}");
+        }
         Failure {
             code,
             subject,

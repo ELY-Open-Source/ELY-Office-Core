@@ -282,6 +282,7 @@ fn formatted() -> Result<Table> {
             height: Some(201),
             exact: true,
             keep_together: true,
+            ..RowLayout::default()
         },
     );
     layout.rows.insert(

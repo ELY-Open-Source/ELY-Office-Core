@@ -12,6 +12,7 @@ pub(super) struct Cursor {
     rects: usize,
     images: usize,
     equations: usize,
+    unfinished: usize,
     unread: usize,
     overflow: usize,
     markers: usize,
@@ -26,6 +27,7 @@ impl Cursor {
             rects: page.rects.len(),
             images: page.images.len(),
             equations: page.equations.len(),
+            unfinished: page.unfinished.len(),
             unread: page.unread.len(),
             overflow: page.overflow.len(),
             markers: page.marker_printer_fallbacks.len(),
@@ -39,6 +41,7 @@ impl Cursor {
         page.rects.truncate(self.rects);
         page.images.truncate(self.images);
         page.equations.truncate(self.equations);
+        page.unfinished.truncate(self.unfinished);
         page.unread.truncate(self.unread);
         page.overflow.truncate(self.overflow);
         page.marker_printer_fallbacks.truncate(self.markers);
@@ -339,6 +342,11 @@ impl Pager<'_> {
                 if image.bounds.bottom > page.height {
                     return Err(PaginationError::Overflow(image.object));
                 }
+            }
+            for item in &mut page.unfinished[start.unfinished..end.unfinished] {
+                let shift = delta(item.bounds.top);
+                item.bounds.top += shift;
+                item.bounds.bottom += shift;
             }
             for item in &mut page.unread[start.unread..end.unread] {
                 let shift = delta(item.bounds.top);

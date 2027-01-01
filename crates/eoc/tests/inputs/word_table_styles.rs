@@ -93,13 +93,25 @@ fn table(look: &str) -> String {
     xml
 }
 
-fn grid(snapshot: &Snapshot, index: usize) -> Result<&Grid> {
+/// The table with the text of its cells in one piece.
+fn grid(snapshot: &Snapshot, index: usize) -> Result<Grid> {
     let model = snapshot.model();
     let id = *model.order().get(index).ok_or(Error::InvalidPackage)?;
-    let Object::Table(grid) = model.object(id)? else {
-        return Err(Error::InvalidPackage);
+    Ok(model.plain_table(id)?)
+}
+
+fn line(
+    snapshot: &Snapshot,
+    table: eoc_model::ObjectId,
+    index: usize,
+) -> Result<eoc_model::ObjectId> {
+    let cell = CellAddress {
+        table,
+        row: 0,
+        column: 0,
     };
-    Ok(grid)
+    let story = snapshot.model().story(cell)?;
+    Ok(*story.get(index).ok_or(Error::InvalidPackage)?)
 }
 
 fn cell(grid: &Grid, row: u32, column: u32) -> &CellLayout {
@@ -134,34 +146,40 @@ fn style_inheritance_conditions_and_cell_overrides_reach_layout() -> Result<()> 
             (2, 3, 0x41),
             (0, 2, 0x66),
         ] {
-            assert_eq!(cell(g, r, c).fill, Some([fill; 3]));
+            assert_eq!(cell(&g, r, c).fill, Some([fill; 3]));
         }
-        let first = cell(g, 0, 0);
+        let first = cell(&g, 0, 0);
         assert_eq!(first.horizontal, Some(Alignment::Center));
         assert_eq!(first.vertical, VerticalAlign::Center);
-        assert_eq!(cell(g, 1, 3).vertical, VerticalAlign::Bottom);
+        assert_eq!(cell(&g, 1, 3).vertical, VerticalAlign::Bottom);
         assert_eq!(first.format.bold, Some(true));
         assert_eq!(first.format.italic, Some(true));
         assert_eq!(first.borders[0].unwrap().style, BorderStyle::Single);
         assert_eq!(first.borders[2].unwrap().style, BorderStyle::Double);
-        assert_eq!(cell(g, 1, 1).borders[2].unwrap().style, BorderStyle::Dotted);
-        let direct = cell(g, 0, 2);
+        assert_eq!(
+            cell(&g, 1, 1).borders[2].unwrap().style,
+            BorderStyle::Dotted
+        );
+        let direct = cell(&g, 0, 2);
         assert_eq!(direct.borders[2], None);
         assert_eq!(direct.horizontal, Some(Alignment::End));
         assert_eq!(direct.vertical, VerticalAlign::Top);
         let table = snapshot.model().order()[0];
         for (row, column) in [(0, 0), (0, 2), (1, 1), (2, 4)] {
-            let target = EditTarget::Cell(CellAddress { table, row, column });
-            let runs = snapshot.model().layout_formats(target)?;
+            let story = snapshot.model().story(CellAddress { table, row, column })?;
+            assert_eq!(story.len(), 1);
+            let runs = snapshot
+                .model()
+                .layout_formats(EditTarget::Object(story[0]))?;
             assert_eq!(runs.len(), 1);
-            assert_eq!(runs[0].format, cell(g, row, column).format);
+            assert_eq!(runs[0].format, cell(&g, row, column).format);
             assert_eq!(runs[0].bytes, 0..g.cell(row, column).unwrap().text.len());
         }
         assert_eq!(direct.format.color_rgb, Some([3, 2, 1]));
         assert_eq!(direct.format.bold, Some(false));
         assert_eq!(direct.format.font_size_hundredths_pt.unwrap().get(), 1200);
-        assert_eq!(cell(g, 1, 1).format.bold, Some(true));
-        assert_eq!(cell(g, 2, 1).format.bold, None);
+        assert_eq!(cell(&g, 1, 1).format.bold, Some(true));
+        assert_eq!(cell(&g, 2, 1).format.bold, None);
     }
     Ok(())
 }
@@ -186,20 +204,20 @@ fn explicit_switches_legacy_masks_and_missing_look_keep_separate_band_origins() 
         let owner = session.open_first_bytes(&input, 1)?;
         let initial = session.document(owner)?.snapshot()?;
         let first = grid(&initial, 0)?;
-        assert_eq!(cell(first, 0, 0).fill, Some([0x11; 3]));
-        assert_eq!(cell(first, 0, 4).fill, Some([0x21; 3]));
-        assert_eq!(cell(first, 1, 1).fill, Some([0x51; 3]));
-        assert_eq!(cell(first, 2, 2).fill, Some([0x52; 3]));
+        assert_eq!(cell(&first, 0, 0).fill, Some([0x11; 3]));
+        assert_eq!(cell(&first, 0, 4).fill, Some([0x21; 3]));
+        assert_eq!(cell(&first, 1, 1).fill, Some([0x51; 3]));
+        assert_eq!(cell(&first, 2, 2).fill, Some([0x52; 3]));
         while let Some(batch) = session.prepare_load(owner, 1)? {
             session.publish_load(owner, batch)?;
         }
         let after = session.document(owner)?.snapshot()?;
         assert_eq!(grid(&after, 0)?, first);
-        assert_eq!(cell(grid(&after, 1)?, 0, 0).fill, Some([1; 3]));
+        assert_eq!(cell(&grid(&after, 1)?, 0, 0).fill, Some([1; 3]));
         for (i, fill) in [0x51, 0x51, 0x52, 0x52, 0x51].into_iter().enumerate() {
-            assert_eq!(cell(grid(&after, 2)?, i as u32, 0).fill, Some([fill; 3]));
+            assert_eq!(cell(&grid(&after, 2)?, i as u32, 0).fill, Some([fill; 3]));
         }
-        assert_eq!(cell(grid(&after, 3)?, 4, 4).fill, Some([0x14; 3]));
+        assert_eq!(cell(&grid(&after, 3)?, 4, 4).fill, Some([0x14; 3]));
     }
     Ok(())
 }
@@ -223,13 +241,14 @@ fn editing_styled_cells_keeps_the_source_links_and_changes_only_selected_propert
         let (package, doc) = Package::open(&input)?;
         let before = doc.snapshot()?;
         let id = before.model().order()[0];
-        let mut changed = grid(&before, 0)?.clone();
+        let mut changed = grid(&before, 0)?;
         assert_eq!(cell(&changed, 0, 0).fill, Some([0x11; 3]));
         let mut value = changed.cell(0, 0).unwrap().clone();
         value.text = "形式".into();
         changed.set(0, 0, value)?;
+        let line = line(&before, id, 0)?;
         let edited = doc.edit(before.version(), |tx| {
-            tx.replace(id, Object::Table(changed.clone()))
+            tx.replace(line, Object::Paragraph("形式".into()))
         })?;
         let first = package.encode(&edited)?;
         assert_eq!(
@@ -238,22 +257,46 @@ fn editing_styled_cells_keeps_the_source_links_and_changes_only_selected_propert
         );
         assert_eq!(part(&first, STYLES)?, part(&input, STYLES)?);
         let (_, copy) = Package::open(&first)?;
-        assert_eq!(grid(&copy.snapshot()?, 0)?, &changed);
+        assert_eq!(grid(&copy.snapshot()?, 0)?, changed);
         let mut layout = changed.document_layout().unwrap().clone();
+        let restyle = |style: &mut CellLayout| {
+            style.fill = None;
+            style.borders[2] = None;
+            style.borders[1] = Some(CellBorder {
+                width_eighth_pt: 8,
+                style: BorderStyle::Dashed,
+                color: [3, 2, 1],
+            });
+            style.vertical = VerticalAlign::Bottom;
+        };
         let style = layout.cells.get_mut(&(0, 0)).unwrap();
-        style.fill = None;
-        style.borders[2] = None;
-        style.borders[1] = Some(CellBorder {
-            width_eighth_pt: 8,
-            style: BorderStyle::Dashed,
-            color: [3, 2, 1],
-        });
-        style.vertical = VerticalAlign::Bottom;
+        restyle(style);
         style.horizontal = Some(Alignment::End);
         style.format.bold = Some(false);
         changed.set_document_layout(layout)?;
+        let Object::Table(mut real) = edited.model().object(id)?.clone() else {
+            return Err(Error::InvalidPackage);
+        };
+        let mut layout = real.document_layout().unwrap().clone();
+        restyle(layout.cells.get_mut(&(0, 0)).unwrap());
+        real.set_document_layout(layout)?;
         let formatted = doc.edit(edited.version(), |tx| {
-            tx.replace(id, Object::Table(changed.clone()))
+            tx.replace(id, Object::Table(real))?;
+            tx.set_paragraph_format(
+                line,
+                eoc_model::ParagraphFormat {
+                    alignment: Some(Alignment::End),
+                    ..Default::default()
+                },
+            )?;
+            tx.set_text_format(
+                line,
+                0.."形式".len(),
+                eoc_model::Format {
+                    bold: Some(false),
+                    ..Default::default()
+                },
+            )
         })?;
         let second = package.encode(&formatted)?;
         let main = part(&second, MAIN)?;
@@ -263,7 +306,7 @@ fn editing_styled_cells_keeps_the_source_links_and_changes_only_selected_propert
         assert!(!main.contains("010203") && !main.contains("sz=\"24\""));
         assert_eq!(part(&second, STYLES)?, part(&input, STYLES)?);
         let (_, copy) = Package::open(&second)?;
-        assert_eq!(grid(&copy.snapshot()?, 0)?, &changed);
+        assert_eq!(grid(&copy.snapshot()?, 0)?, changed);
         let undo = doc.undo(formatted.version())?;
         assert_eq!(part(&package.encode(&undo)?, MAIN)?, part(&first, MAIN)?);
         let redo = doc.redo(undo.version())?;
@@ -294,9 +337,15 @@ fn cycles_invalid_masks_and_geometry_changes_cannot_silently_detach_a_style() ->
         let (package, doc) = Package::open(&bytes)?;
         let before = doc.snapshot()?;
         let id = before.model().order()[0];
-        let replacement = Grid::new(1, 1)?;
+        let lost = doc.edit(before.version(), |tx| {
+            tx.replace(id, Object::Table(Grid::new(1, 1)?))
+        });
+        assert!(matches!(lost, Err(eoc_model::ModelError::CellContent(_))));
         let next = doc.edit(before.version(), |tx| {
-            tx.replace(id, Object::Table(replacement))
+            tx.edit_table(id, |table| {
+                table.delete_rows(1, 4)?;
+                table.delete_columns(1, 4)
+            })
         })?;
         assert_eq!(package.encode(&next), Err(Error::Unrepresentable));
         let undo = doc.undo(next.version())?;
@@ -318,7 +367,7 @@ fn nested_tables_resolve_their_own_binding_and_keep_revision_identifiers() -> Re
         let (pkg, doc) = Package::open(&bytes)?;
         let before = doc.snapshot()?;
         let id = before.model().order()[0];
-        let mut parent = grid(&before, 0)?.clone();
+        let mut parent = grid(&before, 0)?;
         assert_eq!(cell(&parent, 0, 0).fill, Some([1; 3]));
         let mut layout = parent.document_layout().unwrap().clone();
         let child = &mut layout.cells.get_mut(&(0, 0)).unwrap().nested[0].1;
@@ -327,8 +376,10 @@ fn nested_tables_resolve_their_own_binding_and_keep_revision_identifiers() -> Re
         changed.text = "形势".into();
         child.set(0, 0, changed)?;
         parent.set_document_layout(layout)?;
+        let inner = line(&before, id, 0)?;
+        let text = line(&before, inner, 0)?;
         let edited = doc.edit(before.version(), |tx| {
-            tx.replace(id, Object::Table(parent.clone()))
+            tx.replace(text, Object::Paragraph("形势".into()))
         })?;
         let saved = pkg.encode(&edited)?;
         assert_eq!(
@@ -337,7 +388,7 @@ fn nested_tables_resolve_their_own_binding_and_keep_revision_identifiers() -> Re
         );
         assert_eq!(part(&saved, STYLES)?, part(&bytes, STYLES)?);
         let (_, copy) = Package::open(&saved)?;
-        assert_eq!(grid(&copy.snapshot()?, 0)?, &parent);
+        assert_eq!(grid(&copy.snapshot()?, 0)?, parent);
     }
     Ok(())
 }

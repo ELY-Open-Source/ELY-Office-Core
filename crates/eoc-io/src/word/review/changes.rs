@@ -197,11 +197,21 @@ pub(super) fn groups_runs(node: Node<'_, '_>, w: &str) -> bool {
         )
 }
 
+/// Elements around runs that were inserted, removed or moved.
+fn wraps_changed(node: Node<'_, '_>, w: &str) -> bool {
+    tracked(node, w)
+        && matches!(
+            node.tag_name().name(),
+            "ins" | "del" | "moveFrom" | "moveTo"
+        )
+}
+
+/// A deletion can lie in an insertion, when one author removed what another one had added.
 fn grouped(node: Node<'_, '_>, p: Node<'_, '_>, w: &str) -> bool {
     node.ancestors()
         .skip(1)
         .take_while(|n| *n != p)
-        .all(|n| groups_runs(n, w))
+        .all(|n| groups_runs(n, w) || wraps_changed(n, w))
 }
 
 fn changed_run(run: Node<'_, '_>, w: &str, tag: &str) -> bool {
@@ -231,6 +241,7 @@ fn readable(p: Node<'_, '_>, w: &str) -> Result<()> {
             || n.children().all(|child| {
                 whitespace(child)
                     || child.has_tag_name((w, "proofErr"))
+                    || wraps_changed(child, w)
                     || matches!(tag, "ins" | "moveTo")
                         && comments::mark(child, w)
                         && !child.has_tag_name((w, "commentReference"))
@@ -272,9 +283,7 @@ pub(super) fn role<'a, 'i>(n: Node<'a, 'i>, p: Node<'a, 'i>, w: &str) -> Option<
             if !holder.has_tag_name((w, "r")) {
                 return None;
             }
-            let around = holder.parent_element()?;
-            let outer = if tracked(around, w) { around } else { holder };
-            grouped(outer, p, w).then_some(Role::Format(holder))
+            grouped(holder, p, w).then_some(Role::Format(holder))
         }
         "moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd" | "moveToRangeEnd" => {
             (parent == p).then_some(Role::Range)
@@ -395,7 +404,7 @@ impl Moves {
             .find(|n| n.has_tag_name((w, "body")))
             .ok_or(Error::Unsupported)?;
         let mut grouped = BTreeMap::<_, Vec<_>>::new();
-        for para in crate::word::blocks(body, w).filter(|p| p.has_tag_name((w, "p"))) {
+        for para in crate::word::paragraphs(body, w) {
             let mut candidates = para
                 .children()
                 .filter(|n| n.has_tag_name((w, "moveFrom")) || n.has_tag_name((w, "moveTo")))
@@ -457,7 +466,7 @@ impl Moves {
 }
 
 /// A change of format without the values that it replaced.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Delta<'a> {
     set: Vec<&'a str>,
     cleared: Vec<&'a str>,
@@ -488,216 +497,239 @@ fn delta<'a, 'i>(pr: Node<'a, 'i>, change: Node<'a, 'i>, prior: Node<'a, 'i>) ->
     Delta { set, cleared }
 }
 
-/// The removal around a run, with the place of the run in the removed text.
-pub(super) fn removed_place<'a, 'i>(
-    run: Node<'a, 'i>,
-    w: &str,
-) -> Result<Option<(Node<'a, 'i>, Range<usize>)>> {
-    let Some(around) = run
-        .parent_element()
-        .filter(|n| n.has_tag_name((w, "del")) || n.has_tag_name((w, "moveFrom")))
-    else {
-        return Ok(None);
-    };
-    let mut start = 0;
-    for before in around.children().filter(|n| n.has_tag_name((w, "r"))) {
-        if before == run {
-            break;
-        }
-        start += run_text(before)?.len();
-    }
-    Ok(Some((around, start..start + run_text(run)?.len())))
+/// The text of one run with the changes around it.
+pub(super) struct Scanned<'a, 'i> {
+    pub run: Node<'a, 'i>,
+    pub text: String,
+    pub inserted: Option<Node<'a, 'i>>,
+    pub removed: Option<Node<'a, 'i>>,
+    /// The mark of a changed format in the properties of the run.
+    pub changed: Option<Node<'a, 'i>>,
 }
 
-/// Length of the text that one element removes.
-fn removed_len(around: Node<'_, '_>, w: &str) -> Result<usize> {
-    let runs = around.children().filter(|n| n.has_tag_name((w, "r")));
-    runs.map(|run| run_text(run).map(|text| text.len())).sum()
+/// Runs with text in the order of the file. Removed text stands where it was.
+pub(super) fn scan<'a, 'i>(
+    p: Node<'a, 'i>,
+    w: &str,
+    segments: &[Segment<'a, 'i>],
+    text: &str,
+    budget: &mut usize,
+) -> Result<Vec<Scanned<'a, 'i>>> {
+    let mut found = Vec::new();
+    let mut next = segments.iter().peekable();
+    for run in p
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "r")) && xml::selected(*n))
+    {
+        let (mut inserted, mut removed) = (None, None);
+        for outer in run.ancestors().skip(1).take_while(|n| *n != p) {
+            if !wraps_changed(outer, w) {
+                continue;
+            }
+            let known = match outer.tag_name().name() {
+                "ins" | "moveTo" => inserted.replace(outer),
+                _ => removed.replace(outer),
+            };
+            if known.is_some() {
+                return Err(Error::Unsupported);
+            }
+        }
+        let mut own = String::new();
+        if removed.is_some() {
+            append_run(&mut own, run, budget)?;
+        } else {
+            while let Some(segment) = next.next_if(|s| s.node.parent_element() == Some(run)) {
+                let value = text.get(segment.bytes.clone()).ok_or(Error::Unsupported)?;
+                append(&mut own, value, budget)?;
+            }
+        }
+        if own.is_empty() {
+            continue;
+        }
+        let changed = match one(run, w, "rPr")? {
+            Some(pr) => one(pr, w, "rPrChange")?,
+            None => None,
+        };
+        charge(budget, size_of::<Scanned<'_, '_>>())?;
+        found.push(Scanned {
+            run,
+            text: own,
+            inserted,
+            removed,
+            changed,
+        });
+    }
+    if next.next().is_some() {
+        return Err(Error::Unsupported);
+    }
+    Ok(found)
+}
+
+/// Gives each tracked element of a paragraph its mark.
+struct Marks<'b> {
+    w: &'b str,
+    moves: BTreeMap<usize, RevisionId>,
+    known: BTreeMap<usize, ReviewMark>,
+}
+
+impl Marks<'_> {
+    fn new_mark(&self, node: Node<'_, '_>, id: RevisionId) -> Result<ReviewMark> {
+        number(node, self.w)?;
+        let (author, time) = metadata(node, self.w)?;
+        Ok(ReviewMark {
+            id,
+            author: author.to_owned(),
+            time,
+            moved: node.tag_name().name().starts_with("move"),
+        })
+    }
+
+    fn of(&mut self, node: Option<Node<'_, '_>>) -> Result<Option<ReviewMark>> {
+        let Some(node) = node else { return Ok(None) };
+        let at = node.range().start;
+        if let Some(mark) = self.known.get(&at) {
+            return Ok(Some(mark.clone()));
+        }
+        let id = if node.tag_name().name().starts_with("move") {
+            *self.moves.get(&at).ok_or(Error::Unsupported)?
+        } else {
+            RevisionId::new()?
+        };
+        let mark = self.new_mark(node, id)?;
+        self.known.insert(at, mark.clone());
+        Ok(Some(mark))
+    }
 }
 
 pub(super) fn read(
     book: &Opc<'_>,
     p: Node<'_, '_>,
     segments: &[Segment<'_, '_>],
-    (model, default): (&Model, Option<StyleId>),
+    (model, default, text): (&Model, Option<StyleId>, &str),
     moves: &mut Option<Moves>,
     budget: &mut usize,
 ) -> Result<Vec<Revision>> {
     let w = book.class.word();
     readable(p, w)?;
-    let mut revisions: Vec<Revision> = Vec::new();
-    // The latest change of format, where it ends in the text with everything removed, and what it did.
-    let mut latest: Option<(usize, usize, Delta<'_>)> = None;
-    let mut mark = None;
-    let mut removed = 0;
-    for n in p.descendants().filter(|n| tracked(*n, w)) {
-        let tag = n.tag_name().name();
-        let role = role(n, p, w).ok_or(Error::Unsupported)?;
-        let id = if tag.starts_with("move") {
+    let mut marks = Marks {
+        w,
+        moves: BTreeMap::new(),
+        known: BTreeMap::new(),
+    };
+    for node in p.descendants().filter(|n| tracked(*n, w)) {
+        if node.tag_name().name().starts_with("move") {
             if moves.is_none() {
                 *moves = Some(Moves::load(book, p)?);
             }
-            let id = moves
-                .as_ref()
-                .and_then(|m| m.0.get(&n.range().start))
-                .copied()
-                .ok_or(Error::Unsupported)?;
-            if role == Role::Range {
-                continue;
-            }
-            id
-        } else {
-            RevisionId::new()?
+            let at = node.range().start;
+            let id = moves.as_ref().and_then(|m| m.0.get(&at));
+            marks.moves.insert(at, *id.ok_or(Error::Unsupported)?);
+        }
+    }
+    let format_of = |pr: Option<Node<'_, '_>>| -> Result<Format> {
+        Ok(pr
+            .map(|pr| properties::read_format(pr, w))
+            .transpose()?
+            .unwrap_or_default())
+    };
+    let mut parts = Vec::new();
+    // What the change of format on the part before did, and its mark.
+    let mut latest: Option<(Delta<'_>, ReviewMark)> = None;
+    for item in scan(p, w, segments, text, budget)? {
+        let len = item.text.len();
+        let whole = |format: Format, budget: &mut usize| -> Result<Vec<TextFormat>> {
+            let mut formats = Vec::new();
+            push_format(&mut formats, 0..len, format, budget)?;
+            Ok(formats)
         };
-        number(n, w)?;
-        let (author, created_unix_ms) = metadata(n, w)?;
-        let mut bytes = span(n, segments);
-        let kind = match role {
-            Role::Range => return Err(Error::Unsupported),
-            Role::Runs => match tag {
-                "ins" => RevisionKind::Insertion,
-                "moveTo" => RevisionKind::MoveTo,
-                _ => {
-                    let (text, formats) = contents(n, w, budget)?;
-                    removed += text.len();
-                    if tag == "del" {
-                        RevisionKind::Deletion { text, formats }
-                    } else {
-                        RevisionKind::MoveFrom { text, formats }
-                    }
-                }
-            },
-            Role::Paragraph => {
-                let prior = one(n, w, "pPr")?.ok_or(Error::Unsupported)?;
-                let flow = crate::word::flow::read_style(prior, w);
-                bytes = 0..0;
-                RevisionKind::Paragraph {
-                    previous: Box::new(PriorParagraph {
-                        style: properties::paragraph_style(model, prior, w, default)?,
-                        format: properties::paragraph_format(prior, w),
-                        flow: flow.map_err(|_| Error::Unsupported)?,
-                    }),
-                }
-            }
-            Role::Mark | Role::Format(_) => {
-                let pr = n.parent_element().ok_or(Error::Unsupported)?;
-                let prior = one(n, w, "rPr")?.ok_or(Error::Unsupported)?;
-                let format = properties::read_format(prior, w)?;
-                let delta = delta(pr, n, prior);
-                let Role::Format(run) = role else {
-                    mark = Some((id, author, created_unix_ms, format, delta));
-                    continue;
-                };
-                bytes = span(run, segments);
-                let inside = removed_place(run, w)?;
-                let (from, len) = match &inside {
-                    Some((around, place)) => {
-                        let whole = removed_len(*around, w)?;
-                        (bytes.start + removed - whole + place.start, place.len())
-                    }
-                    None => (bytes.start + removed, bytes.len()),
-                };
-                if len == 0 {
-                    continue;
-                }
-                let holder = revisions
-                    .iter()
-                    .rev()
-                    .find(|r| r.kind.removed_text().is_some());
-                let holder = holder.map(|r| r.id);
+        let pr = one(item.run, w, "rPr")?;
+        let own = whole(format_of(pr)?, budget)?;
+        let mut part = ReviewPart::new(item.text, own);
+        part.inserted = marks.of(item.inserted)?;
+        part.removed = marks.of(item.removed)?;
+        latest = match (pr, item.changed) {
+            (Some(pr), Some(change)) => {
+                let prior = one(change, w, "rPr")?.ok_or(Error::Unsupported)?;
+                let delta = delta(pr, change, prior);
+                let mut mark = marks.new_mark(change, RevisionId::new()?)?;
                 // Word divides a change of format at every run and lists what one author did as one,
                 // with the time of its first part.
-                let open = latest.take().filter(|(index, to, known)| {
-                    let last = &revisions[*index];
-                    *to == from && *known == delta && last.author == author
-                });
-                let index = match open {
-                    Some((index, _, _)) => index,
-                    None => {
-                        charge(budget, size_of::<Revision>() + author.len())?;
-                        revisions.push(Revision {
-                            id,
-                            bytes: bytes.start..bytes.start,
-                            kind: RevisionKind::formatting(Vec::new()),
-                            author: author.into(),
-                            created_unix_ms,
-                        });
-                        revisions.len() - 1
-                    }
-                };
-                latest = Some((index, from + len, delta));
-                let entry = &mut revisions[index];
-                let RevisionKind::Formatting {
-                    previous, removed, ..
-                } = &mut entry.kind
-                else {
-                    return Err(Error::Unsupported);
-                };
-                match inside {
-                    Some((_, place)) => {
-                        let holder = holder.ok_or(Error::Unsupported)?;
-                        if removed.last().is_none_or(|part| part.revision != holder) {
-                            charge(budget, size_of::<RemovedFormat>())?;
-                            removed.push(RemovedFormat {
-                                revision: holder,
-                                bytes: place.start..place.start,
-                                previous: Vec::new(),
-                            });
-                        }
-                        let part = removed.last_mut().ok_or(Error::Unsupported)?;
-                        let start = part.bytes.start;
-                        part.bytes.end = place.end;
-                        let range = place.start - start..place.end - start;
-                        push_format(&mut part.previous, range, format, budget)?;
-                    }
-                    None => {
-                        let start = entry.bytes.start;
-                        entry.bytes.end = bytes.end;
-                        push_format(
-                            previous,
-                            bytes.start - start..bytes.end - start,
-                            format,
-                            budget,
-                        )?;
-                    }
+                if let Some((known, last)) = latest
+                    && known == delta
+                    && last.author == mark.author
+                {
+                    mark = last;
                 }
-                continue;
+                let previous = whole(format_of(Some(prior))?, budget)?;
+                part.changed = Some((mark.clone(), previous));
+                Some((delta, mark))
             }
+            _ => None,
         };
-        charge(budget, size_of::<Revision>() + author.len())?;
-        revisions.push(Revision {
-            id,
-            bytes,
-            kind,
-            author: author.into(),
-            created_unix_ms,
-        });
+        parts.push(part);
     }
-    if let Some((id, author, created_unix_ms, format, delta)) = mark {
-        let end = segments.last().map_or(0, |s| s.bytes.end);
-        // The mark belongs to a change that reaches the end of the paragraph.
-        let open = latest.filter(|(index, to, known)| {
-            let last = &revisions[*index];
-            *to == end + removed && *known == delta && last.author == author
-        });
-        let index = match open {
-            Some((index, _, _)) => index,
-            None => {
-                charge(budget, size_of::<Revision>() + author.len())?;
-                revisions.push(Revision {
-                    id,
-                    bytes: end..end,
-                    kind: RevisionKind::formatting(Vec::new()),
-                    author: author.into(),
-                    created_unix_ms,
-                });
-                revisions.len() - 1
+    let mut outside = None;
+    let mut mark = None;
+    for node in p.descendants().filter(|n| tracked(*n, w)) {
+        match role(node, p, w).ok_or(Error::Unsupported)? {
+            // An insertion without text would not be in the list.
+            Role::Runs if !marks.known.contains_key(&node.range().start) => {
+                return Err(Error::Unsupported);
             }
-        };
+            Role::Runs | Role::Range => {}
+            // A run without text has no entry, but its mark has to be a valid one.
+            Role::Format(_) => {
+                marks.new_mark(node, RevisionId::new()?)?;
+                one(node, w, "rPr")?.ok_or(Error::Unsupported)?;
+            }
+            Role::Paragraph => {
+                let prior = one(node, w, "pPr")?.ok_or(Error::Unsupported)?;
+                let flow = crate::word::flow::read_style(prior, w);
+                let previous = Box::new(PriorParagraph {
+                    style: properties::paragraph_style(model, prior, w, default)?,
+                    format: properties::paragraph_format(prior, w),
+                    flow: flow.map_err(|_| Error::Unsupported)?,
+                });
+                let author = marks.new_mark(node, RevisionId::new()?)?;
+                outside = Some(entry(author, 0, RevisionKind::Paragraph { previous }));
+            }
+            Role::Mark => {
+                let pr = node.parent_element().ok_or(Error::Unsupported)?;
+                let prior = one(node, w, "rPr")?.ok_or(Error::Unsupported)?;
+                let author = marks.new_mark(node, RevisionId::new()?)?;
+                mark = Some((delta(pr, node, prior), author, format_of(Some(prior))?));
+            }
+        }
+    }
+    let mut revisions = review_list(parts)?;
+    if let Some((delta, author, format)) = mark {
+        // The mark belongs to a change that reaches the end of the paragraph.
+        let open = latest.filter(|(known, last)| *known == delta && last.author == author.author);
+        let index = open.and_then(|(_, last)| revisions.iter().position(|r| r.id == last.id));
+        let index = index.unwrap_or(revisions.len());
+        if index == revisions.len() {
+            let kind = RevisionKind::formatting(Vec::new());
+            revisions.push(entry(author, text.len(), kind));
+        }
         if let RevisionKind::Formatting { mark, .. } = &mut revisions[index].kind {
             *mark = Some(format);
         }
     }
+    revisions.extend(outside);
+    for revision in &revisions {
+        charge(budget, size_of::<Revision>() + revision.author.len())?;
+    }
     revisions.sort_by_key(|r| (r.bytes.start, !r.bytes.is_empty()));
     Ok(revisions)
+}
+
+fn entry(mark: ReviewMark, at: usize, kind: RevisionKind) -> Revision {
+    Revision {
+        id: mark.id,
+        bytes: at..at,
+        removed: Vec::new(),
+        author: mark.author,
+        created_unix_ms: mark.time,
+        kind,
+    }
 }

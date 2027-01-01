@@ -664,6 +664,7 @@ fn reformatted() -> Result<(Document, ObjectId, ObjectId)> {
         vec![eoc_model::Revision {
             id: eoc_model::RevisionId::new()?,
             bytes: 0..0,
+            removed: Vec::new(),
             author: "A".into(),
             created_unix_ms: None,
             kind: eoc_model::RevisionKind::Paragraph { previous },

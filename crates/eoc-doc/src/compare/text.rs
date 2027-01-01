@@ -1,3 +1,4 @@
+use std::mem::discriminant;
 use std::ops::Range;
 
 use eoc_model::{EditTarget, ModelError, Snapshot, TextFormat};
@@ -121,6 +122,16 @@ fn runs(
         })
 }
 
+fn own_formats<'a>(
+    source: &'a Snapshot,
+    site: &DifferenceSite,
+) -> Result<&'a [TextFormat], ModelError> {
+    match site.target {
+        EditTarget::Object(id) => source.model().text_formats(id),
+        EditTarget::Cell(_) => Ok(&[]),
+    }
+}
+
 pub(super) fn compare(
     before: &Snapshot,
     after: &Snapshot,
@@ -128,12 +139,27 @@ pub(super) fn compare(
     new: &DifferenceSite,
     result: &mut Vec<Difference>,
 ) -> Result<(), ModelError> {
-    let left = old.content(before)?;
-    let right = new.content(after)?;
+    let left = 0..old.content(before)?.len();
+    let right = 0..new.content(after)?.len();
+    part(before, after, (old, left), (new, right), result)
+}
+
+/// Compares a part of each text. Between a cell and a paragraph only direct formats count.
+pub(super) fn part(
+    before: &Snapshot,
+    after: &Snapshot,
+    (old, x): (&DifferenceSite, Range<usize>),
+    (new, y): (&DifferenceSite, Range<usize>),
+    result: &mut Vec<Difference>,
+) -> Result<(), ModelError> {
+    let (from, to) = (x.start, y.start);
+    let left = &old.content(before)?[x];
+    let right = &new.content(after)?[y];
+    let mixed = discriminant(&old.target) != discriminant(&new.target);
     let mut gaps = Vec::new();
     changes(left, right, 0, 0, &mut gaps);
     let layout = |source: &Snapshot, site: &DifferenceSite| {
-        if site.nested.is_empty() {
+        if site.nested.is_empty() && !mixed {
             source.model().layout_formats(site.target)
         } else {
             Ok(Vec::new())
@@ -141,19 +167,15 @@ pub(super) fn compare(
     };
     let old_layout = layout(before, old)?;
     let new_layout = layout(after, new)?;
-    let (direct, updated) = if matches!(old.target, EditTarget::Object(_)) {
-        (
-            before.model().text_formats(old.target.object())?,
-            after.model().text_formats(new.target.object())?,
-        )
-    } else {
-        (&[][..], &[][..])
-    };
-    let same = |a, b, length| {
+    let (direct, updated) = (own_formats(before, old)?, own_formats(after, new)?);
+    let same = |a: usize, b: usize, length| {
+        let (a, b) = (from + a, to + b);
         runs(&old_layout, a, length).eq(runs(&new_layout, b, length))
             && runs(direct, a, length).eq(runs(updated, b, length))
     };
-    let mut emit = |kind, a, b| {
+    let mut emit = |kind, a: Range<usize>, b: Range<usize>| {
+        let a = from + a.start..from + a.end;
+        let b = to + b.start..to + b.end;
         result.push(Difference::both(kind, old.at(a), new.at(b)));
     };
     let mut a = 0;

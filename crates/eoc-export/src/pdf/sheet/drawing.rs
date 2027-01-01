@@ -169,6 +169,7 @@ impl Painter<'_, '_> {
             width: (right - left).max(1),
             height: (bottom - top).max(1),
             behind: false,
+            repeated: false,
             bounds: eoc_doc::WrapRect {
                 left,
                 top,

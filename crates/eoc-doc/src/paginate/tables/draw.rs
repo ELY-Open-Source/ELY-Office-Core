@@ -2,14 +2,17 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc_model::{BorderStyle, CellBorder, EMU_PER_PT, ObjectId};
+use eoc_model::{
+    BorderStyle, CellBorder, EMU_PER_PT, HorizontalOrigin, Object, ObjectId, PictureLayout,
+    WrapMode,
+};
 
 use super::{
-    BodyOverflow, CellBox, Edges, Grid, Item, Measured, OverflowCause, Pager, PaginationError,
-    Result, plus,
+    BodyOverflow, CellBox, CellLine, Edges, Grid, Item, Measured, OverflowCause, Pager,
+    PaginationError, Result, Unfinished, UnfinishedCause, plus,
     split::{Band, Plan},
 };
-use crate::paginate::PrintedRect;
+use crate::paginate::{PrintedImage, PrintedRect, notes::CellNote};
 
 #[derive(Clone, Copy)]
 struct Position {
@@ -40,6 +43,30 @@ impl Grid {
         } else {
             Ok(self.remaining)
         }
+    }
+}
+
+impl CellLine {
+    /// The stored text and pictures behind this line.
+    fn sources(&self) -> Vec<(ObjectId, Range<usize>)> {
+        let content = &self.text.content;
+        let shown = &self.measured.line.bytes;
+        if shown.is_empty() {
+            return Vec::new();
+        }
+        if content.pieces.is_empty() {
+            return vec![(content.object, shown.clone())];
+        }
+        let text = content.pieces.iter().filter_map(|piece| {
+            let start = piece.display.start.max(shown.start);
+            let end = piece.display.end.min(shown.end);
+            let source = piece.source.filter(|_| start < end)?;
+            let first = source + start - piece.display.start;
+            Some((content.object, first..first + end - start))
+        });
+        let pictures = content.inline.iter();
+        let pictures = pictures.filter(|(_, item)| shown.contains(&item.byte));
+        text.chain(pictures.map(|&(id, _)| (id, 0..0))).collect()
     }
 }
 
@@ -96,30 +123,31 @@ impl Pager<'_> {
     fn hidden_cell(&mut self, cell: &CellBox, cause: OverflowCause) -> Result<()> {
         for item in &cell.items {
             match item {
-                Item::Line(value) => {
-                    let bytes = &value.line.bytes;
-                    if bytes.is_empty() {
-                        continue;
-                    }
-                    if let Some(last) = self.page().overflow.last_mut()
-                        && last.cell == Some(cell.address)
-                        && last.path == cell.path
-                        && last.cause == cause
-                        && last.bytes.end == bytes.start
-                    {
-                        last.bytes.end = bytes.end;
-                    } else {
+                Item::Line(line) => {
+                    for (object, bytes) in line.sources() {
+                        if let Some(last) = self.page().overflow.last_mut()
+                            && last.object == object
+                            && last.cell == Some(cell.address)
+                            && last.path == cell.path
+                            && last.cause == cause
+                            && last.bytes.end == bytes.start
+                        {
+                            last.bytes.end = bytes.end;
+                            continue;
+                        }
                         self.charge(size_of::<BodyOverflow>() + size_of_val(cell.path.as_slice()))?;
                         self.page().overflow.push(BodyOverflow {
-                            object: cell.address.table,
+                            object,
                             cell: Some(cell.address),
                             path: cell.path.clone(),
-                            bytes: bytes.clone(),
+                            bytes,
                             cause,
                         });
                     }
                 }
-                Item::Nested(child) => {
+                // It stays listed for the whole document, because no page shows its place.
+                Item::Unread(_) => {}
+                Item::Nested { grid: child, .. } => {
                     for row in &child.rows[child.first..] {
                         for nested in &row.cells {
                             self.hidden_cell(nested, cause)?;
@@ -134,19 +162,42 @@ impl Pager<'_> {
     fn cell_line(
         &mut self,
         cell: &CellBox,
-        mut line: Measured,
-        x: Range<i64>,
+        source: &CellLine,
+        x: &Range<i64>,
         pos: Position,
         clipping: Option<i64>,
     ) -> Result<()> {
         let page = self.pages.len() - 1;
         let start = self.pages[page].lines.len();
         let clipped = self.pages[page].overflow.len();
+        let images = self.pages[page].images.len();
+        let equations = self.pages[page].equations.len();
+        let mut line = Measured::clone(&source.measured);
+        let band = x.start + source.indent[0]..x.end - source.indent[1];
+        let shown = &source.measured.line.bytes;
+        let marks = &source.text.content.note_marks;
+        for mark in marks.iter().filter(|m| shown.contains(&m.display.start)) {
+            if !pos.repeated {
+                self.cell_notes.push(CellNote {
+                    object: source.text.content.object,
+                    index: mark.index,
+                    label: source.text.content.text[mark.display.clone()].into(),
+                    bottom: pos.y + source.measured.line.thickness,
+                });
+            }
+        }
         if let Some(height) = clipping {
             line.line.thickness = height;
             line.line.ascent = line.line.ascent.min(height);
         }
-        self.emit(page, &cell.content, line, x, pos.y, cell.alignment)?;
+        self.emit(
+            page,
+            &source.text.content,
+            line,
+            band,
+            pos.y,
+            source.text.align,
+        )?;
         if pos.repeated || clipping.is_some() {
             self.pages[page].overflow.truncate(clipped);
         }
@@ -154,6 +205,13 @@ impl Pager<'_> {
             hidden.cell = Some(cell.address);
             hidden.path.clone_from(&cell.path);
         }
+        for image in &mut self.pages[page].images[images..] {
+            image.repeated = pos.repeated;
+        }
+        for equation in &mut self.pages[page].equations[equations..] {
+            equation.repeated = pos.repeated;
+        }
+        self.unfinished(cell, source, x, pos)?;
         let added = self.pages[page].lines.len() - start;
         if !pos.repeated {
             self.charge(added * size_of_val(cell.path.as_slice()))?;
@@ -167,6 +225,108 @@ impl Pager<'_> {
             }
             line.clip |= clipping.is_some();
         }
+        Ok(())
+    }
+
+    fn unfinished(
+        &mut self,
+        cell: &CellBox,
+        source: &CellLine,
+        x: &Range<i64>,
+        pos: Position,
+    ) -> Result<()> {
+        let line = &source.measured.line;
+        let end = source.text.content.text.len();
+        for &(byte, object, cause) in &source.text.unfinished {
+            let last = byte == end && line.bytes.end == end;
+            if !last && !line.bytes.contains(&byte) {
+                continue;
+            }
+            if cause == UnfinishedCause::NoWrapInCell {
+                self.cell_float(object, x, pos.y..pos.y + line.thickness, pos)?;
+            }
+            if pos.repeated {
+                continue;
+            }
+            self.charge(size_of::<Unfinished>())?;
+            self.page().unfinished.push(Unfinished {
+                object,
+                cell: Some(cell.address),
+                cause,
+                bounds: crate::WrapRect {
+                    left: x.start,
+                    top: pos.y,
+                    right: x.end,
+                    bottom: pos.y + line.thickness,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Places a floating picture from its anchor line. A cell takes the part of a text column.
+    fn cell_float(
+        &mut self,
+        id: ObjectId,
+        x: &Range<i64>,
+        line: Range<i64>,
+        pos: Position,
+    ) -> Result<()> {
+        let Object::Drawing(drawing) = self.model.object(id)? else {
+            return Err(PaginationError::InvalidGeometry);
+        };
+        let default = PictureLayout::for_drawing(drawing);
+        let mut layout = self.model.picture_layout(id)?.unwrap_or(&default).clone();
+        let character = if layout.horizontal == HorizontalOrigin::Column {
+            layout.horizontal = HorizontalOrigin::Character;
+            x.clone()
+        } else {
+            x.start..x.start
+        };
+        let placed = crate::place_picture(
+            drawing,
+            &layout,
+            &crate::WrapContext {
+                section: &self.section,
+                style: self.model.drawing_style(id)?,
+                physical: self.pages.len() as u32,
+                column: self.column,
+                paragraph: line.clone(),
+                baseline: line.end,
+                line,
+                character,
+                cell: None,
+            },
+            &[],
+        );
+        // A place outside the page leaves the picture to its entry in the list of unfinished objects.
+        let (Ok(placed), Ok(width), Ok(height)) = (
+            placed,
+            i64::try_from(drawing.width_emu),
+            i64::try_from(drawing.height_emu),
+        ) else {
+            return Ok(());
+        };
+        let bounds = placed.bounds;
+        let page = self.page();
+        if bounds.left < 0
+            || bounds.top < 0
+            || bounds.right > page.width
+            || bounds.bottom > page.height
+        {
+            return Ok(());
+        }
+        self.charge(size_of::<PrintedImage>())?;
+        self.page().images.push(PrintedImage {
+            object: id,
+            x: placed.origin.0,
+            y: placed.origin.1,
+            width,
+            height,
+            behind: placed.wrap == WrapMode::Behind,
+            repeated: pos.repeated,
+            bounds,
+        });
         Ok(())
     }
 
@@ -192,15 +352,22 @@ impl Pager<'_> {
                 .ok_or(PaginationError::InvalidGeometry)?;
             match &mut item {
                 Item::Line(value) => {
-                    let height = value.line.thickness;
+                    let line = &value.measured.line;
+                    let height = value.before + line.thickness;
+                    let at = Position {
+                        y: pos.y + value.before,
+                        ..pos
+                    };
                     if height > room {
+                        let space = room - value.before;
                         if closed
+                            && space > 0
                             && !self.options.show_full_content
-                            && !value.line.bytes.is_empty()
+                            && !line.bytes.is_empty()
                             && cause != Some(OverflowCause::UnsplitRow)
                         {
-                            self.cell_line(cell, (**value).clone(), x.clone(), pos, Some(room))?;
-                            if self.ink_within(&value.line, value.line.ascent.min(room), room)? {
+                            self.cell_line(cell, value, &x, at, Some(space))?;
+                            if self.ink_within(line, line.ascent.min(space), space)? {
                                 cell.remaining = (cell.remaining - height).max(0);
                                 pos.y = bottom;
                                 continue;
@@ -209,22 +376,39 @@ impl Pager<'_> {
                         cell.items.push_front(item);
                         break;
                     }
-                    self.cell_line(cell, (**value).clone(), x.clone(), pos, None)?;
+                    self.cell_line(cell, value, &x, at, None)?;
                     pos.y += height;
                     cell.remaining -= height;
                 }
-                Item::Nested(child) => {
-                    let before = child.pending_height(pos.full)?;
-                    let Some(plan) = child.plan(room, pos.full, self.options.show_full_content)?
-                    else {
+                Item::Unread(place) => {
+                    if place.height > room {
+                        cell.items.push_front(item);
+                        break;
+                    }
+                    if !pos.repeated {
+                        let bounds = place.bounds(&x, pos.y);
+                        self.mark_unread(self.pages.len() - 1, place.index, bounds)?;
+                    }
+                    pos.y += place.height;
+                    cell.remaining -= place.height;
+                }
+                Item::Nested {
+                    before: gap,
+                    grid: child,
+                } => {
+                    let pending = child.pending_height(pos.full)?;
+                    let expand = self.options.show_full_content;
+                    let Some(plan) = child.plan(room - *gap, pos.full, expand)? else {
                         cell.items.push_front(item);
                         break;
                     };
+                    pos.y += *gap;
+                    cell.remaining -= std::mem::take(gap);
                     let height = plan.height;
                     self.draw_table(child, plan, x.start, pos.y, pos.full, pos.repeated)?;
                     pos.y += height;
                     cell.remaining =
-                        plus(cell.remaining - before, child.pending_height(pos.full)?)?;
+                        plus(cell.remaining - pending, child.pending_height(pos.full)?)?;
                     if !child.complete() {
                         cell.items.push_front(item);
                         break;

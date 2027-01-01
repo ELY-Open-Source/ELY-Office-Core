@@ -1,18 +1,19 @@
 mod align;
 mod annotations;
+mod blocks;
 mod counts;
 mod objects;
 mod tables;
 mod text;
 
-use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use eoc_model::{
-    Affinity, CommentId, EditTarget, ModelError, Object, ObjectId, RevisionId, Shape, Snapshot,
-    TextAnchor, Version, tasks,
+    Affinity, CommentId, EditTarget, ModelError, Object, ObjectId, RevisionId, Snapshot,
+    TextAnchor, Version,
 };
 
+use blocks::{List, Pairs};
 pub use counts::{Statistics, statistics};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,31 +166,6 @@ impl Difference {
             after: Some(after),
         }
     }
-
-    fn whole(source: &Snapshot, id: ObjectId, added: bool) -> Result<Self, ModelError> {
-        let mut site = DifferenceSite::object(source, id);
-        if let Object::Paragraph(text)
-        | Object::Drawing(eoc_model::Drawing {
-            shape: Shape::TextBox(text),
-            ..
-        }) = source.model().object(id)?
-        {
-            site.bytes = Some(0..text.len());
-        }
-        Ok(if added {
-            Self {
-                kind: DifferenceKind::Insertion,
-                before: None,
-                after: Some(site),
-            }
-        } else {
-            Self {
-                kind: DifferenceKind::Deletion,
-                before: Some(site),
-                after: None,
-            }
-        })
-    }
 }
 
 fn check(snapshot: &Snapshot) -> Result<(), ModelError> {
@@ -201,7 +177,8 @@ fn check(snapshot: &Snapshot) -> Result<(), ModelError> {
     Ok(())
 }
 
-/// Compare final body text and report review metadata separately. Neither snapshot is modified.
+/// Compare final text of the body and its cells and report review metadata separately. Neither
+/// snapshot is modified.
 pub fn compare(before: &Snapshot, after: &Snapshot) -> Result<Vec<Difference>, ModelError> {
     check(before)?;
     check(after)?;
@@ -209,46 +186,11 @@ pub fn compare(before: &Snapshot, after: &Snapshot) -> Result<Vec<Difference>, M
     if before.content_id() == after.content_id() {
         return Ok(result);
     }
-    let left = before.model().order();
-    let right = after.model().order();
-    let pairs = align::objects(before, after)?;
-    let mapped: HashMap<_, _> = pairs
-        .iter()
-        .enumerate()
-        .filter_map(|(i, pair)| pair.map(|(j, _)| (left[i], right[j])))
-        .collect();
-    let paired: HashSet<_> = mapped.values().copied().collect();
-    let mut cursor = 0;
-    for (&id, pair) in left.iter().zip(pairs) {
-        tasks::checkpoint()?;
-        let Some((index, moved)) = pair else {
-            result.push(Difference::whole(before, id, false)?);
-            continue;
-        };
-        if !moved {
-            for &added in &right[cursor..index] {
-                if !paired.contains(&added) {
-                    result.push(Difference::whole(after, added, true)?);
-                }
-            }
-            cursor = index + 1;
-        }
-        let old = DifferenceSite::object(before, id);
-        let new = DifferenceSite::object(after, right[index]);
-        if moved {
-            result.push(Difference::both(
-                DifferenceKind::Structure,
-                old.clone(),
-                new.clone(),
-            ));
-        }
-        objects::compare(before, after, &old, &new, &mapped, &mut result)?;
-    }
-    for &added in &right[cursor..] {
-        if !paired.contains(&added) {
-            result.push(Difference::whole(after, added, true)?);
-        }
-    }
-    annotations::comments(before, after, &mapped, &mut result)?;
+    let left = List::objects(before, before.model().order());
+    let right = List::objects(after, after.model().order());
+    let aligned = align::blocks(&left, &right)?;
+    let pairs = Pairs::new(&left, &right, &aligned)?;
+    blocks::compare(&left, &right, &aligned, &pairs, &mut result)?;
+    annotations::comments(before, after, &pairs.mapped, &mut result)?;
     Ok(result)
 }

@@ -3,14 +3,15 @@ use std::ops::Range;
 
 use eoc::doc::{ReferenceIndex, reference_index};
 use eoc::model::{
-    CellAddress, CellRange, Diagnostic, Drawing, Location, Model, Object, ObjectId, Shape, SlideId,
-    Snapshot,
+    CellAddress, CellRange, Diagnostic, Drawing, Location, Model, Object, ObjectId, Place, Shape,
+    SlideId, Snapshot,
 };
 use serde_json::{Map, Value, json};
 
 use crate::error::{Failure, Site};
 
 /// Names a document's objects by their position in the opened source, which manifests also use.
+/// A block in a table cell has the position of the outermost table and a path through the cells.
 pub struct Places<'a> {
     pub model: &'a Model,
     objects: HashMap<ObjectId, usize>,
@@ -89,8 +90,17 @@ impl<'a> Places<'a> {
 
     fn object_map(&self, id: ObjectId) -> Map<String, Value> {
         let mut map = Map::new();
-        if let Some(&index) = self.objects.get(&id) {
+        let (mut outer, mut path) = (id, Vec::new());
+        while let Ok(Place::Cell { cell, index }) = self.model.place(outer) {
+            path.push(json!({ "cell": cell_name(cell.row, cell.column), "block": index }));
+            outer = cell.table;
+        }
+        if let Some(&index) = self.objects.get(&outer) {
             map.insert("object".into(), index.into());
+        }
+        if !path.is_empty() {
+            path.reverse();
+            map.insert("path".into(), path.into());
         }
         if let Ok(object) = self.model.object(id) {
             map.insert("kind".into(), kind(object).into());

@@ -38,8 +38,12 @@ impl Worker {
         self.connected(frame.op)?;
         let number = self.lent.checked_add(1).ok_or(Error::ResourceLimit)?;
         let lifeline = self.lifeline.as_ref().ok_or(Error::InvalidHandle)?;
-        let granted =
-            sandbox::grant(&self.child, lifeline, file, access, number).map_err(Error::from)?;
+        let granted = sandbox::grant(&self.child, lifeline, file, access, number);
+        let granted = granted.map_err(|error| {
+            let (op, kind, os) = (frame.op, error.kind(), error.raw_os_error());
+            eprintln!("stage=lend_file op={op:?} kind={kind:?} os={os:?}");
+            Error::from(error)
+        })?;
         self.lent = number;
         frame.payload.extend_from_slice(&granted.to_le_bytes());
         let ticket = match self.issue(frame) {

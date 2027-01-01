@@ -148,7 +148,7 @@ pub(crate) fn check_anchors(
         return Ok(());
     }
     let mut positions = BTreeMap::new();
-    for &id in after.order() {
+    for id in after.walk() {
         if after.picture_anchor(id)?.is_some() && before.object(id).is_err() {
             continue;
         }
@@ -210,6 +210,23 @@ impl<'m> From<&'m Model> for Sequence<'m> {
     }
 }
 
+/// Whether a block that both models know has another content or look of its own.
+pub(crate) fn differs(before: &Model, after: &Model, id: ObjectId) -> Result<bool> {
+    Ok(before.object(id)? != after.object(id)?
+        || before.text_edits(id) != after.text_edits(id)
+        || before.picture_layout(id)? != after.picture_layout(id)?
+        || before.picture_layer(id)? != after.picture_layer(id)?
+        || before.drawing_style(id)? != after.drawing_style(id)?
+        || before.picture_anchor(id)? != after.picture_anchor(id)?
+        || (matches!(before.object(id)?, Object::Paragraph(_))
+            && (before.paragraph_format(id)? != after.paragraph_format(id)?
+                || before.object_style(id)? != after.object_style(id)?
+                || before.paragraph_properties(id)?.mark != after.paragraph_properties(id)?.mark
+                || before.paragraph_properties(id)?.characters
+                    != after.paragraph_properties(id)?.characters))
+        || before.text_formats(id)? != after.text_formats(id)?)
+}
+
 pub(crate) fn write<'a, 'i, 'm>(
     body: Node<'a, 'i>,
     terminal: Option<Node<'a, 'i>>,
@@ -223,21 +240,7 @@ pub(crate) fn write<'a, 'i, 'm>(
     let target = after.into();
     let (before, after) = (original.model, target.model);
     let changed = |id| -> Result<bool> {
-        Ok(target.changed.is_some_and(|set| set.contains(&id))
-            || before.object(id)? != after.object(id)?
-            || before.text_edits(id) != after.text_edits(id)
-            || before.picture_layout(id)? != after.picture_layout(id)?
-            || before.picture_layer(id)? != after.picture_layer(id)?
-            || before.drawing_style(id)? != after.drawing_style(id)?
-            || before.picture_anchor(id)? != after.picture_anchor(id)?
-            || (matches!(before.object(id)?, Object::Paragraph(_))
-                && (before.paragraph_format(id)? != after.paragraph_format(id)?
-                    || before.object_style(id)? != after.object_style(id)?
-                    || before.paragraph_properties(id)?.mark
-                        != after.paragraph_properties(id)?.mark
-                    || before.paragraph_properties(id)?.characters
-                        != after.paragraph_properties(id)?.characters))
-            || before.text_formats(id)? != after.text_formats(id)?)
+        Ok(target.changed.is_some_and(|set| set.contains(&id)) || differs(before, after, id)?)
     };
     let mut remaining = MAX_EXPANDED_BYTES;
     if original.units == target.units {

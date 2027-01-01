@@ -150,8 +150,14 @@ impl Pager<'_> {
 
     /// The larger of the two spacings. Word adds it to the full height of the lines around it,
     /// in every compatibility mode and for every line spacing.
-    pub(super) fn gap(&self, style: Option<StyleId>, contextual: bool, before: i64) -> i64 {
-        let Some(previous) = self.previous else {
+    pub(super) fn gap(
+        &self,
+        previous: Option<Previous>,
+        style: Option<StyleId>,
+        contextual: bool,
+        before: i64,
+    ) -> i64 {
+        let Some(previous) = previous else {
             return before;
         };
         if !self.model.has_word_settings() && !contextual && !previous.contextual {

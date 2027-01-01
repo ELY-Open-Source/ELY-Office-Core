@@ -4,7 +4,11 @@ use std::num::NonZeroU32;
 use crate::model::{
     BatchEdit, CellAddress, Format, Model, ModelError, Object, Snapshot, StyleId, Table, Version,
 };
+use crate::query::{holds_blocks, inside};
 use crate::{EditTarget, Session};
+
+/// Cells of one plain table that a command on the cell around it may reach.
+const TABLE_CELLS: u64 = 1 << 20;
 
 /// `Uniform(None)` means that every selected item leaves this property unset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +87,57 @@ fn check_selection(targets: &[EditTarget]) -> Result<(), ModelError> {
     Ok(())
 }
 
+/// A cell with blocks stands for its paragraphs and the cells of plain tables in it, at any depth.
+pub(crate) fn styled(model: &Model, targets: &[EditTarget]) -> Result<Vec<EditTarget>, ModelError> {
+    let whole =
+        |target: EditTarget| matches!(target, EditTarget::Cell(at) if holds_blocks(model, at));
+    if !targets.iter().copied().any(whole) {
+        return Ok(targets.to_vec());
+    }
+    check_selection(targets)?;
+    let mut found = Vec::new();
+    for &target in targets {
+        let EditTarget::Cell(at) = target else {
+            found.push(target);
+            continue;
+        };
+        if !whole(target) {
+            found.push(target);
+            continue;
+        }
+        for part in inside(model, at)? {
+            let EditTarget::Object(id) = part else {
+                continue;
+            };
+            match model.object(id)? {
+                Object::Paragraph(_) => found.push(part),
+                Object::Table(table) if !table.has_stories() => {
+                    if u64::from(table.rows()) * u64::from(table.columns()) > TABLE_CELLS {
+                        return Err(ModelError::ResourceLimit);
+                    }
+                    let cells = (0..table.rows())
+                        .flat_map(|row| (0..table.columns()).map(move |column| (row, column)));
+                    found.extend(
+                        cells
+                            .filter(|&(row, column)| table.is_anchor(row, column))
+                            .map(|(row, column)| {
+                                EditTarget::Cell(CellAddress {
+                                    table: id,
+                                    row,
+                                    column,
+                                })
+                            }),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    found.retain(|target| seen.insert(*target));
+    Ok(found)
+}
+
 impl Session<'_> {
     /// Inspect a nonempty selection of distinct objects and cell anchors.
     pub fn selection_format(
@@ -95,7 +150,7 @@ impl Session<'_> {
         check_selection(targets)?;
         let mut seen = BTreeSet::new();
         let mut result: Option<SelectionFormat> = None;
-        for &target in targets {
+        for target in styled(model, targets)? {
             let style = style_at(model, target)?;
             let bold = match target {
                 EditTarget::Cell(at) => table_at(model, at)?
@@ -128,7 +183,8 @@ impl Session<'_> {
             current.highlight_rgb.include(format.highlight_rgb);
             current.script.include(format.script);
         }
-        result.ok_or(ModelError::InvalidLocation)
+        // A cell that only holds pictures has no text format.
+        Ok(result.unwrap_or_else(|| Format::default().into()))
     }
 
     /// Copy the source's style reference, keeping its inheritance and all target content.
@@ -139,7 +195,9 @@ impl Session<'_> {
         targets: &[EditTarget],
     ) -> Result<Snapshot, ModelError> {
         let snapshot = self.checked_snapshot(expected)?;
-        let style = style_at(snapshot.model(), source)?;
+        let model = snapshot.model();
+        let first = styled(model, &[source])?.first().copied();
+        let style = style_at(model, first.ok_or(ModelError::InvalidLocation)?)?;
         self.apply_style(expected, style, targets)
     }
 
@@ -150,6 +208,8 @@ impl Session<'_> {
         style: Option<StyleId>,
         targets: &[EditTarget],
     ) -> Result<Snapshot, ModelError> {
+        let snapshot = self.checked_snapshot(expected)?;
+        let targets = styled(snapshot.model(), targets)?;
         let mut edits = Vec::new();
         edits
             .try_reserve_exact(targets.len())

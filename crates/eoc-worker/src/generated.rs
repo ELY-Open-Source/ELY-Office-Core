@@ -420,9 +420,15 @@ fn request(rng: &mut Rng) -> Request {
 }
 
 fn question(rng: &mut Rng) -> Question {
-    let query = match rng.below(4) {
+    let query = match rng.below(6) {
         0 => Query::Info,
         1 => Query::Slides,
+        3 => Query::Object(ObjectId::from_value(rng.below(3) as u64)),
+        4 => Query::Blocks(CellAddress {
+            table: ObjectId::from_value(rng.below(3) as u64),
+            row: rng.below(3) as u32,
+            column: rng.below(3) as u32,
+        }),
         2 => Query::Objects {
             first: rng.below(3),
             count: rng.below(3),

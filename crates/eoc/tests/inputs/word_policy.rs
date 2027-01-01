@@ -152,7 +152,7 @@ fn insertion_without_author_is_preserved_while_an_independent_link_can_change() 
 }
 
 #[test]
-fn valid_insertion_requires_a_review_decision_and_survives_a_neighboring_link_edit() -> Result<()> {
+fn an_insertion_stays_open_through_edits_and_survives_a_neighboring_link_edit() -> Result<()> {
     let inserted = format!(
         r#"<d:p><d:ins d:id="1" d:author="1"><d:r><d:t>{ORIGINAL}</d:t></d:r></d:ins></d:p>"#
     );
@@ -168,11 +168,18 @@ fn valid_insertion_requires_a_review_decision_and_survives_a_neighboring_link_ed
             return Err(Error::InvalidPackage);
         };
         assert_eq!(start.model().capability(revision)?, Capability::Editable);
-        let denied = doc.edit(start.version(), |tx| {
+        // As in Word, text typed without tracking is not part of the insertion, and the rest stays open.
+        let edited = doc.edit(start.version(), |tx| {
             tx.replace(revision, Object::Paragraph(REVISED.into()))
-        });
-        assert_eq!(denied.err(), Some(ModelError::InvalidLocation));
-        assert_eq!(doc.snapshot()?.version(), start.version());
+        })?;
+        let [rest] = edited.model().revisions(revision)? else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(rest.kind, eoc_model::RevisionKind::Insertion);
+        assert_eq!(rest.bytes, "修订后".len()..REVISED.len());
+        let before = start.model().revisions(revision)?.to_vec();
+        let start = doc.undo(edited.version())?;
+        assert_eq!(start.model().revisions(revision)?, before);
         let changed = doc.edit(start.version(), |tx| {
             tx.replace(link, Object::Paragraph(REVISED.into()))
         })?;

@@ -827,7 +827,20 @@ impl Desk {
                 batch
                     .try_reserve_exact(edits.len())
                     .map_err(|_| ModelError::ResourceLimit)?;
-                batch.extend(edits.iter().map(Edit::borrow));
+                let snapshot = document.checked_snapshot(expected)?;
+                for edit in edits {
+                    let Edit::Style { target, style } = edit else {
+                        batch.push(edit.borrow());
+                        continue;
+                    };
+                    let targets = crate::format::styled(snapshot.model(), &[*target])?;
+                    let style = *style;
+                    batch.extend(
+                        targets
+                            .into_iter()
+                            .map(|target| BatchEdit::Style { target, style }),
+                    );
+                }
                 document.edit_batch_until(expected, &batch, cancelled)?
             }
             Command::Transaction(operations) => transact(session, expected, operations, cancelled)?,

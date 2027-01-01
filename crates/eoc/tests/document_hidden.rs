@@ -498,11 +498,16 @@ fn word_table_cells_keep_opposite_visibility_at_the_same_row() -> Result<()> {
         let copy = opened.snapshot()?;
         let id = copy.model().order()[1];
         for column in 0..2 {
-            let target = EditTarget::Cell(CellAddress {
+            let cell = CellAddress {
                 table: id,
                 row: 0,
                 column,
-            });
+            };
+            let target = match copy.model().story(cell)? {
+                [] => EditTarget::Cell(cell),
+                [line] => EditTarget::Object(*line),
+                _ => panic!("{format:?}"),
+            };
             assert_eq!(target.text(copy.model())?, column.to_string());
             assert_eq!(
                 copy.model().layout_formats(target)?,

@@ -3,7 +3,7 @@ use std::ops::Range;
 use eoc_model::{
     Affinity, Comment, CommentTarget, CommentThread, ContentControl, Document, EditTarget, Format,
     Model, ModelError, Object, ObjectId, ParagraphProperties, PriorParagraph, ReferenceKind,
-    RemovedFormat, ReviewDecision, Revision, RevisionId, RevisionKind, Snapshot, TextFormat,
+    RemovedPart, ReviewDecision, Revision, RevisionId, RevisionKind, Snapshot, TextFormat,
     TextReference,
 };
 
@@ -39,6 +39,7 @@ fn mark(id: RevisionId, bytes: Range<usize>, kind: RevisionKind) -> Revision {
     Revision {
         id,
         bytes,
+        removed: Vec::new(),
         author: "A".into(),
         created_unix_ms: Some(10),
         kind,
@@ -395,11 +396,25 @@ fn rejecting_format_changes_restores_gaps_and_subgrapheme_runs_after_neighboring
         pending.model().revisions(p)?[0].kind,
         RevisionKind::formatting(vec![run(1..3, italic())])
     );
+    // As in Word, a second author takes over the part they format, with the first format as the old one.
+    let second = doc.track_format(pending.version(), p, 4..5, italic(), "B", None)?;
+    let list: Vec<_> = (second.model().revisions(p)?.iter())
+        .map(|r| (r.bytes.clone(), r.author.as_str(), r.kind.clone()))
+        .collect();
     assert_eq!(
-        doc.track_format(pending.version(), p, 4..5, italic(), "B", None)
-            .err(),
-        Some(ModelError::InvalidLocation)
+        list,
+        [
+            (
+                1..4,
+                "A",
+                RevisionKind::formatting(vec![run(1..3, italic())])
+            ),
+            (4..5, "B", RevisionKind::formatting(Vec::new())),
+        ]
     );
+    let pending = doc.undo(second.version())?;
+    assert_eq!(pending.model().revisions(p)?.len(), 1);
+    assert_eq!(pending.model().revisions(p)?[0].id, key);
     let edited = doc.edit(pending.version(), |tx| {
         tx.replace_utf8(EditTarget::Object(p), &[(1..1, "甲"), (5..5, "X")])?;
         tx.set_text_format(p, 8..9, Format::default())
@@ -416,25 +431,29 @@ fn rejecting_format_changes_restores_gaps_and_subgrapheme_runs_after_neighboring
 }
 
 #[test]
-fn ordinary_edits_rebase_outside_marks_and_reject_overlap_structural_loss_and_broken_graphemes()
--> Result<()> {
+fn ordinary_edits_divide_marks_and_reject_structural_loss_and_broken_graphemes() -> Result<()> {
     let mut model = Model::default();
     let p = paragraph(&mut model, "AB")?;
     let doc = Document::new(model)?;
     let pending = doc.track_text(doc.snapshot()?.version(), p, 1..1, "XY", "A", None)?;
     let anchor = pending.anchor_utf8(EditTarget::Object(p), 1, Affinity::After)?;
     let expected = pending.version();
+    // Text typed without tracking inside an insertion is no part of it. Deleting only shortens it.
+    let preview = |apply: &dyn Fn(&mut eoc_model::Transaction<'_>) -> Result<()>| -> Result<Vec<Range<usize>>> {
+        let next = pending.preview_edit(|tx| apply(tx))?;
+        let list = next.model().revisions(p)?;
+        Ok(list.iter().map(|r| r.bytes.clone()).collect())
+    };
+    let typed = preview(&|tx| tx.replace_utf8(EditTarget::Object(p), &[(2..2, "Z")]))?;
+    assert_eq!(typed, [1..2, 3..4]);
+    let shorter = preview(&|tx| tx.replace(p, Object::Paragraph("AXB".into())))?;
+    assert_eq!(shorter, std::slice::from_ref(&(1..2)));
+    let bolder = preview(&|tx| tx.set_text_format(p, 0..2, bold()))?;
+    assert_eq!(bolder, std::slice::from_ref(&(1..3)));
     for err in [
-        doc.edit(expected, |tx| {
-            tx.replace_utf8(EditTarget::Object(p), &[(2..2, "Z")])
-        }),
         doc.edit(expected, |tx| {
             tx.replace_utf8(EditTarget::Object(p), &[(3..3, "\u{301}")])
         }),
-        doc.edit(expected, |tx| {
-            tx.replace(p, Object::Paragraph("AXB".into()))
-        }),
-        doc.edit(expected, |tx| tx.set_text_format(p, 0..2, bold())),
         doc.edit(expected, |tx| tx.duplicate(p).map(|_| ())),
         doc.edit(expected, |tx| tx.remove(p).map(|_| ())),
     ] {
@@ -1030,15 +1049,10 @@ fn overlapping() -> Result<(Document, ObjectId, [RevisionId; 4])> {
         RevisionId::new()?,
         RevisionId::new()?,
     ];
-    let removed = RemovedFormat {
+    let removed = RemovedPart {
         revision: keys[1],
         bytes: 0..2,
         previous: Vec::new(),
-    };
-    let wide = RevisionKind::Formatting {
-        previous: Vec::new(),
-        removed: vec![removed],
-        mark: None,
     };
     let deletion = RevisionKind::Deletion {
         text: "rs".into(),
@@ -1047,7 +1061,10 @@ fn overlapping() -> Result<(Document, ObjectId, [RevisionId; 4])> {
     model.record_revisions(
         p,
         vec![
-            mark(keys[0], 0..3, wide),
+            Revision {
+                removed: vec![removed],
+                ..mark(keys[0], 0..3, RevisionKind::formatting(Vec::new()))
+            },
             mark(keys[1], 2..2, deletion),
             mark(keys[2], 4..7, RevisionKind::formatting(Vec::new())),
             mark(keys[3], 5..8, RevisionKind::Insertion),
@@ -1115,8 +1132,8 @@ fn overlapping_changes_are_decided_one_by_one_as_word_does() -> Result<()> {
                     let gone = index == 0 && decision == Reject;
                     assert_eq!(formats.is_empty(), gone);
                 }
-                RevisionKind::Formatting { removed, .. } if revision.id == keys[0] => {
-                    assert_eq!(removed.len(), usize::from(index != 1));
+                RevisionKind::Formatting { .. } if revision.id == keys[0] => {
+                    assert_eq!(revision.removed.len(), usize::from(index != 1));
                 }
                 _ => {}
             }
@@ -1162,7 +1179,6 @@ fn a_changed_paragraph_and_its_mark_wait_while_text_is_typed() -> Result<()> {
     let previous = Box::<PriorParagraph>::default();
     let only_mark = RevisionKind::Formatting {
         previous: Vec::new(),
-        removed: Vec::new(),
         mark: Some(italic()),
     };
     let changes = vec![
@@ -1197,18 +1213,64 @@ fn a_changed_paragraph_and_its_mark_wait_while_text_is_typed() -> Result<()> {
 }
 
 #[test]
+fn a_typing_run_over_a_mixed_selection_is_one_step_that_undo_takes_back_with_every_id() -> Result<()>
+{
+    let mut model = Model::default();
+    let p = paragraph(&mut model, "one added words fox jumps")?;
+    model.record_revisions(
+        p,
+        vec![Revision {
+            author: "F".into(),
+            ..mark(RevisionId::new()?, 4..15, RevisionKind::Insertion)
+        }],
+    )?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let own = doc.track_text(start.version(), p, 16..16, "my ", "m", None)?;
+    let before = own.model().revisions(p)?.to_vec();
+    assert_eq!(before.len(), 2);
+    // From "words" of the other author over the plain space and my text into "fox".
+    let mut typing = eoc_model::Typing::default();
+    let mut now = own.clone();
+    for (bytes, letter) in [(10..20, "x"), (11..11, "y"), (12..12, "z")] {
+        now = doc.track_type(now.version(), p, bytes, letter, ("m", None), &mut typing)?;
+    }
+    assert_eq!(text(&now, p)?, "one added xyzox jumps");
+    let list: Vec<_> = (now.model().revisions(p)?.iter())
+        .map(|r| (r.bytes.clone(), r.author.as_str(), r.kind.removed_text()))
+        .collect();
+    assert_eq!(
+        list,
+        [
+            (4..10, "F", None),
+            (10..10, "m", Some("words f")),
+            (10..13, "m", None),
+        ]
+    );
+    let held = &now.model().revisions(p)?[0].removed;
+    assert_eq!((held.len(), held[0].bytes.clone()), (1, 0..5));
+    let undone = doc.undo(now.version())?;
+    assert_eq!(undone.model().revisions(p)?, before);
+    assert_eq!(undone.content_id(), own.content_id());
+    let redone = doc.redo(undone.version())?;
+    assert_eq!(redone.model().revisions(p)?, now.model().revisions(p)?);
+    let rejected = doc.review(redone.version(), None, ReviewDecision::Reject)?;
+    assert_eq!(text(&rejected, p)?, "one  fox jumps");
+    Ok(())
+}
+
+#[test]
 fn one_pass_over_all_formats_reaches_every_earlier_format_of_a_change() -> Result<()> {
     let mut model = Model::default();
     let p = paragraph(&mut model, "ABCD")?;
     let deletion = RevisionId::new()?;
-    let part = RemovedFormat {
+    let part = RemovedPart {
         revision: deletion,
         bytes: 0..2,
         previous: vec![run(0..2, italic())],
     };
     let changed = RevisionKind::Formatting {
         previous: vec![run(0..4, italic())],
-        removed: vec![part],
         mark: Some(italic()),
     };
     let removed = RevisionKind::Deletion {
@@ -1218,7 +1280,10 @@ fn one_pass_over_all_formats_reaches_every_earlier_format_of_a_change() -> Resul
     model.record_revisions(
         p,
         vec![
-            mark(RevisionId::new()?, 0..4, changed),
+            Revision {
+                removed: vec![part],
+                ..mark(RevisionId::new()?, 0..4, changed)
+            },
             mark(deletion, 2..2, removed),
         ],
     )?;
@@ -1231,13 +1296,9 @@ fn one_pass_over_all_formats_reaches_every_earlier_format_of_a_change() -> Resul
     assert_eq!(changes.len(), 2);
     for change in changes {
         match &change.kind {
-            RevisionKind::Formatting {
-                previous,
-                removed,
-                mark,
-            } => {
+            RevisionKind::Formatting { previous, mark } => {
                 assert_eq!(*previous, [run(0..4, bold())]);
-                assert_eq!(removed[0].previous, [run(0..2, bold())]);
+                assert_eq!(change.removed[0].previous, [run(0..2, bold())]);
                 assert_eq!(*mark, Some(bold()));
             }
             RevisionKind::Deletion { formats, .. } => assert_eq!(*formats, [run(0..2, bold())]),

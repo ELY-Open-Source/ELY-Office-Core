@@ -2,8 +2,9 @@ use std::io::{Cursor, Write};
 
 use eoc::doc::{PageContext, list_labels, page_text};
 use eoc::model::{
-    Break, Column, Field, HeaderFooter, HeaderRun, ListLevel, ListSuffix, Marker, NumberFormat,
-    Numbering, Object, Orientation, Page, ParagraphProperties, Section, SectionBreak, Snapshot,
+    Break, Column, Field, HeaderFooter, HeaderRun, ListLevel, ListSuffix, Marker, ModelError,
+    NumberFormat, Numbering, Object, ObjectId, Orientation, Page, ParagraphProperties, Section,
+    SectionBreak, Snapshot, Transaction,
 };
 use eoc::{Conformance, FileFormat, SaveTarget, Session};
 use eoc_io::{Error, Package, Result};
@@ -683,6 +684,76 @@ fn linked_page_fields_and_list_counters_survive_section_edits_and_undo() -> Resu
                     entry.name
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_page_setup_stays_when_the_first_paragraph_goes_moves_or_gets_another_before_it() -> Result<()>
+{
+    type Edit = fn(&mut Transaction<'_>, &[ObjectId]) -> std::result::Result<(), ModelError>;
+    let (a, b) = (first(), second(SectionBreak::OddPage));
+    let cases: [(&str, Edit, Vec<Option<&Section>>); 6] = [
+        (
+            "NABCD",
+            |tx, _| {
+                let new = tx.insert(Object::Paragraph("N".into()))?;
+                tx.move_to(new, 0)
+            },
+            vec![Some(&a), None, None, Some(&b), None],
+        ),
+        (
+            "BCD",
+            |tx, ids| tx.remove(ids[0]).map(drop),
+            vec![Some(&a), Some(&b), None],
+        ),
+        (
+            "ABD",
+            |tx, ids| tx.remove(ids[2]).map(drop),
+            vec![Some(&a), None, Some(&b)],
+        ),
+        (
+            "ABC",
+            |tx, ids| tx.remove(ids[3]).map(drop),
+            vec![Some(&a), None, Some(&b)],
+        ),
+        (
+            "ABDC",
+            |tx, ids| tx.move_to(ids[2], 3),
+            vec![Some(&a), None, Some(&b), None],
+        ),
+        (
+            "ABDC",
+            |tx, ids| tx.move_to(ids[3], 2),
+            vec![Some(&a), None, None, Some(&b)],
+        ),
+    ];
+    for class in CLASSES {
+        let bytes = create(class, &a, &b)?;
+        for (text, edit, expected) in &cases {
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let ids = before.model().order().to_vec();
+            let edited = doc.edit(before.version(), |tx| edit(tx, &ids))?;
+            let saved = session.encode(&edited, SaveTarget::NewFile)?;
+            let (_, again) = Package::open(&saved)?;
+            for snapshot in [&edited, &again.snapshot()?] {
+                let model = snapshot.model();
+                assert_eq!(model.order().len(), expected.len(), "{text}");
+                for (index, wanted) in expected.iter().enumerate() {
+                    assert_eq!(section(snapshot, index)?, *wanted, "{text} {index}");
+                    assert_eq!(
+                        model.object(model.order()[index])?,
+                        &Object::Paragraph(text[index..index + 1].to_owned())
+                    );
+                }
+            }
+            let restored = doc.undo(edited.version())?;
+            assert_eq!(section(&restored, 0)?, Some(&a));
+            assert_eq!(section(&restored, 2)?, Some(&b));
         }
     }
     Ok(())

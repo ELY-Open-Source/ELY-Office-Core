@@ -1,9 +1,16 @@
 //! A block of a text document belongs to the body or to the story of exactly one table cell.
+mod cells;
+mod plain;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::{CellAddress, Model, ModelError, Object, ObjectId, Table, TableError, Transaction};
+use crate::{
+    CellAddress, CellDirection, CellLayout, Format, Model, ModelError, Object, ObjectId,
+    ParagraphFlow, ParagraphFormat, ParagraphProperties, Table, TableError, TextFormat,
+    Transaction,
+};
 
 const MAX_DEPTH: usize = 16;
 
@@ -85,6 +92,28 @@ impl Model {
             Some(&Owner::Cell(cell)) => Some(cell),
             _ => None,
         }
+    }
+
+    /// The layout of the cell around a block, which also holds what its table style gives to text.
+    pub(crate) fn cell_layout(&self, id: ObjectId) -> Option<&CellLayout> {
+        let cell = self.cell_of(id)?;
+        let Ok(Object::Table(table)) = self.object(cell.table) else {
+            return None;
+        };
+        let layout = table.document_layout()?;
+        layout.cells.get(&(cell.row, cell.column))
+    }
+
+    /// Text defaults of a block: the document, then the table style, then its paragraph style.
+    pub fn block_format(&self, id: ObjectId) -> Result<Format, ModelError> {
+        let mut format = self.default_text_format();
+        if let Some(layout) = self.cell_layout(id) {
+            format.overlay(&layout.format);
+        }
+        if let Some(style) = self.object_style(id)? {
+            format.overlay(&self.style_level(style)?);
+        }
+        Ok(format)
     }
 
     pub fn story(&self, cell: CellAddress) -> Result<&[ObjectId], ModelError> {
@@ -228,6 +257,8 @@ impl Model {
                 column,
             };
             let old = source.cell(row, column);
+            let layout = source.document_layout();
+            let layout = layout.and_then(|layout| layout.cells.get(&(row, column)));
             let text = old.map_or("", |cell| cell.text.as_str());
             let tables = nested.remove(&(row, column)).unwrap_or_default();
             let mut tables = tables.into_iter().peekable();
@@ -240,6 +271,9 @@ impl Model {
                 if let Some(style) = old.and_then(|cell| cell.style) {
                     self.set_style(block, Some(style))?;
                 }
+                if let Some(layout) = layout {
+                    self.give_cell_properties(block, layout)?;
+                }
                 let bytes = start..start + line.len();
                 self.copy_cell_fonts(&before, cell, &bytes, block)?;
                 start = bytes.end + 1;
@@ -248,9 +282,89 @@ impl Model {
                 for (_, child) in tables {
                     pending.push(self.push_block(cell, Object::Table(child))?);
                 }
-                self.push_block(cell, Object::Paragraph(String::new()))?;
+                let last = self.push_block(cell, Object::Paragraph(String::new()))?;
+                if let Some(layout) = layout {
+                    self.give_cell_properties(last, layout)?;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// What a plain cell sets for all its text becomes the paragraph's own.
+    fn give_cell_properties(
+        &mut self,
+        id: ObjectId,
+        layout: &CellLayout,
+    ) -> Result<(), ModelError> {
+        if layout.horizontal.is_some() {
+            let format = ParagraphFormat {
+                alignment: layout.horizontal,
+                ..ParagraphFormat::default()
+            };
+            self.set_paragraph_format(id, format)?;
+        }
+        let rtl = layout.direction == CellDirection::RightToLeft;
+        let properties = ParagraphProperties {
+            flow: ParagraphFlow {
+                line: layout.line,
+                bidi: rtl.then_some(true),
+                ..ParagraphFlow::default()
+            },
+            mark: layout.format.clone(),
+            ..ParagraphProperties::default()
+        };
+        self.set_paragraph_properties(id, properties)?;
+        let bytes = 0..crate::EditTarget::Object(id).text(self)?.len();
+        if layout.format != Format::default() && !bytes.is_empty() {
+            let format = layout.format.clone();
+            self.record_text_formats(id, &[TextFormat { bytes, format }])?;
+        }
+        Ok(())
+    }
+
+    /// Gives the paragraphs in the cells what the table style sets, to write the table without it.
+    pub fn settle_cells(&mut self, id: ObjectId) -> Result<(), ModelError> {
+        let table = self.document_table(id)?;
+        if !table.has_text_defaults() {
+            return Ok(());
+        }
+        let blocks: Vec<_> = table
+            .stories()
+            .flat_map(|(_, story)| story)
+            .copied()
+            .collect();
+        let mut table = table.clone();
+        let mut layout = table.document_layout().cloned().unwrap_or_default();
+        for cell in layout.cells.values_mut() {
+            cell.horizontal = None;
+            cell.line = None;
+            cell.flow = None;
+            cell.format = Format::default();
+        }
+        table.set_document_layout(layout)?;
+        let mut next = self.fork();
+        for block in blocks {
+            if !matches!(self.object(block)?, Object::Paragraph(_)) {
+                continue;
+            }
+            let (format, flow) = self.resolved_paragraph(block)?;
+            let formats = self.layout_formats(crate::EditTarget::Object(block))?;
+            let mut properties = self.paragraph_properties(block)?.clone();
+            let mut mark = self.block_format(block)?;
+            mark.overlay(&properties.mark);
+            properties.flow = flow;
+            properties.mark = mark;
+            next.set_paragraph_format(block, format)?;
+            next.set_paragraph_properties(block, properties)?;
+            next.objects
+                .get_mut(&block)
+                .ok_or(ModelError::MissingObject(block))?
+                .formats = None;
+            next.record_text_formats(block, &formats)?;
+        }
+        next.replace(id, Object::Table(table))?;
+        *self = next;
         Ok(())
     }
 
@@ -454,54 +568,6 @@ impl Model {
         }
         *self = next;
         Ok(())
-    }
-
-    fn is_blank(&self, id: ObjectId) -> Result<bool, ModelError> {
-        let entry = self.entry(id)?;
-        Ok(
-            matches!(entry.object.as_ref(), Object::Paragraph(text) if text.is_empty())
-                && entry.revisions.is_none()
-                && entry.properties.as_ref().is_none_or(|p| {
-                    p.references.is_empty() && p.breaks.is_empty() && p.controls.is_empty()
-                })
-                && self.dependents(id)?.next().is_none(),
-        )
-    }
-
-    /// Joins the stories in reading order. A cell with only an empty paragraph adds nothing.
-    pub fn merge_cells(
-        &mut self,
-        cell: CellAddress,
-        row_span: u32,
-        column_span: u32,
-    ) -> Result<(), ModelError> {
-        let Object::Table(table) = self.object(cell.table)? else {
-            return Err(ModelError::InvalidCell(cell));
-        };
-        let rows = cell.row..cell.row.saturating_add(row_span);
-        let columns = cell.column..cell.column.saturating_add(column_span);
-        let mut blank = BTreeSet::new();
-        for ((row, column), story) in table.stories() {
-            if rows.contains(&row)
-                && columns.contains(&column)
-                && let &[only] = story
-                && self.is_blank(only)?
-            {
-                blank.insert(only);
-            }
-        }
-        self.edit_table(cell.table, |table| {
-            table.merge(cell.row, cell.column, row_span, column_span)?;
-            if !table.story(cell.row, cell.column).is_empty() {
-                let story = table.story_mut(cell.row, cell.column);
-                if story.iter().all(|id| blank.contains(id)) {
-                    story.truncate(1);
-                } else {
-                    story.retain(|id| !blank.contains(id));
-                }
-            }
-            Ok(())
-        })
     }
 
     /// The block and the pictures anchored in it that follow directly.
@@ -739,6 +805,11 @@ impl Transaction<'_> {
         self.0.adopt_cells(table)
     }
 
+    /// Gives the paragraphs in the cells what the table style sets, to write the table without it.
+    pub fn settle_cells(&mut self, table: ObjectId) -> Result<(), ModelError> {
+        self.0.settle_cells(table)
+    }
+
     /// Applies a change of rows, columns or merged cells. The blocks of deleted cells go with them.
     pub fn edit_table(
         &mut self,
@@ -746,16 +817,6 @@ impl Transaction<'_> {
         edit: impl FnOnce(&mut Table) -> Result<(), TableError>,
     ) -> Result<(), ModelError> {
         self.0.edit_table(table, edit)
-    }
-
-    /// Joins the stories in reading order. A cell with only an empty paragraph adds nothing.
-    pub fn merge_cells(
-        &mut self,
-        cell: CellAddress,
-        row_span: u32,
-        column_span: u32,
-    ) -> Result<(), ModelError> {
-        self.0.merge_cells(cell, row_span, column_span)
     }
 
     /// Moves a block between the body and cells. The index counts without the moved blocks.

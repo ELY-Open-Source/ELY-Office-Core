@@ -219,7 +219,8 @@ impl Layout {
             }
             let end = next + pager.group_end(&ids[next..range.end])?;
             if let Object::Table(table) = pager.model.object(id)? {
-                let done = pager.table_through(id, table, &mut self.table, limit);
+                let pending = (&mut self.table, limit);
+                let done = pager.table_through(id, table, &self.body, pending);
                 done.map_err(|error| error.of(id))?;
                 if self.table.is_some() {
                     break;

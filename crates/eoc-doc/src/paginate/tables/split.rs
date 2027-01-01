@@ -18,8 +18,9 @@ impl Row {
             .iter()
             .filter_map(|cell| {
                 let first = match cell.items.front()? {
-                    Item::Line(line) => line.line.thickness,
-                    Item::Nested(grid) => grid.rows[grid.first].first_step(),
+                    Item::Line(line) => line.before + line.measured.line.thickness,
+                    Item::Nested { before, grid } => before + grid.rows[grid.first].first_step(),
+                    Item::Unread(room) => room.height,
                 };
                 Some(cell.before.saturating_add(first))
             })

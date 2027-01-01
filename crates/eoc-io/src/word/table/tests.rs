@@ -1,17 +1,102 @@
 use super::*;
 use Conformance::{Strict, Transitional};
-use eoc_model::{Alignment, BorderStyle, CellBorder, PreferredWidth, VerticalAlign};
+use eoc_model::{
+    Alignment, BorderStyle, CellAddress, CellBorder, CellDirection, DiagnosticKind, Document,
+    Location, Model, ModelError, Object, ObjectId, ParagraphFormat, PreferredWidth, Snapshot,
+    Transaction, VerticalAlign,
+};
+
+use crate::opc::Opc;
+use crate::{Parts, word};
 
 const CLASSES: [Conformance; 2] = [Strict, Transitional];
+const MAIN: &str = "word/document.xml";
 
 fn document(inner: &str, class: Conformance) -> String {
     format!(r#"<w:tbl xmlns:w="{}">{inner}</w:tbl>"#, class.word())
 }
 
+/// A document with this table alone, and the styles or the theme it uses.
+fn package(table: &str, class: Conformance, related: &[(&str, &str)]) -> Result<Parts> {
+    let mut parts = crate::opc::blank(crate::DocumentApp::Doc, class)?;
+    let (w, r) = (class.word(), class.rel());
+    parts.set(
+        MAIN,
+        format!(r#"<w:document xmlns:w="{w}"><w:body>{table}</w:body></w:document>"#),
+    )?;
+    let mut links = String::new();
+    for (kind, text) in related {
+        links.push_str(&format!(
+            r#"<Relationship Id="{kind}" Type="{r}/{kind}" Target="{kind}.xml"/>"#
+        ));
+        parts.add(&format!("word/{kind}.xml"), (*text).to_owned())?;
+    }
+    if !links.is_empty() {
+        parts.add(
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{links}</Relationships>"#
+            ),
+        )?;
+    }
+    Ok(parts)
+}
+
+fn load(parts: &Parts, remaining: &mut usize) -> Result<Model> {
+    let mut model = Model::default();
+    word::read(&Opc::open(parts)?, 0..usize::MAX, &mut model, remaining)?;
+    Ok(model)
+}
+
+/// The table with the text of its cells in one piece. Unsupported when it was only kept.
+fn plain(model: &Model) -> Result<Table> {
+    let &id = model.order().first().ok_or(Error::Unsupported)?;
+    Ok(model.plain_table(id)?)
+}
+
+fn open(parts: &Parts) -> Result<Table> {
+    plain(&load(parts, &mut MAX_EXPANDED_BYTES.clone())?)
+}
+
 fn decode(source: &str, class: Conformance) -> Result<Table> {
-    let doc = xml::parse(source)?;
-    let mut remaining = MAX_EXPANDED_BYTES;
-    read(doc.root_element(), class, &mut remaining)
+    open(&package(source, class, &[])?)
+}
+
+/// The markup of this table after it was inserted into a new document.
+fn write(table: &Table, class: Conformance) -> Result<String> {
+    let parts = package("", class, &[])?;
+    let (_, saved) = edit(&parts, |tx, _| {
+        let id = tx.insert(Object::Table(table.clone()))?;
+        tx.adopt_cells(id)
+    })?;
+    let text = text(&saved)?;
+    let range = text.find("<w:tbl ").zip(text.rfind("</w:body>"));
+    let (start, end) = range.ok_or(Error::InvalidPackage)?;
+    Ok(text[start..end].to_owned())
+}
+
+/// The first block of a cell.
+fn block(model: &Model, row: u32, column: u32) -> ObjectId {
+    let table = model.order()[0];
+    let cell = CellAddress { table, row, column };
+    model.story(cell).unwrap()[0]
+}
+
+/// The edited document, and the package as it is written then.
+fn edit(
+    parts: &Parts,
+    change: impl FnOnce(&mut Transaction<'_>, &Model) -> std::result::Result<(), ModelError>,
+) -> Result<(Snapshot, Parts)> {
+    let doc = Document::new(load(parts, &mut MAX_EXPANDED_BYTES.clone())?)?;
+    let before = doc.snapshot()?;
+    let after = doc.edit(before.version(), |tx| change(tx, before.model()))?;
+    let mut saved = parts.clone();
+    Opc::open(parts)?.write(before.model(), after.model(), &mut saved)?;
+    Ok((after, saved))
+}
+
+fn text(parts: &Parts) -> Result<&str> {
+    std::str::from_utf8(parts.bytes(MAIN)?).map_err(|_| Error::InvalidPackage)
 }
 
 fn cell(text: &str) -> Cell {
@@ -36,7 +121,8 @@ fn single(text: &str) -> Result<Table> {
 }
 
 #[test]
-fn cell_run_languages_can_only_be_rebuilt_when_all_declarations_are_represented() -> Result<()> {
+fn cell_run_languages_survive_a_rebuild_and_declarations_we_do_not_model_survive_an_edit()
+-> Result<()> {
     let row = r#"<w:tr><w:tc><w:p><w:r><w:rPr><w:lang w:val="en-GB"/></w:rPr><w:t>colour</w:t></w:r></w:p></w:tc></w:tr>"#;
     for class in CLASSES {
         let table = decode(&document(row, class), class)?;
@@ -47,10 +133,12 @@ fn cell_run_languages_can_only_be_rebuilt_when_all_declarations_are_represented(
         );
         assert_eq!(decode(&write(&table, class)?, class)?, table);
         let other = row.replace("<w:lang ", r#"<w:lang w:eastAsia="zh-CN" "#);
-        assert_eq!(
-            decode(&document(&other, class), class),
-            Err(Error::Unsupported)
-        );
+        let source = package(&document(&other, class), class, &[])?;
+        assert_eq!(open(&source)?, table);
+        let (_, saved) = edit(&source, |tx, model| {
+            tx.replace(block(model, 0, 0), Object::Paragraph("color".into()))
+        })?;
+        assert_eq!(text(&saved)?, text(&source)?.replace("colour", "color"));
     }
     Ok(())
 }
@@ -139,6 +227,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
                 Some(edge(BorderStyle::Dashed, 6)),
             ],
             story: Vec::new(),
+            flow: None,
             nested: vec![
                 (0, single("1")?),
                 (1, single("2")?),
@@ -164,9 +253,9 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
     }
     source.set_document_layout(layout)?;
     for class in CLASSES {
-        let text = write(&source, class)?;
+        let written = write(&source, class)?;
         let w = class.word();
-        let doc = xml::parse(&text)?;
+        let doc = xml::parse(&written)?;
         let root = doc.root_element();
         assert!(root.has_tag_name((w, "tbl")));
         let descendants = |tag| root.descendants().filter(move |n| n.has_tag_name((w, tag)));
@@ -183,14 +272,17 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
             ["tbRl", "btLr"]
         };
         assert_eq!(values("textDirection"), expected);
-        assert_eq!(descendants("bidi").count(), 3);
+        assert_eq!(descendants("bidi").count(), 4);
         let first = descendants("tc").next().unwrap();
         let blocks = first
             .children()
             .filter(Node::is_element)
             .map(|n| n.tag_name().name())
             .collect::<Vec<_>>();
-        assert_eq!(blocks, ["tcPr", "tbl", "p", "tbl", "tbl", "p", "p", "tbl"]);
+        assert_eq!(
+            blocks,
+            ["tcPr", "tbl", "p", "tbl", "tbl", "p", "p", "tbl", "p"]
+        );
         let edges = descendants("tcBorders")
             .map(|node| {
                 node.children()
@@ -203,8 +295,13 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
             edges,
             [vec!["top", "start", "end"], vec!["start", "bottom", "end"]]
         );
-        let mut copy = decode(&text, class)?;
-        assert_eq!(copy, source);
+        // The cell ended with a table, so an empty line follows it.
+        let mut expected = source.clone();
+        let mut head = source.cell(0, 0).unwrap().clone();
+        head.text.push('\n');
+        expected.set(0, 0, head)?;
+        let mut copy = decode(&written, class)?;
+        assert_eq!(copy, expected);
         assert!(!copy.is_anchor(1, 1));
         copy.split(0, 0)?;
         assert!(copy.is_anchor(1, 1));
@@ -219,11 +316,11 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
 #[test]
 fn inferred_grids_read_without_properties_and_legacy_horizontal_groups_normalize() -> Result<()> {
     for class in CLASSES {
-        let text = document(
+        let bare = document(
             r#"<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>"#,
             class,
         );
-        assert_eq!(decode(&text, class)?, Table::new(1, 2)?);
+        assert_eq!(decode(&bare, class)?, Table::new(1, 2)?);
         let inferred = document(
             r#"<w:tr>
             <w:tc><w:tcPr><w:tcW w:w="1in"/></w:tcPr><w:p/></w:tc>
@@ -323,11 +420,8 @@ fn explicit_edges_survive_conflicts_with_other_cells_and_grid_defaults() -> Resu
 }
 
 #[test]
-fn unmodelled_content_returns_the_original_to_the_parent_without_charging_the_budget() -> Result<()>
-{
-    let continuation = r#"<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
-        <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>"#;
-    let unknown = [
+fn text_and_options_we_do_not_model_leave_the_table_readable_and_its_source_intact() -> Result<()> {
+    let known = [
         r#"<w:tblPr><w:tblStyle w:val="N"/></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p><w:hyperlink><w:r><w:t>X</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A</w:t></w:r><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>"#,
@@ -339,33 +433,81 @@ fn unmodelled_content_returns_the_original_to_the_parent_without_charging_the_bu
         r#"<w:tblGrid><w:gridCol w:w="100"/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="200"/></w:tcPr><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc><w:tcPr><w:tcW w:type="pct" w:w="50.0000001%"/></w:tcPr><w:p/></w:tc></w:tr>"#,
         r#"<w:tr><w:tc xmlns:x="urn:x" x:k="1"><w:p/></w:tc></w:tr>"#,
-        continuation,
     ];
     for class in CLASSES {
-        for input in unknown {
+        for input in known {
             let source = document(input, class);
-            let tree = xml::parse(&source)?;
-            let mut budget = 64 * 1024;
-            assert_eq!(
-                read(tree.root_element(), class, &mut budget),
-                Err(Error::Unsupported)
-            );
-            assert_eq!(budget, 64 * 1024);
+            let parts = package(&format!("{source}<w:p/>"), class, &[])?;
+            let model = load(&parts, &mut MAX_EXPANDED_BYTES.clone())?;
+            let &[table, _] = model.order() else {
+                return Err(Error::InvalidPackage);
+            };
+            assert!(matches!(model.object(table)?, Object::Table(_)), "{input}");
+            let (_, saved) = edit(&parts, |tx, model| {
+                tx.replace(model.order()[1], Object::Paragraph("1".into()))
+            })?;
+            assert!(text(&saved)?.contains(&source), "{input}");
         }
+    }
+    let class = Transitional;
+    let layout = |index: usize| -> Result<TableLayout> {
+        let table = decode(&document(known[index], class), class)?;
+        Ok(table.document_layout().cloned().unwrap_or_default())
+    };
+    assert_eq!(layout(5)?, TableLayout::default());
+    assert_eq!(
+        layout(6)?.cells[&(0, 0)].borders[0],
+        Some(CellBorder {
+            width_eighth_pt: 8,
+            color: [0; 3],
+            style: BorderStyle::Single
+        })
+    );
+    assert_eq!(layout(7)?.header_rows, 0);
+    assert_eq!(layout(8)?.widths, [100]);
+    Ok(())
+}
+
+#[test]
+fn a_table_that_would_lose_text_returns_the_original_without_charging_the_budget() -> Result<()> {
+    let continuation = r#"<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
+        <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>"#;
+    for class in CLASSES {
+        let source = document(continuation, class);
+        let tree = xml::parse(&source)?;
+        assert!(shape(tree.root_element(), class.word())?.is_none());
+        let parts = package(&source, class, &[])?;
+        let (mut budget, mut empty) = (64 * 1024, 64 * 1024);
+        let model = load(&parts, &mut budget)?;
+        load(&package("", class, &[])?, &mut empty)?;
+        assert_eq!(budget, empty);
+        assert_eq!(plain(&model), Err(Error::Unsupported));
+        assert!(model.diagnostics().any(|d| {
+            d.kind == DiagnosticKind::UnsupportedObject
+                && matches!(&d.location, Location::Source { object: None, bytes, .. }
+                    if text(&parts).is_ok_and(|text| text[bytes.clone()] == source))
+        }));
     }
     Ok(())
 }
 
 #[test]
 fn theme_references_override_cached_colours_and_preserve_unselected_properties() -> Result<()> {
-    use eoc_model::{Theme, ThemeColor};
-    let theme = Theme {
-        major: "EOC".into(),
-        minor: "EOC".into(),
-        colors: BTreeMap::from([(ThemeColor::Accent1, [0x4F, 0x81, 0xBD])]),
-    };
     for class in CLASSES {
         let w = class.word();
+        let colors = [
+            "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
+            "accent6", "hlink", "folHlink",
+        ]
+        .map(|slot| format!(r#"<a:{slot}><a:srgbClr val="4F81BD"/></a:{slot}>"#))
+        .concat();
+        let fonts = r#"<a:latin typeface="EOC"/><a:ea typeface=""/><a:cs typeface=""/>"#;
+        let theme = format!(
+            r#"<a:theme xmlns:a="{}"><a:themeElements><a:clrScheme name="EOC">{colors}</a:clrScheme>
+            <a:fontScheme name="EOC"><a:majorFont>{fonts}</a:majorFont><a:minorFont>{fonts}</a:minorFont></a:fontScheme>
+            <a:fmtScheme name="EOC"/></a:themeElements></a:theme>"#,
+            class.drawing()
+        );
         let styles = format!(
             r#"<w:styles xmlns:w="{w}">
             <w:style w:type="table" w:default="1" w:styleId="T0">
@@ -374,15 +516,12 @@ fn theme_references_override_cached_colours_and_preserve_unselected_properties()
             <w:tcPr><w:shd w:val="clear" w:fill="FF0000" w:themeFill="accent1"/></w:tcPr>
             </w:style></w:styles>"#
         );
-        let styles_xml = xml::parse(&styles)?;
-        let catalog = Styles::new(Some(styles_xml.root_element()), class)?.with_theme(Some(&theme));
         let input = document(
             r#"<w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>"#,
             class,
         );
-        let xml = xml::parse(&input)?;
-        let mut remaining = MAX_EXPANDED_BYTES;
-        let table = catalog.read(xml.root_element(), &mut remaining)?;
+        let source = package(&input, class, &[("styles", &styles), ("theme", &theme)])?;
+        let table = open(&source)?;
         let layout = &table.document_layout().unwrap().cells[&(0, 0)];
         assert_eq!(layout.fill, Some([0x4F, 0x81, 0xBD]));
         assert_eq!(layout.borders[0].unwrap().color, [0; 3]);
@@ -390,19 +529,15 @@ fn theme_references_override_cached_colours_and_preserve_unselected_properties()
         assert_eq!(layout.format.font_family.as_deref(), Some("EOC"));
         let mut changed = table.clone();
         changed.set(0, 0, cell("2"))?;
-        let output = update(xml.root_element(), &table, &changed, class)?;
-        assert_eq!(output, input.replace(">1<", ">2<"));
-        assert_eq!(
-            catalog.read(xml::parse(&output)?.root_element(), &mut remaining)?,
-            changed
-        );
+        let (after, saved) = edit(&source, |tx, model| {
+            tx.replace(block(model, 0, 0), Object::Paragraph("2".into()))
+        })?;
+        assert_eq!(plain(after.model())?, changed);
+        assert_eq!(text(&saved)?, text(&source)?.replace(">1<", ">2<"));
+        assert_eq!(open(&saved)?, changed);
         let malformed = styles.replace(r#"themeTint="99""#, r#"themeTint="9""#);
-        let bad = xml::parse(&malformed)?;
-        let catalog = Styles::new(Some(bad.root_element()), class)?.with_theme(Some(&theme));
-        assert_eq!(
-            catalog.read(xml.root_element(), &mut remaining),
-            Err(Error::InvalidPackage)
-        );
+        let bad = package(&input, class, &[("styles", &malformed), ("theme", &theme)])?;
+        assert_eq!(open(&bad), Err(Error::InvalidPackage));
     }
     Ok(())
 }
@@ -421,36 +556,66 @@ fn direct_changes_in_occupied_and_empty_styled_cells_reopen_without_flattening()
             </w:tcBorders></w:tcPr></w:tblStylePr>
         </w:style></w:styles>"#
         );
-        let doc = xml::parse(&styles)?;
-        let catalog = Styles::new(Some(doc.root_element()), class)?;
         let table = document(
             r#"<w:tblPr><w:tblStyle w:val="T0"/></w:tblPr>
             <w:tr><w:tc><w:tcPr><w:cnfStyle w:firstRow="1"/></w:tcPr><w:p><w:r><w:t>0</w:t></w:r></w:p></w:tc>
             <w:tc><w:p/></w:tc></w:tr>"#,
             class,
         );
-        let input = xml::parse(&table)?;
-        let mut remaining = MAX_EXPANDED_BYTES;
-        let before = catalog.read(input.root_element(), &mut remaining)?;
+        let source = package(&table, class, &[("styles", &styles)])?;
+        let before = open(&source)?;
         let mut changed = before.clone();
         let mut layout = changed.document_layout().unwrap().clone();
-        for column in [0, 1] {
-            changed.set(0, column, cell("形式"))?;
-            let style = layout.cells.get_mut(&(0, column)).unwrap();
+        let restyle = |style: &mut CellLayout| {
             style.vertical = VerticalAlign::Bottom;
-            style.horizontal = Some(Alignment::End);
-            style.format.bold = Some(false);
             style.fill = None;
             style.borders[2] = None;
             style.borders[1] = Some(edge(BorderStyle::Dashed, 8));
+        };
+        for column in [0, 1] {
+            changed.set(0, column, cell("形式"))?;
+            let style = layout.cells.get_mut(&(0, column)).unwrap();
+            restyle(style);
+            style.horizontal = Some(Alignment::End);
+            style.format.bold = Some(false);
         }
         changed.set_document_layout(layout)?;
-        let raw = update(input.root_element(), &before, &changed, class)?;
+        let (edited, saved) = edit(&source, |tx, model| {
+            let id = model.order()[0];
+            let Object::Table(mut grid) = model.object(id)?.clone() else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let mut layout = grid.document_layout().unwrap().clone();
+            for column in [0, 1] {
+                restyle(layout.cells.get_mut(&(0, column)).unwrap());
+                let line = block(model, 0, column);
+                tx.replace(line, Object::Paragraph("形式".into()))?;
+                let alignment = Some(Alignment::End);
+                tx.set_paragraph_format(
+                    line,
+                    ParagraphFormat {
+                        alignment,
+                        ..ParagraphFormat::default()
+                    },
+                )?;
+                let bold = Some(false);
+                tx.set_text_format(
+                    line,
+                    0.."形式".len(),
+                    eoc_model::Format {
+                        bold,
+                        ..eoc_model::Format::default()
+                    },
+                )?;
+            }
+            grid.set_document_layout(layout)?;
+            tx.replace(id, Object::Table(grid))
+        })?;
+        assert_eq!(plain(edited.model())?, changed);
+        let raw = text(&saved)?;
         assert_eq!(raw.matches("bCs").count(), 2);
         assert!(!raw.contains("010203") && !raw.contains("777777"));
-        let copy = xml::parse(&raw)?;
-        let after = catalog.read(copy.root_element(), &mut remaining)?;
-        assert_eq!(after, changed);
+        assert_eq!(open(&saved)?, changed);
     }
     Ok(())
 }
@@ -486,7 +651,9 @@ fn nested_boundaries_and_sparse_dimensions_are_checked_without_expanding_covered
     assert_eq!(source.matches("<w:tc>").count(), 1024);
     assert_eq!(decode(&source, Strict)?, sparse);
     assert_eq!(
-        write(&Table::new(u32::MAX, u32::MAX)?, Strict),
+        super::write(&Table::new(u32::MAX, u32::MAX)?, Strict, &mut |_| Ok(
+            String::new()
+        )),
         Err(Error::Limit)
     );
     let big =
@@ -501,18 +668,291 @@ fn nested_boundaries_and_sparse_dimensions_are_checked_without_expanding_covered
     let nested = decode(&xml, Strict)?;
     assert_eq!(decode(&write(&nested, Strict)?, Strict)?, nested);
     assert_eq!(decode(&wrap(&xml), Strict), Err(Error::Limit));
-    let tree = xml::parse(&xml)?;
+    let parts = package(&xml, Strict, &[])?;
     let mut budget = MAX_EXPANDED_BYTES;
-    read(tree.root_element(), Strict, &mut budget)?;
+    load(&parts, &mut budget)?;
+    let spent = MAX_EXPANDED_BYTES - budget;
+    assert!(matches!(load(&parts, &mut (spent - 1)), Err(Error::Limit)));
+    let mut exact = spent;
+    assert_eq!(plain(&load(&parts, &mut exact)?)?, nested);
+    assert_eq!(exact, 0);
+    // One table alone leaves the budget as it was when it does not fit.
+    let tree = xml::parse(&xml)?;
+    let (root, styles) = (tree.root_element(), Styles::new(None, Strict)?);
+    let shape = shape(root, Strict.word())?.ok_or(Error::Unsupported)?;
+    let mut budget = MAX_EXPANDED_BYTES;
+    styles.read(root, &shape, &mut budget)?;
     let spent = MAX_EXPANDED_BYTES - budget;
     let mut low = spent - 1;
-    assert_eq!(
-        read(tree.root_element(), Strict, &mut low),
-        Err(Error::Limit)
-    );
+    assert_eq!(styles.read(root, &shape, &mut low), Err(Error::Limit));
     assert_eq!(low, spent - 1);
-    let mut exact = spent;
-    assert_eq!(read(tree.root_element(), Strict, &mut exact)?, nested);
-    assert_eq!(exact, 0);
+    Ok(())
+}
+
+const UNEVEN: &str = r#"<w:style w:type="table" w:styleId="T0">
+    <w:tblPr><w:tblBorders><w:top w:val="single" w:sz="24" w:color="16345A"/><w:left w:val="single" w:sz="24" w:color="16345A"/>
+    <w:bottom w:val="single" w:sz="24" w:color="16345A"/><w:right w:val="single" w:sz="24" w:color="16345A"/>
+    <w:insideH w:val="dotted" w:sz="4" w:color="16345A"/><w:insideV w:val="dashed" w:sz="4" w:color="16345A"/></w:tblBorders></w:tblPr>
+    <w:tblStylePr w:type="firstCol"><w:tcPr><w:shd w:val="clear" w:fill="111111"/></w:tcPr></w:tblStylePr>
+    <w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:fill="222222"/></w:tcPr></w:tblStylePr></w:style>"#;
+
+/// A row with these cells and gaps in grid columns.
+fn uneven(gaps: &str, cells: &[&str]) -> String {
+    let cells: String = cells
+        .iter()
+        .map(|text| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"))
+        .collect();
+    format!("<w:tr><w:trPr>{gaps}</w:trPr>{cells}</w:tr>")
+}
+
+#[test]
+fn uneven_rows_have_the_look_and_the_widths_that_word_gives_them() -> Result<()> {
+    let class = Transitional;
+    let before = |n: u32| format!(r#"<w:gridBefore w:val="{n}"/>"#);
+    let after = r#"<w:gridAfter w:val="1"/>"#;
+    let wide = format!(r#"{}<w:wBefore w:w="3000" w:type="dxa"/>"#, before(1));
+    let rows = [
+        uneven("", &["a", "b", "c", "d"]),
+        uneven(&wide, &["e", "f", "g"]),
+        uneven(after, &["h", "i", "j"]),
+        uneven("", &["k", "l"]),
+        uneven(&format!("{}{after}", before(2)), &["m"]),
+    ]
+    .concat();
+    let grid = r#"<w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2400"/><w:gridCol w:w="1200"/></w:tblGrid>"#;
+    let properties = r#"<w:tblStyle w:val="T0"/><w:tblLayout w:type="fixed"/>
+        <w:tblLook w:firstRow="0" w:lastRow="0" w:firstColumn="1" w:lastColumn="1" w:noHBand="1" w:noVBand="1"/>"#;
+    let source = format!("<w:tblPr>{properties}</w:tblPr>{grid}{rows}");
+    let styles = format!(
+        r#"<w:styles xmlns:w="{}">{UNEVEN}</w:styles>"#,
+        class.word()
+    );
+    let parts = package(&document(&source, class), class, &[("styles", &styles)])?;
+    let table = open(&parts)?;
+    assert_eq!((table.rows(), table.columns()), (5, 4));
+    let layout = table.document_layout().unwrap();
+    // Checked with Word 16.0.20625: the first and the last cell of a row, not of the grid.
+    for (text, at, fill, left, right) in [
+        ("a", (0, 0), Some(0x11), true, false),
+        ("c", (0, 2), None, false, false),
+        ("d", (0, 3), Some(0x22), false, true),
+        ("e", (1, 1), Some(0x11), true, false),
+        ("g", (1, 3), Some(0x22), false, true),
+        ("h", (2, 0), Some(0x11), true, false),
+        ("j", (2, 2), Some(0x22), false, true),
+        ("l", (3, 1), Some(0x22), false, true),
+        ("m", (4, 2), Some(0x11), true, true),
+    ] {
+        assert_eq!(table.cell(at.0, at.1).unwrap().text, text);
+        let cell = &layout.cells[&at];
+        assert_eq!(cell.fill, fill.map(|n: u8| [n; 3]), "{text}");
+        let style = |outer| {
+            if outer {
+                BorderStyle::Single
+            } else {
+                BorderStyle::Dashed
+            }
+        };
+        assert_eq!(cell.borders[3].unwrap().style, style(left), "{text}");
+        assert_eq!(cell.borders[1].unwrap().style, style(right), "{text}");
+        let level = |outer| {
+            if outer {
+                BorderStyle::Single
+            } else {
+                BorderStyle::Dotted
+            }
+        };
+        assert_eq!(cell.borders[0].unwrap().style, level(at.0 == 0), "{text}");
+        assert_eq!(cell.borders[2].unwrap().style, level(at.0 == 4), "{text}");
+    }
+    assert!(!table.is_anchor(1, 0) && !table.is_anchor(3, 2) && table.is_anchor(3, 1));
+    // The width of a gap counts like that of a cell, so it widens the column for every row.
+    let widths = table.column_widths(9000, &BTreeMap::new())?;
+    assert_eq!(widths, [3000, 2000, 2400, 1200]);
+    let (_, saved) = edit(&parts, |tx, model| {
+        tx.replace(block(model, 4, 2), Object::Paragraph("n".into()))
+    })?;
+    assert_eq!(text(&saved)?, text(&parts)?.replace(">m<", ">n<"));
+
+    // A gap that every row has is no column at all.
+    let rows = [
+        uneven(&before(1), &["a", "b", "c"]),
+        uneven(&before(2), &["d", "e"]),
+    ]
+    .concat();
+    let source = document(&format!("{grid}{rows}"), class);
+    let table = decode(&source, class)?;
+    assert_eq!(table.columns(), 3);
+    let layout = table.document_layout().unwrap();
+    assert_eq!(layout.widths, [2000, 2400, 1200]);
+    assert_eq!((table.cell_columns(0), table.cell_columns(1)), (0..3, 1..3));
+    assert_eq!(decode(&write(&table, class)?, class)?, table);
+    let parts = package(&source, class, &[])?;
+    let (_, saved) = edit(&parts, |tx, model| {
+        tx.replace(block(model, 1, 2), Object::Paragraph("n".into()))
+    })?;
+    assert_eq!(text(&saved)?, text(&parts)?.replace(">e<", ">n<"));
+    Ok(())
+}
+
+#[test]
+fn rows_and_cells_in_content_controls_are_read_edited_in_place_and_keep_their_locks() -> Result<()>
+{
+    for class in CLASSES {
+        let control = |lock: &str, inner: &str| {
+            format!("<w:sdt><w:sdtPr>{lock}</w:sdtPr><w:sdtContent>{inner}</w:sdtContent></w:sdt>")
+        };
+        let locked = r#"<w:lock w:val="contentLocked"/>"#;
+        let cell = "<w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc>";
+        let rows = [
+            uneven("", &["a", "b"]),
+            format!(
+                "<w:tr>{}{}</w:tr>",
+                control("", cell),
+                cell.replace(">c<", ">d<")
+            ),
+            control("", &control("", &uneven("", &["e", "f"]))),
+            control(locked, &uneven("", &["g", "h"])),
+        ]
+        .concat();
+        let parts = package(&document(&rows, class), class, &[])?;
+        let table = open(&parts)?;
+        assert_eq!((table.rows(), table.columns()), (4, 2));
+        let read: String = table.cells().map(|(_, cell)| cell.text.as_str()).collect();
+        assert_eq!(read, "abcdefgh");
+        let (_, saved) = edit(&parts, |tx, model| {
+            tx.replace(block(model, 1, 0), Object::Paragraph("1".into()))?;
+            tx.replace(block(model, 2, 1), Object::Paragraph("2".into()))
+        })?;
+        let expected = text(&parts)?.replace(">c<", ">1<").replace(">f<", ">2<");
+        assert_eq!(text(&saved)?, expected);
+        let refused = edit(&parts, |tx, model| {
+            tx.replace(block(model, 3, 0), Object::Paragraph("3".into()))
+        });
+        assert!(matches!(
+            refused,
+            Err(Error::Model(ModelError::Restricted { .. }))
+        ));
+        // A control around a row would be lost if the table were written anew.
+        let moved = edit(&parts, |tx, model| {
+            tx.edit_table(model.order()[0], |table| table.insert_rows(1, 1))
+        });
+        assert!(matches!(moved, Err(Error::Unrepresentable)));
+    }
+    Ok(())
+}
+
+/// Copies the paragraph in the body, or the table with the same paragraph, and saves and reopens it.
+/// Returns the references, lists and comments of the copy, or why there is none.
+fn copied(parts: &Parts, whole: bool) -> Result<String> {
+    let index = usize::from(whole);
+    let (_, saved) = edit(parts, |tx, model| {
+        tx.duplicate(model.order()[index]).map(drop)
+    })?;
+    let model = load(&saved, &mut MAX_EXPANDED_BYTES.clone())?;
+    let last = *model.order().last().ok_or(Error::InvalidPackage)?;
+    let paragraph = match model.object(last)? {
+        Object::Table(table) => table.stories().next().ok_or(Error::InvalidPackage)?.1[0],
+        _ => last,
+    };
+    let properties = model.paragraph_properties(paragraph)?;
+    let references: Vec<_> = properties
+        .references
+        .iter()
+        .map(|item| (&item.bytes, &item.kind))
+        .collect();
+    let noted = model.comments().filter(|(_, comment)| {
+        matches!(comment.target, eoc_model::CommentTarget::Text { paragraph: on, .. } if on == paragraph)
+    });
+    Ok(format!(
+        "{:?} {references:?} {:?} {}",
+        model.object(paragraph)?,
+        properties.flow.numbering,
+        noted.count()
+    ))
+}
+
+#[test]
+fn a_paragraph_in_a_copied_table_ends_like_a_copied_paragraph_of_the_body() -> Result<()> {
+    for class in CLASSES {
+        let w = class.word();
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let note = |kind: &str| {
+            format!(
+                r#"<w:{kind}s xmlns:w="{w}"><w:{kind} w:id="1"><w:p>{}</w:p></w:{kind}></w:{kind}s>"#,
+                run("n")
+            )
+        };
+        let (footnotes, endnotes) = (note("footnote"), note("endnote"));
+        let comments = format!(
+            r#"<w:comments xmlns:w="{w}"><w:comment w:id="1" w:author="a" w:date="2026-01-01T00:00:00Z"><w:p>{}</w:p></w:comment></w:comments>"#,
+            run("c")
+        );
+        let numbering = format!(
+            r#"<w:numbering xmlns:w="{w}"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let related = [
+            ("footnotes", footnotes.as_str()),
+            ("endnotes", &endnotes),
+            ("comments", &comments),
+            ("numbering", &numbering),
+        ];
+        let text = run("A");
+        for (kind, inner) in [
+            ("plain", text.clone()),
+            (
+                "bookmark",
+                format!(r#"<w:bookmarkStart w:id="1" w:name="B"/>{text}<w:bookmarkEnd w:id="1"/>"#),
+            ),
+            (
+                "field",
+                format!(r#"<w:fldSimple w:instr=" REF B ">{text}</w:fldSimple>"#),
+            ),
+            (
+                "footnote",
+                format!(r#"{text}<w:r><w:footnoteReference w:id="1"/></w:r>"#),
+            ),
+            (
+                "endnote",
+                format!(r#"{text}<w:r><w:endnoteReference w:id="1"/></w:r>"#),
+            ),
+            (
+                "comment",
+                format!(
+                    r#"<w:commentRangeStart w:id="1"/>{text}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#
+                ),
+            ),
+            (
+                "list",
+                format!(
+                    r#"<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>{text}"#
+                ),
+            ),
+        ] {
+            // The marked paragraph stands in one place at a time, because its identifiers are unique.
+            let result = [false, true].map(|whole| {
+                let (body, cell) = if whole {
+                    ("", inner.as_str())
+                } else {
+                    (inner.as_str(), "")
+                };
+                let table = document(
+                    &format!("<w:tr><w:tc><w:p>{cell}</w:p></w:tc></w:tr>"),
+                    class,
+                );
+                let parts = package(&format!("<w:p>{body}</w:p>{table}"), class, &related)?;
+                copied(&parts, whole)
+            });
+            // Both are refused for the same reason, which names a comment by its own number.
+            let end = |result: &Result<String>| match result {
+                Err(Error::Model(ModelError::CommentInUse(_))) => "comment in use".to_owned(),
+                other => format!("{other:?}"),
+            };
+            assert_eq!(end(&result[0]), end(&result[1]), "{kind}");
+            let free = matches!(kind, "plain" | "list");
+            assert_eq!(result[0].is_ok(), free, "{kind} {:?}", result[0]);
+        }
+    }
     Ok(())
 }

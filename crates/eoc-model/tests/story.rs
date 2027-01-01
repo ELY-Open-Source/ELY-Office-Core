@@ -1,11 +1,13 @@
 //! Cells of text documents own their paragraphs, tables and pictures as ordinary objects.
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 use eoc_model::{
-    Affinity, Capability, Cell, CellAddress, CellLayout, CellRange, Chart, ChartKind, Crop,
-    DiagnosticKind, Document, Drawing, EditTarget, Location, Model, ModelError, Object, ObjectId,
-    ParagraphProperties, Picture, PictureData, Place, Section, Series, Shape, SheetProtection,
-    SheetVisibility, Snapshot, Style, Table, TableLayout, Transaction, Worksheet,
+    Affinity, Alignment, Capability, Cell, CellAddress, CellLayout, CellRange, Chart, ChartKind,
+    Crop, DiagnosticKind, Document, Drawing, EditTarget, Format, LineSpacing, Location, Model,
+    ModelError, Object, ObjectId, ParagraphFlow, ParagraphProperties, Picture, PictureData, Place,
+    Section, Series, Shape, SheetProtection, SheetVisibility, Snapshot, Style, Table, TableLayout,
+    Transaction, WordSettings, Worksheet,
 };
 
 fn text(value: &str) -> Object {
@@ -307,9 +309,10 @@ fn deleting_rows_takes_their_blocks_and_merging_joins_the_stories() -> Result<()
     consistent(merged.model());
     let joined = vec![((0, 0), vec!["A".to_owned(), "C".into(), "D".into()])];
     assert_eq!(cells(merged.model(), id), joined);
-    let split = doc.edit(merged.version(), |tx| tx.edit_table(id, |t| t.split(0, 0)))?;
+    let split = doc.edit(merged.version(), |tx| tx.split_cell(at(id, 0, 0)))?;
     consistent(split.model());
-    assert_eq!(read(split.model()), "0.#A.C.D....1.");
+    assert_eq!(read(split.model()), "0.#A.C.D...1.");
+    assert_eq!(cells(split.model(), id)[1], ((0, 1), vec!["D".to_owned()]));
     let removed = doc.edit(split.version(), |tx| tx.remove(id).map(drop))?;
     assert_eq!(read(removed.model()), "0.1.");
     assert_eq!(
@@ -668,5 +671,173 @@ fn a_chart_keeps_its_data_table_to_itself() -> Result<(), ModelError> {
     assert!(owned.changes().reordered.contains(&table));
     assert!(!owned.changes().reordered.contains(&other));
     assert_eq!(read(doc.undo(owned.version())?.model()), "#A.*#*");
+    Ok(())
+}
+
+#[test]
+fn a_table_style_stands_between_the_document_defaults_and_the_paragraph_style()
+-> Result<(), ModelError> {
+    let size = |value| Format {
+        font_size_hundredths_pt: NonZeroU32::new(value),
+        ..Format::default()
+    };
+    let spaced = |before, after| ParagraphFlow {
+        before,
+        after,
+        ..ParagraphFlow::default()
+    };
+    let mut model = Model::default();
+    model.set_word_settings(WordSettings {
+        default_format: size(1100),
+        default_flow: ParagraphFlow {
+            line: Some(LineSpacing::Auto(278)),
+            ..spaced(Some(40), Some(160))
+        },
+        ..WordSettings::default()
+    })?;
+    let outside = model.insert(text("0"))?;
+    let id = model.insert(Object::Table(plain(1, 1, &["A"])))?;
+    model.adopt_cells(id)?;
+    let block = model.story(at(id, 0, 0))?[0];
+    let cell = CellLayout {
+        story: vec![block],
+        format: size(900),
+        horizontal: Some(Alignment::Center),
+        line: Some(LineSpacing::Auto(240)),
+        flow: Some(Box::new(spaced(None, Some(0)))),
+        ..CellLayout::default()
+    };
+    let layout = TableLayout {
+        cells: BTreeMap::from([((0, 0), cell)]),
+        ..TableLayout::default()
+    };
+    let Object::Table(mut table) = model.object(id)?.clone() else {
+        panic!("not a table");
+    };
+    table.set_document_layout(layout).unwrap();
+    model.replace(id, Object::Table(table))?;
+    let (format, flow) = model.resolved_paragraph(block)?;
+    assert_eq!(format.alignment, Some(Alignment::Center));
+    assert_eq!((flow.before, flow.after), (Some(40), Some(0)));
+    assert_eq!(flow.line, Some(LineSpacing::Auto(240)));
+    assert_eq!(model.block_format(block)?, size(900));
+    assert_eq!(model.mark_format(block)?, size(900));
+    let (format, flow) = model.resolved_paragraph(outside)?;
+    assert_eq!((format.alignment, flow.after), (None, Some(160)));
+    assert_eq!(model.block_format(outside)?, size(1100));
+    // The style and then the direct properties of the paragraph win over the table.
+    let style = model.insert_style(Style {
+        format: size(1400),
+        ..Style::default()
+    })?;
+    model.set_style(block, Some(style))?;
+    assert_eq!(model.block_format(block)?, size(1400));
+    let direct = ParagraphProperties {
+        flow: spaced(None, Some(200)),
+        ..ParagraphProperties::default()
+    };
+    model.set_paragraph_properties(block, direct)?;
+    let (_, flow) = model.resolved_paragraph(block)?;
+    assert_eq!((flow.before, flow.after), (Some(40), Some(200)));
+    Ok(())
+}
+
+#[test]
+fn a_table_of_simple_paragraphs_can_be_read_as_plain_cells_and_others_name_the_cell()
+-> Result<(), ModelError> {
+    let mut table = plain(2, 2, &["A\n\nB", "", "C", "D\n"]);
+    table.remove(0, 1);
+    let mut layout = TableLayout::default();
+    let own = CellLayout {
+        horizontal: Some(Alignment::Center),
+        line: Some(LineSpacing::Exact(300)),
+        direction: eoc_model::CellDirection::RightToLeft,
+        format: Format {
+            bold: Some(true),
+            ..Format::default()
+        },
+        nested: vec![(0, plain(1, 1, &["1"])), (2, plain(1, 1, &["2"]))],
+        ..CellLayout::default()
+    };
+    layout.cells.insert((0, 0), own.clone());
+    layout.cells.insert(
+        (0, 1),
+        CellLayout {
+            nested: Vec::new(),
+            ..own
+        },
+    );
+    table.set_document_layout(layout)?;
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table.clone()))?;
+    assert_eq!(model.plain_table(id)?, table);
+    model.adopt_cells(id)?;
+    assert_ne!(model.object(id)?, &Object::Table(table.clone()));
+    assert_eq!(model.plain_table(id)?, table);
+    let first = model.story(at(id, 1, 0))?[0];
+    let bold = Format {
+        bold: Some(true),
+        ..Format::default()
+    };
+    model.replace(first, text("CC"))?;
+    model.set_text_format(first, 0..1, bold)?;
+    assert_eq!(
+        model.plain_table(id),
+        Err(ModelError::CellContent(at(id, 1, 0)))
+    );
+    Ok(())
+}
+
+#[test]
+fn settling_cells_keeps_every_resolved_property_without_the_table_style() -> Result<(), ModelError>
+{
+    let (document, id) = sample();
+    let before = document.snapshot()?;
+    let [first, second] =
+        [(0, 0), (1, 1)].map(|(r, c)| before.model().story(at(id, r, c)).unwrap()[0]);
+    let styled = document.edit(before.version(), |tx| {
+        let Object::Table(mut table) = tx.model().object(id)?.clone() else {
+            return Err(ModelError::InvalidLocation);
+        };
+        let mut layout = table.document_layout().cloned().unwrap_or_default();
+        for cell in layout.cells.values_mut() {
+            cell.horizontal = Some(Alignment::Center);
+            cell.flow = Some(Box::new(ParagraphFlow {
+                line: Some(LineSpacing::Exact(300)),
+                ..ParagraphFlow::default()
+            }));
+            cell.format.italic = Some(true);
+            cell.format.bold = Some(true);
+        }
+        table.set_document_layout(layout)?;
+        tx.replace(id, Object::Table(table))?;
+        let plain = Format {
+            bold: Some(false),
+            ..Format::default()
+        };
+        tx.set_text_format(first, 0..1, plain)
+    })?;
+    let settled = document.edit(styled.version(), |tx| tx.settle_cells(id))?;
+    let (old, new) = (styled.model(), settled.model());
+    for block in [first, second] {
+        let target = EditTarget::Object(block);
+        assert_eq!(new.layout_formats(target)?, old.layout_formats(target)?);
+        assert_eq!(
+            new.resolved_paragraph(block)?,
+            old.resolved_paragraph(block)?
+        );
+        assert_eq!(new.text_formats(block)?, old.layout_formats(target)?);
+    }
+    assert_eq!(
+        new.layout_formats(EditTarget::Object(first))?[0]
+            .format
+            .bold,
+        Some(false)
+    );
+    let has = |model: &Model| match model.object(id) {
+        Ok(Object::Table(table)) => table.has_text_defaults(),
+        _ => panic!("not a table"),
+    };
+    assert!(has(old) && !has(new));
     Ok(())
 }

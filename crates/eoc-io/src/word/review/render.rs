@@ -28,24 +28,27 @@ impl Batch {
         Ok(batch)
     }
 
-    /// The elements around the runs of a change. A change of format has none.
-    pub(super) fn wrap(&mut self, item: &Revision, ns: &str) -> Result<(String, String)> {
-        let tag = match item.kind {
-            RevisionKind::Insertion => "ins",
-            RevisionKind::Deletion { .. } => "del",
-            RevisionKind::MoveFrom { .. } => "moveFrom",
-            RevisionKind::MoveTo => "moveTo",
-            RevisionKind::Formatting { .. } => return Ok(Default::default()),
-            RevisionKind::Paragraph { .. } => return Err(Error::Unrepresentable),
+    /// The elements around runs that this change inserted, removed or moved.
+    pub(super) fn wrap(
+        &mut self,
+        mark: &ReviewMark,
+        removed: bool,
+        ns: &str,
+    ) -> Result<(String, String)> {
+        let tag = match (mark.moved, removed) {
+            (false, false) => "ins",
+            (false, true) => "del",
+            (true, true) => "moveFrom",
+            (true, false) => "moveTo",
         };
-        let data = attributes(item)?;
+        let data = attributes(mark)?;
         let mut head = String::new();
         let mut tail = format!("</w:{tag}>");
-        if matches!(tag, "moveFrom" | "moveTo") {
-            if item.created_unix_ms.is_none() {
+        if mark.moved {
+            if mark.time.is_none() {
                 return Err(Error::Unrepresentable);
             }
-            let name = self.move_name(item.id)?;
+            let name = self.move_name(mark.id)?;
             let key = self.ids.allocate()?;
             head = format!(r#"<w:{tag}RangeStart{ns} w:id="{key}" w:name="{name}"{data}/>"#);
             tail.push_str(&format!(r#"<w:{tag}RangeEnd{ns} w:id="{key}"/>"#));
@@ -56,8 +59,8 @@ impl Batch {
     }
 
     /// The mark of a changed format, with the properties that the run had before.
-    pub(super) fn prior(&mut self, item: &Revision, ns: &str, inner: &str) -> Result<String> {
-        let data = attributes(item)?;
+    pub(super) fn prior(&mut self, mark: &ReviewMark, ns: &str, inner: &str) -> Result<String> {
+        let data = attributes(mark)?;
         let id = self.ids.allocate()?;
         Ok(format!(
             r#"<w:rPrChange{ns} w:id="{id}"{data}><w:rPr>{inner}</w:rPr></w:rPrChange>"#
@@ -94,7 +97,6 @@ struct Edge<'a> {
     marks: Vec<(usize, &'a str)>,
     open: Vec<i64>,
     close: Vec<i64>,
-    revisions: Vec<&'a Revision>,
 }
 
 fn retain_marks<'a>(
@@ -161,71 +163,18 @@ struct Writer<'a, 'i, 'b> {
     batch: &'b mut Batch,
     budget: &'b mut usize,
     out: String,
+    /// The insertion that is open, with its end tag.
+    around: Option<(RevisionId, String)>,
 }
 
-fn attributes(revision: &Revision) -> Result<String> {
-    let author = attr(&revision.author)?;
+fn attributes(mark: &ReviewMark) -> Result<String> {
+    let author = attr(&mark.author)?;
     let mut data = format!(r#" w:author="{author}""#);
-    if let Some(time) = revision.created_unix_ms {
+    if let Some(time) = mark.time {
         let date = crate::timestamp::format(time)?;
         data.push_str(&format!(r#" w:date="{date}""#));
     }
     Ok(data)
-}
-
-/// Where a change of format lies in final text or in the text that one change removed.
-pub(super) struct Cover<'a> {
-    bytes: Range<usize>,
-    change: &'a Revision,
-    previous: &'a [TextFormat],
-}
-
-pub(super) fn covers(revisions: &[Revision], holder: Option<RevisionId>) -> Vec<Cover<'_>> {
-    let mut found = Vec::new();
-    for change in revisions {
-        let RevisionKind::Formatting {
-            previous, removed, ..
-        } = &change.kind
-        else {
-            continue;
-        };
-        if let Some(holder) = holder {
-            let parts = removed.iter().filter(|part| part.revision == holder);
-            found.extend(parts.map(|part| Cover {
-                bytes: part.bytes.clone(),
-                change,
-                previous: &part.previous,
-            }));
-        } else if !change.bytes.is_empty() {
-            found.push(Cover {
-                bytes: change.bytes.clone(),
-                change,
-                previous,
-            });
-        }
-    }
-    found.sort_by_key(|cover| cover.bytes.start);
-    found
-}
-
-/// The change of format at this byte with the format from before, and how far both reach.
-pub(super) fn cover_at<'a>(
-    covers: &[Cover<'a>],
-    at: usize,
-    limit: usize,
-) -> (Option<(&'a Revision, Format)>, usize) {
-    let index = covers.partition_point(|cover| cover.bytes.end <= at);
-    match covers.get(index) {
-        Some(cover) if cover.bytes.start <= at => {
-            let start = cover.bytes.start;
-            let limit = limit.min(cover.bytes.end) - start;
-            let (format, end) = format_at(cover.previous, at - start, limit);
-            let format = format.cloned().unwrap_or_default();
-            (Some((cover.change, format)), start + end)
-        }
-        Some(cover) => (None, limit.min(cover.bytes.start)),
-        None => (None, limit),
-    }
 }
 
 pub(super) fn format_at(
@@ -253,22 +202,17 @@ impl Writer<'_, '_, '_> {
             .map(Option::unwrap_or_default)
     }
 
-    fn runs(
-        &mut self,
-        text: &str,
-        bytes: Range<usize>,
-        formats: &[TextFormat],
-        covers: &[Cover<'_>],
-        revision: Option<&Revision>,
-    ) -> Result<()> {
-        let mut cursor = bytes.start;
-        while cursor < bytes.end {
-            let (current, end) = format_at(formats, cursor, bytes.end);
-            let (cover, end) = cover_at(covers, cursor, end);
+    /// Runs for one part. All its text has the same changes.
+    fn runs(&mut self, part: &ReviewPart) -> Result<()> {
+        let mut cursor = 0;
+        while cursor < part.text.len() {
+            let (current, mut end) = format_at(&part.formats, cursor, part.text.len());
             let mut properties = self.format(current)?;
-            if let Some((change, old)) = cover {
-                let prior = self.format(Some(&old))?;
-                properties.push_str(&self.batch.prior(change, "", &prior)?);
+            if let Some((mark, previous)) = &part.changed {
+                let (old, stop) = format_at(previous, cursor, end);
+                end = stop;
+                let prior = self.format(old)?;
+                properties.push_str(&self.batch.prior(mark, "", &prior)?);
             }
             if end <= cursor {
                 return Err(Error::Unrepresentable);
@@ -279,9 +223,9 @@ impl Writer<'_, '_, '_> {
                 self.push(&properties)?;
                 self.push("</w:rPr>")?;
             }
-            let value = text.get(cursor..end).ok_or(Error::Unrepresentable)?;
+            let value = part.text.get(cursor..end).ok_or(Error::Unrepresentable)?;
             let mut contents = crate::word::content("w:", value)?;
-            if revision.is_some_and(|r| matches!(r.kind, RevisionKind::Deletion { .. })) {
+            if part.removed.as_ref().is_some_and(|mark| !mark.moved) {
                 contents = contents
                     .replace("<w:t ", "<w:delText ")
                     .replace("</w:t>", "</w:delText>");
@@ -293,15 +237,40 @@ impl Writer<'_, '_, '_> {
         Ok(())
     }
 
-    fn begin(&mut self, item: &Revision) -> Result<String> {
-        let (head, tail) = self.batch.wrap(item, &self.ns)?;
-        self.push(&head)?;
-        Ok(tail)
+    /// Opens the element of an insertion, or leaves the one that is open.
+    fn enter(&mut self, mark: Option<&ReviewMark>) -> Result<()> {
+        if self.around.as_ref().map(|(id, _)| *id) == mark.map(|mark| mark.id) {
+            return Ok(());
+        }
+        if let Some((_, tail)) = self.around.take() {
+            self.push(&tail)?;
+        }
+        if let Some(mark) = mark {
+            let (head, tail) = self.batch.wrap(mark, false, &self.ns)?;
+            self.push(&head)?;
+            self.around = Some((mark.id, tail));
+        }
+        Ok(())
+    }
+
+    fn edge(&mut self, edge: Edge<'_>) -> Result<()> {
+        for key in edge.close.into_iter().rev() {
+            self.push(&place::end(&self.ns.clone(), key))?;
+        }
+        if !edge.marks.is_empty() {
+            self.enter(None)?;
+        }
+        for (_, xml) in edge.marks {
+            self.push(xml)?;
+        }
+        for key in edge.open {
+            self.push(&place::start(&self.ns.clone(), key))?;
+        }
+        Ok(())
     }
 
     fn body(&mut self, model: &Model, id: ObjectId, anchors: &[comments::Anchor]) -> Result<()> {
         let text = model_text(model, id)?;
-        let formats = model.text_formats(id)?;
         let mut cuts = BTreeMap::<usize, Edge<'_>>::new();
         retain_marks(
             self.p,
@@ -317,71 +286,53 @@ impl Writer<'_, '_, '_> {
             cuts.entry(mark.bytes.end).or_default().close.push(mark.key);
         }
         let revisions = model.revisions(id)?;
-        let over = covers(revisions, None);
-        for item in revisions {
-            match &item.kind {
-                // The format of the paragraph and of its mark stands outside the runs.
-                RevisionKind::Paragraph { .. } | RevisionKind::Formatting { mark: Some(_), .. } => {
-                    return Err(Error::Unrepresentable);
-                }
-                RevisionKind::Formatting { .. } => continue,
-                _ => {}
-            }
-            cuts.entry(item.bytes.start)
-                .or_default()
-                .revisions
-                .push(item);
-            cuts.entry(item.bytes.end).or_default();
+        // The format of the paragraph and of its mark stands outside the runs.
+        if revisions.iter().any(|r| {
+            matches!(
+                r.kind,
+                RevisionKind::Paragraph { .. } | RevisionKind::Formatting { mark: Some(_), .. }
+            )
+        }) {
+            return Err(Error::Unrepresentable);
         }
-        let mut cursor = 0;
-        let mut active: Option<(&Revision, String)> = None;
-        for (at, edge) in cuts {
-            if at < cursor || at > text.len() {
-                return Err(Error::Unrepresentable);
-            }
-            self.runs(
-                text,
-                cursor..at,
-                formats,
-                &over,
-                active.as_ref().map(|(item, _)| *item),
-            )?;
-            if let Some((_, tail)) = active.take_if(|(item, _)| item.bytes.end == at) {
-                self.push(&tail)?;
-            }
-            cursor = at;
-            for key in edge.close.into_iter().rev() {
-                self.push(&format!(r#"<w:commentRangeEnd{} w:id="{key}"/><w:r{}><w:commentReference w:id="{key}"/></w:r>"#,self.ns,self.ns))?;
-            }
-            if active.is_some() && !edge.marks.is_empty() {
-                return Err(Error::Unrepresentable);
-            }
-            for (_, xml) in edge.marks {
-                self.push(xml)?;
-            }
-            for key in edge.open {
-                self.push(&format!(
-                    r#"<w:commentRangeStart{} w:id="{key}"/>"#,
-                    self.ns
-                ))?;
-            }
-            for item in edge.revisions {
-                if active.is_some() {
+        let mut at = 0;
+        for mut part in review_parts(text, model.text_formats(id)?, revisions) {
+            loop {
+                if let Some(edge) = cuts.remove(&at) {
+                    self.edge(edge)?;
+                }
+                if let Some(mark) = &part.removed {
+                    self.enter(part.inserted.as_ref())?;
+                    let (head, tail) = self.batch.wrap(mark, true, &self.ns)?;
+                    self.push(&head)?;
+                    self.runs(&part)?;
+                    self.push(&tail)?;
+                    break;
+                }
+                let next = cuts.keys().next().copied().unwrap_or(text.len());
+                if next < at {
                     return Err(Error::Unrepresentable);
                 }
-                let tail = self.begin(item)?;
-                match &item.kind {
-                    RevisionKind::Deletion { text, formats }
-                    | RevisionKind::MoveFrom { text, formats } => {
-                        let over = covers(revisions, Some(item.id));
-                        self.runs(text, 0..text.len(), formats, &over, Some(item))?;
-                        self.push(&tail)?;
-                    }
-                    _ => active = Some((item, tail)),
+                let len = part.text.len().min(next - at);
+                let rest = part.split(len);
+                let front = std::mem::replace(&mut part, rest);
+                self.enter(front.inserted.as_ref())?;
+                self.runs(&front)?;
+                at += len;
+                if part.text.is_empty() {
+                    break;
                 }
             }
         }
-        self.runs(text, cursor..text.len(), formats, &over, None)
+        if let Some(edge) = cuts.remove(&at) {
+            self.edge(edge)?;
+        }
+        self.enter(None)?;
+        if cuts.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Unrepresentable)
+        }
     }
 }
 
@@ -407,6 +358,7 @@ pub(super) fn paragraph(
         batch,
         budget,
         out: String::new(),
+        around: None,
     };
     if let Some(pr) = p
         .first_element_child()

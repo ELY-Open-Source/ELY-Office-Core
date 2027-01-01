@@ -1,5 +1,6 @@
 mod annotations;
 mod banner;
+mod blocks;
 mod cost;
 mod document;
 mod drawings;
@@ -160,7 +161,7 @@ impl Table {
     }
 
     pub fn is_anchor(&self, row: u32, column: u32) -> bool {
-        if row >= self.rows || column >= self.columns {
+        if row >= self.rows || !self.cell_columns(row).contains(&column) {
             return false;
         }
         self.covering_anchor(row, column) == (row, column)
@@ -230,6 +231,11 @@ impl Table {
         };
         if bottom > self.rows || right > self.columns {
             return Err(TableError::OutOfBounds { row, column });
+        }
+        let uneven = self.document_layout().into_iter();
+        let mut uneven = uneven.flat_map(|layout| layout.rows.range(row..bottom));
+        if uneven.any(|(_, row)| column < row.before || right > self.columns - row.after) {
+            return Err(TableError::InvalidCell { row, column });
         }
         Ok((bottom, right))
     }

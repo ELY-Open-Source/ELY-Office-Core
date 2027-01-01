@@ -71,7 +71,7 @@ fn media(value: Option<&SlideMedia>) -> String {
 }
 
 fn write_model(out: &mut String, model: &Model) {
-    for &id in model.order() {
+    for id in model.walk() {
         match model.object(id).unwrap() {
             Object::Table(value) => table(out, value),
             Object::Drawing(drawing) => {
@@ -158,7 +158,7 @@ pub fn content(snapshot: &Snapshot) -> String {
 pub fn text(snapshot: &Snapshot) -> String {
     let model = snapshot.model();
     let mut out = String::new();
-    for &id in model.order() {
+    for id in model.walk() {
         match model.object(id).unwrap() {
             Object::Paragraph(text) => out.push_str(text),
             Object::Table(table) => {

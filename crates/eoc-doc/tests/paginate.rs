@@ -22,6 +22,8 @@ mod notes;
 mod review;
 #[path = "paginate/sections.rs"]
 mod sections;
+#[path = "paginate/stories.rs"]
+mod stories;
 #[path = "paginate/tables.rs"]
 mod tables;
 

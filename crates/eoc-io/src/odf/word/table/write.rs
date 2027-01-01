@@ -218,7 +218,7 @@ impl Writer {
         xml: &mut String,
         depth: usize,
     ) -> Result<()> {
-        if cell.style.is_some() || cell.text.contains('\r') {
+        if cell.style.is_some() || cell.text.contains('\r') || !format.story.is_empty() {
             return Err(Error::Unrepresentable);
         }
         charge(&mut self.budget, cell.text.len(), 1)?;
@@ -309,6 +309,7 @@ impl Writer {
                 .cells
                 .values()
                 .any(|cell| cell.preferred_width.is_some())
+            || layout.rows.values().any(|row| row.before + row.after > 0)
         {
             return Err(Error::Unrepresentable);
         }

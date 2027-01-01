@@ -1,5 +1,8 @@
 mod decision;
+mod sequence;
 mod track;
+
+pub use sequence::{ReviewMark, ReviewPart, review_list, review_parts};
 
 use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
@@ -27,6 +30,8 @@ pub struct Revision {
     pub id: RevisionId,
     /// UTF-8 range in the final paragraph. Removed text occupies a zero-width stop.
     pub bytes: Range<usize>,
+    /// What this change also covers in text that is not in the final paragraph any more.
+    pub removed: Vec<RemovedPart>,
     pub author: String,
     pub created_unix_ms: Option<i64>,
     pub kind: RevisionKind,
@@ -40,13 +45,14 @@ pub struct PriorParagraph {
     pub flow: ParagraphFlow,
 }
 
-/// The part of a format change that lies in text which another change removed.
+/// The part of a change that lies in text which a deletion or a move took away.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemovedFormat {
-    /// The deletion or move that holds the text.
+pub struct RemovedPart {
+    /// The change that holds the text.
     pub revision: RevisionId,
     /// UTF-8 range in the removed text.
     pub bytes: Range<usize>,
+    /// Formats from before, relative to this part. Only changes of format have them.
     pub previous: Vec<TextFormat>,
 }
 
@@ -63,10 +69,8 @@ pub enum RevisionKind {
         formats: Vec<TextFormat>,
     },
     MoveTo,
-    /// Can overlap the other kinds. Its range is empty when it covers no text of the final paragraph.
     Formatting {
         previous: Vec<TextFormat>,
-        removed: Vec<RemovedFormat>,
         /// The earlier format of the paragraph mark, when that changed as well.
         mark: Option<Format>,
     },
@@ -81,7 +85,6 @@ impl RevisionKind {
     pub fn formatting(previous: Vec<TextFormat>) -> Self {
         Self::Formatting {
             previous,
-            removed: Vec::new(),
             mark: None,
         }
     }
@@ -103,7 +106,8 @@ impl Revision {
     /// A change of the paragraph mark alone stays at the end of the paragraph.
     fn only_mark(&self) -> bool {
         self.bytes.is_empty()
-            && matches!(&self.kind, RevisionKind::Formatting { removed, mark: Some(_), .. } if removed.is_empty())
+            && self.removed.is_empty()
+            && matches!(self.kind, RevisionKind::Formatting { mark: Some(_), .. })
     }
 
     /// Entries are ordered by their start. What holds no text comes first.
@@ -134,17 +138,17 @@ fn metadata(author: &str, time: Option<i64>) -> Result<(), ModelError> {
     Ok(())
 }
 
-/// Changes of text do not overlap each other, and neither do changes of format.
+/// Insertions do not overlap each other, and neither do removals or changes of format.
 fn validate_ranges(text: &str, revisions: &[Revision]) -> Result<(), ModelError> {
-    let (mut start, mut text_end, mut format_end) = (0, 0, 0);
+    let (mut start, mut ends) = (0, [0; 3]);
     let mut edges = Vec::new();
     for revision in revisions {
         let bytes = &revision.bytes;
-        let end = if revision.kind.is_formatting() {
-            &mut format_end
-        } else {
-            &mut text_end
-        };
+        let end = &mut ends[match revision.kind {
+            RevisionKind::Insertion | RevisionKind::MoveTo => 0,
+            RevisionKind::Deletion { .. } | RevisionKind::MoveFrom { .. } => 1,
+            RevisionKind::Formatting { .. } | RevisionKind::Paragraph { .. } => 2,
+        }];
         if bytes.start < start || bytes.start < *end || bytes.start > bytes.end {
             return Err(ModelError::InvalidLocation);
         }
@@ -163,15 +167,22 @@ fn validate_ranges(text: &str, revisions: &[Revision]) -> Result<(), ModelError>
     Ok(())
 }
 
-fn validate_removed(part: &RemovedFormat, revisions: &[Revision]) -> Result<(), ModelError> {
-    let text = revisions
-        .iter()
-        .filter(|r| r.id == part.revision)
-        .find_map(|r| r.kind.removed_text())
-        .and_then(|text| text.get(part.bytes.clone()))
-        .filter(|text| !text.is_empty())
-        .ok_or(ModelError::InvalidLocation)?;
-    validate_formats(text, &part.previous)
+fn validate_removed(revision: &Revision, revisions: &[Revision]) -> Result<(), ModelError> {
+    let formatting = revision.kind.is_formatting();
+    if !formatting && revision.kind != RevisionKind::Insertion && !revision.removed.is_empty() {
+        return Err(ModelError::InvalidLocation);
+    }
+    for part in &revision.removed {
+        let text = revisions
+            .iter()
+            .filter(|r| r.id == part.revision)
+            .find_map(|r| r.kind.removed_text())
+            .and_then(|text| text.get(part.bytes.clone()))
+            .filter(|text| !text.is_empty() && (formatting || part.previous.is_empty()))
+            .ok_or(ModelError::InvalidLocation)?;
+        validate_formats(text, &part.previous)?;
+    }
+    Ok(())
 }
 
 // A present value is one unmatched move endpoint. None means the ID is already complete.
@@ -185,6 +196,7 @@ fn validate<'a>(
     validate_ranges(text, revisions)?;
     for revision in revisions {
         metadata(&revision.author, revision.created_unix_ms)?;
+        validate_removed(revision, revisions)?;
         let selected = &text[revision.bytes.clone()];
         let endpoint = match &revision.kind {
             RevisionKind::Deletion { text, formats } | RevisionKind::MoveFrom { text, formats } => {
@@ -201,20 +213,14 @@ fn validate<'a>(
                 }
                 None
             }
-            RevisionKind::Formatting {
-                previous,
-                removed,
-                mark,
-            } => {
-                if selected.is_empty() && removed.is_empty() && mark.is_none() {
+            RevisionKind::Formatting { previous, mark } => {
+                if selected.is_empty() && revision.removed.is_empty() && mark.is_none() {
                     return Err(ModelError::InvalidLocation);
                 }
                 validate_formats(selected, previous)?;
-                for part in removed {
-                    validate_removed(part, revisions)?;
-                }
                 None
             }
+            RevisionKind::Insertion if !revision.removed.is_empty() => None,
             _ if selected.is_empty() => return Err(ModelError::InvalidLocation),
             RevisionKind::Insertion => None,
             RevisionKind::MoveTo => Some(selected),
@@ -358,18 +364,6 @@ fn overlaps(left: &Range<usize>, right: &Range<usize>) -> bool {
     left.start < right.end && right.start < left.end
 }
 
-pub(super) fn check_format(
-    old: &Option<Arc<[Revision]>>,
-    bytes: &Range<usize>,
-) -> Result<(), ModelError> {
-    if let Some(revisions) = old
-        && revisions.iter().any(|r| overlaps(bytes, &r.bytes))
-    {
-        return Err(ModelError::InvalidLocation);
-    }
-    Ok(())
-}
-
 pub(super) fn rebase(
     old: &Option<Arc<[Revision]>>,
     before: &str,
@@ -377,41 +371,20 @@ pub(super) fn rebase(
     edits: &[(Range<usize>, &str)],
 ) -> Result<Option<Arc<[Revision]>>, ModelError> {
     let Some(old) = old else { return Ok(None) };
-    let mut result = Arc::clone(old);
-    for formatting in [false, true] {
-        let mut changes = edits
-            .iter()
-            .filter(|(r, s)| &before[r.clone()] != *s)
-            .peekable();
-        let mut removed = 0;
-        let mut inserted = 0;
-        for (index, revision) in old.iter().enumerate() {
-            if revision.kind.is_formatting() != formatting {
-                continue;
-            }
-            if revision.only_mark() {
-                if before.len() != after.len() {
-                    Arc::make_mut(&mut result)[index].bytes = after.len()..after.len();
-                }
-                continue;
-            }
-            let bytes = &revision.bytes;
-            // Text inserted at a deletion stop follows it and precedes the next visible revision.
-            while let Some((range, text)) = changes.next_if(|(r, _)| {
-                r.end < bytes.start || r.end == bytes.start && (!r.is_empty() || !bytes.is_empty())
-            }) {
-                removed += range.len();
-                inserted += text.len();
-            }
-            if changes.peek().is_some_and(|(r, _)| overlaps(r, bytes)) {
-                return Err(ModelError::InvalidLocation);
-            }
-            if removed != inserted {
-                Arc::make_mut(&mut result)[index].bytes =
-                    bytes.start - removed + inserted..bytes.end - removed + inserted;
-            }
+    let mut sequence = sequence::Sequence::new(before, &[], old);
+    // From the last edit to the first, so that the places of the others stay right.
+    for (range, text) in edits.iter().rev() {
+        if &before[range.clone()] != *text {
+            sequence.edit(range, text)?;
         }
     }
+    let result = sequence.revisions()?;
     validate_ranges(after, &result)?;
-    Ok(Some(result))
+    Ok((!result.is_empty()).then(|| {
+        if result == **old {
+            Arc::clone(old)
+        } else {
+            result.into()
+        }
+    }))
 }

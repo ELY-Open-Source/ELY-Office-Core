@@ -594,7 +594,7 @@ impl Instance<'_> {
         let result = run(worker, binding, kept);
         let confirmed = kept.status.revision;
         record.revision = record.revision.max(confirmed);
-        if worker.exited()? {
+        if worker.lost(result.is_err())? {
             let unknown = matches!(&result, Err(KeepError::Refused(failure))
                 if failure.code == ErrorCode::CommitUnknown);
             self.invalidate(result.is_err().then_some(key), unknown);
@@ -1453,7 +1453,8 @@ impl Instance<'_> {
         let number = self.opened.checked_add(1).ok_or(Error::ResourceLimit)?;
         let session = self.ensure_worker()?.open_session()?;
         let result = self.reopen(session, lost);
-        if self.worker.as_mut().map(|w| w.exited()).transpose()? == Some(true) {
+        let failed = result.is_err();
+        if self.worker.as_mut().map(|w| w.lost(failed)).transpose()? == Some(true) {
             self.invalidate(None, false);
         }
         let (binding, kept) = match result {

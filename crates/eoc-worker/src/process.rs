@@ -7,7 +7,8 @@ use eoc::model::memory::{self, Category, Priority};
 use eoc::model::quota::{self, Exceeded, Limits, Quota, Report};
 use eoc::model::tasks::{Scheduler, Watch};
 use eoc::model::{
-    CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, SlideId, Snapshot,
+    CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, Place as Location, SlideId,
+    Snapshot,
 };
 use eoc::render::ImageError;
 use eoc::text::LayoutError;
@@ -140,9 +141,19 @@ impl Refusal {
     }
 }
 
+/// Position in the body of the object, or of the outermost table or chart that holds it.
+pub(super) fn object_index(model: &Model, mut id: ObjectId) -> Option<usize> {
+    loop {
+        id = match model.place(id).ok()? {
+            Location::Body(index) => return Some(index),
+            Location::Cell { cell, .. } => cell.table,
+            Location::ChartData(chart) => chart,
+        };
+    }
+}
+
 pub(super) fn object_place(model: &Model, id: ObjectId) -> Option<Place> {
-    let index = model.order().iter().position(|&other| other == id)?;
-    Some(Place::Object(index as u64))
+    Some(Place::Object(object_index(model, id)? as u64))
 }
 
 pub(super) fn slide_place(model: &Model, id: SlideId) -> Option<Place> {
@@ -192,6 +203,7 @@ pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal
         })
         | ModelError::UnconfirmedCell(CellAddress { row, column, .. })
         | ModelError::InvalidCell(CellAddress { row, column, .. })
+        | ModelError::CellContent(CellAddress { row, column, .. })
         | ModelError::DuplicateCell(CellAddress { row, column, .. })
         | ModelError::InvalidNumber(CellAddress { row, column, .. }) => {
             Some(Place::Cell { row, column })

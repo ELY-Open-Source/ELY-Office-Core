@@ -503,13 +503,8 @@ impl ListEdit {
                     let flow = model.paragraph_properties(like)?.flow.clone();
                     let after = previous.ok_or(ModelError::InvalidLocation)?;
                     let id = tx.insert(Object::Paragraph(row.text.clone()))?;
-                    let place = tx
-                        .model()
-                        .order()
-                        .iter()
-                        .position(|other| *other == after)
-                        .ok_or(ModelError::MissingObject(after))?;
-                    tx.move_to(id, place + 1)?;
+                    let place = crate::paste::behind(tx.model().place(after)?, 1);
+                    tx.move_block(id, place)?;
                     tx.set_paragraph_format(id, format)?;
                     tx.set_style(id, row.style)?;
                     tx.set_paragraph_properties(

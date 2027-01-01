@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 
 use eoc_model::{
-    CommentTarget, CommentThread, Format, Model, Object, ObjectId, ParagraphFlow, Revision,
-    RevisionKind, StyleId, TextFormat,
+    CommentTarget, CommentThread, Format, Model, Object, ObjectId, ParagraphFlow, PriorParagraph,
+    ReviewMark, RevisionId, RevisionKind, StyleId, TextFormat, review_parts,
 };
 
 use crate::{Error, Result};
@@ -20,18 +19,15 @@ struct Discussion<'a> {
     thread: &'a CommentThread,
 }
 
-fn discussions(model: &Model) -> Result<Vec<Discussion<'_>>> {
+fn discussions(
+    model: &Model,
+    blocks: impl Iterator<Item = ObjectId>,
+) -> Result<Vec<Discussion<'_>>> {
     let mut all = Vec::new();
     if model.comments().next().is_none() {
         return Ok(all);
     }
-    let order: BTreeMap<_, _> = model
-        .order()
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(index, id)| (id, index))
-        .collect();
+    let order: BTreeMap<_, _> = blocks.enumerate().map(|(index, id)| (id, index)).collect();
     for (id, comment) in model.comments() {
         let CommentTarget::Text { paragraph, bytes } = &comment.target else {
             return Err(Error::Unrepresentable);
@@ -55,93 +51,103 @@ fn discussions(model: &Model) -> Result<Vec<Discussion<'_>>> {
     Ok(all)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Spot {
-    Text,
-    /// Text of this removal, counted within the paragraph.
-    Removed(usize),
-    Mark,
-}
-
-/// Text or a paragraph mark with the format it had before a change.
-#[derive(PartialEq, Eq)]
-struct Prior<'a> {
-    spot: Spot,
-    bytes: Range<usize>,
-    format: Format,
-    author: &'a str,
+/// Who made a change. A move is checked by the pairs of ids, which differ between two models.
+#[derive(Clone, PartialEq, Eq)]
+struct Who {
+    author: String,
     time: Option<i64>,
+    moved: bool,
 }
 
-fn holds_text(revision: &Revision) -> bool {
-    !matches!(revision.kind, RevisionKind::Formatting { .. })
+/// Text with one format on which the same changes lie.
+#[derive(Clone, PartialEq, Eq)]
+struct Stretch {
+    text: String,
+    format: Format,
+    inserted: Option<Who>,
+    removed: Option<Who>,
+    changed: Option<(Who, Format)>,
 }
 
-/// What the changes of format cover, whatever entries and runs they are divided into.
-fn priors(revisions: &[Revision]) -> Result<Vec<Prior<'_>>> {
-    let mut all: Vec<Prior<'_>> = Vec::new();
-    for revision in revisions {
-        let RevisionKind::Formatting {
-            previous,
-            removed,
-            mark,
-        } = &revision.kind
-        else {
-            continue;
-        };
-        let mut add = |spot, bytes: Range<usize>, format: &Format| {
-            if !bytes.is_empty() {
-                all.push(Prior {
-                    spot,
-                    bytes,
-                    format: format.clone(),
-                    author: &revision.author,
-                    time: revision.created_unix_ms,
-                });
+type Pairs = Vec<RevisionId>;
+
+fn first_format(formats: &[TextFormat], len: usize) -> (Format, usize) {
+    match formats.first() {
+        Some(run) if run.bytes.start == 0 => (run.format.clone(), run.bytes.end.min(len)),
+        Some(run) => (Format::default(), run.bytes.start.min(len)),
+        None => (Format::default(), len),
+    }
+}
+
+/// Touching changes of one author are one entry with the time of the first, as in Word.
+fn same_time(last: Option<Who>, next: &mut Option<Who>) {
+    if let (Some(last), Some(next)) = (last, next)
+        && last.author == next.author
+        && !last.moved
+        && !next.moved
+    {
+        next.time = last.time;
+    }
+}
+
+/// The text with all changes, whatever entries and runs they are divided into.
+fn stretches(model: &Model, id: ObjectId) -> Result<(Vec<Stretch>, Pairs)> {
+    let Object::Paragraph(text) = model.object(id)? else {
+        return Err(Error::Unrepresentable);
+    };
+    let mut all: Vec<Stretch> = Vec::new();
+    let mut moves = Pairs::new();
+    let mut who = |mark: &Option<ReviewMark>| {
+        mark.as_ref().map(|mark| {
+            if mark.moved && moves.last() != Some(&mark.id) {
+                moves.push(mark.id);
             }
-        };
-        let mut spread = |spot, bytes: &Range<usize>, previous: &[TextFormat]| {
-            let mut at = bytes.start;
-            for run in previous {
-                let start = bytes.start + run.bytes.start;
-                add(spot, at..start, &Format::default());
-                at = bytes.start + run.bytes.end;
-                add(spot, start..at, &run.format);
+            Who {
+                author: mark.author.clone(),
+                time: mark.time,
+                moved: mark.moved,
             }
-            add(spot, at..bytes.end, &Format::default());
-        };
-        spread(Spot::Text, &revision.bytes, previous);
-        for part in removed {
-            let mut holders = revisions.iter().filter(|r| r.kind.removed_text().is_some());
-            let index = holders.position(|r| r.id == part.revision);
-            let index = index.ok_or(Error::Unrepresentable)?;
-            spread(Spot::Removed(index), &part.bytes, &part.previous);
-        }
-        if let Some(format) = mark {
-            add(Spot::Mark, 0..1, format);
+        })
+    };
+    for mut part in review_parts(text, model.text_formats(id)?, model.revisions(id)?) {
+        while !part.text.is_empty() {
+            let (format, mut end) = first_format(&part.formats, part.text.len());
+            let mut old = None;
+            if let Some((mark, previous)) = &part.changed {
+                let (format, stop) = first_format(previous, end);
+                end = stop;
+                old = Some((who(&Some(mark.clone())), format));
+            }
+            let rest = part.split(end);
+            let front = std::mem::replace(&mut part, rest);
+            let mut next = Stretch {
+                inserted: who(&front.inserted),
+                removed: who(&front.removed),
+                changed: old.and_then(|(who, format)| Some((who?, format))),
+                text: front.text,
+                format,
+            };
+            if let Some(last) = all.last_mut() {
+                same_time(last.inserted.clone(), &mut next.inserted);
+                same_time(last.removed.clone(), &mut next.removed);
+                if let (Some((last, _)), Some((next, _))) = (&last.changed, &mut next.changed)
+                    && last.author == next.author
+                {
+                    next.time = last.time;
+                }
+                let joined = Stretch {
+                    text: last.text.clone(),
+                    ..next.clone()
+                };
+                if joined == *last {
+                    last.text.push_str(&next.text);
+                    continue;
+                }
+            }
+            all.push(next);
         }
     }
-    all.sort_by_key(|prior| (prior.spot, prior.bytes.start));
-    // Touching changes of one author become one entry with the time of the first.
-    for index in 1..all.len() {
-        let (before, after) = all.split_at_mut(index);
-        let (last, next) = (&before[index - 1], &mut after[0]);
-        if (last.spot, last.bytes.end, last.author) == (next.spot, next.bytes.start, next.author) {
-            next.time = last.time;
-        }
-    }
-    all.dedup_by(|next, last| {
-        let same = last.spot == next.spot
-            && last.bytes.end == next.bytes.start
-            && last.format == next.format
-            && last.author == next.author
-            && last.time == next.time;
-        if same {
-            last.bytes.end = next.bytes.end;
-        }
-        same
-    });
-    Ok(all)
+    Ok((all, moves))
 }
 
 fn style_key(model: &Model, style: Option<StyleId>) -> Result<Option<&str>> {
@@ -162,14 +168,33 @@ fn same_flow(left: &ParagraphFlow, right: &ParagraphFlow) -> bool {
     look(left) == look(right) && rest(left) == rest(right)
 }
 
-fn same_kind(expected: &Model, a: &RevisionKind, actual: &Model, b: &RevisionKind) -> Result<bool> {
-    let (RevisionKind::Paragraph { previous: a }, RevisionKind::Paragraph { previous: b }) = (a, b)
-    else {
-        return Ok(a == b);
+/// The changes of the paragraph itself and of its mark.
+fn same_outside(expected: &Model, a: ObjectId, actual: &Model, b: ObjectId) -> Result<bool> {
+    let paragraph = |model: &Model, id| -> Result<Option<(String, Option<i64>, PriorParagraph)>> {
+        Ok(model.revisions(id)?.iter().find_map(|r| match &r.kind {
+            RevisionKind::Paragraph { previous } => {
+                Some((r.author.clone(), r.created_unix_ms, (**previous).clone()))
+            }
+            _ => None,
+        }))
     };
-    Ok(a.format == b.format
-        && same_flow(&a.flow, &b.flow)
-        && style_key(expected, a.style)? == style_key(actual, b.style)?)
+    let mark = |model: &Model, id| -> Result<Option<(String, Format)>> {
+        Ok(model.revisions(id)?.iter().find_map(|r| match &r.kind {
+            RevisionKind::Formatting { mark, .. } => Some((r.author.clone(), mark.clone()?)),
+            _ => None,
+        }))
+    };
+    if mark(expected, a)? != mark(actual, b)? {
+        return Ok(false);
+    }
+    match (paragraph(expected, a)?, paragraph(actual, b)?) {
+        (None, None) => Ok(true),
+        (Some(a), Some(b)) => Ok((a.0, a.1) == (b.0, b.1)
+            && a.2.format == b.2.format
+            && same_flow(&a.2.flow, &b.2.flow)
+            && style_key(expected, a.2.style)? == style_key(actual, b.2.style)?),
+        _ => Ok(false),
+    }
 }
 
 /// Whether a paragraph with decided changes came back with the format that was decided.
@@ -185,11 +210,14 @@ fn same_paragraph(expected: &Model, a: ObjectId, actual: &Model, b: ObjectId) ->
             == style_key(actual, actual.object_style(b)?)?)
 }
 
-pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
+pub(super) fn verify(
+    expected: &Model,
+    actual: &Model,
+    blocks: &[(ObjectId, ObjectId)],
+) -> Result<()> {
     actual.validate_revisions()?;
-    if expected.order().len() != actual.order().len()
-        || discussions(expected)? != discussions(actual)?
-    {
+    let before = discussions(expected, blocks.iter().map(|&(id, _)| id))?;
+    if before != discussions(actual, blocks.iter().map(|&(_, id)| id))? {
         eprintln!(
             "stage=word_comment_verify expected={} actual={}",
             expected.comments().count(),
@@ -199,7 +227,7 @@ pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
     }
     let mut mapped = BTreeMap::new();
     let mut reverse = BTreeMap::new();
-    for (&a, &b) in expected.order().iter().zip(actual.order()) {
+    for &(a, b) in blocks {
         if !matches!(expected.object(a)?, Object::Paragraph(_)) {
             continue;
         }
@@ -220,33 +248,21 @@ pub(super) fn verify(expected: &Model, actual: &Model) -> Result<()> {
             );
             return Err(Error::Unrepresentable);
         }
-        if priors(left)? != priors(right)? {
+        let (left, right) = (stretches(expected, a)?, stretches(actual, b)?);
+        if left.0 != right.0
+            || left.1.len() != right.1.len()
+            || !same_outside(expected, a, actual, b)?
+        {
             eprintln!("stage=word_revision_format paragraph={a:?}");
             return Err(Error::Unrepresentable);
         }
-        let mut parts = right.iter().filter(|r| holds_text(r));
-        for change in left.iter().filter(|r| holds_text(r)) {
-            let found = parts.next().ok_or(Error::Unrepresentable)?;
-            if !same_kind(expected, &change.kind, actual, &found.kind)?
-                || change.bytes != found.bytes
-                || change.author != found.author
-                || change.created_unix_ms != found.created_unix_ms
-                || mapped
-                    .insert(change.id, found.id)
-                    .is_some_and(|old| old != found.id)
-                || reverse
-                    .insert(found.id, change.id)
-                    .is_some_and(|old| old != change.id)
+        for (old, new) in left.1.into_iter().zip(right.1) {
+            if mapped.insert(old, new).is_some_and(|known| known != new)
+                || reverse.insert(new, old).is_some_and(|known| known != old)
             {
-                eprintln!(
-                    "stage=word_revision_binding paragraph={a:?} revision={:?}",
-                    change.id
-                );
+                eprintln!("stage=word_revision_binding paragraph={a:?} revision={old:?}");
                 return Err(Error::Unrepresentable);
             }
-        }
-        if parts.next().is_some() {
-            return Err(Error::Unrepresentable);
         }
     }
     Ok(())

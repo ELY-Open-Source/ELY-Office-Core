@@ -69,6 +69,10 @@ impl Area {
         })
     }
 
+    pub(super) fn placed(&self) -> usize {
+        self.rows.len()
+    }
+
     fn sum(&self) -> i64 {
         self.rows.last().map_or(0, |row| row.0)
     }

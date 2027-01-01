@@ -227,6 +227,7 @@ fn fixed_row_and_oversized_keep_row_locate_hidden_utf8_without_mutating_the_orig
                 exact,
                 height: exact.then_some(ROW_TWIPS),
                 keep_together: !exact,
+                ..RowLayout::default()
             },
         );
         table.set_document_layout(layout)?;
@@ -870,5 +871,76 @@ fn cell_lines_follow_the_normal_style_then_the_table_then_the_document() -> Resu
     assert_eq!(height(None, None)?, 400);
     assert_eq!(height(None, Some(500))?, 500);
     assert_eq!(height(Some(600), Some(500))?, 600);
+    Ok(())
+}
+
+#[test]
+fn rows_that_start_late_or_end_early_leave_their_place_empty() -> Result<()> {
+    let line = CellBorder {
+        width_eighth_pt: 8,
+        style: BorderStyle::Single,
+        color: [1, 2, 3],
+    };
+    let mut table = Table::new(3, 3)?;
+    let mut layout = TableLayout {
+        fixed: true,
+        widths: vec![400; 3],
+        ..TableLayout::default()
+    };
+    for (row, before, after) in [(1, 1, 0), (2, 0, 1)] {
+        layout.rows.insert(
+            row,
+            RowLayout {
+                before,
+                after,
+                ..RowLayout::default()
+            },
+        );
+    }
+    for row in 0..3 {
+        for column in 0..3 {
+            if !matches!((row, column), (1, 0) | (2, 2)) {
+                table.set(row, column, cell("A"))?;
+                layout.cells.insert(
+                    (row, column),
+                    CellLayout {
+                        fill: Some([9; 3]),
+                        borders: [Some(line); 4],
+                        ..CellLayout::default()
+                    },
+                );
+            }
+        }
+    }
+    table.set_document_layout(layout)?;
+    let (snap, id) = snapshot(table, section(20, 1800))?;
+    let pages = paginate(&snap, &mut fonts(), &options())?;
+    let places: Vec<_> = pages[0]
+        .fragments
+        .iter()
+        .map(|part| (part.address.row, part.address.column))
+        .collect();
+    assert_eq!(
+        places,
+        [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 0), (2, 1)]
+    );
+    let text = [0, 1, 2].map(|column| table_text(&pages, id, column));
+    assert_eq!(text, ["AA", "AAA", "AA"]);
+    let at = |row, column| {
+        let found = pages[0].fragments.iter();
+        let mut found = found.filter(|f| (f.address.row, f.address.column) == (row, column));
+        found.next().unwrap().bounds
+    };
+    assert_eq!(at(1, 1).left, at(0, 1).left);
+    assert_eq!(at(1, 2).right, at(0, 2).right);
+    // Nothing is painted in the gaps, apart from the borders of the cells around them.
+    let middle = (at(0, 0).left + at(0, 0).right) / 2;
+    let height = (at(1, 1).top + at(1, 1).bottom) / 2;
+    let covers = |x: i64, y: i64| {
+        let mut rects = pages[0].rects.iter();
+        rects.any(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y))
+    };
+    assert!(!covers(middle, height));
+    assert!(covers((at(1, 1).left + at(1, 1).right) / 2, height));
     Ok(())
 }

@@ -5,15 +5,47 @@ use crate::doc::{Pagination, PaginationError, PaginationProgress, PrintOptions};
 use crate::model::tasks::{TaskSpec, lock};
 use crate::model::{
     CalculatedValue, CalculationState, Capability, CellAddress, CellRange, CellValue, Comment,
-    CommentId, CommentThread, Document, ModelError, Object, ObjectId, Revision, Snapshot, StyleId,
-    Version,
+    CommentId, CommentThread, Document, Model, ModelError, Object, ObjectId, Revision, Shape,
+    Snapshot, StyleId, Version,
 };
 use crate::table::calculation::{self, Calculator, Command, Report};
 use crate::table::eval::Context;
 use crate::text::Fonts;
-use crate::{Engine, EngineError, Queue, Session, Task, TaskError};
+use crate::{EditTarget, Engine, EngineError, Queue, Session, Task, TaskError};
 
 pub(crate) const PAGE_STEP: u32 = 8;
+
+/// Whether this table cell owns paragraphs, pictures and tables instead of plain text.
+pub(crate) fn holds_blocks(model: &Model, cell: CellAddress) -> bool {
+    matches!(model.object(cell.table), Ok(Object::Table(table))
+        if !table.story(cell.row, cell.column).is_empty())
+}
+
+/// Everything in such a cell in reading order, with the stored cells of a plain table after it.
+pub(crate) fn inside(model: &Model, cell: CellAddress) -> Result<Vec<EditTarget>, ModelError> {
+    let mut found = Vec::new();
+    let mut pending: Vec<ObjectId> = model.story(cell)?.iter().rev().copied().collect();
+    while let Some(id) = pending.pop() {
+        found.push(EditTarget::Object(id));
+        let Object::Table(table) = model.object(id)? else {
+            continue;
+        };
+        if table.has_stories() {
+            let first = pending.len();
+            pending.extend(table.stories().flat_map(|(_, story)| story.iter().copied()));
+            pending[first..].reverse();
+        } else {
+            found.extend(table.cells().map(|((row, column), _)| {
+                EditTarget::Cell(CellAddress {
+                    table: id,
+                    row,
+                    column,
+                })
+            }));
+        }
+    }
+    Ok(found)
+}
 
 /// An answer and the document version it was read from.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,7 +90,8 @@ pub struct PageBounds {
     pub section: Option<ObjectId>,
     pub width: i64,
     pub height: i64,
-    /// First and last body text in UTF-8 bytes. Blank and picture-only pages have none.
+    /// First and last body text in UTF-8 bytes, named by the paragraph itself in a cell with blocks.
+    /// Blank and picture-only pages have none.
     pub content: Option<PageContent>,
     pub overflowing: bool,
     pub progress: PaginationProgress,
@@ -73,6 +106,8 @@ pub struct RegionCell {
     pub state: CalculationState,
     pub style: Option<StyleId>,
     pub capability: Capability,
+    /// What the cell of a text document owns. Its text is in these blocks and not in `value`.
+    pub blocks: Vec<ObjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,7 +147,18 @@ impl Session<'_> {
     ) -> Result<Versioned<PageBounds>, QueryError> {
         let snapshot = self.checked_snapshot(expected)?;
         let page = pagination.page(&snapshot, physical)?;
-        let mut body = page.flow.iter().filter(|line| line.note.is_none());
+        let model = snapshot.model();
+        let mut body = page.flow.iter().filter(|line| {
+            let picture = matches!(model.object(line.object), Ok(Object::Drawing(d))
+                if matches!(d.shape, Shape::Picture(_)));
+            // The header block that a later page repeats is content of its first page only.
+            let copied = model.cell_of(line.object).is_some()
+                && page
+                    .lines
+                    .get(line.runs.clone())
+                    .is_some_and(|runs| runs.iter().any(|run| run.repeated));
+            line.note.is_none() && !picture && !copied
+        });
         let content = body.next().map(|first| {
             let last = body.next_back().unwrap_or(first);
             PageContent {
@@ -135,7 +181,7 @@ impl Session<'_> {
         })
     }
 
-    /// Revisions in body order, followed by every comment thread.
+    /// Revisions in reading order with those in table cells, followed by every comment thread.
     pub fn review_items(
         &self,
         expected: Version,
@@ -143,7 +189,7 @@ impl Session<'_> {
         let snapshot = self.checked_snapshot(expected)?;
         let model = snapshot.model();
         let mut items = Vec::new();
-        for &object in model.order() {
+        for object in model.walk() {
             items.extend(
                 model
                     .revisions(object)?
@@ -191,9 +237,17 @@ impl Session<'_> {
                 column,
             });
         let calculated = snapshot
-            .results_in(range.table, rows, columns)
+            .results_in(range.table, rows.clone(), columns.clone())
             .map(|(address, _)| address);
-        let found: BTreeSet<_> = stored.chain(calculated).collect();
+        let owning = table
+            .stories()
+            .filter(|((row, column), _)| rows.contains(row) && columns.contains(column))
+            .map(|((row, column), _)| CellAddress {
+                table: range.table,
+                row,
+                column,
+            });
+        let found: BTreeSet<_> = stored.chain(owning).chain(calculated).collect();
         let mut cells = Vec::with_capacity(found.len());
         for address in found {
             let CellAddress { row, column, .. } = address;
@@ -209,6 +263,7 @@ impl Session<'_> {
                 state: document.calculation_state(expected, address)?,
                 style: table.cell(row, column).and_then(|cell| cell.style),
                 capability: model.cell_capability(address)?,
+                blocks: table.story(row, column).to_vec(),
             });
         }
         Ok(Versioned {

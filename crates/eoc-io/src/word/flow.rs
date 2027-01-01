@@ -111,10 +111,7 @@ pub(super) fn read(
     }
     let mut next = paragraphs.iter().copied().peekable();
     let part: Arc<str> = Arc::from(book.main);
-    for (index, p) in super::blocks(body, book.class.word())
-        .filter(|n| n.has_tag_name((w, "p")))
-        .enumerate()
-    {
+    for (index, p) in super::paragraphs(body, book.class.word()).enumerate() {
         if next.peek().is_none() {
             break;
         }
@@ -265,10 +262,10 @@ fn write_breaks(
 }
 
 fn lists_changed(before: &Model, after: &Model) -> Result<bool> {
-    if before.order() != after.order() {
+    if !before.walk().eq(after.walk()) {
         return Ok(true);
     }
-    for &id in after.order() {
+    for id in after.walk() {
         if matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
             let old = &before.paragraph_properties(id)?.flow;
             let new = &after.paragraph_properties(id)?.flow;
@@ -297,10 +294,7 @@ pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         None
     };
     let mut edits = Edits::default();
-    for (index, p) in super::blocks(body, w)
-        .filter(|n| n.has_tag_name((w, "p")))
-        .enumerate()
-    {
+    for (index, p) in super::paragraphs(body, w).enumerate() {
         let Some((_, id)) = ids.next_if(|(i, _)| *i == index) else {
             continue;
         };

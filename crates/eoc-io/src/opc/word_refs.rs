@@ -168,10 +168,7 @@ fn numbering<'a>(
         .peekable();
     let w = book.class.word();
     let mut values = BTreeMap::new();
-    for (i, p) in word::blocks(body, w)
-        .filter(|p| p.has_tag_name((w, "p")))
-        .enumerate()
-    {
+    for (i, p) in word::paragraphs(body, w).enumerate() {
         let Some((_, id)) = ids.next_if(|(at, _)| *at == i) else {
             continue;
         };
@@ -216,7 +213,7 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model)
                 old.extend(node.descendants().map(|n| n.range().start));
             }
         }
-        for &id in target.order() {
+        for id in target.walk() {
             let Some(raw) = known
                 .get(&id)
                 .or_else(|| target.copy_source(id).and_then(|source| known.get(&source)))

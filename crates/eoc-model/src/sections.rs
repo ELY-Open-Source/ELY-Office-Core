@@ -1,0 +1,105 @@
+//! A section hangs on the first paragraph of its text. It stays with the text when that paragraph goes or another one comes before it.
+use crate::{HeaderFooter, Model, ModelError, Object, ObjectId, RunningPages, Section};
+
+fn inherit(own: &mut HeaderFooter, before: &HeaderFooter) {
+    for (slot, source) in [
+        (&mut own.odd, &before.odd),
+        (&mut own.even, &before.even),
+        (&mut own.first, &before.first),
+    ] {
+        if slot.is_none() {
+            slot.clone_from(source);
+        }
+    }
+}
+
+impl Model {
+    fn section(&self, id: ObjectId) -> Option<&Section> {
+        let properties = self.objects.get(&id)?.properties.as_deref()?;
+        properties.section.as_deref()
+    }
+
+    fn body_paragraph(&self, index: usize) -> Option<ObjectId> {
+        let id = *self.order.get(index)?;
+        matches!(self.objects[&id].object.as_ref(), Object::Paragraph(_)).then_some(id)
+    }
+
+    fn set_section(&mut self, id: ObjectId, section: Option<Section>) -> Result<(), ModelError> {
+        let mut properties = self.paragraph_properties(id)?.clone();
+        properties.section = section.map(Box::new);
+        self.set_paragraph_properties(id, properties)
+    }
+
+    /// Two sections become one with the page settings of the second. Headers that it took from the first one stay.
+    fn join_sections(&mut self, first: ObjectId, second: ObjectId) -> Result<(), ModelError> {
+        let mut section = self.section(second).cloned().unwrap_or_default();
+        let kept = section.clone();
+        if let Some(before) = self.section(first) {
+            inherit(&mut section.header, &before.header);
+            inherit(&mut section.footer, &before.footer);
+        }
+        self.set_section(first, None)?;
+        self.set_section(second, Some(section))?;
+        self.move_running(first, second, |footer, pages| {
+            let side = if footer { &kept.footer } else { &kept.header };
+            let own = match pages {
+                RunningPages::Odd => &side.odd,
+                RunningPages::Even => &side.even,
+                RunningPages::First => &side.first,
+            };
+            own.is_none()
+        });
+        Ok(())
+    }
+
+    /// Before a paragraph leaves the text for good.
+    pub(crate) fn release_section(&mut self, id: ObjectId, index: usize) -> Result<(), ModelError> {
+        if self.body_paragraph(index) != Some(id) {
+            return Ok(());
+        }
+        let next = (index + 1..self.order.len()).find_map(|i| self.body_paragraph(i));
+        let opens = self.section(id).is_some();
+        match next {
+            Some(next) if opens && self.section(next).is_none() => self.pass_section(id, next),
+            Some(next) if opens => self.join_sections(id, next),
+            _ => Ok(()),
+        }
+    }
+
+    /// The first paragraph of a section moves elsewhere. `next` is where the text behind it begins.
+    pub(crate) fn leave_section(&mut self, id: ObjectId, next: usize) -> Result<(), ModelError> {
+        if self.section(id).is_some()
+            && let Some(next) = (next..self.order.len()).find_map(|i| self.body_paragraph(i))
+            && self.section(next).is_none()
+        {
+            self.pass_section(id, next)?;
+        }
+        Ok(())
+    }
+
+    /// A paragraph that now stands before the first one of a section begins it.
+    pub(crate) fn enter_section(&mut self, id: ObjectId) -> Result<(), ModelError> {
+        let index = self
+            .order
+            .index_of(&id)
+            .ok_or(ModelError::MissingObject(id))?;
+        if self.body_paragraph(index) == Some(id)
+            && self.section(id).is_none()
+            && let Some(next) = (index + 1..self.order.len()).find_map(|i| self.body_paragraph(i))
+            && self.section(next).is_some()
+        {
+            self.pass_section(next, id)?;
+        }
+        Ok(())
+    }
+
+    /// Gives the settings of one paragraph to another that now stands first in the section.
+    fn pass_section(&mut self, from: ObjectId, to: ObjectId) -> Result<(), ModelError> {
+        if let Some(section) = self.section(from).cloned() {
+            self.set_section(from, None)?;
+            self.set_section(to, Some(section))?;
+            self.move_running(from, to, |_, _| true);
+        }
+        Ok(())
+    }
+}

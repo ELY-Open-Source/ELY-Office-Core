@@ -12,7 +12,7 @@ use crate::model::{
     DocumentId, EMU_PER_LOGICAL_PX, Model, ModelError, Object, ObjectId, Shape, SheetVisibility,
     SlideId, Snapshot, Version,
 };
-use crate::query::PAGE_STEP;
+use crate::query::{PAGE_STEP, holds_blocks, inside};
 use crate::render::{
     DevicePoint, DeviceRect, GlyphCanvas, RenderError, Rotation, SlideHitMap, SlideTextLine,
     Viewport, layout_slide_text,
@@ -563,6 +563,7 @@ impl Desk {
             let image = page.images.iter().rev().find(|image| {
                 let area = image.bounds;
                 !image.behind
+                    && !image.repeated
                     && (area.left..area.right).contains(&x)
                     && (area.top..area.bottom).contains(&y)
             });
@@ -781,22 +782,32 @@ impl Desk {
             }
         }
         let ranges = session.text_ranges(view)?;
-        let texts = ranges.iter().map(|range| (range.target, range.bytes()));
-        let mut wanted: Vec<_> = texts.filter(|(_, bytes)| !bytes.is_empty()).collect();
+        let texts = ranges
+            .iter()
+            .map(|range| (range.target, range.target, range.bytes()));
+        let mut wanted: Vec<_> = texts.filter(|(_, _, bytes)| !bytes.is_empty()).collect();
         if ranges.is_empty() {
+            let model = snapshot.model();
+            let whole = |target: EditTarget| 0..target.text(model).map_or(0, str::len);
             for target in view.selected_targets() {
-                let length = target.text(snapshot.model()).map_or(0, str::len);
-                wanted.push((target, 0..length));
+                match target {
+                    EditTarget::Cell(at) if holds_blocks(model, at) => {
+                        let parts = inside(model, at)?.into_iter();
+                        wanted.extend(parts.map(|part| (target, part, whole(part))));
+                    }
+                    _ => wanted.push((target, target, whole(target))),
+                }
             }
         }
         for &(physical, at) in &visible {
-            for (target, bytes) in &wanted {
+            for (target, part, bytes) in &wanted {
                 let areas = self
                     .pages
-                    .selected(snapshot, physical, *target, bytes.clone())?;
+                    .selected(snapshot, physical, *part, bytes.clone())?;
                 let page = self.pages.page(snapshot, physical)?;
                 let images = page.images.iter();
-                let images = images.filter(|image| *target == EditTarget::Object(image.object));
+                let images = images
+                    .filter(|image| !image.repeated && *part == EditTarget::Object(image.object));
                 for area in areas.into_iter().chain(images.map(|image| image.bounds)) {
                     let quad = upright(
                         place(at, area.left, area.top),

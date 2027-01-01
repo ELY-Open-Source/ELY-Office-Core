@@ -925,7 +925,7 @@ pub(super) fn write_changed(
     let document = xml::parse(source)?;
     let body = super::body(document.root_element(), class)?;
     let w = class.word();
-    let mut paragraphs = super::blocks(body, w).filter(|n| n.has_tag_name((w, "p")));
+    let mut paragraphs = super::paragraphs(body, w);
     let fields = runs::fields(body, w);
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;

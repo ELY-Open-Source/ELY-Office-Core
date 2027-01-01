@@ -25,7 +25,7 @@ struct Shown {
     source: Option<Range<usize>>,
 }
 
-/// Body lines of each paragraph on every page, without notes and repeated table headers.
+/// Lines of each paragraph on every page, without notes.
 fn lines(pages: &[OutputPage]) -> Result<BTreeMap<ObjectId, Vec<Shown>>> {
     let mut out = BTreeMap::<_, Vec<_>>::new();
     for (page, source) in pages.iter().enumerate() {
@@ -82,7 +82,38 @@ fn paragraph(text: &str, lines: &[Shown], run: &Range<usize>) -> Result<Option<R
     Ok(Some(start..end))
 }
 
-fn rows(pages: &[OutputPage], id: ObjectId, table: &Table) -> Option<DocumentContent> {
+/// Consecutive selected pages and the lines of every paragraph in the document.
+struct Run<'a> {
+    model: &'a Model,
+    pages: &'a [OutputPage],
+    lines: &'a BTreeMap<ObjectId, Vec<Shown>>,
+    physical: &'a Range<usize>,
+}
+
+/// What these pages show of one block.
+fn content(run: &Run<'_>, object: ObjectId) -> Result<Option<DocumentContent>> {
+    Ok(match run.model.object(object).map_err(failed)? {
+        Object::Paragraph(text) => run
+            .lines
+            .get(&object)
+            .map(|lines| paragraph(text, lines, run.physical))
+            .transpose()?
+            .flatten()
+            .map(DocumentContent::Paragraph),
+        Object::Table(table) => rows(run, object, table)?,
+        _ => run
+            .pages
+            .iter()
+            .any(|p| {
+                p.images.iter().any(|i| i.object == object)
+                    || p.equations.iter().any(|e| e.object == object)
+            })
+            .then_some(DocumentContent::Whole),
+    })
+}
+
+fn rows(run: &Run<'_>, id: ObjectId, table: &Table) -> Result<Option<DocumentContent>> {
+    let pages = run.pages;
     let mut rows = BTreeSet::new();
     let mut state = BTreeMap::<(u32, u32), (bool, bool)>::new();
     for part in pages.iter().flat_map(|p| &p.fragments) {
@@ -99,7 +130,7 @@ fn rows(pages: &[OutputPage], id: ObjectId, table: &Table) -> Option<DocumentCon
         }
     }
     if rows.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut anchors: BTreeSet<_> = table.cells().map(|(at, _)| at).collect();
     if let Some(layout) = table.document_layout() {
@@ -118,6 +149,25 @@ fn rows(pages: &[OutputPage], id: ObjectId, table: &Table) -> Option<DocumentCon
             row,
             column,
         };
+        let story = table.story(row, column);
+        if !story.is_empty() {
+            let mut blocks = Vec::new();
+            for &object in story {
+                if let Some(content) = content(run, object)? {
+                    blocks.push(DocumentPart {
+                        object,
+                        content,
+                        after_gap: false,
+                    });
+                }
+            }
+            split.push(SplitCell {
+                cell,
+                bytes: None,
+                blocks,
+            });
+            continue;
+        }
         let text = table.cell(row, column).map_or("", |c| c.text.as_str());
         let mut bytes = Some(0..0);
         let mut any = false;
@@ -136,12 +186,16 @@ fn rows(pages: &[OutputPage], id: ObjectId, table: &Table) -> Option<DocumentCon
             });
             any = true;
         }
-        split.push(SplitCell { cell, bytes });
+        split.push(SplitCell {
+            cell,
+            bytes,
+            blocks: Vec::new(),
+        });
     }
-    Some(DocumentContent::Rows {
+    Ok(Some(DocumentContent::Rows {
         rows: rows.into_iter().collect(),
         split,
-    })
+    }))
 }
 
 fn notes(pages: &[OutputPage], chosen: &BTreeSet<usize>) -> Result<Vec<NotePages>> {
@@ -240,26 +294,15 @@ impl DocumentOutput<'_> {
         let lines = lines(&self.pages)?;
         let mut parts = Vec::new();
         for (index, run) in runs.iter().enumerate() {
-            let pages = &self.pages[run.clone()];
+            let shown = Run {
+                model,
+                pages: &self.pages[run.clone()],
+                lines: &lines,
+                physical: run,
+            };
             let mut after_gap = index > 0;
             for &object in model.order() {
-                let content = match model.object(object).map_err(failed)? {
-                    Object::Paragraph(text) => lines
-                        .get(&object)
-                        .map(|l| paragraph(text, l, run))
-                        .transpose()?
-                        .flatten()
-                        .map(DocumentContent::Paragraph),
-                    Object::Table(table) => rows(pages, object, table),
-                    _ => pages
-                        .iter()
-                        .any(|p| {
-                            p.images.iter().any(|i| i.object == object)
-                                || p.equations.iter().any(|e| e.object == object)
-                        })
-                        .then_some(DocumentContent::Whole),
-                };
-                if let Some(content) = content {
+                if let Some(content) = content(&shown, object)? {
                     parts.push(DocumentPart {
                         object,
                         content,

@@ -688,3 +688,37 @@ fn unrepresentable_breaks_and_version_specific_settings_are_never_silently_remov
         assert_eq!(sample(version, section, None), Err(Error::Unrepresentable));
     }
 }
+
+#[test]
+fn pages_stay_with_their_text_when_the_first_or_last_paragraph_goes() -> Result<()> {
+    for version in VERSIONS {
+        let a = report();
+        let b = Section {
+            page: Page {
+                width: 9000,
+                ..Page::default()
+            },
+            ..report()
+        };
+        let bytes = sample(version, a.clone(), Some(b.clone()))?;
+        for (gone, expected) in [
+            (0, [Some(&a), Some(&b)]),
+            (1, [Some(&a), Some(&b)]),
+            (2, [Some(&a), None]),
+        ] {
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let target = before.model().order()[gone];
+            let edited = doc.edit(before.version(), |tx| tx.remove(target).map(drop))?;
+            let saved = session.encode(&edited, SaveTarget::NewFile)?;
+            let (_, again) = Package::open(&saved)?;
+            for snapshot in [&edited, &again.snapshot()?] {
+                assert_eq!(section(snapshot, 0)?, expected[0], "{version:?} {gone}");
+                assert_eq!(section(snapshot, 1)?, expected[1], "{version:?} {gone}");
+            }
+        }
+    }
+    Ok(())
+}

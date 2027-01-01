@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::{
-    Cell, CellLayout, Data, FormulaKind, FormulaRegion, Table, TableError, TableLayout,
+    Cell, CellLayout, Data, FormulaKind, FormulaRegion, RowLayout, Table, TableError, TableLayout,
     widths::reserve_widths,
 };
 
@@ -19,6 +19,8 @@ struct Resize {
     at: u32,
     count: u32,
     insert: bool,
+    /// The row that new rows are made like.
+    like: u32,
 }
 
 impl Resize {
@@ -211,7 +213,9 @@ impl Resize {
         match self.axis {
             Axis::Row => {
                 next.widths.clone_from(&old.widths);
-                if self.at < old.header_rows {
+                let blocks = table.has_stories();
+                let repeated = self.insert && blocks && self.like < old.header_rows;
+                if self.at < old.header_rows || self.at == old.header_rows && repeated {
                     next.header_rows = if self.insert {
                         old.header_rows + self.count
                     } else {
@@ -223,9 +227,49 @@ impl Resize {
                         next.rows.insert(target, properties);
                     }
                 }
+                if let Some(&shape) = old.rows.get(&self.like).filter(|_| self.insert) {
+                    // Cells of text take their place only. Word copies the whole row.
+                    let place = RowLayout {
+                        before: shape.before,
+                        after: shape.after,
+                        gaps: shape.gaps,
+                        ..RowLayout::default()
+                    };
+                    let shape = if blocks { shape } else { place };
+                    let new = (self.at..self.at + self.count).map(|row| (row, shape));
+                    next.rows
+                        .extend(new.filter(|(_, shape)| *shape != RowLayout::default()));
+                }
             }
             Axis::Column => {
-                next.rows.clone_from(&old.rows);
+                for (&row, &properties) in &old.rows {
+                    let end = table.columns - properties.after;
+                    // New columns at either edge of the cells of a row become cells of it.
+                    let moved = |edge: u32, moves: bool| match (self.insert, moves) {
+                        (true, true) => edge + self.count,
+                        (true, false) => edge,
+                        (false, _) => self.cut(edge),
+                    };
+                    let before = moved(properties.before, properties.before > self.at);
+                    let end = moved(end, end >= self.at);
+                    if before >= end {
+                        return Err(TableError::InvalidLayout);
+                    }
+                    let after = columns - end;
+                    let [start, last] = properties.gaps;
+                    let properties = RowLayout {
+                        before,
+                        after,
+                        gaps: [
+                            start.filter(|_| before == properties.before),
+                            last.filter(|_| after == properties.after),
+                        ],
+                        ..properties
+                    };
+                    if properties != RowLayout::default() {
+                        next.rows.insert(row, properties);
+                    }
+                }
                 if !old.widths.is_empty() {
                     let at = self.at as usize;
                     let count = self.count as usize;
@@ -243,7 +287,15 @@ impl Resize {
         }
         for (&key, properties) in &old.cells {
             if let Some((target, _)) = self.project(key, table.cells.get(&key)) {
-                next.cells.insert(target, properties.clone());
+                let mut properties = properties.clone();
+                // Word keeps what is left of a cell, but its content goes with its first row.
+                if matches!(self.axis, Axis::Row)
+                    && !self.insert
+                    && (self.at..self.at + self.count).contains(&key.0)
+                {
+                    properties.story = Vec::new();
+                }
+                next.cells.insert(target, properties);
             }
         }
         if next.widths.iter().all(|&width| width == 0) {
@@ -264,6 +316,14 @@ impl Table {
             return Err(TableError::InvalidLayout);
         }
         let (rows, columns) = edit.dimensions(self)?;
+        let blocks = self.has_stories();
+        if blocks && matches!(edit.axis, Axis::Column) {
+            return if edit.insert {
+                self.insert_block_columns(edit.at, edit.count)
+            } else {
+                self.delete_block_columns(edit.at..edit.at + edit.count)
+            };
+        }
         let mut next = Self::new(rows, columns)?;
         edit.print(self, &mut next)?;
         if let Some(layout) = self.document_layout() {
@@ -326,17 +386,33 @@ impl Table {
             self.cells.project(key, target, cell, &mut next.cells)?;
         }
         edit.formulas(self, &mut next)?;
+        if blocks && edit.insert {
+            next.fill_rows(self, edit.at, edit.count, edit.like)?;
+        }
         *self = next;
         Ok(())
     }
 
-    /// Rows inserted before an existing header row join the repeating header.
+    /// Rows inserted before an existing header row join the repeating header. New rows start and end
+    /// where the row above does, or the first row at the top.
     pub fn insert_rows(&mut self, at: u32, count: u32) -> Result<(), TableError> {
+        self.insert_rows_like(at, count, at.saturating_sub(1))
+    }
+
+    /// New rows in a table of blocks get the cells and the properties of an existing row.
+    pub fn insert_rows_like(&mut self, at: u32, count: u32, like: u32) -> Result<(), TableError> {
+        if like >= self.rows && like > 0 {
+            return Err(TableError::OutOfBounds {
+                row: like,
+                column: 0,
+            });
+        }
         self.resize(Resize {
             axis: Axis::Row,
             at,
             count,
             insert: true,
+            like,
         })
     }
 
@@ -346,6 +422,7 @@ impl Table {
             at,
             count,
             insert: false,
+            like: 0,
         })
     }
 
@@ -356,6 +433,7 @@ impl Table {
             at,
             count,
             insert: true,
+            like: 0,
         })
     }
 
@@ -365,18 +443,20 @@ impl Table {
             at,
             count,
             insert: false,
+            like: 0,
         })
     }
 }
 
 impl CellLayout {
-    fn appearance(&self) -> Self {
+    pub(super) fn appearance(&self) -> Self {
         Self {
             preferred_width: self.preferred_width,
             margins: self.margins,
             format: self.format.clone(),
             horizontal: self.horizontal,
             line: self.line,
+            flow: self.flow.clone(),
             vertical: self.vertical,
             direction: self.direction,
             fill: self.fill,
@@ -474,7 +554,8 @@ impl Table {
             column_span,
             ..Cell::default()
         };
-        let mut appearance = None;
+        let blocks = self.has_stories();
+        let mut appearance = blocks.then(|| self.joined_look(row..bottom, column..right));
         let mut nested = Vec::new();
         let mut story = Vec::new();
         let mut paragraphs = 0u32;
@@ -493,7 +574,7 @@ impl Table {
             }
             let format = properties.map(CellLayout::appearance).unwrap_or_default();
             if let Some(previous) = &appearance {
-                if previous != &format || merged.style != style {
+                if !blocks && previous != &format || merged.style != style {
                     return Err(TableError::ContentLoss { row: r, column: c });
                 }
             } else {
@@ -566,6 +647,9 @@ impl Table {
         let Some(cell) = self.cell(row, column).filter(|cell| cell.is_merged()) else {
             return Err(TableError::InvalidCell { row, column });
         };
+        if self.has_stories() {
+            return self.split_blocks(row, column);
+        }
         self.set(
             row,
             column,

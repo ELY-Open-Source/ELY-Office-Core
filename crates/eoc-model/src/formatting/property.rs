@@ -143,19 +143,15 @@ fn entry(value: &mut Entry, change: Change<'_>) {
     if let Some(list) = &value.revisions {
         let mut next = list.to_vec();
         for revision in &mut next {
+            for part in &mut revision.removed {
+                stored(&mut part.previous, change);
+            }
             match &mut revision.kind {
                 RevisionKind::Deletion { formats, .. } | RevisionKind::MoveFrom { formats, .. } => {
                     stored(formats, change);
                 }
-                RevisionKind::Formatting {
-                    previous,
-                    removed,
-                    mark,
-                } => {
+                RevisionKind::Formatting { previous, mark } => {
                     stored(previous, change);
-                    for part in removed {
-                        stored(&mut part.previous, change);
-                    }
                     if let Some(format) = mark {
                         change(format);
                     }

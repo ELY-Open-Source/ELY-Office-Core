@@ -344,38 +344,31 @@ fn output_refuses_lists_whose_numbers_it_cannot_write() {
     );
 }
 
-/// Cells whose paragraphs differ are not in the model yet. Word prints their text, so no output may leave it out.
+/// Cells with paragraphs of their own were once left out. Word prints their text, and so must every output.
 #[test]
-fn output_refuses_every_table_that_only_word_can_print() {
-    let cases = cases(&folder().join("unread"));
-    assert!(!cases.is_empty());
-    for case in cases {
+fn output_prints_every_table_text_that_word_prints() {
+    let mut count = 0;
+    for case in cases(&folder()) {
         let name = &case.name;
+        if !name.starts_with("table_cell_") {
+            continue;
+        }
+        count += 1;
         let (_, _, snapshot, mut fonts) = open(&package(&case));
+        assert!(snapshot.model().unread().is_empty(), "{name}");
         let output = DocumentOutput::new(&snapshot, &mut fonts, &PrintOptions::default()).unwrap();
-        let Err(OutputError::Unread(items)) = output.select(&PageSelection::default()) else {
-            panic!("{name} is printed without its table");
-        };
-        let [item] = &items[..] else {
-            panic!("{name}: {items:?}");
-        };
-        assert_eq!(item.kind, UnreadKind::Table, "{name}");
-        let (_, body) = case
-            .parts
-            .iter()
-            .find(|(part, _)| *part == *item.part)
-            .unwrap();
-        let source = &body[item.bytes.clone()];
-        assert!(source.starts_with("<w:tbl>") && source.ends_with("</w:tbl>"));
+        output
+            .select(&PageSelection::default())
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let printed = show(&lines(output.preview()));
         let word: Vec<_> = case.word.iter().flat_map(|line| &line.pieces).collect();
         assert!(!word.is_empty(), "{name} has no answer from Word");
         for piece in word {
-            let refused = source.contains(&format!(">{}<", piece.text));
             let shown = printed.contains(&format!(":{}\n", piece.text));
-            assert!(refused != shown, "{name}: {}", piece.text);
+            assert!(shown, "{name}: {}", piece.text);
         }
     }
+    assert_eq!(count, 5);
 }
 
 #[test]

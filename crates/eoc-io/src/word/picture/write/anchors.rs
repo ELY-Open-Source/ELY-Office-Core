@@ -11,7 +11,7 @@ impl Layout<'_, '_> {
     ) -> Result<()> {
         let mut owner = None;
         let mut changed = BTreeSet::new();
-        for &id in after.order() {
+        for id in after.walk() {
             let Some((paragraph, byte)) = after.picture_anchor(id)? else {
                 if !inline.contains(&id) {
                     owner = Some(id);
@@ -65,7 +65,7 @@ impl Writer<'_, '_> {
             .filter(|&id| !matches!(model.object(id), Ok(Object::Table(_))));
         let mut edits = Edits::default();
         let mut budget = crate::MAX_EXPANDED_BYTES;
-        for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
+        for p in paragraphs(body, w) {
             let id = ids.next().ok_or(Error::Unrepresentable)?;
             let Some(ordered) = layout.anchors.get(&id) else {
                 continue;

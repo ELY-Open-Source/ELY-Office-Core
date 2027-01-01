@@ -14,7 +14,9 @@ use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::codec::{Body, Fields};
 use crate::events::EventKind;
 use crate::link::{Bulk, Transfer};
-use crate::process::{Refusal, file_refusal, font_error, model_refusal, object_place, slide_place};
+use crate::process::{
+    Refusal, file_refusal, font_error, model_refusal, object_index, object_place, slide_place,
+};
 use crate::resources::ResourceRef;
 use crate::wire::{CHUNK_BYTES, Op};
 use crate::{Error, Failure, Place, sandbox, typed};
@@ -178,9 +180,9 @@ pub(super) fn window(desk: &Desk, before: &Snapshot, view: u64) -> Result<(u32, 
     Ok((width, height))
 }
 
-/// Positions of the first and behind the last of these objects.
-fn span<'a>(order: &[ObjectId], ids: impl Iterator<Item = &'a ObjectId>) -> Option<(usize, usize)> {
-    ids.filter_map(|id| order.iter().position(|other| other == id))
+/// Positions of the first and behind the last of the body objects that are or hold these.
+fn span<'a>(model: &Model, ids: impl Iterator<Item = &'a ObjectId>) -> Option<(usize, usize)> {
+    ids.filter_map(|&id| object_index(model, id))
         .fold(None, |span, at| {
             let (from, to) = span.unwrap_or((at, at + 1));
             Some((from.min(at), to.max(at + 1)))
@@ -189,15 +191,14 @@ fn span<'a>(order: &[ObjectId], ids: impl Iterator<Item = &'a ObjectId>) -> Opti
 
 /// The object range an edit touched. Moves and removals reach to the end of the document.
 fn touched(changes: &ChangeSet, before: &Model, after: &Model) -> (u64, u64) {
-    let (old, new) = (before.order(), after.order());
-    let end = old.len().max(new.len());
+    let end = before.order().len().max(after.order().len());
     let named = changes.inserted.len() + changes.updated.len() + changes.removed.len();
     let spread = !changes.styles.is_empty() || changes.theme || changes.workbook;
     if spread || named == 0 || named > STEPS as usize || !changes.reordered.is_empty() {
         return (0, end as u64);
     }
-    let kept = span(new, changes.inserted.iter().chain(&changes.updated));
-    let gone = span(old, changes.removed.iter());
+    let kept = span(after, changes.inserted.iter().chain(&changes.updated));
+    let gone = span(before, changes.removed.iter());
     let (from, to) = match (kept, gone) {
         (Some((from, _)), Some((other, _))) => (from.min(other), end),
         (Some((from, _)), None) if !changes.inserted.is_empty() => (from, end),
@@ -247,7 +248,7 @@ pub(super) fn events(
         | SelectPoint { .. } => {
             let targets = update.view.iter().flat_map(|view| &view.targets);
             let ids: Vec<_> = targets.map(|target: &EditTarget| target.object()).collect();
-            let (from, to) = span(after.model().order(), ids.iter()).unwrap_or_default();
+            let (from, to) = span(after.model(), ids.iter()).unwrap_or_default();
             events.push(EventKind::Selection {
                 from: from as u64,
                 to: to as u64,
@@ -380,7 +381,84 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eoc::desk::{Basis, Command, Operation};
+    use eoc::desk::{Basis, Command, ObjectInfo, ObjectKind, Operation, Query};
+    use eoc::model::{Cell as TableCell, CellAddress, Document, Object, Table};
+
+    /// "0", a table whose only cell owns "A", and "1".
+    fn sample() -> (Document, [ObjectId; 3], CellAddress) {
+        let mut model = Model::default();
+        model.insert(Object::Paragraph("0".into())).unwrap();
+        let mut table = Table::new(1, 1).unwrap();
+        let text = TableCell {
+            text: "A".into(),
+            ..TableCell::default()
+        };
+        table.set(0, 0, text).unwrap();
+        let table = model.insert(Object::Table(table)).unwrap();
+        let last = model.insert(Object::Paragraph("1".into())).unwrap();
+        model.adopt_cells(table).unwrap();
+        let cell = CellAddress {
+            table,
+            row: 0,
+            column: 0,
+        };
+        let block = model.story(cell).unwrap()[0];
+        (Document::new(model).unwrap(), [table, block, last], cell)
+    }
+
+    #[test]
+    fn a_change_in_a_cell_is_reported_at_the_position_of_its_outer_table() {
+        let (document, [table, block, last], cell) = sample();
+        let base = document.snapshot().unwrap();
+        for (id, index) in [(table, 1), (block, 1), (last, 2)] {
+            assert_eq!(object_place(base.model(), id), Some(Place::Object(index)));
+        }
+        let typed = document
+            .edit(base.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(block), &[(0..1, "B")])
+            })
+            .unwrap();
+        let range = touched(typed.changes(), base.model(), typed.model());
+        assert_eq!(range, (1, 2));
+        let grown = document
+            .edit(typed.version(), |tx| {
+                let text = Object::Paragraph("C".into());
+                tx.insert_in_cell(cell, 1, text).map(drop)
+            })
+            .unwrap();
+        let range = touched(grown.changes(), typed.model(), grown.model());
+        assert_eq!(range, (1, 3));
+        let error = ModelError::CellContent(cell);
+        assert_eq!(
+            model_cause(error, grown.model()).place,
+            Some(Place::Cell { row: 0, column: 0 })
+        );
+    }
+
+    #[test]
+    fn questions_and_answers_about_blocks_keep_their_cell() {
+        let (_, [table, block, _], cell) = sample();
+        for query in [Query::Object(block), Query::Blocks(cell)] {
+            let question = Question {
+                basis: Basis::revision(1),
+                query,
+            };
+            let bytes = typed::encode(&question);
+            assert_eq!(typed::decode::<Question>(&bytes).unwrap(), question);
+        }
+        let info = |id, cell, kind| ObjectInfo {
+            id,
+            slide: None,
+            cell,
+            kind,
+        };
+        let answer = Answer::Objects(vec![
+            info(block, Some(cell), ObjectKind::Paragraph { bytes: 1 }),
+            info(table, None, ObjectKind::Chart),
+        ]);
+        let bytes = typed::encode(&answer);
+        assert_eq!(typed::decode::<Answer>(&bytes).unwrap(), answer);
+    }
 
     #[test]
     fn a_request_names_the_calculation_and_the_linked_book_it_read() {

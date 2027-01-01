@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use eoc_model::{Chart, Model, ModelError, Object, ObjectId, Shape, Snapshot, StyleId};
 
-use super::{Difference, DifferenceKind, DifferenceSite, annotations, tables, text};
+use super::{Difference, DifferenceKind, DifferenceSite, Pairs, annotations, tables, text};
 
 pub(super) fn same_style(
     left: &Model,
@@ -52,12 +52,37 @@ fn shape_equal(a: &Shape, b: &Shape, mapped: &HashMap<ObjectId, ObjectId>) -> bo
     }
 }
 
+/// Whether the data that a chart keeps out of the visible document differs.
+fn data_differs(
+    before: &Snapshot,
+    after: &Snapshot,
+    charts: (ObjectId, ObjectId),
+    pairs: &Pairs,
+) -> Result<bool, ModelError> {
+    let (left, right) = (before.model(), after.model());
+    let tables = (
+        left.chart_data_table(charts.0),
+        right.chart_data_table(charts.1),
+    );
+    let (Some(a), Some(b)) = tables else {
+        return Ok(tables.0.is_some() != tables.1.is_some());
+    };
+    let (Object::Table(x), Object::Table(y)) = (left.object(a)?, right.object(b)?) else {
+        return Err(ModelError::InternalError);
+    };
+    let old = DifferenceSite::object(before, a);
+    let new = DifferenceSite::object(after, b);
+    let mut found = Vec::new();
+    tables::compare(before, after, (&old, x), (&new, y), pairs, &mut found)?;
+    Ok(!found.is_empty())
+}
+
 pub(super) fn compare(
     before: &Snapshot,
     after: &Snapshot,
     old: &DifferenceSite,
     new: &DifferenceSite,
-    mapped: &HashMap<ObjectId, ObjectId>,
+    pairs: &Pairs,
     result: &mut Vec<Difference>,
 ) -> Result<(), ModelError> {
     let left = before.model();
@@ -101,12 +126,14 @@ pub(super) fn compare(
                 || x.width_emu != y.width_emu
                 || x.height_emu != y.height_emu
                 || left.picture_layout(a)? != right.picture_layout(b)?
-                || !shape_equal(&x.shape, &y.shape, mapped)
+                || !shape_equal(&x.shape, &y.shape, &pairs.mapped)
         }
-        (Object::Chart(x), Object::Chart(y)) => !chart_equal(x, y, mapped),
+        (Object::Chart(x), Object::Chart(y)) => {
+            !chart_equal(x, y, &pairs.mapped) || data_differs(before, after, (a, b), pairs)?
+        }
         (Object::Equation(x), Object::Equation(y)) => x != y,
         (Object::Table(x), Object::Table(y)) => {
-            tables::compare(before, after, (old, x), (new, y), result)?;
+            tables::compare(before, after, (old, x), (new, y), pairs, result)?;
             false
         }
         _ => true,

@@ -184,9 +184,15 @@ fn alternate(node: Node<'_, '_>, content: Node<'_, '_>, w: &str) -> Found {
     }
 }
 
-/// Whether a table has content that its reader would pass over.
-pub(super) fn hides(table: Node<'_, '_>) -> bool {
-    table.descendants().any(|n| missing(n).is_some())
+/// Whether a table has content between its paragraphs that its reader would pass over.
+pub(super) fn hides(table: Node<'_, '_>, w: &str) -> bool {
+    table.descendants().any(|n| {
+        missing(n).is_some()
+            && !n
+                .ancestors()
+                .take_while(|a| *a != table)
+                .any(|a| a.has_tag_name((w, "p")))
+    })
 }
 
 /// Outermost content below `root` that `collect` and the object readers pass over.

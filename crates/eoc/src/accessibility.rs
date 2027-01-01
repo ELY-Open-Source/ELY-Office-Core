@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 
 use crate::model::{
-    CalculatedValue, CellAddress, DocumentId, Model, ModelError, Object, ObjectId, PlaceholderKind,
-    Shape, SlideId, SlideObjectLayer, Snapshot,
+    CalculatedValue, CellAddress, DocumentId, Model, ModelError, Object, ObjectId, Place,
+    PlaceholderKind, Shape, SlideId, SlideObjectLayer, Snapshot,
 };
+use crate::query::holds_blocks;
 use crate::render::{DeviceRect, DisplayList, FrameKey, Rect, RenderError, Target};
 use crate::{EditTarget, Session, TextRange, View, text};
 
@@ -93,10 +94,13 @@ impl SemanticNode {
 }
 
 fn chart_source(model: &Model, id: ObjectId) -> Result<bool, ModelError> {
-    Ok(!model.slides().is_empty()
-        && matches!(model.object(id)?, Object::Table(_))
-        && model.slide_of(id)?.is_some()
-        && model.slide_frame(id)?.is_none())
+    if !matches!(model.object(id)?, Object::Table(_)) {
+        return Ok(false);
+    }
+    if model.slides().is_empty() {
+        return Ok(model.sheet(id).is_none() && matches!(model.place(id)?, Place::ChartData(_)));
+    }
+    Ok(model.slide_of(id)?.is_some() && model.slide_frame(id)?.is_none())
 }
 
 fn enclosing(first: DeviceRect, second: DeviceRect) -> DeviceRect {
@@ -223,10 +227,14 @@ impl Reader<'_> {
         node.selected = self.selected.contains(&target);
         node.bounds = self.bounds.remove(&target).unwrap_or_default();
         node.actions.push(SemanticAction::Focus);
-        if matches!(
-            role,
-            Role::Paragraph | Role::Heading(_) | Role::Cell { .. } | Role::TextBox
-        ) {
+        let own_text = match target {
+            // The paragraphs in the cell carry its text.
+            EditTarget::Cell(at) => !holds_blocks(self.snapshot.model(), at),
+            EditTarget::Object(_) => {
+                matches!(role, Role::Paragraph | Role::Heading(_) | Role::TextBox)
+            }
+        };
+        if own_text {
             let value = target.text(self.snapshot.model())?;
             node.name = value.to_owned();
             let mut stops = text::boundaries(value);
@@ -289,6 +297,7 @@ impl Reader<'_> {
         if let Object::Table(table) = object {
             let mut cells = self.extra_cells.remove(&id).unwrap_or_default();
             cells.extend(table.cells().map(|(address, _)| address));
+            cells.extend(table.stories().map(|(address, _)| address));
             for (row, column) in cells {
                 let at = CellAddress {
                     table: id,
@@ -310,7 +319,11 @@ impl Reader<'_> {
                         let left = matches!(self.snapshot.checked_result(at), Ok(None));
                         (!left).then(|| CellValue::Cached(stored.clone()))
                     });
+                let holder = cell.id;
                 nodes.push(cell);
+                for &block in table.story(row, column) {
+                    self.object(block, holder, nodes)?;
+                }
             }
         }
         Ok(())

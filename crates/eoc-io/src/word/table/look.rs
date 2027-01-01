@@ -25,8 +25,9 @@ pub(super) const REGIONS: [(u16, &str); 12] = [
     (EVEN_ROW, "band2Horz"),
     (ODD_COL, "band1Vert"),
     (EVEN_COL, "band2Vert"),
-    (COLUMN, "firstCol"),
+    // Word gives a cell that is both the look of the first column.
     (LAST_COLUMN, "lastCol"),
+    (COLUMN, "firstCol"),
     (ROW, "firstRow"),
     (LAST_ROW, "lastRow"),
     (NW, "nwCell"),
@@ -36,21 +37,12 @@ pub(super) const REGIONS: [(u16, &str); 12] = [
 ];
 
 fn flags(node: Node<'_, '_>, w: &str, names: &[&str]) -> Result<Option<u16>> {
-    if node.children().any(|child| !crate::word::whitespace(child)) {
-        return Err(Error::Unsupported);
-    }
     let mut result = None;
     for attr in node.attributes() {
-        if attr.namespace() != Some(w) {
-            return Err(Error::Unsupported);
-        }
-        if attr.name() == "val" {
+        let known = names.iter().position(|&n| n == attr.name());
+        let Some(i) = known.filter(|_| attr.namespace() == Some(w)) else {
             continue;
-        }
-        let i = names
-            .iter()
-            .position(|&n| n == attr.name())
-            .ok_or(Error::Unsupported)?;
+        };
         let value = on(Some(attr.value()), false)?;
         *result.get_or_insert(0) |= u16::from(value) << i;
     }
@@ -99,6 +91,15 @@ pub(super) struct Look {
     pub column_band: u32,
     pub rows: u32,
     pub columns: u32,
+}
+
+/// Grid columns of a cell. Word counts the cells of a row for its first and last one, not the grid.
+#[derive(Clone, Copy)]
+pub(super) struct Extent {
+    pub start: u32,
+    pub end: u32,
+    pub first: bool,
+    pub last: bool,
 }
 
 impl Look {
@@ -166,19 +167,20 @@ impl Look {
         provided.unwrap_or(result) & self.enabled & ROWS
     }
 
-    pub fn cell(&self, row: u16, column: u32, end: u32, provided: Option<u16>) -> u16 {
+    pub fn cell(&self, row: u16, place: Extent, provided: Option<u16>) -> u16 {
         let mut result = row;
         if let Some(bits) = provided {
             return (bits | result) & self.enabled;
         }
-        if column == 0 {
+        if place.first {
             result |= self.enabled & COLUMN;
         }
-        if end == self.columns {
+        if place.last {
             result |= self.enabled & LAST_COLUMN;
         }
         if result & COLUMNS == 0 {
-            let offset = column.saturating_sub(u32::from(self.enabled & COLUMN != 0));
+            let offset = place.start;
+            let offset = offset.saturating_sub(u32::from(self.enabled & COLUMN != 0));
             result |= if (offset / self.column_band).is_multiple_of(2) {
                 ODD_COL
             } else {
@@ -188,17 +190,11 @@ impl Look {
         (result | corners(result)) & self.enabled
     }
 
-    pub fn paragraph(&self, cell: u16, provided: Option<u16>) -> u16 {
-        provided.unwrap_or(cell) & self.enabled
-    }
-
-    pub fn edges(&self, region: u16, row: u32, column: u32, end: u32) -> [usize; 4] {
-        let mut outside = [
-            row == 0,
-            end == self.columns,
-            row + 1 == self.rows,
-            column == 0,
-        ];
+    pub fn edges(&self, region: u16, row: u32, place: Extent) -> [usize; 4] {
+        let Extent {
+            start: column, end, ..
+        } = place;
+        let mut outside = [row == 0, place.last, row + 1 == self.rows, place.first];
         if region & CORNERS != 0 {
             outside.fill(true);
         } else if region & ROWS != 0 {

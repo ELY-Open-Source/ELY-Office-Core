@@ -285,7 +285,6 @@ impl Transaction<'_> {
             let props = self.0.paragraph_properties(id)?;
             for run in formats {
                 props.check_content(id, &run.bytes)?;
-                crate::review::check_format(&self.model().entry(id)?.revisions, &run.bytes)?;
             }
         }
         self.0.record_text_formats(id, formats)

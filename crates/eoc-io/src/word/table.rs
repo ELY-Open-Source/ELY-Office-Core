@@ -9,26 +9,164 @@ mod tests;
 mod update;
 mod write;
 
+pub(super) use properties::unknown;
+
 use std::collections::BTreeMap;
 
-use eoc_model::{Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout};
+use eoc_model::{Cell, CellLayout, ParagraphFlow, RowLayout, Table, TableLayout};
 use roxmltree::Node;
 
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
-use properties::{Defaults, Merge, Piece, container};
+use properties::{Defaults, Merge, Piece};
 pub(super) use styles::Styles;
-pub(super) use update::update;
+pub(super) use update::{bound, same_grid, update};
+pub(super) use write::encode as write;
 
 const MAX_DEPTH: u8 = 16;
 
-#[cfg(test)]
-fn read(node: Node<'_, '_>, class: Conformance, remaining: &mut usize) -> Result<Table> {
-    Styles::new(None, class)?.read(node, remaining)
+/// Structure of a table whose text can be read completely.
+pub(super) struct Shape<'a, 'i> {
+    rows: u32,
+    columns: u32,
+    lead: u32,
+    /// Cells in reading order without the covered parts of vertical or horizontal merges.
+    pub cells: Vec<((u32, u32), Node<'a, 'i>)>,
 }
 
-pub(super) fn write(table: &Table, class: Conformance) -> Result<String> {
-    write::encode(table, class)
+/// Rows of a table, also those in content controls.
+pub(super) fn rows<'a, 'i>(
+    table: Node<'a, 'i>,
+    w: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    super::blocks(table, w).filter(move |n| n.has_tag_name((w, "tr")))
+}
+
+/// Cells of a row, also those in content controls.
+pub(super) fn cells<'a, 'i>(
+    row: Node<'a, 'i>,
+    w: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    super::blocks(row, w).filter(move |n| n.has_tag_name((w, "tc")))
+}
+
+/// Text below an element that the reader does not enter would be lost.
+fn strays(node: Node<'_, '_>, w: &str, known: &[&str]) -> bool {
+    xml::children(node).filter(Node::is_element).any(|n| {
+        if n.has_tag_name((w, "sdt")) {
+            return xml::children(n)
+                .filter(|n| n.has_tag_name((w, "sdtContent")))
+                .any(|content| strays(content, w, known));
+        }
+        !(n.tag_name().namespace() == Some(w) && known.contains(&n.tag_name().name()))
+            && n.descendants()
+                .any(|n| n.has_tag_name((w, "p")) || n.has_tag_name((w, "tc")))
+    })
+}
+
+fn blank(tc: Node<'_, '_>, w: &str) -> bool {
+    !tc.descendants().any(|n| {
+        n.has_tag_name((w, "tbl"))
+            || n.has_tag_name((w, "r"))
+                && n.children()
+                    .any(|c| c.is_element() && !c.has_tag_name((w, "rPr")))
+    })
+}
+
+/// None for a table that would lose text. The layout of the file decides this, not its options.
+pub(super) fn shape<'a, 'i>(table: Node<'a, 'i>, w: &'static str) -> Result<Option<Shape<'a, 'i>>> {
+    if super::unread::hides(table, w) {
+        return Ok(None);
+    }
+    nested_shape(table, w, 1)
+}
+
+fn nested_shape<'a, 'i>(
+    table: Node<'a, 'i>,
+    w: &'static str,
+    depth: u8,
+) -> Result<Option<Shape<'a, 'i>>> {
+    if depth > MAX_DEPTH {
+        return Err(Error::Limit);
+    }
+    if strays(table, w, &["tblPr", "tblGrid", "tr"]) {
+        return Ok(None);
+    }
+    let lead = grid::lead(table, w)?;
+    let mut found = Vec::new();
+    let mut columns = 0;
+    let mut active = BTreeMap::<u32, u32>::new();
+    let mut count = 0u32;
+    for row in rows(table, w) {
+        if strays(row, w, &["trPr", "tblPrEx", "tc"]) {
+            return Ok(None);
+        }
+        let above = std::mem::take(&mut active);
+        let mut open = false;
+        let places = grid::extents(row, w, lead)?;
+        let end = places.last().ok_or(Error::InvalidPackage)?.1.end;
+        for (tc, place) in places {
+            let pr = one(tc, w, "tcPr")?;
+            let (column, span) = (place.start, place.end - place.start);
+            let (vertical, horizontal) = properties::merges(pr, w)?;
+            if horizontal != Merge::Separate && w == Conformance::Strict.word() {
+                return Ok(None);
+            }
+            let mut last = None;
+            for block in super::blocks(tc, w) {
+                if block.has_tag_name((w, "tbl")) {
+                    if nested_shape(block, w, depth + 1)?.is_none() {
+                        return Ok(None);
+                    }
+                    last = Some(false);
+                } else if block.has_tag_name((w, "p")) {
+                    last = Some(true);
+                } else if !block.has_tag_name((w, "tcPr"))
+                    && !block.has_tag_name((w, "sdt"))
+                    && block.descendants().any(|n| n.has_tag_name((w, "p")))
+                {
+                    return Ok(None);
+                }
+            }
+            match last {
+                None => return Err(Error::InvalidPackage),
+                Some(false) => return Ok(None),
+                Some(true) => {}
+            }
+            let covered = vertical == Merge::Continue || horizontal == Merge::Continue;
+            if vertical == Merge::Continue && above.get(&column) != Some(&span)
+                || horizontal == Merge::Continue && !open
+            {
+                return Err(Error::InvalidPackage);
+            }
+            if covered && !blank(tc, w) {
+                return Ok(None);
+            }
+            if vertical != Merge::Separate {
+                active.insert(column, span);
+            }
+            open = horizontal != Merge::Separate;
+            if !covered {
+                found.try_reserve(1).map_err(|_| Error::Limit)?;
+                found.push(((count, column), tc));
+            }
+        }
+        // Columns after the last cell of every row vanish like those before the first.
+        columns = columns.max(end);
+        if columns as usize > MAX_EXPANDED_BYTES / "<w:gridCol/>".len() {
+            return Err(Error::Limit);
+        }
+        count = count.checked_add(1).ok_or(Error::Limit)?;
+    }
+    if count == 0 {
+        return Err(Error::InvalidPackage);
+    }
+    Ok(Some(Shape {
+        rows: count,
+        columns,
+        lead,
+        cells: found,
+    }))
 }
 
 struct Reader<'s, 'a, 'i> {
@@ -43,20 +181,11 @@ impl Reader<'_, '_, '_> {
         Ok(())
     }
 
-    fn table(&mut self, node: Node<'_, '_>, depth: u8) -> Result<Table> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Limit);
-        }
+    /// Rows, spans and appearance. The blocks of the cells become objects of their own.
+    fn table(&mut self, node: Node<'_, '_>, shape: &Shape<'_, '_>) -> Result<Table> {
         let w = self.class.word();
-        if !node.has_tag_name((w, "tbl")) {
-            return Err(Error::InvalidPackage);
-        }
         self.charge(size_of::<Table>() + size_of::<TableLayout>())?;
-        container(node, w, &["tblPr", "tblGrid", "tr"])?;
-        let rows = || xml::children(node).filter(|n| n.has_tag_name((w, "tr")));
-        let height = u32::try_from(rows().count()).map_err(|_| Error::Limit)?;
-        let first = rows().next().ok_or(Error::InvalidPackage)?;
-        let columns = grid::columns(first, w)?;
+        let (height, columns) = (shape.rows, shape.columns);
         let pr = one(node, w, "tblPr")?;
         let rules = self
             .styles
@@ -71,87 +200,29 @@ impl Reader<'_, '_, '_> {
                     .flatten(),
                 margins: defaults.rules.margins,
                 floating: pr.map(|n| geometry::floating(n, w)).transpose()?.flatten(),
-                widths: grid::read(node, w, columns, &mut self.remaining)?,
+                widths: grid::read(node, w, (shape.lead, columns), &mut self.remaining)?,
                 ..TableLayout::default()
             },
             cells: Vec::new(),
             active: BTreeMap::new(),
             defaults,
         };
-        for (index, row) in rows().enumerate() {
-            builder.row(self, row, index as u32, depth)?;
+        for (index, row) in rows(node, w).enumerate() {
+            builder.row(self, row, index as u32, (shape.lead, columns))?;
         }
         builder.finish(height, columns)
     }
 
-    fn content(
-        &mut self,
-        node: Node<'_, '_>,
-        piece: &mut Piece,
-        depth: u8,
-        rules: &styles::Rules,
-    ) -> Result<String> {
-        let w = self.class.word();
-        let style = &mut piece.style;
-        let mut text = String::new();
-        let mut count = 0u32;
-        let mut paragraph = None;
-        for block in xml::children(node).filter(Node::is_element) {
-            if block.has_tag_name((w, "tcPr")) {
-                continue;
-            }
-            if block.has_tag_name((w, "tbl")) {
-                self.charge(size_of::<u32>())?;
-                let child = self.table(block, depth + 1)?;
-                style.nested.try_reserve(1).map_err(|_| Error::Limit)?;
-                style.nested.push((count, child));
-                continue;
-            }
-            let current = properties::paragraph(
-                block,
-                self.class,
-                rules,
-                piece.mask,
-                self.styles.theme(),
-                &mut self.remaining,
-            )?;
-            if paragraph
-                .as_ref()
-                .is_some_and(|previous| previous != &current)
-            {
-                return Err(Error::Unsupported);
-            }
-            paragraph = Some(current);
-            let line = super::collect(block, w)?.text;
-            if line.contains('\n') {
-                return Err(Error::Unsupported);
-            }
-            let size = line.len() + usize::from(count > 0);
-            self.charge(size)?;
-            text.try_reserve(size).map_err(|_| Error::Limit)?;
-            if count > 0 {
-                text.push('\n');
-            }
-            text.push_str(&line);
-            count += 1;
+    /// What the table style gives to paragraphs and text of this cell.
+    fn defaults(&mut self, piece: &mut Piece, rules: &styles::Rules) -> Result<()> {
+        let text = rules.text(piece.mask, &mut self.remaining)?;
+        piece.style.horizontal = text.align;
+        piece.style.format = text.format;
+        if text.flow != ParagraphFlow::default() {
+            self.charge(size_of::<ParagraphFlow>())?;
+            piece.style.flow = Some(Box::new(text.flow));
         }
-        if let Some(text) = paragraph {
-            style.horizontal = text.align;
-            style.line = text.line;
-            style.format = text.format;
-            if text.rtl == Some(true) {
-                if style.direction != CellDirection::LeftToRight {
-                    return Err(Error::Unsupported);
-                }
-                style.direction = CellDirection::RightToLeft;
-            }
-        } else if style.nested.is_empty() {
-            return Err(Error::InvalidPackage);
-        } else {
-            // An empty string denotes one paragraph. A table-only cell has none.
-            return Err(Error::Unsupported);
-        }
-        Ok(text)
+        Ok(())
     }
 }
 
@@ -170,17 +241,32 @@ struct Builder {
 }
 
 impl Builder {
-    fn row(&mut self, reader: &mut Reader, row: Node<'_, '_>, index: u32, depth: u8) -> Result<()> {
+    fn row(
+        &mut self,
+        reader: &mut Reader,
+        row: Node<'_, '_>,
+        index: u32,
+        (lead, columns): (u32, u32),
+    ) -> Result<()> {
         let w = reader.class.word();
-        container(row, w, &["trPr", "tc"])?;
         let look = &self.defaults.rules.look;
         let mask = look.row(index, look::mask(one(row, w, "trPr")?, w)?);
-        let (inherited, vertical, margins) = self.defaults.rules.row(row, w, mask)?;
-        let (layout, header) = properties::row(row, w, inherited)?;
-        if header {
-            if self.layout.header_rows != index {
-                return Err(Error::Unsupported);
-            }
+        let (inherited, vertical, margins) = self.defaults.rules.row(row, w, (mask, lead))?;
+        let (mut layout, header) = properties::row(row, w, inherited)?;
+        let places = grid::extents(row, w, lead)?;
+        let (Some((_, first)), Some((_, last))) = (places.first(), places.last()) else {
+            return Err(Error::InvalidPackage);
+        };
+        layout.before = first.start;
+        layout.after = columns - last.end;
+        if layout.before == 0 {
+            layout.gaps[0] = None;
+        }
+        if layout.after == 0 {
+            layout.gaps[1] = None;
+        }
+        // ECMA-376-1 §17.4.49: only rows that follow the first row without a gap repeat.
+        if header && self.layout.header_rows == index {
             self.layout.header_rows += 1;
         }
         if layout != RowLayout::default() {
@@ -188,23 +274,19 @@ impl Builder {
             self.layout.rows.insert(index, layout);
         }
         let previous = std::mem::take(&mut self.active);
-        let mut next = 0u32;
         let mut pending: Option<Piece> = None;
-        for node in xml::children(row).filter(|n| n.has_tag_name((w, "tc"))) {
+        for (node, place) in places {
             let mut piece = self.defaults.cell(
                 node,
                 reader.class,
                 index,
-                next,
+                place,
                 (mask, vertical, margins),
                 reader.styles.theme(),
             )?;
-            let span = piece.cell.column_span;
-            next = next.checked_add(span).ok_or(Error::Limit)?;
-            if next > self.defaults.rules.look.columns {
-                return Err(Error::Unsupported);
+            if piece.vertical != Merge::Continue && piece.horizontal != Merge::Continue {
+                reader.defaults(&mut piece, &self.defaults.rules)?;
             }
-            piece.cell.text = reader.content(node, &mut piece, depth, &self.defaults.rules)?;
             if piece.horizontal == Merge::Continue {
                 let head = pending.as_mut().ok_or(Error::InvalidPackage)?;
                 head.extend(piece)?;
@@ -219,9 +301,6 @@ impl Builder {
             self.place(reader, &previous, index, last)?;
         } else {
             return Err(Error::InvalidPackage);
-        }
-        if next != self.defaults.rules.look.columns {
-            return Err(Error::Unsupported);
         }
         Ok(())
     }
@@ -240,7 +319,7 @@ impl Builder {
             if anchor.cell.column_span != piece.cell.column_span {
                 return Err(Error::InvalidPackage);
             }
-            piece.absorb(&mut anchor.style, 2)?;
+            piece.absorb(&mut anchor.style, 2);
             anchor.cell.row_span += 1;
             self.active.insert(column, index);
             return Ok(());

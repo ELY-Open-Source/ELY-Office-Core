@@ -8,8 +8,8 @@ use crate::{ListLabel, list_labels};
 pub(super) struct Body {
     pub ids: Vec<ObjectId>,
     pub sections: Vec<std::ops::Range<usize>>,
-    inline: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
-    anchors: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
+    pub inline: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
+    pub anchors: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     pub labels: BTreeMap<ObjectId, ListLabel>,
 }
 
@@ -129,7 +129,9 @@ impl Pager<'_> {
         let model = self.model;
         match model.object(id)? {
             Object::Paragraph(_) => self.paragraph_through(id, context, &mut None, usize::MAX)?,
-            Object::Table(table) => self.table_through(id, table, &mut None, usize::MAX)?,
+            Object::Table(table) => {
+                self.table_through(id, table, context, (&mut None, usize::MAX))?;
+            }
             Object::Drawing(drawing) => {
                 if model.drawing_style(id)?.is_some_and(|s| {
                     !s.transform_only() || !matches!(drawing.shape, Shape::Picture(_))
@@ -310,7 +312,7 @@ impl Body {
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
         let mut inline = BTreeMap::<_, Vec<_>>::new();
         let mut ids = Vec::new();
-        for &id in model.order() {
+        for id in model.walk() {
             if let Some((paragraph, at)) = model.picture_anchor(id)? {
                 let mode = super::anchors::framed(model, id)?.1.wrap;
                 if model
@@ -327,7 +329,9 @@ impl Body {
                 group.entry(paragraph).or_default().push((at, id));
                 continue;
             }
-            ids.push(id);
+            if model.cell_of(id).is_none() {
+                ids.push(id);
+            }
         }
         for group in anchors.values_mut().chain(inline.values_mut()) {
             group.sort_by_key(|&(at, _)| at);

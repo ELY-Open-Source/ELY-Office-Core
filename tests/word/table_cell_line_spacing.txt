@@ -1,13 +1,18 @@
-ECMA-376-1 17.3.1.12: each paragraph in a cell keeps its own indentation.
+ECMA-376-1 17.3.1.33: each paragraph in a cell keeps its own line spacing.
 === settings
 <w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
 === body
 <w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t xml:space="preserve">a</w:t></w:r></w:p>
-</w:tc><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:ind w:left="200"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
-<w:p><w:pPr><w:ind w:left="200" w:firstLine="300"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+</w:tc><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="600" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
 </w:tc></w:tr></w:tbl><w:p><w:r><w:t xml:space="preserve">end</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 41.00:a
+1 | 36.00 | 91.00:one
+1 | 68.69 | 91.00:two
+1 | 98.69 | 36.00:end
 === word 16.0.20625
 1 | 36.00 | 41.06:a
-1 | 36.00 | 100.97:one
-1 | 52.50 | 115.97:two
-1 | 68.50 | 36.02:end
+1 | 36.00 | 90.98:one
+1 | 68.50 | 90.98:two
+1 | 98.50 | 36.02:end

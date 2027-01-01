@@ -5,7 +5,7 @@ use eoc_model::{Model, ObjectId};
 
 use super::*;
 use crate::Parts;
-use crate::word::{Inline, blocks, equations, order};
+use crate::word::{Inline, equations, order, paragraphs};
 use crate::xml::Edits;
 
 mod anchors;
@@ -58,13 +58,11 @@ impl<'a, 'i> Layout<'a, 'i> {
         let mut layout = Self::default();
         let w = class.word();
         let mut ids = before
-            .order()
-            .iter()
-            .copied()
+            .walk()
             .filter(|&id| !matches!(before.object(id), Ok(Object::Table(_))));
         let mut inline = BTreeSet::new();
         let mut remaining = crate::MAX_EXPANDED_BYTES;
-        for p in blocks(body, w).filter(|n| n.has_tag_name((w, "p"))) {
+        for p in paragraphs(body, w) {
             let objects = crate::word::inline(p, class, fields, &mut remaining)?;
             let single = crate::word::standalone(p, &objects);
             let id = ids.next().ok_or(Error::InvalidPackage)?;
@@ -97,19 +95,9 @@ impl<'a, 'i> Layout<'a, 'i> {
         if ids.next().is_some() {
             return Err(Error::InvalidPackage);
         }
-        layout.original = before
-            .order()
-            .iter()
-            .copied()
-            .filter(|id| !inline.contains(id))
-            .collect();
+        layout.original = before.walk().filter(|id| !inline.contains(id)).collect();
         layout.plan_anchors(before, after, &mut inline)?;
-        layout.target = after
-            .order()
-            .iter()
-            .copied()
-            .filter(|id| !inline.contains(id))
-            .collect();
+        layout.target = after.walk().filter(|id| !inline.contains(id)).collect();
         order::check_anchors(
             before,
             after,
@@ -126,7 +114,7 @@ impl<'a, 'i> Layout<'a, 'i> {
             eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
             other => Error::from(other),
         })?;
-        for &id in model.order() {
+        for id in model.walk() {
             if !matches!(model.object(id)?, Object::Drawing(_)) {
                 continue;
             }
@@ -146,26 +134,18 @@ impl<'a, 'i> Layout<'a, 'i> {
         Ok(())
     }
 
-    pub(in crate::word) fn original<'m>(&'m self, model: &'m Model) -> order::Sequence<'m> {
-        order::Sequence {
-            model,
-            units: &self.original,
-            changed: None,
-        }
+    /// Source blocks without the pictures that stand in a paragraph.
+    pub(in crate::word) fn original(&self) -> &[ObjectId] {
+        &self.original
     }
 
-    pub(in crate::word) fn updated<'m>(&'m self, model: &'m Model) -> order::Sequence<'m> {
-        order::Sequence {
-            model,
-            units: &self.target,
-            changed: Some(&self.changed),
-        }
+    /// Blocks whose inline objects changed.
+    pub(in crate::word) fn changed(&self) -> &BTreeSet<ObjectId> {
+        &self.changed
     }
 
-    pub(in crate::word) fn repeatable(&self, index: usize) -> bool {
-        self.original
-            .get(index)
-            .is_some_and(|id| self.frames.contains_key(id) || self.equations.contains_key(id))
+    pub(in crate::word) fn repeatable(&self, id: ObjectId) -> bool {
+        self.frames.contains_key(&id) || self.equations.contains_key(&id)
     }
 }
 

@@ -22,8 +22,18 @@ pub enum Target {
     },
     Object {
         object: usize,
+        #[serde(default)]
+        path: Vec<Step>,
         bytes: Option<[usize; 2]>,
     },
+}
+
+/// From a table to one block in one of its cells. Reports name the same steps.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub cell: String,
+    pub block: usize,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -60,10 +70,14 @@ pub enum Operation {
     },
     InsertParagraph {
         before: Option<usize>,
+        #[serde(default)]
+        path: Vec<Step>,
         text: String,
     },
     RemoveObject {
         object: usize,
+        #[serde(default)]
+        path: Vec<Step>,
     },
     SetCell {
         sheet: String,
@@ -191,7 +205,7 @@ pub fn actions(values: Vec<Value>, kind: &'static str) -> Result<Vec<Action>> {
                 .unwrap_or_default()
                 .to_owned();
             let members = [
-                "target", "sheet", "cell", "range", "slide", "object", "file",
+                "target", "sheet", "cell", "range", "slide", "object", "path", "file",
             ];
             let place = map
                 .iter()

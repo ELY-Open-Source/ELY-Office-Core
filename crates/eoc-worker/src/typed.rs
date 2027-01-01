@@ -16,12 +16,12 @@ use eoc::model::{
     Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId,
     CommentReply, CommentTarget, CommentThread, Crop, CustomShow, ExternalId, Format, LayerOrder,
     LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering,
-    ObjectId, PageMove, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedFormat,
-    RevealPattern, ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, Script,
-    Segment, SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis,
-    SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike,
-    Style, StyleId, TabAlignment, TabLeader, TabStop, TextFormat, TransitionEffect,
-    TransitionSpeed, Underline, VectorPath,
+    ObjectId, PageMove, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedPart, RevealPattern,
+    ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, Script, Segment,
+    SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId,
+    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style,
+    StyleId, TabAlignment, TabLeader, TabStop, TextFormat, TransitionEffect, TransitionSpeed,
+    Underline, VectorPath,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -553,12 +553,12 @@ records! {
     CopyReport { clip, pictures, confidential, lost_changes }
     Words { chart_title, picture }
     Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
-    ObjectInfo { id, slide, kind }
+    ObjectInfo { id, slide, cell, kind }
     SlideInfo { id, hidden, notes }
     SelectionFormat {
         bold, italic, hidden, font_family, font_size_hundredths_pt, color_rgb, highlight_rgb, script
     }
-    RegionCell { address, value, result, state, style, capability }
+    RegionCell { address, value, result, state, style, capability, blocks }
     Region { range, cells }
     Selected { slide, objects }
     Geometry { version, carets, selected, composition }
@@ -570,8 +570,8 @@ records! {
     CommentReply { author, created_unix_ms, text, parent }
     CommentThread { resolved, replies }
     TextFormat { bytes, format }
-    TextRevision { id, bytes, author, created_unix_ms, kind }
-    RemovedFormat { revision, bytes, previous }
+    TextRevision { id, bytes, removed, author, created_unix_ms, kind }
+    RemovedPart { revision, bytes, previous }
     PriorParagraph { style, format, flow }
     ParagraphFlow {
         start, end, first_line, before, after, before_lines, after_lines, before_auto, after_auto,
@@ -692,7 +692,7 @@ choices! {
         1 => Deletion { text: text, formats: formats },
         2 => MoveFrom { text: text, formats: formats },
         3 => MoveTo,
-        4 => Formatting { previous: previous, removed: removed, mark: mark },
+        4 => Formatting { previous: previous, mark: mark },
         5 => Paragraph { previous: previous }
     }
     ReviewItem {
@@ -854,7 +854,9 @@ choices! {
         15 => ClipPicture { clip: clip, index: index },
         16 => Pages { view: view, through: through },
         17 => ReviewItems,
-        18 => ClipPackage { 0: clip }
+        18 => ClipPackage { 0: clip },
+        19 => Object { 0: id },
+        20 => Blocks { 0: cell }
     }
     Answer {
         0 => Info { 0: info },
@@ -1052,18 +1054,28 @@ mod tests {
             },
             RevisionKind::Formatting {
                 previous: previous.clone(),
-                removed: vec![RemovedFormat {
-                    revision: RevisionId::from_value(3),
-                    bytes: 1..4,
-                    previous,
-                }],
                 mark: Some(Format::default()),
             },
         ];
-        let bytes = encode(&kinds);
-        assert_eq!(decode::<Vec<RevisionKind>>(&bytes).unwrap(), kinds);
+        let revisions: Vec<_> = kinds
+            .into_iter()
+            .map(|kind| TextRevision {
+                id: RevisionId::from_value(4),
+                bytes: 0..2,
+                removed: vec![RemovedPart {
+                    revision: RevisionId::from_value(3),
+                    bytes: 1..4,
+                    previous: previous.clone(),
+                }],
+                author: "A".into(),
+                created_unix_ms: Some(5),
+                kind,
+            })
+            .collect();
+        let bytes = encode(&revisions);
+        assert_eq!(decode::<Vec<TextRevision>>(&bytes).unwrap(), revisions);
         for end in 0..bytes.len() {
-            assert!(decode::<Vec<RevisionKind>>(&bytes[..end]).is_err());
+            assert!(decode::<Vec<TextRevision>>(&bytes[..end]).is_err());
         }
     }
 

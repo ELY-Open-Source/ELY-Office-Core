@@ -4,9 +4,9 @@ use super::{Cause, Site};
 use crate::model::{
     AlignTo, CellAddress, CellRange, CellValue, Comment, CommentId, CommentReply, CommentTarget,
     Crop, CustomShow, Drawing, Format, LayerOrder, MatchSize, Model, ModelError, Object, ObjectId,
-    ParagraphFormat, Picture, Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis,
-    SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Style,
-    StyleId, Table, Transaction, VectorPath,
+    ParagraphFormat, Picture, Place, Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign,
+    SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
+    SlideTransition, Style, StyleId, Table, Transaction, VectorPath,
 };
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
@@ -51,7 +51,8 @@ pub enum Operation {
         bytes: Range<usize>,
         format: Format,
     },
-    /// Without `before` the paragraph goes to the end of the document.
+    /// Without `before` the paragraph goes to the end of the document. A block of a table cell
+    /// gets it into its own cell.
     InsertParagraph {
         before: Option<ObjectId>,
         text: String,
@@ -113,7 +114,8 @@ pub enum Operation {
         style: Style,
     },
     RemoveStyle(StyleId),
-    /// Without `before` the table goes to the end of the document.
+    /// Without `before` the table goes to the end of the document. A block of a table cell gets
+    /// it into its own cell.
     InsertTable {
         before: Option<ObjectId>,
         rows: u32,
@@ -276,22 +278,50 @@ fn first_cell(range: CellRange) -> Site {
     })
 }
 
-/// Adds a body object at the end or before another one.
+/// Adds an object at the end of the body or before another one, in the body or in its cell.
 fn insert(
     tx: &mut Transaction<'_>,
     before: Option<ObjectId>,
     object: Object,
 ) -> Result<(), ModelError> {
-    let at = before
-        .map(|next| {
-            let mut order = tx.model().order().iter();
-            order
-                .position(|&id| id == next)
-                .ok_or(ModelError::MissingObject(next))
-        })
-        .transpose()?;
-    let id = tx.insert(object)?;
-    at.map_or(Ok(()), |at| tx.move_to(id, at))
+    let Some(next) = before else {
+        return tx.insert(object).map(drop);
+    };
+    match tx.model().place(next)? {
+        Place::Body(at) => {
+            let id = tx.insert(object)?;
+            tx.move_to(id, at)
+        }
+        Place::Cell { cell, index } => tx.insert_in_cell(cell, index, object).map(drop),
+        Place::ChartData(_) => Err(ModelError::InvalidLocation),
+    }
+}
+
+fn owns_blocks(tx: &Transaction<'_>, table: ObjectId) -> Result<bool, ModelError> {
+    Ok(matches!(tx.model().object(table)?, Object::Table(table) if table.has_stories()))
+}
+
+/// Joins the blocks of document cells. Cells of plain tables keep the rules of a worksheet.
+fn merge_cells(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelError> {
+    if !owns_blocks(tx, range.table)? {
+        return edit::merge(tx, range);
+    }
+    if !matches!(tx.model().object(range.table)?, Object::Table(table) if range.fits(table)) {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let first = CellAddress {
+        table: range.table,
+        row: range.first_row,
+        column: range.first_column,
+    };
+    tx.merge_cells(first, range.row_count, range.column_count)
+}
+
+fn split_cells(tx: &mut Transaction<'_>, cell: CellAddress) -> Result<(), ModelError> {
+    if !owns_blocks(tx, cell.table)? {
+        return edit::split(tx, cell);
+    }
+    tx.split_cell(cell)
 }
 
 fn insert_drawing(
@@ -560,8 +590,8 @@ impl Operation {
             Self::RemoveDefinedName { sheet, name } => {
                 tx.remove_defined_name(*sheet, name).map(drop)
             }
-            Self::MergeCells(range) => edit::merge(tx, *range),
-            Self::SplitCells(cell) => edit::split(tx, *cell),
+            Self::MergeCells(range) => merge_cells(tx, *range),
+            Self::SplitCells(cell) => split_cells(tx, *cell),
             Self::FillCells {
                 source,
                 destination,

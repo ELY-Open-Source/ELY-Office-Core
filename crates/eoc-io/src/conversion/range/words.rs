@@ -6,8 +6,8 @@ use eoc_model::{
     Shape, Snapshot, UnreadContent, UnreadPlace, Version,
 };
 
-use crate::conversion::{same_objects, text};
-use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, held, review};
+use crate::conversion::{text, verify_document};
+use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, blocks, encryption, held};
 
 mod build;
 
@@ -22,6 +22,8 @@ pub struct SplitCell {
     pub cell: CellAddress,
     /// Cell text on the selected pages. None when the shown part has no position in the text.
     pub bytes: Option<Range<usize>>,
+    /// What the selected pages show of the blocks in the cell.
+    pub blocks: Vec<DocumentPart>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,7 +154,17 @@ fn check(model: &Model, parts: &[DocumentPart]) -> Result<()> {
             (DocumentContent::Paragraph(bytes), Object::Paragraph(text)) => {
                 text.get(bytes.clone()).is_some()
             }
-            (DocumentContent::Rows { rows, .. }, Object::Table(table)) => {
+            (DocumentContent::Rows { rows, split }, Object::Table(table)) => {
+                for cell in split.iter().filter(|cell| !cell.blocks.is_empty()) {
+                    if cell
+                        .blocks
+                        .iter()
+                        .any(|block| model.cell_of(block.object) != Some(cell.cell))
+                    {
+                        return Err(Error::InvalidRange);
+                    }
+                    check(model, &cell.blocks)?;
+                }
                 !rows.is_empty()
                     && rows.is_sorted_by(|a, b| a < b)
                     && rows.iter().all(|&r| r < table.rows())
@@ -230,7 +242,7 @@ impl DocumentRange<'_> {
         let model = self.snapshot.model();
         let draft = build::Draft::new(model, &self.selection, self.options, self.widened, true)?;
         let mut found = draft.found;
-        let chosen: BTreeSet<_> = self.selection.parts.iter().map(|p| p.object).collect();
+        let chosen: BTreeSet<_> = draft.parts.iter().map(|p| p.object).collect();
         for issue in model.diagnostics() {
             use DiagnosticKind::*;
             let object = issue.location.object();
@@ -285,7 +297,50 @@ impl DocumentRange<'_> {
         Ok(())
     }
 
+    /// Adds the complete rows of the outermost table around this cell.
+    fn include_rows(&mut self, mut cell: CellAddress) -> Result<bool> {
+        let model = self.snapshot.model();
+        while let Some(outer) = model.cell_of(cell.table) {
+            cell = outer;
+        }
+        let Object::Table(table) = model.object(cell.table)? else {
+            return Err(Error::InvalidRange);
+        };
+        let mut rows = BTreeSet::from([cell.row]);
+        for part in self
+            .selection
+            .parts
+            .iter()
+            .filter(|p| p.object == cell.table)
+        {
+            if let DocumentContent::Rows { rows: r, .. } = &part.content {
+                rows.extend(r);
+            }
+        }
+        // Overlapping merges can pull in further rows.
+        loop {
+            let count = rows.len();
+            for ((r, _), cell) in table.merged_cells() {
+                let span = r..r + cell.row_span;
+                if rows.range(span.clone()).next().is_some() {
+                    rows.extend(span);
+                }
+            }
+            if rows.len() == count {
+                break;
+            }
+        }
+        let rows = DocumentContent::Rows {
+            rows: rows.into_iter().collect(),
+            split: Vec::new(),
+        };
+        self.include(cell.table, rows)
+    }
+
     fn include(&mut self, object: ObjectId, content: DocumentContent) -> Result<bool> {
+        if let Some(cell) = self.snapshot.model().cell_of(object) {
+            return self.include_rows(cell);
+        }
         let order = self.snapshot.model().order();
         let place = |id| order.iter().position(|&o| o == id);
         let parts = &mut self.selection.parts;
@@ -353,35 +408,7 @@ impl DocumentRange<'_> {
                         };
                         grown |= next.include(id, DocumentContent::Paragraph(0..text.len()))?;
                     }
-                    SplitCell(at) => {
-                        let Object::Table(table) = model.object(at.table)? else {
-                            return Err(Error::InvalidRange);
-                        };
-                        let mut rows = BTreeSet::from([at.row]);
-                        for part in next.selection.parts.iter().filter(|p| p.object == at.table) {
-                            if let DocumentContent::Rows { rows: r, .. } = &part.content {
-                                rows.extend(r);
-                            }
-                        }
-                        // Overlapping merges can pull in further rows.
-                        loop {
-                            let count = rows.len();
-                            for ((r, _), cell) in table.merged_cells() {
-                                let span = r..r + cell.row_span;
-                                if rows.range(span.clone()).next().is_some() {
-                                    rows.extend(span);
-                                }
-                            }
-                            if rows.len() == count {
-                                break;
-                            }
-                        }
-                        let rows = DocumentContent::Rows {
-                            rows: rows.into_iter().collect(),
-                            split: Vec::new(),
-                        };
-                        grown |= next.include(at.table, rows)?;
-                    }
+                    SplitCell(at) => grown |= next.include_rows(at)?,
                     _ => {}
                 }
             }
@@ -426,6 +453,11 @@ impl DocumentRange<'_> {
             flat,
         )?
         .out;
+        if matches!(self.target, FileFormat::Docx(_)) {
+            for table in blocks::plain_tables(&model) {
+                model.adopt_cells(table)?;
+            }
+        }
         held::hold_all(&mut model, self.target);
         let bytes = text::build(&model, self.target)?.encode()?;
         let (package, document) = Package::open(&bytes)?;
@@ -436,10 +468,7 @@ impl DocumentRange<'_> {
             return Err(Error::InvalidPackage);
         }
         let saved = document.snapshot()?;
-        if !same_objects(&model, saved.model())? {
-            return Err(Error::Unrepresentable);
-        }
-        review::verify(&model, saved.model())?;
+        verify_document(&model, saved.model())?;
         encryption::protect(self.package.protection.as_deref(), bytes)
     }
 }

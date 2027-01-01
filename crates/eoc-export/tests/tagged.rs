@@ -1,3 +1,5 @@
+#[path = "tagged/cells.rs"]
+mod cells;
 #[path = "tagged/reader.rs"]
 mod reader;
 #[path = "tagged/sheets.rs"]

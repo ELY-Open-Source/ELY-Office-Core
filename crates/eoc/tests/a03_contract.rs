@@ -61,7 +61,8 @@ fn untouched(snapshot: &Snapshot) -> Result<Vec<String>> {
                     marks(model.revisions(id)?)
                 )
             }
-            Object::Table(table) => {
+            Object::Table(_) => {
+                let table = model.plain_table(id)?;
                 let cells: Vec<_> = table
                     .cells()
                     .map(|(at, cell)| (at, cell.text.clone()))

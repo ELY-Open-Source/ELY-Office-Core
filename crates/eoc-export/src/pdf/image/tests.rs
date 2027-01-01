@@ -42,6 +42,7 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
         width,
         height,
         behind: false,
+        repeated: false,
         bounds: WrapRect {
             left: cx - half_width,
             right: cx + half_width,
@@ -67,6 +68,7 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
         lines: Default::default(),
         rects: Default::default(),
         equations: Default::default(),
+        unfinished: Default::default(),
         marker_printer_fallbacks: Default::default(),
     };
     (Document::new(model).unwrap().snapshot().unwrap(), page)

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Table, TableError};
+use super::{PreferredWidth, Table, TableError, TableLayout};
 
 const MAX_WIDTH_BYTES: usize = 256 * 1024 * 1024;
 
@@ -36,6 +36,72 @@ fn share(width: u64, weight: u64, total: u64) -> u64 {
 }
 
 impl Table {
+    /// Preferred widths of cells and of the gaps beside them, with the columns they cover.
+    fn preferences(
+        &self,
+        layout: &TableLayout,
+    ) -> impl Iterator<Item = ((usize, usize), PreferredWidth)> {
+        let cells = layout.cells.iter().map(|(&(row, column), cell)| {
+            let span = self.cell(row, column).map_or(1, |cell| cell.column_span);
+            ((column, column + span), cell.preferred_width)
+        });
+        let gaps = layout.rows.values().flat_map(|row| {
+            let places = [(0, row.before), (self.columns - row.after, self.columns)];
+            places.into_iter().zip(row.gaps)
+        });
+        cells.chain(gaps).filter_map(|((start, end), width)| {
+            let width = width.filter(|_| start < end)?;
+            Some(((start as usize, end as usize), width))
+        })
+    }
+
+    /// Word gives a column of a fixed table its widest cell width, and the grid width without one.
+    /// The sum is free as long as the table has no width of its own. None when a column has neither.
+    fn fixed_widths(
+        &self,
+        layout: &TableLayout,
+        available: u32,
+    ) -> Result<Option<Vec<u32>>, TableError> {
+        let count = self.columns as usize;
+        let mut wishes = BTreeMap::<(usize, usize, usize), u32>::new();
+        for ((start, end), width) in self.preferences(layout) {
+            let width = width.resolve(available).filter(|&width| width > 0);
+            if let Some(width) = width {
+                let wish = wishes.entry((end - start, start, end)).or_default();
+                *wish = width.max(*wish);
+            }
+        }
+        let mut widths = reserve_widths(count)?;
+        widths.extend_from_slice(&layout.widths);
+        widths.resize(count, 0);
+        let mut named = vec![false; count];
+        for ((_, start, end), wish) in wishes {
+            let sum = |widths: &[u32], known: bool| -> u64 {
+                let columns = widths.iter().zip(&named).skip(start).take(end - start);
+                let chosen = columns.filter(|(_, named)| known || !**named);
+                chosen.map(|(&width, _)| u64::from(width)).sum()
+            };
+            let (all, open) = (sum(&widths, true), sum(&widths, false));
+            let wish = u64::from(wish);
+            if wish >= all {
+                // The last column takes what the others leave.
+                let last = u64::from(widths[end - 1]) + wish - all;
+                widths[end - 1] = u32::try_from(last).map_err(|_| TableError::ResourceLimit)?;
+            } else if open > 0 {
+                let room = wish.saturating_sub(all - open);
+                let (mut seen, mut used) = (0, 0);
+                for column in (start..end).filter(|&column| !named[column]) {
+                    seen += u64::from(widths[column]);
+                    let edge = share(room, seen, open);
+                    widths[column] = (edge - used).max(1) as u32;
+                    used = edge;
+                }
+            }
+            named[start..end].fill(true);
+        }
+        Ok((!widths.contains(&0)).then_some(widths))
+    }
+
     /// All widths are in twips. Each minimum covers the whole anchor including margins and nested content.
     pub fn column_widths(
         &self,
@@ -66,7 +132,10 @@ impl Table {
         if fixed
             && missing == 0
             && specified.is_none()
-            && layout.is_none_or(|l| l.cells.values().all(|cell| cell.preferred_width.is_none()))
+            && layout.is_none_or(|l| {
+                l.cells.values().all(|cell| cell.preferred_width.is_none())
+                    && l.rows.values().all(|row| row.gaps == [None; 2])
+            })
         {
             let mut result = reserve_widths(count)?;
             result.extend_from_slice(grid);
@@ -74,6 +143,11 @@ impl Table {
         }
         if available == 0 {
             return Err(TableError::InvalidLayout);
+        }
+        if let Some(layout) = layout.filter(|layout| layout.fixed && specified.is_none())
+            && let Some(widths) = self.fixed_widths(layout, available)?
+        {
+            return Ok(widths);
         }
         if count >= MAX_WIDTH_BYTES / (size_of::<Boundary>() + size_of::<u32>()) {
             return Err(TableError::ResourceLimit);
@@ -118,13 +192,10 @@ impl Table {
         target = target.max(bounds[0].suffix);
         if let Some(layout) = layout {
             let basis = u32::try_from(target).unwrap_or(u32::MAX);
-            for (&(row, column), cell) in &layout.cells {
-                if let Some(width) = cell
-                    .preferred_width
-                    .and_then(|w| w.resolve(basis))
-                    .filter(|&w| w > 0)
-                {
-                    let span = spans.entry(extent(row, column)).or_default();
+            for (place, width) in self.preferences(layout) {
+                let width = width.resolve(basis);
+                if let Some(width) = width.filter(|&w| w > 0) {
+                    let span = spans.entry(place).or_default();
                     span.preferred = span.preferred.max(width);
                 }
             }

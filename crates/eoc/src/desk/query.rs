@@ -3,7 +3,8 @@ use super::{
     ViewReport, actions, describe,
 };
 use crate::model::{
-    CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape, SlideId,
+    CellAddress, CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape,
+    SlideId,
 };
 use crate::render::DevicePoint;
 use crate::{
@@ -17,11 +18,15 @@ pub enum Query {
     Info,
     /// The changes that led to the current version.
     Changes,
-    /// Up to `count` objects in document order.
+    /// Up to `count` objects of the body in document order. `Blocks` lists those in table cells.
     Objects {
         first: usize,
         count: usize,
     },
+    /// One object of the body or of a table cell. Its `cell` names the cell that holds it.
+    Object(ObjectId),
+    /// What a table cell owns, in reading order. Empty for a cell with plain text.
+    Blocks(CellAddress),
     Text(EditTarget),
     Slides,
     View(u64),
@@ -104,6 +109,8 @@ pub enum ObjectKind {
 pub struct ObjectInfo {
     pub id: ObjectId,
     pub slide: Option<SlideId>,
+    /// The table cell that holds this object directly.
+    pub cell: Option<CellAddress>,
     pub kind: ObjectKind,
 }
 
@@ -165,6 +172,7 @@ fn object(model: &Model, id: ObjectId) -> std::result::Result<ObjectInfo, ModelE
     Ok(ObjectInfo {
         id,
         slide: model.slide_of(id)?,
+        cell: model.cell_of(id),
         kind,
     })
 }
@@ -208,6 +216,15 @@ impl Desk {
                 let objects = model.order().iter().skip(*first).take(*count);
                 Answer::Objects(
                     objects
+                        .map(|&id| object(model, id))
+                        .collect::<std::result::Result<_, _>>()?,
+                )
+            }
+            Query::Object(id) => Answer::Objects(vec![object(model, *id)?]),
+            Query::Blocks(cell) => {
+                let blocks = model.story(*cell)?.iter();
+                Answer::Objects(
+                    blocks
                         .map(|&id| object(model, id))
                         .collect::<std::result::Result<_, _>>()?,
                 )

@@ -35,8 +35,13 @@ fn cell_table(first: &str, second: &str) -> String {
     )
 }
 
-fn aligned() -> String {
-    cell_table(r#"<w:pPr><w:jc w:val="center"/></w:pPr>"#, "")
+/// A covered cell with text, which a table of the model has no place for.
+fn covered() -> String {
+    format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="900"/></w:trPr><w:tc><w:tcPr><w:hMerge w:val="restart"/></w:tcPr>{}</w:tc><w:tc><w:tcPr><w:hMerge/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+        p("one"),
+        p("two")
+    )
 }
 
 fn drawing(wrap: &str) -> String {
@@ -249,14 +254,15 @@ fn boxed(snapshot: &Snapshot, name: &str) {
 fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
     use UnreadKind::*;
     let run = |inner: &str| format!("<w:p><w:r><w:t>before</w:t></w:r>{inner}</w:p>");
-    let spaced = r#"<w:pPr><w:spacing w:before="100" w:after="200"/></w:pPr>"#;
     let cases: Vec<(&str, String, Vec<UnreadKind>)> = vec![
-        ("cell alignment", aligned(), vec![Table]),
-        ("cell spacing", cell_table(spaced, spaced), vec![Table]),
+        ("text in a covered cell", covered(), vec![Table]),
         (
-            "cell indent",
-            cell_table(r#"<w:pPr><w:ind w:left="400"/></w:pPr>"#, ""),
-            vec![Table],
+            "vml in a cell",
+            cell_table(
+                "",
+                r##"<w:r><w:pict><v:rect style="width:50pt;height:20pt"/></w:pict></w:r>"##,
+            ),
+            vec![Drawing],
         ),
         ("text box", run(&text_box("inline")), vec![TextBox]),
         (
@@ -281,12 +287,12 @@ fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
                 "<w:r><w:t>two</w:t></w:r>",
                 &format!("<w:r><mc:AlternateContent {MC}><mc:Choice Requires=\"wps\">{}</mc:Choice></mc:AlternateContent></w:r>", drawing("inline")),
             ),
-            vec![Table],
+            vec![TextBox],
         ),
         (
             "symbol in a cell",
             cell_table("", r#"<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>"#),
-            vec![Table],
+            vec![Text],
         ),
         (
             "vml",
@@ -339,9 +345,15 @@ fn every_kind_of_docx_content_outside_the_model_is_listed_and_refused() {
     }
     let complete = docx(
         &format!(
-            "{}{}<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>{}",
+            "{}{}{}{}{}<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>{}",
             p("a"),
             cell_table("", ""),
+            cell_table(r#"<w:pPr><w:jc w:val="center"/></w:pPr>"#, ""),
+            cell_table(
+                r#"<w:pPr><w:spacing w:before="100" w:after="200"/></w:pPr>"#,
+                r#"<w:pPr><w:spacing w:before="100" w:after="200"/></w:pPr>"#
+            ),
+            cell_table(r#"<w:pPr><w:ind w:left="400"/></w:pPr>"#, ""),
             p("controlled"),
             run("<w:del w:id=\"1\" w:author=\"x\"><w:r><w:delText>gone</w:delText></w:r></w:del>"),
         ),
@@ -420,7 +432,7 @@ fn a_page_range_is_refused_only_when_lost_content_can_reach_it() {
             "{}{PAGE_BREAK}{}{}{PAGE_BREAK}{}",
             p("first"),
             p("second"),
-            aligned(),
+            covered(),
             p("third")
         ),
         &NONE,
@@ -449,7 +461,7 @@ fn a_page_range_is_refused_only_when_lost_content_can_reach_it() {
 
 #[test]
 fn the_stored_height_is_reserved_in_full_incremental_and_batched_layouts() {
-    let body = format!("{}{}{}", p("above"), aligned(), p("below"));
+    let body = format!("{}{}{}", p("above"), covered(), p("below"));
     let bytes = docx(&body, &NONE);
     let plain = docx(&format!("{}{}", p("above"), p("below")), &NONE);
     let top = |snapshot: &Snapshot| {
@@ -485,14 +497,14 @@ fn the_stored_height_is_reserved_in_full_incremental_and_batched_layouts() {
     assert_eq!(again[0].unread, pages[0].unread);
 
     // Without text around it, the block still has a page to stand on.
-    let (_, alone) = open(&docx(&format!("{}{}", aligned(), p("")), &NONE));
+    let (_, alone) = open(&docx(&format!("{}{}", covered(), p("")), &NONE));
     let pages = paginate(&alone, &mut fonts(), &PrintOptions::default()).unwrap();
     assert_eq!(pages[0].unread[0].bounds.top, 720 * EMU_PER_TWIP);
 }
 
 #[test]
 fn views_draw_a_grey_frame_where_content_is_missing() {
-    let (_, snapshot) = open(&docx(&format!("{}{}", aligned(), p("x")), &NONE));
+    let (_, snapshot) = open(&docx(&format!("{}{}", covered(), p("x")), &NONE));
     let mut fonts = fonts();
     let pages = paginate(&snapshot, &mut fonts, &PrintOptions::default()).unwrap();
     let mark = pages[0].unread[0].bounds;
@@ -519,7 +531,7 @@ fn views_draw_a_grey_frame_where_content_is_missing() {
 
 #[test]
 fn conversion_and_page_range_copies_name_the_loss() {
-    let bytes = docx(&format!("{}{}{}", p("a"), aligned(), p("b")), &NONE);
+    let bytes = docx(&format!("{}{}{}", p("a"), covered(), p("b")), &NONE);
     let (session, snapshot) = open(&bytes);
     let location = snapshot.model().unread()[0].location();
     let plan = session

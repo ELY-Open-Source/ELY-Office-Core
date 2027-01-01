@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use eoc_doc::{BodyPaste, list_labels, paste_body, paste_paragraphs};
 use eoc_model::{
-    Alignment, Break, CharacterStyle, Clip, ClipContent, ClipPart, ContentControl, DiagnosticKind,
-    Document, EditTarget, Equation, Format, ListLevel, ListSuffix, Location, Marker, Model,
-    ModelError, NamedStyle, NumberFormat, Numbering, Object, ObjectId, ParagraphFlow,
-    ParagraphFormat, ParagraphProperties, ReferenceKind, Script, Section, Snapshot, Style, StyleId,
-    StyleKind, TextFormat, TextReference, Theme, ThemeColor, ThemeFont,
+    Alignment, Break, Cell, CellAddress, CellRange, CharacterStyle, Chart, ChartKind, Clip,
+    ClipContent, ClipPart, Comment, CommentReply, CommentTarget, CommentThread, ContentControl,
+    Crop, DiagnosticKind, Document, Drawing, EditTarget, Equation, Format, ListLevel, ListSuffix,
+    Location, Marker, Model, ModelError, NamedStyle, Note, NumberFormat, Numbering, Object,
+    ObjectId, ParagraphFlow, ParagraphFormat, ParagraphProperties, Picture, PictureData,
+    ReferenceKind, Script, Section, Series, Shape, Snapshot, Style, StyleId, StyleKind, Table,
+    TextFormat, TextReference, Theme, ThemeColor, ThemeFont,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -699,5 +701,307 @@ fn a_split_moves_the_rest_with_its_link_and_a_bookmark_stays_unique() -> Result<
     let undone = doc.undo(next.version())?;
     assert_eq!(undone.model().order(), before.model().order());
     assert_eq!(words(undone.model(), into)?, "abcd");
+    Ok(())
+}
+
+fn at(table: ObjectId, column: u32) -> CellAddress {
+    CellAddress {
+        table,
+        row: 0,
+        column,
+    }
+}
+
+fn plain(texts: &[&str]) -> Table {
+    let mut table = Table::new(1, texts.len() as u32).unwrap();
+    for (column, text) in (0..).zip(texts) {
+        let cell = Cell {
+            text: (*text).into(),
+            ..Cell::default()
+        };
+        table.set(0, column, cell).unwrap();
+    }
+    table
+}
+
+/// A table of one row whose cells hold blocks.
+fn row(model: &mut Model, texts: &[&str]) -> Result<ObjectId> {
+    let id = model.insert(Object::Table(plain(texts)))?;
+    model.adopt_cells(id)?;
+    Ok(id)
+}
+
+fn picture() -> Object {
+    let data = PictureData::new(vec![0].into(), 1, 1).unwrap();
+    Object::Drawing(Drawing {
+        left_emu: 0,
+        top_emu: 0,
+        width_emu: 12700,
+        height_emu: 12700,
+        shape: Shape::Picture(Picture {
+            data,
+            crop: Crop::default(),
+            alt_text: String::new(),
+        }),
+    })
+}
+
+/// The text of paragraphs, "#" for tables and "*" for everything else.
+fn shown(model: &Model, ids: &[ObjectId]) -> Result<Vec<String>> {
+    ids.iter()
+        .map(|&id| {
+            Ok(match model.object(id)? {
+                Object::Paragraph(text) => text.clone(),
+                Object::Table(_) => "#".into(),
+                _ => "*".into(),
+            })
+        })
+        .collect()
+}
+
+fn clip(source: &Snapshot, objects: &[ObjectId]) -> Result<Clip> {
+    let parts = objects.iter().map(|&object| ClipPart {
+        object,
+        bytes: None,
+    });
+    Clip::new(source.clone(), ClipContent::Body(parts.collect()))
+}
+
+#[test]
+fn list_numbers_run_through_the_body_and_cells_in_reading_order() -> Result<()> {
+    let mut model = Model::default();
+    let item = || list("N", NumberFormat::Decimal, 0, None);
+    let first = numbered(&mut model, item())?;
+    let table = row(&mut model, &["a", "b"])?;
+    let last = numbered(&mut model, item())?;
+    let mut expected = vec![first];
+    for column in 0..2 {
+        let block = model.story(at(table, column))?[0];
+        let flow = ParagraphFlow {
+            numbering: Some(item()),
+            ..ParagraphFlow::default()
+        };
+        let properties = ParagraphProperties {
+            flow,
+            ..ParagraphProperties::default()
+        };
+        model.set_paragraph_properties(block, properties)?;
+        expected.push(block);
+    }
+    expected.push(last);
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let items = list_labels(base.model())?;
+    let order: Vec<_> = items.iter().map(|item| item.paragraph).collect();
+    assert_eq!(order, expected);
+    assert_eq!(labels(&base)?, ["1.", "2.", "3.", "4."]);
+    let less = doc.edit(base.version(), |tx| tx.remove(table).map(drop))?;
+    assert_eq!(labels(&less)?, ["1.", "2."]);
+    assert_eq!(labels(&doc.undo(less.version())?)?.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn a_pasted_table_brings_everything_in_its_cells() -> Result<()> {
+    let mut source = Model::default();
+    let strong = Format {
+        bold: Some(true),
+        ..Format::default()
+    };
+    let named = define(&mut source, "P", "P", None, strong)?;
+    let table = row(&mut source, &["one", "two"])?;
+    let (a, b) = (
+        source.story(at(table, 0))?[0],
+        source.story(at(table, 1))?[0],
+    );
+    source.set_style(a, Some(named))?;
+    let name = TextReference {
+        bytes: 0..3,
+        kind: ReferenceKind::Bookmark("here".into()),
+    };
+    let note = TextReference {
+        bytes: 3..3,
+        kind: ReferenceKind::Footnote(Note {
+            body: "n".into(),
+            ..Note::default()
+        }),
+    };
+    let properties = ParagraphProperties {
+        flow: ParagraphFlow {
+            numbering: Some(list("N", NumberFormat::Decimal, 0, None)),
+            ..ParagraphFlow::default()
+        },
+        references: vec![name.clone(), note.clone()],
+        ..ParagraphProperties::default()
+    };
+    source.set_paragraph_properties(a, properties)?;
+    let image = source.insert_in_cell(at(table, 0), 1, picture())?;
+    source.set_picture_anchor(image, a, 1)?;
+    let inner = source.insert_in_cell(at(table, 1), 0, Object::Table(plain(&["in"])))?;
+    source.adopt_cells(inner)?;
+    let thread = CommentThread {
+        resolved: true,
+        replies: vec![CommentReply {
+            author: "B".into(),
+            created_unix_ms: 1,
+            text: "2".into(),
+            parent: None,
+        }],
+    };
+    let comment = Comment {
+        target: CommentTarget::Text {
+            paragraph: b,
+            bytes: 0..3,
+        },
+        author: "A".into(),
+        created_unix_ms: 0,
+        text: "1".into(),
+    };
+    source.record_comment(comment, thread.clone())?;
+    let source = Document::new(source)?.snapshot()?;
+    let clip = clip(&source, &[table])?;
+
+    let mut target = Model::default();
+    let into = paragraph(&mut target, "abcd", None)?;
+    let other = row(&mut target, &["x"])?;
+    let used = target.story(at(other, 0))?[0];
+    let flow = ParagraphFlow {
+        numbering: Some(list("N", NumberFormat::UpperRoman, 0, None)),
+        ..ParagraphFlow::default()
+    };
+    let properties = ParagraphProperties {
+        flow,
+        ..ParagraphProperties::default()
+    };
+    target.set_paragraph_properties(used, properties)?;
+    let doc = Document::new(target)?;
+    let base = doc.snapshot()?;
+    let (next, done) = put(&doc, &clip, false, (into, 2..2))?;
+    let model = next.model();
+    assert_eq!(shown(model, model.order())?, ["ab", "#", "cd", "#"]);
+    let copy = model.order()[1];
+    assert_eq!(done.objects, [copy]);
+    assert_eq!(done.end, (model.order()[2], 0));
+    let first = model.story(at(copy, 0))?;
+    assert_eq!(shown(model, first)?, ["one", "*"]);
+    assert_eq!(model.object_style(first[0])?, Some(style(model, "P")));
+    let properties = model.paragraph_properties(first[0])?;
+    assert_eq!(properties.references, [name, note.clone()]);
+    // The list in the cell of the target keeps its name and its numbers to itself.
+    assert_eq!(properties.flow.numbering.as_ref().unwrap().instance, "N_2");
+    assert_eq!(model.picture_anchor(first[1])?, Some((first[0], 1)));
+    let second = model.story(at(copy, 1))?;
+    assert_eq!(shown(model, second)?, ["#", "two"]);
+    let nested = model.story(at(second[0], 0))?;
+    assert_eq!(shown(model, nested)?, ["in"]);
+    let comments: Vec<_> = model.comments().collect();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        comments[0].1.target,
+        CommentTarget::Text {
+            paragraph: second[1],
+            bytes: 0..3
+        }
+    );
+    assert_eq!(model.comment_thread(comments[0].0)?, &thread);
+
+    let (again, done) = put(&doc, &clip, false, (into, 0..0))?;
+    let model = again.model();
+    let twice = model.story(at(done.objects[0], 0))?[0];
+    // The bookmark is taken by now, and the note is not part of it.
+    assert_eq!(model.paragraph_properties(twice)?.references, [note]);
+    assert_eq!(model.comments().count(), 2);
+    let undone = doc.undo(doc.undo(again.version())?.version())?;
+    assert_eq!(undone.content_id(), base.content_id());
+    assert_eq!(undone.model().comments().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_paste_into_a_cell_stays_in_it_and_ends_it_with_a_paragraph() -> Result<()> {
+    let mut source = Model::default();
+    let line = paragraph(&mut source, "x", None)?;
+    let table = row(&mut source, &["N"])?;
+    let owner = paragraph(&mut source, "pq", None)?;
+    let image = source.insert(picture())?;
+    source.set_picture_anchor(image, owner, 1)?;
+    let source = Document::new(source)?.snapshot()?;
+    let blocks = clip(&source, &[line, table])?;
+
+    let mut target = Model::default();
+    let id = row(&mut target, &["ab", "c"])?;
+    let (ab, c) = (target.story(at(id, 0))?[0], target.story(at(id, 1))?[0]);
+    let doc = Document::new(target)?;
+    let base = doc.snapshot()?;
+    for (byte, expected) in [
+        (0, &["x", "#", "ab"][..]),
+        (1, &["a", "x", "#", "b"][..]),
+        (2, &["ab", "x", "#", ""][..]),
+    ] {
+        let (next, done) = put(&doc, &blocks, false, (ab, byte..byte))?;
+        let model = next.model();
+        let story = model.story(at(id, 0))?;
+        assert_eq!(shown(model, story)?, expected);
+        assert_eq!(done.end, (story[story.len() - 1], 0));
+        assert_eq!(model.order(), [id]);
+        doc.undo(next.version())?;
+    }
+    let parts = vec![
+        ClipPart {
+            object: owner,
+            bytes: Some(0..2),
+        },
+        ClipPart {
+            object: image,
+            bytes: None,
+        },
+    ];
+    let parts = Clip::new(source, ClipContent::Body(parts))?;
+    let (next, done) = put(&doc, &parts, false, (c, 1..1))?;
+    let model = next.model();
+    let story = model.story(at(id, 1))?;
+    assert_eq!(shown(model, story)?, ["cpq", "*"]);
+    assert_eq!(model.picture_anchor(story[1])?, Some((c, 2)));
+    assert_eq!(done.end, (c, 3));
+    assert_eq!(model.order(), [id]);
+    let undone = doc.undo(next.version())?;
+    assert_eq!(undone.content_id(), base.content_id());
+    Ok(())
+}
+
+#[test]
+fn a_chart_in_a_pasted_cell_and_a_section_for_a_cell_are_refused_as_a_whole() -> Result<()> {
+    let mut source = Model::default();
+    let charted = row(&mut source, &["a"])?;
+    let data = source.insert(Object::Table(plain(&["1"])))?;
+    let values = CellRange {
+        table: data,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 1,
+    };
+    let series = Series::new("N".into(), ChartKind::Line, values);
+    let chart = Object::Chart(Chart::new("T".into(), vec![series]));
+    let chart = source.insert_in_cell(at(charted, 0), 0, chart)?;
+    source.own_chart_data(chart, data)?;
+    let divided = paragraph(&mut source, "s", None)?;
+    let properties = ParagraphProperties {
+        section: Some(Box::new(Section::default())),
+        ..ParagraphProperties::default()
+    };
+    source.set_paragraph_properties(divided, properties)?;
+    let source = Document::new(source)?.snapshot()?;
+    let mut target = Model::default();
+    let id = row(&mut target, &["ab"])?;
+    let into = target.story(at(id, 0))?[0];
+    let doc = Document::new(target)?;
+    let base = doc.snapshot()?;
+    for object in [charted, divided] {
+        let clip = clip(&source, &[object])?;
+        let refused = put(&doc, &clip, false, (into, 1..1));
+        assert_eq!(refused.err(), Some(ModelError::InvalidLocation));
+        assert_eq!(doc.snapshot()?.version(), base.version());
+    }
     Ok(())
 }

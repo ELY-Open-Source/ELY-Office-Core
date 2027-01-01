@@ -1,5 +1,5 @@
 use super::*;
-use crate::word::{Paragraph, blocks, body, paragraph_ids};
+use crate::word::{self, Paragraph, body, paragraph_ids};
 
 fn previous(model: &Model, id: ObjectId) -> Result<&[TextReference]> {
     match model.object(id) {
@@ -13,7 +13,7 @@ fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSe
     let mut changed = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut budget = MAX_EXPANDED_BYTES;
-    for &id in after.order() {
+    for id in after.walk() {
         if !matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
             continue;
         }
@@ -251,8 +251,7 @@ fn paragraphs<'a, 'i>(
 ) -> Result<Vec<(Node<'a, 'i>, ObjectId)>> {
     let w = book.class.word();
     let root = body(doc.root_element(), book.class)?;
-    let paragraphs: Vec<_> = blocks(root, w)
-        .filter(|n| n.has_tag_name((w, "p")))
+    let paragraphs: Vec<_> = word::paragraphs(root, w)
         .enumerate()
         .filter_map(|(i, p)| Some((p, *ids.get(&i)?)))
         .collect();
@@ -309,7 +308,7 @@ pub(in crate::word) fn write(
     // A list that is new to this document gets both ends of its field.
     let mut created = BTreeSet::new();
     let mut fresh = false;
-    for &id in after.order() {
+    for id in after.walk() {
         let Some(role) = wanted.get(&id) else {
             continue;
         };

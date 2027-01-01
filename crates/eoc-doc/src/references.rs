@@ -150,21 +150,29 @@ impl Sequences {
     }
 }
 
-/// Collect destinations in body order without evaluating fields or dereferencing external links.
+/// Collect destinations in reading order, also in table cells, without evaluating fields or
+/// dereferencing external links.
 pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> {
     model.check_complete()?;
     let mut result = ReferenceIndex::default();
     let mut counters = Sequences::default();
     let mut targets = Vec::new();
     let mut contents: Option<FieldId> = None;
-    for (offset, &paragraph) in model.order().iter().enumerate() {
+    for (offset, paragraph) in model.walk().enumerate() {
         let Object::Paragraph(text) = model.object(paragraph)? else {
             contents = None;
             continue;
         };
         let props = model.paragraph_properties(paragraph)?;
-        contents = contents.filter(|_| props.continues_contents);
-        result.record_section(paragraph, props.section.as_deref());
+        let cell = model.cell_of(paragraph);
+        // A contents list ends with the cell or body that it started in.
+        contents =
+            contents.filter(|id| props.continues_contents && model.cell_of(id.paragraph) == cell);
+        if cell.is_some() {
+            result.record_cell(paragraph);
+        } else {
+            result.record_section(paragraph, props.section.as_deref());
+        }
         let position = offset + 1;
         if let Some(level) = model.resolved_paragraph(paragraph)?.0.heading_level {
             if let Some(last) = counters.headings.get_mut(level.get() as usize - 1) {
@@ -242,6 +250,11 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
                 }
             }
         }
+    }
+    if result.sections.is_empty()
+        && let Some((&paragraph, _)) = result.locations.first_key_value()
+    {
+        result.record_section(paragraph, None);
     }
     for (field, name) in targets {
         if let Some(target) = result.bookmarks.get(name) {

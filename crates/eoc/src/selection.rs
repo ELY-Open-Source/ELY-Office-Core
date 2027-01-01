@@ -323,7 +323,12 @@ impl Session<'_> {
                 start.check(model)?;
                 match (start, target) {
                     (EditTarget::Object(a), EditTarget::Object(b)) => {
-                        let order = model.order();
+                        // A run of blocks stays in the body or in one cell.
+                        let order = match (model.cell_of(a), model.cell_of(b)) {
+                            (None, None) => model.order(),
+                            (Some(cell), Some(other)) if cell == other => model.story(cell)?,
+                            _ => return Err(ModelError::InvalidLocation),
+                        };
                         let index = |id| {
                             order
                                 .iter()

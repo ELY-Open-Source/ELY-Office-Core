@@ -3,7 +3,7 @@ use std::mem::discriminant;
 
 use eoc_model::{
     CellAddress, Comment, CommentId, CommentTarget, CommentThread, EditTarget, Model, ModelError,
-    ObjectId, Revision, RevisionKind, Snapshot,
+    ObjectId, RemovedPart, Revision, RevisionKind, Snapshot,
 };
 
 use super::{Difference, DifferenceKind, DifferenceSite, objects::same_style};
@@ -12,6 +12,12 @@ fn revision(site: &DifferenceSite, mark: &Revision) -> DifferenceSite {
     let mut site = site.at(mark.bytes.clone());
     site.revision = Some(mark.id);
     site
+}
+
+/// The removals have other ids in another document.
+fn same_removed(left: &[RemovedPart], right: &[RemovedPart]) -> bool {
+    let part = |part: &RemovedPart| (part.bytes.clone(), part.previous.clone());
+    left.iter().map(part).eq(right.iter().map(part))
 }
 
 /// Styles have other numbers in another document.
@@ -57,6 +63,7 @@ pub(super) fn revisions(
         let matched = by_key.remove(&key(i, a));
         if let Some(b) = matched
             && a.bytes == b.bytes
+            && same_removed(&a.removed, &b.removed)
             && a.author == b.author
             && a.created_unix_ms == b.created_unix_ms
             && same_kind(before.model(), &a.kind, after.model(), &b.kind)?

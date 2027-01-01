@@ -1,29 +1,38 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use eoc_model::{
-    Alignment, BorderStyle, Cell, CellDirection, CellLayout, Format, LineSpacing, RowLayout, Table,
-    TableLayout, VerticalAlign,
+    BorderStyle, Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout, VerticalAlign,
 };
 
-use super::{MAX_DEPTH, MAX_EXPANDED_BYTES, geometry, grid};
-use crate::{Conformance, Error, Result, word, xml};
+use super::{MAX_EXPANDED_BYTES, geometry, grid};
+use crate::{Conformance, Error, Result, xml};
 
 // Keep the writer within xml::parse's node limit even when the model is sparse.
 const MAX_NODES: usize = 2_000_000;
 
-struct Writer {
+/// Gives the markup of the blocks in one cell.
+type Blocks<'c> = &'c mut dyn FnMut((u32, u32)) -> Result<String>;
+
+struct Writer<'c> {
     xml: String,
     nodes: usize,
     class: Conformance,
+    blocks: Blocks<'c>,
 }
 
-pub(super) fn encode(table: &Table, class: Conformance) -> Result<String> {
+pub(in crate::word) fn encode(
+    table: &Table,
+    class: Conformance,
+    blocks: Blocks<'_>,
+) -> Result<String> {
     let mut writer = Writer {
         xml: String::new(),
         nodes: MAX_NODES - 1,
         class,
+        blocks,
     };
-    writer.table(table, 1)?;
+    writer.table(table)?;
     xml::parse(&writer.xml)?;
     Ok(writer.xml)
 }
@@ -36,16 +45,7 @@ struct Slot<'a> {
     last: u32,
 }
 
-pub(super) fn spacing(w: &str, line: LineSpacing) -> String {
-    let (value, rule) = match line {
-        LineSpacing::Auto(n) => (n, "auto"),
-        LineSpacing::AtLeast(n) => (n, "atLeast"),
-        LineSpacing::Exact(n) => (n, "exact"),
-    };
-    format!(r#"<w:spacing xmlns:w="{w}" w:line="{value}" w:lineRule="{rule}"/>"#)
-}
-
-impl Writer {
+impl Writer<'_> {
     fn add(&mut self, fragment: &str) -> Result<()> {
         if fragment.len() > MAX_EXPANDED_BYTES - self.xml.len() {
             return Err(Error::Limit);
@@ -66,10 +66,7 @@ impl Writer {
         Ok(())
     }
 
-    fn table(&mut self, table: &Table, depth: u8) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(Error::Limit);
-        }
+    fn table(&mut self, table: &Table) -> Result<()> {
         let mut physical = u64::from(table.rows()) * u64::from(table.columns());
         for (_, cell) in table.cells() {
             if cell.style.is_some() {
@@ -94,8 +91,11 @@ impl Writer {
         let mut active = BTreeMap::<u32, Slot<'_>>::new();
         for row in 0..table.rows() {
             self.row(layout, row)?;
-            let mut column = 0;
-            while column < table.columns() {
+            let Range {
+                start: mut column,
+                end,
+            } = table.cell_columns(row);
+            while column < end {
                 let slot = match active.remove(&column) {
                     Some(slot) => slot,
                     None => {
@@ -112,9 +112,8 @@ impl Writer {
                 if row < slot.last {
                     active.insert(column, slot);
                 }
-                let end = column + slot.cell.column_span;
-                self.cell(slot, row, depth)?;
-                column = end;
+                self.cell(slot, (row, column))?;
+                column += slot.cell.column_span;
             }
             self.add("</w:tr>")?;
         }
@@ -147,6 +146,16 @@ impl Writer {
         let row = layout.rows.get(&index).copied().unwrap_or_default();
         if index < layout.header_rows || row != RowLayout::default() {
             self.add("<w:trPr>")?;
+            for (side, count) in [("Before", row.before), ("After", row.after)] {
+                if count > 0 {
+                    self.add(&format!(r#"<w:grid{side} w:val="{count}"/>"#))?;
+                }
+            }
+            for (name, width) in ["wBefore", "wAfter"].into_iter().zip(row.gaps) {
+                if let Some(width) = width {
+                    self.add(&geometry::render_width(self.class.word(), name, width))?;
+                }
+            }
             if row.keep_together {
                 self.add("<w:cantSplit/>")?;
             }
@@ -164,7 +173,7 @@ impl Writer {
         Ok(())
     }
 
-    fn cell(&mut self, slot: Slot<'_>, row: u32, depth: u8) -> Result<()> {
+    fn cell(&mut self, slot: Slot<'_>, (row, column): (u32, u32)) -> Result<()> {
         let span = slot.cell.column_span;
         let style = slot.style;
         self.add("<w:tc>")?;
@@ -196,7 +205,12 @@ impl Writer {
             self.add("</w:tcPr>")?;
         }
         if row == slot.first {
-            self.content(style, &slot.cell.text, depth)?;
+            // Nothing in a table without a style can hold what one gives to the text of a cell.
+            if style.story.is_empty() || super::update::styled(style) {
+                return Err(Error::Unrepresentable);
+            }
+            let blocks = (self.blocks)((row, column))?;
+            self.add(&blocks)?;
         } else {
             self.add("<w:p/>")?;
         }
@@ -258,76 +272,5 @@ impl Writer {
             VerticalAlign::Bottom => self.add(r#"<w:vAlign w:val="bottom"/>"#),
             VerticalAlign::Top => Ok(()),
         }
-    }
-
-    fn content(&mut self, style: &CellLayout, text: &str, depth: u8) -> Result<()> {
-        let mut nested = style.nested.iter().peekable();
-        let mut count = 0;
-        let format = if style.format == Format::default() {
-            String::new()
-        } else {
-            let w = self.class.word();
-            let source = format!(r#"<w:rPr xmlns:w="{w}"/>"#);
-            let root = xml::parse(&source)?;
-            let properties =
-                word::properties::render_format(root.root_element(), w, &style.format)?;
-            let raw = format!(r#"<w:rPr xmlns:w="{w}">{properties}</w:rPr>"#);
-            if word::properties::read_format(xml::parse(&raw)?.root_element(), w)? != style.format {
-                return Err(Error::Unrepresentable);
-            }
-            raw
-        };
-        for line in text.split('\n') {
-            while let Some((_, child)) = nested.next_if(|(at, _)| *at == count) {
-                self.table(child, depth + 1)?;
-            }
-            count += 1;
-            if line.len() > MAX_EXPANDED_BYTES - self.xml.len() {
-                return Err(Error::Limit);
-            }
-            let rtl = style.direction == CellDirection::RightToLeft;
-            let flowed = rtl || style.horizontal.is_some() || style.line.is_some();
-            if !flowed && format.is_empty() {
-                self.add(&word::new_paragraph("w:", line)?)?;
-                continue;
-            }
-            self.add("<w:p>")?;
-            if flowed {
-                self.add("<w:pPr>")?;
-            }
-            if rtl {
-                self.add("<w:bidi/>")?;
-            }
-            if let Some(line) = style.line {
-                self.add(&spacing(self.class.word(), line))?;
-            }
-            if let Some(align) = style.horizontal {
-                let name = match align {
-                    Alignment::Start => "start",
-                    Alignment::Center => "center",
-                    Alignment::End => "end",
-                    Alignment::Justify => "both",
-                    Alignment::Distribute => "distribute",
-                };
-                self.add(&format!(r#"<w:jc w:val="{name}"/>"#))?;
-            }
-            if flowed {
-                self.add("</w:pPr>")?;
-            }
-            if !line.is_empty() || !format.is_empty() {
-                self.add("<w:r>")?;
-                self.add(&format)?;
-                self.add(&word::content("w:", line)?)?;
-                self.add("</w:r>")?;
-            }
-            self.add("</w:p>")?;
-        }
-        for (position, child) in nested {
-            if *position != count {
-                return Err(Error::Unrepresentable);
-            }
-            self.table(child, depth + 1)?;
-        }
-        Ok(())
     }
 }

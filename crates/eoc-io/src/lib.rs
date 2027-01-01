@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod blocks;
 pub mod chart;
 mod clean;
 pub mod clipboard;
@@ -198,7 +199,7 @@ fn has_word_structures(model: &Model) -> Result<bool> {
     if model.comments().next().is_some() {
         return Ok(true);
     }
-    for &id in model.order() {
+    for id in model.walk() {
         if match model.object(id)? {
             Object::Table(_) => true,
             Object::Drawing(_) => {
@@ -257,12 +258,10 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
     } else {
         opc::Opc::open(out)?.read_range(0..usize::MAX, &mut actual, &mut remaining)?;
     }
-    if expected.order().len() != actual.order().len() {
-        return Err(Error::Unrepresentable);
-    }
-    review::verify(expected, &actual)?;
+    let pairs = blocks::pairs(expected, &actual)?;
+    review::verify(expected, &actual, &pairs)?;
     let mut mapped = std::collections::BTreeMap::new();
-    for (&old, &new) in expected.order().iter().zip(actual.order()) {
+    for (old, new) in pairs {
         if matches!(expected.object(old)?, Object::Paragraph(_)) {
             mapped.insert(old, new);
         }
@@ -316,7 +315,7 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
             (Object::Paragraph(_), _) | (_, Object::Paragraph(_)) => {
                 return Err(Error::Unrepresentable);
             }
-            (Object::Table(left), Object::Table(right)) if left == right => {}
+            (Object::Table(_), Object::Table(_)) => {}
             (Object::Table(_), _) | (_, Object::Table(_)) => return Err(Error::Unrepresentable),
             _ => {}
         }
@@ -425,7 +424,7 @@ impl Package {
         }) {
             return Err(Error::Unrepresentable);
         }
-        for &id in after.order() {
+        for id in after.walk() {
             if let eoc_model::Object::Table(table) = after.object(id)? {
                 // The data of a chart on a slide is saved with its workbook.
                 let data = matches!(
@@ -498,7 +497,7 @@ impl Package {
             if after.theme().is_some() {
                 return Err(Error::Unrepresentable);
             }
-            for &id in after.order() {
+            for id in after.walk() {
                 if matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
                     let props = after.paragraph_properties(id)?;
                     if !props.breaks.is_empty() || !props.controls.is_empty() {
@@ -529,11 +528,26 @@ impl Package {
         self.output_for(snapshot, None)
     }
 
+    fn with_cell_blocks(&self, snapshot: &Snapshot) -> Result<Option<Snapshot>> {
+        if self.input.app() != DocumentApp::Doc || self.parts.contains("mimetype") {
+            return Ok(None);
+        }
+        let tables = blocks::plain_tables(snapshot.model());
+        if tables.is_empty() {
+            return Ok(None);
+        }
+        let adopted =
+            snapshot.preview_edit(|tx| tables.into_iter().try_for_each(|id| tx.adopt_cells(id)))?;
+        Ok(Some(adopted))
+    }
+
     fn output_for(&self, snapshot: &Snapshot, target: Option<FileFormat>) -> Result<Parts> {
         self.check_output(snapshot)?;
         if self.imported.is_some() {
             return Err(Error::NeedsNewFile);
         }
+        let adopted = self.with_cell_blocks(snapshot)?;
+        let snapshot = adopted.as_ref().unwrap_or(snapshot);
         let before = self.base.model();
         let after = snapshot.model();
         let staged = stream::stage(&self.parts, snapshot)?;

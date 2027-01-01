@@ -1,10 +1,12 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Cell, Table, TableError};
 use crate::{
-    Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, ObjectId, VerticalOrigin,
+    Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, ObjectId, ParagraphFlow,
+    VerticalOrigin,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +140,8 @@ pub struct CellLayout {
     pub horizontal: Option<Alignment>,
     /// Line spacing from the table style or the cell's own paragraphs.
     pub line: Option<LineSpacing>,
+    /// Paragraph properties that the table style gives to blocks without their own.
+    pub flow: Option<Box<ParagraphFlow>>,
     pub vertical: VerticalAlign,
     pub direction: CellDirection,
     pub fill: Option<[u8; 3]>,
@@ -155,6 +159,11 @@ pub struct RowLayout {
     pub height: Option<u32>,
     pub exact: bool,
     pub keep_together: bool,
+    /// Grid columns without a cell at the start and at the end of the row.
+    pub before: u32,
+    pub after: u32,
+    /// Preferred widths of these two gaps.
+    pub gaps: [Option<PreferredWidth>; 2],
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -254,6 +263,19 @@ impl Table {
             .map(|(&at, cell)| (at, cell.story.as_slice()))
     }
 
+    /// Whether a table style gives the blocks of any cell text or paragraph properties.
+    pub fn has_text_defaults(&self) -> bool {
+        self.layout.iter().any(|layout| {
+            layout.cells.values().any(|cell| {
+                !cell.story.is_empty()
+                    && (cell.horizontal.is_some()
+                        || cell.line.is_some()
+                        || cell.flow.is_some()
+                        || cell.format != Format::default())
+            })
+        })
+    }
+
     pub fn has_stories(&self) -> bool {
         self.stories().next().is_some()
     }
@@ -286,29 +308,51 @@ impl Table {
             .map_or(1, |layout| layout.depth(&mut BTreeMap::new()).into())
     }
 
+    /// Grid columns in which this row has cells.
+    pub fn cell_columns(&self, row: u32) -> Range<u32> {
+        let layout = self.document_layout();
+        let row = layout.and_then(|layout| layout.rows.get(&row));
+        row.map_or(0..self.columns, |row| row.before..self.columns - row.after)
+    }
+
     /// Every cell in reading order, without the positions that merged cells cover.
     pub(crate) fn anchors(&self) -> Result<Vec<(u32, u32)>, TableError> {
-        if u64::from(self.rows) * u64::from(self.columns) > 1 << 20 {
+        const LIMIT: usize = 1 << 20;
+        if self.rows as usize > LIMIT {
             return Err(TableError::ResourceLimit);
         }
-        let mut covered = vec![0; self.columns as usize];
+        // End row and end column of the merged cells above, by their first column.
+        let mut above = BTreeMap::<u32, (u32, u32)>::new();
         let mut anchors = Vec::new();
         for row in 0..self.rows {
-            for column in 0..self.columns {
-                if covered[column as usize] > row {
+            above.retain(|_, (bottom, _)| *bottom > row);
+            let Range {
+                start: mut column,
+                end,
+            } = self.cell_columns(row);
+            while column < end {
+                if let Some(&(_, right)) = above.get(&column) {
+                    column = right;
                     continue;
                 }
-                anchors.push((row, column));
-                if let Some(cell) = self.cell(row, column) {
-                    let columns = column as usize..(column + cell.column_span) as usize;
-                    covered[columns].fill(row + cell.row_span);
+                if anchors.len() == LIMIT {
+                    return Err(TableError::ResourceLimit);
                 }
+                anchors.push((row, column));
+                let (height, width) = self
+                    .cell(row, column)
+                    .map_or((1, 1), |cell| (cell.row_span, cell.column_span));
+                let right = column + width;
+                if height > 1 {
+                    above.insert(column, (row + height, right));
+                }
+                column = right;
             }
         }
         Ok(anchors)
     }
 
-    /// Empties every cell but keeps its layout and span. Returns the nested tables.
+    /// Empties every cell but keeps its span and appearance. Returns the nested tables.
     pub(crate) fn take_content(&mut self) -> Result<NestedTables, TableError> {
         let mut layout = self
             .layout
@@ -319,6 +363,12 @@ impl Table {
         for (&at, cell) in &mut layout.cells {
             if !cell.nested.is_empty() {
                 nested.insert(at, std::mem::take(&mut cell.nested));
+            }
+            cell.horizontal = None;
+            cell.line = None;
+            cell.format = Format::default();
+            if cell.direction == CellDirection::RightToLeft {
+                cell.direction = CellDirection::LeftToRight;
             }
         }
         let cells: Vec<_> = self
@@ -350,6 +400,36 @@ impl Table {
         Ok(())
     }
 
+    /// A row has neither content nor merged cells where it has no cells.
+    fn check_gaps(&self, layout: &TableLayout) -> Result<(), TableError> {
+        let gap = |row: u32, columns: Range<u32>| {
+            layout.rows.get(&row).is_some_and(|properties| {
+                columns.start < properties.before || columns.end > self.columns - properties.after
+            })
+        };
+        if layout
+            .rows
+            .values()
+            .all(|row| row.before == 0 && row.after == 0)
+        {
+            return Ok(());
+        }
+        if let Some(&(row, column)) = layout.cells.keys().find(|at| gap(at.0, at.1..at.1 + 1)) {
+            return Err(TableError::InvalidCell { row, column });
+        }
+        for ((row, column), cell) in self.cells() {
+            let columns = column..column + cell.column_span;
+            let uneven = layout.rows.range(row..row + cell.row_span);
+            if uneven
+                .into_iter()
+                .any(|(&row, _)| gap(row, columns.clone()))
+            {
+                return Err(TableError::InvalidCell { row, column });
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_document_layout(&mut self, mut layout: TableLayout) -> Result<(), TableError> {
         if layout.header_rows > self.rows
             || (!layout.widths.is_empty() && layout.widths.len() != self.columns as usize)
@@ -361,20 +441,31 @@ impl Table {
             })
             || layout.rows.iter().any(|(&row, properties)| {
                 row >= self.rows
+                    || u64::from(properties.before) + u64::from(properties.after)
+                        >= u64::from(self.columns)
                     || properties.height == Some(0)
                     || (properties.exact && properties.height.is_none())
             })
         {
             return Err(TableError::InvalidLayout);
         }
+        self.check_gaps(&layout)?;
         if layout.widths.iter().all(|&width| width == 0) {
             layout.widths.clear();
         }
         layout.preferred_width = layout.preferred_width.map(PreferredWidth::canonical);
+        for row in layout.rows.values_mut() {
+            row.gaps = row.gaps.map(|width| width.map(PreferredWidth::canonical));
+        }
         let mut nested = false;
         for (&(row, column), properties) in &mut layout.cells {
             properties.preferred_width = properties.preferred_width.map(PreferredWidth::canonical);
-            self.check_anchor(row, column)?;
+            if row >= self.rows
+                || column >= self.columns
+                || self.covering_anchor(row, column) != (row, column)
+            {
+                return Err(TableError::InvalidCell { row, column });
+            }
             if properties
                 .borders
                 .iter()

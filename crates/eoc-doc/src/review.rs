@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use eoc_model::{
-    Affinity, Format, Model, ModelError, Object, ObjectId, Revision, RevisionId, RevisionKind,
-    TextFormat,
+    Affinity, Format, Model, ModelError, Object, ObjectId, RevisionId, TextFormat, review_parts,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,26 +17,11 @@ pub struct ReviewSpan {
     pub bytes: Range<usize>,
     /// Final paragraph UTF-8 bytes. Deleted text maps to a single insertion stop.
     pub source: Range<usize>,
-    /// The insertion, deletion or move around this text.
+    /// The insertion, deletion or move around this text. A deletion can lie in an insertion and
+    /// is named then.
     pub revision: Option<RevisionId>,
     /// The change of format over this text. Both can be set.
     pub format: Option<RevisionId>,
-}
-
-/// Where a change of format lies in final or removed text, with the formats from before.
-struct Cover<'a> {
-    bytes: Range<usize>,
-    id: RevisionId,
-    previous: &'a [TextFormat],
-}
-
-struct Part<'a> {
-    text: &'a str,
-    formats: &'a [TextFormat],
-    /// Final paragraph bytes of this text, or the stop where it was removed.
-    source: Range<usize>,
-    revision: Option<RevisionId>,
-    covers: &'a [Cover<'a>],
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -90,11 +74,7 @@ impl ReviewText {
         source: Range<usize>,
         (revision, format): (Option<RevisionId>, Option<RevisionId>),
         formats: &[TextFormat],
-        origin: usize,
     ) -> Result<(), ModelError> {
-        if text.is_empty() && revision.is_none() {
-            return Ok(());
-        }
         let start = self.text.len();
         self.text
             .try_reserve(text.len())
@@ -106,14 +86,8 @@ impl ReviewText {
             revision,
             format,
         });
-        let first = formats.partition_point(|run| run.bytes.end <= origin);
-        let end = origin + text.len();
-        for run in formats[first..]
-            .iter()
-            .take_while(|run| run.bytes.start < end)
-        {
-            let left = run.bytes.start.max(origin) - origin;
-            let right = run.bytes.end.min(end) - origin;
+        for run in formats {
+            let (left, right) = (run.bytes.start, run.bytes.end);
             if left == right || run.format == Format::default() {
                 continue;
             }
@@ -132,78 +106,24 @@ impl ReviewText {
         Ok(())
     }
 
-    /// Appends text divided where a change of format starts or ends.
-    fn divide(&mut self, part: &Part<'_>, original: bool) -> Result<(), ModelError> {
-        let removed = part.source.is_empty();
-        // Visible text is counted from the start of the paragraph, removed text from its own start.
-        let base = if removed { 0 } else { part.source.start };
-        let end = base + part.text.len();
-        let mut at = base;
-        for cover in part.covers.iter().filter(|c| !c.bytes.is_empty()) {
-            let (start, stop) = (cover.bytes.start.max(at), cover.bytes.end.min(end));
-            if start >= stop {
-                continue;
-            }
-            for (bytes, format) in [(at..start, None), (start..stop, Some(cover))] {
-                let (formats, origin) = match format {
-                    Some(cover) if original => (cover.previous, bytes.start - cover.bytes.start),
-                    _ => (part.formats, bytes.start),
-                };
-                let source = if removed {
-                    part.source.clone()
-                } else {
-                    bytes.clone()
-                };
-                if !bytes.is_empty() {
-                    let value = &part.text[bytes.start - base..bytes.end - base];
-                    let ids = (part.revision, format.map(|cover| cover.id));
-                    self.append(value, source, ids, formats, origin)?;
-                }
-            }
-            at = stop;
+    /// Keeps the place of text that this view does not show.
+    fn hide(&mut self, source: Range<usize>, revision: Option<RevisionId>) {
+        let at = self.text.len();
+        if let Some(last) = self.spans.last_mut()
+            && last.bytes == (at..at)
+            && last.revision == revision
+            && last.source.end == source.start
+        {
+            last.source.end = source.end;
+            return;
         }
-        if at < end || part.text.is_empty() {
-            let source = if removed {
-                part.source.clone()
-            } else {
-                at..end
-            };
-            let value = &part.text[at - base..];
-            self.append(value, source, (part.revision, None), part.formats, at)?;
-        }
-        Ok(())
+        self.spans.push(ReviewSpan {
+            bytes: at..at,
+            source,
+            revision,
+            format: None,
+        });
     }
-}
-
-/// Changes of format over the final text, or over the text that one change removed.
-fn covers(revisions: &[Revision], holder: Option<RevisionId>) -> Vec<Cover<'_>> {
-    let mut found = Vec::new();
-    for revision in revisions {
-        let RevisionKind::Formatting {
-            previous, removed, ..
-        } = &revision.kind
-        else {
-            continue;
-        };
-        let id = revision.id;
-        match holder {
-            None => found.push(Cover {
-                bytes: revision.bytes.clone(),
-                id,
-                previous,
-            }),
-            Some(holder) => {
-                let parts = removed.iter().filter(|part| part.revision == holder);
-                found.extend(parts.map(|part| Cover {
-                    bytes: part.bytes.clone(),
-                    id,
-                    previous: &part.previous,
-                }));
-            }
-        }
-    }
-    found.sort_by_key(|cover| cover.bytes.start);
-    found
 }
 
 pub fn review_text(
@@ -214,50 +134,33 @@ pub fn review_text(
     let Object::Paragraph(text) = model.object(id)? else {
         return Err(ModelError::InvalidLocation);
     };
-    let formats = model.text_formats(id)?;
-    let revisions = model.revisions(id)?;
-    let original = view == ReviewView::Original;
-    let visible = covers(revisions, None);
-    let part = |bytes: Range<usize>, revision| Part {
-        text: &text[bytes.clone()],
-        formats,
-        source: bytes,
-        revision,
-        covers: &visible,
-    };
     let mut result = ReviewText::default();
-    let mut cursor = 0;
-    for revision in revisions {
-        let bytes = revision.bytes.clone();
-        let id = Some(revision.id);
-        match &revision.kind {
-            RevisionKind::Formatting { .. } | RevisionKind::Paragraph { .. } => continue,
-            RevisionKind::Insertion | RevisionKind::MoveTo => {
-                result.divide(&part(cursor..bytes.start, None), original)?;
-                if original {
-                    result.append("", bytes.clone(), (id, None), &[], 0)?;
-                } else {
-                    result.divide(&part(bytes.clone(), id), false)?;
-                }
-            }
-            RevisionKind::Deletion { text, formats } | RevisionKind::MoveFrom { text, formats } => {
-                result.divide(&part(cursor..bytes.start, None), original)?;
-                if view == ReviewView::Final {
-                    result.append("", bytes.clone(), (id, None), &[], 0)?;
-                } else {
-                    let removed = Part {
-                        text,
-                        formats,
-                        source: bytes.clone(),
-                        revision: id,
-                        covers: &covers(revisions, id),
-                    };
-                    result.divide(&removed, original)?;
-                }
-            }
+    let mut at = 0;
+    for part in review_parts(text, model.text_formats(id)?, model.revisions(id)?) {
+        let inserted = part.inserted.as_ref().map(|mark| mark.id);
+        let removed = part.removed.as_ref().map(|mark| mark.id);
+        let revision = removed.or(inserted);
+        let source = if removed.is_some() {
+            at..at
+        } else {
+            at..at + part.text.len()
+        };
+        at = source.end;
+        let shown = match view {
+            ReviewView::Original => inserted.is_none(),
+            ReviewView::Final => removed.is_none(),
+            ReviewView::Markup => true,
+        };
+        if !shown {
+            result.hide(source, revision);
+            continue;
         }
-        cursor = bytes.end;
+        let change = part.changed.as_ref().map(|(mark, _)| mark.id);
+        let formats = match &part.changed {
+            Some((_, previous)) if view == ReviewView::Original => previous,
+            _ => &part.formats,
+        };
+        result.append(&part.text, source, (revision, change), formats)?;
     }
-    result.divide(&part(cursor..text.len(), None), original)?;
     Ok(result)
 }

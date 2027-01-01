@@ -19,7 +19,7 @@ use crate::{Error, Result};
 type Counts = [Option<u32>; 9];
 
 pub(super) fn bookmark(model: &Model, name: &str) -> Result<Option<(ObjectId, usize)>> {
-    for &id in model.order() {
+    for id in model.walk() {
         if let Object::Paragraph(text) = model.object(id)?
             && model
                 .paragraph_properties(id)?
@@ -31,6 +31,56 @@ pub(super) fn bookmark(model: &Model, name: &str) -> Result<Option<(ObjectId, us
         }
     }
     Ok(None)
+}
+
+/// What the pages show of the blocks in a cell, which is all of them unless the cell is cut.
+fn shown(model: &Model, cell: CellAddress, split: &[SplitCell]) -> Result<Vec<DocumentPart>> {
+    if let Some(part) = split.iter().find(|part| part.cell == cell) {
+        return Ok(part.blocks.clone());
+    }
+    let whole = |&object: &ObjectId| {
+        let content = match model.object(object)? {
+            Object::Paragraph(text) => DocumentContent::Paragraph(0..text.len()),
+            Object::Table(table) => DocumentContent::Rows {
+                rows: (0..table.rows()).collect(),
+                split: Vec::new(),
+            },
+            _ => DocumentContent::Whole,
+        };
+        Ok(DocumentPart {
+            object,
+            content,
+            after_gap: false,
+        })
+    };
+    model.story(cell)?.iter().map(whole).collect()
+}
+
+/// These parts and everything in the cells of their tables, in reading order.
+fn expand(model: &Model, parts: &[DocumentPart]) -> Result<Vec<DocumentPart>> {
+    let mut out = Vec::new();
+    for part in parts {
+        out.push(part.clone());
+        let DocumentContent::Rows { rows, split } = &part.content else {
+            continue;
+        };
+        let Object::Table(table) = model.object(part.object)? else {
+            return Err(Error::InvalidRange);
+        };
+        for ((row, column), _) in table.stories() {
+            let span = table.cell(row, column).map_or(1, |cell| cell.row_span);
+            if !(row..row + span).any(|row| rows.binary_search(&row).is_ok()) {
+                continue;
+            }
+            let cell = CellAddress {
+                table: part.object,
+                row,
+                column,
+            };
+            out.extend(expand(model, &shown(model, cell, split)?)?);
+        }
+    }
+    Ok(out)
 }
 
 // Kept byte ranges of one source text, in order.
@@ -102,6 +152,10 @@ pub(super) struct Draft<'a> {
     counts: BTreeMap<(String, Vec<ListLevel>), Counts>,
     placed: BTreeMap<ObjectId, Vec<(ObjectId, Cut)>>,
     section: Option<Option<ObjectId>>,
+    /// The selected parts with the blocks in the cells of their tables.
+    pub parts: Vec<DocumentPart>,
+    /// Where new blocks go. None is the end of the body.
+    cell: Option<CellAddress>,
 }
 
 impl<'a> Draft<'a> {
@@ -127,6 +181,8 @@ impl<'a> Draft<'a> {
             counts: BTreeMap::new(),
             placed: BTreeMap::new(),
             section: None,
+            parts: expand(model, &selection.parts)?,
+            cell: None,
         };
         draft.settings()?;
         draft.bookmarks()?;
@@ -175,7 +231,7 @@ impl<'a> Draft<'a> {
 
     // Bookmarks inside the pages, and the ones a kept link or field uses.
     fn bookmarks(&mut self) -> Result<()> {
-        for part in &self.selection.parts {
+        for part in &self.parts {
             let Some(cut) = self.cut(part)? else { continue };
             for item in &self.model.paragraph_properties(part.object)?.references {
                 match &item.kind {
@@ -218,6 +274,14 @@ impl<'a> Draft<'a> {
             return Err(Error::Unrepresentable);
         }
         Ok(!accepted)
+    }
+
+    fn insert(&mut self, object: Object) -> Result<ObjectId> {
+        let Some(cell) = self.cell else {
+            return Ok(self.out.insert(object)?);
+        };
+        let end = self.out.story(cell)?.len();
+        Ok(self.out.insert_in_cell(cell, end, object)?)
     }
 
     fn style(&mut self, id: StyleId) -> Result<StyleId> {
@@ -558,7 +622,7 @@ impl<'a> Draft<'a> {
         }
         let shift = value.len();
         value.push_str(&cut.text(source));
-        let new = self.out.insert(Object::Paragraph(value))?;
+        let new = self.insert(Object::Paragraph(value))?;
         self.out
             .set_paragraph_format(new, model.paragraph_format(id)?)?;
         if let Some(style) = model.object_style(id)? {
@@ -609,7 +673,7 @@ impl<'a> Draft<'a> {
         for child in model.dependents(id)? {
             if let Some((_, at)) = model.picture_anchor(child)?
                 && cut.holds(&(at..at))
-                && !self.selection.parts.iter().any(|p| p.object == child)
+                && !self.parts.iter().any(|p| p.object == child)
             {
                 self.omitted.push(DocumentOmission::Picture(child));
             }
@@ -627,6 +691,7 @@ impl<'a> Draft<'a> {
         let empty = TableLayout::default();
         let layout = source.document_layout().unwrap_or(&empty);
         let mut cells = BTreeMap::new();
+        let mut stories = Vec::new();
         let mut hidden = false;
         let styled = layout.cells.keys().map(|&at| (at, None));
         let filled = source.cells().map(|(at, cell)| (at, Some(cell)));
@@ -656,6 +721,11 @@ impl<'a> Draft<'a> {
                 if let Some(style) = &mut style {
                     style.nested.clear();
                 }
+            }
+            if let Some(style) = style.as_mut().filter(|style| !style.story.is_empty()) {
+                style.story.clear();
+                stories.push(((top, column), shown(self.model, at, split)?));
+                bytes = Some(0..0);
             }
             let secret = !cell.text.is_empty() && {
                 let formats = self.model.layout_formats(EditTarget::Cell(at))?;
@@ -700,7 +770,38 @@ impl<'a> Draft<'a> {
                 ..layout.clone()
             })?;
         }
-        self.out.insert(Object::Table(out))?;
+        let new = self.insert(Object::Table(out))?;
+        let outer = self.cell;
+        for ((row, column), blocks) in stories {
+            let cell = CellAddress {
+                table: new,
+                row,
+                column,
+            };
+            self.cell = Some(cell);
+            for part in &blocks {
+                match &part.content {
+                    DocumentContent::Paragraph(bytes) => {
+                        self.paragraph(part, bytes, None, false)?
+                    }
+                    DocumentContent::Rows { rows, split } => {
+                        self.table(part.object, rows, split)?;
+                    }
+                    DocumentContent::Whole => self.whole(part.object)?,
+                }
+            }
+            let last = self.out.story(cell)?.last().copied();
+            let open = match last {
+                Some(id) => matches!(self.out.object(id)?, Object::Table(_)),
+                None => true,
+            };
+            if open {
+                self.insert(Object::Paragraph(String::new()))?;
+            }
+        }
+        self.cell = outer;
+        // The copy has no table styles.
+        self.out.settle_cells(new)?;
         Ok(())
     }
 
@@ -708,7 +809,7 @@ impl<'a> Draft<'a> {
         let model = self.model;
         let Some(image) = picture(model, id)? else {
             if matches!(model.object(id)?, Object::Equation(_)) {
-                self.out.insert(model.object(id)?.clone())?;
+                self.insert(model.object(id)?.clone())?;
             } else {
                 self.drop_link(Some(id), Unsupported)?;
             }
@@ -731,7 +832,7 @@ impl<'a> Draft<'a> {
                 ..drawing
             };
         }
-        let new = self.out.insert(Object::Drawing(drawing))?;
+        let new = self.insert(Object::Drawing(drawing))?;
         if let Some(style) = model.drawing_style(id)? {
             self.out.set_drawing_style(new, style.clone())?;
         }

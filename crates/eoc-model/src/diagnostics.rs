@@ -722,10 +722,7 @@ impl Model {
 
     /// The resolved format of a paragraph mark, with the family that measures it.
     pub fn mark_format(&self, id: ObjectId) -> Result<Format, ModelError> {
-        let mut format = match self.object_style(id)? {
-            Some(style) => self.resolve_style(style)?,
-            None => self.default_text_format(),
-        };
+        let mut format = self.block_format(id)?;
         let direct = &self.paragraph_properties(id)?.mark;
         let styled = format.font_family.take();
         format.overlay(direct);
@@ -1078,11 +1075,7 @@ impl Model {
         }
         let id = target.object();
         let entry = self.entry(id)?;
-        let mut inherited = entry
-            .style
-            .map(|s| self.resolve_style(s))
-            .transpose()?
-            .unwrap_or_else(|| self.default_text_format());
+        let mut inherited = self.block_format(id)?;
         let styled = self.styled_formats(id, direct)?;
         let (cell, formats) = match target {
             EditTarget::Object(_) => (None, styled.as_ref()),

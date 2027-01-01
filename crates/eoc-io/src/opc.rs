@@ -517,11 +517,11 @@ impl<'a> Opc<'a> {
         if self.input.app() == DocumentApp::Show {
             slide_refs::check(self, out)?;
         }
-        let structural = before.order() != after.order()
+        let structural = !before.walk().eq(after.walk())
             || (self.input.app() == DocumentApp::Table && sheet::metadata_changed(before, after));
         let mut verify_assets = structural;
         if !structural && self.input.app() != DocumentApp::Table {
-            for &id in after.order() {
+            for id in after.walk() {
                 if self.input.app() == DocumentApp::Show
                     && matches!(
                         after.object(id)?,

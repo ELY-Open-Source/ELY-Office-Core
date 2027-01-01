@@ -31,6 +31,23 @@ struct Entry {
     body: Arc<str>,
 }
 
+/// A reference in a table line that has been drawn.
+pub(super) struct CellNote {
+    pub object: ObjectId,
+    pub index: usize,
+    pub label: Arc<str>,
+    /// Lower edge of the line on its page.
+    pub bottom: i64,
+}
+
+/// Notes of one line by the place where they are printed.
+#[derive(Default)]
+struct Sorted {
+    page: VecDeque<Task>,
+    section: Vec<Entry>,
+    document: Vec<Entry>,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Notes {
     counters: marks::Counters,
@@ -89,9 +106,7 @@ impl Pager<'_> {
         }
         let settings = self.note_settings();
         let mut counters = self.notes.counters;
-        let mut footnotes = VecDeque::new();
-        let mut section = Vec::new();
-        let mut document = Vec::new();
+        let mut sorted = Sorted::default();
         for mark in content.note_marks[first..]
             .iter()
             .take_while(|m| m.display.start < line.bytes.end)
@@ -102,37 +117,84 @@ impl Pager<'_> {
             if label != content.text[mark.display.clone()] {
                 return Err(PaginationError::InvalidGeometry);
             }
-            let (value, foot) = note(self.model, object, index)?;
-            let entry = Entry {
-                body: Arc::from(value.body.as_str()),
-                object,
-                index,
-                label: label.into(),
-            };
-            if foot {
-                match settings.footnote_position.unwrap_or_default() {
-                    FootnotePosition::SectionEnd => section.push(entry),
-                    FootnotePosition::DocumentEnd => document.push(entry),
-                    FootnotePosition::PageBottom | FootnotePosition::BeneathText => {
-                        footnotes.push_back(Task::new(entry));
-                    }
-                }
-            } else if self.notes.suppress_endnotes != Some(true) {
-                match settings.endnote_position.unwrap_or_default() {
-                    EndnotePosition::SectionEnd => section.push(entry),
-                    EndnotePosition::DocumentEnd => document.push(entry),
-                }
-            }
+            self.sort_note(&mut sorted, settings, object, index, label.into())?;
         }
-        if !footnotes.is_empty()
-            && (!self.notes.pending.is_empty()
-                || !self.place_footnotes(footnotes, bottom, false)?)
-        {
+        if !self.keep_notes(sorted, bottom)? {
             return Ok(false);
         }
         self.notes.counters = counters;
-        self.notes.section.extend(section);
-        self.notes.document.extend(document);
+        Ok(true)
+    }
+
+    fn sort_note(
+        &self,
+        sorted: &mut Sorted,
+        settings: NoteSettings,
+        object: ObjectId,
+        index: usize,
+        label: Arc<str>,
+    ) -> Result<()> {
+        let (value, foot) = note(self.model, object, index)?;
+        let entry = Entry {
+            body: Arc::from(value.body.as_str()),
+            object,
+            index,
+            label,
+        };
+        if foot {
+            match settings.footnote_position.unwrap_or_default() {
+                FootnotePosition::SectionEnd => sorted.section.push(entry),
+                FootnotePosition::DocumentEnd => sorted.document.push(entry),
+                FootnotePosition::PageBottom | FootnotePosition::BeneathText => {
+                    sorted.page.push_back(Task::new(entry));
+                }
+            }
+        } else if self.notes.suppress_endnotes != Some(true) {
+            match settings.endnote_position.unwrap_or_default() {
+                EndnotePosition::SectionEnd => sorted.section.push(entry),
+                EndnotePosition::DocumentEnd => sorted.document.push(entry),
+            }
+        }
+        Ok(())
+    }
+
+    fn keep_notes(&mut self, sorted: Sorted, bottom: i64) -> Result<bool> {
+        if !sorted.page.is_empty()
+            && (!self.notes.pending.is_empty()
+                || !self.place_footnotes(sorted.page, bottom, false)?)
+        {
+            return Ok(false);
+        }
+        self.notes.section.extend(sorted.section);
+        self.notes.document.extend(sorted.document);
+        Ok(true)
+    }
+
+    /// Reserves the notes line by line, or all at once when the rows cannot be split any further.
+    pub(super) fn reserve_cell_notes(
+        &mut self,
+        notes: &[CellNote],
+        bottom: i64,
+        together: bool,
+    ) -> Result<bool> {
+        let settings = self.note_settings();
+        let same =
+            |a: &CellNote, b: &CellNote| together || a.object == b.object && a.bottom == b.bottom;
+        for line in notes.chunk_by(same) {
+            let mut sorted = Sorted::default();
+            for note in line {
+                let label = Arc::clone(&note.label);
+                self.sort_note(&mut sorted, settings, note.object, note.index, label)?;
+            }
+            let placed = |notes: &Notes| notes.area.as_ref().map_or(0, Area::placed);
+            let (before, expected) = (placed(&self.notes), !sorted.page.is_empty());
+            // Fewer rows can still make room for the first line of the note on this page.
+            if !self.keep_notes(sorted, bottom)?
+                || expected && !together && placed(&self.notes) == before
+            {
+                return Ok(false);
+            }
+        }
         Ok(true)
     }
 

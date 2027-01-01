@@ -261,9 +261,8 @@ impl From<ModelError> for Failure {
                     None => failure,
                 }
             }
-            UnconfirmedCell(at) | InvalidCell(at) | DuplicateCell(at) | InvalidNumber(at) => {
-                failure.at(Site::Cell(at))
-            }
+            UnconfirmedCell(at) | InvalidCell(at) | CellContent(at) | DuplicateCell(at)
+            | InvalidNumber(at) => failure.at(Site::Cell(at)),
             MissingObject(id) | SelfReference(id) | SheetInUse(id) => failure.at(Site::Object(id)),
             ObjectInUse { target, .. } => failure.at(Site::Object(target)),
             InvalidPosition { index, len } => failure.with("index", index).with("length", len),

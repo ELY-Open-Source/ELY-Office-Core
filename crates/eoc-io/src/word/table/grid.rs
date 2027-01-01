@@ -1,12 +1,12 @@
 use roxmltree::Node;
 
-use super::properties::{container, leaf};
+use super::look::Extent;
 use crate::word::sections::{measure, one};
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
 pub(super) fn span(pr: Option<Node<'_, '_>>, w: &str) -> Result<u32> {
     let Some(pr) = pr else { return Ok(1) };
-    let Some(node) = leaf(pr, w, "gridSpan", &["val"])? else {
+    let Some(node) = one(pr, w, "gridSpan")? else {
         return Ok(1);
     };
     let count: u32 = node
@@ -21,37 +21,69 @@ pub(super) fn span(pr: Option<Node<'_, '_>>, w: &str) -> Result<u32> {
     Ok(count)
 }
 
-pub(super) fn columns(first: Node<'_, '_>, w: &str) -> Result<u32> {
-    let mut columns = 0u32;
-    for tc in xml::children(first).filter(|n| n.has_tag_name((w, "tc"))) {
-        let width = span(one(tc, w, "tcPr")?, w)?;
-        columns = columns.checked_add(width).ok_or(Error::Limit)?;
+/// Grid columns without a cell before the first or after the last cell of a row.
+pub(super) fn skipped(row: Node<'_, '_>, w: &str, key: &str) -> Result<u32> {
+    let pr = one(row, w, "trPr")?;
+    let Some(node) = pr.map(|pr| one(pr, w, key)).transpose()?.flatten() else {
+        return Ok(0);
+    };
+    let value = node.attribute((w, "val")).ok_or(Error::InvalidPackage)?;
+    value
+        .trim_ascii()
+        .parse()
+        .map_err(|_| Error::InvalidPackage)
+}
+
+/// Columns at the start of the grid in which no row has a cell. Word leaves them out.
+pub(super) fn lead(table: Node<'_, '_>, w: &'static str) -> Result<u32> {
+    let mut lead = None;
+    for row in super::rows(table, w) {
+        let before = skipped(row, w, "gridBefore")?;
+        lead = Some(lead.map_or(before, |old: u32| old.min(before)));
     }
-    if columns == 0 {
-        return Err(Error::InvalidPackage);
+    Ok(lead.unwrap_or(0))
+}
+
+/// The cells of a row with their columns, counted without the first ones of the grid.
+pub(super) fn extents<'a, 'i>(
+    row: Node<'a, 'i>,
+    w: &'static str,
+    lead: u32,
+) -> Result<Vec<(Node<'a, 'i>, Extent)>> {
+    let before = skipped(row, w, "gridBefore")?;
+    let mut start = before.checked_sub(lead).ok_or(Error::InvalidPackage)?;
+    let mut cells = Vec::new();
+    for cell in super::cells(row, w) {
+        let span = span(one(cell, w, "tcPr")?, w)?;
+        let end = start.checked_add(span).ok_or(Error::Limit)?;
+        let place = Extent {
+            start,
+            end,
+            first: cells.is_empty(),
+            last: false,
+        };
+        cells.push((cell, place));
+        start = end;
     }
-    if columns as usize > MAX_EXPANDED_BYTES / "<w:gridCol/>".len() {
-        return Err(Error::Limit);
+    if let Some((_, place)) = cells.last_mut() {
+        place.last = true;
     }
-    Ok(columns)
+    Ok(cells)
 }
 
 pub(super) fn read(
     node: Node<'_, '_>,
     w: &str,
-    columns: u32,
+    (lead, columns): (u32, u32),
     remaining: &mut usize,
 ) -> Result<Vec<u32>> {
     let Some(grid) = one(node, w, "tblGrid")? else {
         return Ok(Vec::new());
     };
-    container(grid, w, &["gridCol"])?;
     let mut widths = Vec::new();
-    for (i, column) in xml::children(grid).filter(Node::is_element).enumerate() {
-        if i >= columns as usize {
-            return Err(Error::Unsupported);
-        }
-        super::properties::attributes(column, w, &["w"])?;
+    let tracks = xml::children(grid).filter(|n| n.has_tag_name((w, "gridCol")));
+    let tracks = tracks.skip(lead as usize).take(columns as usize);
+    for (i, column) in tracks.enumerate() {
         let value = measure(column.attribute((w, "w")), 0u32)?;
         if value != 0 {
             if widths.is_empty() {

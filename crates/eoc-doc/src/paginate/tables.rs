@@ -1,8 +1,9 @@
 mod draw;
 mod measure;
 mod split;
+mod story;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -12,15 +13,40 @@ use eoc_model::{
 };
 
 use super::{
-    BodyOverflow, OverflowCause, Pager, PaginationError, Result, emu,
+    BodyOverflow, OverflowCause, Pager, PaginationError, Result, Unfinished, UnfinishedCause,
+    body::Body,
+    emu,
     runs::{Content, Measured},
+    unread::Room,
 };
 use crate::{PlacedPicture, WrapRect, text_intervals, wrap::position};
 
+struct CellText {
+    content: Content,
+    align: Alignment,
+    /// Display byte of everything that is not laid out as in the source application.
+    unfinished: Vec<(usize, ObjectId, UnfinishedCause)>,
+}
+
+#[derive(Clone)]
+struct CellLine {
+    text: Arc<CellText>,
+    measured: Arc<Measured>,
+    /// Space above the line.
+    before: i64,
+    /// Left and right.
+    indent: [i64; 2],
+}
+
 #[derive(Clone)]
 enum Item {
-    Line(Arc<Measured>),
-    Nested(Box<Grid>),
+    Line(CellLine),
+    Nested {
+        before: i64,
+        grid: Box<Grid>,
+    },
+    /// The place of content that could not be read.
+    Unread(Room),
 }
 
 #[derive(Clone)]
@@ -31,13 +57,11 @@ struct CellBox {
     end: usize,
     borders: [Option<CellBorder>; 4],
     fill: Option<[u8; 3]>,
-    alignment: Alignment,
     left: i64,
     right: i64,
     before: i64,
     remaining: i64,
     continued: bool,
-    content: Arc<Content>,
     items: VecDeque<Item>,
 }
 
@@ -80,9 +104,20 @@ impl Grid {
     fn complete(&self) -> bool {
         self.first == self.rows.len()
     }
+
+    fn noted(&self) -> bool {
+        let mut cells = self.rows.iter().flat_map(|row| &row.cells);
+        cells.any(|cell| {
+            cell.items.iter().any(|item| match item {
+                Item::Line(line) => !line.text.content.note_marks.is_empty(),
+                Item::Nested { grid, .. } => grid.noted(),
+                Item::Unread(_) => false,
+            })
+        })
+    }
 }
 
-impl Pager<'_> {
+impl<'m> Pager<'m> {
     fn floating_table(
         &self,
         id: ObjectId,
@@ -134,9 +169,9 @@ impl Pager<'_> {
     pub(super) fn table_through(
         &mut self,
         id: ObjectId,
-        table: &Table,
-        pending: &mut Option<Continuation>,
-        through: usize,
+        table: &'m Table,
+        context: &Body,
+        (pending, through): (&mut Option<Continuation>, usize),
     ) -> Result<()> {
         let floating = table
             .document_layout()
@@ -148,9 +183,15 @@ impl Pager<'_> {
             (previous.grid, previous.continued, previous.scans)
         } else {
             self.flush_gap();
-            let input = self.measure_table(id, table, None)?;
+            let input = self.measure_table(id, table, None, context)?;
             (self.table_grid(input, width as u32, basis)?, false, 0usize)
         };
+        let noted = grid.noted();
+        if noted && floating.is_some() {
+            return Err(PaginationError::Unsupported(id));
+        }
+        // Less room than the page has, the room before that, and whether notes may be carried over.
+        let (mut cut, mut wider, mut forced) = (None, None, false);
         let full = emu(self.layout.body_y.end - self.layout.body_y.start);
         let widest = self
             .layout
@@ -211,8 +252,13 @@ impl Pager<'_> {
             } else {
                 body.end
             };
-            let room = end - top;
+            let room = (end - top).min(cut.unwrap_or(i64::MAX));
             let Some(plan) = grid.plan(room, full, self.options.show_full_content)? else {
+                if cut.take().is_some() && self.y == body.start && !forced {
+                    (cut, forced) = (wider, true);
+                    continue;
+                }
+                forced = false;
                 if room >= full
                     || placed.is_some()
                         && self.pictures.is_empty()
@@ -249,11 +295,31 @@ impl Pager<'_> {
                     continue;
                 }
             }
+            let drawn = self.page().lines.len();
+            let saved = noted.then(|| (self.save_position(), grid.clone()));
             let before = grid.remaining;
             let start = fixed.then(|| self.fixed_start());
             self.draw_table(&mut grid, plan, left, top, full, false)?;
             if let Some(start) = start {
                 self.fixed_end(start)?;
+            }
+            if let Some((position, undrawn)) = saved {
+                let notes = std::mem::take(&mut self.cell_notes);
+                if !self.reserve_cell_notes(&notes, bottom, forced)? {
+                    // Give up the lowest lines, so that the text ends where the ones above end.
+                    let lines = self.page().lines[drawn..].iter();
+                    let ends: BTreeSet<_> = lines
+                        .map(|line| line.baseline - line.line.ascent + line.line.thickness)
+                        .collect();
+                    let mut ends = ends.into_iter().rev();
+                    let lowest = ends.next().ok_or(PaginationError::InvalidGeometry)?;
+                    self.restore_position(&position);
+                    grid = undrawn;
+                    wider = Some(room);
+                    cut = Some(ends.next().unwrap_or(lowest - 1) - top);
+                    continue;
+                }
+                (cut, forced) = (None, false);
             }
             if floating.is_none() || continued {
                 self.y = bottom;

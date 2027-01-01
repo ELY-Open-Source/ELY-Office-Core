@@ -193,12 +193,10 @@ fn odt_tables_keep_column_widths_and_list_the_preferred_widths_they_lose() -> Re
         let tables = model
             .order()
             .iter()
-            .filter_map(|&id| match model.object(id) {
-                Ok(Object::Table(table)) => Some(table),
-                _ => None,
-            })
+            .filter(|&&id| matches!(model.object(id), Ok(Object::Table(_))))
+            .map(|&id| model.plain_table(id).unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(tables, [output]);
+        assert_eq!(tables.iter().collect::<Vec<_>>(), [output]);
     }
     Ok(())
 }

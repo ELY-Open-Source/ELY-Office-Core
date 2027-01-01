@@ -1,83 +1,114 @@
 //! Preserve the table's style binding and rewrite only direct cell properties that changed.
-use super::{Conformance, Error, Result, Styles, Table, geometry, grid, one, xml};
-use crate::word;
+use super::{Conformance, Error, Result, Table, geometry, grid, one, xml};
 use crate::xml::Edits;
-use eoc_model::{
-    Alignment, BorderStyle, Cell, CellDirection, CellLayout, TableLayout, VerticalAlign,
-};
+use eoc_model::{BorderStyle, Cell, CellDirection, CellLayout, TableLayout, VerticalAlign};
 use roxmltree::Node;
 
-pub(in crate::word) fn update(
-    node: Node<'_, '_>,
+/// Edits the blocks of the cell with this address, which has the given element.
+type Inner<'c, 'a, 'i> = &'c mut dyn FnMut(Node<'a, 'i>, (u32, u32), &mut Edits) -> Result<()>;
+
+pub(in crate::word) fn update<'a, 'i>(
+    node: Node<'a, 'i>,
     before: &Table,
     after: &Table,
     class: Conformance,
+    inner: Inner<'_, 'a, 'i>,
 ) -> Result<String> {
     let mut edits = Edits::default();
-    match patch(node, before, after, class, &mut edits) {
-        Ok(()) => edits.apply_node(node),
-        Err(Error::Unrepresentable) if !bound(node, class, before) => super::write(after, class),
-        Err(error) => Err(error),
-    }
+    patch(node, before, after, class, inner, &mut edits)?;
+    edits.apply_node(node)
 }
 
-fn bound(node: Node<'_, '_>, class: Conformance, before: &Table) -> bool {
+/// Text properties that only a table style can give to the blocks of a cell.
+pub(super) fn styled(cell: &CellLayout) -> bool {
+    cell.horizontal.is_some()
+        || cell.line.is_some()
+        || cell.flow.is_some()
+        || cell.format != Default::default()
+        || cell.direction == CellDirection::RightToLeft
+}
+
+fn same_text_style(a: &CellLayout, b: &CellLayout) -> bool {
+    a.horizontal == b.horizontal
+        && a.line == b.line
+        && a.flow == b.flow
+        && a.format == b.format
+        && (a.direction == CellDirection::RightToLeft)
+            == (b.direction == CellDirection::RightToLeft)
+}
+
+/// Whether the table has markup that a table written anew could not keep.
+pub(in crate::word) fn bound(node: Node<'_, '_>, class: Conformance) -> bool {
     let w = class.word();
-    if node.descendants().any(|n| {
-        n.tag_name().namespace() == Some(w)
-            && matches!(
-                n.tag_name().name(),
-                "tblStyle"
-                    | "tblLook"
-                    | "cnfStyle"
-                    | "tblStyleRowBandSize"
-                    | "tblStyleColBandSize"
-                    | "rPr"
-            )
-            || n.attributes().any(|a| {
-                a.name().starts_with("rsid")
-                    || matches!(a.name(), "paraId" | "textId")
-                    || a.namespace() == Some(w) && a.name().starts_with("theme")
-            })
-    }) {
-        return true;
-    }
-    let mut budget = crate::MAX_EXPANDED_BYTES;
-    !matches!(Styles::new(None,class).and_then(|s| s.read(node,&mut budget)), Ok(plain) if &plain==before)
+    super::unknown(node, w).is_some()
+        || node.descendants().any(|n| {
+            n.tag_name().namespace() == Some(w)
+                && matches!(
+                    n.tag_name().name(),
+                    "tblStyle"
+                        | "tblLook"
+                        | "cnfStyle"
+                        | "tblStyleRowBandSize"
+                        | "tblStyleColBandSize"
+                        | "tblBorders"
+                        | "sdt"
+                )
+                || n.tag_name().name() != "p"
+                    && n.attributes().any(|a| {
+                        a.name().starts_with("rsid") || matches!(a.name(), "paraId" | "textId")
+                    })
+        })
 }
 
-fn patch(
-    node: Node<'_, '_>,
+/// Whether rows, columns and merged cells are the ones of the source.
+pub(in crate::word) fn same_grid(before: &Table, after: &Table) -> bool {
+    let header = |table: &Table| table.document_layout().map_or(0, |l| l.header_rows);
+    let rows = |table: &Table| {
+        table
+            .document_layout()
+            .map(|l| l.rows.clone())
+            .unwrap_or_default()
+    };
+    let spans = |table: &Table| -> Vec<_> {
+        let merged = table.merged_cells();
+        merged
+            .map(|(at, cell)| (at, cell.row_span, cell.column_span))
+            .collect()
+    };
+    (before.rows(), before.columns()) == (after.rows(), after.columns())
+        && header(before) == header(after)
+        && rows(before) == rows(after)
+        && spans(before) == spans(after)
+}
+
+fn patch<'a, 'i>(
+    node: Node<'a, 'i>,
     before: &Table,
     after: &Table,
     class: Conformance,
+    inner: Inner<'_, 'a, 'i>,
     edits: &mut Edits,
 ) -> Result<()> {
     let w = class.word();
     let blank = TableLayout::default();
     let old = before.document_layout().unwrap_or(&blank);
     let new = after.document_layout().unwrap_or(&blank);
-    if before.rows() != after.rows()
-        || before.columns() != after.columns()
-        || old.header_rows != new.header_rows
-        || old.rows != new.rows
-    {
+    if !same_grid(before, after) {
+        return Err(Error::Unrepresentable);
+    }
+    let lead = grid::lead(node, w)?;
+    if lead > 0 && old.widths != new.widths {
         return Err(Error::Unrepresentable);
     }
     table_properties(node, w, before.columns(), old, new, edits)?;
     let empty = Cell::default();
     let normal = CellLayout::default();
     let mut vertical = std::collections::BTreeMap::new();
-    for (r, row) in xml::children(node)
-        .filter(|n| n.has_tag_name((w, "tr")))
-        .enumerate()
-    {
-        let mut column = 0u32;
-        for tc in xml::children(row).filter(|n| n.has_tag_name((w, "tc"))) {
-            let at = (r as u32, column);
+    for (r, row) in super::rows(node, w).enumerate() {
+        for (tc, place) in grid::extents(row, w, lead)? {
+            let at = (r as u32, place.start);
             let pr = one(tc, w, "tcPr")?;
-            let span = grid::span(pr, w)?;
-            column = column.checked_add(span).ok_or(Error::Limit)?;
+            let span = place.end - place.start;
             if pr.is_some_and(|pr| {
                 xml::children(pr).any(|n| {
                     matches!(n.tag_name().name(), "vMerge" | "hMerge")
@@ -93,22 +124,22 @@ fn patch(
             }
             let first = before.cell(at.0, at.1).unwrap_or(&empty);
             let last = after.cell(at.0, at.1).unwrap_or(&empty);
-            if first.column_span != last.column_span
-                || first.row_span != last.row_span
-                || last.style.is_some()
-            {
-                return Err(Error::Unrepresentable);
-            }
             let a = old.cells.get(&at).unwrap_or(&normal);
             let b = new.cells.get(&at).unwrap_or(&normal);
-            if first == last && a == b {
-                continue;
-            }
-            if a != b && first.column_span != span {
+            if last.style.is_some() || !last.text.is_empty() || !same_text_style(a, b) {
                 return Err(Error::Unrepresentable);
             }
-            if a != b && first.row_span > 1 {
-                let mut adjusted = a.clone();
+            inner(tc, at, edits)?;
+            let mut moved = a.clone();
+            moved.story.clone_from(&b.story);
+            if &moved == b {
+                continue;
+            }
+            if first.column_span != span {
+                return Err(Error::Unrepresentable);
+            }
+            if first.row_span > 1 {
+                let mut adjusted = moved;
                 adjusted.preferred_width = b.preferred_width;
                 adjusted.margins = b.margins;
                 if &adjusted != b {
@@ -117,30 +148,6 @@ fn patch(
                 vertical.insert(at.1, (at.0 + first.row_span, a, b));
             }
             decoration(tc, w, a, b, edits)?;
-            let mut source = first.text.split('\n');
-            let mut target = last.text.split('\n');
-            let mut nested = a.nested.iter().zip(&b.nested);
-            if a.nested.len() != b.nested.len() {
-                return Err(Error::Unrepresentable);
-            }
-            for block in xml::children(tc) {
-                if block.has_tag_name((w, "tbl")) {
-                    let ((i, old), (j, new)) = nested.next().ok_or(Error::Unrepresentable)?;
-                    if i != j {
-                        return Err(Error::Unrepresentable);
-                    }
-                    if old != new {
-                        patch(block, old, new, class, edits)?;
-                    }
-                } else if block.has_tag_name((w, "p")) {
-                    let from = source.next().ok_or(Error::Unrepresentable)?;
-                    let to = target.next().ok_or(Error::Unrepresentable)?;
-                    paragraph(block, w, a, b, (from, to), edits)?;
-                }
-            }
-            if source.next().is_some() || target.next().is_some() || nested.next().is_some() {
-                return Err(Error::Unrepresentable);
-            }
         }
     }
     Ok(())
@@ -255,7 +262,7 @@ fn table_properties(
             }
         } else {
             let first = xml::children(node)
-                .find(|n| n.has_tag_name((w, "tr")))
+                .find(|n| n.has_tag_name((w, "tr")) || n.has_tag_name((w, "sdt")))
                 .ok_or(Error::InvalidPackage)?;
             let at = first.range().start;
             edits.replace(at..at, grid::render(&new.widths, columns, w)?);
@@ -352,97 +359,6 @@ fn apply(
                 format!(r#"<w:{key} xmlns:w="{w}">{tail}</w:{key}>"#),
                 edits,
             )?;
-        }
-    }
-    Ok(())
-}
-
-fn paragraph(
-    block: Node<'_, '_>,
-    w: &str,
-    a: &CellLayout,
-    b: &CellLayout,
-    (from, to): (&str, &str),
-    edits: &mut Edits,
-) -> Result<()> {
-    let mut changes = Vec::new();
-    if (a.direction == CellDirection::RightToLeft) != (b.direction == CellDirection::RightToLeft) {
-        let value = u8::from(b.direction == CellDirection::RightToLeft);
-        changes.push((
-            "bidi",
-            Some(format!(r#"<w:bidi xmlns:w="{w}" w:val="{value}"/>"#)),
-        ));
-    }
-    if a.line != b.line {
-        changes.push(("spacing", b.line.map(|line| super::write::spacing(w, line))));
-    }
-    if a.horizontal != b.horizontal {
-        let new = b.horizontal.map(|align| {
-            let name = match align {
-                Alignment::Start => "start",
-                Alignment::End => "end",
-                Alignment::Center => "center",
-                Alignment::Justify => "both",
-                Alignment::Distribute => "distribute",
-            };
-            format!(r#"<w:jc xmlns:w="{w}" w:val="{name}"/>"#)
-        });
-        changes.push(("jc", new));
-    }
-    let mut runs = xml::children(block)
-        .filter(|n| n.has_tag_name((w, "r")))
-        .peekable();
-    if runs.peek().is_none() && (from != to || a.format != b.format) {
-        if !from.is_empty() {
-            return Err(Error::Unrepresentable);
-        }
-        let prefix = word::prefix(block, w)?;
-        let properties = if a.format != b.format {
-            word::properties::update_format(block, None, w, &a.format, &b.format)?
-        } else {
-            String::new()
-        };
-        let content = word::content(&prefix, to)?;
-        let run = format!("<{prefix}r>{properties}{content}</{prefix}r>");
-        if one(block, w, "pPr")?.is_none() {
-            let xml: String = changes.into_iter().filter_map(|(_, s)| s).collect();
-            let value = if xml.is_empty() {
-                run
-            } else {
-                format!(r#"<w:pPr xmlns:w="{w}">{xml}</w:pPr>{run}"#)
-            };
-            return edits.append(block, value);
-        }
-        apply(
-            block,
-            w,
-            "pPr",
-            &["bidi", "spacing", "jc", "cnfStyle"],
-            changes,
-            edits,
-        )?;
-        return edits.append(block, run);
-    }
-    apply(
-        block,
-        w,
-        "pPr",
-        &["bidi", "spacing", "jc", "cnfStyle"],
-        changes,
-        edits,
-    )?;
-    if from != to {
-        word::update(block, w, from, to, None, edits)?;
-    }
-    if a.format != b.format {
-        for run in runs {
-            let pr = one(run, w, "rPr")?;
-            let raw = word::properties::update_format(run, pr, w, &a.format, &b.format)?;
-            if let Some(pr) = pr {
-                edits.replace(pr.range(), raw);
-            } else {
-                insert_first(run, raw, edits)?;
-            }
         }
     }
     Ok(())

@@ -158,7 +158,7 @@ pub(in crate::word) fn write(
 ) -> Result<()> {
     after.validate_revisions()?;
     let mut revisions = BTreeSet::new();
-    for &id in after.order() {
+    for id in after.walk() {
         if matches!(after.object(id)?, Object::Paragraph(_)) && changed(before, after, id)? {
             revisions.insert(id);
         }
@@ -186,10 +186,7 @@ pub(in crate::word) fn write(
     let mut edits = Edits::default();
     let mut batch = render::Batch::new(book, root)?;
     let mut budget = MAX_EXPANDED_BYTES;
-    for (index, p) in crate::word::blocks(body, w)
-        .filter(|p| p.has_tag_name((w, "p")))
-        .enumerate()
-    {
+    for (index, p) in crate::word::paragraphs(body, w).enumerate() {
         let Some(&id) = ids.get(&index) else { continue };
         let parsed = collect(p, w)?;
         let found =

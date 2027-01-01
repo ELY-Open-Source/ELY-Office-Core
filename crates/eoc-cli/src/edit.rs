@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eoc::doc::ReferenceIndex;
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Format, Model, ModelError, Object, ObjectId, SlideId,
+    CellAddress, CellRange, CellValue, Format, Model, ModelError, Object, ObjectId, Place, SlideId,
     Snapshot, Transaction, Version,
 };
 use eoc::table::formula::{self, ExpressionKind};
@@ -19,7 +19,7 @@ use crate::calc::{self, Settings};
 use crate::cancel::Cancel;
 use crate::error::{Code, Failure, Result, Site};
 use crate::input::{Opened, Source, credential, read};
-use crate::manifest::{Action, Input, Manifest, Operation, Target};
+use crate::manifest::{Action, Input, Manifest, Operation, Step, Target};
 use crate::pages::pdf;
 use crate::places::{Places, bookmarks};
 use crate::store::{Output, describe, publish};
@@ -36,6 +36,10 @@ fn area(model: &Model, sheet: &str, range: &str) -> Result<CellRange> {
     let id = model
         .sheet_by_name(sheet)
         .ok_or_else(|| Failure::argument("MissingSheet"))?;
+    named_range(id, range)
+}
+
+fn named_range(table: ObjectId, range: &str) -> Result<CellRange> {
     let invalid = || Failure::argument("InvalidCellRange");
     let parsed = formula::parse(&format!("={range}")).map_err(|_| invalid())?;
     let ExpressionKind::Reference(at) = parsed.nodes()[parsed.root()].kind else {
@@ -45,11 +49,14 @@ fn area(model: &Model, sheet: &str, range: &str) -> Result<CellRange> {
     if reference.qualifier.is_some() {
         return Err(invalid());
     }
-    reference.range(id).ok_or_else(invalid)
+    reference.range(table).ok_or_else(invalid)
 }
 
 fn cell(model: &Model, sheet: &str, name: &str) -> Result<CellAddress> {
-    let range = area(model, sheet, name)?;
+    single(area(model, sheet, name)?)
+}
+
+fn single(range: CellRange) -> Result<CellAddress> {
     if range.row_count != 1 || range.column_count != 1 {
         return Err(Failure::argument("InvalidCellRange"));
     }
@@ -111,12 +118,18 @@ fn text_format(source: &crate::manifest::Format) -> Result<Format> {
 }
 
 impl Editor<'_> {
-    fn object(&self, index: usize) -> Result<ObjectId> {
-        let order = self.source.order();
-        order
-            .get(index)
-            .copied()
-            .ok_or_else(|| Failure::argument("MissingObject").with("objects", order.len()))
+    /// The body object at this position, or the block that the path reaches in its cells.
+    fn object(&self, index: usize, path: &[Step]) -> Result<ObjectId> {
+        let pick = |list: &[ObjectId], index: usize| {
+            let missing = || Failure::argument("MissingObject").with("objects", list.len());
+            list.get(index).copied().ok_or_else(missing)
+        };
+        let mut id = pick(self.source.order(), index)?;
+        for step in path {
+            let at = single(named_range(id, &step.cell)?)?;
+            id = pick(self.source.story(at)?, step.block)?;
+        }
+        Ok(id)
     }
 
     fn slide(&self, number: usize) -> Result<SlideId> {
@@ -144,8 +157,12 @@ impl Editor<'_> {
             Target::Cell { sheet, cell: name } => {
                 (EditTarget::Cell(cell(self.source, sheet, name)?), None)
             }
-            Target::Object { object, bytes } => (
-                EditTarget::Object(self.object(*object)?),
+            Target::Object {
+                object,
+                path,
+                bytes,
+            } => (
+                EditTarget::Object(self.object(*object, path)?),
                 bytes.map(|[start, end]| start..end),
             ),
         };
@@ -207,16 +224,28 @@ impl Editor<'_> {
                 let range = self.current(target, &bytes, false)?;
                 tx.set_text_format(id, range, text_format(format)?)?;
             }
-            Operation::InsertParagraph { before, text } => {
-                let next = before.map(|index| self.object(index)).transpose()?;
-                let id = tx.insert(Object::Paragraph(text.clone()))?;
-                if let Some(next) = next {
-                    let at = tx.model().order().iter().position(|&key| key == next);
-                    tx.move_to(id, at.ok_or(ModelError::MissingObject(next))?)?;
+            Operation::InsertParagraph { before, path, text } => {
+                let paragraph = Object::Paragraph(text.clone());
+                let Some(before) = before else {
+                    if !path.is_empty() {
+                        return Err(Failure::argument("MissingObject"));
+                    }
+                    tx.insert(paragraph)?;
+                    return Ok(());
+                };
+                match tx.model().place(self.object(*before, path)?)? {
+                    Place::Body(at) => {
+                        let id = tx.insert(paragraph)?;
+                        tx.move_to(id, at)?;
+                    }
+                    Place::Cell { cell, index } => {
+                        tx.insert_in_cell(cell, index, paragraph)?;
+                    }
+                    Place::ChartData(_) => return Err(ModelError::InvalidLocation.into()),
                 }
             }
-            Operation::RemoveObject { object } => {
-                tx.remove(self.object(*object)?)?;
+            Operation::RemoveObject { object, path } => {
+                tx.remove(self.object(*object, path)?)?;
             }
             Operation::SetCell {
                 sheet,
@@ -545,4 +574,117 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
         "diagnostics": Places::new(&snapshot).diagnostics(),
         "outputs": reports,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eoc::model::{Document, Table};
+
+    /// "0", a table of one row with "AB" and "C" as blocks, and "1".
+    fn sample() -> (Document, ObjectId) {
+        let mut model = Model::default();
+        model.insert(Object::Paragraph("0".into())).unwrap();
+        let mut table = Table::new(1, 2).unwrap();
+        for (column, text) in [(0, "AB"), (1, "C")] {
+            let cell = eoc::model::Cell {
+                text: text.into(),
+                ..eoc::model::Cell::default()
+            };
+            table.set(0, column, cell).unwrap();
+        }
+        let table = model.insert(Object::Table(table)).unwrap();
+        model.insert(Object::Paragraph("1".into())).unwrap();
+        model.adopt_cells(table).unwrap();
+        (Document::new(model).unwrap(), table)
+    }
+
+    fn run(document: &Document, values: Vec<Value>) -> Result<Snapshot> {
+        let snapshot = document.snapshot()?;
+        let (index, cancel) = (ReferenceIndex::default(), Cancel::default());
+        let actions = crate::manifest::actions(values, "manifest")?;
+        let mut refused = None;
+        let next = document.edit(snapshot.version(), |tx| {
+            let mut editor = Editor {
+                source: snapshot.model(),
+                index: &index,
+                cancel: &cancel,
+                replaced: HashMap::new(),
+            };
+            for action in &actions {
+                if let Err(failure) = editor.apply(tx, &action.operation) {
+                    refused = Some(failure);
+                    return Err(ModelError::InvalidLocation);
+                }
+            }
+            Ok(())
+        });
+        match refused {
+            Some(failure) => Err(failure),
+            None => Ok(next?),
+        }
+    }
+
+    fn texts(snapshot: &Snapshot, table: ObjectId, column: u32) -> Vec<String> {
+        let model = snapshot.model();
+        let cell = CellAddress {
+            table,
+            row: 0,
+            column,
+        };
+        let story = model.story(cell).unwrap().iter();
+        story
+            .map(|&id| EditTarget::Object(id).text(model).unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_path_reaches_a_block_for_every_action_on_objects() {
+        let (document, table) = sample();
+        let base = document.snapshot().unwrap();
+        let first = json!([{ "cell": "A1", "block": 0 }]);
+        let second = json!([{ "cell": "B1", "block": 0 }]);
+        let next = run(
+            &document,
+            vec![
+                json!({ "id": 1, "op": "replace_text", "from": "A", "to": "xy",
+                    "target": { "object": 1, "path": first, "bytes": [0, 1] } }),
+                json!({ "id": 2, "op": "insert_paragraph", "before": 1, "path": second,
+                    "text": "new" }),
+                json!({ "id": 3, "op": "remove_object", "object": 1, "path": second }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(texts(&next, table, 0), ["xyB"]);
+        assert_eq!(texts(&next, table, 1), ["new"]);
+        assert_eq!(next.model().order(), base.model().order());
+        let back = document.undo(next.version()).unwrap();
+        assert_eq!(back.content_id(), base.content_id());
+    }
+
+    #[test]
+    fn a_path_outside_the_document_or_to_the_last_block_is_refused() {
+        let (document, _) = sample();
+        let before = document.snapshot().unwrap().version();
+        let remove = |object: usize, cell: &str, block: usize| {
+            json!({ "id": 1, "op": "remove_object", "object": object,
+                "path": [{ "cell": cell, "block": block }] })
+        };
+        for (action, reason) in [
+            (remove(1, "A1", 1), "MissingObject"),
+            (remove(1, "A1:B1", 0), "InvalidCellRange"),
+            (remove(1, "C1", 0), "InvalidCell"),
+            (remove(0, "A1", 0), "InvalidCell"),
+            (remove(1, "A1", 0), "CellContent"),
+            (
+                json!({ "id": 1, "op": "insert_paragraph", "text": "",
+                    "path": [{ "cell": "A1", "block": 0 }] }),
+                "MissingObject",
+            ),
+        ] {
+            let failure = run(&document, vec![action]).err().unwrap();
+            assert_eq!(failure.reason, reason);
+        }
+        assert_eq!(document.snapshot().unwrap().version(), before);
+    }
 }

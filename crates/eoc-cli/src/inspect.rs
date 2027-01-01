@@ -1,5 +1,5 @@
-use eoc::doc::{ReviewView, statistics};
-use eoc::model::{CellKind, ModelError, Object, Snapshot};
+use eoc::doc::{ReferenceIndex, ReviewView, statistics};
+use eoc::model::{CellKind, ModelError, Object, ObjectId, Snapshot};
 use eoc::{CheckProgress, DocumentApp, Encryption, Input, Probe};
 use serde_json::{Value, json};
 
@@ -48,11 +48,15 @@ pub fn progress(value: CheckProgress) -> &'static str {
     }
 }
 
-fn objects(snapshot: &Snapshot, places: &Places<'_>, with_text: bool) -> Result<Vec<Value>> {
-    let model = snapshot.model();
-    let index = bookmarks(model)?;
+fn objects(
+    places: &Places<'_>,
+    index: &ReferenceIndex,
+    ids: &[ObjectId],
+    with_text: bool,
+) -> Result<Vec<Value>> {
+    let model = places.model;
     let mut found = Vec::new();
-    for &id in model.order() {
+    for &id in ids {
         let object = model.object(id)?;
         let mut item = places.object(id);
         item["capability"] = format!("{:?}", model.capability(id)?).into();
@@ -68,7 +72,16 @@ fn objects(snapshot: &Snapshot, places: &Places<'_>, with_text: bool) -> Result<
         if let Object::Table(table) = object {
             item["rows"] = table.rows().into();
             item["columns"] = table.columns().into();
-            if with_text {
+            if table.has_stories() {
+                let mut cells = Vec::new();
+                for ((row, column), story) in table.stories() {
+                    cells.push(json!({
+                        "cell": cell_name(row, column),
+                        "blocks": objects(places, index, story, with_text)?,
+                    }));
+                }
+                item["cells"] = cells.into();
+            } else if with_text {
                 item["cells"] = table
                     .cells()
                     .filter(|((r, c), _)| table.cell_kind(*r, *c) != CellKind::Blank)
@@ -154,6 +167,10 @@ pub fn summary(opened: &Opened, snapshot: &Snapshot) -> Result<Value> {
         "kinds": kinds,
         "comments": model.comments().count(),
     });
+    let inside = model.walk().count() - model.order().len();
+    if inside > 0 {
+        value["blocks_in_cells"] = inside.into();
+    }
     match app {
         DocumentApp::Doc => {
             let count = statistics(snapshot, ReviewView::Final, None)?;
@@ -208,7 +225,9 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
         })).collect::<Vec<_>>(),
     });
     if args.has("--objects") || args.has("--text") {
-        value["objects"] = objects(&snapshot, &places, args.has("--text"))?.into();
+        let model = snapshot.model();
+        let index = bookmarks(model)?;
+        value["objects"] = objects(&places, &index, model.order(), args.has("--text"))?.into();
     }
     if args.has("--parts") {
         value["parts"] = opened
@@ -218,4 +237,53 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
             .collect();
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eoc::model::{Cell, CellAddress, Document, Model, Table};
+
+    #[test]
+    fn blocks_are_listed_in_their_cells_with_the_path_that_a_manifest_takes() {
+        let table = |text: &str| {
+            let mut table = Table::new(1, 1).unwrap();
+            let cell = Cell {
+                text: text.into(),
+                ..Cell::default()
+            };
+            table.set(0, 0, cell).unwrap();
+            Object::Table(table)
+        };
+        let mut model = Model::default();
+        model.insert(Object::Paragraph("0".into())).unwrap();
+        let outer = model.insert(table("A")).unwrap();
+        model.adopt_cells(outer).unwrap();
+        let cell = CellAddress {
+            table: outer,
+            row: 0,
+            column: 0,
+        };
+        let inner = model.insert_in_cell(cell, 0, table("B")).unwrap();
+        model.adopt_cells(inner).unwrap();
+        let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+        let places = Places::new(&snapshot);
+        let index = ReferenceIndex::default();
+        let found = objects(&places, &index, snapshot.model().order(), true).unwrap();
+        assert_eq!(found.len(), 2);
+        let blocks = &found[1]["cells"][0]["blocks"];
+        assert_eq!(found[1]["cells"][0]["cell"], "A1");
+        assert_eq!(blocks[0]["kind"], "table");
+        assert_eq!(blocks[1]["text"], "A");
+        assert_eq!(blocks[1]["object"], 1);
+        assert_eq!(blocks[1]["path"], json!([{ "cell": "A1", "block": 1 }]));
+        let deep = &blocks[0]["cells"][0]["blocks"][0];
+        assert_eq!(deep["text"], "B");
+        assert_eq!(deep["object"], 1);
+        assert_eq!(
+            deep["path"],
+            json!([{ "cell": "A1", "block": 0 }, { "cell": "A1", "block": 0 }])
+        );
+        assert!(found[0].get("path").is_none() && found[1].get("path").is_none());
+    }
 }

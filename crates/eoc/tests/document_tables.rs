@@ -1,6 +1,6 @@
 use eoc::model::{
-    Alignment, BorderStyle, Cell, CellBorder, CellDirection, CellLayout, Object, ParagraphFormat,
-    RowLayout, Snapshot, Table, TableLayout, VerticalAlign,
+    Alignment, BorderStyle, Cell, CellAddress, CellBorder, CellDirection, CellLayout, Model,
+    Object, ObjectId, ParagraphFormat, RowLayout, Snapshot, Table, TableLayout, VerticalAlign,
 };
 use eoc::{Conformance, FileFormat, OdfVersion};
 use eoc_io::{Error, Package, Result};
@@ -61,6 +61,7 @@ fn nested() -> Result<Table> {
                     height: Some(480),
                     exact: true,
                     keep_together: true,
+                    ..RowLayout::default()
                 },
             ),
             (
@@ -69,6 +70,7 @@ fn nested() -> Result<Table> {
                     height: Some(360),
                     exact: false,
                     keep_together: false,
+                    ..RowLayout::default()
                 },
             ),
         ]
@@ -106,11 +108,17 @@ fn nested() -> Result<Table> {
     Ok(grid)
 }
 
-fn table_at(snapshot: &Snapshot, index: usize) -> Result<&Table> {
-    match snapshot.model().object(snapshot.model().order()[index])? {
-        Object::Table(grid) => Ok(grid),
-        _ => Err(Error::InvalidPackage),
-    }
+/// The table with the text of its cells in one piece.
+fn table_at(snapshot: &Snapshot, index: usize) -> Result<Table> {
+    let model = snapshot.model();
+    Ok(model.plain_table(model.order()[index])?)
+}
+
+/// The block at this place in a cell. None for a cell that holds plain text.
+fn block(model: &Model, table: ObjectId, at: (u32, u32), index: usize) -> Result<Option<ObjectId>> {
+    let (row, column) = at;
+    let story = model.story(CellAddress { table, row, column })?;
+    Ok(story.get(index).copied())
 }
 
 fn verify(snapshot: &Snapshot, expected: &Table, tail: &str) -> Result<()> {
@@ -123,7 +131,7 @@ fn verify(snapshot: &Snapshot, expected: &Table, tail: &str) -> Result<()> {
         model.paragraph_format(first)?.alignment,
         Some(Alignment::Center)
     );
-    assert_eq!(table_at(snapshot, 1)?, expected);
+    assert_eq!(&table_at(snapshot, 1)?, expected);
     assert_eq!(model.object(last)?, &Object::Paragraph(tail.into()));
     assert_eq!(
         model.paragraph_format(last)?.alignment,
@@ -171,7 +179,7 @@ fn table_is_one_body_unit_and_does_not_shift_paragraph_properties() -> Result<()
         package.publish_load(&document, batch)?;
         let second = document.snapshot()?;
         assert_eq!(second.model().order().len(), 2);
-        assert_eq!(table_at(&second, 1)?, &grid, "{format:?}");
+        assert_eq!(table_at(&second, 1)?, grid, "{format:?}");
         assert!(matches!(package.encode(&second), Err(Error::Incomplete)));
         let batch = package.prepare_load(1)?.ok_or(Error::Incomplete)?;
         package.publish_load(&document, batch)?;
@@ -205,9 +213,25 @@ fn layout_only_changes_nested_text_and_history_survive_save() -> Result<()> {
             .1
             .set(0, 0, text("6"))?;
         edited.set_document_layout(layout)?;
-        let after = document.edit(before.version(), |tx| {
-            tx.replace(table, Object::Table(edited.clone()))
-        })?;
+        let inner = block(before.model(), table, (1, 1), 1)?;
+        let after = if let Some(inner) = inner {
+            let line = block(before.model(), inner, (0, 0), 0)?.ok_or(Error::InvalidPackage)?;
+            let Object::Table(mut real) = before.model().object(table)?.clone() else {
+                return Err(Error::InvalidPackage);
+            };
+            let mut layout = real.document_layout().unwrap().clone();
+            layout.header_rows = 0;
+            layout.fixed = false;
+            real.set_document_layout(layout)?;
+            document.edit(before.version(), |tx| {
+                tx.replace(table, Object::Table(real))?;
+                tx.replace(line, Object::Paragraph("6".into()))
+            })?
+        } else {
+            document.edit(before.version(), |tx| {
+                tx.replace(table, Object::Table(edited.clone()))
+            })?
+        };
         assert!(after.changes().invalidated.contains(&table));
         assert!(after.changes().cells.is_empty());
         verify(
@@ -223,7 +247,17 @@ fn layout_only_changes_nested_text_and_history_survive_save() -> Result<()> {
         split.split(1, 0)?;
         split.set(2, 0, text("7"))?;
         let next = document.edit(redone.version(), |tx| {
-            tx.replace(table, Object::Table(split.clone()))
+            if inner.is_none() {
+                return tx.replace(table, Object::Table(split.clone()));
+            }
+            tx.edit_table(table, |table| table.split(1, 0))?;
+            let story = tx.model().story(CellAddress {
+                table,
+                row: 2,
+                column: 0,
+            })?;
+            let line = story[0];
+            tx.replace(line, Object::Paragraph("7".into()))
         })?;
         verify(
             &Package::open(&package.encode(&next)?)?.1.snapshot()?,
@@ -252,8 +286,8 @@ fn bare_table_moves_copies_and_converts_without_losing_cells() -> Result<()> {
         let moved_bytes = package.encode(&moved)?;
         let (package, reopened) = Package::open(&moved_bytes)?;
         let current = reopened.snapshot()?;
-        assert_eq!(table_at(&current, 0)?, &grid);
-        assert_eq!(table_at(&current, 3)?, &grid);
+        assert_eq!(table_at(&current, 0)?, grid);
+        assert_eq!(table_at(&current, 3)?, grid);
         let trailing = current.model().order()[3];
         let reduced = reopened.edit(current.version(), |tx| tx.remove(trailing).map(drop))?;
         let target = match format {
@@ -264,7 +298,7 @@ fn bare_table_moves_copies_and_converts_without_losing_cells() -> Result<()> {
         let bytes = conversion.encode_confirmed()?;
         let result = Package::open(&bytes)?.1.snapshot()?;
         assert_eq!(result.model().order().len(), 3);
-        assert_eq!(table_at(&result, 0)?, &grid);
+        assert_eq!(table_at(&result, 0)?, grid);
     }
     Ok(())
 }

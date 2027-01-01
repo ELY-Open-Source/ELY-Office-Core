@@ -32,7 +32,14 @@ fn editable(snapshot: &Snapshot, line: &PrintedLine) -> Result<Option<EditTarget
         return Ok(None);
     }
     if let Some(cell) = line.cell {
-        return Ok((cell.table == line.object).then_some(EditTarget::Cell(cell)));
+        if cell.table == line.object {
+            return Ok(Some(EditTarget::Cell(cell)));
+        }
+        // A paragraph of its own in the cell. Generated text such as a list number has no source.
+        return Ok(line
+            .source
+            .is_some()
+            .then_some(EditTarget::Object(line.object)));
     }
     if line.source.is_some()
         || matches!(snapshot.model().object(line.object)?, Object::Drawing(d) if matches!(d.shape, Shape::TextBox(_)))

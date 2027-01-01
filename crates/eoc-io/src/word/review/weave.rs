@@ -1,21 +1,22 @@
 //! Write tracked changes into the markup of a paragraph. Whatever did not change keeps its bytes.
-use std::collections::HashMap;
+//! The parts that the paragraph has now are written one behind the other. The markup of the source
+//! is walked at the same time and gives each part the run that its text came from.
+use std::collections::{HashMap, HashSet};
 
-use eoc_model::{CharacterStyle, ReviewDecision, StyleId, text_change};
+use eoc_model::{CharacterStyle, ReviewDecision, StyleId};
 use roxmltree::NodeId;
 
-use super::changes::Role;
-use super::render::{Batch, Cover, cover_at, covers, declaration, format_at};
+use super::changes::{Role, Scanned};
+use super::render::{Batch, declaration, format_at};
 use super::*;
 use crate::word::{content, prefix, runs::Span};
 
-/// Text that takes the properties of one run of the source.
-struct Piece<'a, 'i> {
-    bytes: Range<usize>,
-    run: Node<'a, 'i>,
-    format: Format,
-    /// The element that holds exactly this text already.
+/// The insertion that is open in the output.
+struct Around<'a, 'i> {
+    id: RevisionId,
+    /// The element of the source that it was opened from.
     node: Option<Node<'a, 'i>>,
+    tail: String,
 }
 
 struct Weaver<'a, 'i, 'm, 'b> {
@@ -24,29 +25,36 @@ struct Weaver<'a, 'i, 'm, 'b> {
     prefix: String,
     ns: String,
     old: &'m str,
-    old_formats: &'m [TextFormat],
-    old_revisions: &'m [Revision],
-    old_styles: &'m [CharacterStyle],
     text: &'m str,
-    formats: &'m [TextFormat],
-    revisions: &'m [Revision],
-    /// Changes of format over the final text.
-    covers: Vec<Cover<'m>>,
+    old_styles: &'m [CharacterStyle],
     styles: &'m [CharacterStyle],
+    /// What the paragraph has to hold, and the part that is written next.
+    parts: Vec<ReviewPart>,
+    next: usize,
     decided: BTreeMap<RevisionId, ReviewDecision>,
     segments: Vec<&'b Segment<'a, 'i>>,
     targets: Vec<Range<usize>>,
     index: HashMap<NodeId, usize>,
+    /// The runs of the source with the place of each in its text, removed text included.
+    runs: Vec<(Range<usize>, Node<'a, 'i>)>,
+    source: String,
+    /// How far the source is used up.
+    seen: usize,
     /// The change that each tracked element of the source belongs to.
     bound: HashMap<NodeId, RevisionId>,
+    /// The elements of insertions and moved text in the order of the source.
+    insertions: Vec<(RevisionId, Node<'a, 'i>)>,
+    /// Removals that keep their elements, with these elements.
+    kept: BTreeMap<RevisionId, Vec<Node<'a, 'i>>>,
     restored: BTreeMap<RevisionId, Range<usize>>,
-    used: BTreeSet<RevisionId>,
+    used: HashSet<NodeId>,
     batch: &'b mut Batch,
     budget: &'b mut usize,
     out: String,
     cursor: usize,
-    near: usize,
-    wrapper: Option<(RevisionId, String)>,
+    around: Option<Around<'a, 'i>>,
+    /// The insertion of the source that is walked at the moment.
+    inside: Option<Node<'a, 'i>>,
     open: Option<(NodeId, String, String)>,
     /// Content of a run that stands before its text, until the run is open.
     waiting: Option<(NodeId, String)>,
@@ -83,13 +91,6 @@ fn style_at(styles: &[CharacterStyle], at: usize, limit: usize) -> (Option<Style
     }
 }
 
-fn format_of(formats: &[TextFormat], at: usize) -> Format {
-    format_at(formats, at, usize::MAX)
-        .0
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn is_range_mark(node: Node<'_, '_>, w: &str) -> bool {
     changes::tracked(node, w) && node.tag_name().name().contains("Range")
 }
@@ -102,62 +103,56 @@ fn beside<'a, 'i>(mark: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
     }
 }
 
-fn hidden(revision: &Revision) -> Option<(&str, &[TextFormat])> {
-    match &revision.kind {
-        RevisionKind::Deletion { text, formats } | RevisionKind::MoveFrom { text, formats } => {
-            Some((text, formats))
-        }
-        _ => None,
-    }
+fn id_of(mark: &Option<ReviewMark>) -> Option<RevisionId> {
+    mark.as_ref().map(|mark| mark.id)
 }
 
-fn holds_text(revision: &Revision) -> bool {
-    !matches!(
-        revision.kind,
-        RevisionKind::Formatting { .. } | RevisionKind::Paragraph { .. }
-    )
-}
-
-/// Assigns the tracked elements to the changes that were read from them, in the same order.
+/// Assigns the tracked elements to the entries that were read from them.
 fn bind(
     p: Node<'_, '_>,
     w: &str,
-    segments: &[Segment<'_, '_>],
+    scanned: &[Scanned<'_, '_>],
+    parts: &[ReviewPart],
     revisions: &[Revision],
 ) -> Result<HashMap<NodeId, RevisionId>> {
     let mut bound = HashMap::new();
-    let mut texts = revisions.iter().filter(|r| holds_text(r));
+    let (mut index, mut end, mut at) = (0, parts.first().map_or(0, |part| part.text.len()), 0);
+    for item in scanned {
+        while at >= end {
+            index += 1;
+            end += parts.get(index).ok_or(Error::Unrepresentable)?.text.len();
+        }
+        let part = &parts[index];
+        let change = part.changed.as_ref().map(|(mark, _)| mark.id);
+        for (node, id) in [
+            (item.inserted, id_of(&part.inserted)),
+            (item.removed, id_of(&part.removed)),
+            (item.changed, change),
+        ] {
+            match (node, id) {
+                (Some(node), Some(id)) => {
+                    bound.insert(node.id(), id);
+                }
+                (None, None) => {}
+                _ => return Err(Error::Unrepresentable),
+            }
+        }
+        at += item.text.len();
+    }
+    if at != parts.iter().map(|part| part.text.len()).sum::<usize>() {
+        return Err(Error::Unrepresentable);
+    }
     for node in p.descendants().filter(|n| changes::tracked(*n, w)) {
         let found = match changes::role(node, p, w).ok_or(Error::Unrepresentable)? {
-            Role::Range => continue,
-            Role::Runs => texts.next().filter(|r| r.bytes == span(node, segments)),
+            Role::Range | Role::Runs | Role::Format(_) => continue,
             Role::Paragraph => revisions
                 .iter()
                 .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. })),
             Role::Mark => revisions
                 .iter()
                 .find(|r| matches!(r.kind, RevisionKind::Formatting { mark: Some(_), .. })),
-            Role::Format(run) => {
-                let inside = changes::removed_place(run, w).map_err(|_| Error::Unrepresentable)?;
-                let (holder, bytes) = match inside {
-                    Some((around, bytes)) => {
-                        let holder = bound.get(&around.id()).ok_or(Error::Unrepresentable)?;
-                        (Some(*holder), bytes)
-                    }
-                    None => (None, span(run, segments)),
-                };
-                if bytes.is_empty() {
-                    continue;
-                }
-                let over = covers(revisions, holder);
-                let (cover, _) = cover_at(&over, bytes.start, bytes.end);
-                cover.map(|(change, _)| change)
-            }
         };
         bound.insert(node.id(), found.ok_or(Error::Unrepresentable)?.id);
-    }
-    if texts.next().is_some() {
-        return Err(Error::Unrepresentable);
     }
     Ok(bound)
 }
@@ -165,17 +160,6 @@ fn bind(
 impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
     fn push(&mut self, xml: &str) -> Result<()> {
         append(&mut self.out, xml, self.budget)
-    }
-
-    fn kept(&self, id: RevisionId) -> Option<usize> {
-        self.revisions.iter().position(|r| r.id == id)
-    }
-
-    fn old_revision(&self, id: RevisionId) -> Result<&Revision> {
-        self.old_revisions
-            .iter()
-            .find(|r| r.id == id)
-            .ok_or(Error::Unrepresentable)
     }
 
     fn close_run(&mut self) -> Result<()> {
@@ -187,51 +171,73 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
 
     fn close(&mut self) -> Result<()> {
         self.close_run()?;
-        match self.wrapper.take() {
-            Some((_, tail)) => self.push(&tail),
+        match self.around.take() {
+            Some(around) => self.push(&around.tail),
             None => Ok(()),
         }
     }
 
-    fn source_of(&self, id: RevisionId) -> Option<Node<'a, 'i>> {
-        let key = self.bound.iter().find(|(_, bound)| **bound == id)?.0;
-        self.p.document().get_node(*key)
-    }
-
     /// Opens the element of an insertion, or leaves the one that is open.
-    fn enter(&mut self, id: Option<RevisionId>) -> Result<()> {
-        if self.wrapper.as_ref().map(|(open, _)| *open) == id {
+    fn enter(&mut self, mark: Option<&ReviewMark>) -> Result<()> {
+        let Some(mark) = mark else {
+            return self.close_around();
+        };
+        // Text can be written before its insertion is reached. It takes that element already.
+        let mut elements = self.insertions.iter().filter(|(id, _)| *id == mark.id);
+        let node = self
+            .inside
+            .filter(|node| self.bound.get(&node.id()) == Some(&mark.id))
+            .or_else(|| {
+                let unused = elements.find(|(_, node)| !self.used.contains(&node.id()));
+                unused.map(|(_, node)| *node)
+            });
+        if let Some(open) = &self.around
+            && open.id == mark.id
+            && (self.inside.is_none() || node.is_none() || open.node == node)
+        {
             return Ok(());
         }
         self.close()?;
-        let Some(id) = id else { return Ok(()) };
-        let first = self.used.insert(id);
-        let item = &self.revisions[self.kept(id).ok_or(Error::Unrepresentable)?];
-        let (head, tail) = match self.source_of(id).filter(|_| first) {
+        let first = node.filter(|node| self.used.insert(node.id()));
+        let (head, tail) = match first {
             Some(node) => {
                 let (head, tail) = tags(node)?;
-                let mark = |mark: Option<Node<'a, 'i>>| {
-                    mark.filter(|n| is_range_mark(*n, self.w))
+                let beside = |n: Option<Node<'a, 'i>>| {
+                    n.filter(|n| mark.moved && is_range_mark(*n, self.w))
                         .map(raw)
                         .unwrap_or_default()
                 };
-                if matches!(item.kind, RevisionKind::MoveTo) {
-                    (
-                        [mark(node.prev_sibling_element()), head].concat(),
-                        [tail, mark(node.next_sibling_element())].concat(),
-                    )
-                } else {
-                    (head.to_owned(), tail.to_owned())
-                }
+                (
+                    [beside(node.prev_sibling_element()), head].concat(),
+                    [tail, beside(node.next_sibling_element())].concat(),
+                )
             }
-            None if !first && matches!(item.kind, RevisionKind::MoveTo) => {
-                return Err(Error::Unrepresentable);
-            }
-            None => self.batch.wrap(item, &self.ns)?,
+            None if mark.moved => return Err(Error::Unrepresentable),
+            None => self.batch.wrap(mark, false, &self.ns)?,
         };
         self.push(&head)?;
-        self.wrapper = Some((id, tail));
+        self.around = Some(Around {
+            id: mark.id,
+            node,
+            tail,
+        });
         Ok(())
+    }
+
+    fn close_around(&mut self) -> Result<()> {
+        if self.around.is_some() {
+            self.close()?;
+        }
+        Ok(())
+    }
+
+    /// The insertion that the next text stands in, for markup without text of its own.
+    fn enter_inside(&mut self) -> Result<()> {
+        let id = self.inside.and_then(|node| self.bound.get(&node.id()));
+        let id = id.copied();
+        let mut marks = self.parts.iter().filter_map(|part| part.inserted.as_ref());
+        let mark = id.and_then(|id| marks.find(|mark| mark.id == id).cloned());
+        self.enter(mark.as_ref())
     }
 
     fn open_run(&mut self, run: Node<'a, 'i>, properties: String) -> Result<()> {
@@ -315,35 +321,38 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         })
     }
 
-    /// The properties of a source run, changed from the format it had to the one that is wanted.
+    fn run_properties(&self, run: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+        changes::one(run, self.w, "rPr").map_err(|_| Error::Unrepresentable)
+    }
+
+    /// The properties of a source run for text that has this format and this change of format.
     fn properties(
         &mut self,
         run: Node<'a, 'i>,
-        format: &Format,
         target: &Format,
-        cover: Option<&(&Revision, Format)>,
+        change: Option<(&ReviewMark, &Format)>,
     ) -> Result<String> {
-        let pr = changes::one(run, self.w, "rPr").map_err(|_| Error::Unrepresentable)?;
-        let mark = pr.and_then(|pr| {
-            pr.children()
-                .find(|n| n.has_tag_name((self.w, "rPrChange")))
-        });
+        let pr = self.run_properties(run)?;
+        let mark = match pr {
+            Some(pr) => {
+                changes::one(pr, self.w, "rPrChange").map_err(|_| Error::Unrepresentable)?
+            }
+            None => None,
+        };
         let (id, decision) = mark.map(|n| self.fate(n)).unwrap_or_default();
-        let keep = mark.is_some()
-            && decision.is_none()
-            && (id.is_none() || id == cover.map(|(r, _)| r.id));
+        let keep = mark.is_some() && id.is_some() && id == change.map(|(mark, _)| mark.id);
         let rejected = decision == Some(ReviewDecision::Reject);
-        let prior = mark
-            .map(|n| changes::one(n, self.w, "rPr").map_err(|_| Error::Unrepresentable))
-            .transpose()?
-            .flatten();
-        let (base, known) = if rejected {
-            let prior = prior.ok_or(Error::Unrepresentable)?;
-            let known =
-                properties::read_format(prior, self.w).map_err(|_| Error::Unrepresentable)?;
-            (Some(prior), known)
-        } else {
-            (pr, format.clone())
+        let base = match mark.filter(|_| rejected) {
+            Some(mark) => Some(
+                changes::one(mark, self.w, "rPr")
+                    .map_err(|_| Error::Unrepresentable)?
+                    .ok_or(Error::Unrepresentable)?,
+            ),
+            None => pr,
+        };
+        let known = match base {
+            Some(pr) => properties::read_format(pr, self.w).map_err(|_| Error::Unrepresentable)?,
+            None => Format::default(),
         };
         let build = |target: &Format| -> Result<String> {
             let mut xml = if known == *target {
@@ -357,14 +366,11 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             Ok(xml)
         };
         let mut xml = build(target)?;
-        if let Some((revision, previous)) = cover
-            && Some(revision.id) != id
+        if let Some((mark, previous)) = change
+            && !keep
         {
-            if keep {
-                return Err(Error::Unrepresentable);
-            }
             let old = build(previous)?;
-            let prior = self.batch.prior(revision, &self.ns, inner(&old))?;
+            let prior = self.batch.prior(mark, &self.ns, inner(&old))?;
             let name = &self.prefix;
             xml = format!("<{name}rPr>{}{prior}</{name}rPr>", inner(&xml));
         }
@@ -380,94 +386,180 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             .replace(&format!("</{name}t>"), &format!("</{name}delText>"))
     }
 
-    fn piece(&mut self, piece: &Piece<'a, 'i>) -> Result<()> {
-        if piece.bytes.start != self.cursor {
+    /// Divides the next part so that its first text has one format, now and before.
+    fn even(&mut self, limit: usize) -> Result<ReviewPart> {
+        let part = self
+            .parts
+            .get_mut(self.next)
+            .ok_or(Error::Unrepresentable)?;
+        let mut len = format_at(&part.formats, 0, part.text.len().min(limit)).1;
+        if let Some((_, previous)) = &part.changed {
+            len = format_at(previous, 0, len).1;
+        }
+        if len == 0 {
             return Err(Error::Unrepresentable);
         }
-        let mut at = piece.bytes.start;
-        while at < piece.bytes.end {
-            self.flush(at)?;
-            let (target, mut end) = format_at(self.formats, at, piece.bytes.end);
-            let target = target.cloned().unwrap_or_default();
-            let (cover, covered) = cover_at(&self.covers, at, end);
-            end = covered;
-            let mut texts = self
-                .revisions
-                .iter()
-                .filter(|r| holds_text(r) && r.bytes.end > at && !r.bytes.is_empty());
-            let around = match texts.next() {
-                Some(next) if next.bytes.start <= at => {
-                    end = end.min(next.bytes.end);
-                    Some(next.id)
-                }
-                Some(next) => {
-                    end = end.min(next.bytes.start);
-                    None
-                }
-                None => None,
-            };
-            let value = self.text.get(at..end).ok_or(Error::Unrepresentable)?;
-            let properties = self.properties(piece.run, &piece.format, &target, cover.as_ref())?;
-            self.enter(around)?;
-            self.open_run(piece.run, properties)?;
-            match piece.node.filter(|_| (at..end) == piece.bytes) {
-                Some(node) => self.push(raw(node))?,
-                None => self.push(&content(&self.prefix, value)?)?,
-            }
-            at = end;
+        if len < part.text.len() {
+            let rest = part.split(len);
+            self.parts.insert(self.next + 1, rest);
         }
-        self.cursor = at;
+        self.next += 1;
+        Ok(self.parts[self.next - 1].clone())
+    }
+
+    /// Writes text of one part with the properties of a source run.
+    fn text(
+        &mut self,
+        run: Node<'a, 'i>,
+        part: &ReviewPart,
+        node: Option<Node<'a, 'i>>,
+    ) -> Result<()> {
+        let first =
+            |formats: &[TextFormat]| format_at(formats, 0, 1).0.cloned().unwrap_or_default();
+        let previous = part.changed.as_ref().map(|(mark, old)| (mark, first(old)));
+        let change = previous.as_ref().map(|(mark, format)| (*mark, format));
+        let properties = self.properties(run, &first(&part.formats), change)?;
+        self.open_run(run, properties)?;
+        if let Some(node) = node {
+            return self.push(raw(node));
+        }
+        let mut xml = content(&self.prefix, &part.text)?;
+        if part.removed.is_some() {
+            xml = self.deleted(xml);
+        }
+        self.push(&xml)
+    }
+
+    /// Writes `bytes` of the final text from one run. `node` holds exactly this text already.
+    fn piece(
+        &mut self,
+        bytes: &Range<usize>,
+        run: Node<'a, 'i>,
+        node: Option<Node<'a, 'i>>,
+    ) -> Result<()> {
+        if bytes.start != self.cursor {
+            return Err(Error::Unrepresentable);
+        }
+        while self.cursor < bytes.end {
+            self.removed(true)?;
+            let part = self.even(bytes.end - self.cursor)?;
+            self.enter(part.inserted.as_ref())?;
+            let node = node.filter(|_| part.text.len() == bytes.len());
+            self.text(run, &part, node)?;
+            self.cursor += part.text.len();
+            if self.source[self.seen..].starts_with(&part.text) {
+                self.seen += part.text.len();
+            }
+        }
         Ok(())
     }
 
-    /// Removed text that stands at this place and has not been written yet.
-    fn flush(&mut self, at: usize) -> Result<()> {
-        let revisions = self.revisions;
-        for revision in revisions.iter().filter(|r| r.bytes == (at..at)) {
-            let Some((text, formats)) = hidden(revision) else {
-                continue;
-            };
-            if !self.used.insert(revision.id) {
-                continue;
+    /// Writes the removed text that stands before the next kept text. Removals that keep their
+    /// elements wait for them unless `all` is set.
+    fn removed(&mut self, all: bool) -> Result<()> {
+        while let Some(part) = self.parts.get(self.next)
+            && let Some(id) = id_of(&part.removed)
+        {
+            match self.kept.contains_key(&id) {
+                true if all => self.keep_removal(id)?,
+                true => break,
+                false => self.write_removal(id)?,
             }
-            self.close()?;
-            if let Some(node) = self.source_of(revision.id) {
-                let range = if matches!(revision.kind, RevisionKind::MoveFrom { .. }) {
-                    let edge = |n: Option<Node<'a, 'i>>| {
-                        n.filter(|n| is_range_mark(*n, self.w))
-                            .ok_or(Error::Unrepresentable)
-                    };
-                    edge(node.prev_sibling_element())?.range().start
-                        ..edge(node.next_sibling_element())?.range().end
-                } else {
-                    node.range()
-                };
-                let xml = self.removed_markup(node, range)?;
-                self.push(&xml)?;
-                continue;
-            }
-            let (head, tail) = self.batch.wrap(revision, &self.ns)?;
-            self.push(&head)?;
-            for piece in self.origin(text)? {
-                let mut start = piece.bytes.start;
-                while start < piece.bytes.end {
-                    let (target, end) = format_at(formats, start, piece.bytes.end);
-                    let target = target.cloned().unwrap_or_default();
-                    let properties = self.properties(piece.run, &piece.format, &target, None)?;
-                    self.open_run(piece.run, properties)?;
-                    let value = text.get(start..end).ok_or(Error::Unrepresentable)?;
-                    let mut xml = content(&self.prefix, value)?;
-                    if matches!(revision.kind, RevisionKind::Deletion { .. }) {
-                        xml = self.deleted(xml);
-                    }
-                    self.push(&xml)?;
-                    start = end;
-                }
-            }
-            self.close_run()?;
-            self.push(&tail)?;
         }
         Ok(())
+    }
+
+    /// A removal whose elements stay as they are, apart from decided changes of format.
+    fn keep_removal(&mut self, id: RevisionId) -> Result<()> {
+        for node in self.kept.get(&id).cloned().unwrap_or_default() {
+            let runs = node.children().filter(|n| n.has_tag_name((self.w, "r")));
+            let texts = runs.map(|run| changes::run_text(run).map_err(|_| Error::Unrepresentable));
+            let mut len = texts.collect::<Result<String>>()?.len();
+            let part = self.parts.get(self.next).ok_or(Error::Unrepresentable)?;
+            let inserted = part.inserted.clone();
+            self.seen += len;
+            while len > 0 {
+                let part = self.parts.get(self.next).ok_or(Error::Unrepresentable)?;
+                len = len
+                    .checked_sub(part.text.len())
+                    .ok_or(Error::Unrepresentable)?;
+                self.next += 1;
+            }
+            self.close_run()?;
+            self.enter(inserted.as_ref())?;
+            let moved = node.has_tag_name((self.w, "moveFrom"));
+            let edge = |n: Option<Node<'a, 'i>>| {
+                n.filter(|n| is_range_mark(*n, self.w))
+                    .ok_or(Error::Unrepresentable)
+            };
+            let range = if moved {
+                edge(node.prev_sibling_element())?.range().start
+                    ..edge(node.next_sibling_element())?.range().end
+            } else {
+                node.range()
+            };
+            let xml = self.removed_markup(node, range)?;
+            self.push(&xml)?;
+        }
+        Ok(())
+    }
+
+    /// New elements for removed text. It can lie partly in insertions.
+    fn write_removal(&mut self, id: RevisionId) -> Result<()> {
+        let mut open: Option<(Option<RevisionId>, String)> = None;
+        while let Some(part) = self.parts.get(self.next)
+            && id_of(&part.removed) == Some(id)
+        {
+            let (run, len) = self.origin()?;
+            let part = self.even(len)?;
+            let mark = part.removed.as_ref().ok_or(Error::Unrepresentable)?;
+            if mark.moved {
+                return Err(Error::Unrepresentable);
+            }
+            let inserted = id_of(&part.inserted);
+            if open.as_ref().is_none_or(|(known, _)| *known != inserted) {
+                self.close_run()?;
+                if let Some((_, tail)) = open.take() {
+                    self.push(&tail)?;
+                }
+                self.enter(part.inserted.as_ref())?;
+                let (head, tail) = self.batch.wrap(mark, true, &self.ns)?;
+                self.push(&head)?;
+                open = Some((inserted, tail));
+            }
+            self.text(run, &part, None)?;
+        }
+        self.close_run()?;
+        match open {
+            Some((_, tail)) => self.push(&tail),
+            None => Ok(()),
+        }
+    }
+
+    /// The source run of the next removed text, and how much of the text comes from it.
+    /// Text that was typed and removed again follows its neighbour.
+    fn origin(&mut self) -> Result<(Node<'a, 'i>, usize)> {
+        // The whole removal is looked up, because a few letters alone could be found too early.
+        let id = id_of(&self.parts[self.next].removed);
+        let rest: String = self.parts[self.next..]
+            .iter()
+            .take_while(|part| id_of(&part.removed) == id)
+            .map(|part| part.text.as_str())
+            .collect();
+        let ahead = &self.source[self.seen..];
+        let own = self.parts[self.next].text.as_str();
+        let found = ahead.find(&rest).or_else(|| ahead.find(own));
+        let at = self.seen + found.unwrap_or(0);
+        let index = self.runs.partition_point(|(bytes, _)| bytes.end <= at);
+        let near = self.runs.get(index).or(self.runs.last());
+        let (bytes, run) = near.ok_or(Error::Unrepresentable)?;
+        let (bytes, run) = (bytes.clone(), *run);
+        if found.is_none() {
+            return Ok((run, own.len()));
+        }
+        let len = own.len().min(bytes.end - at);
+        self.seen = at + len;
+        Ok((run, len))
     }
 
     /// Text that stays removed, with the decided changes of its format.
@@ -493,45 +585,11 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         .concat())
     }
 
-    /// The source runs of removed text. Text that was typed and removed again follows its neighbour.
-    fn origin(&self, text: &str) -> Result<Vec<Piece<'a, 'i>>> {
-        let near = *self.segments.get(self.near).ok_or(Error::Unrepresentable)?;
-        let target = self.targets[self.near].clone();
-        let start = near.bytes.start;
-        let changed = text_change(&self.old[near.bytes.clone()], &self.text[target]).0;
-        let found = if self.old[start + changed.start..].starts_with(text) {
-            Some(start + changed.start)
-        } else {
-            self.old[start..].find(text).map(|n| start + n)
-        };
-        let piece = |segment: &Segment<'a, 'i>, bytes| -> Result<Piece<'a, 'i>> {
-            Ok(Piece {
-                bytes,
-                run: segment.node.parent_element().ok_or(Error::InvalidXml)?,
-                format: format_of(self.old_formats, segment.bytes.start),
-                node: None,
-            })
-        };
-        let Some(found) = found else {
-            return Ok(vec![piece(near, 0..text.len())?]);
-        };
-        let end = found + text.len();
-        self.segments
-            .iter()
-            .filter(|s| s.bytes.start < end && s.bytes.end > found)
-            .map(|s| {
-                let bytes = s.bytes.start.max(found) - found..s.bytes.end.min(end) - found;
-                piece(s, bytes)
-            })
-            .collect()
-    }
-
     fn segment(&mut self, index: usize) -> Result<()> {
         let segment = self.segments[index];
         let target = self.targets[index].clone();
         let run = segment.node.parent_element().ok_or(Error::InvalidXml)?;
         let same = self.old[segment.bytes.clone()] == self.text[target.clone()];
-        self.near = index;
         let style = style_at(self.old_styles, segment.bytes.start, usize::MAX).0;
         let mut at = target.start;
         while at < target.end {
@@ -541,66 +599,48 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             }
             at = end;
         }
-        self.piece(&Piece {
-            bytes: target.clone(),
-            run,
-            format: format_of(self.old_formats, segment.bytes.start),
-            node: same.then_some(segment.node),
-        })?;
-        if same { Ok(()) } else { self.flush(target.end) }
+        self.piece(&target, run, same.then_some(segment.node))?;
+        if same { Ok(()) } else { self.removed(false) }
     }
 
-    /// Removed text of the source: still removed, gone for good or back in the paragraph.
-    fn removed(&mut self, node: Node<'a, 'i>, id: RevisionId) -> Result<()> {
-        if let Some(index) = self.kept(id) {
-            if !self.used.contains(&id) {
-                if self.revisions[index].bytes.start != self.cursor {
-                    return Err(Error::Unrepresentable);
-                }
-                self.flush(self.cursor)?;
-            }
+    /// An element with removed text: still removed, gone for good or back in the paragraph.
+    fn removal(&mut self, node: Node<'a, 'i>, id: RevisionId) -> Result<()> {
+        if self.parts[self.next..]
+            .iter()
+            .any(|part| id_of(&part.removed) == Some(id))
+        {
+            return self.removed(true);
+        }
+        // Text that was inserted and removed again goes away with a rejected insertion.
+        let around = self.inside.and_then(|node| self.bound.get(&node.id()));
+        if around.is_some_and(|id| self.decided.get(id) == Some(&ReviewDecision::Reject)) {
             return Ok(());
         }
-        let Some(range) = self.restored.remove(&id) else {
+        let Some(range) = self.restored.get(&id).cloned() else {
             return Ok(());
         };
-        let formats = match hidden(self.old_revision(id)?) {
-            Some((_, formats)) => formats.to_vec(),
-            None => return Err(Error::Unrepresentable),
-        };
-        let (w, mut offset) = (self.w, 0);
+        let (w, mut start) = (self.w, range.start);
         for run in node.children().filter(|n| n.has_tag_name((w, "r"))) {
             let text = changes::run_text(run).map_err(|_| Error::Unrepresentable)?;
-            let start = range.start + offset;
-            self.piece(&Piece {
-                bytes: start..start + text.len(),
-                run,
-                format: format_of(&formats, offset),
-                node: None,
-            })?;
-            offset += text.len();
+            self.piece(&(start..start + text.len()), run, None)?;
+            start += text.len();
         }
-        if self.cursor != range.end {
-            return Err(Error::Unrepresentable);
-        }
+        // One removal can have several elements.
+        self.restored.insert(id, start..range.end);
         Ok(())
     }
 
-    fn run(&mut self, run: Node<'a, 'i>, inside: Option<RevisionId>) -> Result<()> {
-        let gone = inside.is_some_and(|id| self.decided.get(&id) == Some(&ReviewDecision::Reject));
-        let inside = inside.filter(|id| self.kept(*id).is_some());
-        let first = run
-            .children()
-            .find_map(|n| self.index.get(&n.id()))
-            .copied();
-        let Some(first) = first else {
+    fn run(&mut self, run: Node<'a, 'i>) -> Result<()> {
+        let id = self.inside.and_then(|node| self.bound.get(&node.id()));
+        let gone = id.is_some_and(|id| self.decided.get(id) == Some(&ReviewDecision::Reject));
+        if !run.children().any(|n| self.index.contains_key(&n.id())) {
             if gone && !run.children().any(|n| comments::mark(n, self.w)) {
                 return Ok(());
             }
-            self.enter(inside)?;
+            self.enter_inside()?;
             self.close_run()?;
             return self.push(raw(run));
-        };
+        }
         for node in run.children() {
             if let Some(&index) = self.index.get(&node.id()) {
                 self.segment(index)?;
@@ -619,21 +659,18 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             return Ok(());
         }
         // All text of this run went away, but not what stands beside it.
-        let start = self.segments[first].bytes.start;
-        let format = format_of(self.old_formats, start);
-        let old = covers(self.old_revisions, None);
-        let cover = cover_at(&old, start, start + 1)
-            .0
-            .filter(|(change, _)| self.kept(change.id).is_some());
-        let properties = self.properties(run, &format, &format, cover.as_ref())?;
-        self.enter(inside)?;
+        let properties = match self.run_properties(run)? {
+            Some(pr) => self.settled(pr)?,
+            None => String::new(),
+        };
+        self.enter_inside()?;
         self.open_run(run, properties)
     }
 
-    fn walk(&mut self, parent: Node<'a, 'i>, inside: Option<RevisionId>) -> Result<()> {
+    fn walk(&mut self, parent: Node<'a, 'i>) -> Result<()> {
         for node in parent.children() {
             if node.has_tag_name((self.w, "r")) {
-                self.run(node, inside)?;
+                self.run(node)?;
                 continue;
             }
             if node.has_tag_name((self.w, "pPr")) && parent == self.p {
@@ -642,10 +679,12 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 continue;
             }
             if let Some(&id) = self.bound.get(&node.id()) {
-                if hidden(self.old_revision(id)?).is_some() {
-                    self.removed(node, id)?;
+                if node.has_tag_name((self.w, "del")) || node.has_tag_name((self.w, "moveFrom")) {
+                    self.removal(node, id)?;
                 } else {
-                    self.walk(node, Some(id))?;
+                    let outer = self.inside.replace(node);
+                    self.walk(node)?;
+                    self.inside = outer;
                 }
                 continue;
             }
@@ -659,12 +698,12 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 let (head, tail) = tags(node)?;
                 self.close()?;
                 self.push(head)?;
-                self.walk(node, inside)?;
+                self.walk(node)?;
                 self.close()?;
                 self.push(tail)?;
                 continue;
             }
-            self.enter(inside.filter(|id| self.kept(*id).is_some()))?;
+            self.enter_inside()?;
             self.close_run()?;
             self.push(raw(node))?;
         }
@@ -707,8 +746,9 @@ fn restore(
         };
         let Some(mut at) = found else { continue };
         for (id, _, value) in items {
-            restored.insert(id, at..at + value.len());
+            let range = restored.entry(id).or_insert(at..at);
             at += value.len();
+            range.end = at;
         }
     }
     restored
@@ -734,6 +774,38 @@ fn targets(
     }
 }
 
+/// Removals that are the same as in the source, apart from decisions about other changes on them.
+fn unchanged(
+    before: &[ReviewPart],
+    after: &[ReviewPart],
+    decided: &BTreeMap<RevisionId, ReviewDecision>,
+    elements: BTreeMap<RevisionId, Vec<Node<'_, '_>>>,
+) -> BTreeSet<RevisionId> {
+    let of = |parts: &[ReviewPart], id| -> (String, Vec<TextFormat>, BTreeSet<RevisionId>) {
+        let (mut text, mut formats) = (String::new(), Vec::new());
+        let mut changes = BTreeSet::new();
+        for part in parts.iter().filter(|p| id_of(&p.removed) == Some(id)) {
+            let at = text.len();
+            formats.extend(part.formats.iter().map(|run| TextFormat {
+                bytes: at + run.bytes.start..at + run.bytes.end,
+                format: run.format.clone(),
+            }));
+            changes.extend(part.changed.iter().map(|(mark, _)| mark.id));
+            text.push_str(&part.text);
+        }
+        (text, formats, changes)
+    };
+    elements
+        .into_keys()
+        .filter(|&id| {
+            let (old, new) = (of(before, id), of(after, id));
+            let gone = old.2.difference(&new.2).all(|id| decided.contains_key(id));
+            let settled = old.2.iter().any(|id| decided.contains_key(id));
+            old.0 == new.0 && new.2.is_subset(&old.2) && gone && (old.1 == new.1 || settled)
+        })
+        .collect()
+}
+
 /// The new content of a paragraph whose tracked changes, text or formats differ from the source.
 pub(super) fn paragraph<'a, 'i>(
     p: Node<'a, 'i>,
@@ -748,37 +820,56 @@ pub(super) fn paragraph<'a, 'i>(
         return Err(Error::Unrepresentable);
     }
     let (old, text) = (model_text(before, id)?, model_text(after, id)?);
-    let old_revisions = before.revisions(id)?;
-    let revisions = after.revisions(id)?;
-    let bound = bind(p, w, parsed, old_revisions)?;
+    let unsupported = |error| match error {
+        Error::Unsupported => Error::Unrepresentable,
+        other => other,
+    };
+    let scanned = changes::scan(p, w, parsed, old, budget).map_err(unsupported)?;
+    let earlier = review_parts(old, before.text_formats(id)?, before.revisions(id)?);
+    let parts = review_parts(text, after.text_formats(id)?, after.revisions(id)?);
+    let bound = bind(p, w, &scanned, &earlier, before.revisions(id)?)?;
+    let decided: BTreeMap<_, _> = after.decided_revisions(id)?.iter().copied().collect();
     let segments: Vec<_> = parsed.iter().filter(|s| !s.bytes.is_empty()).collect();
     let mut targets = targets(&segments, after.text_edits(id), text.len())?;
-    let decided: BTreeMap<_, _> = after.decided_revisions(id)?.iter().copied().collect();
-    let mut gaps = BTreeMap::<usize, Vec<_>>::new();
-    for (key, change) in &bound {
-        let open = revisions.iter().any(|r| r.id == *change);
-        if open
-            || !old_revisions
-                .iter()
-                .any(|r| r.id == *change && holds_text(r))
-        {
-            continue;
+    let (mut source, mut runs) = (String::new(), Vec::new());
+    let mut elements = BTreeMap::<RevisionId, Vec<Node<'a, 'i>>>::new();
+    let mut insertions: Vec<(RevisionId, Node<'a, 'i>)> = Vec::new();
+    // Text of rejected removals, by the text before which it stood.
+    let mut gaps = BTreeMap::<usize, Vec<(RevisionId, usize, &str)>>::new();
+    for item in &scanned {
+        let start = source.len();
+        source.push_str(&item.text);
+        runs.push((start..source.len(), item.run));
+        if let Some(node) = item.inserted {
+            let id = *bound.get(&node.id()).ok_or(Error::Unrepresentable)?;
+            if insertions.last() != Some(&(id, node)) {
+                insertions.push((id, node));
+            }
         }
-        let decision = decided.get(change).ok_or(Error::Unrepresentable)?;
-        let revision = old_revisions.iter().find(|r| r.id == *change);
-        if *decision == ReviewDecision::Reject
-            && let Some((value, _)) = revision.and_then(hidden)
-            && let Some(node) = p.document().get_node(*key)
-        {
-            let at = node.range().start;
+        let Some(node) = item.removed else { continue };
+        let change = *bound.get(&node.id()).ok_or(Error::Unrepresentable)?;
+        let nodes = elements.entry(change).or_default();
+        if nodes.last() != Some(&node) {
+            nodes.push(node);
+        }
+        let kept = parts
+            .iter()
+            .any(|part| id_of(&part.removed) == Some(change));
+        if !kept && decided.get(&change) == Some(&ReviewDecision::Reject) {
+            let rejected = item.inserted.and_then(|node| bound.get(&node.id()));
+            if rejected.is_some_and(|id| decided.get(id) == Some(&ReviewDecision::Reject)) {
+                continue;
+            }
+            let at = item.run.range().start;
             let gap = segments.partition_point(|s| s.node.range().start < at);
-            gaps.entry(gap).or_default().push((*change, at, value));
+            gaps.entry(gap)
+                .or_default()
+                .push((change, at, item.text.as_str()));
         }
-    }
-    for items in gaps.values_mut() {
-        items.sort_unstable_by_key(|(_, at, _)| *at);
     }
     let restored = restore(&segments, &mut targets, old, text, gaps);
+    let kept = unchanged(&earlier, &parts, &decided, elements.clone());
+    elements.retain(|id, _| kept.contains(id));
     let index = segments
         .iter()
         .enumerate()
@@ -790,38 +881,36 @@ pub(super) fn paragraph<'a, 'i>(
         prefix: prefix(p, w)?,
         ns: declaration(p, w),
         old,
-        old_formats: before.text_formats(id)?,
-        old_revisions,
-        old_styles: &before.paragraph_properties(id)?.characters,
         text,
-        formats: after.text_formats(id)?,
-        revisions,
-        covers: covers(revisions, None),
+        old_styles: &before.paragraph_properties(id)?.characters,
         styles: &after.paragraph_properties(id)?.characters,
+        parts,
+        next: 0,
         decided,
         segments,
         targets,
         index,
+        runs,
+        source,
+        seen: 0,
         bound,
+        insertions,
+        kept: elements,
         restored,
-        used: BTreeSet::new(),
+        used: HashSet::new(),
         batch,
         budget,
         out: String::new(),
         cursor: 0,
-        near: 0,
-        wrapper: None,
+        around: None,
+        inside: None,
         open: None,
         waiting: None,
     };
-    weaver.walk(p, None)?;
-    weaver.flush(text.len())?;
+    weaver.walk(p)?;
+    weaver.removed(true)?;
     weaver.close()?;
-    if weaver.cursor != text.len()
-        || revisions
-            .iter()
-            .any(|r| hidden(r).is_some() && !weaver.used.contains(&r.id))
-    {
+    if weaver.cursor != text.len() || weaver.next != weaver.parts.len() {
         return Err(Error::Unrepresentable);
     }
     Ok(weaver.out)

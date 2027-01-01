@@ -47,6 +47,7 @@ impl Pager<'_> {
             rects: Shared::default(),
             images: Shared::default(),
             equations: Shared::default(),
+            unfinished: Shared::default(),
             unread: Shared::default(),
             marker_printer_fallbacks: Shared::default(),
         });
@@ -197,7 +198,7 @@ impl Pager<'_> {
         if names.is_empty() {
             return Ok(values);
         }
-        for &id in self.model.order() {
+        for id in self.model.walk() {
             let Object::Paragraph(_) = self.model.object(id)? else {
                 continue;
             };

@@ -31,7 +31,13 @@ pub fn on_engine(bytes: &[u8]) -> Result<String, FileError> {
 fn text_of(snapshot: &Snapshot, keep: impl Fn(eoc::model::ObjectId) -> bool) -> Vec<String> {
     let model = snapshot.model();
     let mut out = Vec::new();
-    for &id in model.order().iter().filter(|&&id| keep(id)) {
+    let top = |mut id| {
+        while let Some(cell) = model.cell_of(id) {
+            id = cell.table;
+        }
+        id
+    };
+    for id in model.walk().filter(|&id| keep(top(id))) {
         match model.object(id).unwrap() {
             Object::Paragraph(text) => out.push(text.clone()),
             Object::Drawing(drawing) => {

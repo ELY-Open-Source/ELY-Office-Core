@@ -240,6 +240,21 @@ impl Worker {
         Ok(self.child.try_wait()?.is_some())
     }
 
+    /// Whether the process is gone, asked after a call that may have `failed` because of that.
+    ///
+    /// A process that is being ended refuses files and closes its link before it counts as ended.
+    /// An answer proves that it lives. Without one `fetch` ends it and waits for its end.
+    pub(super) fn lost(&mut self, failed: bool) -> Result<bool, Error> {
+        if failed && self.alive && !self.exited()? {
+            let mut question = Frame::new(Op::Outcome, 0, self.generation);
+            question.payload = Body::default().u64(0).finish();
+            if let Err(refusal) = self.read(question, Bulk::None) {
+                eprintln!("stage=ask_worker error={:?}", refusal.error);
+            }
+        }
+        self.exited()
+    }
+
     pub fn handshake(&self) -> Handshake {
         self.handshake
     }
@@ -1097,7 +1112,13 @@ impl Worker {
         self.alive = false;
         let exited = self.child.try_wait()?;
         if exited.is_none() {
-            self.child.kill()?;
+            match self.child.kill() {
+                // Windows refuses this while the process is being ended already.
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    eprintln!("stage=end_worker os={:?}", error.raw_os_error());
+                }
+                result => result?,
+            }
             self.child.wait()?;
         }
         self.link.close()?;

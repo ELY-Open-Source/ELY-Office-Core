@@ -2,7 +2,6 @@
 use eoc_model::{AnchorAlign, FloatingTable, HorizontalOrigin, PreferredWidth, VerticalOrigin};
 use roxmltree::Node;
 
-use super::properties::{attributes, container, leaf};
 use crate::word::sections::{measure, one};
 use crate::{Conformance, Error, Result, xml};
 
@@ -25,20 +24,17 @@ fn percentage(raw: &str) -> Result<PreferredWidth> {
         return Err(Error::InvalidPackage);
     }
     let digits = digits.trim_end_matches('0');
-    if digits.len() > 6 {
-        return Err(Error::Unsupported);
-    }
     let mut value = u64::from(whole.parse::<u32>().map_err(|_| Error::InvalidPackage)?);
     for d in digits.bytes().chain(std::iter::repeat(b'0')).take(6) {
         value = value * 10 + u64::from(d - b'0');
     }
     if value.is_multiple_of(20_000) {
         Ok(PreferredWidth::Percent(
-            u32::try_from(value / 20_000).map_err(|_| Error::Unsupported)?,
+            u32::try_from(value / 20_000).map_err(|_| Error::InvalidPackage)?,
         ))
     } else {
         Ok(PreferredWidth::MillionthsOfPercent(
-            u32::try_from(value).map_err(|_| Error::Unsupported)?,
+            u32::try_from(value).map_err(|_| Error::InvalidPackage)?,
         ))
     }
 }
@@ -59,9 +55,7 @@ fn preferred(node: Node<'_, '_>, w: &str) -> Result<PreferredWidth> {
 }
 
 pub(super) fn width(pr: Node<'_, '_>, w: &str, key: &str) -> Result<Option<PreferredWidth>> {
-    leaf(pr, w, key, &["type", "w"])?
-        .map(|node| preferred(node, w))
-        .transpose()
+    one(pr, w, key)?.map(|node| preferred(node, w)).transpose()
 }
 
 pub(super) fn margins(
@@ -74,7 +68,6 @@ pub(super) fn margins(
     let Some(node) = one(pr, w, key)? else {
         return Ok(());
     };
-    container(node, w, &["top", "start", "left", "bottom", "end", "right"])?;
     let mut seen = [false; 4];
     for side in xml::children(node).filter(Node::is_element) {
         let index = match side.tag_name().name() {
@@ -84,12 +77,11 @@ pub(super) fn margins(
             "start" => 3,
             "right" if class == Conformance::Transitional => 1,
             "left" if class == Conformance::Transitional => 3,
-            _ => return Err(Error::Unsupported),
+            _ => continue,
         };
         if std::mem::replace(&mut seen[index], true) {
             return Err(Error::InvalidPackage);
         }
-        attributes(side, w, &["type", "w"])?;
         match preferred(side, w)? {
             PreferredWidth::Twips(n) => output[index] = Some(n),
             PreferredWidth::Nil => output[index] = Some(0),
@@ -119,7 +111,7 @@ fn alignment(raw: Option<&str>, horizontal: bool) -> Result<Option<AnchorAlign>>
         Some("right" | "end") if horizontal => Some(AnchorAlign::End),
         Some("top") if !horizontal => Some(AnchorAlign::Start),
         Some("bottom") if !horizontal => Some(AnchorAlign::End),
-        Some("inline") if !horizontal => return Err(Error::Unsupported),
+        Some("inline") if !horizontal => None,
         Some(_) => return Err(Error::InvalidPackage),
     })
 }
@@ -132,25 +124,8 @@ const DISTANCES: [&str; 4] = [
 ];
 
 pub(super) fn floating(pr: Node<'_, '_>, w: &str) -> Result<Option<FloatingTable>> {
-    let overlap = leaf(pr, w, "tblOverlap", &["val"])?;
-    let Some(node) = leaf(
-        pr,
-        w,
-        "tblpPr",
-        &[
-            "topFromText",
-            "rightFromText",
-            "bottomFromText",
-            "leftFromText",
-            "horzAnchor",
-            "vertAnchor",
-            "tblpXSpec",
-            "tblpYSpec",
-            "tblpX",
-            "tblpY",
-        ],
-    )?
-    else {
+    let overlap = one(pr, w, "tblOverlap")?;
+    let Some(node) = one(pr, w, "tblpPr")? else {
         return Ok(None);
     };
     if node.attributes().len() == 0 {
@@ -173,10 +148,8 @@ pub(super) fn floating(pr: Node<'_, '_>, w: &str) -> Result<Option<FloatingTable
     let align_y = alignment(attr("tblpYSpec"), false)?;
     let offset = |name| -> Result<i32> {
         let value = measure(attr(name), 0i32)?;
-        if !(0..=32767).contains(&value) {
-            return Err(Error::Unsupported);
-        }
-        Ok(value)
+        // Word limits tables to 22 inches from their reference.
+        Ok(value.clamp(-31680, 31680))
     };
     let x = offset("tblpX")?;
     let y = offset("tblpY")?;
@@ -192,7 +165,7 @@ pub(super) fn floating(pr: Node<'_, '_>, w: &str) -> Result<Option<FloatingTable
     }
     let mut distances = [0; 4];
     for (field, key) in distances.iter_mut().zip(DISTANCES) {
-        *field = offset(key)? as u32;
+        *field = offset(key)?.max(0) as u32;
     }
     let allow_overlap = match overlap {
         None => true,
@@ -202,12 +175,10 @@ pub(super) fn floating(pr: Node<'_, '_>, w: &str) -> Result<Option<FloatingTable
             _ => return Err(Error::InvalidPackage),
         },
     };
-    let actual = |value: i32, align: Option<AnchorAlign>| {
-        if align.is_some() {
-            0
-        } else {
-            (value - 1).max(0)
-        }
+    let actual = |value: i32, align: Option<AnchorAlign>| match (align, value) {
+        (Some(_), _) => 0,
+        (None, 1..) => value - 1,
+        (None, _) => value,
     };
     Ok(Some(FloatingTable {
         horizontal,

@@ -13,11 +13,28 @@ const STYLE: &str = r#"<d:style d:type="table" d:styleId="T0"><d:name d:val="T0"
     </d:style>"#;
 const POSITION: &str = r#"<d:tblpPr d:horzAnchor="margin" d:vertAnchor="text" d:tblpX="721" d:tblpY="1" d:topFromText="5" d:rightFromText="6" d:bottomFromText="7" d:leftFromText="8"/>"#;
 
-fn grid(snapshot: &Snapshot, index: usize) -> Result<&Grid> {
-    match snapshot.model().object(snapshot.model().order()[index])? {
-        Object::Table(grid) => Ok(grid),
-        _ => Err(Error::InvalidPackage),
+/// The table with the text of its cells in one piece.
+fn grid(snapshot: &Snapshot, index: usize) -> Result<Grid> {
+    let model = snapshot.model();
+    Ok(model.plain_table(model.order()[index])?)
+}
+
+/// Changes the layout of a table of the document and the same plain table.
+fn relayout(
+    tx: &mut eoc_model::Transaction<'_>,
+    id: eoc_model::ObjectId,
+    plain: &mut Grid,
+    change: impl Fn(&mut TableLayout),
+) -> std::result::Result<(), eoc_model::ModelError> {
+    let Object::Table(mut real) = tx.model().object(id)?.clone() else {
+        return Err(eoc_model::ModelError::InvalidLocation);
+    };
+    for table in [&mut real, plain] {
+        let mut layout = table.document_layout().cloned().unwrap_or_default();
+        change(&mut layout);
+        table.set_document_layout(layout)?;
     }
+    tx.replace(id, Object::Table(real))
 }
 
 fn create(format: FileFormat, grid: Grid) -> Result<Vec<u8>> {
@@ -52,8 +69,8 @@ fn source_grid_preferred_widths_and_inherited_margins_remain_independent() -> Re
         let (package, doc) = Package::open(&input)?;
         let initial = doc.snapshot()?;
         let id = initial.model().order()[0];
-        let mut table = grid(&initial, 0)?.clone();
-        let mut layout = table.document_layout().unwrap().clone();
+        let mut table = grid(&initial, 0)?;
+        let layout = table.document_layout().unwrap().clone();
         assert_eq!(layout.widths, [1440, 0, 2160]);
         assert_eq!(layout.preferred_width, Some(Percent(3750)));
         assert_eq!(layout.margins, [Some(20), Some(108), None, Some(0)]);
@@ -78,8 +95,13 @@ fn source_grid_preferred_widths_and_inherited_margins_remain_independent() -> Re
         let mut cell = table.cell(0, 0).unwrap().clone();
         cell.text = "形式".into();
         table.set(0, 0, cell)?;
+        let line = initial.model().story(eoc_model::CellAddress {
+            table: id,
+            row: 0,
+            column: 0,
+        })?[0];
         let edited = doc.edit(initial.version(), |tx| {
-            tx.replace(id, Object::Table(table.clone()))
+            tx.replace(line, Object::Paragraph("形式".into()))
         })?;
         let first = package.encode(&edited)?;
         assert_eq!(
@@ -88,18 +110,18 @@ fn source_grid_preferred_widths_and_inherited_margins_remain_independent() -> Re
         );
         assert_eq!(part(&first, STYLES)?, part(&input, STYLES)?);
         let (_, copy) = Package::open(&first)?;
-        assert_eq!(grid(&copy.snapshot()?, 0)?, &table);
-        layout.margins[2] = Some(80);
-        layout.preferred_width = Some(Twips(6120));
-        layout.widths[1] = 1080;
-        layout.fixed = true;
-        layout.floating.as_mut().unwrap().allow_overlap = true;
-        let cell = layout.cells.get_mut(&(0, 0)).unwrap();
-        cell.preferred_width = Some(Percent(2500));
-        cell.margins[0] = Some(90);
-        table.set_document_layout(layout)?;
+        assert_eq!(grid(&copy.snapshot()?, 0)?, table);
         let changed = doc.edit(edited.version(), |tx| {
-            tx.replace(id, Object::Table(table.clone()))
+            relayout(tx, id, &mut table, |layout| {
+                layout.margins[2] = Some(80);
+                layout.preferred_width = Some(Twips(6120));
+                layout.widths[1] = 1080;
+                layout.fixed = true;
+                layout.floating.as_mut().unwrap().allow_overlap = true;
+                let cell = layout.cells.get_mut(&(0, 0)).unwrap();
+                cell.preferred_width = Some(Percent(2500));
+                cell.margins[0] = Some(90);
+            })
         })?;
         let second = package.encode(&changed)?;
         let xml = part(&second, MAIN)?;
@@ -114,7 +136,7 @@ fn source_grid_preferred_widths_and_inherited_margins_remain_independent() -> Re
         }
         assert_eq!(part(&second, STYLES)?, part(&input, STYLES)?);
         let (_, copy) = Package::open(&second)?;
-        assert_eq!(grid(&copy.snapshot()?, 0)?, &table);
+        assert_eq!(grid(&copy.snapshot()?, 0)?, table);
         let undo = doc.undo(changed.version())?;
         assert_eq!(part(&package.encode(&undo)?, MAIN)?, part(&first, MAIN)?);
         let redo = doc.redo(undo.version())?;
@@ -188,27 +210,26 @@ fn newly_written_tables_use_the_target_percentage_syntax_and_actual_zero_offsets
         assert!(xml.contains(r#"w:tblpX="1" w:tblpY="1""#));
         let (package, doc) = Package::open(&input)?;
         let first = doc.snapshot()?;
-        assert_eq!(grid(&first, 1)?, &table);
+        assert_eq!(grid(&first, 1)?, table);
         let layout = table.document_layout().unwrap();
         assert!(layout.widths.is_empty());
         assert_eq!(layout.word_cell_margins(0, 0), [20, 0, 30, 115]);
         assert_eq!(layout.cell_margins(0, 0), [20, 0, 30, 0]);
         let mut after = table.clone();
-        let mut layout = layout.clone();
-        layout.floating = Some(FloatingTable {
-            horizontal: HorizontalOrigin::Page,
-            vertical: VerticalOrigin::Page,
-            align_x: Some(AnchorAlign::Outside),
-            align_y: Some(AnchorAlign::End),
-            allow_overlap: false,
-            distances: [10, 20, 30, 40],
-            ..Default::default()
-        });
-        layout.preferred_width = None;
-        after.set_document_layout(layout)?;
         let id = first.model().order()[1];
         let positioned = doc.edit(first.version(), |tx| {
-            tx.replace(id, Object::Table(after.clone()))
+            relayout(tx, id, &mut after, |layout| {
+                layout.floating = Some(FloatingTable {
+                    horizontal: HorizontalOrigin::Page,
+                    vertical: VerticalOrigin::Page,
+                    align_x: Some(AnchorAlign::Outside),
+                    align_y: Some(AnchorAlign::End),
+                    allow_overlap: false,
+                    distances: [10, 20, 30, 40],
+                    ..Default::default()
+                });
+                layout.preferred_width = None;
+            })
         })?;
         let bytes = package.encode(&positioned)?;
         let xml = part(&bytes, "word/document.xml")?;
@@ -216,19 +237,16 @@ fn newly_written_tables_use_the_target_percentage_syntax_and_actual_zero_offsets
         assert!(!xml.contains("tblpX="));
         let (package, copy) = Package::open(&bytes)?;
         let snapshot = copy.snapshot()?;
-        assert_eq!(grid(&snapshot, 1)?, &after);
-        let mut layout = after.document_layout().unwrap().clone();
-        layout.floating = None;
-        after.set_document_layout(layout)?;
+        assert_eq!(grid(&snapshot, 1)?, after);
         let id = snapshot.model().order()[1];
         let inline = copy.edit(snapshot.version(), |tx| {
-            tx.replace(id, Object::Table(after.clone()))
+            relayout(tx, id, &mut after, |layout| layout.floating = None)
         })?;
         let bytes = package.encode(&inline)?;
         let xml = part(&bytes, "word/document.xml")?;
         assert!(!xml.contains("tblpPr") && !xml.contains("tblOverlap"));
         let (_, reopened) = Package::open(&bytes)?;
-        assert_eq!(grid(&reopened.snapshot()?, 1)?, &after);
+        assert_eq!(grid(&reopened.snapshot()?, 1)?, after);
     }
     Ok(())
 }
@@ -245,17 +263,16 @@ fn changing_a_spanning_cells_width_and_padding_updates_vertical_continuations() 
         let (package, doc) = Package::open(&input)?;
         let snapshot = doc.snapshot()?;
         let id = snapshot.model().order()[0];
-        let mut changed = grid(&snapshot, 0)?.clone();
+        let mut changed = grid(&snapshot, 0)?;
         assert_eq!(changed.cell(0, 0).unwrap().row_span, 2);
-        let mut layout = changed.document_layout().unwrap().clone();
-        assert!(layout.widths.is_empty());
-        layout.widths = vec![2240];
-        let cell = layout.cells.get_mut(&(0, 0)).unwrap();
-        cell.preferred_width = Some(Twips(2160));
-        cell.margins = [Some(24), None, Some(36), None];
-        changed.set_document_layout(layout)?;
+        assert!(changed.document_layout().unwrap().widths.is_empty());
         let updated = doc.edit(snapshot.version(), |tx| {
-            tx.replace(id, Object::Table(changed.clone()))
+            relayout(tx, id, &mut changed, |layout| {
+                layout.widths = vec![2240];
+                let cell = layout.cells.get_mut(&(0, 0)).unwrap();
+                cell.preferred_width = Some(Twips(2160));
+                cell.margins = [Some(24), None, Some(36), None];
+            })
         })?;
         let bytes = package.encode(&updated)?;
         let raw = part(&bytes, MAIN)?;
@@ -265,14 +282,13 @@ fn changing_a_spanning_cells_width_and_padding_updates_vertical_continuations() 
         }
         assert_eq!(part(&input, STYLES)?, part(&bytes, STYLES)?);
         let (_, reopened) = Package::open(&bytes)?;
-        assert_eq!(grid(&reopened.snapshot()?, 0)?, &changed);
+        assert_eq!(grid(&reopened.snapshot()?, 0)?, changed);
     }
     Ok(())
 }
 
 #[test]
-fn malformed_lengths_and_conflicting_defaults_are_distinct_from_unsupported_geometry() -> Result<()>
-{
+fn malformed_lengths_and_conflicting_defaults_are_distinct_from_extreme_geometry() -> Result<()> {
     for class in [Strict, Transitional] {
         let sample = |pr: &str| {
             fixture(
@@ -304,19 +320,22 @@ fn malformed_lengths_and_conflicting_defaults_are_distinct_from_unsupported_geom
                 Err(Error::InvalidPackage)
             ));
         }
-        for pr in [
-            r#"<d:tblW d:type="pct" d:w="17.0000001%"/>"#,
-            r#"<d:tblpPr d:tblpX="32768"/>"#,
+        // Values finer or larger than Word uses are read and stay in the file.
+        for (pr, width, x) in [
+            (
+                r#"<d:tblW d:type="pct" d:w="17.0000001%"/>"#,
+                Some(Percent(850)),
+                None,
+            ),
+            (r#"<d:tblpPr d:tblpX="32768"/>"#, None, Some(31679)),
         ] {
             let bytes = sample(pr)?;
             let (package, doc) = Package::open(&bytes)?;
             let snapshot = doc.snapshot()?;
-            assert!(
-                snapshot
-                    .model()
-                    .diagnostics()
-                    .any(|d| d.kind == eoc_model::DiagnosticKind::UnsupportedObject)
-            );
+            let table = grid(&snapshot, 0)?;
+            let layout = table.document_layout().unwrap();
+            assert_eq!(layout.preferred_width, width);
+            assert_eq!(layout.floating.map(|floating| floating.x), x);
             assert_eq!(
                 part(&package.encode(&snapshot)?, MAIN)?,
                 part(&bytes, MAIN)?

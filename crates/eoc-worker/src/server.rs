@@ -170,6 +170,23 @@ fn send(hub: &Hub, mut channel: Channel, link: u64) {
     }
 }
 
+/// Ends the worker's side of a link and a write that the host does not read.
+/// The host has to see the end, even if it reads nothing and the process lives on.
+#[cfg(unix)]
+fn break_off(channel: &Channel, _ended: impl Fn() -> bool) -> io::Result<()> {
+    // On macOS a blocked write also outlives the peer's shutdown, so this side must not wait for it.
+    channel.close()
+}
+
+#[cfg(windows)]
+fn break_off(channel: &Channel, ended: impl Fn() -> bool) -> io::Result<()> {
+    while !ended() {
+        channel.cancel()?;
+        thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 /// Serves one link until it ends. A host that breaks the protocol loses the link, while the work
 /// the worker has accepted goes on and its answers wait for the next link.
 fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Result<Ending, Error> {
@@ -220,14 +237,7 @@ fn receive(hub: &Arc<Hub>, mut channel: Channel, key: u128, first: bool) -> Resu
         }
     };
     hub.disconnect()?;
-    // The host has to see the end of the link, even if it reads nothing and the process lives on.
-    #[cfg(unix)]
-    channel.close()?;
-    #[cfg(windows)]
-    while !sender.is_finished() {
-        channel.cancel()?;
-        thread::sleep(Duration::from_millis(1));
-    }
+    break_off(&channel, || sender.is_finished())?;
     sender.join().map_err(|_| Error::InternalError)?;
     Ok(ending)
 }
@@ -435,6 +445,9 @@ pub fn run() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     use super::*;
     use crate::codec::Body;
@@ -778,6 +791,86 @@ mod tests {
         }
     }
 
+    /// Waits for another thread. A stuck one is released first, so that the run does not hang.
+    fn in_time<T>(result: &Receiver<T>, release: impl FnOnce()) -> T {
+        let found = result.recv_timeout(Duration::from_secs(60));
+        if found.is_err() {
+            release();
+        }
+        found.expect("still blocked")
+    }
+
+    #[test]
+    fn a_blocked_sender_ends_although_the_host_stays_and_reads_nothing() {
+        let (host, mut worker) = pair();
+        let own = worker.try_clone().unwrap();
+        let written = AtomicU64::new(0);
+        thread::scope(|scope| {
+            let (done, result) = channel();
+            let count = &written;
+            let sender = scope.spawn(move || {
+                while worker.write_all(&[7; 256]).is_ok() {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }
+                done.send(()).unwrap();
+            });
+            // The buffer is full once nothing has moved for a while.
+            let mut before = 0;
+            loop {
+                thread::sleep(Duration::from_millis(200));
+                let now = written.load(Ordering::SeqCst);
+                if now > 0 && now == before {
+                    break;
+                }
+                before = now;
+            }
+            assert!(!sender.is_finished());
+            let breaking = scope.spawn(move || break_off(&own, || sender.is_finished()));
+            in_time(&result, || drop(host));
+            breaking.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_host_that_neither_reads_nor_leaves_does_not_keep_the_next_link_away() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        let document = bench.send(create(session, 1)).document;
+        let blank = objects(&bench.send(count(session, document, 1, 0)));
+        bench.hub.disconnect().unwrap();
+        let insert = insert(session, document, 2, 0, "x");
+        let (mut host, worker) = pair();
+        let ending = thread::scope(|scope| {
+            let (done, result) = channel();
+            let hub = &bench.hub;
+            scope.spawn(move || done.send(receive(hub, worker, 7, false)).unwrap());
+            greeting().write(&mut host).unwrap();
+            insert.write(&mut host).unwrap();
+            // Each request is answered at once, and nobody reads the answers.
+            let mut flood = host.try_clone().unwrap();
+            let sender = scope.spawn(move || {
+                let asks = (1..).map(|n| count(session ^ 1, document, n, 0));
+                for ask in asks {
+                    if ask.write(&mut flood).is_err() {
+                        break;
+                    }
+                }
+            });
+            let ending = in_time(&result, move || host.close().unwrap());
+            sender.join().unwrap();
+            ending
+        });
+        assert!(matches!(ending, Ok(Ending::Lost(Error::ResourceLimit))));
+        // The write the worker had accepted happens once, and the next link gets its answer.
+        bench.run();
+        bench.link = bench.hub.reconnect(greeting()).unwrap();
+        let resumed = bench.hub.next_output(bench.link).unwrap().unwrap();
+        assert_eq!(resumed.op, Op::Resume);
+        assert_eq!(bench.send(insert).status, Status::Success);
+        let once = bench.send(count(session, document, 1_000_000_000, 1));
+        assert_eq!(objects(&once), blank + 1);
+    }
+
     #[test]
     fn a_write_that_found_no_room_is_not_reported_as_accepted() {
         let mut bench = Bench::new();
@@ -817,7 +910,9 @@ mod tests {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
-        let (host, worker) = pair();
+        // The host stays and never reads, so only the worker itself can free its blocked sender.
+        let (_host, worker) = pair();
+        let own = worker.try_clone().unwrap();
         // Every check waits until the sender has ended, since a failed one would leave it waiting.
         let (accepted, refused, late) = thread::scope(|scope| {
             let (hub, link) = (&bench.hub, bench.link);
@@ -842,8 +937,8 @@ mod tests {
                 }
             };
             let late = hub.accept(insert(session, document, 2, 0, "x"));
-            host.close().unwrap();
             hub.disconnect().unwrap();
+            break_off(&own, || sender.is_finished()).unwrap();
             sender.join().unwrap();
             (accepted, refused, late)
         });

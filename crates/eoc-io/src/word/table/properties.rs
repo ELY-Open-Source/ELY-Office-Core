@@ -5,76 +5,108 @@ use eoc_model::{
 use roxmltree::Node;
 
 use super::{
-    geometry, grid, look,
-    styles::{self, Decoration, Rules, Text},
+    geometry, look,
+    styles::{Decoration, Rules},
 };
 use crate::word::sections::{measure, on, one};
-use crate::word::{self, whitespace};
 use crate::{Conformance, Error, Result, xml};
 
-fn metadata(node: Node<'_, '_>, w: &str) -> bool {
-    const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
-    node.attributes().all(|a| {
-        let allowed = match (node.tag_name().name(), a.namespace()) {
-            ("p", Some(W14)) => matches!(a.name(), "paraId" | "textId"),
-            ("p", Some(ns)) if ns == w => matches!(
-                a.name(),
-                "rsidR" | "rsidRPr" | "rsidDel" | "rsidP" | "rsidRDefault"
-            ),
-            ("tr", Some(ns)) if ns == w => {
-                matches!(a.name(), "rsidR" | "rsidRPr" | "rsidDel" | "rsidTr")
-            }
-            ("r", Some(ns)) if ns == w => matches!(a.name(), "rsidR" | "rsidRPr" | "rsidDel"),
-            _ => false,
-        };
-        allowed && a.value().len() == 8 && a.value().bytes().all(|c| c.is_ascii_hexdigit())
-    })
+const BORDERS: [&str; 6] = ["nil", "none", "single", "dotted", "dashed", "double"];
+
+/// Whether this option is read with the meaning it has in Word.
+fn honoured(node: Node<'_, '_>, w: &str) -> bool {
+    if node.tag_name().namespace() != Some(w) {
+        return false;
+    }
+    let is = |known: &[&str]| {
+        node.attribute((w, "val"))
+            .is_none_or(|v| known.contains(&v))
+    };
+    let parent = node.parent_element().map_or("", |n| n.tag_name().name());
+    match node.tag_name().name() {
+        "tblPr"
+        | "trPr"
+        | "tcPr"
+        | "tblBorders"
+        | "tcBorders"
+        | "tblCellMar"
+        | "tcMar"
+        | "tblW"
+        | "tcW"
+        | "tblLook"
+        | "tblLayout"
+        | "tblStyleRowBandSize"
+        | "tblStyleColBandSize"
+        | "tblpPr"
+        | "tblOverlap"
+        | "gridSpan"
+        | "vMerge"
+        | "hMerge"
+        | "trHeight"
+        | "cantSplit"
+        | "tblHeader"
+        | "gridBefore"
+        | "gridAfter"
+        | "wBefore"
+        | "wAfter"
+        | "tblStyle"
+        | "cnfStyle" => true,
+        "top" | "bottom" | "start" | "end" | "left" | "right"
+            if matches!(parent, "tblCellMar" | "tcMar") =>
+        {
+            true
+        }
+        "top" | "bottom" | "start" | "end" | "left" | "right" | "insideH" | "insideV" => {
+            let inside = node.tag_name().name().starts_with("inside");
+            let off = |name| {
+                matches!(
+                    node.attribute((w, name)),
+                    None | Some("0" | "false" | "off")
+                )
+            };
+            is(&BORDERS)
+                && off("space")
+                && off("shadow")
+                && off("frame")
+                && !(inside && parent == "tcBorders")
+        }
+        "shd" => is(&["clear", "solid", "nil"]),
+        "vAlign" => is(&["top", "center", "bottom"]),
+        "textDirection" => is(&["tb", "rl", "lr", "lrTb", "tbRl", "btLr"]),
+        _ => false,
+    }
 }
 
-pub(super) fn container(node: Node<'_, '_>, w: &str, keys: &[&str]) -> Result<()> {
-    if !metadata(node, w)
-        || node.children().any(|n| {
-            !whitespace(n)
-                && (n.tag_name().namespace() != Some(w) || !keys.contains(&n.tag_name().name()))
+/// The first property element of a table that changes its look in a way we do not show.
+pub(in crate::word) fn unknown<'a, 'i>(
+    table: Node<'a, 'i>,
+    w: &'static str,
+) -> Option<Node<'a, 'i>> {
+    let properties = |node: Node<'a, 'i>, names: &'static [&'static str]| {
+        xml::children(node).filter(move |n| {
+            names.contains(&n.tag_name().name()) && n.tag_name().namespace().is_some()
         })
-    {
-        return Err(Error::Unsupported);
-    }
-    Ok(())
-}
-
-pub(super) fn attributes(node: Node<'_, '_>, w: &str, keys: &[&str]) -> Result<()> {
-    if !node.children().all(whitespace)
-        || node
-            .attributes()
-            .any(|a| a.namespace() != Some(w) || !keys.contains(&a.name()))
-    {
-        return Err(Error::Unsupported);
-    }
-    Ok(())
-}
-
-pub(super) fn leaf<'a, 'i>(
-    parent: Node<'a, 'i>,
-    w: &str,
-    name: &str,
-    keys: &[&str],
-) -> Result<Option<Node<'a, 'i>>> {
-    let value = one(parent, w, name)?;
-    if let Some(node) = value {
-        attributes(node, w, keys)?;
-    }
-    Ok(value)
+    };
+    let rows = || super::rows(table, w);
+    let cells = rows().flat_map(|row| super::cells(row, w));
+    properties(table, &["tblPr"])
+        .chain(rows().flat_map(|row| properties(row, &["trPr", "tblPrEx"])))
+        .chain(cells.flat_map(|cell| properties(cell, &["tcPr"])))
+        .flat_map(|pr| {
+            pr.descendants()
+                .filter(|n| n.is_element() && xml::selected(*n))
+        })
+        .find(|n| !honoured(*n, w))
 }
 
 fn value<'a>(parent: Node<'a, '_>, w: &str, name: &str) -> Result<Option<&'a str>> {
-    leaf(parent, w, name, &["val"])?
+    one(parent, w, name)?
         .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
         .transpose()
 }
 
 fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
-    match leaf(parent, w, name, &["val"])? {
+    match one(parent, w, name)? {
         None => Ok(false),
         Some(node) => on(node.attribute((w, "val")), true),
     }
@@ -88,19 +120,22 @@ pub(super) fn row(
     let Some(pr) = one(node, w, "trPr")? else {
         return Ok(inherited);
     };
-    container(pr, w, &["cnfStyle", "tblHeader", "trHeight", "cantSplit"])?;
     let (mut layout, mut header) = inherited;
+    layout.gaps = [
+        geometry::width(pr, w, "wBefore")?,
+        geometry::width(pr, w, "wAfter")?,
+    ];
     if one(pr, w, "cantSplit")?.is_some() {
         layout.keep_together = flag(pr, w, "cantSplit")?;
     }
     if one(pr, w, "tblHeader")?.is_some() {
         header = flag(pr, w, "tblHeader")?;
     }
-    if let Some(height) = leaf(pr, w, "trHeight", &["hRule", "val"])? {
+    if let Some(height) = one(pr, w, "trHeight")? {
         let n = measure(height.attribute((w, "val")), 0u32)?;
         match height.attribute((w, "hRule")).unwrap_or("auto") {
             "auto" => {}
-            "exact" | "atLeast" if n == 0 => return Err(Error::Unsupported),
+            "exact" | "atLeast" if n == 0 => {}
             rule @ ("exact" | "atLeast") => {
                 layout.height = Some(n);
                 layout.exact = rule == "exact";
@@ -112,8 +147,9 @@ pub(super) fn row(
 }
 
 fn color(raw: &str) -> Result<[u8; 3]> {
+    // ECMA-376-1 §17.18.38: automatic ink contrasts with the paper.
     if raw == "auto" {
-        return Err(Error::Unsupported);
+        return Ok([0; 3]);
     }
     if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::InvalidPackage);
@@ -121,6 +157,12 @@ fn color(raw: &str) -> Result<[u8; 3]> {
     let value = u32::from_str_radix(raw, 16).map_err(|_| Error::InvalidPackage)?;
     let [_, r, g, b] = value.to_be_bytes();
     Ok([r, g, b])
+}
+
+/// The colour of the theme that this attribute names, if the document has it.
+fn themed(node: Node<'_, '_>, w: &str, name: &str, theme: Option<&Theme>) -> Option<[u8; 3]> {
+    let slot = crate::word::theme::color(node.attribute((w, name))?)?;
+    theme?.colors.get(&slot).copied()
 }
 
 pub(super) fn theme_rgb(
@@ -134,12 +176,9 @@ pub(super) fn theme_rgb(
     } else {
         ("themeColor", "themeTint", "themeShade")
     };
-    if let Some(slot) = node.attribute((w, slot))
-        && let Some(ink) = crate::word::theme::color(slot)
-        && let Some(rgb) = theme.and_then(|t| t.colors.get(&ink))
-    {
+    if let Some(rgb) = themed(node, w, slot, theme) {
         return crate::word::theme::colors::word_color(
-            *rgb,
+            rgb,
             node.attribute((w, tint)),
             node.attribute((w, shade)),
         );
@@ -153,85 +192,57 @@ pub(super) fn shade(
     inherited: Option<[u8; 3]>,
     theme: Option<&Theme>,
 ) -> Result<Option<[u8; 3]>> {
-    let Some(node) = leaf(
-        pr,
-        w,
-        "shd",
-        &[
-            "val",
-            "color",
-            "fill",
-            "themeFill",
-            "themeFillTint",
-            "themeFillShade",
-            "themeColor",
-            "themeShade",
-            "themeTint",
-        ],
-    )?
-    else {
+    let Some(node) = one(pr, w, "shd")? else {
         return Ok(inherited);
     };
-    match node.attribute((w, "val")) {
-        Some("clear") if node.has_attribute((w, "themeFill")) => {
-            Ok(Some(theme_rgb(node, w, "fill", theme)?))
+    let fill = || -> Result<Option<[u8; 3]>> {
+        let themed = themed(node, w, "themeFill", theme).is_some();
+        match node.attribute((w, "fill")) {
+            Some("auto") | None if !themed => Ok(None),
+            _ => Ok(Some(theme_rgb(node, w, "fill", theme)?)),
         }
-        Some("clear") => match node.attribute((w, "fill")) {
-            Some("auto") | None => Ok(None),
-            Some(hex) => Ok(Some(color(hex)?)),
-        },
+    };
+    match node.attribute((w, "val")) {
+        Some("clear") => fill(),
         Some("solid") => Ok(Some(theme_rgb(node, w, "color", theme)?)),
         Some("nil") => Ok(None),
-        Some(_) => Err(Error::Unsupported),
+        Some(pattern) => {
+            let Some(share) = pattern
+                .strip_prefix("pct")
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                return fill();
+            };
+            let (ink, paper) = (
+                theme_rgb(node, w, "color", theme)?,
+                fill()?.unwrap_or([255; 3]),
+            );
+            let share = share.min(100);
+            Ok(Some(std::array::from_fn(|i| {
+                ((u32::from(ink[i]) * share + u32::from(paper[i]) * (100 - share) + 50) / 100) as u8
+            })))
+        }
         None => Err(Error::InvalidPackage),
     }
 }
 
 fn border(node: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Option<CellBorder>> {
-    attributes(
-        node,
-        w,
-        &[
-            "val",
-            "color",
-            "sz",
-            "space",
-            "shadow",
-            "frame",
-            "themeColor",
-            "themeTint",
-            "themeShade",
-        ],
-    )?;
     let style = match node.attribute((w, "val")) {
         Some("nil" | "none") => return Ok(None),
-        Some("single") => BorderStyle::Single,
         Some("dotted") => BorderStyle::Dotted,
         Some("dashed") => BorderStyle::Dashed,
         Some("double") => BorderStyle::Double,
-        Some(_) => return Err(Error::Unsupported),
+        // Other kinds are drawn as a plain line of their width and reported.
+        Some(_) => BorderStyle::Single,
         None => return Err(Error::InvalidPackage),
     };
-    if node.attribute((w, "space")).is_some_and(|s| s != "0")
-        || on(node.attribute((w, "shadow")), false)?
-        || on(node.attribute((w, "frame")), false)?
-    {
-        return Err(Error::Unsupported);
-    }
-    let width_eighth_pt = node
-        .attribute((w, "sz"))
-        .ok_or(Error::Unsupported)?
-        .trim_ascii()
-        .parse::<u16>()
-        .map_err(|_| Error::InvalidPackage)?;
-    if !(2..=96).contains(&width_eighth_pt) {
-        return Err(Error::Unsupported);
-    }
-    let color = theme_rgb(node, w, "color", theme)?;
+    let width = node.attribute((w, "sz")).unwrap_or("4").trim_ascii();
+    let width = width.parse::<u16>().map_err(|_| Error::InvalidPackage)?;
     Ok(Some(CellBorder {
-        width_eighth_pt,
+        // ECMA-376-1 §17.3.4: Word draws widths between a quarter of a point and twelve points.
+        width_eighth_pt: width.clamp(2, 96),
         style,
-        color,
+        color: theme_rgb(node, w, "color", theme)?,
     }))
 }
 
@@ -246,13 +257,6 @@ pub(super) fn borders(
     let Some(node) = one(pr, w, key)? else {
         return Ok(());
     };
-    container(
-        node,
-        w,
-        &[
-            "top", "right", "end", "bottom", "left", "start", "insideH", "insideV",
-        ],
-    )?;
     let mut seen = [false; 6];
     for edge in xml::children(node).filter(Node::is_element) {
         let index = match edge.tag_name().name() {
@@ -264,12 +268,14 @@ pub(super) fn borders(
             "left" if class == Conformance::Transitional => 3,
             "insideH" => 4,
             "insideV" => 5,
-            _ => return Err(Error::Unsupported),
+            _ => continue,
         };
         if std::mem::replace(&mut seen[index], true) {
             return Err(Error::InvalidPackage);
         }
-        *out.get_mut(index).ok_or(Error::Unsupported)? = Some(border(edge, w, theme)?);
+        if let Some(target) = out.get_mut(index) {
+            *target = Some(border(edge, w, theme)?);
+        }
     }
     Ok(())
 }
@@ -283,7 +289,7 @@ pub(super) enum Merge {
 }
 
 fn merge(pr: Node<'_, '_>, w: &str, key: &str) -> Result<Merge> {
-    let Some(node) = leaf(pr, w, key, &["val"])? else {
+    let Some(node) = one(pr, w, key)? else {
         return Ok(Merge::Separate);
     };
     match node.attribute((w, "val")) {
@@ -291,6 +297,14 @@ fn merge(pr: Node<'_, '_>, w: &str, key: &str) -> Result<Merge> {
         None | Some("continue") => Ok(Merge::Continue),
         _ => Err(Error::InvalidPackage),
     }
+}
+
+/// Vertical and horizontal merge state of a cell.
+pub(super) fn merges(pr: Option<Node<'_, '_>>, w: &str) -> Result<(Merge, Merge)> {
+    let Some(pr) = pr else {
+        return Ok(Default::default());
+    };
+    Ok((merge(pr, w, "vMerge")?, merge(pr, w, "hMerge")?))
 }
 
 #[derive(Default)]
@@ -321,43 +335,20 @@ impl Piece {
             }
             (Some(Auto), Some(Auto)) => Some(Auto),
             (Some(Nil), Some(Nil)) => Some(Nil),
-            _ => return Err(Error::Unsupported),
+            (width, _) => width,
         };
         self.cell.column_span = self
             .cell
             .column_span
             .checked_add(next.cell.column_span)
             .ok_or(Error::Limit)?;
-        next.absorb(&mut self.style, 1)
+        next.absorb(&mut self.style, 1);
+        Ok(())
     }
 
-    pub fn absorb(self, head: &mut CellLayout, edge: usize) -> Result<()> {
-        let style = &self.style;
-        if !self.cell.text.is_empty()
-            || !style.nested.is_empty()
-            || edge == 2
-                && style.preferred_width.is_some()
-                && style.preferred_width != head.preferred_width
-            || style
-                .margins
-                .iter()
-                .zip(head.margins)
-                .any(|(side, other)| side.is_some() && *side != other)
-            || style.fill.is_some() && style.fill != head.fill
-            || style.horizontal.is_some() && style.horizontal != head.horizontal
-            || style.line.is_some() && style.line != head.line
-            || style.vertical != VerticalAlign::Top && style.vertical != head.vertical
-            || style.direction != CellDirection::LeftToRight && style.direction != head.direction
-        {
-            return Err(Error::Unsupported);
-        }
-        for (i, &side) in style.borders.iter().enumerate() {
-            if side.is_some() && i % 2 != edge % 2 && side != head.borders[i] {
-                return Err(Error::Unsupported);
-            }
-        }
-        head.borders[edge] = style.borders[edge];
-        Ok(())
+    /// A covered cell only closes the outer edge. Word shows the first cell for everything else.
+    pub fn absorb(self, head: &mut CellLayout, edge: usize) {
+        head.borders[edge] = self.style.borders[edge];
     }
 }
 
@@ -381,24 +372,7 @@ impl Defaults {
             direct: Decoration::default(),
         };
         if let Some(pr) = pr {
-            container(
-                pr,
-                w,
-                &[
-                    "tblStyle",
-                    "tblpPr",
-                    "tblOverlap",
-                    "tblLook",
-                    "tblStyleRowBandSize",
-                    "tblStyleColBandSize",
-                    "tblW",
-                    "tblCellMar",
-                    "tblLayout",
-                    "tblBorders",
-                    "shd",
-                ],
-            )?;
-            if let Some(layout) = leaf(pr, w, "tblLayout", &["type"])? {
+            if let Some(layout) = one(pr, w, "tblLayout")? {
                 result.fixed = match layout.attribute((w, "type")) {
                     Some("fixed") => true,
                     Some("autofit") | None => false,
@@ -415,24 +389,19 @@ impl Defaults {
         node: Node<'_, '_>,
         class: Conformance,
         row: u32,
-        column: u32,
+        place: look::Extent,
         (row_mask, row_vertical, row_margins): (u16, VerticalAlign, geometry::Margins),
         theme: Option<&Theme>,
     ) -> Result<Piece> {
         let w = class.word();
-        container(node, w, &["tcPr", "tbl", "p"])?;
         let pr = one(node, w, "tcPr")?;
-        let span = grid::span(pr, w)?;
-        let end = column.checked_add(span).ok_or(Error::Limit)?;
-        let mask = self
-            .rules
-            .look
-            .cell(row_mask, column, end, look::mask(pr, w)?);
-        let mut style = self.rules.cell(mask, row, column, end);
+        let (column, span) = (place.start, place.end - place.start);
+        let mask = self.rules.look.cell(row_mask, place, look::mask(pr, w)?);
+        let mut style = self.rules.cell(mask, row, place);
         style.vertical = row_vertical;
         style.margins = row_margins;
         self.direct
-            .apply(&mut style, self.rules.look.edges(0, row, column, end));
+            .apply(&mut style, self.rules.look.edges(0, row, place));
         let mut result = Piece {
             column,
             mask,
@@ -444,46 +413,21 @@ impl Defaults {
             ..Piece::default()
         };
         let Some(pr) = pr else { return Ok(result) };
-        container(
-            pr,
-            w,
-            &[
-                "cnfStyle",
-                "tcW",
-                "tcMar",
-                "gridSpan",
-                "hMerge",
-                "vMerge",
-                "tcBorders",
-                "shd",
-                "textDirection",
-                "vAlign",
-            ],
-        )?;
         result.style.preferred_width = geometry::width(pr, w, "tcW")?;
         geometry::margins(pr, class, "tcMar", &mut result.style.margins)?;
-        result.horizontal = merge(pr, w, "hMerge")?;
-        if result.horizontal != Merge::Separate && class == Conformance::Strict {
-            return Err(Error::Unsupported);
-        }
-        result.vertical = merge(pr, w, "vMerge")?;
+        (result.vertical, result.horizontal) = merges(Some(pr), w)?;
         let style = &mut result.style;
         let mut direct = Decoration::default();
         direct.read(pr, class, "tcBorders", theme)?;
-        if direct.borders[4..].iter().flatten().any(Option::is_some) {
-            return Err(Error::Unsupported);
-        }
         direct.apply(style, [0, 1, 2, 3]);
         style.vertical = vertical(pr, w)?.unwrap_or(style.vertical);
         // ECMA-376-4 §14.11.7 defines aliases for the Strict direction vocabulary.
         style.direction = match value(pr, w, "textDirection")? {
-            None | Some("tb") => CellDirection::LeftToRight,
             Some("rl") => CellDirection::TopToBottom,
             Some("lr") => CellDirection::BottomToTop,
-            Some("lrTb") if class == Conformance::Transitional => CellDirection::LeftToRight,
             Some("tbRl") if class == Conformance::Transitional => CellDirection::TopToBottom,
             Some("btLr") if class == Conformance::Transitional => CellDirection::BottomToTop,
-            Some(_) => return Err(Error::Unsupported),
+            _ => CellDirection::LeftToRight,
         };
         Ok(result)
     }
@@ -495,94 +439,8 @@ pub(super) fn vertical(pr: Node<'_, '_>, w: &str) -> Result<Option<VerticalAlign
         Some("top") => Some(VerticalAlign::Top),
         Some("center") => Some(VerticalAlign::Center),
         Some("bottom") => Some(VerticalAlign::Bottom),
-        Some(_) => return Err(Error::Unsupported),
+        Some(_) => None,
     })
-}
-
-pub(super) fn paragraph(
-    node: Node<'_, '_>,
-    class: Conformance,
-    rules: &Rules,
-    mask: u16,
-    theme: Option<&Theme>,
-    remaining: &mut usize,
-) -> Result<Text> {
-    let w = class.word();
-    container(node, w, &["pPr", "r"])?;
-    let pr = one(node, w, "pPr")?;
-    let mask = rules.look.paragraph(mask, look::mask(pr, w)?);
-    let mut text = rules.text(mask, remaining)?;
-    if let Some(pr) = pr {
-        container(pr, w, &["cnfStyle", "bidi", "spacing", "jc"])?;
-        leaf(pr, w, "spacing", &["line", "lineRule"])?;
-        text.paragraph(pr, class)?;
-    }
-    let mut current = None;
-    for run in xml::children(node).filter(|n| n.has_tag_name((w, "r"))) {
-        if !metadata(run, w)
-            || !run
-                .children()
-                .all(|n| n.has_tag_name((w, "rPr")) || word::simple_content(n, w))
-            || xml::children(run)
-                .any(|child| child.has_tag_name((w, "br")) || child.has_tag_name((w, "cr")))
-        {
-            return Err(Error::Unsupported);
-        }
-        *remaining = remaining
-            .checked_sub(word::properties::format_bytes(&text.format))
-            .ok_or(Error::Limit)?;
-        let mut format = text.format.clone();
-        if let Some(pr) = one(run, w, "rPr")? {
-            container(
-                pr,
-                w,
-                &[
-                    "rFonts",
-                    "b",
-                    "bCs",
-                    "i",
-                    "iCs",
-                    "color",
-                    "sz",
-                    "szCs",
-                    "spacing",
-                    "w",
-                    "position",
-                    "kern",
-                    "snapToGrid",
-                    "vanish",
-                    "highlight",
-                    "shd",
-                    "vertAlign",
-                    "lang",
-                ],
-            )?;
-            leaf(pr, w, "vanish", &["val"])?;
-            leaf(pr, w, "lang", &["val"])?;
-            for (primary, complex) in [("b", "bCs"), ("i", "iCs")] {
-                if one(pr, w, complex)?.is_some()
-                    && (one(pr, w, primary)?.is_none()
-                        || flag(pr, w, primary)? != flag(pr, w, complex)?)
-                {
-                    return Err(Error::Unsupported);
-                }
-            }
-            if let Some(size) = value(pr, w, "szCs")?
-                && value(pr, w, "sz")? != Some(size)
-            {
-                return Err(Error::Unsupported);
-            }
-            format.overlay(&styles::run(pr, w, theme)?);
-        }
-        if current.as_ref().is_some_and(|old| old != &format) {
-            return Err(Error::Unsupported);
-        }
-        current = Some(format);
-    }
-    if let Some(format) = current {
-        text.format = format;
-    }
-    Ok(text)
 }
 
 pub(super) fn alignment(pr: Node<'_, '_>, class: Conformance) -> Result<Option<Alignment>> {
@@ -596,7 +454,7 @@ pub(super) fn alignment(pr: Node<'_, '_>, class: Conformance) -> Result<Option<A
         Some("distribute") => Some(Alignment::Distribute),
         Some("left") if class == Conformance::Transitional => Some(Alignment::Start),
         Some("right") if class == Conformance::Transitional => Some(Alignment::End),
-        Some(_) => return Err(Error::Unsupported),
+        Some(_) => None,
     };
     Ok(alignment)
 }

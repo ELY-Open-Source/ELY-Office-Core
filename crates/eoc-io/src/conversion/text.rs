@@ -1,8 +1,36 @@
-use eoc_model::{Model, Object};
+use eoc_model::{Model, Object, Snapshot};
 
 use crate::{
-    DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result, odf, opc,
+    DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result, blocks, odf,
+    opc,
 };
+
+/// The new file has no table styles, so paragraphs in cells keep what one gave them.
+/// Every cell of a Word file holds paragraphs.
+pub(super) fn settle(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    target: FileFormat,
+) -> Result<Option<Snapshot>> {
+    let base = materialized.as_ref().unwrap_or(source);
+    let model = base.model();
+    let styled: Vec<_> = model
+        .walk()
+        .filter(|&id| matches!(model.object(id), Ok(Object::Table(t)) if t.has_text_defaults()))
+        .collect();
+    let plain = match target {
+        FileFormat::Docx(_) => blocks::plain_tables(model),
+        _ => Vec::new(),
+    };
+    if styled.is_empty() && plain.is_empty() {
+        return Ok(materialized);
+    }
+    let output = base.preview_edit(|tx| {
+        styled.into_iter().try_for_each(|id| tx.settle_cells(id))?;
+        plain.into_iter().try_for_each(|id| tx.adopt_cells(id))
+    })?;
+    Ok(Some(output))
+}
 
 pub(super) fn build(model: &Model, target: FileFormat) -> Result<Parts> {
     if target.app() != DocumentApp::Doc {
@@ -12,7 +40,7 @@ pub(super) fn build(model: &Model, target: FileFormat) -> Result<Parts> {
         return Err(Error::Unrepresentable);
     }
     let mut remaining = MAX_EXPANDED_BYTES;
-    for &id in model.order() {
+    for id in model.walk() {
         let size = match model.object(id)? {
             Object::Paragraph(value) => value.len(),
             Object::Table(grid) => {

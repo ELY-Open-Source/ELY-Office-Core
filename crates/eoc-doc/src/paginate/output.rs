@@ -142,7 +142,7 @@ impl Pager<'_> {
                 {
                     return Err(PaginationError::InvalidGeometry);
                 }
-                self.emit_inline(id, x + cluster.start, y..y + h, baseline)?;
+                self.emit_inline(id, &item, x + cluster.start, y..y + h, baseline)?;
                 continue;
             }
             let run = content.formats.partition_point(|f| f.bytes.end <= at);

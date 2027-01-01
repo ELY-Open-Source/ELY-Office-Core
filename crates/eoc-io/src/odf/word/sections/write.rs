@@ -116,7 +116,7 @@ impl Additions {
         &mut self,
         catalog: &Catalog<'_, '_>,
         paragraph: Node<'_, '_>,
-        master: &str,
+        master: Option<&str>,
         number: Option<u32>,
         edits: &mut Edits,
     ) -> Result<()> {
@@ -148,7 +148,7 @@ impl Additions {
                 original,
                 STYLE,
                 "style",
-                &[("name", Some(&name)), ("master-page-name", Some(master))],
+                &[("name", Some(&name)), ("master-page-name", master)],
                 &mut local,
             )?;
             if let Some(props) = child(original, STYLE, "paragraph-properties")? {
@@ -176,8 +176,12 @@ impl Additions {
                 Some(_) => return Err(Error::Unrepresentable),
                 None => String::new(),
             };
+            let master = match master {
+                Some(master) => format!(r#" style:master-page-name="{master}""#),
+                None => String::new(),
+            };
             self.paragraphs.push_str(&format!(
-                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="paragraph" style:master-page-name="{master}"{parent}>{page_attr}</style:style>"#
+                r#"<style:style xmlns:style="{STYLE}" style:name="{name}" style:family="paragraph"{master}{parent}>{page_attr}</style:style>"#
             ));
         }
         if self.paragraphs.len() > MAX_EXPANDED_BYTES {
@@ -217,7 +221,7 @@ fn missing_link(previous: &HeaderFooter, next: &HeaderFooter) -> bool {
 }
 
 pub(in crate::odf::word) fn write(
-    _parts: &Parts,
+    parts: &Parts,
     before: &Model,
     after: &Model,
     out: &mut Parts,
@@ -254,6 +258,7 @@ pub(in crate::odf::word) fn write(
     let sheet_root = sheet.root_element();
     let catalog = Catalog::new(root, sheet_root)?;
     let body = odf::body(root, DocumentApp::Doc)?;
+    let known = opened(parts, sheet_root)?;
     let mut additions = Additions::default();
     additions.reserve(root);
     additions.reserve(sheet_root);
@@ -275,11 +280,20 @@ pub(in crate::odf::word) fn write(
             {
                 return Err(Error::Unrepresentable);
             }
-            let master = additions.master(target, version)?;
+            // The text goes on in the section before it, or takes over the pages that another paragraph opened.
+            let master = match target {
+                None if index > 0 => None,
+                _ => {
+                    match target.and_then(|section| known.iter().find(|(old, _)| old == section)) {
+                        Some((_, name)) => Some(name.clone()),
+                        None => Some(additions.master(target, version)?),
+                    }
+                }
+            };
             additions.attach(
                 &catalog,
                 p,
-                &master,
+                master.as_deref(),
                 target.and_then(|s| s.number_start),
                 &mut edits,
             )?;
@@ -315,6 +329,28 @@ pub(in crate::odf::word) fn write(
     out.check_size()
 }
 
+/// The sections of the file as it was, each with the master page that holds it.
+fn opened(parts: &Parts, sheet: Node<'_, '_>) -> Result<Vec<(Section, String)>> {
+    let doc = xml::parse(parts.text(CONTENT)?)?;
+    let root = doc.root_element();
+    let catalog = Catalog::new(root, sheet)?;
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let mut names = BTreeSet::new();
+    let mut found = Vec::new();
+    for (index, p) in units(odf::body(root, DocumentApp::Doc)?).enumerate() {
+        let Some(name) = catalog.master_name(p, index == 0)? else {
+            continue;
+        };
+        if names.insert(name.to_owned())
+            && let Some(mut section) = catalog.section(name, &mut remaining)?
+        {
+            catalog.number(p, &mut section)?;
+            found.push((section, name.to_owned()));
+        }
+    }
+    Ok(found)
+}
+
 fn verify(
     content: &str,
     styles: &str,
@@ -333,10 +369,10 @@ fn verify(
             continue;
         }
         let p = *paragraphs.get(index).ok_or(Error::Unrepresentable)?;
-        let name = catalog
-            .master_name(p, index == 0)?
-            .ok_or(Error::Unrepresentable)?;
-        let mut actual = catalog.section(name, &mut remaining)?;
+        let mut actual = match catalog.master_name(p, index == 0)? {
+            Some(name) => catalog.section(name, &mut remaining)?,
+            None => None,
+        };
         if let Some(section) = &mut actual {
             catalog.number(p, section)?;
         }

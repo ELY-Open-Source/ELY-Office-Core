@@ -7,8 +7,8 @@ use eoc_doc::{
     SpellingReport, SpellingSpan,
 };
 use eoc_model::{
-    DiagnosticKind, Document, EditTarget, Equation, Format, Location, Model, ModelError, Object,
-    ObjectId, Snapshot,
+    Cell, CellAddress, DiagnosticKind, Document, EditTarget, Equation, Format, Location, Model,
+    ModelError, Object, ObjectId, Snapshot, Table,
 };
 
 type Result<T> = std::result::Result<T, SpellingError>;
@@ -38,7 +38,7 @@ fn check(
 ) -> Result<SpellingReport> {
     let mut issues = Vec::new();
     let mut missing = BTreeSet::new();
-    for &id in snapshot.model().order() {
+    for id in snapshot.model().walk() {
         if matches!(snapshot.model().object(id)?, Object::Paragraph(_)) {
             let ranges = spans.get(&id).map_or(&[][..], Vec::as_slice);
             let report = engine.check(snapshot, id, default, ranges)?;
@@ -419,5 +419,71 @@ fn a_partial_input_cannot_replace_a_successful_whole_document_report() -> Result
     ));
     assert_eq!(cache.current(), Some(&previous));
     check(&mut cache, &engine, &snapshot, EnUs, &spans, &[])?;
+    Ok(())
+}
+
+#[test]
+fn cell_paragraphs_are_checked_in_reading_order_and_only_again_after_a_change() -> Result<()> {
+    let mut model = Model::default();
+    let first = model.insert(Object::Paragraph("Teh".into()))?;
+    let mut table = Table::new(1, 2).unwrap();
+    for (column, text) in [(0, "wiht"), (1, "color")] {
+        let cell = Cell {
+            text: text.into(),
+            ..Cell::default()
+        };
+        table.set(0, column, cell).unwrap();
+    }
+    let table = model.insert(Object::Table(table))?;
+    let last = model.insert(Object::Paragraph("colr".into()))?;
+    model.adopt_cells(table)?;
+    let cell = |column| CellAddress {
+        table,
+        row: 0,
+        column,
+    };
+    let (a, b) = (model.story(cell(0))?[0], model.story(cell(1))?[0]);
+    let doc = Document::new(model)?;
+    let mut engine = Spelling::default();
+    engine.load(EnUs, "color")?;
+    engine.load(EnGb, "colour")?;
+    let mut cache = SpellingCache::default();
+    let spans = Overrides::new();
+    let wrong = |report: &SpellingReport| -> Vec<_> {
+        report.issues.iter().map(|issue| issue.paragraph).collect()
+    };
+    let base = doc.snapshot()?;
+    let all = [first, a, b, last];
+    let report = check(&mut cache, &engine, &base, EnUs, &spans, &all)?;
+    assert_eq!(wrong(&report), [first, a, last]);
+    let fixed = doc.edit(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(a), &[(0..4, "color")])
+    })?;
+    let report = check(&mut cache, &engine, &fixed, EnUs, &spans, &[a])?;
+    assert_eq!(wrong(&report), [first, last]);
+    let undone = doc.undo(fixed.version())?;
+    check(&mut cache, &engine, &undone, EnUs, &spans, &[a])?;
+    let mut added = None;
+    let grown = doc.edit(undone.version(), |tx| {
+        added = Some(tx.insert_in_cell(cell(1), 0, Object::Paragraph("teh".into()))?);
+        Ok(())
+    })?;
+    let added = added.unwrap();
+    let report = check(&mut cache, &engine, &grown, EnUs, &spans, &[added])?;
+    assert_eq!(wrong(&report), [first, a, added, last]);
+    let marked = doc.edit(grown.version(), |tx| {
+        let language = Format {
+            language: Some("en-GB".into()),
+            ..Format::default()
+        };
+        tx.set_text_format(b, 0..5, language)
+    })?;
+    let refresh = cache.refresh_document(&engine, &marked, EnUs)?;
+    assert_eq!(refresh.rechecked, [b]);
+    assert_eq!(wrong(&refresh.report), [first, a, added, b, last]);
+    assert_eq!(refresh.report.issues[3].language, EnGb);
+    let less = doc.edit(marked.version(), |tx| tx.remove(table).map(drop))?;
+    let report = check(&mut cache, &engine, &less, EnUs, &spans, &[])?;
+    assert_eq!(wrong(&report), [first, last]);
     Ok(())
 }

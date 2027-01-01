@@ -61,6 +61,9 @@ impl Statistics {
     ) -> Result<(), ModelError> {
         // Each cell anchor contains at least one paragraph, including implicit empty cells.
         let mut anchors = u64::from(table.rows()) * u64::from(table.columns());
+        for row in table.document_layout().iter().flat_map(|l| l.rows.values()) {
+            anchors -= u64::from(row.before) + u64::from(row.after);
+        }
         for (_, cell) in table.cells() {
             anchors -= u64::from(cell.row_span) * u64::from(cell.column_span) - 1;
             add(&mut self.paragraphs, cell.text.matches('\n').count() as u64)?;
@@ -99,7 +102,7 @@ pub fn statistics(
     };
     let model = snapshot.model();
     let mut nested = HashMap::new();
-    for &id in model.order() {
+    for id in model.walk() {
         tasks::checkpoint()?;
         match model.object(id)? {
             Object::Paragraph(text) => {
@@ -117,6 +120,8 @@ pub fn statistics(
                     }
                 }
             }
+            // The blocks of its cells follow, and every cell has at least one.
+            Object::Table(table) if table.has_stories() => {}
             Object::Table(table) => count.table(table, &mut nested)?,
             Object::Drawing(drawing) => {
                 if let Shape::TextBox(text) = &drawing.shape {

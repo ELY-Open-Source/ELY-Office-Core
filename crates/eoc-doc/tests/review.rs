@@ -199,39 +199,32 @@ fn a_format_change_shows_through_deleted_and_inserted_text_in_every_view() -> Re
     let p = model.insert(Object::Paragraph("Fit oabcne".into()))?;
     model.record_text_formats(p, &[run(0..3, bold.clone()), run(4..7, italic.clone())])?;
     let [wide, deleted, narrow, inserted] = [(); 4].map(|()| RevisionId::new().unwrap());
-    let removed = eoc_model::RemovedFormat {
+    let removed = eoc_model::RemovedPart {
         revision: deleted,
         bytes: 0..2,
         previous: Vec::new(),
     };
-    let changes = [
-        (
-            wide,
-            0..3,
-            RevisionKind::Formatting {
-                previous: Vec::new(),
-                removed: vec![removed],
-                mark: None,
-            },
-        ),
-        (
-            deleted,
-            2..2,
-            RevisionKind::Deletion {
-                text: "rs".into(),
-                formats: vec![run(0..2, bold.clone())],
-            },
-        ),
-        (narrow, 4..7, RevisionKind::formatting(Vec::new())),
-        (inserted, 5..8, RevisionKind::Insertion),
-    ];
-    let changes = changes.map(|(id, bytes, kind)| eoc_model::Revision {
+    let change = |id, bytes, kind| eoc_model::Revision {
         id,
         bytes,
+        removed: Vec::new(),
         author: "A".into(),
         created_unix_ms: None,
         kind,
-    });
+    };
+    let deletion = RevisionKind::Deletion {
+        text: "rs".into(),
+        formats: vec![run(0..2, bold.clone())],
+    };
+    let changes = [
+        eoc_model::Revision {
+            removed: vec![removed],
+            ..change(wide, 0..3, RevisionKind::formatting(Vec::new()))
+        },
+        change(deleted, 2..2, deletion),
+        change(narrow, 4..7, RevisionKind::formatting(Vec::new())),
+        change(inserted, 5..8, RevisionKind::Insertion),
+    ];
     model.record_revisions(p, changes.into())?;
     let original = review_text(&model, p, ReviewView::Original)?;
     assert_eq!(
@@ -266,5 +259,47 @@ fn a_format_change_shows_through_deleted_and_inserted_text_in_every_view() -> Re
         ]
     );
     assert_eq!(markup.source_byte(8, Affinity::After)?, 6);
+    Ok(())
+}
+
+#[test]
+fn text_deleted_inside_an_insertion_belongs_to_neither_the_original_nor_the_final_view()
+-> Result<()> {
+    let mut model = Model::default();
+    let p = model.insert(Object::Paragraph("1ABCD2".into()))?;
+    let id = RevisionId::new()?;
+    model.record_revisions(
+        p,
+        vec![eoc_model::Revision {
+            id,
+            bytes: 1..5,
+            removed: Vec::new(),
+            author: "F".into(),
+            created_unix_ms: None,
+            kind: RevisionKind::Insertion,
+        }],
+    )?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let next = doc.track_text(start.version(), p, 2..4, "", "m", None)?;
+    let deletion = next.model().revisions(p)?[1].id;
+    let text = |view| review_text(next.model(), p, view);
+    assert_eq!(text(ReviewView::Original)?.text, "12");
+    assert_eq!(text(ReviewView::Final)?.text, "1AD2");
+    let markup = text(ReviewView::Markup)?;
+    assert_eq!(markup.text, "1ABCD2");
+    let marks: Vec<_> = (markup.spans.iter())
+        .map(|s| (s.bytes.clone(), s.revision))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (0..1, None),
+            (1..2, Some(id)),
+            (2..4, Some(deletion)),
+            (4..5, Some(id)),
+            (5..6, None),
+        ]
+    );
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Room on the pages for content that the model cannot hold, so that what follows stays plausible.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use eoc_model::{
     EMU_PER_PT, Model, ObjectId, RunningPages, Section, UnreadContent, UnreadKind, UnreadPlace,
@@ -28,7 +29,44 @@ pub(super) fn index(model: &Model) -> Index {
 
 const LINE: i64 = 12 * EMU_PER_PT * 6 / 5;
 
+/// What an unread item takes up in a cell.
+#[derive(Clone)]
+pub(super) struct Room {
+    pub index: usize,
+    /// Zero for an object that text does not make room for.
+    pub height: i64,
+    size: [i64; 2],
+}
+
+impl Room {
+    pub fn bounds(&self, x: &Range<i64>, y: i64) -> WrapRect {
+        WrapRect {
+            left: x.start,
+            top: y,
+            right: x.end.min(x.start + self.size[0]),
+            bottom: y + self.size[1],
+        }
+    }
+}
+
 impl Pager<'_> {
+    pub(super) fn unread_in(&self, object: ObjectId) -> Vec<usize> {
+        self.unread.get(&Some(object)).cloned().unwrap_or_default()
+    }
+
+    /// A tall item gets no more than a page, because rows cannot divide it.
+    pub(super) fn unread_room(&self, index: usize) -> Room {
+        let item = &self.model.unread()[index];
+        let page = emu(self.layout.body_y.end - self.layout.body_y.start) / 2;
+        let size = item.size.map(|side| if side > 0 { side } else { LINE });
+        let size = [size[0], size[1].min(page)];
+        Room {
+            index,
+            height: if item.flows { size[1] } else { 0 },
+            size,
+        }
+    }
+
     pub(super) fn mark_unread(
         &mut self,
         page: usize,

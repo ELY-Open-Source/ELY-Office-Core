@@ -77,7 +77,7 @@ impl SpellingCache {
         self.last.as_ref().map(|checked| &checked.output)
     }
 
-    /// Check all final-text paragraphs and reject overrides that no longer address a paragraph.
+    /// Check all final-text paragraphs of the body and its cells and reject overrides that no longer address a paragraph.
     pub fn refresh(
         &mut self,
         engine: &Spelling,
@@ -132,7 +132,7 @@ impl SpellingCache {
         let mut issues = Vec::new();
         let mut missing = BTreeSet::new();
         let mut rechecked = Vec::new();
-        for &id in model.order() {
+        for id in model.walk() {
             tasks::checkpoint()?;
             let Object::Paragraph(text) = model.object(id)? else {
                 continue;

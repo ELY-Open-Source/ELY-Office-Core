@@ -18,9 +18,7 @@ struct Plan<'a> {
 
 fn paragraphs<'a, 'i>(doc: &'a Document<'i>, class: Conformance) -> Result<Vec<Node<'a, 'i>>> {
     let body = word::body(doc.root_element(), class)?;
-    Ok(word::blocks(body, class.word())
-        .filter(|n| n.has_tag_name((class.word(), "p")))
-        .collect())
+    Ok(word::paragraphs(body, class.word()).collect())
 }
 
 fn changed(before: &Model, after: &Model, id: ObjectId) -> bool {
@@ -40,7 +38,7 @@ pub(in crate::word) fn write(
     after: &Model,
     out: &mut Parts,
 ) -> Result<()> {
-    if !after.order().iter().any(|&id| changed(before, after, id)) {
+    if !after.walk().any(|id| changed(before, after, id)) {
         return Ok(());
     }
     let mut plans = Vec::new();

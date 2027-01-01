@@ -2,12 +2,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eoc_model::{
-    Document, EditTarget, ListLevel, Model, ModelError, NamedStyle, Numbering, Object, ObjectId,
-    Snapshot, Style, StyleId, StyleKind, Table, Transaction, Version,
+    CellAddress, Document, EditTarget, ListLevel, Model, ModelError, NamedStyle, Numbering, Object,
+    ObjectId, ParagraphProperties, Place, Snapshot, Style, StyleId, StyleKind, Table, Transaction,
+    Version,
 };
 
 mod body;
 pub use body::{BodyPaste, paste_body};
+
+/// The place this many blocks further in the same body or cell.
+pub(crate) fn behind(place: Place, count: usize) -> Place {
+    match place {
+        Place::Body(index) => Place::Body(index + count),
+        Place::Cell { cell, index } => Place::Cell {
+            cell,
+            index: index + count,
+        },
+        Place::ChartData(_) => place,
+    }
+}
+
+/// Adds an object to the end of a table cell or of the body.
+fn append(
+    tx: &mut Transaction<'_>,
+    cell: Option<CellAddress>,
+    object: Object,
+) -> Result<ObjectId, ModelError> {
+    let Some(cell) = cell else {
+        return tx.insert(object);
+    };
+    let end = tx.model().story(cell)?.len();
+    tx.insert_in_cell(cell, end, object)
+}
 
 type ListKey = (String, Arc<[ListLevel]>);
 
@@ -23,11 +49,28 @@ impl Selection {
     fn read(source: &Model, ids: &[ObjectId]) -> Result<Self, ModelError> {
         let mut result = Self::default();
         let mut visited = BTreeSet::new();
-        for &id in ids {
+        let mut pending: Vec<_> = ids.iter().rev().copied().collect();
+        while let Some(id) = pending.pop() {
             source.check_edit_target(EditTarget::Object(id))?;
-            if let Object::Table(table) = source.object(id)? {
-                result.table(source, id, table, &mut visited)?;
-                continue;
+            match source.object(id)? {
+                Object::Table(table) => {
+                    result.table(source, id, table, &mut visited)?;
+                    let blocks = table
+                        .stories()
+                        .rev()
+                        .flat_map(|(_, story)| story.iter().rev());
+                    pending.extend(blocks);
+                    continue;
+                }
+                Object::Paragraph(_) => {}
+                // Only the blocks of cells get here, since a paste selects text and tables.
+                _ if source.cell_of(id).is_some() => {
+                    if let Some(style) = source.object_style(id)? {
+                        result.chain(source, style, &mut visited)?;
+                    }
+                    continue;
+                }
+                _ => return Err(ModelError::InvalidLocation),
             }
             let props = source.paragraph_properties(id)?;
             if let Some(list) = &props.flow.numbering {
@@ -144,7 +187,7 @@ impl<'a> Transfer<'a> {
             }
         }
         if remap_lists {
-            for &id in target.order() {
+            for id in target.walk() {
                 if matches!(target.object(id)?, Object::Paragraph(_))
                     && let Some(list) = &target.paragraph_properties(id)?.flow.numbering
                 {
@@ -317,15 +360,20 @@ impl<'a> Transfer<'a> {
         Ok(())
     }
 
-    fn insert(&mut self, tx: &mut Transaction<'_>, id: ObjectId) -> Result<ObjectId, ModelError> {
-        let mut properties = self.source.paragraph_properties(id)?.clone();
+    fn insert(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        id: ObjectId,
+        mut properties: ParagraphProperties,
+        cell: Option<CellAddress>,
+    ) -> Result<ObjectId, ModelError> {
         if let Some(list) = &mut properties.flow.numbering {
             self.numbering(list)?;
         }
         for span in &mut properties.characters {
             span.style = self.remap(span.style)?;
         }
-        let new = tx.insert(self.source.object(id)?.clone())?;
+        let new = append(tx, cell, self.source.object(id)?.clone())?;
         if let Some(style) = self.source.object_style(id)? {
             tx.set_style(new, Some(self.remap(style)?))?;
         }
@@ -355,7 +403,8 @@ pub fn paste_paragraphs(
         let mut transfer = Transfer::new(source.model(), tx.model(), paragraphs, local)?;
         transfer.import_styles(tx)?;
         for (offset, &id) in paragraphs.iter().enumerate() {
-            let new = transfer.insert(tx, id)?;
+            let properties = source.model().paragraph_properties(id)?.clone();
+            let new = transfer.insert(tx, id, properties, None)?;
             if index < len {
                 tx.move_to(new, index + offset)?;
             }

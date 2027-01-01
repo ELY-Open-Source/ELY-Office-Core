@@ -60,6 +60,7 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         balloons: Default::default(),
         marker_printer_fallbacks: Default::default(),
         equations: Default::default(),
+        unfinished: Default::default(),
         physical: 1,
         width: 3200 * PT,
         height: 200 * PT,
@@ -315,6 +316,7 @@ fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order()
                 bottom: 11 * PT,
             },
             behind,
+            repeated: false,
         });
     }
     let data = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();

@@ -25,6 +25,7 @@ pub mod quota;
 mod reference;
 mod review;
 mod runs;
+mod sections;
 mod settings;
 mod shared;
 pub use shared::Shared;
@@ -406,6 +407,7 @@ impl Model {
                 return Ok(());
             }
             self.release_unread(id, old, false);
+            self.leave_section(id, old + count)?;
             let order = self.edit_order();
             if old < index {
                 for _ in 0..count {
@@ -417,6 +419,10 @@ impl Model {
                     let moving = order.remove(old + offset);
                     order.insert(index + offset, moving);
                 }
+            }
+            // Nothing stands before it that it could belong to, so it begins the first section.
+            if index == 0 {
+                self.enter_section(id)?;
             }
         }
         Ok(())
@@ -873,13 +879,15 @@ impl Model {
             .order
             .index_of(&id)
             .ok_or(ModelError::MissingObject(id))?;
+        self.check_detach(id)?;
+        self.release_section(id, index)?;
         let object = self.detach(id)?;
         self.edit_order().remove(index);
         self.release_unread(id, index, true);
         Ok(Arc::unwrap_or_clone(object))
     }
 
-    fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
+    fn check_detach(&self, id: ObjectId) -> Result<(), ModelError> {
         self.comments.check_object(id, None)?;
         review::check_structure(self.entry(id)?)?;
         if let Some((owner, at)) = self.entry(id)?.picture_anchor {
@@ -888,6 +896,11 @@ impl Model {
         if let Some(props) = &self.entry(id)?.properties {
             props.locked(id)?;
         }
+        Ok(())
+    }
+
+    fn detach(&mut self, id: ObjectId) -> Result<Arc<Object>, ModelError> {
+        self.check_detach(id)?;
         let entry = self
             .objects
             .remove(&id)

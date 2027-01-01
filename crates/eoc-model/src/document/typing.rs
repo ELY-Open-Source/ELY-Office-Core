@@ -1,5 +1,6 @@
 use super::{Document, ModelError, Snapshot, State, Transaction, Version, text};
-use crate::{EditTarget, Model};
+use crate::{EditTarget, Model, ObjectId};
+use std::ops::Range;
 
 #[derive(Default)]
 pub struct Typing {
@@ -68,6 +69,39 @@ impl Document {
                     .find(|&stop| stop >= end)
                     .ok_or(ModelError::InvalidLocation)?;
             }
+            Ok(())
+        })?;
+        typing.last = Some((next.version(), target, end));
+        Ok(next)
+    }
+}
+
+impl Document {
+    /// Typing with tracking. Letters typed one behind the other share an undo step and an entry.
+    pub fn track_type(
+        &self,
+        expected: Version,
+        id: ObjectId,
+        bytes: Range<usize>,
+        value: &str,
+        (author, created_unix_ms): (&str, Option<i64>),
+        typing: &mut Typing,
+    ) -> Result<Snapshot, ModelError> {
+        if value.is_empty() {
+            return Err(ModelError::InvalidLocation);
+        }
+        let target = EditTarget::Object(id);
+        let goes_on = bytes.is_empty() && typing.last == Some((expected, target, bytes.start));
+        let input = if goes_on {
+            Input::Continue
+        } else {
+            Input::Start
+        };
+        let mut end = 0;
+        let next = self.edit_input(expected, input, |tx| {
+            end = tx
+                .retype_text(id, bytes, value, author, created_unix_ms)?
+                .end;
             Ok(())
         })?;
         typing.last = Some((next.version(), target, end));

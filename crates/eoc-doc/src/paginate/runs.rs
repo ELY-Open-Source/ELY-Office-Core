@@ -128,11 +128,7 @@ impl Content {
         let base = &options.default_style;
         let view = options.review_view();
         let projected = review_text(model, id, view)?;
-        let inherited = model
-            .object_style(id)?
-            .map(|style| model.resolve_style(style))
-            .transpose()?;
-        let inherited = inherited.as_ref().unwrap_or(model.default_format());
+        let inherited = &model.block_format(id)?;
         let mut value = String::new();
         if let Some(label) = label {
             value.push_str(&label.text);

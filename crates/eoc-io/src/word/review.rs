@@ -11,8 +11,8 @@ use std::ops::Range;
 
 use eoc_model::{
     Comment, CommentId, CommentReply, CommentTarget, CommentThread, DiagnosticKind, Format,
-    Location, Model, ModelError, Object, ObjectId, PriorParagraph, RemovedFormat, Revision,
-    RevisionId, RevisionKind, StyleId, TextFormat,
+    Location, Model, ModelError, Object, ObjectId, PriorParagraph, ReviewMark, ReviewPart,
+    Revision, RevisionId, RevisionKind, StyleId, TextFormat, review_list, review_parts,
 };
 use roxmltree::Node;
 
@@ -61,10 +61,6 @@ fn metadata<'a>(n: Node<'a, '_>, w: &str) -> Result<(&'a str, Option<i64>)> {
 fn edge(segments: &[Segment<'_, '_>], position: usize) -> usize {
     let i = segments.partition_point(|s| s.node.range().start < position);
     if i == 0 { 0 } else { segments[i - 1].bytes.end }
-}
-
-fn span(n: Node<'_, '_>, segments: &[Segment<'_, '_>]) -> Range<usize> {
-    edge(segments, n.range().start)..edge(segments, n.range().end)
 }
 
 fn append(out: &mut String, text: &str, budget: &mut usize) -> Result<()> {
@@ -144,7 +140,8 @@ impl<'a> Reader<'a> {
         if p.descendants()
             .any(|n| changes::tracked(n, w) && xml::selected(n))
         {
-            let source = (&*model, self.style);
+            let text = model_text(model, id)?;
+            let source = (&*model, self.style, text);
             let revisions = changes::read(book, p, segments, source, &mut self.moves, remaining)?;
             model.record_revisions(id, revisions)?;
         }

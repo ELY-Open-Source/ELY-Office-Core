@@ -117,6 +117,8 @@ pub struct PrintedImage {
     pub width: i64,
     pub height: i64,
     pub behind: bool,
+    /// A copy in a repeated table header, which is not content of its own.
+    pub repeated: bool,
     pub bounds: crate::WrapRect,
 }
 
@@ -135,6 +137,30 @@ pub struct PrintedEquation {
     pub baseline: i64,
     pub layout: Arc<eoc_render::math::MathLayout>,
     pub color: [u8; 3],
+    /// A copy in a repeated table header, which is not content of its own.
+    pub repeated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnfinishedCause {
+    /// The object stands at its anchor in a cell, but text does not flow around it.
+    NoWrapInCell,
+    /// The object is wider than its cell and reaches beyond it.
+    WiderThanCell,
+    /// A marked box stands for an object that cannot be drawn here.
+    Undrawn,
+    /// Note numbers that restart on each page count on through a table.
+    NoteNumbers,
+}
+
+/// Something the page shows, but not yet as the source application would.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub object: ObjectId,
+    pub cell: Option<eoc_model::CellAddress>,
+    pub cause: UnfinishedCause,
+    /// The line that holds the object or its anchor.
+    pub bounds: WrapRect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +234,7 @@ pub struct OutputPage {
     pub rects: Shared<PrintedRect>,
     pub images: Shared<PrintedImage>,
     pub equations: Shared<PrintedEquation>,
+    pub unfinished: Shared<Unfinished>,
     pub unread: Shared<PrintedUnread>,
     /// Objects whose baseline used a font absent from the supplied printer metrics.
     pub marker_printer_fallbacks: Shared<(ObjectId, eoc_text::FontId)>,
@@ -321,6 +348,8 @@ struct Pager<'a> {
     y: i64,
     pictures: Vec<PlacedPicture>,
     notes: notes::Notes,
+    /// Notes of the table lines drawn since the last reservation.
+    cell_notes: Vec<notes::CellNote>,
     previous: Option<spacing::Previous>,
     unread: unread::Index,
     /// Absent when a layout starts from nothing and is not kept.
@@ -439,6 +468,7 @@ impl<'a> Pager<'a> {
             y: 0,
             pictures: Vec::new(),
             notes: notes::Notes::default(),
+            cell_notes: Vec::new(),
             previous: None,
             unread: unread::index(model),
             shapes: None,

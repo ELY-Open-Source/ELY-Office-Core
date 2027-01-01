@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use eoc_model::{
     Alignment, BorderStyle, Cell, CellBorder, CellDirection, CellLayout, Document, Model, Object,
-    RowLayout, Style, Table, TableError, TableLayout, VerticalAlign,
+    PreferredWidth, RowLayout, Style, Table, TableError, TableLayout, VerticalAlign,
 };
 
 fn text(value: &str) -> Cell {
@@ -319,6 +319,7 @@ fn row_and_column_edits_move_layout_with_merges_and_trim_header_rows() -> Result
         height: Some(420),
         exact: true,
         keep_together: true,
+        ..RowLayout::default()
     };
     let minimum = RowLayout {
         height: Some(360),
@@ -622,4 +623,124 @@ fn layout_only_change_invalidates_the_document_table_and_undo_restores_the_old_s
         Ok(&expected)
     );
     assert_eq!(changed.model().object(id), Ok(&expected));
+}
+
+#[test]
+fn uneven_rows_keep_their_gaps_when_rows_and_columns_change() -> Result<(), TableError> {
+    let gaps = |before, after| RowLayout {
+        before,
+        after,
+        ..RowLayout::default()
+    };
+    let mut table = Table::new(3, 4)?;
+    let layout = TableLayout {
+        rows: BTreeMap::from([(1, gaps(1, 0)), (2, gaps(0, 2))]),
+        ..TableLayout::default()
+    };
+    table.set_document_layout(layout.clone())?;
+    let original = table.clone();
+    let columns = |table: &Table| -> Vec<_> {
+        (0..table.rows())
+            .map(|row| table.cell_columns(row))
+            .collect()
+    };
+    assert_eq!(columns(&table), [0..4, 1..4, 0..2]);
+    assert!(!table.is_anchor(1, 0) && table.is_anchor(1, 1) && !table.is_anchor(2, 2));
+    assert_eq!(
+        table.set(1, 0, text("A")),
+        Err(TableError::InvalidCell { row: 1, column: 0 })
+    );
+    assert_eq!(
+        table.merge(1, 1, 2, 2),
+        Err(TableError::InvalidCell { row: 1, column: 1 })
+    );
+    assert_eq!(table, original);
+    // A column beside the cells of a row belongs to it, one inside its gap does not.
+    for (at, expected) in [
+        (0, [0..5, 2..5, 0..3]),
+        (1, [0..5, 1..5, 0..3]),
+        (2, [0..5, 1..5, 0..3]),
+        (3, [0..5, 1..5, 0..2]),
+        (4, [0..5, 1..5, 0..2]),
+    ] {
+        table.insert_columns(at, 1)?;
+        assert_eq!(columns(&table), expected, "{at}");
+        table.delete_columns(at, 1)?;
+        assert_eq!(table, original, "{at}");
+    }
+    table.insert_rows(2, 1)?;
+    assert_eq!(columns(&table), [0..4, 1..4, 1..4, 0..2]);
+    table.delete_rows(2, 1)?;
+    assert_eq!(table, original);
+    assert_eq!(table.delete_columns(0, 2), Err(TableError::InvalidLayout));
+    table.delete_columns(0, 1)?;
+    assert_eq!(columns(&table), [0..3, 0..3, 0..1]);
+    for rows in [
+        BTreeMap::from([(0, gaps(2, 2))]),
+        BTreeMap::from([(0, gaps(0, 4))]),
+    ] {
+        let mut table = original.clone();
+        let wrong = TableLayout {
+            rows,
+            ..TableLayout::default()
+        };
+        assert_eq!(
+            table.set_document_layout(wrong),
+            Err(TableError::InvalidLayout)
+        );
+    }
+    let mut filled = Table::new(3, 4)?;
+    filled.set(1, 0, text("A"))?;
+    assert_eq!(
+        filled.set_document_layout(layout),
+        Err(TableError::InvalidCell { row: 1, column: 0 })
+    );
+    Ok(())
+}
+
+#[test]
+fn columns_of_a_fixed_table_follow_their_widest_cell_like_in_word() -> Result<(), TableError> {
+    let widths = |grid: &[u32], rows: &[&[(u32, u32)]]| -> Result<Vec<u32>, TableError> {
+        let mut table = Table::new(rows.len() as u32, 3)?;
+        let mut layout = TableLayout {
+            fixed: true,
+            widths: grid.to_vec(),
+            ..TableLayout::default()
+        };
+        for (row, cells) in (0..).zip(rows) {
+            let mut column = 0;
+            for &(width, span) in *cells {
+                if span > 1 {
+                    table.merge(row, column, 1, span)?;
+                }
+                if width > 0 {
+                    let cell = CellLayout {
+                        preferred_width: Some(PreferredWidth::Twips(width)),
+                        ..CellLayout::default()
+                    };
+                    layout.cells.insert((row, column), cell);
+                }
+                column += span;
+            }
+        }
+        table.set_document_layout(layout)?;
+        table.column_widths(9000, &BTreeMap::new())
+    };
+    let grid = [2000; 3];
+    let single: [&[(u32, u32)]; 5] = [
+        &[(1000, 1), (3000, 1), (1500, 1)],
+        &[(1000, 1), (0, 1), (1500, 1)],
+        &[(6000, 1), (6000, 1), (6000, 1)],
+        &[(2500, 1), (1000, 1), (1200, 1)],
+        &[(1000, 1), (1200, 1), (1500, 1)],
+    ];
+    // Word 16.0.20625
+    assert_eq!(widths(&grid, &single[..1])?, [1000, 3000, 1500]);
+    assert_eq!(widths(&[], &single[..1])?, [1000, 3000, 1500]);
+    assert_eq!(widths(&grid, &single[1..2])?, [1000, 2000, 1500]);
+    assert_eq!(widths(&grid, &single[2..3])?, [6000, 6000, 6000]);
+    assert_eq!(widths(&grid, &[single[0], single[3]])?, [2500, 3000, 1500]);
+    let wide: &[(u32, u32)] = &[(3000, 2), (1500, 1)];
+    assert_eq!(widths(&grid, &[wide, single[4]])?, [1000, 2000, 1500]);
+    Ok(())
 }

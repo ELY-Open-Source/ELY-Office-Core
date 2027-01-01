@@ -147,17 +147,14 @@ fn removing_preceding_text_moves_the_whole_locked_group_to_the_previous_page() -
     let moved = doc.edit(updated.version(), |tx| tx.move_to(owner, 0))?;
     assert_eq!(moved.model().order(), &[owner, id, prior]);
     let after_move = paginate(&moved, &mut fonts(), &options())?;
-    assert_eq!(after_move.len(), 2);
-    assert_eq!(
-        after_move[0].images[0].y,
-        i64::from(Page::default().top) * EMU_PER_TWIP
-    );
+    // The page setup stays with the text, so what moves to its front gets no page of its own.
+    assert_eq!(after_move.len(), 1);
+    assert_eq!(after_move[0].images[0].y, MARGIN);
     assert_eq!(
         after_move[0].lines[0].baseline - after_move[0].lines[0].line.ascent,
         after_move[0].images[0].y
     );
-    assert_eq!(after_move[1].section, Some(prior));
-    assert!(after_move[1].images.is_empty());
+    assert_eq!(after_move[0].section, Some(owner));
     Ok(())
 }
 

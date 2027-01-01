@@ -206,6 +206,11 @@ impl<'a> Index<'a> {
         Ok(())
     }
 
+    /// An option that changes the look of an object in a way we do not show.
+    pub(super) fn option(&self, model: &mut Model, node: Node<'_, '_>, id: ObjectId) -> Result<()> {
+        self.report(model, DiagnosticKind::UnknownLayoutOption, node, Some(id))
+    }
+
     pub(super) fn paragraph(
         &self,
         book: &Opc<'_>,

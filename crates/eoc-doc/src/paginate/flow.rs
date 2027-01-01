@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc_model::{
     Alignment, Break, Equation, LineSpacing, Object, ObjectId, ParagraphFlow, SlideRect, StyleId,
@@ -38,6 +39,8 @@ pub(super) struct Continuation {
     shape_budget: usize,
     scans: usize,
 }
+
+pub(super) type Formula = (Arc<eoc_render::math::MathLayout>, [u8; 3]);
 
 impl Pager<'_> {
     fn band(
@@ -336,6 +339,7 @@ impl Pager<'_> {
             let single = natural(line.metrics)?;
             let gap = if state.use_before && !self.drops_space_before() {
                 self.gap(
+                    self.previous,
                     state.style,
                     contextual,
                     self.space(flow, true, single, state.mark_size)?,
@@ -550,8 +554,12 @@ impl Pager<'_> {
         Ok(())
     }
 
-    pub(super) fn equation(&mut self, object: ObjectId, equation: &Equation) -> Result<()> {
-        self.flush_gap();
+    /// The formula with its color, and the line it needs.
+    pub(super) fn math(
+        &mut self,
+        object: ObjectId,
+        equation: &Equation,
+    ) -> Result<(Formula, eoc_text::LineMetrics, Option<eoc_text::FontId>)> {
         let inherited = self
             .model
             .object_style(object)?
@@ -568,16 +576,44 @@ impl Pager<'_> {
             descent: layout.height_emu() - layout.baseline_emu(),
             line_gap: 0,
         });
+        let color = format.color_rgb.unwrap_or([0; 3]);
+        Ok(((Arc::new(layout), color), metrics, fallback))
+    }
+
+    pub(super) fn print_math(
+        &mut self,
+        object: ObjectId,
+        (layout, color): Formula,
+        x: i64,
+        baseline: i64,
+    ) -> Result<()> {
+        self.charge(size_of::<PrintedEquation>())?;
+        self.page().equations.push(PrintedEquation {
+            object,
+            x,
+            y: baseline - layout.baseline_emu(),
+            baseline,
+            layout,
+            color,
+            repeated: false,
+        });
+        Ok(())
+    }
+
+    pub(super) fn equation(&mut self, object: ObjectId, equation: &Equation) -> Result<()> {
+        self.flush_gap();
+        let (formula, metrics, fallback) = self.math(object, equation)?;
+        let width = formula.0.width_emu();
         let (h, ascent) = height(self.model, metrics, None, line_pitch(&self.section), false)?;
         let mut scans = 0;
         let band = loop {
             self.fit(object, h)?;
             let column = self.horizontal();
-            if layout.width_emu() > column.end - column.start {
+            if width > column.end - column.start {
                 return Err(PaginationError::Overflow(object));
             }
             if let Some(area) = self.band(object, 0, 0, self.y..self.y + h)?
-                && area.end - area.start >= layout.width_emu()
+                && area.end - area.start >= width
             {
                 break area;
             }
@@ -587,18 +623,8 @@ impl Pager<'_> {
             }
             self.y += h;
         };
-        let baseline = self.y + ascent;
-        let y = baseline - layout.baseline_emu();
-        self.charge(size_of::<PrintedEquation>())?;
         self.marker_fallback(self.pages.len() - 1, object, fallback)?;
-        self.page().equations.push(PrintedEquation {
-            object,
-            x: band.start,
-            y,
-            baseline,
-            layout: layout.into(),
-            color: format.color_rgb.unwrap_or([0; 3]),
-        });
+        self.print_math(object, formula, band.start, self.y + ascent)?;
         self.y += h;
         Ok(())
     }
@@ -695,6 +721,7 @@ impl Pager<'_> {
             width: i64::try_from(frame.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
             height: i64::try_from(frame.height_emu).map_err(|_| PaginationError::ResourceLimit)?,
             behind: placed.wrap == WrapMode::Behind,
+            repeated: false,
             bounds,
         });
         if !inline {

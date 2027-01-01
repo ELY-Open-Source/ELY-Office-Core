@@ -4,6 +4,8 @@ mod common;
 #[cfg(target_os = "linux")]
 #[path = "custody/disks.rs"]
 mod disks;
+#[path = "custody/dying.rs"]
+mod dying;
 #[path = "custody/resume.rs"]
 mod resume;
 #[allow(dead_code)]

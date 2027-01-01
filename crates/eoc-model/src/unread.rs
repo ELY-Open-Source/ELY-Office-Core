@@ -133,6 +133,39 @@ impl Model {
         }
     }
 
+    /// Headers and footers go with the settings of their section, unless others take their place.
+    pub(crate) fn move_running(
+        &mut self,
+        from: ObjectId,
+        to: ObjectId,
+        keep: impl Fn(bool, RunningPages) -> bool,
+    ) {
+        let running = |item: &UnreadContent| match item.place {
+            UnreadPlace::Running {
+                section,
+                footer,
+                pages,
+            } if section == from => Some((footer, pages)),
+            _ => None,
+        };
+        if !self.unread().iter().any(|item| running(item).is_some()) {
+            return;
+        }
+        if let Some(items) = &mut self.unread {
+            let items = Arc::make_mut(items);
+            items.retain(|item| running(item).is_none_or(|(footer, pages)| keep(footer, pages)));
+            for item in items.iter_mut() {
+                if let Some((footer, pages)) = running(item) {
+                    item.place = UnreadPlace::Running {
+                        section: to,
+                        footer,
+                        pages,
+                    };
+                }
+            }
+        }
+    }
+
     pub(crate) fn append_unread(&mut self, chunk: &Self) {
         if chunk.unread().is_empty() {
             return;

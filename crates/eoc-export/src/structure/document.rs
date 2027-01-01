@@ -72,6 +72,13 @@ struct Level {
     body: Node,
 }
 
+/// Open lists of the body or of one cell, whose lines may alternate with those of other cells.
+#[derive(Default)]
+struct Lists {
+    levels: Vec<Level>,
+    last_item: Option<usize>,
+}
+
 /// Text whose paragraphs are separated by line feeds, in a cell or a text box.
 struct Lines {
     parent: Node,
@@ -98,8 +105,7 @@ struct Builder<'a> {
     out: Tagged,
     positions: BTreeMap<ObjectId, usize>,
     blocks: BTreeMap<ObjectId, Block>,
-    levels: Vec<Level>,
-    last_item: Option<usize>,
+    lists: BTreeMap<Option<CellAddress>, Lists>,
     tables: BTreeMap<(CellAddress, Path), Node>,
     rows: BTreeMap<(Node, u32), Node>,
     cells: BTreeMap<(CellAddress, Path), Lines>,
@@ -117,7 +123,7 @@ pub(crate) fn build(
 ) -> Result<Tagged> {
     let mut positions = BTreeMap::new();
     let mut next = 0;
-    for &id in model.order() {
+    for id in model.walk() {
         if model.picture_anchor(id)?.is_none() {
             positions.insert(id, next);
             next += 1;
@@ -135,8 +141,7 @@ pub(crate) fn build(
         },
         positions,
         blocks: BTreeMap::new(),
-        levels: Vec::new(),
-        last_item: None,
+        lists: BTreeMap::new(),
         tables: BTreeMap::new(),
         rows: BTreeMap::new(),
         cells: BTreeMap::new(),
@@ -312,7 +317,8 @@ impl Builder<'_> {
             let mut alt = String::new();
             equation::linear(value, &mut alt, self.cancelled)?;
             let at = self.position(item.object);
-            let node = self.out.tree.add(Tree::ROOT, Role::Formula, (at, 0))?;
+            let parent = self.holder(self.model.cell_of(item.object))?;
+            let node = self.out.tree.add(parent, Role::Formula, (at, 0))?;
             self.out.tree.get_mut(node).alt = Some(alt);
             tags.equations.push((node, (0, 0)));
         }
@@ -324,16 +330,24 @@ impl Builder<'_> {
         if line.repeated {
             return Ok(LineTags::Repeated);
         }
-        if let Some(address) = line.cell {
+        if let Some(address) = line.cell
+            && !self.owns_blocks(address)?
+        {
             return self.cell_line(line, address);
+        }
+        // A picture that stands alone in a cell brings an empty line. Its image has the element.
+        if matches!(self.model.object(line.object)?, Object::Drawing(d) if matches!(d.shape, Shape::Picture(_)))
+        {
+            return Ok(LineTags::Content(Vec::new()));
         }
         if matches!(self.model.object(line.object)?, Object::Drawing(d) if matches!(d.shape, Shape::TextBox(_)))
         {
             let at = self.position(line.object);
+            let parent = self.holder(self.model.cell_of(line.object))?;
             let state = self
                 .boxes
                 .remove(&line.object)
-                .unwrap_or_else(|| Lines::new(Tree::ROOT, Some(at)));
+                .unwrap_or_else(|| Lines::new(parent, Some(at)));
             let (tags, state) = self.lines(line, state, Some(EditTarget::Object(line.object)))?;
             self.boxes.insert(line.object, state);
             return Ok(tags);
@@ -341,13 +355,31 @@ impl Builder<'_> {
         match place {
             Place::Comment(comment, reply) => self.comment(line, comment, reply),
             Place::Note(index) => self.note(line, index),
-            Place::Loose if line.source.is_none() && line.revision.is_none() => {
+            Place::Loose
+                if line.cell.is_none() && line.source.is_none() && line.revision.is_none() =>
+            {
                 Ok(LineTags::Running {
                     header: line.baseline < page.height / 2,
                 })
             }
             Place::Loose | Place::Body => self.body(line),
         }
+    }
+
+    fn owns_blocks(&self, cell: CellAddress) -> Result<bool> {
+        let Object::Table(table) = self.model.object(cell.table)? else {
+            return Err(ModelError::InvalidLocation.into());
+        };
+        Ok(!table.story(cell.row, cell.column).is_empty())
+    }
+
+    /// The element that receives the blocks of this cell or of the body.
+    fn holder(&mut self, cell: Option<CellAddress>) -> Result<Node> {
+        let Some(cell) = cell else {
+            return Ok(Tree::ROOT);
+        };
+        self.cell(cell, &[])?;
+        Ok(self.cells[&(cell, Path::new())].parent)
     }
 
     fn formats(&mut self, target: EditTarget) -> Result<&[TextFormat]> {
@@ -366,14 +398,16 @@ impl Builder<'_> {
             return Ok(());
         }
         let at = self.position(id);
+        let cell = self.model.cell_of(id);
+        let parent = self.holder(cell)?;
         let (format, flow) = if matches!(self.model.object(id)?, Object::Paragraph(_)) {
             self.model.resolved_paragraph(id)?
         } else {
             Default::default()
         };
         let mut block = Block {
-            node: Tree::ROOT,
-            parent: Tree::ROOT,
+            node: parent,
+            parent,
             label: None,
             numbered: flow.numbering.is_some(),
             language: None,
@@ -386,51 +420,56 @@ impl Builder<'_> {
             .filter(|list| !list.levels[usize::from(list.level)].pattern.is_empty());
         if let Some(level) = format.heading_level {
             let level = level.get().min(9) as u8;
-            self.levels.clear();
-            block.node = self
-                .out
-                .tree
-                .add(Tree::ROOT, Role::Heading(level), (at, 0))?;
+            self.lists.remove(&cell);
+            block.node = self.out.tree.add(parent, Role::Heading(level), (at, 0))?;
             self.out.headings.insert(id, level);
         } else if let Some(list) = list {
-            let item = self.item(at, list)?;
+            let item = self.item(cell, parent, at, list)?;
             block.label = Some(self.out.tree.add(item, Role::Label, (0, 0))?);
             block.parent = self.out.tree.add(item, Role::Body, (1, 0))?;
             block.node = self.out.tree.add(block.parent, Role::Paragraph, (at, 0))?;
-            if let Some(level) = self.levels.last_mut() {
+            let open = self.lists.get_mut(&cell);
+            if let Some(level) = open.and_then(|lists| lists.levels.last_mut()) {
                 level.body = block.parent;
             }
         } else {
-            self.levels.clear();
-            block.node = self.out.tree.add(Tree::ROOT, Role::Paragraph, (at, 0))?;
+            self.lists.remove(&cell);
+            block.node = self.out.tree.add(parent, Role::Paragraph, (at, 0))?;
         }
         self.blocks.insert(id, block);
         Ok(())
     }
 
     // Only adjacent paragraphs share a list. A deeper level nests in the item above it.
-    fn item(&mut self, at: usize, list: &Numbering) -> Result<Node> {
-        if self.last_item.is_none_or(|last| last + 1 != at) {
-            self.levels.clear();
+    fn item(
+        &mut self,
+        cell: Option<CellAddress>,
+        holder: Node,
+        at: usize,
+        list: &Numbering,
+    ) -> Result<Node> {
+        let open = self.lists.entry(cell).or_default();
+        if open.last_item.is_none_or(|last| last + 1 != at) {
+            open.levels.clear();
         }
-        self.last_item = Some(at);
-        while self.levels.last().is_some_and(|top| {
+        open.last_item = Some(at);
+        while open.levels.last().is_some_and(|top| {
             top.level > list.level || top.level == list.level && top.instance != list.instance
         }) {
-            self.levels.pop();
+            open.levels.pop();
         }
-        if self.levels.last().is_none_or(|top| top.level != list.level) {
-            let parent = self.levels.last().map_or(Tree::ROOT, |top| top.body);
+        if open.levels.last().is_none_or(|top| top.level != list.level) {
+            let parent = open.levels.last().map_or(holder, |top| top.body);
             let role = Role::List(numbering(&list.levels[usize::from(list.level)]));
             let node = self.out.tree.add(parent, role, (at, 0))?;
-            self.levels.push(Level {
+            open.levels.push(Level {
                 instance: list.instance.clone(),
                 level: list.level,
                 list: node,
                 body: node,
             });
         }
-        let parent = self.levels.last().map_or(Tree::ROOT, |top| top.list);
+        let parent = open.levels.last().map_or(holder, |top| top.list);
         self.out.tree.add(parent, Role::Item, (at, 0))
     }
 
@@ -588,7 +627,8 @@ impl Builder<'_> {
             (parent, (2 * before as usize, index))
         } else {
             (key.0.row, key.0.column) = (0, 0);
-            (Tree::ROOT, (self.position(address.table), 0))
+            let parent = self.holder(self.model.cell_of(address.table))?;
+            (parent, (self.position(address.table), 0))
         };
         if let Some(&node) = self.tables.get(&key) {
             return Ok(node);
@@ -703,7 +743,8 @@ impl Builder<'_> {
                 (block.parent, (self.position(owner), FLOATING))
             }
         } else {
-            (Tree::ROOT, (self.position(id), 0))
+            let parent = self.holder(self.model.cell_of(id))?;
+            (parent, (self.position(id), 0))
         };
         let node = self.out.tree.add(parent, Role::Figure, key)?;
         if let Shape::Picture(picture) = &drawing.shape

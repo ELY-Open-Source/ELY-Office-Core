@@ -288,6 +288,13 @@ impl Model {
             format.alignment = format.alignment.or(inherited.alignment);
             flow.inherit(&parent);
         }
+        if let Some(layout) = self.cell_layout(id) {
+            format.alignment = format.alignment.or(layout.horizontal);
+            if let Some(defaults) = &layout.flow {
+                flow.inherit(defaults);
+            }
+            flow.line = flow.line.or(layout.line);
+        }
         if let Some(settings) = self.word_settings.as_deref() {
             let defaults = &settings.default_paragraph;
             format.heading_level = format.heading_level.or(defaults.heading_level);

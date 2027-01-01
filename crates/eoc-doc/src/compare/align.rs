@@ -2,7 +2,12 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::mem::{Discriminant, discriminant};
 
-use eoc_model::{Model, ModelError, Object, Shape, Snapshot};
+use eoc_model::{Model, ModelError, Object, Shape, Table};
+
+use super::blocks::{Block, List};
+
+/// The index on the other side, and whether the block changed its place in the list.
+pub(super) type Pair = Option<(usize, bool)>;
 
 // Longest increasing chain of matching positions. Cap the candidate count for frequent tokens.
 pub(super) fn matches<T: Eq + Hash>(left: &[T], right: &[T]) -> Vec<(usize, usize)> {
@@ -82,11 +87,33 @@ enum Key<'a> {
     Chart(&'a str),
 }
 
-fn keys(model: &Model) -> Result<Vec<Key<'_>>, ModelError> {
-    model
-        .order()
+/// The first line with text, the same for a plain table and one with blocks.
+fn table<'a>(model: &'a Model, table: &'a Table) -> Result<Key<'a>, ModelError> {
+    let mut first = table
+        .cells()
+        .flat_map(|(_, cell)| cell.text.split('\n'))
+        .find(|line| !line.is_empty());
+    for &id in table.stories().flat_map(|(_, story)| story) {
+        if first.is_some() {
+            break;
+        }
+        if let Object::Paragraph(text) = model.object(id)? {
+            first = Some(text.as_str()).filter(|text| !text.is_empty());
+        }
+    }
+    Ok(Key::Table(table.rows(), table.columns(), first))
+}
+
+fn keys<'a>(list: &List<'a>) -> Result<Vec<Key<'a>>, ModelError> {
+    let model = list.source.model();
+    list.blocks
         .iter()
-        .map(|&id| {
+        .map(|block| {
+            let id = match block {
+                Block::Object(id) => *id,
+                Block::Line { text, .. } => return Ok(Key::Paragraph(text)),
+                Block::Nested { table: nested, .. } => return table(model, nested),
+            };
             Ok(match model.object(id)? {
                 Object::Paragraph(text) => Key::Paragraph(text),
                 Object::Drawing(drawing) => match &drawing.shape {
@@ -95,14 +122,7 @@ fn keys(model: &Model) -> Result<Vec<Key<'_>>, ModelError> {
                 },
                 Object::Equation(_) => Key::Equation,
                 Object::Chart(chart) => Key::Chart(&chart.title),
-                Object::Table(table) => Key::Table(
-                    table.rows(),
-                    table.columns(),
-                    table
-                        .cells()
-                        .find(|(_, c)| !c.text.is_empty())
-                        .map(|(_, c)| c.text.as_str()),
-                ),
+                Object::Table(value) => table(model, value)?,
             })
         })
         .collect()
@@ -112,7 +132,7 @@ fn align<T: Eq + Hash>(
     left: &[T],
     right: &[T],
     classes: Option<(&[Key<'_>], &[Key<'_>])>,
-) -> Vec<Option<(usize, bool)>> {
+) -> Vec<Pair> {
     let mut pairs = vec![None; left.len()];
     let mut used = vec![false; right.len()];
     let chain = matches(left, right);
@@ -155,14 +175,17 @@ fn align<T: Eq + Hash>(
     pairs
 }
 
-pub(super) fn objects(
-    before: &Snapshot,
-    after: &Snapshot,
-) -> Result<Vec<Option<(usize, bool)>>, ModelError> {
-    if before.version().document == after.version().document {
-        return Ok(align(before.model().order(), after.model().order(), None));
+pub(super) fn blocks(before: &List<'_>, after: &List<'_>) -> Result<Vec<Pair>, ModelError> {
+    let ids = |list: &List<'_>| {
+        let ids = list.blocks.iter().map(Block::id);
+        ids.collect::<Option<Vec<_>>>()
+    };
+    if before.shares(after)
+        && let (Some(old), Some(new)) = (ids(before), ids(after))
+    {
+        return Ok(align(&old, &new, None));
     }
-    let old = keys(before.model())?;
-    let new = keys(after.model())?;
+    let old = keys(before)?;
+    let new = keys(after)?;
     Ok(align(&old, &new, Some((&old, &new))))
 }

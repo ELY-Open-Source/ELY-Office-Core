@@ -1,9 +1,10 @@
 use eoc_doc::{DifferenceKind, ReviewView, Statistics, compare, statistics};
 use eoc_model::{
-    Cell, CellAddress, CellLayout, Comment, CommentReply, CommentTarget, CommentThread,
-    DiagnosticKind, Document, Drawing, EditTarget, Format, Location, Model, ModelError, NamedStyle,
-    Note, Object, ObjectId, ParagraphProperties, ReferenceKind, ReviewDecision, Shape, Snapshot,
-    Style, StyleKind, Table, TableLayout, TextFormat, TextReference,
+    Cell, CellAddress, CellLayout, CellRange, Chart, ChartKind, Comment, CommentReply,
+    CommentTarget, CommentThread, DiagnosticKind, Document, Drawing, EditTarget, Format, Location,
+    Model, ModelError, NamedStyle, Note, Object, ObjectId, ParagraphProperties, Place,
+    ReferenceKind, ReviewDecision, Series, Shape, Snapshot, Style, StyleKind, Table, TableLayout,
+    TextFormat, TextReference,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -449,5 +450,203 @@ fn incomplete_inputs_block_statistics_and_both_directions_of_comparison() -> Res
     assert!(statistics(&loading, ReviewView::Final, None).is_err());
     assert!(compare(&loading, &full).is_err());
     assert!(compare(&full, &loading).is_err());
+    Ok(())
+}
+
+fn at(table: ObjectId, row: u32, column: u32) -> CellAddress {
+    CellAddress { table, row, column }
+}
+
+/// A body of "0", a two by two table with "A" to "D" as blocks, and "1".
+fn blocks() -> Result<(Document, ObjectId)> {
+    let mut model = Model::default();
+    paragraph(&mut model, "0")?;
+    let mut grid = Table::new(2, 2).unwrap();
+    for (index, text) in (0..).zip(["A", "B", "C", "D"]) {
+        grid.set(index / 2, index % 2, cell(text)).unwrap();
+    }
+    let id = model.insert(Object::Table(grid))?;
+    paragraph(&mut model, "1")?;
+    model.adopt_cells(id)?;
+    Ok((Document::new(model)?, id))
+}
+
+#[test]
+fn plain_cells_and_their_blocks_have_equal_counts_and_no_differences() -> Result<()> {
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(table("XY")))?;
+    let doc = Document::new(model)?;
+    let plain = doc.snapshot()?;
+    let adopted = doc.edit(plain.version(), |tx| tx.adopt_cells(id))?;
+    let count = statistics(&plain, ReviewView::Final, None)?;
+    assert_eq!(count.paragraphs, 7);
+    assert_eq!(statistics(&adopted, ReviewView::Final, None)?, count);
+    assert_eq!(statistics(&adopted, ReviewView::Markup, None)?, count);
+    assert_eq!(compare(&plain, &adopted)?, []);
+    assert_eq!(compare(&adopted, &plain)?, []);
+
+    let last = adopted.model().story(at(id, 0, 0))?[2];
+    let typed = doc.edit(adopted.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(last), &[(1..1, "B")])
+    })?;
+    let changes = compare(&plain, &typed)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, DifferenceKind::Insertion);
+    let (old, new) = (changes[0].before.as_ref(), changes[0].after.as_ref());
+    let (old, new) = (old.unwrap(), new.unwrap());
+    // The second line of the plain cell starts behind "0" and a line feed.
+    assert_eq!(old.target, EditTarget::Cell(at(id, 0, 0)));
+    assert_eq!(old.bytes, Some(3..3));
+    assert_eq!(new.target, EditTarget::Object(last));
+    assert_eq!(new.text(&typed)?, Some("B"));
+    let back = compare(&typed, &plain)?;
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].kind, DifferenceKind::Deletion);
+    Ok(())
+}
+
+#[test]
+fn changes_in_cells_name_their_paragraph_in_the_same_and_in_another_document() -> Result<()> {
+    let (doc, id) = blocks()?;
+    let base = doc.snapshot()?;
+    let typed = base.model().story(at(id, 0, 1))?[0];
+    let mut added = None;
+    let next = doc.edit(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(typed), &[(1..1, "x")])?;
+        added = Some(tx.insert_in_cell(at(id, 1, 0), 0, Object::Paragraph("new".into()))?);
+        Ok(())
+    })?;
+    let added = added.unwrap();
+    for source in [&base, &blocks()?.0.snapshot()?] {
+        let changes = compare(source, &next)?;
+        assert_eq!(changes.len(), 2);
+        for (change, (target, text)) in changes.iter().zip([(typed, "x"), (added, "new")]) {
+            assert_eq!(change.kind, DifferenceKind::Insertion);
+            let site = change.after.as_ref().unwrap();
+            assert_eq!(site.target, EditTarget::Object(target));
+            assert!(site.nested.is_empty());
+            assert_eq!(site.text(&next)?, Some(text));
+            assert!(site.anchors(&next)?.is_some());
+        }
+        assert!(changes[0].before.is_some());
+        assert!(changes[1].before.is_none());
+        let back = compare(&next, source)?;
+        assert_eq!(back.len(), 2);
+        assert!(back.iter().all(|c| c.kind == DifferenceKind::Deletion));
+    }
+    let undone = doc.undo(next.version())?;
+    assert_eq!(compare(&base, &undone)?, []);
+    Ok(())
+}
+
+#[test]
+fn a_block_that_changes_its_place_is_one_move_even_out_of_a_deleted_table() -> Result<()> {
+    let build = || -> Result<_> {
+        let (doc, id) = blocks()?;
+        let mut moving = None;
+        let base = doc.edit(doc.snapshot()?.version(), |tx| {
+            moving = Some(tx.insert_in_cell(at(id, 1, 1), 1, Object::Paragraph("E".into()))?);
+            Ok(())
+        })?;
+        Ok((doc, base, id, moving.unwrap()))
+    };
+    for (row, column) in [(1, 1), (0, 0)] {
+        let (doc, base, id, moving) = build()?;
+        let cell = at(id, row, column);
+        let moved = doc.edit(base.version(), |tx| {
+            tx.move_block(moving, Place::Cell { cell, index: 0 })
+        })?;
+        for (a, b) in [(&base, &moved), (&moved, &base)] {
+            let changes = compare(a, b)?;
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].kind, DifferenceKind::Structure);
+        }
+    }
+    for index in [0, 3] {
+        let (doc, base, _, moving) = build()?;
+        let moved = doc.edit(base.version(), |tx| {
+            tx.move_block(moving, Place::Body(index))
+        })?;
+        for (a, b) in [(&base, &moved), (&moved, &base)] {
+            let changes = compare(a, b)?;
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].kind, DifferenceKind::Structure);
+            for site in [&changes[0].before, &changes[0].after] {
+                let target = site.as_ref().unwrap().target;
+                assert_eq!(target, EditTarget::Object(moving));
+            }
+        }
+    }
+    let (doc, base, id, moving) = build()?;
+    let less = doc.edit(base.version(), |tx| {
+        tx.move_block(moving, Place::Body(0))?;
+        tx.remove(id).map(drop)
+    })?;
+    let changes = compare(&base, &less)?;
+    let kinds: Vec<_> = changes.iter().map(|change| change.kind).collect();
+    assert_eq!(kinds, [DifferenceKind::Deletion, DifferenceKind::Structure]);
+    let gone = changes[0].before.as_ref().unwrap();
+    assert_eq!(gone.target, EditTarget::Object(id));
+    let kept = changes[1].after.as_ref().unwrap();
+    assert_eq!(kept.target, EditTarget::Object(moving));
+    Ok(())
+}
+
+#[test]
+fn an_inserted_row_does_not_report_the_cells_below_it() -> Result<()> {
+    let (doc, id) = blocks()?;
+    let base = doc.snapshot()?;
+    let grown = doc.edit(base.version(), |tx| {
+        tx.edit_table(id, |table| table.insert_rows(0, 1))
+    })?;
+    let changes = compare(&base, &grown)?;
+    // The size of the table, then each new cell with its empty paragraph.
+    assert_eq!(changes.len(), 5);
+    assert_eq!(changes[0].kind, DifferenceKind::Structure);
+    assert!(changes[1..].iter().all(|change| change.before.is_none()));
+    let first = changes[1].after.as_ref().unwrap();
+    assert_eq!(first.target, EditTarget::Cell(at(id, 0, 0)));
+    let changes = compare(&grown, &base)?;
+    assert_eq!(changes.len(), 5);
+    assert!(changes[1..].iter().all(|change| change.after.is_none()));
+    Ok(())
+}
+
+#[test]
+fn a_chart_in_a_cell_differs_only_when_its_hidden_data_does() -> Result<()> {
+    let mut model = Model::default();
+    let id = model.insert(Object::Table(Table::new(1, 1).unwrap()))?;
+    model.adopt_cells(id)?;
+    let mut data = Table::new(1, 1).unwrap();
+    data.set(0, 0, cell("1")).unwrap();
+    let data = model.insert(Object::Table(data))?;
+    let values = CellRange {
+        table: data,
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 1,
+    };
+    let series = Series::new("N".into(), ChartKind::Line, values);
+    let chart = Object::Chart(Chart::new("T".into(), vec![series]));
+    let chart = model.insert_in_cell(at(id, 0, 0), 0, chart)?;
+    model.own_chart_data(chart, data)?;
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let text = base.model().story(at(id, 0, 0))?[1];
+    let typed = doc.edit(base.version(), |tx| {
+        tx.replace_utf8(EditTarget::Object(text), &[(0..0, "x")])
+    })?;
+    let changes = compare(&base, &typed)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, DifferenceKind::Insertion);
+    let plotted = doc.edit(typed.version(), |tx| {
+        tx.replace_utf8(EditTarget::Cell(at(data, 0, 0)), &[(0..1, "2")])
+    })?;
+    let changes = compare(&typed, &plotted)?;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, DifferenceKind::Structure);
+    let site = changes[0].after.as_ref().unwrap();
+    assert_eq!(site.target, EditTarget::Object(chart));
     Ok(())
 }

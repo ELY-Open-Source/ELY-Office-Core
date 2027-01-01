@@ -690,6 +690,7 @@ EOC_API eoc_status EOC_CALL eoc_snapshot_info_get(eoc_snapshot snapshot, eoc_sna
 /* Describe the object at a position in document order. */
 EOC_API eoc_status EOC_CALL eoc_snapshot_object(eoc_snapshot snapshot, uint64_t index, eoc_object_info *info);
 /* Lend the text of a paragraph, text box or cell until the snapshot is released. A formula reads as its source. */
+/* Cells of Word documents hold paragraphs of their own. They cannot be listed or read here yet and give EOC_INVALID_ARGUMENT. */
 EOC_API eoc_status EOC_CALL eoc_snapshot_text(eoc_snapshot snapshot, const eoc_target *target, eoc_text *text);
 /* Read the value of a cell. */
 EOC_API eoc_status EOC_CALL eoc_snapshot_cell(eoc_snapshot snapshot, const eoc_target *target, eoc_cell_result *result);

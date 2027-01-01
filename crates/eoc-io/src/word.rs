@@ -19,9 +19,10 @@ mod sections;
 mod table;
 mod unread;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use eoc_model::{Equation, Model, Object, ObjectId};
+use eoc_model::{CellAddress, Equation, Model, Object, ObjectId, Table};
 use roxmltree::Node;
 
 use crate::opc::{Builder, Opc};
@@ -73,50 +74,70 @@ pub(crate) fn read(
     refs.separators(book, model, remaining)?;
     let mut review = review::Reader::new(default);
     let mut paragraphs = Vec::new();
-    for p in blocks(body, w) {
+    // Paragraphs of the body alone, which the sections are counted by.
+    let mut bodies = Vec::new();
+    let mut body_index = 0;
+    for top in blocks(body, w) {
         let held = range.contains(&total.saturating_sub(1));
-        unread.gap(model, p.range().start, w, held)?;
-        if p.has_tag_name((w, "tbl")) {
-            if range.contains(&total) {
-                book.load_images(book.main, p)?;
-                let mut budget = *remaining;
-                let grid = if unread::hides(p) {
-                    Err(Error::Unsupported)
-                } else {
-                    table_styles.read(p, &mut budget)
-                };
-                match grid {
-                    Ok(grid) => {
-                        *remaining = budget;
-                        let id = model.insert(Object::Table(grid))?;
-                        index.object(model, p, w, id)?;
-                        let i = fields.partition_point(|r| r.end <= p.range().start);
-                        if fields.get(i).is_some_and(|r| r.start < p.range().end) {
-                            model.report(
-                                eoc_model::DiagnosticKind::UnsupportedObject,
-                                eoc_model::Location::Object(id),
-                            )?;
-                        }
-                    }
-                    Err(Error::Unsupported) => {
-                        index.block(model, p, w)?;
-                        unread.table(model, p, w)?;
-                    }
-                    Err(error) => return Err(error),
-                }
+        unread.gap(model, top.range().start, w, held)?;
+        let table = top.has_tag_name((w, "tbl"));
+        if !table && !top.has_tag_name((w, "p")) {
+            if held {
+                index.block(model, top, w)?;
+                unread.block(model, top, w)?;
             }
+            continue;
+        }
+        if !range.contains(&total) {
+            paragraph_index += if table { cell_paragraphs(top, w) } else { 1 };
+            body_index += usize::from(!table);
             total += 1;
             continue;
         }
-        if !p.has_tag_name((w, "p")) {
-            if held {
+        book.load_images(book.main, top)?;
+        let mut pending: Vec<(Node<'_, '_>, Option<CellAddress>)> = vec![(top, None)];
+        while let Some((p, cell)) = pending.pop() {
+            if p.has_tag_name((w, "tbl")) {
+                let Some(shape) = table::shape(p, w)? else {
+                    index.block(model, p, w)?;
+                    unread.table(model, p, w)?;
+                    continue;
+                };
+                let grid = table_styles.read(p, &shape, remaining)?;
+                let id = append(model, cell, Object::Table(grid))?;
+                index.object(model, p, w, id)?;
+                if let Some(option) = table::unknown(p, w) {
+                    index.option(model, option, id)?;
+                }
+                let span = p.range();
+                let i = fields.partition_point(|r| r.end <= span.start);
+                // A field that reaches across the edge of the table belongs to no paragraph alone.
+                if fields[i..]
+                    .iter()
+                    .take_while(|r| r.start < span.end)
+                    .any(|r| r.start < span.start || r.end > span.end)
+                {
+                    model.report(
+                        eoc_model::DiagnosticKind::UnsupportedObject,
+                        eoc_model::Location::Object(id),
+                    )?;
+                }
+                for &((row, column), tc) in shape.cells.iter().rev() {
+                    let cell = CellAddress {
+                        table: id,
+                        row,
+                        column,
+                    };
+                    let inner: Vec<_> = blocks(tc, w).collect();
+                    pending.extend(inner.into_iter().rev().map(|block| (block, Some(cell))));
+                }
+                continue;
+            }
+            if !p.has_tag_name((w, "p")) {
                 index.block(model, p, w)?;
                 unread.block(model, p, w)?;
+                continue;
             }
-            continue;
-        }
-        if range.contains(&total) {
-            book.load_images(book.main, p)?;
             let objects = inline(p, book.class, &fields, remaining)?;
             let mut owner = None;
             if !standalone(p, &objects) {
@@ -124,8 +145,11 @@ pub(crate) fn read(
                 *remaining = remaining
                     .checked_sub(text.len() + size_of::<Object>())
                     .ok_or(Error::Limit)?;
-                let id = model.insert(Object::Paragraph(text))?;
+                let id = append(model, cell, Object::Paragraph(text))?;
                 paragraphs.push((paragraph_index, id));
+                if cell.is_none() {
+                    bodies.push((body_index, id));
+                }
                 let format = properties::paragraph(p, w);
                 if format != Default::default() {
                     model.set_paragraph_format(id, format)?;
@@ -138,7 +162,8 @@ pub(crate) fn read(
             for item in &objects {
                 match item {
                     Inline::Picture(frame) => {
-                        let id = model.insert(frame.read(book, &mut images, remaining)?)?;
+                        let object = frame.read(book, &mut images, remaining)?;
+                        let id = append(model, cell, object)?;
                         let layout = frame.layout(book.class)?;
                         *remaining = remaining
                             .checked_sub(
@@ -163,7 +188,7 @@ pub(crate) fn read(
                         index.picture(book, model, frame.node, id)?;
                     }
                     Inline::Equation(node, value) => {
-                        let id = model.insert(Object::Equation(value.clone()))?;
+                        let id = append(model, cell, Object::Equation(value.clone()))?;
                         index.object(model, *node, w, id)?;
                     }
                 }
@@ -186,9 +211,10 @@ pub(crate) fn read(
                 unread.paragraph(model, p, w, id, &objects)?;
                 fonts.record(model, id, p, &segments, w)?;
             }
+            paragraph_index += 1;
+            body_index += usize::from(cell.is_none());
         }
         total += 1;
-        paragraph_index += 1;
     }
     unread.gap(
         model,
@@ -204,8 +230,48 @@ pub(crate) fn read(
         model,
         sheet.as_ref().map(|doc| doc.root_element()),
     )?;
-    sections::read(book, body, w, &paragraphs, model)?;
+    sections::read(book, body, w, &bodies, model)?;
     Ok(total)
+}
+
+/// Adds a block to the body or to the end of a cell.
+fn append(model: &mut Model, cell: Option<CellAddress>, object: Object) -> Result<ObjectId> {
+    let Some(cell) = cell else {
+        return Ok(model.insert(object)?);
+    };
+    let end = model.story(cell)?.len();
+    Ok(model.insert_in_cell(cell, end, object)?)
+}
+
+fn collect_units<'a, 'i>(container: Node<'a, 'i>, w: &'static str, out: &mut Vec<Node<'a, 'i>>) {
+    for node in blocks(container, w) {
+        if node.has_tag_name((w, "p")) {
+            out.push(node);
+        } else if node.has_tag_name((w, "tbl")) {
+            out.push(node);
+            if let Ok(Some(shape)) = table::shape(node, w) {
+                for (_, cell) in shape.cells {
+                    collect_units(cell, w, out);
+                }
+            }
+        }
+    }
+}
+
+/// Paragraphs of the body and of all cells that are read, in the order of `Model::walk`.
+pub(crate) fn paragraphs<'a, 'i>(
+    body: Node<'a, 'i>,
+    w: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    let mut units = Vec::new();
+    collect_units(body, w, &mut units);
+    units.into_iter().filter(move |n| n.has_tag_name((w, "p")))
+}
+
+fn cell_paragraphs(table: Node<'_, '_>, w: &'static str) -> usize {
+    let cells = table::shape(table, w).ok().flatten().map(|s| s.cells);
+    let cells = cells.into_iter().flatten();
+    cells.map(|(_, cell)| paragraphs(cell, w).count()).sum()
 }
 
 enum Inline<'a, 'i> {
@@ -296,6 +362,32 @@ pub(crate) fn paragraph_ids(
     let mut ids = Vec::new();
     let mut index = 0;
     for id in layout.target {
+        match after.object(id)? {
+            Object::Table(_) => continue,
+            Object::Paragraph(_) => ids.push((index, id)),
+            _ => {}
+        }
+        index += 1;
+    }
+    Ok(ids)
+}
+
+/// Paragraphs of the body alone with their index among them.
+pub(crate) fn body_ids(
+    book: &Opc<'_>,
+    out: &Parts,
+    after: &Model,
+) -> Result<Vec<(usize, ObjectId)>> {
+    let doc = xml::parse(out.text(book.main)?)?;
+    let body = body(doc.root_element(), book.class)?;
+    let fields = runs::fields(body, book.class.word());
+    let layout = picture::Layout::new(body, book.class, after, after, &fields)?;
+    let mut ids = Vec::new();
+    let mut index = 0;
+    for id in layout.target {
+        if after.cell_of(id).is_some() {
+            continue;
+        }
         match after.object(id)? {
             Object::Table(_) => continue,
             Object::Paragraph(_) => ids.push((index, id)),
@@ -828,33 +920,119 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
     let doc = xml::parse(source)?;
     let body = body(doc.root_element(), class)?;
     let w = class.word();
-    let mut edits = Edits::default();
-    let structural = before.order() != after.order();
-    let mut format_changed = std::collections::BTreeMap::new();
     let fields = runs::fields(body, w);
     let codes = runs::codes(body, w);
     let layout = picture::Layout::new(body, class, before, after, &fields)?;
-    let mut pictures = picture::Writer::new(book, out, before, after, doc.root_element());
     let skipped = order::opaque_blocks(before, book.main);
-    let lists = if structural {
-        references::Lists::new(body, w)?
-    } else {
-        references::Lists::default()
+    let lists = references::Lists::new(body, w)?;
+    let changed = touched(before, after, &layout)?;
+    let mut encoder = Encoder {
+        class,
+        body,
+        before,
+        after,
+        codes: &codes,
+        layout: &layout,
+        skipped: &skipped,
+        lists: &lists,
+        changed: &changed,
+        old: containers(before, layout.original()),
+        new: containers(after, &layout.target),
+        pictures: picture::Writer::new(book, out, before, after, doc.root_element()),
+        formats: BTreeMap::new(),
     };
-    let nodes = blocks(body, w)
-        .filter(|n| {
-            n.has_tag_name((w, "p"))
-                || n.has_tag_name((w, "tbl")) && !skipped.contains(&n.range().start)
-        })
-        .enumerate()
-        .map(|(index, node)| order::SourceParagraph {
+    let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
+    let mut edits = Edits::default();
+    encoder.container(body, terminal, [None, None], &mut edits)?;
+    let Encoder {
+        mut pictures,
+        formats,
+        ..
+    } = encoder;
+    let text = edits.apply(source)?;
+    let text = if !formats.is_empty() {
+        properties::write_changed(&text, class, after, &layout.target, &formats)?
+    } else {
+        text
+    };
+    pictures.write_anchors(&layout, text)
+}
+
+/// Blocks by the cell that holds them. None stands for the body.
+type Containers = BTreeMap<Option<CellAddress>, Vec<ObjectId>>;
+
+fn containers(model: &Model, ids: &[ObjectId]) -> Containers {
+    let mut result = Containers::new();
+    for &id in ids {
+        result.entry(model.cell_of(id)).or_default().push(id);
+    }
+    result
+}
+
+/// Changed blocks and every table around one, whose own object can still be the same.
+fn touched(
+    before: &Model,
+    after: &Model,
+    layout: &picture::Layout<'_, '_>,
+) -> Result<BTreeSet<ObjectId>> {
+    let mut result = layout.changed().clone();
+    for id in after.walk() {
+        if before.object(id).is_ok()
+            && !layout.changed().contains(&id)
+            && !order::differs(before, after, id)?
+        {
+            continue;
+        }
+        let mut cell = after.cell_of(id);
+        while let Some(outer) = cell {
+            result.insert(outer.table);
+            cell = after.cell_of(outer.table);
+        }
+    }
+    Ok(result)
+}
+
+struct Encoder<'e, 'a, 'i, 'b> {
+    class: Conformance,
+    body: Node<'a, 'i>,
+    before: &'e Model,
+    after: &'e Model,
+    codes: &'e [Range<usize>],
+    layout: &'e picture::Layout<'a, 'i>,
+    skipped: &'e BTreeSet<usize>,
+    lists: &'e references::Lists,
+    changed: &'e BTreeSet<ObjectId>,
+    old: Containers,
+    new: Containers,
+    pictures: picture::Writer<'e, 'b>,
+    formats: BTreeMap<ObjectId, properties::Difference>,
+}
+
+type Origin<'a, 'i> = Option<(ObjectId, Node<'a, 'i>)>;
+
+impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
+    /// Writes the blocks of the body or of one cell. Everything between them stays as it is.
+    fn container(
+        &mut self,
+        node: Node<'a, 'i>,
+        terminal: Option<Node<'a, 'i>>,
+        [from, to]: [Option<CellAddress>; 2],
+        edits: &mut Edits,
+    ) -> Result<()> {
+        let w = self.class.word();
+        let old = self.old.get(&from).cloned().unwrap_or_default();
+        let new = self.new.get(&to).cloned().unwrap_or_default();
+        let structural = old != new;
+        let (layout, lists) = (self.layout, self.lists);
+        let nodes = self.sources(node).into_iter().enumerate();
+        let nodes = nodes.map(|(index, node)| order::SourceParagraph {
             node,
             fixed: structural && anchored(node, w),
             repeatable: structural
                 && (node.has_tag_name((w, "tbl"))
-                    || layout.repeatable(index)
+                    || old.get(index).is_some_and(|&id| layout.repeatable(id))
                     || repeatable(node, w)),
-            entry: match lists.role(node) {
+            entry: match lists.role(node).filter(|_| structural) {
                 Some(role @ (references::Role::Middle | references::Role::Last)) => {
                     Some(order::Entry {
                         removable: references::removable(node, w),
@@ -864,83 +1042,144 @@ fn encode(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Res
                 _ => None,
             },
         });
-    let terminal = xml::children(body).find(|n| n.has_tag_name((w, "sectPr")));
-    order::write(
-        body,
-        terminal,
-        nodes,
-        layout.original(before),
-        layout.updated(after),
-        &mut edits,
-        |origin, id| {
-            if let Object::Table(grid) = after.object(id)? {
-                if let Some((source, node)) = origin {
-                    if !node.has_tag_name((w, "tbl")) {
-                        return Err(Error::Unrepresentable);
-                    }
-                    if before.object(source)? == after.object(id)? {
-                        return Ok(node.document().input_text()[node.range()].to_owned());
-                    }
-                    let Object::Table(original) = before.object(source)? else {
-                        return Err(Error::Unrepresentable);
-                    };
-                    return table::update(node, original, grid, class);
-                }
-                return table::write(grid, class);
+        let original = order::Sequence {
+            model: self.before,
+            units: &old,
+            changed: None,
+        };
+        let target = order::Sequence {
+            model: self.after,
+            units: &new,
+            changed: Some(self.changed),
+        };
+        order::write(
+            node,
+            terminal,
+            nodes,
+            original,
+            target,
+            edits,
+            |origin, id| self.block(origin, id),
+        )
+    }
+
+    fn sources(&self, container: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+        let w = self.class.word();
+        let read = |n: &Node<'a, 'i>| {
+            n.has_tag_name((w, "p"))
+                || n.has_tag_name((w, "tbl")) && !self.skipped.contains(&n.range().start)
+        };
+        blocks(container, w).filter(read).collect()
+    }
+
+    fn block(&mut self, origin: Origin<'a, 'i>, id: ObjectId) -> Result<String> {
+        let (before, after, class) = (self.before, self.after, self.class);
+        let w = class.word();
+        match after.object(id)? {
+            Object::Table(grid) => return self.table(origin, id, grid),
+            Object::Equation(value) => {
+                return equations::standalone(self.body, class, self.layout, before, origin, value);
             }
-            if let Object::Equation(value) = after.object(id)? {
-                return equations::standalone(body, class, &layout, before, origin, value);
-            }
-            if matches!(after.object(id)?, Object::Drawing(_)) {
-                return pictures.standalone(&layout, origin, id);
-            }
-            let value = model_text(after, id)?;
-            if let Some((source, node)) = origin
-                && review::defer(before, source, after, id, node, w)?
-            {
-                return Ok(node.document().input_text()[node.range()].to_owned());
-            }
-            let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
-            if change.any()
-                && !references::implicit_formats(before, origin.map(|(id, _)| id), after, id)?
-            {
-                format_changed.insert(id, change);
-            }
-            let Some((source_id, node)) = origin else {
-                return new_paragraph(&prefix(body, w)?, value);
+            Object::Drawing(_) => return self.pictures.standalone(self.layout, origin, id),
+            _ => {}
+        }
+        let value = model_text(after, id)?;
+        if let Some((source, node)) = origin
+            && review::defer(before, source, after, id, node, w)?
+        {
+            return Ok(node.document().input_text()[node.range()].to_owned());
+        }
+        let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
+        if change.any()
+            && !references::implicit_formats(before, origin.map(|(id, _)| id), after, id)?
+        {
+            self.formats.insert(id, change);
+        }
+        let Some((source_id, node)) = origin else {
+            return new_paragraph(&prefix(self.body, w)?, value);
+        };
+        let original = model_text(before, source_id)?;
+        let ranges = after.text_edits(id);
+        let mut local = Edits::default();
+        self.pictures
+            .paragraph(self.layout, source_id, node, &mut local)?;
+        if references::defer(before, source_id, node, w)? {
+            return local.apply_node(node);
+        }
+        if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
+            return local.apply_node(node);
+        }
+        // The result of a field is text like any other. Its code is not, even where it looks so.
+        let start = node.range().start;
+        if self.codes.iter().any(|code| code.contains(&start)) {
+            return Err(Error::Unrepresentable);
+        }
+        update(node, w, original, value, ranges, &mut local)?;
+        local.apply_node(node)
+    }
+
+    fn table(&mut self, origin: Origin<'a, 'i>, id: ObjectId, grid: &Table) -> Result<String> {
+        let (before, class) = (self.before, self.class);
+        let w = class.word();
+        let Some((source, node)) = origin else {
+            return self.new_table(id, grid, &BTreeMap::new());
+        };
+        let Object::Table(original) = before.object(source)? else {
+            return Err(Error::Unrepresentable);
+        };
+        if !node.has_tag_name((w, "tbl")) {
+            return Err(Error::Unrepresentable);
+        }
+        if original == grid && !self.changed.contains(&id) {
+            return Ok(node.document().input_text()[node.range()].to_owned());
+        }
+        let cell = |table, (row, column)| Some(CellAddress { table, row, column });
+        if table::same_grid(original, grid) {
+            return table::update(node, original, grid, class, &mut |tc, at, edits| {
+                self.container(tc, None, [cell(source, at), cell(id, at)], edits)
+            });
+        }
+        // Another prefix for the main namespace would change the meaning of copied blocks.
+        if table::bound(node, class)
+            || !matches!(node.lookup_namespace_uri(Some("w")), Some(ns) if ns == w)
+        {
+            return Err(Error::Unrepresentable);
+        }
+        let shape = table::shape(node, w)?.ok_or(Error::Unrepresentable)?;
+        let mut sources = BTreeMap::new();
+        for (at, tc) in shape.cells {
+            let ids = self.old.get(&cell(source, at)).into_iter().flatten();
+            sources.extend(ids.copied().zip(self.sources(tc)));
+        }
+        self.new_table(id, grid, &sources)
+    }
+
+    /// Writes a table anew, with the markup of the blocks it kept.
+    fn new_table(
+        &mut self,
+        id: ObjectId,
+        grid: &Table,
+        sources: &BTreeMap<ObjectId, Node<'a, 'i>>,
+    ) -> Result<String> {
+        table::write(grid, self.class, &mut |(row, column)| {
+            let cell = CellAddress {
+                table: id,
+                row,
+                column,
             };
-            let original = model_text(before, source_id)?;
-            let ranges = after.text_edits(id);
-            let mut local = Edits::default();
-            pictures.paragraph(&layout, source_id, node, &mut local)?;
-            if references::defer(before, source_id, node, w)? {
-                return local.apply_node(node);
+            let mut text = String::new();
+            for block in self.new.get(&Some(cell)).cloned().unwrap_or_default() {
+                let source = self.after.copy_source(block).unwrap_or(block);
+                let origin = sources.get(&source).map(|&node| (source, node));
+                text.push_str(&self.block(origin, block)?);
             }
-            if original == value && ranges.is_none_or(|runs| runs.iter().all(|(a, b)| a == b)) {
-                return local.apply_node(node);
-            }
-            // The result of a field is text like any other. Its code is not, even where it looks so.
-            let start = node.range().start;
-            if codes.iter().any(|code| code.contains(&start)) {
-                return Err(Error::Unrepresentable);
-            }
-            update(node, w, original, value, ranges, &mut local)?;
-            local.apply_node(node)
-        },
-    )?;
-    let text = edits.apply(source)?;
-    let text = if !format_changed.is_empty() {
-        properties::write_changed(&text, class, after, &layout.target, &format_changed)?
-    } else {
-        text
-    };
-    pictures.write_anchors(&layout, text)
+            Ok(text)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
     use eoc_model::{DiagnosticKind, Document, Location, ModelError, Transaction};
 
     use super::*;
@@ -1119,7 +1358,16 @@ mod tests {
             let Object::Table(grid) = model.object(table)? else {
                 return Err(Error::InvalidPackage);
             };
-            assert_eq!(grid.cell(0, 0).unwrap().text, OLD);
+            let cell = CellAddress {
+                table,
+                row: 0,
+                column: 0,
+            };
+            let &[line] = model.story(cell)? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(grid.cells().count(), 0);
+            assert_eq!(model_text(&model, line)?, OLD);
             let result = rewrite(&source, class, |tx, ids| {
                 tx.replace(ids[0], Object::Paragraph(format!("{OLD}\t{NEW}")))
             })?;
@@ -1132,7 +1380,10 @@ mod tests {
                 model_text(&loaded, loaded.order()[0])?,
                 format!("{OLD}\t{NEW}")
             );
-            assert_eq!(loaded.object(loaded.order()[1])?, model.object(table)?);
+            assert_eq!(
+                loaded.plain_table(loaded.order()[1])?,
+                model.plain_table(table)?
+            );
             assert_eq!(model_text(&loaded, loaded.order()[2])?, "");
         }
         Ok(())
@@ -1198,13 +1449,27 @@ mod tests {
             let source = format!(
                 r#"<w:document xmlns:w="{w}"><w:body>
                 <w:tbl><w:tr><w:tc><w:p><w:r><w:pict/></w:r></w:p></w:tc></w:tr></w:tbl>
+                <w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
+                <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
                 <w:p><w:r><w:fldChar w:fldCharType="begin"/><w:t>1</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>
                 <w:p><w:r><w:pict/></w:r></w:p>
                 <w:p><w:hyperlink w:anchor="Q"><w:r><w:t>{OLD}</w:t></w:r></w:hyperlink></w:p>
                 </w:body></w:document>"#
             );
             let model = load(&source, class)?;
-            let ids = model.order();
+            let (table, ids) = model.order().split_first().unwrap();
+            let cell = CellAddress {
+                table: *table,
+                row: 0,
+                column: 0,
+            };
+            let &[line] = model.story(cell)? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(model.capability(line)?, Preserve);
+            assert!(model.diagnostics().any(|d| {
+                d.kind == DiagnosticKind::UnsupportedObject && d.location.object() == Some(line)
+            }));
             assert_eq!(ids.len(), 3);
             assert_eq!(model.capability(ids[0])?, Preserve);
             assert_eq!(model.capability(ids[1])?, Preserve);
@@ -1215,10 +1480,15 @@ mod tests {
                 |d| d.kind == DiagnosticKind::BrokenLink && d.location.object() == Some(ids[2])
             ));
             let updated = rewrite(&source, class, |tx, ids| {
-                tx.replace(ids[2], Object::Paragraph(NEW.into()))
+                tx.replace(ids[3], Object::Paragraph(NEW.into()))
             })?;
             assert_eq!(updated, source.replace(OLD, NEW));
-            check(&updated, class, &["1", "", NEW])?;
+            let loaded = load(&updated, class)?;
+            let values: Result<Vec<_>> = loaded.order()[1..]
+                .iter()
+                .map(|&id| model_text(&loaded, id))
+                .collect();
+            assert_eq!(values?, ["1", "", NEW]);
         }
         Ok(())
     }

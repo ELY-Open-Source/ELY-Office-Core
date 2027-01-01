@@ -245,7 +245,7 @@ pub(super) fn write(
         new,
         edits,
         |origin, id| {
-            if let Object::Table(grid) = after.object(id)? {
+            if let Object::Table(_) = after.object(id)? {
                 if let Some((source, node)) = origin {
                     if !node.has_tag_name((TABLE, "table")) {
                         return Err(Error::Unrepresentable);
@@ -254,7 +254,11 @@ pub(super) fn write(
                         return Ok(node.document().input_text()[node.range()].to_owned());
                     }
                 }
-                return tables.write(grid, origin.map(|(_, node)| node));
+                let grid = after.plain_table(id).map_err(|error| match error {
+                    eoc_model::ModelError::CellContent(_) => Error::Unrepresentable,
+                    other => other.into(),
+                })?;
+                return tables.write(&grid, origin.map(|(_, node)| node));
             }
             let Some((source, node)) = origin else {
                 return match after.object(id)? {

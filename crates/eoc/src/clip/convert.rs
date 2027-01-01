@@ -141,7 +141,11 @@ fn whole(model: &Model, table: ObjectId) -> Result<CellRange> {
 }
 
 /// The room for a line of text in the section of a paragraph.
-pub(super) fn text_width(model: &Model, paragraph: ObjectId) -> Result<u64> {
+pub(super) fn text_width(model: &Model, mut paragraph: ObjectId) -> Result<u64> {
+    // A paragraph in a cell lies in the section of the outermost table.
+    while let Some(cell) = model.cell_of(paragraph) {
+        paragraph = cell.table;
+    }
     let mut section = None;
     for &id in model.order() {
         if matches!(model.object(id)?, Object::Paragraph(_))

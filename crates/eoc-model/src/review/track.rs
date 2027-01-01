@@ -5,6 +5,7 @@ use crate::{
     Transaction, Version, formatting::append,
 };
 
+use super::sequence::Sequence;
 use super::{Revision, RevisionId, RevisionKind, install, metadata, overlaps, paragraph};
 
 pub(super) fn copy_formats(
@@ -148,6 +149,134 @@ fn insert(
     install(model, id, revisions)
 }
 
+/// Letters around a selection that lies in one word, with the spaces behind them.
+fn word_around(text: &str, bytes: &Range<usize>) -> Option<Range<usize>> {
+    let letter = |c: char| c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}');
+    let (head, tail) = (&text[..bytes.start], &text[bytes.start..]);
+    let start = head.trim_end_matches(letter).len();
+    let behind = tail.trim_start_matches(letter);
+    let letters = text.len() - behind.len();
+    let end = text.len() - behind.trim_start_matches(' ').len();
+    (bytes.start < letters && bytes.end <= end).then_some(start..end)
+}
+
+/// Makes the text, the formats and the list of changes those of a sequence.
+pub(super) fn publish(
+    tx: &mut Transaction<'_>,
+    id: ObjectId,
+    sequence: &Sequence,
+) -> Result<(), ModelError> {
+    let len = paragraph(tx.model(), id)?.len();
+    let entry = tx.0.objects.get_mut(&id);
+    entry.ok_or(ModelError::MissingObject(id))?.revisions = None;
+    let edits = sequence.edits(len);
+    if !edits.is_empty() {
+        let edits: Vec<_> = edits
+            .iter()
+            .map(|(r, text)| (r.clone(), text.as_str()))
+            .collect();
+        tx.replace_utf8(EditTarget::Object(id), &edits)?;
+    }
+    restore_formats(tx, id, &sequence.patches())?;
+    install(tx.0, id, sequence.revisions()?)
+}
+
+fn sequence(model: &Model, id: ObjectId) -> Result<Sequence, ModelError> {
+    let (text, formats) = (paragraph(model, id)?, model.text_formats(id)?);
+    Ok(Sequence::new(text, formats, model.revisions(id)?))
+}
+
+impl Transaction<'_> {
+    /// Replaces text with tracking, marked exactly as given. Returns where the new text stands.
+    /// Text that the same author inserted goes away without a mark.
+    pub fn track_text(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        value: &str,
+        author: &str,
+        created_unix_ms: Option<i64>,
+    ) -> Result<Range<usize>, ModelError> {
+        self.replace_tracked(id, bytes, value, (author, created_unix_ms), false)
+    }
+
+    /// Like `track_text`, but marks the whole word when the selection lies in one, as typing does.
+    pub(crate) fn retype_text(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        value: &str,
+        author: &str,
+        created_unix_ms: Option<i64>,
+    ) -> Result<Range<usize>, ModelError> {
+        self.replace_tracked(id, bytes, value, (author, created_unix_ms), true)
+    }
+
+    fn replace_tracked(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        value: &str,
+        (author, time): (&str, Option<i64>),
+        typed: bool,
+    ) -> Result<Range<usize>, ModelError> {
+        metadata(author, time)?;
+        let model = self.model();
+        model.check_edit_target(EditTarget::Object(id))?;
+        let text = paragraph(model, id)?;
+        let original = text.get(bytes.clone()).ok_or(ModelError::InvalidLocation)?;
+        let start = bytes.start;
+        if original == value {
+            self.replace_utf8(EditTarget::Object(id), &[(bytes.clone(), value)])?;
+            return Ok(bytes);
+        }
+        if !original.is_empty() {
+            check_removal(model, id, &bytes, value)?;
+        }
+        let word = word_around(text, &bytes).filter(|_| typed && !bytes.is_empty());
+        let mut sequence = sequence(model, id)?;
+        let first = sequence.cut(start)?;
+        let plain = sequence
+            .parts
+            .get(first)
+            .is_some_and(|p| p.inserted.is_none());
+        match word.filter(|_| plain && !value.is_empty()) {
+            Some(word) => sequence.retype(&word, &bytes, value, author, time)?,
+            None => sequence.track(&bytes, value, author, time)?,
+        }
+        publish(self, id, &sequence)?;
+        let text = paragraph(self.model(), id)?;
+        let end = crate::document::text::boundaries(text)
+            .find(|&stop| stop >= start + value.len())
+            .ok_or(ModelError::InvalidLocation)?;
+        Ok(start..end)
+    }
+
+    /// Changes the format of text with tracking. Going back to the first format leaves no mark.
+    pub fn track_format(
+        &mut self,
+        id: ObjectId,
+        bytes: Range<usize>,
+        format: Format,
+        author: &str,
+        created_unix_ms: Option<i64>,
+    ) -> Result<(), ModelError> {
+        metadata(author, created_unix_ms)?;
+        let model = self.model();
+        paragraph(model, id)?
+            .get(bytes.clone())
+            .ok_or(ModelError::InvalidLocation)?;
+        let previous = selected_formats(model, id, bytes.clone())?;
+        let mut sequence = sequence(model, id)?;
+        self.set_text_format(id, bytes.clone(), format.clone())?;
+        if previous == selected_formats(self.model(), id, bytes.clone())? {
+            return Ok(());
+        }
+        sequence.reformat(&bytes, &format, author, created_unix_ms)?;
+        install(self.0, id, sequence.revisions()?)
+    }
+}
+
 impl Document {
     /// Replacements create adjacent deletion and insertion marks that can be decided independently.
     pub fn track_text(
@@ -160,56 +289,8 @@ impl Document {
         created_unix_ms: Option<i64>,
     ) -> Result<Snapshot, ModelError> {
         self.edit(expected, |tx| {
-            metadata(author, created_unix_ms)?;
-            let model = tx.model();
-            let original = paragraph(model, id)?
-                .get(bytes.clone())
-                .ok_or(ModelError::InvalidLocation)?;
-            if original == value {
-                return tx.replace_utf8(EditTarget::Object(id), &[(bytes, value)]);
-            }
-            let start = bytes.start;
-            let mut at = position(model, id, start)?;
-            let deleted = if original.is_empty() {
-                None
-            } else {
-                check_removal(model, id, &bytes, value)?;
-                Some(RevisionKind::Deletion {
-                    text: original.to_owned(),
-                    formats: selected_formats(model, id, bytes.clone())?,
-                })
-            };
-            tx.replace_utf8(EditTarget::Object(id), &[(bytes, value)])?;
-            if let Some(kind) = deleted {
-                insert(
-                    tx.0,
-                    id,
-                    at,
-                    Revision {
-                        id: RevisionId::new()?,
-                        bytes: start..start,
-                        author: author.to_owned(),
-                        created_unix_ms,
-                        kind,
-                    },
-                )?;
-                at += 1;
-            }
-            if !value.is_empty() {
-                insert(
-                    tx.0,
-                    id,
-                    at,
-                    Revision {
-                        id: RevisionId::new()?,
-                        bytes: start..start + value.len(),
-                        author: author.to_owned(),
-                        created_unix_ms,
-                        kind: RevisionKind::Insertion,
-                    },
-                )?;
-            }
-            Ok(())
+            tx.track_text(id, bytes, value, author, created_unix_ms)
+                .map(drop)
         })
     }
 
@@ -223,28 +304,7 @@ impl Document {
         created_unix_ms: Option<i64>,
     ) -> Result<Snapshot, ModelError> {
         self.edit(expected, |tx| {
-            metadata(author, created_unix_ms)?;
-            paragraph(tx.model(), id)?
-                .get(bytes.clone())
-                .ok_or(ModelError::InvalidLocation)?;
-            let previous = selected_formats(tx.model(), id, bytes.clone())?;
-            tx.set_text_format(id, bytes.clone(), format)?;
-            if previous == selected_formats(tx.model(), id, bytes.clone())? {
-                return Ok(());
-            }
-            let at = position(tx.model(), id, bytes.start)?;
-            insert(
-                tx.0,
-                id,
-                at,
-                Revision {
-                    id: RevisionId::new()?,
-                    bytes,
-                    author: author.to_owned(),
-                    created_unix_ms,
-                    kind: RevisionKind::formatting(previous),
-                },
-            )
+            tx.track_format(id, bytes, format, author, created_unix_ms)
         })
     }
 
@@ -266,6 +326,15 @@ impl Document {
             }
             let model = tx.model();
             paragraph(model, target)?;
+            let inside = |r: &Revision| r.bytes.start < at && at < r.bytes.end;
+            if model
+                .revisions(id)?
+                .iter()
+                .any(|r| overlaps(&bytes, &r.bytes))
+                || model.revisions(target)?.iter().any(inside)
+            {
+                return Err(ModelError::InvalidLocation);
+            }
             let text = paragraph(model, id)?
                 .get(bytes.clone())
                 .ok_or(ModelError::InvalidLocation)?
@@ -309,6 +378,7 @@ impl Document {
                 Revision {
                     id: key,
                     bytes: from..from,
+                    removed: Vec::new(),
                     author: author.to_owned(),
                     created_unix_ms,
                     kind: RevisionKind::MoveFrom { text, formats },
@@ -322,6 +392,7 @@ impl Document {
                 Revision {
                     id: key,
                     bytes: destination,
+                    removed: Vec::new(),
                     author: author.to_owned(),
                     created_unix_ms,
                     kind: RevisionKind::MoveTo,

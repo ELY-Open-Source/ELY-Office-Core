@@ -155,8 +155,25 @@ pub(in crate::paginate) fn insert(
 
 impl Pager<'_> {
     pub(in crate::paginate) fn prepare_notes(&mut self, content: &mut Content) -> Result<()> {
+        self.cite(content).map(drop)
+    }
+
+    /// A table gives its notes their numbers in reading order, before its rows reach any page.
+    pub(in crate::paginate) fn prepare_cell_notes(&mut self, content: &mut Content) -> Result<()> {
+        self.notes.counters = self.cite(content)?;
+        Ok(())
+    }
+
+    /// The page of a row is unknown while its notes get their numbers.
+    pub(in crate::paginate) fn notes_restart_on_pages(&self) -> bool {
+        let settings = self.note_settings();
+        let restart = [settings.footnotes.restart, settings.endnotes.restart];
+        restart.contains(&Some(NoteRestart::EachPage))
+    }
+
+    fn cite(&mut self, content: &mut Content) -> Result<Counters> {
         if content.pieces.is_empty() || !content.note_marks.is_empty() {
-            return Ok(());
+            return Ok(self.notes.counters);
         }
         let references = &self.model.paragraph_properties(content.object)?.references;
         let mut counters = self.notes.counters;
@@ -223,7 +240,7 @@ impl Pager<'_> {
             content.text = value.into();
             content.note_page = self.pages.len();
         }
-        Ok(())
+        Ok(counters)
     }
 
     pub(in crate::paginate) fn refresh_notes(

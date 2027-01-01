@@ -67,7 +67,7 @@ pub(super) fn settle(
     let base = materialized.as_ref().unwrap_or(source);
     let model = base.model();
     let mut tables = Vec::new();
-    for &id in model.order() {
+    for id in model.walk() {
         if let Object::Table(table) = model.object(id)?
             && let Some(table) = settled(table)?
         {

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use eoc_model::{
-    Model, Object, ObjectId, PictureLayout, Shape, SlideRect, VerticalOrigin, WrapMode,
+    EMU_PER_PT, Model, Object, ObjectId, PictureLayout, Shape, SlideRect, VerticalOrigin, WrapMode,
 };
 use eoc_text::LineBox;
 
@@ -45,6 +45,11 @@ impl Anchors {
         };
         result.project(content, source);
         result
+    }
+
+    /// Display byte and object of each anchor.
+    pub fn places(self) -> Vec<(usize, ObjectId)> {
+        self.display
     }
 
     pub fn project(&mut self, content: &Content, source: &[(usize, ObjectId)]) {
@@ -237,11 +242,23 @@ impl Pager<'_> {
     pub(super) fn emit_inline(
         &mut self,
         id: ObjectId,
+        item: &eoc_text::InlineBox,
         x: i64,
         line: Range<i64>,
         baseline: i64,
     ) -> Result<()> {
-        let (frame, layout) = framed(self.model, id)?;
+        if let Object::Equation(equation) = self.model.object(id)? {
+            let (formula, ..) = self.math(id, equation)?;
+            return self.print_math(id, formula, x, baseline);
+        }
+        let (frame, layout) = match framed(self.model, id) {
+            Ok(found) => found,
+            Err(PaginationError::InvalidGeometry) => {
+                let size = (item.advance, item.ascent + item.descent);
+                return self.marked_box(x, baseline - item.ascent, size);
+            }
+            Err(error) => return Err(error),
+        };
         let placed = place_frame(
             frame,
             &layout,
@@ -261,6 +278,29 @@ impl Pager<'_> {
         self.record_image(id, frame, placed)
     }
 
+    fn marked_box(&mut self, x: i64, y: i64, (width, height): (i64, i64)) -> Result<()> {
+        let pen = (EMU_PER_PT / 2).min(width).min(height);
+        for (x, y, width, height) in [
+            (x, y, width, pen),
+            (x, y + height - pen, width, pen),
+            (x, y, pen, height),
+            (x + width - pen, y, pen, height),
+        ] {
+            let color = [128; 3];
+            self.rect(
+                self.pages.len() - 1,
+                super::PrintedRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn order_images(&mut self) -> Result<()> {
         if self.pages.iter().all(|p| p.images.len() < 2) {
             return Ok(());
@@ -268,10 +308,9 @@ impl Pager<'_> {
         let levels = self.model.picture_layers()?;
         let ranks: BTreeMap<_, _> = self
             .model
-            .order()
-            .iter()
+            .walk()
             .enumerate()
-            .filter_map(|(i, &id)| levels.get(&id).map(|&layer| (id, (layer, i))))
+            .filter_map(|(i, id)| levels.get(&id).map(|&layer| (id, (layer, i))))
             .collect();
         for page in &mut self.pages {
             for behind in [true, false] {

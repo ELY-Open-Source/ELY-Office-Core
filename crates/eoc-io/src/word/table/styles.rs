@@ -2,15 +2,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Alignment, CellBorder, CellLayout, Format, LineSpacing, RowLayout, Theme, ThemeFont,
+    Alignment, CellBorder, CellLayout, Format, ParagraphFlow, RowLayout, Theme, ThemeFont,
     VerticalAlign,
 };
 use roxmltree::Node;
 
 use super::geometry::{self, Margins};
-use super::look::{self, Look};
-use super::properties::{self, leaf};
-use super::{Conformance, Error, Reader, Result, Table, xml};
+use super::look::{self, Extent, Look};
+use super::properties;
+use super::{Conformance, Error, Reader, Result, Shape, Table, xml};
 use crate::word::flow;
 use crate::word::properties::read_format;
 use crate::word::sections::{on, one};
@@ -56,13 +56,18 @@ impl<'a, 'i> Styles<'a, 'i> {
         self
     }
 
-    pub fn read(&self, node: Node<'_, '_>, remaining: &mut usize) -> Result<Table> {
+    pub fn read(
+        &self,
+        node: Node<'_, '_>,
+        shape: &Shape<'_, '_>,
+        remaining: &mut usize,
+    ) -> Result<Table> {
         let mut reader = Reader {
             styles: self,
             class: self.class,
             remaining: *remaining,
         };
-        let table = reader.table(node, 1)?;
+        let table = reader.table(node, shape)?;
         *remaining = reader.remaining;
         Ok(table)
     }
@@ -80,7 +85,7 @@ impl<'a, 'i> Styles<'a, 'i> {
     ) -> Result<Rules> {
         let w = self.class.word();
         let key = pr
-            .map(|pr| leaf(pr, w, "tblStyle", &["val"]))
+            .map(|pr| one(pr, w, "tblStyle"))
             .transpose()?
             .flatten()
             .map(|n| n.attribute((w, "val")).ok_or(Error::InvalidPackage))
@@ -92,7 +97,9 @@ impl<'a, 'i> Styles<'a, 'i> {
             if !seen.insert(key) {
                 return Err(Error::InvalidPackage);
             }
-            let node = *self.nodes.get(key).ok_or(Error::Unsupported)?;
+            let Some(&node) = self.nodes.get(key) else {
+                break;
+            };
             *remaining = remaining
                 .checked_sub(node.range().len())
                 .ok_or(Error::Limit)?;
@@ -119,10 +126,9 @@ impl<'a, 'i> Styles<'a, 'i> {
                 if kind == "wholeTable" {
                     continue;
                 }
-                let &(bit, _) = look::REGIONS
-                    .iter()
-                    .find(|(_, name)| *name == kind)
-                    .ok_or(Error::Unsupported)?;
+                let Some(&(bit, _)) = look::REGIONS.iter().find(|(_, name)| *name == kind) else {
+                    continue;
+                };
                 if seen & bit != 0 {
                     return Err(Error::InvalidPackage);
                 }
@@ -176,26 +182,25 @@ impl Decoration {
 #[derive(Default, Clone, Eq, PartialEq)]
 pub(super) struct Text {
     pub align: Option<Alignment>,
-    pub rtl: Option<bool>,
-    pub line: Option<LineSpacing>,
+    pub flow: ParagraphFlow,
     pub format: Format,
 }
 
 impl Text {
     pub fn paragraph(&mut self, pr: Node<'_, '_>, class: Conformance) -> Result<()> {
         let w = class.word();
-        if let Some(node) = leaf(pr, w, "bidi", &["val"])? {
-            self.rtl = Some(on(node.attribute((w, "val")), true)?);
-        }
         self.align = properties::alignment(pr, class)?.or(self.align);
-        self.line = flow::read_style(pr, w)?.line.or(self.line);
+        let mut flow = flow::read_style(pr, w)?;
+        flow.inherit(&self.flow);
+        self.flow = flow;
         Ok(())
     }
 
     fn apply(&mut self, source: &Self) {
         self.align = source.align.or(self.align);
-        self.rtl = source.rtl.or(self.rtl);
-        self.line = source.line.or(self.line);
+        let mut flow = source.flow.clone();
+        flow.inherit(&self.flow);
+        self.flow = flow;
         self.format.overlay(&source.format);
     }
 }
@@ -253,11 +258,13 @@ pub(super) fn run(pr: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Fo
         && let Some(theme) = theme
     {
         let slot = match family {
-            "majorAscii" => ThemeFont::Major,
-            "minorAscii" => ThemeFont::Minor,
-            _ => return Err(Error::Unsupported),
+            "majorAscii" | "majorHAnsi" => Some(ThemeFont::Major),
+            "minorAscii" | "minorHAnsi" => Some(ThemeFont::Minor),
+            _ => None,
         };
-        format.font_family = Some(theme.font(slot).to_owned());
+        format.font_family = slot
+            .map(|slot| theme.font(slot).to_owned())
+            .or(format.font_family);
     }
     Ok(format)
 }
@@ -274,7 +281,7 @@ impl Rules {
             ("tblStyleRowBandSize", &mut self.look.row_band),
             ("tblStyleColBandSize", &mut self.look.column_band),
         ] {
-            if let Some(n) = leaf(pr, w, name, &["val"])? {
+            if let Some(n) = one(pr, w, name)? {
                 *size = n
                     .attribute((w, "val"))
                     .ok_or(Error::InvalidPackage)?
@@ -303,8 +310,8 @@ impl Rules {
     pub fn row(
         &self,
         node: Node<'_, '_>,
-        w: &str,
-        mask: u16,
+        w: &'static str,
+        (mask, lead): (u16, u32),
     ) -> Result<((RowLayout, bool), VerticalAlign, Margins)> {
         // MS-OI29500 §2.1.254: a conditional cell vAlign applies to the entire row.
         let mut active = mask;
@@ -315,14 +322,10 @@ impl Rules {
                     || layer.keep.is_some()
                     || layer.margins.iter().any(Option::is_some))
         }) {
-            let mut column = 0u32;
-            for cell in xml::children(node).filter(|n| n.has_tag_name((w, "tc"))) {
-                let pr = one(cell, w, "tcPr")?;
-                let end = column
-                    .checked_add(super::grid::span(pr, w)?)
-                    .ok_or(Error::Limit)?;
-                active |= self.look.cell(mask, column, end, look::mask(pr, w)?);
-                column = end;
+            for (cell, place) in super::grid::extents(node, w, lead)? {
+                active |= self
+                    .look
+                    .cell(mask, place, look::mask(one(cell, w, "tcPr")?, w)?);
             }
         }
         let mut row = RowLayout::default();
@@ -338,12 +341,12 @@ impl Rules {
         Ok(((row, header), vertical, margins))
     }
 
-    pub fn cell(&self, mask: u16, row: u32, column: u32, end: u32) -> CellLayout {
+    pub fn cell(&self, mask: u16, row: u32, place: Extent) -> CellLayout {
         let mut result = CellLayout::default();
         for (bit, layer) in self.layers(mask) {
             layer
                 .decoration
-                .apply(&mut result, self.look.edges(bit, row, column, end));
+                .apply(&mut result, self.look.edges(bit, row, place));
         }
         result
     }

@@ -169,7 +169,7 @@ impl Package {
                     effect: ConversionEffect::Flatten,
                 });
             }
-            for &id in model.order() {
+            for id in model.walk() {
                 if !matches!(model.object(id)?, eoc_model::Object::Paragraph(_)) {
                     continue;
                 }
@@ -264,7 +264,10 @@ impl Package {
             show::chart_titles(model, &mut differences)?;
             show::without_foreign_transitions(snapshot, materialized, &mut differences)?
         } else if matches!(target, FileFormat::Odt(_)) {
+            let materialized = text::settle(snapshot, materialized, target)?;
             widths::settle(snapshot, materialized, &mut differences)?
+        } else if target.app() == DocumentApp::Doc {
+            text::settle(snapshot, materialized, target)?
         } else {
             materialized
         };
@@ -403,11 +406,8 @@ impl Conversion<'_> {
         }
         let current = document.snapshot()?;
         let model = current.model();
-        if self.target.app() == DocumentApp::Doc && !same_objects(self.model(), model)? {
-            return Err(Error::Unrepresentable);
-        }
         match self.target.app() {
-            DocumentApp::Doc => crate::review::verify(self.model(), model),
+            DocumentApp::Doc => verify_document(self.model(), model),
             DocumentApp::Table => {
                 settings::verify(self.model(), model, self.target)?;
                 cells::verify(self.model(), model, &package)?;
@@ -449,12 +449,22 @@ fn formats(
         .copied()
         .zip(source.model().order().iter().copied())
         .collect();
+    // A block in a cell that the source does not know stands for the table around it.
+    let origin = |mut id| {
+        if source.model().object(id).is_ok() {
+            return id;
+        }
+        while let Some(cell) = base.model().cell_of(id) {
+            id = cell.table;
+        }
+        origins.get(&id).copied().unwrap_or(id)
+    };
     differences.extend(
         losses
             .into_iter()
             .map(|(object, property)| ConversionDifference {
                 subject: ConversionSubject::TextProperty {
-                    object: object.map(|id| origins.get(&id).copied().unwrap_or(id)),
+                    object: object.map(origin),
                     property,
                 },
                 effect: match property {
@@ -466,34 +476,29 @@ fn formats(
     Ok(Some(output))
 }
 
-fn same_objects(before: &Model, after: &Model) -> Result<bool> {
-    if before.order().len() != after.order().len() || before.slides().len() != after.slides().len()
-    {
-        return Ok(false);
+/// Whether a new text document holds the same blocks, comments and tracked changes.
+fn verify_document(before: &Model, after: &Model) -> Result<()> {
+    use eoc_model::Object;
+    if !before.slides().is_empty() || !after.slides().is_empty() {
+        return Err(Error::Unrepresentable);
     }
-    let mut pages = std::collections::BTreeMap::new();
-    for (&left, &right) in before.slides().iter().zip(after.slides()) {
-        if before.slide_settings(left)? != after.slide_settings(right)? {
-            return Ok(false);
-        }
-        pages.insert(left, right);
-    }
-    for (&left, &right) in before.order().iter().zip(after.order()) {
-        if before.object(left)? != after.object(right)?
-            || (matches!(before.object(left)?, eoc_model::Object::Paragraph(_))
-                && !crate::same_references(
-                    &before.paragraph_properties(left)?.references,
-                    &after.paragraph_properties(right)?.references,
-                ))
-            || (before.picture_layout(left)?.is_some()
-                && before.picture_layout(left)? != after.picture_layout(right)?)
-            || before
-                .slide_of(left)?
-                .and_then(|id| pages.get(&id).copied())
-                != after.slide_of(right)?
-        {
-            return Ok(false);
+    let pairs = crate::blocks::pairs(before, after)?;
+    for &(left, right) in &pairs {
+        let same = match (before.object(left)?, after.object(right)?) {
+            (Object::Table(_), Object::Table(_)) => true,
+            (Object::Paragraph(old), Object::Paragraph(new)) => {
+                old == new
+                    && crate::same_references(
+                        &before.paragraph_properties(left)?.references,
+                        &after.paragraph_properties(right)?.references,
+                    )
+            }
+            (old, new) => old == new,
+        };
+        let placed = before.picture_layout(left)?;
+        if !same || placed.is_some() && placed != after.picture_layout(right)? {
+            return Err(Error::Unrepresentable);
         }
     }
-    Ok(true)
+    crate::review::verify(before, after, &pairs)
 }

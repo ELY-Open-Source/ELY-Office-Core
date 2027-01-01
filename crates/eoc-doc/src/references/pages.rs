@@ -44,13 +44,20 @@ impl<'a> Layout<'a> {
             for line in &page.lines {
                 if let Some(range) = &line.source
                     && !line.repeated
-                    && line.cell.is_none()
+                    && line.cell.is_none_or(|cell| cell.table != line.object)
                 {
                     layout
                         .spans
                         .entry(line.object)
                         .or_default()
                         .push((range.clone(), page.physical));
+                }
+            }
+            // A paragraph cut off by its cell is still on the page of that cell.
+            for hidden in &page.overflow {
+                if hidden.cell.is_some_and(|cell| cell.table != hidden.object) {
+                    let spans = layout.spans.entry(hidden.object).or_default();
+                    spans.push((hidden.bytes.clone(), page.physical));
                 }
             }
         }
@@ -161,6 +168,12 @@ impl ReferenceIndex {
             });
         }
         self.locations.insert(paragraph, self.sections.len() - 1);
+    }
+
+    /// A table in front of the first body paragraph already has the section of that paragraph.
+    pub(super) fn record_cell(&mut self, paragraph: ObjectId) {
+        let section = self.sections.len().saturating_sub(1);
+        self.locations.insert(paragraph, section);
     }
 
     fn first_page(

@@ -77,7 +77,7 @@ pub(super) fn append(result: &mut Vec<TextFormat>, bytes: Range<usize>, format: 
     });
 }
 
-fn update(old: &[TextFormat], range: &Range<usize>, format: &Format) -> Vec<TextFormat> {
+pub(super) fn update(old: &[TextFormat], range: &Range<usize>, format: &Format) -> Vec<TextFormat> {
     let clear = *format == Format::default();
     let mut result = Vec::new();
     let mut cursor = range.start;
@@ -308,7 +308,6 @@ impl Model {
         }
         if matches!(self.object(id)?, Object::Paragraph(_)) {
             self.paragraph_properties(id)?.check_content(id, &bytes)?;
-            crate::review::check_format(&self.entry(id)?.revisions, &bytes)?;
         }
         let result = update(self.text_formats(id)?, &bytes, &format);
         let entry = self

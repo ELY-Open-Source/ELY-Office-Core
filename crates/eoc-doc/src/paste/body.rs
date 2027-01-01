@@ -1,19 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CharacterStyle, Clip, ClipContent, ClipPart, EditTarget, Format, Model, ModelError, Object,
-    ObjectId, ParagraphProperties, ReferenceKind, Shape, TextFormat, TextReference, Transaction,
+    CellAddress, CharacterStyle, Clip, ClipContent, ClipPart, Comment, CommentTarget, EditTarget,
+    Format, Model, ModelError, Object, ObjectId, ParagraphProperties, Place, ReferenceKind, Shape,
+    Table, TextFormat, TextReference, Transaction,
 };
 
 use eoc_text::Position;
 
-use super::Transfer;
+use super::{Transfer, append, behind};
 
 /// What a paste added.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BodyPaste {
-    /// New body objects in document order.
+    /// New objects beside the paragraph in document order, without the blocks in cells of new tables.
     pub objects: Vec<ObjectId>,
     /// The caret behind the pasted content.
     pub end: (ObjectId, usize),
@@ -149,6 +150,27 @@ struct Paste<'a> {
     /// Every pasted paragraph with the source bytes it took and where they begin in it.
     placed: BTreeMap<ObjectId, (ObjectId, Range<usize>, usize)>,
     objects: Vec<ObjectId>,
+    /// Bookmarks that the target has, so that links to them stay unique.
+    names: BTreeSet<String>,
+    /// The copy of every paragraph in a cell of a pasted table.
+    inner: BTreeMap<ObjectId, ObjectId>,
+    /// Pictures in such cells with their copies, until every paragraph has its copy.
+    floating: Vec<(ObjectId, ObjectId)>,
+}
+
+fn bookmarks(model: &Model) -> Result<BTreeSet<String>, ModelError> {
+    let mut names = BTreeSet::new();
+    for id in model.walk() {
+        if !matches!(model.object(id)?, Object::Paragraph(_)) {
+            continue;
+        }
+        for reference in &model.paragraph_properties(id)?.references {
+            if let ReferenceKind::Bookmark(name) = &reference.kind {
+                names.insert(name.clone());
+            }
+        }
+    }
+    Ok(names)
 }
 
 impl Paste<'_> {
@@ -197,24 +219,31 @@ impl Paste<'_> {
         Ok(new)
     }
 
-    fn whole(&mut self, tx: &mut Transaction<'_>, id: ObjectId) -> Result<ObjectId, ModelError> {
-        let object = self.source.object(id)?;
+    /// Copies an object to the end of the body or of a cell, a table with the blocks in its cells.
+    fn whole(
+        &mut self,
+        tx: &mut Transaction<'_>,
+        id: ObjectId,
+        cell: Option<CellAddress>,
+    ) -> Result<ObjectId, ModelError> {
+        let source = self.source;
+        let object = source.object(id)?;
         let new = match object {
             Object::Paragraph(text) => {
-                let all = 0..text.len();
-                let bookmark = |r: &TextReference| matches!(r.kind, ReferenceKind::Bookmark(_));
-                let properties = self.source.paragraph_properties(id)?;
-                let new = if properties.references.iter().any(bookmark) {
-                    // The names stay with the original, so that links to them stay unique.
-                    self.part(tx, id, all.clone())?
-                } else {
-                    self.transfer.insert(tx, id)?
-                };
-                self.placed.insert(id, (new, all, 0));
+                let mut properties = source.paragraph_properties(id)?.clone();
+                properties.references.retain(|r| match &r.kind {
+                    ReferenceKind::Bookmark(name) => self.names.insert(name.clone()),
+                    _ => true,
+                });
+                let new = self.transfer.insert(tx, id, properties, cell)?;
+                self.placed.insert(id, (new, 0..text.len(), 0));
+                if cell.is_some() {
+                    self.inner.insert(id, new);
+                }
                 return Ok(new);
             }
-            Object::Table(table) => {
-                let mut table = table.clone();
+            Object::Table(original) => {
+                let mut table = without_blocks(original)?;
                 let styled: Vec<_> = table
                     .cells()
                     .filter(|(_, cell)| cell.style.is_some())
@@ -227,13 +256,27 @@ impl Paste<'_> {
                         .set_typed(row, column, cell, value)
                         .map_err(|_| ModelError::InvalidLocation)?;
                 }
-                tx.insert(Object::Table(table))?
+                let new = append(tx, cell, Object::Table(table))?;
+                for ((row, column), story) in original.stories() {
+                    let cell = CellAddress {
+                        table: new,
+                        row,
+                        column,
+                    };
+                    for &block in story {
+                        let copy = self.whole(tx, block, Some(cell))?;
+                        if source.picture_anchor(block)?.is_some() {
+                            self.floating.push((block, copy));
+                        }
+                    }
+                }
+                new
             }
-            Object::Equation(_) => tx.insert(object.clone())?,
+            Object::Equation(_) => append(tx, cell, object.clone())?,
             Object::Drawing(drawing)
                 if !matches!(drawing.shape, Shape::Group(_) | Shape::Connector { .. }) =>
             {
-                let new = tx.insert(object.clone())?;
+                let new = append(tx, cell, object.clone())?;
                 if let Some(style) = self.source.drawing_style(id)? {
                     tx.set_drawing_style(new, style.clone())?;
                 }
@@ -269,6 +312,69 @@ impl Paste<'_> {
         };
         tx.set_picture_anchor(new, paragraph, at)
     }
+
+    /// Copies the comments on the paragraphs in cells of pasted tables.
+    fn comments(&self, tx: &mut Transaction<'_>) -> Result<(), ModelError> {
+        if self.inner.is_empty() {
+            return Ok(());
+        }
+        for (id, comment) in self.source.comments() {
+            let CommentTarget::Text { paragraph, bytes } = &comment.target else {
+                continue;
+            };
+            let Some(&paragraph) = self.inner.get(paragraph) else {
+                continue;
+            };
+            let copy = tx.insert_comment(Comment {
+                target: CommentTarget::Text {
+                    paragraph,
+                    bytes: bytes.clone(),
+                },
+                ..comment.clone()
+            })?;
+            let thread = self.source.comment_thread(id)?;
+            for reply in &thread.replies {
+                tx.reply_to_comment(copy, reply.clone())?;
+            }
+            tx.set_comment_resolved(copy, thread.resolved)?;
+        }
+        Ok(())
+    }
+}
+
+/// The blocks of a table belong to its document, so a copy starts without them.
+fn without_blocks(table: &Table) -> Result<Table, ModelError> {
+    let mut copy = table.clone();
+    if table.has_stories()
+        && let Some(mut layout) = table.document_layout().cloned()
+    {
+        for cell in layout.cells.values_mut() {
+            cell.story.clear();
+        }
+        copy.set_document_layout(layout)?;
+    }
+    Ok(copy)
+}
+
+/// Puts a pasted picture that is anchored in a cell into that cell, behind its paragraph.
+fn settle(tx: &mut Transaction<'_>, picture: ObjectId) -> Result<(), ModelError> {
+    let model = tx.model();
+    let Some((owner, byte)) = model.picture_anchor(picture)? else {
+        return Ok(());
+    };
+    let Place::Cell { cell, index } = model.place(owner)? else {
+        return Ok(());
+    };
+    let mut count = 1;
+    for &next in &model.story(cell)?[index + 1..] {
+        let anchor = model.picture_anchor(next)?;
+        if anchor.is_none_or(|(other, at)| other != owner || at > byte) {
+            break;
+        }
+        count += 1;
+    }
+    let index = index + count;
+    tx.move_block(picture, Place::Cell { cell, index })
 }
 
 /// Moves the text behind a byte, with its links and pictures, into a new paragraph after it.
@@ -283,9 +389,9 @@ fn split(tx: &mut Transaction<'_>, id: ObjectId, at: usize) -> Result<ObjectId, 
         ..ParagraphProperties::default()
     };
     let (style, format) = (model.object_style(id)?, model.paragraph_format(id)?);
-    let index = place(model, id)?;
+    let place = model.place(id)?;
     let mut pictures = Vec::new();
-    for &picture in model.order() {
+    for picture in model.dependents(id)? {
         if let Some((owner, byte)) = model.picture_anchor(picture)?
             && owner == id
             && byte > at
@@ -298,7 +404,7 @@ fn split(tx: &mut Transaction<'_>, id: ObjectId, at: usize) -> Result<ObjectId, 
     tx.set_paragraph_format(new, format)?;
     tx.set_paragraph_properties(new, properties)?;
     piece.put(tx, new, 0)?;
-    tx.move_to(new, index + 1)?;
+    tx.move_block(new, behind(place, 1))?;
     for (picture, byte) in pictures {
         tx.set_picture_anchor(picture, new, byte)?;
     }
@@ -306,15 +412,24 @@ fn split(tx: &mut Transaction<'_>, id: ObjectId, at: usize) -> Result<ObjectId, 
     Ok(new)
 }
 
-fn place(model: &Model, id: ObjectId) -> Result<usize, ModelError> {
-    let mut order = model.order().iter();
-    order
-        .position(|&other| other == id)
-        .ok_or(ModelError::MissingObject(id))
+/// Whether only pictures anchored in it follow the paragraph in its cell.
+fn ends_cell(model: &Model, id: ObjectId) -> Result<bool, ModelError> {
+    let Place::Cell { cell, index } = model.place(id)? else {
+        return Ok(false);
+    };
+    for &next in &model.story(cell)?[index + 1..] {
+        if model
+            .picture_anchor(next)?
+            .is_none_or(|(owner, _)| owner != id)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
-/// Replaces a range of one paragraph with a text body. Whole objects go between the paragraphs,
-/// and a paragraph in which they are pasted is split around them.
+/// Replaces a range of one paragraph, in the body or a cell, with a text body. Whole objects go
+/// between the paragraphs, and a paragraph in which they are pasted is split around them.
 pub fn paste_body(
     tx: &mut Transaction<'_>,
     clip: &Clip,
@@ -337,6 +452,9 @@ pub fn paste_body(
         source,
         placed: BTreeMap::new(),
         objects: Vec::new(),
+        names: bookmarks(tx.model())?,
+        inner: BTreeMap::new(),
+        floating: Vec::new(),
     };
     let mut caret = (paragraph, bytes.start);
     tx.replace_utf8(EditTarget::Object(paragraph), &[(bytes, "")])?;
@@ -359,20 +477,23 @@ pub fn paste_body(
     if !flow.is_empty() {
         let last = flow.pop_if(|part| part.bytes.is_some());
         let length = EditTarget::Object(paragraph).text(tx.model())?.len();
-        let behind = (caret.1 > 0 && (caret.1 < length || last.is_some()))
+        let object = flow.last().map(|part| source.object(part.object));
+        // A cell cannot end with a table, so a paragraph has to follow it there.
+        let closing = matches!(object.transpose()?, Some(Object::Table(_)))
+            && ends_cell(tx.model(), paragraph)?;
+        let rest = (caret.1 > 0 && (caret.1 < length || last.is_some() || closing))
             .then(|| split(tx, paragraph, caret.1))
             .transpose()?;
-        let at = place(tx.model(), paragraph)?;
-        let first = if caret.1 > 0 { at + 1 } else { at };
-        for (index, part) in (first..).zip(flow) {
+        let at = tx.model().place(paragraph)?;
+        for (offset, part) in (usize::from(caret.1 > 0)..).zip(flow) {
             let new = match &part.bytes {
                 Some(bytes) => paste.part(tx, part.object, bytes.clone())?,
-                None => paste.whole(tx, part.object)?,
+                None => paste.whole(tx, part.object, None)?,
             };
-            tx.move_to(new, index)?;
+            tx.move_block(new, behind(at, offset))?;
             paste.objects.push(new);
         }
-        let next = behind.or((caret.1 == 0).then_some(paragraph));
+        let next = rest.or((caret.1 == 0).then_some(paragraph));
         caret = match (next, paste.objects.last()) {
             (Some(next), _) => (next, 0),
             (None, Some(&last)) if matches!(tx.model().object(last)?, Object::Paragraph(_)) => {
@@ -387,10 +508,15 @@ pub fn paste_body(
         }
     }
     for part in pictures {
-        let new = paste.whole(tx, part.object)?;
+        let new = paste.whole(tx, part.object, None)?;
         paste.anchor(tx, part.object, new, caret)?;
+        settle(tx, new)?;
         paste.objects.push(new);
     }
+    for &(picture, new) in &paste.floating {
+        paste.anchor(tx, picture, new, caret)?;
+    }
+    paste.comments(tx)?;
     Ok(BodyPaste {
         objects: paste.objects,
         end: caret,

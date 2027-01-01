@@ -42,20 +42,23 @@ pub(in crate::word) fn write(
     {
         return Err(Error::Unrepresentable);
     }
-    let ids = super::super::paragraph_ids(book, out, after)?;
+    let ids = super::super::body_ids(book, out, after)?;
     let text = out.text(book.main)?.to_owned();
     let doc = xml::parse(&text)?;
     let body = super::super::body(doc.root_element(), book.class)?;
     let w = book.class.word();
-    let source = source(body, w)?;
-    if source.markers.len() != previous.len() && !(previous.is_empty() && source.empty_tail()) {
+    // A marker may have gone with its paragraph, so the sections are taken from the file as it was.
+    let first = xml::parse(book.xml(book.main)?)?;
+    let opened = source(super::super::body(first.root_element(), book.class)?, w)?;
+    if opened.markers.len() != previous.len() && !(previous.is_empty() && opened.empty_tail()) {
         return Err(Error::Unrepresentable);
     }
-    let original: BTreeMap<_, _> = previous
+    let original: Vec<_> = previous
         .into_iter()
-        .zip(&source.markers)
-        .map(|((id, section), &(_, node))| (id, (node, section)))
+        .zip(&opened.markers)
+        .map(|((id, section), &(_, node))| (id, node, section))
         .collect();
+    let source = source(body, w)?;
     let mut starts = Vec::new();
     let mut next = target.into_iter().peekable();
     for (index, &(_, id)) in ids.iter().enumerate() {
@@ -88,8 +91,7 @@ pub(in crate::word) fn write(
                 one(p, w, "pPr")?.unwrap_or(p)
             }
         };
-        let old = original.get(&id).copied();
-        let value = render(book, out, &mut catalog, parent, old, section)?;
+        let value = render(book, out, &mut catalog, parent, &original, (id, section))?;
         budget = budget.checked_sub(value.len()).ok_or(Error::Limit)?;
         output.insert(site, value);
     }
@@ -387,6 +389,15 @@ impl Patch<'_, '_> {
         self.grid(old.and_then(|v| v.grid.as_ref()), section.grid.as_ref())
     }
 
+    fn take_header(&mut self, slot: Slot, reference: Node<'_, '_>) -> Result<()> {
+        let value = reference.document().input_text()[reference.range()].to_owned();
+        if let Some(original) = slot.reference(self.node, self.w)? {
+            self.edits.replace(original.range(), value);
+            return Ok(());
+        }
+        self.insert(slot.tag(), value)
+    }
+
     fn header(
         &mut self,
         book: &Opc<'_>,
@@ -433,27 +444,46 @@ impl Patch<'_, '_> {
     }
 }
 
+/// Markup of one place means the same in another one only if all its prefixes do.
+fn check_names(node: Node<'_, '_>, place: Node<'_, '_>) -> Result<()> {
+    let from = node.parent_element().ok_or(Error::InvalidPackage)?;
+    if from != place
+        && from
+            .namespaces()
+            .any(|ns| place.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
+    {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
 fn render(
     book: &Opc<'_>,
     out: &mut Parts,
     catalog: &mut Catalog<'_>,
     parent: Node<'_, '_>,
-    original: Option<(Node<'_, '_>, &Section)>,
-    section: &Section,
+    original: &[(ObjectId, Node<'_, '_>, &Section)],
+    (id, section): (ObjectId, &Section),
 ) -> Result<String> {
     let w = book.class.word();
     let blank = format!(r#"<w:sectPr xmlns:w="{w}"/>"#);
     let doc = xml::parse(&blank)?;
-    let (node, old) = match original {
-        Some((node, previous)) => {
-            let from = node.parent_element().ok_or(Error::InvalidPackage)?;
-            if from != parent
-                && from
-                    .namespaces()
-                    .any(|ns| parent.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
-            {
-                return Err(Error::Unrepresentable);
-            }
+    let same_pages = |old: &Section| {
+        *old == Section {
+            header: old.header.clone(),
+            footer: old.footer.clone(),
+            ..section.clone()
+        }
+    };
+    let own = original.iter().find(|(key, _, _)| *key == id);
+    let origin = own
+        .filter(|(_, _, old)| same_pages(old))
+        .or_else(|| original.iter().find(|(_, _, old)| *old == section))
+        .or_else(|| original.iter().find(|(_, _, old)| same_pages(old)))
+        .or(own);
+    let (node, old) = match origin {
+        Some(&(_, node, previous)) => {
+            check_names(node, parent)?;
             (node, Some(previous))
         }
         None => (doc.root_element(), None),
@@ -466,7 +496,19 @@ fn render(
     };
     for slot in SLOTS {
         let after = slot.runs(section);
-        if old.and_then(|s| slot.runs(s)) != after {
+        if old.and_then(|s| slot.runs(s)) == after {
+            continue;
+        }
+        // A header that another section had goes over with its part, whatever that holds.
+        let donor = original.iter().find(|(_, _, old)| slot.runs(old) == after);
+        let reference = match donor {
+            Some(&(_, node, _)) if after.is_some() => slot.reference(node, w)?,
+            _ => None,
+        };
+        if let Some(reference) = reference {
+            check_names(reference, parent)?;
+            patch.take_header(slot, reference)?;
+        } else {
             patch.header(book, out, catalog, slot, after)?;
         }
     }

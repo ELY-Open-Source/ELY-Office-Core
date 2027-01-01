@@ -3,6 +3,7 @@ use std::ops::Range;
 use crate::model::{
     BatchEdit, CellAddress, Model, ModelError, Object, Shape, Snapshot, Version, tasks,
 };
+use crate::query::{holds_blocks, inside};
 use crate::text::search::SearchHit;
 use crate::{Direction, EditTarget, Position, Search, SearchError, Session, TextRange};
 
@@ -63,15 +64,18 @@ fn scan(
         }
         Ok(())
     };
+    let has_text = |object: &Object| match object {
+        Object::Paragraph(_) => true,
+        Object::Drawing(d) => matches!(d.shape, Shape::TextBox(_)),
+        _ => false,
+    };
     match scope {
         FindScope::Document => {
-            for &id in model.order() {
+            for id in model.walk() {
                 match model.object(id)? {
-                    Object::Paragraph(_) => collect(EditTarget::Object(id), None)?,
-                    Object::Drawing(d) if matches!(d.shape, Shape::TextBox(_)) => {
-                        collect(EditTarget::Object(id), None)?;
-                    }
-                    Object::Table(table) => {
+                    object if has_text(object) => collect(EditTarget::Object(id), None)?,
+                    // The blocks in the cells of other tables follow on their own.
+                    Object::Table(table) if !table.has_stories() => {
                         for ((row, column), _) in table.cells() {
                             collect(
                                 EditTarget::Cell(CellAddress {
@@ -84,6 +88,14 @@ fn scan(
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+        FindScope::Target(EditTarget::Cell(at)) if holds_blocks(model, at) => {
+            for target in inside(model, at)? {
+                if matches!(target, EditTarget::Cell(_)) || has_text(model.object(target.object())?)
+                {
+                    collect(target, None)?;
                 }
             }
         }
@@ -100,7 +112,7 @@ fn scan(
 }
 
 impl Session<'_> {
-    /// Search paragraphs, text boxes and stored cell anchors in document order.
+    /// Search paragraphs, text boxes and table cells at any depth in reading order.
     pub fn find_text(
         &self,
         expected: Version,

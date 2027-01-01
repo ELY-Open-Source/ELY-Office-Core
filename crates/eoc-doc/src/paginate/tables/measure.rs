@@ -8,14 +8,17 @@ use eoc_model::{
 use eoc_text::LineEnding;
 
 use super::{
-    CellBox, Content, Grid, Item, Measured, Pager, PaginationError, Result, Row, emu, plus,
+    CellBox, CellLine, CellText, Content, Grid, Item, Measured, Pager, PaginationError, Result,
+    Row, emu, plus, story::Block,
 };
-use crate::paginate::spacing::line_pitch;
+use crate::ListLabel;
+use crate::paginate::{body::Body, spacing::line_pitch};
 
 type Widths = BTreeMap<(u32, u32), u32>;
 type Parent<'a> = (CellAddress, &'a [(usize, u32, u32)], usize);
 
 pub(super) struct Input<'a> {
+    id: ObjectId,
     table: &'a Table,
     cells: Vec<Vec<Entry<'a>>>,
     minimum: Widths,
@@ -30,8 +33,13 @@ struct Entry<'a> {
     stop: usize,
     end: usize,
     margins: [i64; 4],
-    content: Content,
-    nested: Vec<(u32, Input<'a>)>,
+    filling: Filling<'a>,
+}
+
+enum Filling<'a> {
+    /// Text of the cell itself, with each nested table before the paragraph it is counted from.
+    Plain(Box<Content>, Vec<(u32, Input<'a>)>),
+    Story(Vec<Block<'a>>),
 }
 
 fn twips(width: i64) -> Result<u32> {
@@ -45,6 +53,18 @@ fn total(widths: &[u32]) -> Result<u32> {
 }
 
 impl Input<'_> {
+    /// Total width for each of the three limits.
+    fn totals(&self) -> Result<[u32; 3]> {
+        let mut widths = [1; 3];
+        for (width, limits) in widths
+            .iter_mut()
+            .zip([&self.minimum, &self.words, &self.natural])
+        {
+            *width = total(&self.table.column_widths(1, limits)?)?;
+        }
+        Ok(widths)
+    }
+
     fn widths(&self, available: u32, basis: u32) -> Result<Vec<u32>> {
         let layout = self.table.document_layout();
         let preference = layout.and_then(|l| l.preferred_width);
@@ -65,22 +85,25 @@ impl Input<'_> {
     }
 }
 
-impl Pager<'_> {
-    fn intrinsic_widths(&mut self, content: &Content) -> Result<[u32; 3]> {
+impl<'m> Pager<'m> {
+    fn intrinsic_widths(
+        &mut self,
+        content: &Content,
+        flow: &ParagraphFlow,
+        label: Option<&ListLabel>,
+        [first, start, end]: [i64; 3],
+    ) -> Result<[u32; 3]> {
+        let widest = plus(first.max(start), end)?;
         if content.text.is_empty() {
-            return Ok([1; 3]);
+            return Ok([twips(widest)?; 3]);
         }
-        let mut p = self.paragraph(
-            content,
-            1,
-            0,
-            &ParagraphFlow::default(),
-            Alignment::Start,
-            None,
-        )?;
+        let mut p = self.paragraph(content, 1, 0, flow, Alignment::Start, label)?;
         p.rtl = content.rtl;
         p.hanging = false;
         p.word_wrap = false;
+        p.inline_boxes
+            .extend(content.inline.iter().map(|&(_, item)| item));
+        let mut indent = first;
         let (mut minimum, mut words, mut natural, mut line) = (1, 1, 1, 0);
         for measured in self.shape(content, 0, 0, &p)? {
             let row = &measured.line;
@@ -98,23 +121,25 @@ impl Pager<'_> {
             words = words.max(word);
             line = plus(line, row.advance)?;
             if row.ending(&content.text) != LineEnding::Soft {
-                natural = natural.max(line);
+                natural = natural.max(plus(line, indent)?);
+                indent = start;
                 line = 0;
             }
         }
         Ok([
-            twips(minimum)?,
-            twips(words.max(minimum))?,
-            twips(natural.max(words))?,
+            twips(plus(minimum, widest)?)?,
+            twips(plus(words.max(minimum), widest)?)?,
+            twips(plus(natural, end)?.max(plus(words, widest)?))?,
         ])
     }
 
-    pub(super) fn measure_table<'a>(
+    pub(super) fn measure_table(
         &mut self,
         id: ObjectId,
-        table: &'a Table,
+        table: &'m Table,
         parent: Option<Parent<'_>>,
-    ) -> Result<Input<'a>> {
+        context: &Body,
+    ) -> Result<Input<'m>> {
         let rows = table.rows();
         let columns = table.columns();
         let count = u64::from(rows) * u64::from(columns);
@@ -124,10 +149,12 @@ impl Pager<'_> {
         self.charge(rows as usize * (size_of::<Row>() + size_of::<Vec<Entry<'_>>>()))?;
         let blank = TableLayout::default();
         let layout = table.document_layout().unwrap_or(&blank);
-        if parent.is_some() && layout.floating.is_some() {
+        let inner = parent.is_some() || self.model.cell_of(id).is_some();
+        if inner && layout.floating.is_some() {
             return Err(PaginationError::Unsupported(id));
         }
         let mut input = Input {
+            id,
             table,
             cells: Vec::with_capacity(rows as usize),
             minimum: Widths::new(),
@@ -138,7 +165,7 @@ impl Pager<'_> {
         let mut covered = vec![0; columns as usize];
         for row in 0..rows {
             let mut entries = Vec::new();
-            for column in 0..columns {
+            for column in table.cell_columns(row) {
                 let start = column as usize;
                 if covered[start] > row {
                     continue;
@@ -176,69 +203,97 @@ impl Pager<'_> {
                 } else {
                     layout.cell_margins(row, column)
                 };
-                let value = cell.map_or("", |c| c.text.as_str());
-                self.charge(
-                    size_of::<Entry<'_>>()
-                        + size_of::<CellBox>()
-                        + value.len()
-                        + size_of_val(path.as_slice()),
-                )?;
-                let estimate = value
-                    .chars()
-                    .count()
-                    .checked_mul(size_of::<eoc_text::Cluster>() + size_of::<eoc_text::Glyph>())
-                    .ok_or(PaginationError::ResourceLimit)?;
-                self.charge(estimate)?;
-                let mut content = Content::plain(id, value);
-                content.rtl = (style.direction == CellDirection::RightToLeft).then_some(true);
-                if value.is_empty() || parent.is_some() {
-                    let mut format = self.model.default_format().clone();
-                    format.overlay(&style.format);
-                    if let Some(style) = cell.and_then(|c| c.style) {
-                        format.overlay(&self.model.resolve_style(style)?);
-                    }
-                    if value.is_empty() {
-                        content.mark_style =
-                            Some(eoc_render::text_style(&self.options.default_style, &format));
+                let story = table.story(row, column);
+                let (filling, widths) = if story.is_empty() {
+                    let value = cell.map_or("", |c| c.text.as_str());
+                    self.charge(
+                        size_of::<Entry<'_>>()
+                            + size_of::<CellBox>()
+                            + value.len()
+                            + size_of_val(path.as_slice()),
+                    )?;
+                    let estimate = value
+                        .chars()
+                        .count()
+                        .checked_mul(size_of::<eoc_text::Cluster>() + size_of::<eoc_text::Glyph>())
+                        .ok_or(PaginationError::ResourceLimit)?;
+                    self.charge(estimate)?;
+                    let mut content = Content::plain(id, value);
+                    content.rtl = (style.direction == CellDirection::RightToLeft).then_some(true);
+                    if value.is_empty() || parent.is_some() {
+                        let mut format = self.model.default_format().clone();
+                        format.overlay(&style.format);
+                        if let Some(style) = cell.and_then(|c| c.style) {
+                            format.overlay(&self.model.resolve_style(style)?);
+                        }
+                        if value.is_empty() {
+                            content.mark_style =
+                                Some(eoc_render::text_style(&self.options.default_style, &format));
+                        } else {
+                            content.styled(
+                                &self.options.default_style,
+                                vec![TextFormat {
+                                    bytes: 0..value.len(),
+                                    format,
+                                }],
+                            );
+                        }
                     } else {
                         content.styled(
                             &self.options.default_style,
-                            vec![TextFormat {
-                                bytes: 0..value.len(),
-                                format,
-                            }],
+                            self.model.layout_formats(EditTarget::Cell(address))?,
                         );
                     }
-                } else {
-                    content.styled(
-                        &self.options.default_style,
-                        self.model.layout_formats(EditTarget::Cell(address))?,
-                    );
-                }
-                content.filter_hidden(self.options.show_hidden)?;
-                self.character_grid(&mut content, &self.section)?;
-                let mut widths = if layout.fixed {
-                    [1; 3]
-                } else {
-                    self.intrinsic_widths(&content)?
-                };
-                let mut nested = Vec::new();
-                if let Some(local) = local {
-                    for (index, (before, child)) in local.nested.iter().enumerate() {
-                        let measured =
-                            self.measure_table(id, child, Some((address, &path, index)))?;
-                        if !layout.fixed {
-                            for (i, limits) in
-                                [&measured.minimum, &measured.words, &measured.natural]
-                                    .into_iter()
-                                    .enumerate()
-                            {
-                                widths[i] = widths[i].max(total(&child.column_widths(1, limits)?)?);
+                    content.filter_hidden(self.options.show_hidden)?;
+                    self.character_grid(&mut content, &self.section)?;
+                    let mut widths = if layout.fixed {
+                        [1; 3]
+                    } else {
+                        self.intrinsic_widths(&content, &ParagraphFlow::default(), None, [0; 3])?
+                    };
+                    let mut nested = Vec::new();
+                    if let Some(local) = local {
+                        for (index, (before, child)) in local.nested.iter().enumerate() {
+                            let measured = self.measure_table(
+                                id,
+                                child,
+                                Some((address, &path, index)),
+                                context,
+                            )?;
+                            if !layout.fixed {
+                                for (i, limits) in
+                                    [&measured.minimum, &measured.words, &measured.natural]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    widths[i] =
+                                        widths[i].max(total(&child.column_widths(1, limits)?)?);
+                                }
                             }
+                            nested.push((*before, measured));
                         }
-                        nested.push((*before, measured));
                     }
-                }
+                    (Filling::Plain(Box::new(content), nested), widths)
+                } else {
+                    self.charge(size_of::<Entry<'_>>() + size_of::<CellBox>())?;
+                    let blocks = self.story(story, style, context)?;
+                    let mut widths = [1; 3];
+                    for block in blocks.iter().filter(|_| !layout.fixed) {
+                        let found = match block {
+                            Block::Text(text) => self.intrinsic_widths(
+                                &text.content,
+                                &text.flow,
+                                text.label.as_ref(),
+                                text.indents(),
+                            )?,
+                            Block::Table(child) => child.totals()?,
+                        };
+                        for (width, value) in widths.iter_mut().zip(found) {
+                            *width = (*width).max(value);
+                        }
+                    }
+                    (Filling::Story(blocks), widths)
+                };
                 if !layout.fixed {
                     let padding = margins[1]
                         .checked_add(margins[3])
@@ -261,8 +316,7 @@ impl Pager<'_> {
                     stop: stop as usize,
                     end: end as usize,
                     margins: margins.map(emu),
-                    content,
-                    nested,
+                    filling,
                 });
             }
             input.cells.push(entries);
@@ -280,9 +334,71 @@ impl Pager<'_> {
         Ok(input)
     }
 
+    pub(super) fn child_grid(&mut self, input: Input<'m>, inner: i64) -> Result<Grid> {
+        let id = input.id;
+        let width =
+            u32::try_from(inner / EMU_PER_TWIP).map_err(|_| PaginationError::ResourceLimit)?;
+        let grid = self.table_grid(input, width, width)?;
+        if grid.width() > inner {
+            return Err(PaginationError::Overflow(id));
+        }
+        Ok(grid)
+    }
+
+    fn plain_items(
+        &mut self,
+        (mut content, nested): (Content, Vec<(u32, Input<'m>)>),
+        style: &CellLayout,
+        inner: i64,
+        pitch: Option<i64>,
+    ) -> Result<(VecDeque<Item>, i64)> {
+        let align = style.horizontal.unwrap_or(Alignment::Start);
+        let spacing = match self.model.cell_line_spacing(style.line)? {
+            Some(LineSpacing::Exact(size)) if self.options.show_full_content => {
+                Some(LineSpacing::AtLeast(size))
+            }
+            spacing => spacing,
+        };
+        content.exact = matches!(spacing, Some(LineSpacing::Exact(_)));
+        let (lines, mut height) = self.fixed_lines(&content, inner, align, pitch, spacing)?;
+        self.charge(lines.len() * size_of::<Measured>())?;
+        let text = Arc::new(CellText {
+            content,
+            align,
+            unfinished: Vec::new(),
+        });
+        let mut nested = nested.into_iter().peekable();
+        let mut items = VecDeque::with_capacity(lines.len() + nested.len());
+        let mut paragraph = 0;
+        let mut insert = |child: Input<'m>, items: &mut VecDeque<Item>| -> Result<()> {
+            let grid = Box::new(self.child_grid(child, inner)?);
+            height = plus(height, grid.remaining)?;
+            items.push_back(Item::Nested { before: 0, grid });
+            Ok(())
+        };
+        for line in lines {
+            while let Some((_, child)) = nested.next_if(|(index, _)| *index == paragraph) {
+                insert(child, &mut items)?;
+            }
+            if text.content.text[line.line.bytes.clone()].ends_with('\n') {
+                paragraph += 1;
+            }
+            items.push_back(Item::Line(CellLine {
+                text: Arc::clone(&text),
+                measured: Arc::new(line),
+                before: 0,
+                indent: [0; 2],
+            }));
+        }
+        for (_, child) in nested {
+            insert(child, &mut items)?;
+        }
+        Ok((items, height))
+    }
+
     pub(super) fn table_grid(
         &mut self,
-        input: Input<'_>,
+        input: Input<'m>,
         available: u32,
         basis: u32,
     ) -> Result<Grid> {
@@ -326,45 +442,15 @@ impl Pager<'_> {
                 if inner <= 0 {
                     return Err(PaginationError::Overflow(entry.address.table));
                 }
-                let alignment = style.horizontal.unwrap_or(Alignment::Start);
-                let spacing = match self.model.cell_line_spacing(style.line)? {
-                    Some(LineSpacing::Exact(size)) if self.options.show_full_content => {
-                        Some(LineSpacing::AtLeast(size))
+                let (items, needed) = match entry.filling {
+                    Filling::Story(blocks) => {
+                        self.story_items(blocks, entry.address, inner, pitch)?
                     }
-                    spacing => spacing,
+                    Filling::Plain(content, nested) => {
+                        self.plain_items((*content, nested), style, inner, pitch)?
+                    }
                 };
-                let mut content = entry.content;
-                content.exact = matches!(spacing, Some(LineSpacing::Exact(_)));
-                let (lines, height) =
-                    self.fixed_lines(&content, inner, alignment, pitch, spacing)?;
-                self.charge(lines.len() * size_of::<Measured>())?;
-                let mut remaining = plus(height, top + bottom)?;
-                let mut nested = entry.nested.into_iter().peekable();
-                let mut items = VecDeque::with_capacity(lines.len() + nested.len());
-                let mut paragraph = 0;
-                let child_width = u32::try_from(inner / EMU_PER_TWIP)
-                    .map_err(|_| PaginationError::ResourceLimit)?;
-                let mut insert = |item: Input<'_>, items: &mut VecDeque<Item>| -> Result<()> {
-                    let grid = self.table_grid(item, child_width, child_width)?;
-                    if grid.width() > inner {
-                        return Err(PaginationError::Overflow(entry.address.table));
-                    }
-                    remaining = plus(remaining, grid.remaining)?;
-                    items.push_back(Item::Nested(Box::new(grid)));
-                    Ok(())
-                };
-                for line in lines {
-                    while let Some((_, child)) = nested.next_if(|(index, _)| *index == paragraph) {
-                        insert(child, &mut items)?;
-                    }
-                    if content.text[line.line.bytes.clone()].ends_with('\n') {
-                        paragraph += 1;
-                    }
-                    items.push_back(Item::Line(Arc::new(line)));
-                }
-                for (_, child) in nested {
-                    insert(child, &mut items)?;
-                }
+                let remaining = plus(needed, top + bottom)?;
                 if entry.end == n + 1 && !row.exact {
                     row.height = row.height.max(remaining);
                 }
@@ -375,13 +461,11 @@ impl Pager<'_> {
                     end: entry.end,
                     borders: style.borders,
                     fill: style.fill,
-                    alignment,
                     left,
                     right,
                     before: top,
                     remaining,
                     continued: false,
-                    content: Arc::new(content),
                     items,
                 });
             }

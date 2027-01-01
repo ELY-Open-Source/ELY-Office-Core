@@ -7,9 +7,9 @@ use eoc_doc::{
     update_fields,
 };
 use eoc_model::{
-    Affinity, BodyField, Document, EditTarget, Format, Model, ModelError, NamedStyle, Note,
-    NumberFormat, Object, ObjectId, ParagraphFormat, ParagraphProperties, ReferenceKind, Section,
-    SectionBreak, Snapshot, Style, StyleKind, TextReference,
+    Affinity, BodyField, Cell, CellAddress, Document, EditTarget, Format, Model, ModelError,
+    NamedStyle, Note, NumberFormat, Object, ObjectId, ParagraphFormat, ParagraphProperties,
+    ReferenceKind, Section, SectionBreak, Snapshot, Style, StyleKind, Table, TextReference,
 };
 
 type Result<T> = std::result::Result<T, ReferenceError>;
@@ -600,5 +600,170 @@ fn ambiguous_bookmarks_and_broken_graphemes_roll_back_every_selected_paragraph()
     assert_eq!(current.version(), base.version());
     assert_eq!(text(&current, a)?, "0");
     assert!(body(&current, id(a, 0))?.dirty);
+    Ok(())
+}
+
+/// A table of one row. Returns it with the first paragraph of every cell.
+fn row(model: &mut Model, texts: &[&str]) -> Result<(ObjectId, Vec<ObjectId>)> {
+    let mut table = Table::new(1, texts.len() as u32).unwrap();
+    for (column, text) in (0..).zip(texts) {
+        let cell = Cell {
+            text: (*text).into(),
+            ..Cell::default()
+        };
+        table.set(0, column, cell).unwrap();
+    }
+    let id = model.insert(Object::Table(table))?;
+    model.adopt_cells(id)?;
+    let mut blocks = Vec::new();
+    for column in 0..texts.len() as u32 {
+        blocks.push(model.story(at(id, column))?[0]);
+    }
+    Ok((id, blocks))
+}
+
+fn at(table: ObjectId, column: u32) -> CellAddress {
+    CellAddress {
+        table,
+        row: 0,
+        column,
+    }
+}
+
+fn refer(model: &mut Model, paragraph: ObjectId, references: Vec<TextReference>) -> Result<()> {
+    let properties = ParagraphProperties {
+        references,
+        ..ParagraphProperties::default()
+    };
+    Ok(model.set_paragraph_properties(paragraph, properties)?)
+}
+
+#[test]
+fn cells_take_part_in_outline_captions_notes_and_bookmarks_in_reading_order() -> Result<()> {
+    let mut model = Model::default();
+    let cross = paragraph(&mut model, "R", vec![field(0..1, "REF _C")])?;
+    let (_, cells) = row(&mut model, &["0 A", "0"])?;
+    let [a, b] = cells[..] else { unreachable!() };
+    let references = vec![
+        mark(0..3, ReferenceKind::Bookmark("_C".into())),
+        field(0..1, "SEQ X"),
+    ];
+    refer(&mut model, a, references)?;
+    heading(&mut model, a, 1)?;
+    let note = ReferenceKind::Footnote(Note::default());
+    refer(&mut model, b, vec![field(0..1, "SEQ X"), mark(1..1, note)])?;
+    let last = paragraph(&mut model, "0", vec![field(0..1, "SEQ X")])?;
+    let index = reference_index(&model)?;
+    assert_eq!(index.outline.len(), 1);
+    assert_eq!(index.outline[0].target.paragraph, a);
+    assert_eq!(index.bookmarks["_C"].paragraph, a);
+    assert_eq!(index.footnotes[0].paragraph, b);
+    let captions: Vec<_> = index.captions["X"].iter().map(|c| c.paragraph).collect();
+    assert_eq!(captions, [a, b, last]);
+    assert_eq!(
+        index.fields,
+        [id(cross, 0), id(a, 1), id(b, 0), id(last, 0)]
+    );
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let pages = FieldPages {
+        total: 1,
+        pages: &BTreeMap::new(),
+    };
+    let updated = update_fields(&doc, &base, &index.fields, &pages, FieldUpdate::Rebuild)?;
+    for (paragraph, expected) in [(cross, "1 A"), (a, "1 A"), (b, "2"), (last, "3")] {
+        assert_eq!(text(&updated, paragraph)?, expected);
+    }
+    let undone = doc.undo(updated.version())?;
+    assert_eq!(text(&undone, a)?, "0 A");
+    assert_eq!(text(&undone, last)?, "0");
+    Ok(())
+}
+
+#[test]
+fn a_leading_table_has_the_section_of_the_first_body_paragraph() -> Result<()> {
+    for sectioned in [true, false] {
+        let mut model = Model::default();
+        let (_, cells) = row(&mut model, &["P"])?;
+        refer(&mut model, cells[0], vec![field(0..1, "PAGE")])?;
+        if sectioned {
+            let first = paragraph(&mut model, "", Vec::new())?;
+            let section = Section {
+                number_format: NumberFormat::UpperRoman,
+                number_start: Some(4),
+                ..Section::default()
+            };
+            let properties = ParagraphProperties {
+                section: Some(Box::new(section)),
+                ..ParagraphProperties::default()
+            };
+            model.set_paragraph_properties(first, properties)?;
+        }
+        let doc = Document::new(model)?;
+        let base = doc.snapshot()?;
+        let pages = FieldPages {
+            total: 2,
+            pages: &BTreeMap::from([(cells[0], 2)]),
+        };
+        let selected = [id(cells[0], 0)];
+        let updated = update_fields(&doc, &base, &selected, &pages, FieldUpdate::Rebuild)?;
+        let expected = if sectioned { "V" } else { "2" };
+        assert_eq!(text(&updated, cells[0])?, expected);
+        let absent = FieldPages {
+            total: 2,
+            pages: &BTreeMap::new(),
+        };
+        let result = update_fields(&doc, &updated, &selected, &absent, FieldUpdate::Rebuild);
+        assert!(matches!(
+            result,
+            Err(ReferenceError::MissingPage { paragraph, .. }) if paragraph == cells[0]
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_contents_list_grows_inside_its_cell_and_does_not_reach_the_next_one() -> Result<()> {
+    let mut model = Model::default();
+    let (table, cells) = row(&mut model, &["H1\t1\nH2\t1", "9"])?;
+    let [first, other] = cells[..] else {
+        unreachable!()
+    };
+    let second = model.story(at(table, 0))?[1];
+    refer(&mut model, first, vec![field(0..4, r#"TOC \o "1-1""#)])?;
+    let following = |references| ParagraphProperties {
+        references,
+        continues_contents: true,
+        ..ParagraphProperties::default()
+    };
+    model.set_paragraph_properties(second, following(Vec::new()))?;
+    model.set_paragraph_properties(other, following(vec![field(0..1, "PAGE")]))?;
+    let mut places = BTreeMap::from([(other, 1)]);
+    for title in ["H1", "H2", "H3"] {
+        let p = paragraph(&mut model, title, Vec::new())?;
+        heading(&mut model, p, 1)?;
+        places.insert(p, 1);
+    }
+    let index = reference_index(&model)?;
+    assert_eq!(index.fields, [id(first, 0), id(other, 0)]);
+    assert!(index.parents.is_empty());
+    let doc = Document::new(model)?;
+    let base = doc.snapshot()?;
+    let pages = FieldPages {
+        total: 1,
+        pages: &places,
+    };
+    let updated = update_fields(&doc, &base, &[id(first, 0)], &pages, FieldUpdate::Rebuild)?;
+    let story = updated.model().story(at(table, 0))?;
+    let mut lines = Vec::new();
+    for &entry in story {
+        lines.push(text(&updated, entry)?);
+    }
+    assert_eq!(lines, ["H1\t1", "H2\t1", "H3\t1"]);
+    assert_eq!((story[0], story[2]), (first, second));
+    assert_eq!(updated.model().order(), base.model().order());
+    assert_eq!(text(&updated, other)?, "9");
+    let undone = doc.undo(updated.version())?;
+    assert_eq!(undone.model().story(at(table, 0))?, [first, second]);
     Ok(())
 }

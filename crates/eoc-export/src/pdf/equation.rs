@@ -28,11 +28,11 @@ pub(super) fn order(
         }
     }
     if !positions.is_empty() {
-        for (index, object) in model.order().iter().enumerate() {
+        for (index, object) in model.walk().enumerate() {
             if index.is_multiple_of(1024) {
                 out.check()?;
             }
-            if let Some(position) = positions.get_mut(object) {
+            if let Some(position) = positions.get_mut(&object) {
                 *position = index;
             }
         }

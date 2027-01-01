@@ -274,7 +274,7 @@ impl<'a> Instance<'a> {
         if self
             .worker
             .as_mut()
-            .is_none_or(|w| w.exited().is_ok_and(|e| e))
+            .is_none_or(|w| w.lost(result.is_err()).is_ok_and(|lost| lost))
         {
             self.invalidate(Some(key), false);
             return Err(result.err().map_or(Error::InvalidHandle, Into::into));
