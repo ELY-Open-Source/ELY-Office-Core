@@ -176,6 +176,7 @@ fn measure(
             };
             let mut metrics = part.metrics;
             adjust::printer(&mut cluster, &mut metrics, p)?;
+            adjust::snap(fonts, &mut cluster, p)?;
             result
                 .hints
                 .push(adjust::apply(fonts, text, &mut cluster, run.style, p)?);

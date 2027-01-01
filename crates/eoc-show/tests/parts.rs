@@ -22,15 +22,18 @@ const W: u32 = 240;
 const H: u32 = 120;
 const INK: [u8; 4] = [10, 20, 200, 255];
 
+/// Slides form no optional ligatures, so the font here calls its own ones required.
 fn fonts() -> Fonts {
+    let mut data = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf").to_vec();
+    let tags: Vec<_> = (0..data.len() - 4)
+        .filter(|&at| &data[at..at + 4] == b"liga")
+        .collect();
+    assert!(!tags.is_empty());
+    for at in tags {
+        data[at..at + 4].copy_from_slice(b"rlig");
+    }
     let mut fonts = Fonts::default();
-    fonts
-        .add_embedded(
-            include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf")
-                .as_slice()
-                .into(),
-        )
-        .unwrap();
+    fonts.add_embedded(data.into()).unwrap();
     fonts
 }
 

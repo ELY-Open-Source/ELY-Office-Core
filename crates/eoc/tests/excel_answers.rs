@@ -30,6 +30,32 @@ const DIFFERENT: [&str; 9] = [
     "=EDATE({1,2;3,4},D!A1:A3)",
 ];
 
+/// Open differences, each with Excel's answer, ours and the reason. They count as mismatches.
+const OPEN: &str = include_str!("../../../tests/functions/excel-differences.tsv");
+
+/// A listed case is expected only while both sides still give the answers in the list.
+fn listed(case: &Case<'_>, actual: &str) -> bool {
+    let close = |expected: &str, found: &str| {
+        let pairs = || expected.split(' ').zip(found.split(['\t', ' ']));
+        expected.split(' ').count() == found.split(['\t', ' ']).count()
+            && pairs().all(
+                |(a, b)| match (a.strip_prefix("n:"), b.strip_prefix("n:")) {
+                    (Some(a), Some(b)) => {
+                        let (a, b): (f64, f64) = (a.parse().unwrap(), b.parse().unwrap());
+                        (a == 0.0) == (b == 0.0) && (a - b).abs() <= a.abs() * 1e-9
+                    }
+                    _ => a == b,
+                },
+            )
+    };
+    OPEN.lines().skip(1).any(|line| {
+        let [_, formula, excel, ours, _] = *line.split('\t').collect::<Vec<_>>() else {
+            panic!("{line}");
+        };
+        formula == case.formula && excel == case.answer.join(" ") && close(ours, actual)
+    })
+}
+
 struct Case<'a> {
     sheet: &'a str,
     row: u32,
@@ -279,7 +305,8 @@ fn check(book: &Book<'_>, doc: &Document, tally: &mut BTreeMap<String, Tally>) {
             let failed: Option<&Failure> = report.failures.get(&at);
             let actual = failed.map_or(actual, |f| format!("x:{f:?}"));
             count.wrong += 1;
-            count.unexpected += usize::from(!DIFFERENT.contains(&case.formula));
+            let known = DIFFERENT.contains(&case.formula) || listed(case, &actual);
+            count.unexpected += usize::from(!known);
             println!(
                 "miss\t{}\t{}\t{}\t{}\t=>\t{actual}",
                 book.name,

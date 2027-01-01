@@ -35,6 +35,15 @@ pub(super) fn validate(size: SlideSize, options: &Options) -> Result<()> {
 }
 
 pub(super) fn check_line(line: &LineBox, remaining: &mut usize) -> Result<()> {
+    charge_line(line, remaining)?;
+    let mut glyphs = line.clusters.iter().flat_map(|cluster| &cluster.glyphs);
+    if glyphs.any(|glyph| glyph.id == 0) {
+        return Err(Error::MissingGlyph);
+    }
+    Ok(())
+}
+
+pub(super) fn charge_line(line: &LineBox, remaining: &mut usize) -> Result<()> {
     charge(
         remaining,
         size_of::<Line>() + std::mem::size_of_val(line.clusters.as_slice()),
@@ -42,9 +51,6 @@ pub(super) fn check_line(line: &LineBox, remaining: &mut usize) -> Result<()> {
     for cluster in &line.clusters {
         charge(remaining, std::mem::size_of_val(cluster.glyphs.as_slice()))?;
         charge(remaining, std::mem::size_of_val(cluster.axes.as_ref()))?;
-        if cluster.glyphs.iter().any(|g| g.id == 0) {
-            return Err(Error::MissingGlyph);
-        }
     }
     Ok(())
 }

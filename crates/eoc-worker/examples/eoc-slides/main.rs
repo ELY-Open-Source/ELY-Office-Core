@@ -1,4 +1,6 @@
-//! eoc-slides <out-dir> <file...>: text lines in slide points as JSON and every slide as a 144 DPI PNG.
+//! eoc-slides <out-dir> [NAME=FAMILY...] <file...>: text lines in slide points as JSON and every slide as a
+//! 144 DPI PNG. NAME=FAMILY draws an absent font with an installed one.
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -7,7 +9,7 @@ use eoc::export::image::{Format, ImageOptions, PageSet};
 use eoc::export::show::{Options, Output};
 use eoc::model::{Drawing, Model, Object, ObjectId, Shape, Snapshot};
 use eoc::render::layout_slide_text;
-use eoc::text::Fonts;
+use eoc::text::{Fonts, LineBox};
 use eoc::{DocumentApp, Session};
 use serde_json::{Value, json};
 
@@ -19,6 +21,14 @@ fn debug(error: impl std::fmt::Debug) -> String {
 
 fn points([x, y]: [f64; 2]) -> [f64; 2] {
     [x / POINT, y / POINT]
+}
+
+/// The families that draw a line, in alphabetical order.
+fn families(fonts: &Fonts, line: &LineBox) -> BTreeSet<String> {
+    let faces = line.clusters.iter().filter(|c| !c.glyphs.is_empty());
+    faces
+        .filter_map(|c| fonts.info(c.font).ok()?.names.first().cloned())
+        .collect()
 }
 
 fn text(model: &Model, fonts: &mut Fonts, id: ObjectId) -> Result<Value, String> {
@@ -43,6 +53,7 @@ fn text(model: &Model, fonts: &mut Fonts, id: ObjectId) -> Result<Value, String>
                 "text": &content.text()[line.bytes.clone()],
                 "paragraph": line.paragraph,
                 "corners": corners,
+                "fonts": families(fonts, &line.payload.line),
                 "overflow": line.overflow,
             })
         })
@@ -61,6 +72,12 @@ fn slides(snapshot: &Snapshot, fonts: &mut Fonts) -> Result<Vec<Value>, String> 
         let mut shapes = Vec::new();
         for layer in model.slide_layers(page).map_err(debug)? {
             let id = layer.id;
+            // The data sheet of a chart belongs to the slide but has no place on it.
+            if matches!(model.object(id), Ok(Object::Table(_)))
+                && model.slide_frame(id).map_err(debug)?.is_none()
+            {
+                continue;
+            }
             let geometry = model.slide_geometry(id).map_err(debug)?;
             let written = matches!(
                 model.object(id),
@@ -81,7 +98,7 @@ fn slides(snapshot: &Snapshot, fonts: &mut Fonts) -> Result<Vec<Value>, String> 
     Ok(pages)
 }
 
-fn write(file: &Path, out: &Path) -> Result<(), String> {
+fn write(file: &Path, out: &Path, aliases: &[(&str, &str)]) -> Result<(), String> {
     let data = std::fs::read(file).map_err(debug)?;
     let mut session = Session::default();
     let id = session.open_bytes(&data).map_err(debug)?;
@@ -92,6 +109,9 @@ fn write(file: &Path, out: &Path) -> Result<(), String> {
     let snapshot = document.snapshot().map_err(debug)?;
     let mut fonts = session.document_fonts(id).map_err(debug)?;
     fonts.discover_system();
+    for (name, family) in aliases {
+        fonts.alias(name, family).map_err(debug)?;
+    }
     let stem = file.file_stem().ok_or("no file name")?.to_string_lossy();
     let folder = out.join(stem.as_ref());
     std::fs::create_dir_all(&folder).map_err(debug)?;
@@ -125,12 +145,20 @@ fn write(file: &Path, out: &Path) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some((out, files)) = args.split_first().filter(|(_, files)| !files.is_empty()) else {
+    let Some((out, rest)) = args.split_first() else {
         return ExitCode::from(2);
     };
+    let (aliases, files): (Vec<_>, Vec<_>) = rest.iter().partition(|arg| arg.contains('='));
+    let aliases: Vec<_> = aliases
+        .iter()
+        .filter_map(|arg| arg.split_once('='))
+        .collect();
+    if files.is_empty() {
+        return ExitCode::from(2);
+    }
     let mut failed = false;
     for file in files {
-        if let Err(error) = write(Path::new(file), Path::new(out)) {
+        if let Err(error) = write(Path::new(file), Path::new(out), &aliases) {
             eprintln!("{file}: {error}");
             failed = true;
         }

@@ -72,7 +72,7 @@ fn pptx_physical_theme_slots_master_style_and_local_overrides_round_trip() -> Re
         let id = initial.model().order()[0];
         let resolved = initial.model().effective_box(id)?;
         assert_eq!(resolved.text(), "形式123\nEOC");
-        assert_eq!(resolved.margins, [1270, 0, 0, 12700]);
+        assert_eq!(resolved.margins, [1270, 91_440, 45_720, 12700]);
         assert_eq!(
             (resolved.columns, resolved.column_gap, resolved.rotation),
             (2, 25400, 5400000)

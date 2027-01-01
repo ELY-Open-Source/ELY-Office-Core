@@ -172,7 +172,8 @@ fn function_catalog_matches_arity_and_alias_dispatch() {
         }
         assert_eq!(function_name(&row[10].to_ascii_lowercase()), name);
         if row[11] != "-" {
-            let of = function_name(row[11]);
+            let of = crate::formula::names::from_open(row[11]).unwrap_or(row[11]);
+            let of = function_name(of);
             assert!(of == name || of == row[1], "{name}: {of}");
         }
     }

@@ -18,6 +18,7 @@ pub(crate) use runs::Content;
 mod spacing;
 mod tables;
 mod typography;
+mod unread;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -118,6 +119,13 @@ pub struct PrintedImage {
     pub bounds: crate::WrapRect,
 }
 
+/// The place reserved for one item of `Model::unread`. A tall block has one on each page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrintedUnread {
+    pub index: usize,
+    pub bounds: crate::WrapRect,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintedEquation {
     pub object: ObjectId,
@@ -199,6 +207,7 @@ pub struct OutputPage {
     pub rects: Shared<PrintedRect>,
     pub images: Shared<PrintedImage>,
     pub equations: Shared<PrintedEquation>,
+    pub unread: Shared<PrintedUnread>,
     /// Objects whose baseline used a font absent from the supplied printer metrics.
     pub marker_printer_fallbacks: Shared<(ObjectId, eoc_text::FontId)>,
 }
@@ -299,6 +308,7 @@ struct Pager<'a> {
     pictures: Vec<PlacedPicture>,
     notes: notes::Notes,
     previous: Option<spacing::Previous>,
+    unread: unread::Index,
     budget: usize,
 }
 
@@ -404,6 +414,7 @@ impl<'a> Pager<'a> {
             pictures: Vec::new(),
             notes: notes::Notes::default(),
             previous: None,
+            unread: unread::index(model),
             budget: LAYOUT_BYTES,
         };
         if let Some(first) = owner {

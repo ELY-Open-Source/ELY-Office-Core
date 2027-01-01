@@ -7,6 +7,7 @@ use eoc::export::{OutputError, PdfError, show};
 use eoc::model::memory::MemoryError;
 use eoc::model::{
     Capability, CellAddress, Location, ModelError, ObjectId, SlideOverflowTarget, TableError,
+    UnreadContent, UnreadPlace,
 };
 use eoc::render::{ImageError, RenderError};
 use eoc::show::preflight::VisibilityError;
@@ -488,6 +489,21 @@ impl From<PaginationError> for Failure {
     }
 }
 
+/// One item that the source has and the document model does not.
+pub fn unread(item: &UnreadContent) -> Value {
+    let place = match item.place {
+        UnreadPlace::After(_) | UnreadPlace::Inside(_) => "body",
+        UnreadPlace::Running { footer: false, .. } => "header",
+        UnreadPlace::Running { footer: true, .. } => "footer",
+    };
+    json!({
+        "kind": format!("{:?}", item.kind),
+        "place": place,
+        "part": item.part.as_ref(),
+        "source_bytes": [item.bytes.start, item.bytes.end],
+    })
+}
+
 impl From<OutputError> for Failure {
     fn from(error: OutputError) -> Self {
         match error {
@@ -497,6 +513,14 @@ impl From<OutputError> for Failure {
                     .with("page", physical)
                     .with("bytes", json!([first.bytes.start, first.bytes.end]))
                     .at(Site::Object(first.object))
+            }
+            OutputError::Unread(items) => {
+                let places = items.iter().map(unread).collect::<Vec<_>>();
+                let failure = Self::new(Code::LossySave, "Unread").with("unread", places);
+                match items.first() {
+                    Some(first) => failure.at(Site::Place(first.location())),
+                    None => failure,
+                }
             }
             OutputError::Limit => Self::new(Code::ResourceLimit, "Limit"),
             OutputError::InvalidRange | OutputError::EmptySelection | OutputError::ReviewMarkup => {

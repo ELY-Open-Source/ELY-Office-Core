@@ -54,6 +54,10 @@ fn note_kind(node: Node<'_, '_>, w: &str) -> Option<notes::Kind> {
     }
 }
 
+pub(super) fn is_note(node: Node<'_, '_>, w: &str) -> bool {
+    note_kind(node, w).is_some()
+}
+
 pub(super) fn citation(node: Node<'_, '_>, w: &str) -> Result<bool> {
     if node.has_tag_name((w, "t"))
         && let Some(mark) = node

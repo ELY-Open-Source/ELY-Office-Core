@@ -7,7 +7,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eoc_model::memory::{MemoryError, Room, Scope, collect, on_behalf};
-use eoc_model::{ObjectId, Version};
+use eoc_model::{ObjectId, UnreadContent, Version};
 use eoc_render::{ImagePage, RenderError};
 
 use crate::print::PrintError;
@@ -426,6 +426,14 @@ impl<'a> PageSet<'a> {
             Source::Document(job) => job.snapshot().version(),
             Source::Sheets(pages) => pages.version(),
             Source::Slides(pages) => pages.output.snapshot().version(),
+        }
+    }
+
+    /// Document content that the selection allowed to be left out.
+    pub fn unread(&self) -> &[UnreadContent] {
+        match &self.source {
+            Source::Document(job) => job.unread(),
+            Source::Sheets(_) | Source::Slides(_) => &[],
         }
     }
 

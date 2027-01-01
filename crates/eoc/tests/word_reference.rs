@@ -4,7 +4,8 @@ use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
 
 use eoc::doc::{OutputPage, Pagination, PaginationError, PrintOptions, paginate};
-use eoc::model::{DocumentId, EMU_PER_PT, Object, Snapshot};
+use eoc::export::{DocumentOutput, OutputError, PageSelection};
+use eoc::model::{DocumentId, EMU_PER_PT, Object, Snapshot, UnreadKind};
 use eoc::text::Fonts;
 use eoc::{SaveTarget, Session};
 use zip::ZipWriter;
@@ -35,6 +36,8 @@ struct Case {
     name: String,
     parts: Vec<(String, String)>,
     expected: Vec<Line>,
+    /// What Word printed.
+    word: Vec<Line>,
 }
 
 fn folder() -> PathBuf {
@@ -110,6 +113,11 @@ fn read(path: &Path) -> Case {
         name: path.file_stem().unwrap().to_string_lossy().into_owned(),
         parts,
         expected: section("lines").lines().map(line).collect(),
+        word: sections
+            .iter()
+            .filter(|(name, _)| name.starts_with("word "))
+            .flat_map(|(_, body)| body.lines().map(line))
+            .collect(),
     }
 }
 
@@ -230,8 +238,8 @@ fn matches(wanted: &Line, found: &Line) -> bool {
         && clusters.all(|rest| rest.text.trim().is_empty())
 }
 
-fn cases() -> Vec<Case> {
-    let mut paths: Vec<_> = std::fs::read_dir(folder())
+fn cases(folder: &Path) -> Vec<Case> {
+    let mut paths: Vec<_> = std::fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "txt"))
@@ -243,7 +251,7 @@ fn cases() -> Vec<Case> {
 #[test]
 fn lines_follow_the_stated_rules() {
     let mut report = String::new();
-    let cases = cases();
+    let cases = cases(&folder());
     assert!(!cases.is_empty());
     for case in cases {
         let found = match laid_out(&package(&case)) {
@@ -269,11 +277,45 @@ fn lines_follow_the_stated_rules() {
     assert!(report.is_empty(), "\n{report}");
 }
 
+/// Cells whose paragraphs differ are not in the model yet. Word prints their text, so no output may leave it out.
+#[test]
+fn output_refuses_every_table_that_only_word_can_print() {
+    let cases = cases(&folder().join("unread"));
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = &case.name;
+        let (_, _, snapshot, mut fonts) = open(&package(&case));
+        let output = DocumentOutput::new(&snapshot, &mut fonts, &PrintOptions::default()).unwrap();
+        let Err(OutputError::Unread(items)) = output.select(&PageSelection::default()) else {
+            panic!("{name} is printed without its table");
+        };
+        let [item] = &items[..] else {
+            panic!("{name}: {items:?}");
+        };
+        assert_eq!(item.kind, UnreadKind::Table, "{name}");
+        let (_, body) = case
+            .parts
+            .iter()
+            .find(|(part, _)| *part == *item.part)
+            .unwrap();
+        let source = &body[item.bytes.clone()];
+        assert!(source.starts_with("<w:tbl>") && source.ends_with("</w:tbl>"));
+        let printed = show(&lines(output.preview()));
+        let word: Vec<_> = case.word.iter().flat_map(|line| &line.pieces).collect();
+        assert!(!word.is_empty(), "{name} has no answer from Word");
+        for piece in word {
+            let refused = source.contains(&format!(">{}<", piece.text));
+            let shown = printed.contains(&format!(":{}\n", piece.text));
+            assert!(refused != shown, "{name}: {}", piece.text);
+        }
+    }
+}
+
 #[test]
 fn edits_repaginate_like_a_fresh_layout_and_like_the_reopened_file() {
     let options = PrintOptions::default();
     let mut report = String::new();
-    for case in cases() {
+    for case in cases(&folder()) {
         let (session, id, base, mut fonts) = open(&package(&case));
         let document = session.document(id).unwrap();
         let first = *base

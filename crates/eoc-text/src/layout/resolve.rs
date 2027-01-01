@@ -41,22 +41,30 @@ struct Choice {
 }
 
 impl Choice {
+    /// Without a named face that covers the text, `previous` goes on if it does.
     fn select(
         &self,
         fonts: &Fonts,
         text: &str,
+        mut previous: Option<FontId>,
     ) -> Result<Option<(FontId, Option<FontIssueKind>)>, LayoutError> {
-        for &(id, name) in &*self.candidates {
-            if matches(fonts, id, text)? {
-                let issue = if !self.named || name == Some(0) {
-                    None
-                } else if self.candidates[0].1 == Some(0) {
-                    Some(FontIssueKind::MissingGlyph)
-                } else {
-                    Some(FontIssueKind::MissingFont)
-                };
-                return Ok(Some((id, issue)));
+        for &(mut id, name) in &*self.candidates {
+            let kept = previous.take_if(|_| name.is_none());
+            if let Some(font) = kept
+                && matches(fonts, font, text)?
+            {
+                id = font;
+            } else if !matches(fonts, id, text)? {
+                continue;
             }
+            let issue = if !self.named || name == Some(0) {
+                None
+            } else if self.candidates[0].1 == Some(0) {
+                Some(FontIssueKind::MissingGlyph)
+            } else {
+                Some(FontIssueKind::MissingFont)
+            };
+            return Ok(Some((id, issue)));
         }
         Ok(None)
     }
@@ -232,16 +240,22 @@ pub(super) fn resolve<'a>(
             end += 1;
         }
         let group = &text[start..items[end - 1].bytes.end];
+        let previous = runs
+            .last()
+            .filter(|run| {
+                paragraph.slide && !run.control && run.style == style && run.script == script
+            })
+            .map(|run| run.font);
         let shared = if inline_box.is_some() {
             Some((primary, None))
         } else {
-            choice.select(fonts, group)?
+            choice.select(fonts, group, previous)?
         };
         for (at, item) in items.iter().enumerate().take(end).skip(index) {
             let (font, issue) = match shared {
                 Some(pair) => pair,
                 None => choice
-                    .select(fonts, &text[item.bytes.clone()])?
+                    .select(fonts, &text[item.bytes.clone()], previous)?
                     .unwrap_or((primary, Some(FontIssueKind::MissingGlyph))),
             };
             let mut run = Run {

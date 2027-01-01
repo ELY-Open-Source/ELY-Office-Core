@@ -107,10 +107,25 @@ impl Scale {
         Ok(())
     }
 
+    /// A PPTX file cannot change its default insets, so each text box takes its scaled ones along.
+    fn defaults(&self, layer: &mut SlideLayer) -> Result<()> {
+        let insets = layer.text.margins;
+        self.layer(layer)?;
+        layer.text.margins = insets;
+        Ok(())
+    }
+
     fn text_box(&self, source: &Model, next: &mut Model, id: ObjectId, text: &str) -> Result<()> {
         let mut local = source.box_design(id)?.cloned().unwrap_or_default();
         if !self.unit() {
             self.properties(&mut local.properties)?;
+            let insets = source.effective_box(id)?.margins;
+            let inherited = source.inherited_insets(id)?;
+            for (side, margin) in local.properties.margins.iter_mut().enumerate() {
+                if margin.is_none() && inherited[side].is_none() && insets[side] != 0 {
+                    *margin = Some(self.distance(insets[side])?);
+                }
+            }
             for p in local.paragraphs.values_mut() {
                 self.paragraph(p)?;
             }
@@ -157,13 +172,12 @@ impl Scale {
             if !p.bytes.is_empty() && explicit == p.bytes.len() {
                 continue;
             }
-            // eoc_render::layout_slide_text starts unstyled paragraphs at TextStyle::default (12 pt).
             local
                 .paragraphs
                 .entry(paragraph)
                 .or_default()
                 .format
-                .font_size_hundredths_pt = Some(self.font_size(1200)?);
+                .font_size_hundredths_pt = Some(self.font_size(crate::SLIDE_TEXT_SIZE)?);
         }
         Ok(())
     }
@@ -250,7 +264,7 @@ impl Scale {
 
     pub(super) fn content(&self, source: &Model, next: &mut Model) -> Result<()> {
         let mut design = source.slide_design().clone();
-        self.layer(&mut design.defaults)?;
+        self.defaults(&mut design.defaults)?;
         for master in design.masters.values_mut() {
             self.layer(&mut master.layer)?;
         }
@@ -264,7 +278,7 @@ impl Scale {
             let mut page = original.as_ref().clone();
             self.layer(&mut page.layer)?;
             if let Some(defaults) = &mut page.defaults {
-                self.layer(defaults)?;
+                self.defaults(defaults)?;
             }
             if &page != original.as_ref() {
                 next.set_page_design(id, page)?;

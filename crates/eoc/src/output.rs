@@ -151,6 +151,8 @@ pub struct PdfOutput {
     /// Physical page numbers in output order.
     pub pages: Vec<u32>,
     pub metrics: PaginationMetrics,
+    /// Left out after the selection allowed it.
+    pub unread: Vec<crate::model::UnreadContent>,
     memory: Reservation,
 }
 
@@ -247,6 +249,7 @@ impl Engine {
                 fingerprint: Fingerprint::of(&bytes),
                 memory: context.hold(result_room(&scope, &bytes)?),
                 metrics: laid_out.metrics().clone(),
+                unread: print.unread().to_vec(),
                 pages,
                 bytes,
             })

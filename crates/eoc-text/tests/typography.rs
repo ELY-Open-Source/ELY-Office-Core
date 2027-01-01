@@ -732,3 +732,38 @@ fn notdef_uses_the_resolved_face_coordinates_and_rejects_invalid_or_missing_face
         Err(LayoutError::MissingFont)
     );
 }
+
+#[test]
+fn words_on_slides_keep_their_apostrophe_without_the_line_edge_rule() {
+    let mut fonts = fonts();
+    let style = style();
+    let mut p = Paragraph::new(1, 1400);
+    p.word_wrap = false;
+    for (slide, kinsoku, lines) in [
+        (true, true, 1),
+        (true, false, 1),
+        (false, true, 1),
+        (false, false, 2),
+    ] {
+        (p.slide, p.kinsoku) = (slide, kinsoku);
+        let layout = fonts.layout("A’A", &style, &[], &p).unwrap();
+        assert_eq!(layout.lines.len(), lines, "{slide} {kinsoku}");
+    }
+}
+
+/// Word text keeps the exact advances of its font.
+#[test]
+fn only_slides_round_advances_to_eighths_of_a_point() {
+    let mut fonts = fonts();
+    let style = TextStyle {
+        size_emu: 11 * 12_700,
+        ..style()
+    };
+    let mut p = Paragraph::new(i64::from(i32::MAX), 1400);
+    let exact = single(&mut fonts, "AAAA", &style, &p).advance;
+    p.slide = true;
+    let rounded = single(&mut fonts, "AAAA", &style, &p).advance;
+    assert_ne!(exact, rounded);
+    let step = rounded as f64 / 4. / 12_700. * 8.;
+    assert!((step - step.round()).abs() < 1e-3, "{step}");
+}

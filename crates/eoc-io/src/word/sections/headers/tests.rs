@@ -123,7 +123,7 @@ fn equal_page_fields_keep_their_own_empty_and_cached_occurrences_after_text_inse
             </d:p></d:hdr>"#
         );
         let doc = xml::parse(&source)?;
-        let original = parse(doc.root_element(), w, "hdr")?;
+        let original = parse(doc.root_element(), w, "hdr", "word/header.xml", 0)?;
         assert_eq!(original.runs, vec![HeaderRun::Field(Field::Page); 4]);
         let mut edited = original.runs.clone();
         edited.insert(1, HeaderRun::Text("A".into()));
@@ -147,7 +147,10 @@ fn equal_page_fields_keep_their_own_empty_and_cached_occurrences_after_text_inse
             assert_eq!(text.and_then(|n| n.text()), cached);
         }
         assert!(pages.next().is_none());
-        assert_eq!(parse(doc.root_element(), w, "hdr")?.runs, edited);
+        assert_eq!(
+            parse(doc.root_element(), w, "hdr", "word/header.xml", 0)?.runs,
+            edited
+        );
     }
     Ok(())
 }
@@ -166,7 +169,7 @@ fn invalid_field_state_is_rejected_and_unknown_formatting_prevents_destructive_r
             let source = format!(r#"<w:hdr xmlns:w="{w}"><w:p>{item}</w:p></w:hdr>"#);
             let doc = xml::parse(&source)?;
             assert!(matches!(
-                parse(doc.root_element(), w, "hdr"),
+                parse(doc.root_element(), w, "hdr", "word/header.xml", 0),
                 Err(Error::InvalidPackage)
             ));
         }
@@ -176,7 +179,7 @@ fn invalid_field_state_is_rejected_and_unknown_formatting_prevents_destructive_r
         </w:p></w:hdr>"#
         );
         let doc = xml::parse(&source)?;
-        let parsed = parse(doc.root_element(), w, "hdr")?;
+        let parsed = parse(doc.root_element(), w, "hdr", "word/header.xml", 0)?;
         assert!(!parsed.editable);
         assert_eq!(parsed.runs, [stored("PAGE", "9", true, false, false)]);
     }

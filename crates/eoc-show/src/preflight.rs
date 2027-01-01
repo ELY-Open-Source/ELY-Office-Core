@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::media::{Failure, LocalMedia, Player};
 use eoc_model::{
-    DiagnosticKind, Location, MediaKind, MediaSource, ModelError, ObjectId, SlideId, Snapshot,
-    TransitionEffect, Version,
+    DiagnosticKind, Impact, Location, MediaKind, MediaSource, ModelError, ObjectId, SlideId,
+    Snapshot, TransitionEffect, Version,
 };
 
 mod area;
@@ -126,6 +126,9 @@ pub fn inspect(
             DiagnosticKind::MissingGlyph => Kind::MissingGlyph,
             DiagnosticKind::ExternalReference => Kind::ExternalReference,
             DiagnosticKind::InvalidAction | DiagnosticKind::BrokenLink => Kind::InvalidAction,
+            DiagnosticKind::UnsupportedObject if issue.impact == Impact::LayoutMayDiffer => {
+                Kind::UnknownLayout
+            }
             DiagnosticKind::UnsupportedObject => Kind::UnsupportedObject,
             DiagnosticKind::UnknownLayoutOption => Kind::UnknownLayout,
             DiagnosticKind::UnresolvedDependency => Kind::UnresolvedDependency,

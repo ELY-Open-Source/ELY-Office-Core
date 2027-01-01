@@ -1,5 +1,5 @@
-use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect};
-use eoc_model::{DrawingStyle, Object, ObjectId, Shape};
+use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect, WrapRect};
+use eoc_model::{DrawingStyle, EMU_PER_PT, Object, ObjectId, Shape};
 use eoc_render::{DevicePoint, DeviceRect, GlyphCanvas, ImagePage, Rect, RenderError};
 
 use super::{PageError, Result, checkpoint};
@@ -69,6 +69,11 @@ pub(crate) fn render(
         }
         page.rect(rect)?;
     }
+    if job.marks {
+        for mark in &source.unread {
+            page.unread(mark.bounds)?;
+        }
+    }
     for line in &source.lines {
         checkpoint(cancelled)?;
         page.line(line)?;
@@ -119,6 +124,28 @@ impl Page<'_> {
         let area = [rect.x, rect.y, rect.width, rect.height].map(|v| v as f64);
         if let Some(area) = snap_in(&self.canvas, self.scale, self.origin, area) {
             self.canvas.fill(area, rect.color)?;
+        }
+        Ok(())
+    }
+
+    fn unread(&mut self, bounds: WrapRect) -> Result<()> {
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        let edge = EMU_PER_PT;
+        let rect = |x, y, width, height, color| PrintedRect {
+            x,
+            y,
+            width,
+            height,
+            color,
+        };
+        self.rect(&rect(bounds.left, bounds.top, width, height, [238; 3]))?;
+        for (x, y, width, height) in [
+            (bounds.left, bounds.top, width, edge),
+            (bounds.left, bounds.bottom - edge, width, edge),
+            (bounds.left, bounds.top, edge, height),
+            (bounds.right - edge, bounds.top, edge, height),
+        ] {
+            self.rect(&rect(x, y, width, height, [128; 3]))?;
         }
         Ok(())
     }

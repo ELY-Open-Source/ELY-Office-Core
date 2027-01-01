@@ -108,7 +108,7 @@ pub(super) fn read(
     if flags == Flags::default() && source.empty_tail() {
         return Ok(());
     }
-    let mut headers = headers::Catalog::new(book)?;
+    let mut headers = headers::Catalog::new(book)?.measured(super::unread::line_height(model));
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut start = 0;
     let mut fields = None;
@@ -145,6 +145,7 @@ pub(super) fn read(
         let mut properties = model.paragraph_properties(id)?.clone();
         properties.section = Some(Box::new(section));
         model.set_paragraph_properties(id, properties)?;
+        headers.unread(book, node, id, model)?;
     }
     Ok(())
 }

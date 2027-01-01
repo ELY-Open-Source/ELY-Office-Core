@@ -163,6 +163,7 @@ impl<'a> Places<'a> {
             "kind": format!("{:?}", issue.kind),
             "location": self.location(&issue.location),
             "slide": issue.source_slide.and_then(|id| self.slide(id)),
+            "effect": issue.effect.as_deref(),
             "impact": format!("{:?}", issue.impact),
             "level": format!("{:?}", issue.level),
             "actions": issue.actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>(),

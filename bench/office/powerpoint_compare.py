@@ -23,9 +23,10 @@ def breaks(lines):
     """Text offsets at which a line ends, without the last one."""
     ends, at = [], 0
     for text in lines[:-1]:
-        at += len(text.rstrip("\r\n\v "))
-        ends.append(at)
-        at += len(text) - len(text.rstrip("\r\n\v "))
+        # Only PowerPoint returns the mark that ends a paragraph.
+        text = text.rstrip("\r\n\v")
+        ends.append(at + len(text.rstrip(" ")))
+        at += len(text)
     return ends
 
 
@@ -86,12 +87,13 @@ def pixels(theirs, ours):
         if a.shape != b.shape:
             sys.exit(f"{path.name}: {a.shape} and {b.shape}")
         off = np.abs(a.astype(int) - b).max(2)
-        rows.append((path.stem, structural_similarity(a, b, channel_axis=2), float((off > 32).mean())))
+        rows.append((path.stem, float(structural_similarity(a, b, channel_axis=2)), float((off > 32).mean())))
     if not rows:
         sys.exit(f"{ours}: no page to compare")
     ssim, share = [r[1] for r in rows], [r[2] for r in rows]
     worst = sorted(rows, key=lambda r: r[1])[:3]
-    return {"pages": len(rows), "not_compared": absent, "ssim_mean": round(sum(ssim) / len(ssim), 5), "ssim_min": round(min(ssim), 5),
+    return {"pages": len(rows), "not_compared": absent,
+            "ssim_mean": round(sum(ssim) / len(ssim), 5), "ssim_min": round(min(ssim), 5),
             "pages_from_0.995": sum(v >= 0.995 for v in ssim),
             "pixels_off_by_32": round(sum(share) / len(share), 5),
             "worst": [[n, round(s, 5), round(p, 5)] for n, s, p in worst]}

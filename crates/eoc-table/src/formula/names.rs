@@ -6,6 +6,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("ACOTH", "ACOTH", true),
     ("ARABIC", "ARABIC", true),
     ("BASE", "BASE", true),
+    ("BETA.DIST", "BETADIST", true),
     ("BETA.INV", "BETAINV", true),
     ("BETADIST", "COM.MICROSOFT.BETADIST", false),
     ("BINOM.DIST", "BINOMDIST", true),

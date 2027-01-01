@@ -54,6 +54,7 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         parity_blank: false,
         overflow: Default::default(),
         flow: Default::default(),
+        unread: Default::default(),
         fragments: Default::default(),
         review_area: None,
         balloons: Default::default(),

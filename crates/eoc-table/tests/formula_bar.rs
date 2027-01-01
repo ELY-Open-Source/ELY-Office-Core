@@ -1,6 +1,8 @@
 use eoc_model::{CellAddress, CellRange, CellValue, Model, Object, ObjectId, Table};
 use eoc_table::edit::set_value;
-use eoc_table::formula::{AddressMode, ErrorKind, FormulaBar, Parameter, Target};
+use eoc_table::formula::{
+    AddressMode, ErrorKind, FormulaBar, Parameter, Target, from_open_formula,
+};
 use eoc_table::workbook::{new_workbook, table};
 
 fn sheets() -> [(ObjectId, &'static str); 3] {
@@ -239,7 +241,14 @@ fn catalog_parameters_are_identical_under_storage_prefixes() {
     for row in catalog.lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         let (name, arguments) = (fields[0], fields[4]);
-        for spelling in [name, fields[10], fields[11]] {
+        // A plain ODF name can belong to another function in a formula bar.
+        let open = if fields[11].contains("MICROSOFT.") || [name, "-"].contains(&fields[11]) {
+            fields[11].to_owned()
+        } else {
+            let read = from_open_formula(&format!("of:={}(1;2;3)", fields[11])).unwrap();
+            read[1..read.find('(').unwrap()].to_owned()
+        };
+        for spelling in [name, fields[10], &open] {
             if spelling == "-" {
                 continue;
             }

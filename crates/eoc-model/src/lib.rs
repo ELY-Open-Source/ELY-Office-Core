@@ -33,6 +33,7 @@ mod slide;
 mod style;
 mod table;
 pub mod tasks;
+mod unread;
 mod word;
 mod workbook;
 
@@ -71,6 +72,7 @@ pub use settings::*;
 pub use slide::*;
 pub use style::{Format, NamedStyle, Script, Style, StyleKind, Theme, ThemeColor, ThemeFont};
 pub use table::*;
+pub use unread::*;
 pub use word::{CharacterSpacingControl, WordSettings};
 pub use workbook::*;
 
@@ -256,6 +258,7 @@ pub struct Model {
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
     fonts: OrdMap<diagnostics::FontKey, diagnostics::FontRuns>,
+    unread: Option<Arc<Vec<UnreadContent>>>,
     /// Cells whose whole text has one family. The others are in `fonts`.
     cell_fonts: CellMap<Arc<str>>,
 }
@@ -300,6 +303,7 @@ impl Model {
             calculation_chain: self.calculation_chain.clone(),
             issues: self.issues.clone(),
             fonts: self.fonts.clone(),
+            unread: self.unread.clone(),
             cell_fonts: self.cell_fonts.clone(),
         }
     }
@@ -382,6 +386,7 @@ impl Model {
             if (old..old + count).contains(&index) {
                 return Ok(());
             }
+            self.release_unread(id, old, false);
             let order = self.edit_order();
             if old < index {
                 for _ in 0..count {
@@ -812,6 +817,7 @@ impl Model {
             .ok_or(ModelError::MissingObject(id))?;
         let object = self.detach(id)?;
         self.edit_order().remove(index);
+        self.release_unread(id, index, true);
         Ok(Arc::unwrap_or_clone(object))
     }
 

@@ -1,9 +1,13 @@
+use std::io::{Cursor, Write};
+
 use eoc::model::{
     AnimationEffect, Drawing, DrawingStyle, Fill, ModelError, Shape, ShowSetup, SlideAnimation,
     SlideId, SlideSize, SlideTransition, Transaction, TransitionEffect,
 };
 use eoc::{Conformance, FileFormat, SaveTarget, Session};
 use serde_json::{Value, json};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 use crate::common::{Folder, Run, eoc, fixtures, fonts, sha256};
 
@@ -723,6 +727,62 @@ fn text_and_workbook_pages_render_as_png_and_jpeg() {
     assert_eq!(status, ["ok", "error", "error"]);
     assert_eq!(items[2]["error"]["reason"], "OutputExists");
     assert!(folder.files().contains(&"order.pdf".to_owned()));
+}
+
+/// A table whose cells hold differently aligned paragraphs, which the document model cannot hold.
+fn unread_table() -> Vec<u8> {
+    let cases = fixtures().join("../word");
+    let case = std::fs::read_to_string(cases.join("unread/table_cell_alignment.txt")).unwrap();
+    let body = case.split("=== body\n").nth(1).unwrap();
+    let body = body.split("\n===").next().unwrap();
+    let template = std::fs::read_to_string(cases.join("parts.xml")).unwrap();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for part in template.split("=== ").skip(1) {
+        let (name, text) = part.split_once('\n').unwrap();
+        let mut text = text.trim().replace("{body}", body);
+        for key in ["section", "styles", "settings", "defaults", "numbering"] {
+            text = text.replace(&format!("{{{key}}}"), "");
+        }
+        zip.start_file(name.trim(), SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn content_the_model_cannot_hold_is_named_before_pages_leave_it_out() {
+    let folder = Folder::new("unread");
+    let source = folder.put("table.docx", unread_table());
+    let found = eoc(&["inspect", &source], None);
+    let listed = &found.body["result"]["unread"];
+    assert_eq!(listed[0]["kind"], "Table", "{}", found.body);
+    assert_eq!(listed[0]["place"], "body");
+    assert_eq!(listed[0]["part"], "word/document.xml");
+
+    let directory = folder.0.to_str().unwrap();
+    let fonts = fonts();
+    for (command, more, file, notes) in [
+        ("convert", ["--to", "pdf"], "table.pdf", "report"),
+        ("render", ["--dpi", "24"], "table-0001.png", "layout"),
+    ] {
+        let run = |allow: &[&str]| {
+            let mut args = vec![command, &source, "--out-dir", directory];
+            args.extend(more);
+            args.extend(fonts.iter().map(String::as_str));
+            args.extend(allow);
+            eoc(&args, None)
+        };
+        let refused = run(&[]);
+        failed(&refused, 22, "LossySave", "Unread");
+        assert_eq!(&refused.body["error"]["unread"], listed);
+        assert!(!folder.files().contains(&file.to_owned()));
+        let allowed = run(&["--allow-omissions"]);
+        assert_eq!(allowed.exit, 0, "{}", allowed.body);
+        let omitted = allowed.body["result"][notes]["omitted"].as_array();
+        assert_eq!(omitted.map(Vec::len), Some(1), "{}", allowed.body);
+        assert!(folder.files().contains(&file.to_owned()));
+    }
 }
 
 #[test]

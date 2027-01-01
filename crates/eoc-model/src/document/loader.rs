@@ -151,6 +151,7 @@ fn merged(
     model.formula_cache = model.formula_cache.union(chunk.formula_cache.clone());
     model.stale_caches = model.stale_caches.union(chunk.stale_caches.clone());
     model.merge_diagnostics(chunk);
+    model.append_unread(chunk);
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());
     }

@@ -1,7 +1,14 @@
 //! Decks that Microsoft PowerPoint judges, driven by bench/office/powerpoint_decks.py.
-use eoc::model::{Drawing, ModelError, Object, Shape, Snapshot};
+use std::io::{Cursor, Read, Write};
+
+use eoc::export::show::{Options, Output};
+use eoc::model::{
+    Capability, DiagnosticKind, Drawing, Impact, ModelError, Object, Shape, SlideResize, SlideSize,
+    Snapshot,
+};
 use eoc::show::timeline::{Part, Timeline};
 use eoc::{Conformance, FileFormat, SaveTarget, Session};
+use zip::{ZipArchive, write::SimpleFileOptions};
 
 #[path = "powerpoint/decks.rs"]
 mod decks;
@@ -108,11 +115,13 @@ fn shapes_lie_where_powerpoint_places_them() {
             let layers = model.slide_layers(slide).unwrap().into_iter();
             let shapes = layers.map(|layer| {
                 let geometry = model.slide_geometry(layer.id).unwrap();
-                (model.project_drawing(layer.id).unwrap(), geometry)
+                // Only text boxes have insets.
+                let insets = model.effective_box(layer.id).map_or([0; 4], |b| b.margins);
+                (model.project_drawing(layer.id).unwrap(), geometry, insets)
             });
             let leaves =
-                shapes.filter(|((drawing, _), _)| !matches!(drawing.shape, Shape::Group(_)));
-            for (index, ((drawing, style), geometry)) in leaves.enumerate() {
+                shapes.filter(|((drawing, _), ..)| !matches!(drawing.shape, Shape::Group(_)));
+            for (index, ((drawing, style), geometry, insets)) in leaves.enumerate() {
                 let key = [name, &format!("{number}"), &format!("{index}")];
                 let row = rows.iter().find(|row| row[..3] == key).unwrap();
                 let points = |value: f64| value / 12_700.;
@@ -143,9 +152,9 @@ fn shapes_lie_where_powerpoint_places_them() {
                     };
                     let (along, down) = (unit(right), unit(bottom));
                     let answer = |at: usize| row[at].parse::<f64>().unwrap();
+                    let [top, _, _, left] = insets.map(|v| points(v as f64));
                     for axis in 0..2 {
-                        // The default insets are 7.2 pt at the side and 3.6 pt at the top.
-                        let at = points(start[axis]) + 7.2 * along[axis] + 3.6 * down[axis];
+                        let at = points(start[axis]) + left * along[axis] + top * down[axis];
                         assert!((at - answer(8 + axis)).abs() < 0.02, "{row:?} {at}");
                     }
                     let angle = along[1].atan2(along[0]).to_degrees() - answer(10);
@@ -159,6 +168,133 @@ fn shapes_lie_where_powerpoint_places_them() {
         }
     }
     assert_eq!(checked, rows.len());
+}
+
+/// PowerPoint starts text without insets 7.2 pt from the left and 3.6 pt from the top. A file has
+/// no place for other defaults, so a resized slide states the scaled insets on the text box.
+#[test]
+fn unstated_insets_have_the_size_of_powerpoint_and_follow_a_resized_slide() {
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Pptx(Conformance::Transitional))
+        .unwrap();
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let page = start.model().slides()[0];
+    let old = start.model().slide_size().unwrap();
+    let edited = document
+        .edit(start.version(), |tx| {
+            tx.insert_on_slide(
+                page,
+                Drawing {
+                    left_emu: 360_000,
+                    top_emu: 720_000,
+                    width_emu: 1_440_000,
+                    height_emu: 720_000,
+                    shape: Shape::TextBox("EOC".into()),
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let resized = document
+        .edit(edited.version(), |tx| {
+            let half = SlideSize {
+                width_emu: old.width_emu / 2,
+                height_emu: old.height_emu / 2,
+            };
+            tx.resize_slides(half, SlideResize::Fit)
+        })
+        .unwrap();
+    for (state, insets) in [
+        (&edited, [45_720, 91_440, 45_720, 91_440]),
+        (&resized, [22_860, 45_720, 22_860, 45_720]),
+    ] {
+        let bytes = session.encode(state, SaveTarget::NewFile).unwrap();
+        let id = session.open_bytes(&bytes).unwrap();
+        let saved = session.document(id).unwrap().snapshot().unwrap();
+        for model in [state.model(), saved.model()] {
+            let text = model.slide_layers(model.slides()[0]).unwrap()[0].id;
+            assert_eq!(model.effective_box(text).unwrap().margins, insets);
+        }
+    }
+}
+
+/// PowerPoint writes a second language on almost every run, which EOC keeps without reading it.
+/// Such text is drawn and exported, its source stays as it is, and a lossy rewrite is refused.
+#[test]
+fn text_with_unread_settings_is_exported_and_kept() {
+    let bytes = rewrite(decks::text(), |name, text| {
+        if name.starts_with("ppt/slides/slide") {
+            let run = r#"<a:r><a:rPr lang="en-US" altLang="zh-CN"/><a:t>"#;
+            text.replace("<a:r><a:t>", run)
+        } else {
+            text
+        }
+    });
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let state = session.document(id).unwrap().snapshot().unwrap();
+    let model = state.model();
+    let kept: Vec<_> = model
+        .diagnostics()
+        .filter(|issue| issue.kind == DiagnosticKind::UnsupportedObject)
+        .collect();
+    assert!(!kept.is_empty());
+    assert!(
+        kept.iter()
+            .all(|issue| issue.impact == Impact::LayoutMayDiffer)
+    );
+    let text = kept[0].location.object().unwrap();
+    assert_eq!(model.capability(text).unwrap(), Capability::Preserve);
+    let mut fonts = eoc::text::Fonts::default();
+    for data in [
+        include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf").as_slice(),
+        include_bytes!("../../../tests/fixtures/fonts/Hans/font.ttf").as_slice(),
+    ] {
+        fonts.add_embedded(data.into()).unwrap();
+    }
+    let output = Output::new(&state, model.slides(), &mut fonts, &Options::default()).unwrap();
+    assert_eq!(output.pages().len(), model.slides().len());
+    assert!(!output.pdf(&mut || false).unwrap().is_empty());
+    assert_eq!(output.unread().collect::<Vec<_>>(), kept);
+    let refused = state.preview_edit(|tx| {
+        let Object::Drawing(mut drawing) = tx.model().object(text)?.clone() else {
+            return Err(ModelError::InvalidLocation);
+        };
+        drawing.shape = Shape::TextBox("EOC".into());
+        tx.replace(text, Object::Drawing(drawing))
+    });
+    assert!(matches!(refused, Err(ModelError::Restricted { .. })));
+    let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
+    let parts = |bytes: &[u8]| {
+        let mut slides = Vec::new();
+        rewrite(bytes.to_vec(), |name, text| {
+            slides.push((name.to_owned(), text.clone()));
+            text
+        });
+        slides.retain(|(name, _)| name.starts_with("ppt/slides/slide"));
+        slides.sort();
+        slides
+    };
+    assert_eq!(parts(&saved), parts(&bytes));
+}
+
+fn rewrite(bytes: Vec<u8>, mut change: impl FnMut(&str, String) -> String) -> Vec<u8> {
+    let mut input = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if let Ok(text) = String::from_utf8(data.clone()) {
+            data = change(&name, text).into_bytes();
+        }
+        out.start_file(name, SimpleFileOptions::default()).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
 }
 
 /// Prints every deck for `bench/office/powerpoint_decks.py`, which stores them for the driver.

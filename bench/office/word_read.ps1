@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $session = [Diagnostics.Stopwatch]::StartNew()
 if (-not $IsWindows -or -not [type]::GetTypeFromProgID('Word.Application')) { 'skipped: Microsoft Word is not installed'; exit 0 }
 $files = @(Get-Content -LiteralPath $List -Encoding utf8 | Where-Object { $_ })
-New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (New-Item -ItemType Directory -Force $Out).FullName
 $trace = Join-Path $Out 'step.txt'
 # The last step survives a crash of Word.
 function Step($text) { $script:step = $text; Set-Content -LiteralPath $trace -Value $text -Encoding utf8 }

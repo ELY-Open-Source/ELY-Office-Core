@@ -20,6 +20,7 @@ pub struct Window {
 }
 
 /// Draws a confirmed page of an unfinished layout. Overflowing text is shown, not refused.
+/// Content that could not be read appears as a grey frame.
 pub fn page(
     snapshot: &Snapshot,
     fonts: &Fonts,
@@ -35,6 +36,8 @@ pub fn page(
         snapshot,
         fonts,
         pages: vec![page],
+        unread: Vec::new(),
+        marks: true,
     };
     document::render(&job, page, window, background, cancelled)
 }

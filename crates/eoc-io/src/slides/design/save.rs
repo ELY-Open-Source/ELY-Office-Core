@@ -219,6 +219,11 @@ fn definitions(
     if old == new {
         return Ok(());
     }
+    let insets = |design: &SlideDesign| design.defaults.text.margins;
+    // No part of the file can state other default insets.
+    if insets(old) != insets(new) && insets(new) != crate::slides::TEXT_INSETS.map(Some) {
+        return Err(Error::Unrepresentable);
+    }
     if old.defaults != new.defaults {
         if new.defaults
             != (SlideLayer {
@@ -231,7 +236,13 @@ fn definitions(
         let input = book.xml(book.main)?;
         let doc = parse(input)?;
         let mut edits = Edits::default();
-        let tag = |layer: &SlideLayer| text_styles(&layer.text, "defaultTextStyle", book.class);
+        let tag = |layer: &SlideLayer| {
+            let text = BoxProperties {
+                margins: [None; 4],
+                ..layer.text.clone()
+            };
+            text_styles(&text, "defaultTextStyle", book.class)
+        };
         patch::children(
             doc.root_element(),
             &tag(&old.defaults)?,

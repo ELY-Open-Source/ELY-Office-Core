@@ -1276,3 +1276,35 @@ fn inline_positions_must_name_distinct_standalone_objects_with_valid_extents() {
         );
     }
 }
+
+/// The ideograph is in the first face only and the full stop in both, whichever ranks first.
+#[test]
+fn a_mark_on_a_slide_stays_in_the_fallback_face_of_the_ideograph_before_it() {
+    let (hans, hant) = (fixture!("Hans").as_slice(), fixture!("Hant").as_slice());
+    let (jpan, kore) = (fixture!("Jpan").as_slice(), fixture!("Kore").as_slice());
+    let mut outranked = 0;
+    for (text, first, second) in [
+        ("势。", hans, hant),
+        ("势。", hans, kore),
+        ("汉。", hant, jpan),
+        ("汉。", hant, kore),
+    ] {
+        let mut fonts = Fonts::default();
+        let (font, other) = (add(&mut fonts, first), add(&mut fonts, second));
+        assert!(!fonts.covers(other, text.chars().next().unwrap()).unwrap());
+        assert!(fonts.covers(other, '。').unwrap());
+        let base = style("Absent");
+        let first_ranked = fonts.candidates(&base.families, base.style)[0].0;
+        outranked += usize::from(first_ranked == other);
+        let mut p = Paragraph::new(9000, 1200);
+        let mut used = |p: &Paragraph| -> Vec<_> {
+            let layout = fonts.layout(text, &base, &[], p).unwrap();
+            layout.lines[0].clusters.iter().map(|c| c.font).collect()
+        };
+        // Word text takes the first font in rank for each character.
+        assert_eq!(used(&p), [font, first_ranked]);
+        p.slide = true;
+        assert_eq!(used(&p), [font; 2], "{text}");
+    }
+    assert!(outranked > 0);
+}

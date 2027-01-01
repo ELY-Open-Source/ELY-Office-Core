@@ -127,6 +127,7 @@ impl Catalog {
             readers: BTreeMap::new(),
             incomplete: BTreeSet::new(),
         };
+        result.design.defaults.text.margins = crate::slides::TEXT_INSETS.map(Some);
         let doc = parse(book.xml(book.main)?)?;
         let root = doc.root_element();
         if let Some(styles) = child(root, book.class.presentation(), "defaultTextStyle")? {

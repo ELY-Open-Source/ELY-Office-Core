@@ -10,7 +10,8 @@ use super::{
 };
 use crate::format::Culture;
 use eoc_render::simd::Kernels;
-use statistics::{Moments, ordered, permut};
+pub(super) use statistics::ordered;
+use statistics::{Moments, permut};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Function {
@@ -359,7 +360,6 @@ impl Engine<'_> {
             "STDEVP" | "STDEV.P" => PopulationDeviation,
             "VAR" | "VAR.S" => SampleVariance,
             "VARP" | "VAR.P" => PopulationVariance,
-            "MODE" | "MODE.SNGL" => Mode,
             "MEDIAN" => Median,
             "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE"
             | "QUARTILE.INC" | "QUARTILE.EXC" => {

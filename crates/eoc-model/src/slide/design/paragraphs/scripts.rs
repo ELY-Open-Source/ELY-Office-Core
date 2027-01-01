@@ -47,6 +47,20 @@ fn script(cluster: &str, previous: Script) -> Script {
     if let Some(script) = specific {
         return script;
     }
+    // PowerPoint draws blanks, digits and ASCII punctuation between ideographs in the Latin face.
+    if cluster.is_ascii()
+        && matches!(
+            previous,
+            Script::Han
+                | Script::Hiragana
+                | Script::Katakana
+                | Script::Bopomofo
+                | Script::Hangul
+                | Script::Yi
+        )
+    {
+        return Script::Latin;
+    }
     let scripts = ScriptExtension::for_str(cluster);
     if previous != Script::Common && scripts.contains_script(previous) {
         return previous;

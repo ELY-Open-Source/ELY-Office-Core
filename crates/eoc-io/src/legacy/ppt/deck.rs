@@ -353,6 +353,9 @@ pub(super) fn load(
 ) -> Result<(Model, usize, Clicks)> {
     let mut doc = Document::parse(directory.get(1)?, pictures, work)?;
     let mut model = Model::default();
+    let mut design = eoc_model::SlideDesign::default();
+    design.defaults.text.margins = crate::slides::TEXT_INSETS.map(Some);
+    model.set_slide_design(design)?;
     let mut used = BTreeSet::from([1]);
     let masters = masters(list(directory, doc.masters, true, &mut used, work)?, work)?;
     let slides = list(directory, doc.slides, false, &mut used, work)?;

@@ -3,7 +3,9 @@ use std::io::{self, Write};
 use std::ops::Range;
 
 use eoc_doc::{OutputPage, Pagination, PrintOptions};
-use eoc_model::{CellAddress, Location, ObjectId, SheetVisibility, SlideId, Snapshot, Version};
+use eoc_model::{
+    CellAddress, Diagnostic, Location, ObjectId, SheetVisibility, SlideId, Snapshot, Version,
+};
 use eoc_table::eval::Context;
 use eoc_table::format::Locale;
 use eoc_text::{FontIssue, Fonts};
@@ -144,6 +146,10 @@ pub enum Notice {
     },
     /// A link of this object leads outside the output.
     OmittedLink(ObjectId),
+    /// Shown without some settings of the file, such as an effect that cannot be played.
+    Unread(Diagnostic),
+    /// Text of this object leaves its box or its slide.
+    OverflowingText(ObjectId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -355,6 +361,10 @@ impl<S: Sink> Job<'_, '_, S> {
                         .push(Notice::Metrics(output.metrics().clone()));
                 }
                 let pages = PageSet::document(&output, &selection)?;
+                let unread = pages.unread().iter();
+                self.receipt
+                    .notices
+                    .extend(unread.map(|item| Notice::Omitted(item.location())));
                 self.document_fonts(output.preview(), &pages.pages());
                 self.pages(pages, &target)
             }
@@ -423,6 +433,8 @@ impl<S: Sink> Job<'_, '_, S> {
                 let notices = &mut self.receipt.notices;
                 notices.extend(output.font_issues().iter().cloned().map(Notice::SlideFont));
                 notices.extend(output.omitted_links().map(Notice::OmittedLink));
+                notices.extend(output.unread().cloned().map(Notice::Unread));
+                notices.extend(output.overflowing_text().map(Notice::OverflowingText));
                 self.pages(PageSet::slides(output, &selection)?, &target)
             }
         }

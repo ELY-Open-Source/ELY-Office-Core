@@ -153,6 +153,8 @@ impl Decoder {
         flow.end = self.twips(node, "marR")?;
         flow.first_line = self.twips(node, "indent")?;
         flow.bidi = boolean(node, "rtl")?;
+        flow.kinsoku = boolean(node, "eaLnBrk")?;
+        flow.overflow_punct = boolean(node, "hangingPunct")?;
         let rtl = flow.bidi == Some(true);
         out.alignment = match node.attribute("algn") {
             Some("l") => Some(if rtl {

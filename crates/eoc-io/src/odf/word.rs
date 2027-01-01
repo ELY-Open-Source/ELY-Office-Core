@@ -8,6 +8,7 @@ pub(crate) mod runs;
 mod sections;
 mod styles;
 pub(in crate::odf) mod table;
+mod unread;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -173,7 +174,8 @@ pub(super) fn read(
                         }
                     }
                     Err(Error::Unsupported) => {
-                        model.report(DiagnosticKind::UnsupportedObject, location(p, None))?
+                        model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
+                        unread::table(model, &part, p)?;
                     }
                     Err(error) => return Err(error),
                 }
@@ -182,8 +184,11 @@ pub(super) fn read(
             continue;
         }
         if !is_paragraph(p) {
-            if range.contains(&index.saturating_sub(1)) && unsupported(p) {
-                model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
+            if range.contains(&index.saturating_sub(1)) {
+                if unsupported(p) {
+                    model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
+                }
+                unread::block(model, &part, p)?;
             }
             continue;
         }
@@ -305,6 +310,7 @@ pub(super) fn read(
             props.continues_contents = continues;
             model.set_paragraph_properties(id, props)?;
         }
+        unread::paragraph(model, &part, p, id, &frames)?;
         if leaves.len() > 1 || (!plain && (styled || database) && !leaves.is_empty()) {
             *remaining = remaining
                 .checked_sub(leaves.len() * size_of::<runs::Span>())

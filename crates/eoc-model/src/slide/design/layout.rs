@@ -329,7 +329,8 @@ impl ResolvedBox {
                 }
                 item.height = compressed(item.height, flow.line, self.fit);
                 cursor = item.bytes.end;
-                let before = if offset == 0 {
+                // PowerPoint starts the first paragraph at the top of the box.
+                let before = if offset == 0 && index > 0 {
                     spacing(flow.before, flow.before_lines, item.height, scale)?
                 } else {
                     0

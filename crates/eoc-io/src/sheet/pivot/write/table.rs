@@ -127,8 +127,8 @@ pub(super) fn definition(
         .map(|v| name(&v.caption))
         .transpose()?
         .unwrap_or_else(|| title.clone());
-    let row = u8::from(spec.row_grand_totals);
-    let col = u8::from(spec.column_grand_totals);
+    let row = u8::from(spec.column_grand_totals);
+    let col = u8::from(spec.row_grand_totals);
     let mut xml = format!(
         r#"<pivotTableDefinition xmlns="{ns}" name="{title}" cacheId="{id}" dataCaption="{caption}" rowGrandTotals="{row}" colGrandTotals="{col}" compact="0" compactData="0""#
     );

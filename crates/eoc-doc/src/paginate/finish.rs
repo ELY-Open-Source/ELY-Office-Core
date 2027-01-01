@@ -5,7 +5,7 @@ use std::sync::Arc;
 use eoc_model::{ObjectId, Section};
 use eoc_text::{FontId, Fonts};
 
-use super::{OutputPage, Pager, PaginationError, Result};
+use super::{OutputPage, Pager, PaginationError, PrintedUnread, Result};
 use crate::PageText;
 
 /// What a finished page was made from. Equal inputs give an equal page.
@@ -13,6 +13,8 @@ struct Source {
     body: OutputPage,
     text: Option<PageText>,
     paper: Option<Arc<Section>>,
+    /// Places of unread content in the header and footer.
+    running: Vec<PrintedUnread>,
     cost: usize,
     fonts: Arc<[FontId]>,
 }
@@ -79,6 +81,7 @@ impl Pager<'_> {
             self.mark(&vec![false; count], &mut vec![0; count])?;
         }
         let texts = self.running_texts()?;
+        let running = self.unread_running(&texts)?;
         let count = self.pages.len();
         let mut papers: Vec<Option<Arc<Section>>> = Vec::with_capacity(count);
         for index in 0..count {
@@ -106,6 +109,7 @@ impl Pager<'_> {
                 };
                 kept[index] = source.text.as_ref() == text
                     && source.paper == papers[index]
+                    && source.running == running[index]
                     // The order of pictures and the shift of columns also depend on other state.
                     && self.pages[index].images.len() < 2
                     && source.body == self.pages[index];
@@ -120,7 +124,9 @@ impl Pager<'_> {
             self.mark(&kept, &mut costs)?;
         }
         let mut sources = Vec::with_capacity(count);
-        for ((index, body), paper) in bodies.into_iter().enumerate().zip(papers) {
+        for (((index, body), paper), running) in
+            bodies.into_iter().enumerate().zip(papers).zip(running)
+        {
             if kept[index] {
                 self.charge(finished.sources[index].cost)?;
                 self.pages[index] = finished.pages[index].clone();
@@ -136,6 +142,9 @@ impl Pager<'_> {
             if let Some(text) = &text {
                 self.running_text(index, text.clone())?;
             }
+            for mark in &running {
+                self.mark_unread(index, mark.index, mark.bounds)?;
+            }
             let page = &mut self.pages[index];
             if !page.marker_printer_fallbacks.is_empty() {
                 page.marker_printer_fallbacks.sort_unstable();
@@ -145,6 +154,7 @@ impl Pager<'_> {
                 body,
                 text,
                 paper,
+                running,
                 cost: costs[index] + (before - self.budget),
                 fonts: used_fonts(&self.pages[index]).into_iter().collect(),
             }));

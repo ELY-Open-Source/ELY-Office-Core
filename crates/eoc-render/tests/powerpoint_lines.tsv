@@ -1,0 +1,76 @@
+# Microsoft PowerPoint 16.0.20625.20254 on Windows, 2026-12-31. 40 pt text in a text box, em units.
+# kind	case	line height	bottom of H from the top of the line (page exported at 288 DPI, +-0.007)	ascent, descent and bottom of H in the font file, em/1000
+font	Arial	1.2	0.9725	905	212	0
+font	Calibri	1.2	0.9412	952	269	-3
+font	Times New Roman	1.2	0.9662	891	216	0
+font	Segoe UI	1.2	0.9725	1079	251	0
+font	Verdana	1.2	0.9912	1005	210	0
+font	Consolas	1.2	0.9413	920	251	0
+font	Cambria	1.2	0.9725	950	222	0
+font	SimSun	1.2	1.0163	859	141	16
+font	SimHei	1.2	1.0100	859	141	20
+font	Microsoft YaHei	1.2	0.9600	1058	262	0
+font	DengXian	1.2	0.9725	810	232	-39
+font	MS Gothic	1.2	1.0225	859	141	8
+font	Malgun Gothic	1.2	0.9787	1088	242	0
+spacing	lines 0.7	0.84	0.6287	905	212	0
+spacing	lines 0.8	0.96	0.7288	905	212	0
+spacing	lines 0.9	1.08	0.8475	905	212	0
+spacing	lines 1	1.2	0.9725	905	212	0
+spacing	lines 1.2	1.44	1.0787	905	212	0
+spacing	lines 1.5	1.8	1.3475	905	212	0
+spacing	lines 2	2.4	1.7975	905	212	0
+spacing	points 30	0.75	0.5600	905	212	0
+spacing	points 48	1.2	0.9725	905	212	0
+spacing	points 70	1.75	1.3100	905	212	0
+# kind	design size	font scale in percent	size that PowerPoint draws
+fit	12	25	3
+fit	12	32.5	4
+fit	12	40	5
+fit	12	47.5	6
+fit	12	55	7
+fit	12	62.5	8
+fit	12	70	8
+fit	12	77.5	9
+fit	12	85	10
+fit	12	92.5	11
+fit	18	25	5
+fit	18	32.5	6
+fit	18	40	7
+fit	18	47.5	9
+fit	18	55	10
+fit	18	62.5	11
+fit	18	70	13
+fit	18	77.5	14
+fit	18	85	15
+fit	18	92.5	17
+fit	20	25	5
+fit	20	32.5	7
+fit	20	40	8
+fit	20	47.5	10
+fit	20	55	11
+fit	20	62.5	13
+fit	20	70	14
+fit	20	77.5	16
+fit	20	85	17
+fit	20	92.5	19
+fit	24	25	6
+fit	24	32.5	8
+fit	24	40	10
+fit	24	47.5	11
+fit	24	55	13
+fit	24	62.5	15
+fit	24	70	17
+fit	24	77.5	19
+fit	24	85	20
+fit	24	92.5	22
+fit	32	25	8
+fit	32	32.5	10
+fit	32	40	13
+fit	32	47.5	15
+fit	32	55	18
+fit	32	62.5	20
+fit	32	70	22
+fit	32	77.5	25
+fit	32	85	27
+fit	32	92.5	30

@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 hayro-syntax = { version = "=0.10.0", default-features = false }
+libm = "=0.2.16"
 png = "=0.18.1"
 gif = { version = "=0.14.2", default-features = false, features = ["std"] }
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

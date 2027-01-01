@@ -68,6 +68,9 @@ fn absorb(master: &mut SlideLayer, defaults: &BoxProperties) {
         *own = beneath(own, defaults);
     }
     master.text = beneath(&master.text, defaults);
+    for (own, inset) in master.text.margins.iter_mut().zip(defaults.margins) {
+        *own = own.or(inset);
+    }
 }
 
 fn beneath(own: &BoxProperties, defaults: &BoxProperties) -> BoxProperties {

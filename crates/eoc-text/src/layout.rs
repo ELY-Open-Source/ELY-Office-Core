@@ -197,6 +197,11 @@ pub struct Paragraph {
     pub vertical: bool,
     /// Use upright vertical glyphs even for scripts normally set sideways.
     pub upright: bool,
+    /// Follow PowerPoint where it differs from Word. Glyph advances are rounded to eighths of a
+    /// point before kerning and spacing, stacked characters take a step of their font's height, a
+    /// mark stays in the fallback font of the text before it, and without `kinsoku` marks may leave
+    /// ideographs but never a word.
+    pub slide: bool,
     /// Plain starting tabs relative to the line origin.
     pub tabs: Vec<i64>,
     pub tab_stops: Vec<TabStop>,
@@ -234,6 +239,7 @@ impl Paragraph {
             rtl: None,
             vertical: false,
             upright: false,
+            slide: false,
             tabs: Vec::new(),
             tab_stops: Vec::new(),
             tab_origin: 0,

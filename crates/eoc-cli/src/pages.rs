@@ -153,6 +153,7 @@ pub fn prepare<T>(
     let snapshot = opened.snapshot()?;
     let mut selection = PageSelection {
         ranges: ranges.to_vec(),
+        allow_omissions: args.has("--allow-omissions"),
         ..PageSelection::default()
     };
     let mut numbers = None;
@@ -179,7 +180,7 @@ pub fn prepare<T>(
             page_limit: PAGE_LIMIT,
             options: SheetOptions {
                 style: typeface.style,
-                allow_omissions: false,
+                allow_omissions: args.has("--allow-omissions"),
                 values: BannerValues {
                     now: Some(settings.context(&snapshot)?.now),
                     ..opened.names()
@@ -245,6 +246,7 @@ impl Names {
         let mut metrics = "document";
         let mut fonts: Vec<Value> = Vec::new();
         let (mut links, mut truncated, mut omitted) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut unread, mut overflowing) = (Vec::new(), Vec::new());
         for notice in &receipt.notices {
             let font = match notice {
                 Notice::Metrics(found) => {
@@ -266,6 +268,14 @@ impl Names {
                 }
                 Notice::OmittedLink(id) => {
                     links.push(places.object(*id));
+                    continue;
+                }
+                Notice::Unread(issue) => {
+                    unread.push(places.diagnostic(issue));
+                    continue;
+                }
+                Notice::OverflowingText(id) => {
+                    overflowing.push(places.object(*id));
                     continue;
                 }
                 Notice::SlideFont(issue) => self.font(issue),
@@ -314,6 +324,8 @@ impl Names {
             "omitted_links": links,
             "truncated_cells": truncated,
             "omitted": omitted,
+            "unread": unread,
+            "overflowing_text": overflowing,
         }))
     }
 }

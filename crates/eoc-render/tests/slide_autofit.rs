@@ -41,7 +41,10 @@ fn drawing(text: &str, width: u64, height: u64) -> Drawing {
     }
 }
 
-fn textbox(text: &str, width: u64, height: u64, design: BoxDesign) -> (Model, ObjectId) {
+/// Text without a size is 12 pt here, so that the boxes below stay small.
+fn textbox(text: &str, width: u64, height: u64, mut design: BoxDesign) -> (Model, ObjectId) {
+    let size = &mut design.properties.paragraph.format.font_size_hundredths_pt;
+    *size = size.or(NonZeroU32::new(1200));
     let mut model = Model::default();
     let page = model.begin_slide().unwrap();
     let id = model
@@ -78,7 +81,8 @@ fn adding_one_ideograph_then_removing_it_restores_saved_scale_without_touching_d
     let full = changed.model().effective_box(id).unwrap();
     let smaller = layout_slide_text(&mut fonts, &full).unwrap();
     assert_eq!(smaller.overflow, None);
-    assert!((74_999..=75_001).contains(&smaller.scale));
+    // Every scale below 9.5 of 12 pt is drawn in 9 pt, the largest whole size that fits.
+    assert!((75_000..79_167).contains(&smaller.scale));
     assert_eq!(smaller.lines[0].bytes, 0..6);
     assert_eq!(smaller.lines[0].width, 24 * PX);
     assert_eq!(

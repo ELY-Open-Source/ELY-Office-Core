@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use eoc_model::{
     CellAddress, CommentId, CommentTarget, DiagnosticKind, Model, Object, ObjectId, Shape,
-    Snapshot, Version,
+    Snapshot, UnreadContent, UnreadPlace, Version,
 };
 
 use crate::conversion::{same_objects, text};
@@ -92,6 +92,8 @@ pub enum DocumentDependencyKind {
     PictureAnchor(ObjectId),
     Unsupported,
     OriginalMarkup(DiagnosticKind),
+    /// In the source, but not in the model. Even a flattened copy lacks it.
+    Unread(UnreadContent),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,6 +237,19 @@ impl DocumentRange<'_> {
                 found.push(DocumentDependency {
                     object,
                     kind: DocumentDependencyKind::OriginalMarkup(issue.kind),
+                });
+            }
+        }
+        for item in model.unread() {
+            let object = match item.place {
+                UnreadPlace::After(object) => object,
+                UnreadPlace::Inside(object) => Some(object),
+                UnreadPlace::Running { .. } => None,
+            };
+            if object.is_none_or(|id| chosen.contains(&id)) {
+                found.push(DocumentDependency {
+                    object,
+                    kind: DocumentDependencyKind::Unread(item.clone()),
                 });
             }
         }

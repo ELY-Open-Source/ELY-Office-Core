@@ -766,3 +766,89 @@ fn reopened_native_decks_export_only_the_requested_static_content_and_notes() {
         assert_eq!(reopened.snapshot().unwrap().version(), snap.version());
     }
 }
+
+#[test]
+fn blanks_that_hang_past_the_frame_do_not_stop_the_output() {
+    let (mut model, [page]) = deck();
+    label(&mut model, page, &format!("A{}A", " ".repeat(400)));
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+    assert_eq!(output.pages().len(), 1);
+}
+
+#[test]
+fn text_below_its_box_is_drawn_and_named_unless_the_file_clips_it() {
+    let build = |overflow| {
+        let (mut model, [page]) = deck();
+        let id = label(&mut model, page, "EOC\nEOC\nEOC\nEOC\nEOC\nEOC");
+        label(&mut model, page, "EOC");
+        let mut design = eoc_model::BoxDesign::default();
+        design.properties.vertical_overflow = overflow;
+        model.set_box_design(id, design).unwrap();
+        (snapshot(model), page, id)
+    };
+    let mut fonts = fonts();
+    let (snap, page, id) = build(None);
+    let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+    assert_eq!(output.overflowing_text().collect::<Vec<_>>(), [id]);
+    assert!(pdf(&output).contains(&unicode("EOC")));
+    // The box ends at 144 px. Six lines of 18 pt end at 72 + 6 x 21.6 px.
+    let image = output.image(0, 72, [255; 4], &mut || false).unwrap();
+    let ink = |rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| (72..200).map(move |x| (x, y)))
+            .any(|(x, y)| sample(&image, x, y) != [255; 4])
+    };
+    assert!(ink(150..200));
+    assert!(!ink(205..288));
+    let (snap, page, id) = build(Some(eoc_model::BoxOverflow::Clip));
+    assert!(matches!(
+        Output::new(&snap, &[page], &mut fonts, &Options::default()),
+        Err(Error::TextOverflow(object)) if object == id
+    ));
+}
+
+/// PowerPoint 16.0.20625.20254 draws an empty box for U+0378, U+E0FFF and U+E123 in slide text.
+#[test]
+fn a_character_that_no_font_has_is_drawn_as_a_box_and_reported() {
+    let (mut model, [page]) = deck();
+    label(&mut model, page, "\u{378}\u{378}\u{378}");
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+    let issues = output.font_issues();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, eoc_text::FontIssueKind::MissingGlyph);
+    assert_eq!(issues[0].bytes, 0..6);
+    pdf(&output);
+    let image = output.image(0, 72, [255; 4], &mut || false).unwrap();
+    assert!(image.rgba.as_chunks::<4>().0.iter().any(|p| p != &[255; 4]));
+}
+
+#[test]
+fn an_effect_that_cannot_be_played_does_not_stop_still_pages() {
+    use eoc_model::{DiagnosticKind, Location};
+    let source = || Location::Source {
+        part: "ppt/slides/slide1.xml".into(),
+        bytes: 0..5,
+        object: None,
+    };
+    let (mut model, [animated, unread, other]) = deck();
+    label(&mut model, animated, "EOC");
+    for (slide, effect) in [(animated, "emph 27"), (other, "exit 3")] {
+        model.report_slide_effect(slide, source(), effect).unwrap();
+    }
+    model
+        .report_slide(unread, DiagnosticKind::UnsupportedObject, source())
+        .unwrap();
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let output = Output::new(&snap, &[animated], &mut fonts, &Options::default()).unwrap();
+    assert!(pdf(&output).contains(&unicode("EOC")));
+    let named: Vec<_> = output.unread().map(|d| d.effect.as_deref()).collect();
+    assert_eq!(named, [Some("emph 27")]);
+    assert!(matches!(
+        Output::new(&snap, &[unread], &mut fonts, &Options::default()),
+        Err(Error::UnsupportedSlide(slide)) if slide == unread
+    ));
+}

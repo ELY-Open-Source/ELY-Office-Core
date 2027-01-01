@@ -689,7 +689,7 @@ fn nested_groups_use_local_coordinates_and_keep_linked_endpoints_and_picture_byt
         out.effective_box(title)?.paragraphs[0]
             .format
             .font_size_hundredths_pt,
-        NonZeroU32::new(1800)
+        NonZeroU32::new(2700)
     );
     assert_eq!(out.order(), start.model().order());
     Ok(())
@@ -1080,7 +1080,8 @@ fn manual_breaks_share_the_paragraph_default_even_after_a_fully_styled_first_lin
         let local = m.box_design(id)?.unwrap();
         assert_eq!(local.soft_breaks, design.soft_breaks);
         assert_eq!(local.paragraphs.len(), 2);
-        assert_eq!(local.paragraphs[&0].format, font(600));
+        // Half of the 18 pt that text without a size has.
+        assert_eq!(local.paragraphs[&0].format, font(900));
         assert_eq!(local.paragraphs[&3].format, font(900));
         let content = m.effective_box(id)?;
         assert_eq!(content.text(), text);
@@ -1089,7 +1090,7 @@ fn manual_breaks_share_the_paragraph_default_even_after_a_fully_styled_first_lin
             .iter()
             .map(|p| p.formats[0].format.font_size_hundredths_pt.unwrap().get())
             .collect::<Vec<_>>();
-        assert_eq!(sizes, [1000, 600, 600, 900, 1200]);
+        assert_eq!(sizes, [1000, 900, 900, 900, 1200]);
     }
     assert_eq!(
         doc.undo(committed.version())?.model().box_design(id)?,

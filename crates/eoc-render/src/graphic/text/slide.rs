@@ -1,15 +1,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use eoc_model::{
-    Alignment, BoxLayout, BoxWriting, EMU_PER_TWIP, LineSpacing, ListSuffix, MeasuredLine,
-    ResolvedBox, ResolvedParagraph,
+    Alignment, BoxLayout, BoxWriting, EMU_PER_TWIP, Format, LineSpacing, ListSuffix, MeasuredLine,
+    ResolvedBox, ResolvedParagraph, SLIDE_TEXT_SIZE,
 };
-use eoc_text::Justification;
+use eoc_text::{Feature, FontId, Justification, LayoutError};
+use ttf_parser::Face;
 
 use super::{
-    DevicePoint, Fonts, LineBox, LinePaint, Pixmap, RenderError, Result, Rotation, Scale,
-    TextStyle, draw_line, highlights, styled_ranges, text_style,
+    DevicePoint, EMU_PER_PT, Fonts, LineBox, LinePaint, Pixmap, RenderError, Result, Rotation,
+    Scale, TextStyle, draw_line, highlights, styled_ranges, text_style,
 };
 
 mod ink;
@@ -26,12 +28,17 @@ pub struct SlideTextLine {
 
 fn scale_style(style: &mut TextStyle, scale: u32) {
     let emu = |v: i64| (i128::from(v) * i128::from(scale) / 100_000) as i64;
-    style.size_emu = emu(style.size_emu).max(1);
+    if scale < 100_000 {
+        // PowerPoint draws fitted text in whole points.
+        let points = (emu(style.size_emu) + EMU_PER_PT / 2) / EMU_PER_PT;
+        style.size_emu = points.max(1) * EMU_PER_PT;
+    }
     style.spacing_emu = emu(style.spacing_emu);
     style.rise_emu = emu(style.rise_emu);
 }
 
 fn orient(settings: &mut super::Paragraph, writing: BoxWriting) {
+    settings.slide = true;
     settings.upright = matches!(
         writing,
         BoxWriting::WordArtVertical | BoxWriting::WordArtVerticalRtl
@@ -55,6 +62,97 @@ fn line_height(spacing: Option<LineSpacing>, natural: i64) -> Result<i64> {
             .div_euclid(240)
             .max(1),
     })
+}
+
+/// The largest type size in part of a paragraph, where `base` covers what no run covers.
+fn largest(runs: &[(Range<usize>, i64)], bytes: &Range<usize>, base: i64) -> i64 {
+    let mut covered = 0;
+    let mut size = 0;
+    for (run, value) in runs {
+        let shared = run
+            .end
+            .min(bytes.end)
+            .saturating_sub(run.start.max(bytes.start));
+        if shared > 0 {
+            covered += shared;
+            size = size.max(*value);
+        }
+    }
+    if covered < bytes.len() || size == 0 {
+        size.max(base)
+    } else {
+        size
+    }
+}
+
+/// The largest Windows ascent and descent among the faces of a line.
+fn windows_metrics(fonts: &Fonts, line: &LineBox) -> Result<Option<(i64, i64)>> {
+    let mut known: Vec<(FontId, [f64; 2])> = Vec::new();
+    let mut found = None;
+    for cluster in line.clusters.iter().filter(|c| !c.glyphs.is_empty()) {
+        let [above, below] = match known.iter().find(|(id, _)| *id == cluster.font) {
+            Some((_, values)) => *values,
+            None => {
+                let face = Face::parse(fonts.bytes(cluster.font)?, cluster.font.index)
+                    .map_err(|_| LayoutError::InvalidFont)?;
+                let (above, below) = match face.tables().os2 {
+                    Some(os2) => (os2.windows_ascender(), os2.windows_descender()),
+                    None => (face.ascender(), face.descender()),
+                };
+                let em = f64::from(face.units_per_em());
+                let values = [f64::from(above) / em, -f64::from(below) / em];
+                known.push((cluster.font, values));
+                values
+            }
+        };
+        let (ascent, descent) = found.unwrap_or_default();
+        let size = cluster.size_emu as f64;
+        found = Some((
+            (above * size).round().max(0.).max(ascent as f64) as i64,
+            (below * size).round().max(0.).max(descent as f64) as i64,
+        ));
+    }
+    Ok(found)
+}
+
+/// PowerPoint gives a single line 1.2 times its type size whatever the font file asks for,
+/// and divides that between ascent and descent. Measured in 16.0.20625.20254 for 13 fonts.
+fn single_line(
+    fonts: &Fonts,
+    line: &mut LineBox,
+    size: i64,
+    [vertical, stacked]: [bool; 2],
+) -> Result<i64> {
+    if stacked {
+        // The column is as wide as its largest step, and its characters stand in the middle.
+        let steps = line.clusters.iter().map(|cluster| cluster.advance);
+        let width = steps.max().unwrap_or(0).max(1);
+        line.metrics.ascent = width / 2;
+        line.metrics.descent = width - width / 2;
+        line.metrics.line_gap = 0;
+        return Ok(width);
+    }
+    let natural = size.checked_mul(6).ok_or(RenderError::ResourceLimit)? / 5;
+    if !vertical && let Some((ascent, descent)) = windows_metrics(fonts, line)? {
+        (line.metrics.ascent, line.metrics.descent) = (ascent, descent);
+    }
+    let metrics = &mut line.metrics;
+    let own = i128::from(metrics.ascent) + i128::from(metrics.descent);
+    metrics.ascent = if own == 0 {
+        natural
+    } else {
+        (i128::from(natural) * i128::from(metrics.ascent) / own) as i64
+    };
+    metrics.descent = natural - metrics.ascent;
+    metrics.line_gap = 0;
+    Ok(natural.max(1))
+}
+
+fn east_asian(language: &str) -> bool {
+    let primary = language.split('-').next().unwrap_or_default();
+    ["zh", "ja", "ko"]
+        .iter()
+        .any(|tag| primary.eq_ignore_ascii_case(tag))
 }
 
 fn marker(
@@ -81,6 +179,17 @@ fn marker(
     Ok(lines.pop())
 }
 
+/// Text without a kerning threshold is kerned from 12 pt on, in half points.
+const KERNING: u32 = 24;
+
+fn kerned(format: &Format, inherited: Option<u32>) -> Format {
+    let kern = format.kern.or(inherited).or(Some(KERNING));
+    Format {
+        kern,
+        ..format.clone()
+    }
+}
+
 fn measure(
     fonts: &mut Fonts,
     source: (&str, &str),
@@ -92,13 +201,29 @@ fn measure(
     let wrap = content.wrap;
     let (text, label) = source;
     let flow = &paragraph.flow;
-    let mut style = text_style(&TextStyle::default(), &paragraph.format);
+    let plain = TextStyle {
+        size_emu: i64::from(SLIDE_TEXT_SIZE) * EMU_PER_PT / 100,
+        // PowerPoint forms no optional ligatures.
+        features: [*b"liga", *b"clig"]
+            .map(|tag| Feature { tag, value: 0 })
+            .into(),
+        ..TextStyle::default()
+    };
+    let mut style = text_style(&plain, &kerned(&paragraph.format, None));
     let mut number = marker(fonts, &style, paragraph, label, scale, content.writing)?;
-    let mut ranges = styled_ranges(&style, paragraph.formats.clone());
+    let mut formats = paragraph.formats.clone();
+    for run in &mut formats {
+        run.format = kerned(&run.format, paragraph.format.kern);
+    }
+    let mut ranges = styled_ranges(&style, formats);
     scale_style(&mut style, scale);
     for span in &mut ranges {
         scale_style(&mut span.style, scale);
     }
+    let sizes: Vec<_> = ranges
+        .iter()
+        .map(|span| (span.bytes.clone(), span.style.size_emu))
+        .collect();
     let rule = flow
         .numbering
         .as_ref()
@@ -155,11 +280,18 @@ fn measure(
         Alignment::Justify if wrap => Justification::Justify,
         _ => Justification::None,
     };
-    options.hanging = flow.overflow_punct.unwrap_or(false);
     options.top_line_punct = flow.top_line_punct.unwrap_or(false);
     options.auto_space_latin = flow.auto_space_de.unwrap_or(false);
     options.auto_space_digits = flow.auto_space_dn.unwrap_or(false);
-    options.kinsoku = flow.kinsoku.unwrap_or(true);
+    // PowerPoint keeps marks off the line edges, and lets one hang, only in East Asian text.
+    let covered: usize = ranges.iter().map(|span| span.bytes.len()).sum();
+    let plain = (covered < text.len()).then_some(&style.language);
+    let mut languages = ranges.iter().map(|span| &span.style.language).chain(plain);
+    let asian = languages.any(|tag| east_asian(tag));
+    options.kinsoku = asian && flow.kinsoku.unwrap_or(true);
+    options.hanging = asian && flow.overflow_punct.unwrap_or(true);
+    // PowerPoint moves a mark to the next line rather than narrowing it.
+    options.compress = false;
     options.word_wrap = flow.word_wrap != Some(true);
     options.tab_origin = first;
     options.tab_stops = crate::paragraph_tabs(flow, rule.and_then(|r| r.tab));
@@ -238,13 +370,12 @@ fn measure(
                 c.start += at - x;
             }
         }
-        let metrics = line.metrics;
-        let natural = metrics
-            .ascent
-            .checked_add(metrics.descent)
-            .and_then(|height| height.checked_add(metrics.line_gap))
-            .ok_or(RenderError::ResourceLimit)?;
-        let height = line_height(flow.line, natural.max(1))?;
+        let mut size = largest(&sizes, &line.bytes, style.size_emu);
+        for cluster in label.iter().flat_map(|label| &label.clusters) {
+            size = size.max(cluster.size_emu);
+        }
+        let natural = single_line(fonts, &mut line, size, [options.vertical, options.upright])?;
+        let height = line_height(flow.line, natural)?;
         result.push(MeasuredLine {
             bytes: line.bytes.clone(),
             x,
@@ -288,6 +419,9 @@ pub fn layout_slide_text(
             content,
         )
     })?;
+    let mut settings = super::Paragraph::new(1, 1);
+    orient(&mut settings, content.writing);
+    let vertical = settings.vertical;
     for row in &mut layout.lines {
         let thickness = if content.writing == BoxWriting::Horizontal {
             row.height
@@ -297,7 +431,13 @@ pub fn layout_slide_text(
         let thickness = i64::try_from(thickness).map_err(|_| RenderError::ResourceLimit)?;
         let line = &mut row.payload.line;
         let metrics = line.metrics;
-        let baseline = metrics.ascent + (thickness - metrics.ascent - metrics.descent) / 2;
+        let baseline = if vertical {
+            metrics.ascent + (thickness - metrics.ascent - metrics.descent) / 2
+        } else {
+            // Three quarters of the line, unless a tight one would cut into the descent.
+            let tight = (thickness - metrics.descent).min(metrics.ascent);
+            tight.max(thickness * 3 / 4)
+        };
         line.ascent = baseline;
         line.thickness = thickness;
         if let Some(label) = &mut row.payload.label {

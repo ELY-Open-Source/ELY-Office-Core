@@ -314,8 +314,9 @@ pub(super) fn read(
         bound.source,
         origin(output),
     );
-    layout.row_grand_totals = flag(node, "rowGrandTotals")?.unwrap_or(true);
-    layout.column_grand_totals = flag(node, "colGrandTotals")?.unwrap_or(true);
+    // Excel stores its "grand totals for rows", the last column, under the name of the columns.
+    layout.row_grand_totals = flag(node, "colGrandTotals")?.unwrap_or(true);
+    layout.column_grand_totals = flag(node, "rowGrandTotals")?.unwrap_or(true);
     layout.grand_total_caption = node
         .attribute("grandTotalCaption")
         .map(decode_name)

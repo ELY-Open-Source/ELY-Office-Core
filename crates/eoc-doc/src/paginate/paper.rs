@@ -47,6 +47,7 @@ impl Pager<'_> {
             rects: Shared::default(),
             images: Shared::default(),
             equations: Shared::default(),
+            unread: Shared::default(),
             marker_printer_fallbacks: Shared::default(),
         });
         Ok(())

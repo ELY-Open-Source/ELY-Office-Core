@@ -48,7 +48,7 @@ impl Engine<'_> {
             .collect()
     }
 
-    /// The numbers of a former Analysis ToolPak function that takes ranges. Only their empty cells are skipped.
+    /// The numbers of a former Analysis ToolPak function that takes ranges. Their empty cells are skipped.
     pub(super) fn plain_numbers(&mut self, args: Vec<Operand>) -> Result<Scalar<Vec<f64>>> {
         let culture = self.culture;
         let mut numbers = Vec::new();
@@ -59,17 +59,20 @@ impl Engine<'_> {
                 Operand::Scalar(value) => vec![value],
                 Operand::Array(grid) => grid.values,
                 Operand::Areas(areas) => {
-                    let single = matches!(areas.as_slice(), [area] if Shape::of(*area).single());
+                    let [area] = areas.as_slice() else {
+                        return Ok(Err(error("#VALUE!")));
+                    };
                     let mut values = Vec::new();
-                    for area in areas {
-                        for cell in self.populated(area)? {
-                            self.charge(size_of::<Value>())?;
-                            values.push(self.value(cell)?);
-                        }
+                    for cell in self.populated(*area)? {
+                        self.charge(size_of::<Value>())?;
+                        values.push(self.value(cell)?);
                     }
                     values.retain(|value| *value != Value::Blank);
-                    if single && values.is_empty() {
-                        return Ok(Err(error("#VALUE!")));
+                    if values.is_empty() {
+                        if Shape::of(*area).single() {
+                            return Ok(Err(error("#VALUE!")));
+                        }
+                        values.push(Value::Number(0.0));
                     }
                     values
                 }

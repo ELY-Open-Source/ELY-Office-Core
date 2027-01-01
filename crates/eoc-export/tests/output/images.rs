@@ -301,6 +301,7 @@ fn slide_selection_keeps_physical_numbers_and_drops_other_pages_from_images_and_
         ranges: vec![2..=3, 4..=4],
         parity: PageParity::Even,
         allow_clipping: false,
+        allow_omissions: false,
     };
     let mut set = PageSet::slides(output, &selection).unwrap();
     let pages = set.pages();

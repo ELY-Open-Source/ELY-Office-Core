@@ -20,7 +20,7 @@ use eoc_doc::{
     FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics,
     paginate_for_print, statistics,
 };
-use eoc_model::{ModelError, Snapshot};
+use eoc_model::{ModelError, Snapshot, UnreadContent, UnreadPlace};
 use eoc_text::Fonts;
 pub use pdf::{PdfError, PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
 
@@ -31,6 +31,8 @@ pub enum OutputError {
         physical: u32,
         first: eoc_doc::BodyOverflow,
     },
+    /// Content of these pages, or before them, that the document model cannot hold.
+    Unread(Vec<UnreadContent>),
     InvalidRange,
     /// Editable copies hold final text, so page breaks must be measured without markup.
     ReviewMarkup,
@@ -52,6 +54,8 @@ pub struct PageSelection {
     pub ranges: Vec<RangeInclusive<u32>>,
     pub parity: PageParity,
     pub allow_clipping: bool,
+    /// Continue without content that could not be read. It stays listed in `PrintJob::unread`.
+    pub allow_omissions: bool,
 }
 
 impl PageSelection {
@@ -248,11 +252,45 @@ impl<'a> DocumentOutput<'a> {
             }
             pages.push(page);
         }
+        let unread = self.unread(&pages);
+        if !selection.allow_omissions && !unread.is_empty() {
+            eprintln!(
+                "stage=output revision={} code=Unread count={} first={:?}",
+                self.snapshot.version().revision,
+                unread.len(),
+                unread[0]
+            );
+            return Err(OutputError::Unread(unread));
+        }
         Ok(PrintJob {
             snapshot: &self.snapshot,
             fonts: self.fonts,
             pages,
+            unread,
+            marks: false,
         })
+    }
+
+    // Body content moves everything after it, so pages behind it are not certain either.
+    fn unread(&self, selected: &[&OutputPage]) -> Vec<UnreadContent> {
+        let items = self.snapshot.model().unread();
+        let Some(last) = selected.last().filter(|_| !items.is_empty()) else {
+            return Vec::new();
+        };
+        let on = |page: &OutputPage, index| page.unread.iter().any(|mark| mark.index == index);
+        items
+            .iter()
+            .enumerate()
+            .filter(|&(index, item)| match item.place {
+                UnreadPlace::Running { .. } => selected.iter().any(|page| on(page, index)),
+                UnreadPlace::After(_) | UnreadPlace::Inside(_) => self
+                    .pages
+                    .iter()
+                    .find(|page| on(page, index))
+                    .is_none_or(|page| page.physical <= last.physical),
+            })
+            .map(|(_, item)| item.clone())
+            .collect()
     }
 }
 
@@ -260,6 +298,9 @@ pub struct PrintJob<'a> {
     snapshot: &'a Snapshot,
     fonts: &'a Fonts,
     pages: Vec<&'a OutputPage>,
+    unread: Vec<UnreadContent>,
+    /// Draw the places of unread content, as views do.
+    marks: bool,
 }
 
 impl PrintJob<'_> {
@@ -273,6 +314,11 @@ impl PrintJob<'_> {
 
     pub fn pages(&self) -> &[&OutputPage] {
         &self.pages
+    }
+
+    /// What the output leaves out after the caller allowed it.
+    pub fn unread(&self) -> &[UnreadContent] {
+        &self.unread
     }
 
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, PdfError> {

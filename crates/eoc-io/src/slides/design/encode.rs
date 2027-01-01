@@ -140,6 +140,8 @@ pub(super) fn paragraph(
         end: flow.end,
         first_line: flow.first_line,
         bidi: flow.bidi,
+        kinsoku: flow.kinsoku,
+        overflow_punct: flow.overflow_punct,
         before: flow.before,
         after: flow.after,
         line: flow.line,
@@ -172,8 +174,14 @@ pub(super) fn paragraph(
     if let Some(level) = p.level {
         attr(&mut attrs, "lvl", level);
     }
-    if let Some(rtl) = flow.bidi {
-        attr(&mut attrs, "rtl", u8::from(rtl));
+    for (key, value) in [
+        ("rtl", flow.bidi),
+        ("eaLnBrk", flow.kinsoku),
+        ("hangingPunct", flow.overflow_punct),
+    ] {
+        if let Some(value) = value {
+            attr(&mut attrs, key, u8::from(value));
+        }
     }
     if let Some(align) = p.alignment {
         let rtl = flow.bidi == Some(true);

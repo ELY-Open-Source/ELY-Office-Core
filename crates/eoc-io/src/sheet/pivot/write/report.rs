@@ -44,8 +44,8 @@ impl Writer<'_> {
         self.put("name", &name(&spec.name)?);
         self.put("cacheId", &id.to_string());
         for (key, on) in [
-            ("rowGrandTotals", spec.row_grand_totals),
-            ("colGrandTotals", spec.column_grand_totals),
+            ("rowGrandTotals", spec.column_grand_totals),
+            ("colGrandTotals", spec.row_grand_totals),
         ] {
             if !on {
                 self.put(key, "0");

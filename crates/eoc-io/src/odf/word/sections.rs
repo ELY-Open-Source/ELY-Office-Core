@@ -4,8 +4,9 @@ mod page;
 mod write;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use eoc_model::{Model, ObjectId, Section};
+use eoc_model::{Model, ObjectId, RunningPages, Section};
 use roxmltree::Node;
 
 use crate::odf::{self, OFFICE, STYLE, STYLES, TEXT};
@@ -129,6 +130,40 @@ impl<'a, 'i> Catalog<'a, 'i> {
             .ok_or(Error::InvalidPackage)
     }
 
+    /// What the headers and footers of a master page show in the source but not in the model.
+    fn unread(&self, name: &str, owner: ObjectId, model: &mut Model) -> Result<()> {
+        let part: Arc<str> = STYLES.into();
+        let master = self.master(name)?;
+        let next = master
+            .attribute((STYLE, "next-style-name"))
+            .filter(|&next| next != name);
+        let mut record = |master: Node<'_, '_>, first: bool| -> Result<()> {
+            for (key, footer) in [("header", false), ("footer", true)] {
+                for (suffix, pages) in [
+                    ("", RunningPages::Odd),
+                    ("-left", RunningPages::Even),
+                    ("-first", RunningPages::First),
+                ] {
+                    let pages = if first { RunningPages::First } else { pages };
+                    let Some(holder) = child(master, STYLE, &format!("{key}{suffix}"))? else {
+                        continue;
+                    };
+                    let hidden =
+                        matches!(holder.attribute((STYLE, "display")), Some("false" | "0"));
+                    if !hidden && !(first && suffix == "-left") {
+                        super::unread::running(model, &part, holder, owner, (footer, pages))?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        record(master, next.is_some())?;
+        if let Some(next) = next {
+            record(self.master(next)?, false)?;
+        }
+        Ok(())
+    }
+
     fn section(&self, name: &str, remaining: &mut usize) -> Result<Option<Section>> {
         let master = self.master(name)?;
         let layout = self.layout(master)?;
@@ -215,7 +250,11 @@ pub(super) fn read(
         if let Some(section) = props.section.as_deref_mut() {
             catalog.number(p, section)?;
         }
+        let running = props.section.is_some();
         model.set_paragraph_properties(id, props)?;
+        if running {
+            catalog.unread(name, id, model)?;
+        }
     }
     Ok(())
 }

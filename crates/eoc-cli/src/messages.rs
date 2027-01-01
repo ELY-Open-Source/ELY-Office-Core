@@ -53,6 +53,7 @@ pub const MESSAGES: &[Message] = &[
     help("cli.option.strict"),
     help("cli.option.confirm_loss"),
     help("cli.option.pages"),
+    help("cli.option.allow_omissions"),
     help("cli.option.sheet"),
     help("cli.option.formulas"),
     help("cli.option.prefix"),

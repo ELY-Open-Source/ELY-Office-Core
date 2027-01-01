@@ -69,6 +69,20 @@ pub(super) fn floor(x: f64, step: f64) -> Scalar<f64> {
     Ok(fifteen(x / step).floor() * step)
 }
 
+/// The next multiple above or below. The sign of the step does not count.
+pub(super) fn next(x: f64, step: f64, up: bool) -> f64 {
+    if step == 0.0 {
+        return 0.0;
+    }
+    let quotient = fifteen(x / step.abs());
+    let whole = if up {
+        quotient.ceil()
+    } else {
+        quotient.floor()
+    };
+    whole * step.abs()
+}
+
 pub(super) fn multiple(x: f64, step: f64) -> Scalar<f64> {
     if x == 0.0 || step == 0.0 {
         return Ok(0.0);
@@ -76,5 +90,5 @@ pub(super) fn multiple(x: f64, step: f64) -> Scalar<f64> {
     if (x > 0.0) != (step > 0.0) {
         return Err(invalid());
     }
-    Ok((fifteen(x / step) + 0.5).floor() * step)
+    Ok((fifteen(x) / step + 0.5).floor() * step)
 }

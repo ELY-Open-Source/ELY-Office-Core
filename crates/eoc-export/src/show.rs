@@ -6,8 +6,8 @@ use crate::image::{Format, LIMIT, PageError, PageImage, PixelLayout, Resolution}
 use crate::{PdfError, PdfFile, PdfOptions};
 use eoc_model::memory::{MemoryError, Room, collect, on_behalf};
 use eoc_model::{
-    CommentTarget, DiagnosticKind, Model, ModelError, ObjectId, SlideId, SlideRect, SlideSize,
-    Snapshot,
+    CommentTarget, Diagnostic, DiagnosticKind, Impact, Model, ModelError, ObjectId, SlideId,
+    SlideRect, SlideSize, Snapshot,
 };
 use eoc_render::{ImagePage, RenderError};
 use eoc_text::{FontIssue, Fonts, LayoutError, LineBox, TextStyle};
@@ -175,6 +175,12 @@ pub struct Output<'a> {
     issues: Vec<FontIssue>,
 }
 
+/// Text with settings that are not read still shows all its words, and an effect that cannot be
+/// played leaves nothing out of a still page. `Output::unread` names both.
+fn shown(issue: &Diagnostic) -> bool {
+    issue.impact == Impact::LayoutMayDiffer || issue.effect.is_some()
+}
+
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     if cancelled() {
         return Err(Error::Cancelled);
@@ -315,7 +321,7 @@ impl<'a> Output<'a> {
         }
         for issue in model
             .diagnostics()
-            .filter(|d| d.kind == DiagnosticKind::UnsupportedObject)
+            .filter(|d| d.kind == DiagnosticKind::UnsupportedObject && !shown(d))
         {
             if let Some(object) = issue.location.object() {
                 if model
@@ -407,6 +413,26 @@ impl<'a> Output<'a> {
 
     pub fn font_issues(&self) -> &[FontIssue] {
         &self.issues
+    }
+
+    /// Text boxes whose text leaves the box or the slide. It is drawn as far as the slide goes.
+    pub fn overflowing_text(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        let scenes = self.scenes.values();
+        scenes.flat_map(|scene| scene.overflows.iter().copied())
+    }
+
+    /// What the exported slides show, but not with every setting of the file: text with settings
+    /// that are not read, and effects that cannot be played.
+    pub fn unread(&self) -> impl Iterator<Item = &Diagnostic> {
+        let model = self.snapshot.model();
+        model.diagnostics().filter(move |issue| {
+            let object = issue.location.object();
+            let slide = object.map_or(issue.source_slide, |id| model.slide_of(id).ok().flatten());
+            issue.kind == DiagnosticKind::UnsupportedObject
+                && shown(issue)
+                && slide.is_some_and(|id| self.scenes.contains_key(&id))
+                && object.is_none_or(|id| model.slide_object_visible(id).unwrap_or(true))
+        })
     }
 
     /// Visible objects with external actions, invalid actions or a jump outside this export.

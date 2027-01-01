@@ -492,12 +492,16 @@ fn alignment_breaks_and_invalid_character_boundaries_are_measured_in_box_coordin
         }])
     };
     let layout = resolved.layout(measure)?;
-    assert_eq!(layout.lines[0].y, 635);
+    // PowerPoint ignores the space before the first paragraph of a box.
+    assert_eq!(layout.lines[0].y, 0);
     assert_eq!(layout.lines[1].y, 900);
     assert_eq!(layout.lines[2].column, 1);
     assert_eq!(layout.lines[2].y, 0);
     resolved.vertical = BoxVertical::Distributed;
     assert_eq!(resolved.layout(measure)?.lines[2].y, 450);
+    resolved.vertical = BoxVertical::Top;
+    resolved.paragraphs[1].flow.before = Some(1);
+    assert_eq!(resolved.layout(measure)?.lines[1].y, 100 + 635);
     let bad = resolved.layout(|_, _, _, _| {
         Ok::<_, ModelError>(vec![MeasuredLine {
             bytes: 0..1,

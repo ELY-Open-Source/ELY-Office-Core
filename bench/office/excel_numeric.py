@@ -90,7 +90,7 @@ def combinatorics(c):
     c.product("ROMAN", [(roman, ODD + SPREAD), (["0", "1", "2", "3", "4"], ODD + SPREAD + ["5", "-1", "1.9"])], 1700, [1, 2])
     text = ["MCMXII", "mcmxii", "", " X ", "-X", "IIII", "VV", "IC", "LM", "XX X", "ABC", "MMMM", "IVX", "CDXCIX", "LDVLIV", "-", "X-", "MIM", "VX", "IIV"]
     made = ["".join(c.random.choice("IVXLCDM") for _ in range(c.random.randint(1, 8))) for _ in range(260)]
-    c.product("ARABIC", [([f'"{t}"' for t in text + made], ODD + SPREAD + ['REPT("M",255)', 'REPT("M",256)', "5"])], 320)
+    c.product("ARABIC", [([f'"{t}"' for t in text + made], ODD + SPREAD + ['"%s"' % ("M" * 255), '"%s"&"M"' % ("M" * 255), "5"])], 320)
     numbers = [str(c.random.randint(0, 10 ** c.random.randint(1, 15))) for _ in range(150)] + ["9007199254740991", "9007199254740992", "1.9"]
     c.product("BASE", [(numbers, ODD + SPREAD), (["2", "16", "36", "8", "3", "10.9"], ODD + SPREAD + ["1", "37"]),
                        (["0", "10", "4", "255"], ODD + ["256", "-1", "1.9"])], 1300, [2, 3])
@@ -107,6 +107,14 @@ def combinatorics(c):
     for low, high, whole in itertools.product(["5", "1.5", "#N/A", '"x"', "TRUE"], ["5", "1.5", "1", '"x"'], ["TRUE", "FALSE", '"x"', "1", "#N/A"]):
         if (low, high) in (("5", "5"), ("1.5", "1.5"), ("5", "1"), ("5", "1.5")) or '"x"' in (low, high) or "N/A" in low:
             c.call("RANDARRAY", ["2", "1", low, high, whole], (8, 8))
+    for value in ("(100,71)", "(100,70)", "(170)", "(171)", "(200,300)", "(1000)", "(500,2)", "(1029,1)", "(1030,1)", "(5000,1)", "(9999)", "(10000)", "(44198)", "(85,86)", "(600,500)"):
+        c.add("MULTINOMIAL", f"=MULTINOMIAL{value}")
+    for row, name in itertools.product(range(1, 9), ("GCD", "LCM", "MULTINOMIAL", "FACTDOUBLE", "SQRTPI")):
+        c.call(name, [f"D!L{row}"])
+    for row in range(1, 9):
+        c.call("SERIESSUM", ["2", "1", "1", f"D!L{row}"])
+        c.call("SERIESSUM", ["2", "1", "1", f"D!L1:L{row}"])
+        c.call("GCD", [f"D!L{row}:L8"])
     c.product("SERIESSUM", [(c.reals(30, -4, 4) + ["2", "0"], ODD), (["0", "1", "2", "-1", "0.5"], ODD), (["1", "2", "0", "-1"], ODD),
                             (["{1,2,3}", "{1;-0.5;0.25}", "D!E1:E8", "D!A1:A3", "5"], AREAS + LITERALS)], 1100, None, (1, 1))
 
@@ -178,6 +186,9 @@ def samples(c):
     c.product("TRIMMEAN", [(sets + made, LITERALS[:8]), (["0.2", "0", "0.5", "0.9", "0.1", "0.333"], ODD + SPREAD + ["1", "-0.1"])], 900)
     for name in ("ZTEST", "Z.TEST"):
         c.product(name, [(sets + made, LITERALS[:8]), (c.reals(20, -10, 10) + ["2"], ODD), (["1", "2.5", "10"], ODD + ["0", "-1"])], 1000, [2, 3], (1, 1))
+    short = ["D!A1:A5", "D!E1:E6", "D!K1:K7", "D!P1:Q3", "D!C1:C4", "{4,2,2,9}", "{-5;0;5}", "{1,\"2\",TRUE}", "(D!A1:A2,D!E1:E3)"]
+    for data, bins in itertools.product(sets + made[:30] + LITERALS, short):
+        c.call("FREQUENCY", [data, bins], (8, 8))
     c.product("FREQUENCY", [(sets + made[:60], LITERALS), (sets + ["{1,5,10}", "{10;5;1}", "{2;2;5}", "5"], LITERALS[:8])], 1100, None, (8, 8))
     c.product("PROB", [(["{1,2,3,4}", "{0;1;2;3}", "D!E1:E4", "D!A1:A4"], [*AREAS[:5], "5", "{1,2}", "#N/A", '{1,"2",3,4}']),
                        (["{0.1,0.2,0.3,0.4}", "{0.25;0.25;0.25;0.25}"], ["{0.1,0.2,0.3,0.3}", "{0,0.2,0.4,0.4}", "{-0.1,0.3,0.4,0.4}", "1", "{0.5,0.5}", "#N/A"]),

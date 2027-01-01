@@ -138,6 +138,9 @@ fn contents(
         {
             return Err(Error::Unsupported);
         }
+        if !crate::word::unread::scan(p, w, 0, |_| false)?.is_empty() {
+            return Err(Error::Unsupported);
+        }
         let paragraph = collect(p, w)?;
         let mut text = paragraph.text.as_str();
         let mut skipped = 0;

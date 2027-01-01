@@ -10,4 +10,5 @@ publish.workspace = true
 eoc-model = { path = "../eoc-model" }
 eoc-render = { path = "../eoc-render" }
 eoc-text = { path = "../eoc-text" }
+libm.workspace = true
 regex.workspace = true

@@ -721,6 +721,22 @@ impl Model {
         Ok(result)
     }
 
+    /// Insets that a text box takes from its layout or master, without its own and without the
+    /// defaults of the presentation.
+    pub fn inherited_insets(&self, id: ObjectId) -> Result<[Option<u64>; 4]> {
+        let page = self.slide_of(id)?.ok_or(ModelError::InvalidLocation)?;
+        let chain = self.slide_chain(page)?;
+        let local = self.box_design(id)?;
+        let mut layers = chain.properties(local);
+        layers.retain(|p| {
+            !std::ptr::eq(*p, &chain.defaults.text)
+                && local.is_none_or(|design| !std::ptr::eq(*p, &design.properties))
+        });
+        Ok(std::array::from_fn(|side| {
+            layers.iter().rev().find_map(|p| p.margins[side])
+        }))
+    }
+
     fn resolve_slide_box(
         &self,
         page: SlideId,

@@ -90,6 +90,11 @@ fn width(ch: char) -> Width {
     }
 }
 
+fn wide(ch: char) -> bool {
+    matches!(ch, '\u{2e80}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}'
+        | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}')
+}
+
 fn edge(
     cluster: &str,
     ch: char,
@@ -134,7 +139,13 @@ fn edge(
                 | InfixSeparator
         )
         || matches!(next, '’' | '”');
-    if restricted && (p.kinsoku || (ch.is_ascii() && next.is_ascii())) {
+    // Without the rule a mark may leave ideographs on a slide, but never a word such as "don’t".
+    let word = if p.slide {
+        !(wide(ch) || wide(next))
+    } else {
+        ch.is_ascii() && next.is_ascii()
+    };
+    if restricted && (p.kinsoku || word) {
         Edge::Locked
     } else if restricted {
         Edge::Allowed

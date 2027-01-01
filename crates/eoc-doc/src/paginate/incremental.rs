@@ -48,6 +48,8 @@ struct Layout {
     pages: Vec<OutputPage>,
     finished: Finished,
     progress: PaginationProgress,
+    /// Content before the first object has its place.
+    opened: bool,
 }
 
 /// One text document's exact pages and the unfinished body at the last safe break.
@@ -105,6 +107,7 @@ impl Layout {
             && model.default_format() == pager.model.default_format()
             && model.theme() == pager.model.theme()
             && self.comments == pager.comments
+            && model.unread() == pager.model.unread()
             && self.frame.initial_owner == pager.owner
             && self.options.review == options.review
             && self.options.comments == options.comments
@@ -159,6 +162,7 @@ impl Layout {
                 previous_total,
                 ..Default::default()
             },
+            opened: false,
         })
     }
 
@@ -182,6 +186,10 @@ impl Layout {
             .body
             .sections
             .partition_point(|range| range.end <= next);
+        if !self.opened {
+            pager.unread_after(None)?;
+            self.opened = true;
+        }
         if len == 0 {
             pager.end_notes(true)?;
         }
@@ -208,11 +216,13 @@ impl Layout {
                 if self.table.is_some() {
                     break;
                 }
+                pager.unread_after(Some(id))?;
             } else if end == next + 1 && matches!(pager.model.object(id)?, Object::Paragraph(_)) {
                 pager.paragraph_through(id, &self.body, &mut self.paragraph, limit)?;
                 if self.paragraph.is_some() {
                     break;
                 }
+                pager.unread_after(Some(id))?;
             } else {
                 pager.group(&ids[next..end], &self.body)?;
             }

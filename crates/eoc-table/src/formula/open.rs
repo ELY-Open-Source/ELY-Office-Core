@@ -275,6 +275,10 @@ fn unions(formula: &Formula) -> Vec<Range<usize>> {
 
 fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> Result<()> {
     let upper = text.to_ascii_uppercase();
+    if upper == BETA_OPEN || upper == BETA_EXCEL {
+        out.push_str(if excel { "BETADIST" } else { "BETA.DIST" });
+        return Ok(());
+    }
     if !excel {
         if let Some(name) = upper
             .strip_prefix("COM.MICROSOFT.")
@@ -311,7 +315,63 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
     Ok(())
 }
 
+/// The density flag of a beta distribution stands before the bounds in Excel and after them in ODF.
+fn reorder_beta(source: &str, syntax: Syntax) -> Result<String> {
+    let excel = syntax == Syntax::A1;
+    let (from, to) = if excel {
+        ("BETA.DIST", BETA_OPEN)
+    } else {
+        ("BETADIST", BETA_EXCEL)
+    };
+    let mut source = source.to_owned();
+    while source.to_ascii_uppercase().contains(from) {
+        let mut scan = scan(&source, syntax)?;
+        let formula = parser::build(&source, &mut scan, syntax)?;
+        let found = formula.nodes().iter().find_map(|node| match &node.kind {
+            ExpressionKind::Call { name, arguments } => {
+                let upper = name.to_ascii_uppercase();
+                let bare = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
+                (bare == from).then(|| (node.bytes.clone(), arguments.clone()))
+            }
+            _ => None,
+        });
+        let Some((bytes, arguments)) = found else {
+            break;
+        };
+        let part = |index: usize, default: &'static str| match arguments.get(index) {
+            Some(&id) if !formula.nodes()[id].bytes.is_empty() => {
+                source[formula.nodes()[id].bytes.clone()].to_owned()
+            }
+            _ => default.to_owned(),
+        };
+        let first = [part(0, ""), part(1, ""), part(2, "")];
+        let rest = if excel {
+            [part(4, "0"), part(5, "1"), part(3, "FALSE")]
+        } else {
+            // A flag that is left out means the distribution, an empty one the density.
+            let flag = part(
+                5,
+                if arguments.len() > 5 {
+                    "FALSE()"
+                } else {
+                    "TRUE()"
+                },
+            );
+            [flag, part(3, "0"), part(4, "1")]
+        };
+        let separator = if excel { "," } else { ";" };
+        let call = format!("{to}({})", [first, rest].concat().join(separator));
+        source.replace_range(bytes, &call);
+    }
+    Ok(source)
+}
+
+/// Stand-ins that `function` replaces, so that a call is not reordered twice.
+const BETA_OPEN: &str = "EOC.BETA.OPEN";
+const BETA_EXCEL: &str = "EOC.BETA.EXCEL";
+
 fn translate(source: &str, syntax: Syntax) -> Result<String> {
+    let source = &reorder_beta(source, syntax)?;
     let mut scan = scan(source, syntax)?;
     let formula = parser::build(source, &mut scan, syntax)?;
     let excel = syntax == Syntax::A1;

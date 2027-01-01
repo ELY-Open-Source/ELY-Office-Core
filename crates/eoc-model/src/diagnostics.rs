@@ -162,6 +162,22 @@ impl Model {
         self.record_issue(kind, location, None)
     }
 
+    /// Records text that is read in full and whose source has settings that a rewrite would lose.
+    /// It is kept as an unsupported object is, but it can be drawn.
+    pub fn report_kept_text(&mut self, location: Location) -> Result<(), ModelError> {
+        let object = location.object().ok_or(ModelError::InvalidLocation)?;
+        let Object::Drawing(crate::Drawing {
+            shape: Shape::TextBox(_),
+            ..
+        }) = self.object(object)?
+        else {
+            return Err(ModelError::InvalidLocation);
+        };
+        let mut issue = Diagnostic::new(DiagnosticKind::UnsupportedObject, location);
+        issue.impact = Impact::LayoutMayDiffer;
+        self.add_issue(issue, None)
+    }
+
     /// Protect a paragraph whose text only an update may write, such as an entry of a contents list.
     pub fn report_generated(&mut self, location: Location) -> Result<(), ModelError> {
         let id = location.object().ok_or(ModelError::InvalidLocation)?;
@@ -343,12 +359,23 @@ impl Model {
         page: Option<crate::SlideId>,
         effect: Option<Arc<str>>,
     ) -> Result<(), ModelError> {
+        let mut issue = Diagnostic::new(kind, location);
+        issue.output = output;
+        issue.effect = effect;
+        self.add_issue(issue, page)
+    }
+
+    fn add_issue(
+        &mut self,
+        mut issue: Diagnostic,
+        page: Option<crate::SlideId>,
+    ) -> Result<(), ModelError> {
         use DiagnosticKind::*;
-        let key = location.object();
+        let key = issue.location.object();
         if let Some(id) = key {
             self.entry(id)?;
         }
-        match &location {
+        match &issue.location {
             Location::Source { part, bytes, .. } if part.is_empty() || bytes.is_empty() => {
                 return Err(ModelError::InvalidLocation);
             }
@@ -361,17 +388,14 @@ impl Model {
             }
             _ => {}
         }
-        if matches!(kind, MissingFont | MissingGlyph)
+        if matches!(issue.kind, MissingFont | MissingGlyph)
             || matches!(
-                kind,
+                issue.kind,
                 Loading | SignedDocument | MacroEnabled | ReadOnlyDocument | ProtectedStructure
-            ) && location != Location::Document
+            ) && issue.location != Location::Document
         {
             return Err(ModelError::InvalidLocation);
         }
-        let mut issue = Diagnostic::new(kind, location);
-        issue.output = output;
-        issue.effect = effect;
         if matches!(issue.location, Location::Source { .. }) {
             issue.source_slide = match key {
                 Some(id) => self.entry(id)?.slide,

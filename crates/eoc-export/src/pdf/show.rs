@@ -7,6 +7,7 @@ use crate::show::{
 use crate::structure::{Role, Tree};
 use content::Body;
 use eoc_model::{Object, Shape, SlideId, SlideSize, TextFormat};
+use eoc_text::{Cluster, FontIssue, FontIssueKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -114,6 +115,17 @@ impl Painter<'_, '_> {
         formats: &[TextFormat],
         node: Option<Node>,
     ) -> Result<()> {
+        // The output already reports these characters. The PDF writer needs them by line.
+        let missing = |cluster: &&Cluster| cluster.glyphs.iter().any(|glyph| glyph.id == 0);
+        let mut issues: Vec<_> = (data.line.clusters.iter().filter(missing))
+            .map(|cluster| FontIssue {
+                bytes: cluster.bytes.clone(),
+                kind: FontIssueKind::MissingGlyph,
+                requested: None,
+                used: cluster.font,
+            })
+            .collect();
+        issues.sort_by_key(|issue| issue.bytes.start);
         let shaped = Shaped {
             text: &data.text,
             line: &data.line,
@@ -121,7 +133,7 @@ impl Painter<'_, '_> {
             baseline: data.baseline,
             color: data.color,
             formats,
-            issues: &[],
+            issues: &issues,
         };
         let Some(value) = shaped.value()? else {
             return Ok(());

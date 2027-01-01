@@ -17,6 +17,7 @@ mod review;
 mod runs;
 mod sections;
 mod table;
+mod unread;
 
 use std::ops::Range;
 
@@ -51,6 +52,7 @@ pub(crate) fn read(
     let body = body(doc.root_element(), book.class)?;
     let w = book.class.word();
     let index = diagnostics::Index::new(book, body, model)?;
+    let mut unread = unread::Recorder::body(book.main, body, w);
     let fields = runs::fields(body, w);
     let mut images = std::collections::BTreeMap::new();
     let sheet = book.styles()?;
@@ -73,11 +75,18 @@ pub(crate) fn read(
     let mut review = review::Reader::default();
     let mut paragraphs = Vec::new();
     for p in blocks(body, w) {
+        let held = range.contains(&total.saturating_sub(1));
+        unread.gap(model, p.range().start, w, held)?;
         if p.has_tag_name((w, "tbl")) {
             if range.contains(&total) {
                 book.load_images(book.main, p)?;
                 let mut budget = *remaining;
-                match table_styles.read(p, &mut budget) {
+                let grid = if unread::hides(p) {
+                    Err(Error::Unsupported)
+                } else {
+                    table_styles.read(p, &mut budget)
+                };
+                match grid {
                     Ok(grid) => {
                         *remaining = budget;
                         let id = model.insert(Object::Table(grid))?;
@@ -90,7 +99,10 @@ pub(crate) fn read(
                             )?;
                         }
                     }
-                    Err(Error::Unsupported) => index.block(model, p, w)?,
+                    Err(Error::Unsupported) => {
+                        index.block(model, p, w)?;
+                        unread.table(model, p, w)?;
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -98,8 +110,9 @@ pub(crate) fn read(
             continue;
         }
         if !p.has_tag_name((w, "p")) {
-            if range.contains(&total.saturating_sub(1)) {
+            if held {
                 index.block(model, p, w)?;
+                unread.block(model, p, w)?;
             }
             continue;
         }
@@ -171,12 +184,19 @@ pub(crate) fn read(
                         .ok_or(Error::Limit)?;
                 }
                 index.paragraph(book, model, p, id, &objects)?;
+                unread.paragraph(model, p, w, id, &objects)?;
                 fonts.record(model, id, p, &segments, w)?;
             }
         }
         total += 1;
         paragraph_index += 1;
     }
+    unread.gap(
+        model,
+        usize::MAX,
+        w,
+        range.contains(&total.saturating_sub(1)),
+    )?;
     flow::read(
         book,
         body,
@@ -348,6 +368,25 @@ fn xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
+/// Markup between a paragraph and its runs that shows them.
+fn visible(n: Node<'_, '_>, w: &str) -> bool {
+    wrapper(n)
+        || n.tag_name().namespace() == Some(w)
+            && matches!(
+                n.tag_name().name(),
+                "hyperlink"
+                    | "ins"
+                    | "moveTo"
+                    | "sdt"
+                    | "sdtContent"
+                    | "fldSimple"
+                    | "smartTag"
+                    | "customXml"
+                    | "dir"
+                    | "bdo"
+            )
+}
+
 fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'input>> {
     let mut paragraph = Paragraph::default();
     let mut instructions = Vec::new();
@@ -355,24 +394,12 @@ fn collect<'a, 'input>(p: Node<'a, 'input>, w: &str) -> Result<Paragraph<'a, 'in
         .descendants()
         .filter(|n| n.has_tag_name((w, "r")) && xml::selected(*n))
     {
-        let visible = run.ancestors().skip(1).take_while(|n| *n != p).all(|n| {
-            wrapper(n)
-                || n.tag_name().namespace() == Some(w)
-                    && matches!(
-                        n.tag_name().name(),
-                        "hyperlink"
-                            | "ins"
-                            | "moveTo"
-                            | "sdt"
-                            | "sdtContent"
-                            | "fldSimple"
-                            | "smartTag"
-                            | "customXml"
-                            | "dir"
-                            | "bdo"
-                    )
-        });
-        if !visible {
+        if !run
+            .ancestors()
+            .skip(1)
+            .take_while(|n| *n != p)
+            .all(|n| visible(n, w))
+        {
             continue;
         }
         for node in xml::children(run).filter(|n| n.tag_name().namespace() == Some(w)) {

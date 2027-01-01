@@ -103,6 +103,15 @@ fn page_changes(
         &mut found,
     );
     compare(
+        (&old.unread, &new.unread),
+        |a, b| a.bounds == b.bounds,
+        |mark| {
+            let sides = mark.bounds;
+            [sides.left, sides.top, sides.right, sides.bottom]
+        },
+        &mut found,
+    );
+    compare(
         (&old.images, &new.images),
         |a, b| a == b && same_picture(before, after, a.object),
         |image| {

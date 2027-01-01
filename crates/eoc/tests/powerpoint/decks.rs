@@ -752,7 +752,7 @@ fn looks() -> Vec<u8> {
     })
 }
 
-fn text() -> Vec<u8> {
+pub fn text() -> Vec<u8> {
     const LONG: &str = "The quick brown fox jumps over the lazy dog. 敏捷的棕色狐狸跳过懒狗。 ";
     deck(|tx| {
         let pages = pages(tx, 4)?;

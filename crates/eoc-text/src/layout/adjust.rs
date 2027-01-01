@@ -94,6 +94,51 @@ pub(super) fn printer(
     Ok(())
 }
 
+/// Ascent and descent that Windows gives a face, in font units.
+pub(super) fn windows(face: &Face<'_>) -> [i32; 2] {
+    let (above, below) = match face.tables().os2 {
+        Some(os2) => (os2.windows_ascender(), os2.windows_descender()),
+        None => (face.ascender(), face.descender()),
+    };
+    [i32::from(above), -i32::from(below)]
+}
+
+/// Rounds the plain advance to 1/576 inch and leaves kerning as it is. Stacked text instead gives
+/// every character 7/6 of its font's height, with the added sixth above it.
+pub(super) fn snap(fonts: &Fonts, c: &mut Cluster, p: &Paragraph) -> Result<(), LayoutError> {
+    if !p.slide || c.glyphs.is_empty() {
+        return Ok(());
+    }
+    let face = face(fonts, c)?;
+    let units = i32::from(face.units_per_em());
+    let wide = |id: u16| i32::from(face.glyph_hor_advance(GlyphId(id)).unwrap_or(0));
+    if p.upright && !c.sideways {
+        let [above, below] = windows(&face);
+        let sixth = (i64::from(above + below) * c.size_emu) / (6 * i64::from(units));
+        let baseline = scale_metric(above, c.size_emu, units)? + sixth;
+        let first = &c.glyphs[0];
+        let x = -scale_metric(wide(first.id), c.x_size_emu, units)? / 2 - first.x_offset;
+        let y = -baseline - first.y_offset;
+        for glyph in &mut c.glyphs {
+            glyph.x_offset += x;
+            glyph.y_offset += y;
+        }
+        c.advance = scale_metric(above + below, c.size_emu, units)? + sixth;
+        return Ok(());
+    }
+    let plain = if p.vertical && !c.sideways {
+        c.advance
+    } else {
+        let sum = c.glyphs.iter().map(|glyph| wide(glyph.id)).sum();
+        scale_metric(sum, c.x_size_emu, units)?
+    };
+    const INCH: i64 = 914_400;
+    const GRID: i64 = 576;
+    let steps = (plain * GRID + INCH / 2).div_euclid(INCH);
+    c.advance = (c.advance - plain + (steps * INCH + GRID / 2) / GRID).max(0);
+    Ok(())
+}
+
 pub(super) fn apply(
     fonts: &Fonts,
     text: &str,

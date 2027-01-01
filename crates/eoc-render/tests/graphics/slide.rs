@@ -128,6 +128,7 @@ fn rotations_keep_highlights_and_foreground_together_and_hidden_boxes_clear() {
     design.properties.rotation = Some(180 * 60_000);
     design.properties.margins[3] = Some(3 * PX as u64);
     design.properties.paragraph.format = Format {
+        font_size_hundredths_pt: std::num::NonZeroU32::new(1200),
         color_rgb: Some([255, 0, 0]),
         highlight_rgb: Some([0, 255, 0]),
         ..Default::default()

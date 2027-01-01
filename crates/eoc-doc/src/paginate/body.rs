@@ -145,7 +145,7 @@ impl Pager<'_> {
             Object::Equation(value) => self.equation(id, value)?,
             Object::Chart(_) => return Err(PaginationError::Unsupported(id)),
         }
-        Ok(())
+        self.unread_after(Some(id))
     }
 
     pub(super) fn group_end(&self, ids: &[ObjectId]) -> Result<usize> {
@@ -290,6 +290,7 @@ impl Pager<'_> {
 
     pub(super) fn body(&mut self) -> Result<()> {
         let context = Body::new(self.model, self.owner)?;
+        self.unread_after(None)?;
         for range in &context.sections {
             if range.start != 0 {
                 self.enter_section(context.ids[range.start])?;

@@ -124,6 +124,34 @@ fn reopened(bytes: &[u8]) -> Result<Snapshot> {
     Ok(session.document(id)?.snapshot()?)
 }
 
+/// Excel 16.0.20625 stores RowGrand, the total column at the right, as colGrandTotals.
+#[test]
+fn the_total_column_and_the_total_row_are_stored_under_the_names_excel_gives_them() -> Result<()> {
+    for (column, row, stored) in [
+        (false, true, r#"rowGrandTotals="1" colGrandTotals="0""#),
+        (true, false, r#"rowGrandTotals="0" colGrandTotals="1""#),
+    ] {
+        let mut session = Session::default();
+        let id = session.open_bytes(&source(Transitional, true, false)?)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let (_, anchor) = ids(&start);
+        let mut layout = pivot::get(&start, anchor).unwrap().layout.clone();
+        layout.row_grand_totals = column;
+        layout.column_grand_totals = row;
+        let next = pivot::update(doc, &start, layout).unwrap();
+        let output = pivot::get(&next, anchor).unwrap().output;
+        let saved = session.encode(&next, SaveTarget::NewFile)?;
+        assert!(part(&saved, REPORT)?.contains(stored));
+        let again = reopened(&saved)?;
+        let read = pivot::get(&again, ids(&again).1).unwrap();
+        assert_eq!(read.layout.row_grand_totals, column);
+        assert_eq!(read.layout.column_grand_totals, row);
+        assert_eq!(read.output.column_count, output.column_count);
+    }
+    Ok(())
+}
+
 #[test]
 fn native_cache_and_sheet_output_remain_stale_until_refresh_and_delete_removes_the_owned_parts()
 -> Result<()> {

@@ -59,8 +59,10 @@ fn label(x: i64, y: i64, width: u64, height: u64, text: &str) -> Drawing {
     at(x, y, width, height, Shape::TextBox(text.into()))
 }
 
+/// The boxes here are sized for text without insets, which a PPTX file otherwise supplies.
 fn design(change: impl FnOnce(&mut BoxDesign)) -> BoxDesign {
     let mut design = BoxDesign::default();
+    design.properties.margins = [Some(0); 4];
     design.properties.fit = Some(BoxFit::None);
     design.properties.paragraph.format.font_size_hundredths_pt = NonZeroU32::new(1200);
     change(&mut design);

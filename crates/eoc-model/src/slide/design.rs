@@ -15,6 +15,9 @@ mod page;
 mod paragraphs;
 pub use layout::*;
 
+/// Slide text without any size, ECMA-376 Part 1 §21.1.2.3.9, in hundredths of a point.
+pub const SLIDE_TEXT_SIZE: u32 = 1_800;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlideDesign {
     pub themes: BTreeMap<String, Theme>,

@@ -213,3 +213,24 @@ fn inherited_and_direct_faces_use_box_byte_offsets_and_invalid_actions_keep_page
     assert_eq!(issues[3].slide(), page);
     Ok(())
 }
+
+#[test]
+fn a_show_names_the_effect_that_it_cannot_play() -> Result<(), ModelError> {
+    let mut model = Model::default();
+    model.begin_slide()?;
+    let page = model.begin_slide()?;
+    let source = Location::Source {
+        part: "ppt/slides/slide2.xml".into(),
+        bytes: 3..9,
+        object: None,
+    };
+    model.report_slide_effect(page, source, "emph 27")?;
+    let snap = Document::new(model)?.snapshot()?;
+    let issues = inspect(&snap, &BTreeMap::new(), &[])?;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        (issues[0].slide(), issues[0].kind(), issues[0].effect()),
+        (page, Kind::UnsupportedObject, Some("emph 27"))
+    );
+    Ok(())
+}

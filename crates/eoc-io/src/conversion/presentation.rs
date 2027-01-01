@@ -3,9 +3,9 @@ use std::sync::OnceLock;
 
 use eoc_model::{
     Alignment, BoxDesign, BoxOverflow, BoxParagraph, BoxProperties, ConnectionSite, Drawing,
-    Format, Location, Model, Object, ObjectId, PageDesign, ResolvedParagraph, Shape, SlideDesign,
-    SlideId, SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat, Theme,
-    ThemeColor,
+    Format, Location, Model, Object, ObjectId, PageDesign, ParagraphFlow, ResolvedParagraph, Shape,
+    SlideDesign, SlideId, SlideLayout, SlideMaster, SlidePaint, SlidePaper, Snapshot, TextFormat,
+    Theme, ThemeColor,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -83,7 +83,12 @@ fn inherited_text(model: &Model, id: SlideId) -> Result<bool> {
         .as_ref()
         .unwrap_or(&model.slide_design().defaults);
     let plain = BoxProperties::default();
-    if defaults.text != plain
+    // Every PPTX file has default insets.
+    let own = BoxProperties {
+        margins: plain.margins,
+        ..defaults.text.clone()
+    };
+    if own != plain
         || page.layer.text != plain
         || model
             .slide_master(id)?
@@ -235,19 +240,6 @@ fn odp_design(source: &Snapshot) -> Result<Snapshot> {
             .transpose()?;
         pages.push((id, saved));
     }
-    let mut boxes = Vec::new();
-    for &id in model.order() {
-        if matches!(
-            model.object(id)?,
-            Object::Drawing(Drawing {
-                shape: Shape::TextBox(_),
-                ..
-            })
-        ) && let Some(local) = inherited_frame(model, id)?
-        {
-            boxes.push((id, local));
-        }
-    }
     let mut bridge = original.clone();
     bridge.defaults = Default::default();
     bridge.layouts.extend(target.layouts.clone());
@@ -258,23 +250,106 @@ fn odp_design(source: &Snapshot) -> Result<Snapshot> {
             for (id, page) in pages {
                 tx.set_page_design(id, page)?;
             }
-            tx.set_slide_design(target)?;
+            tx.set_slide_design(target)
+        })
+        .map_err(rejected)
+}
+
+fn rejected(error: eoc_model::ModelError) -> Error {
+    match error {
+        eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
+        _ => Error::Model(error),
+    }
+}
+
+fn is_text(model: &Model, id: ObjectId) -> Result<bool> {
+    Ok(matches!(
+        model.object(id)?,
+        Object::Drawing(Drawing {
+            shape: Shape::TextBox(_),
+            ..
+        })
+    ))
+}
+
+/// ODF has no words for the line-edge rules that East Asian text follows anyway.
+fn unstated(flow: &mut ParagraphFlow) {
+    for rule in [&mut flow.kinsoku, &mut flow.overflow_punct] {
+        *rule = rule.filter(|on| !on);
+    }
+}
+
+/// The design that a text box needs in the target file. PPTX insets text that sets none and ODF
+/// does not, so the box takes the insets along that the two would read differently.
+fn carried(model: &Model, id: ObjectId, odp: bool) -> Result<Option<BoxDesign>> {
+    let inherited = if odp && !model.slide_design().themes.is_empty() {
+        inherited_frame(model, id)?
+    } else {
+        None
+    };
+    let mut design = inherited.or(model.box_design(id)?.cloned());
+    if odp && let Some(local) = &mut design {
+        let p = &mut local.properties;
+        unstated(&mut p.paragraph.flow);
+        for paragraph in p.levels.values_mut().chain(local.paragraphs.values_mut()) {
+            unstated(&mut paragraph.flow);
+        }
+        local
+            .paragraphs
+            .retain(|_, p| *p != BoxParagraph::default());
+    }
+    if odp || model.slide_design().defaults.text.margins != slides::TEXT_INSETS.map(Some) {
+        let inherited = model.inherited_insets(id)?;
+        let insets = model.effective_box(id)?.margins;
+        // A deck with themes leaves its layouts and masters behind when it becomes ODP.
+        let alone = odp && !model.slide_design().themes.is_empty();
+        for side in 0..4 {
+            let supplied = if odp { 0 } else { slides::TEXT_INSETS[side] };
+            if alone || inherited[side].is_none() {
+                design.get_or_insert_default().properties.margins[side] =
+                    Some(insets[side]).filter(|inset| *inset != supplied);
+            }
+        }
+    }
+    Ok(design.filter(|design| *design != BoxDesign::default()))
+}
+
+fn carry(source: &Snapshot, target: Snapshot, odp: bool) -> Result<Snapshot> {
+    let mut design = target.model().slide_design().clone();
+    design.defaults.text.margins = if odp {
+        [None; 4]
+    } else {
+        slides::TEXT_INSETS.map(Some)
+    };
+    let mut boxes = Vec::new();
+    for &id in source.model().order() {
+        if is_text(source.model(), id)? {
+            let local = carried(source.model(), id, odp)?;
+            if target.model().box_design(id)? != local.as_ref() {
+                boxes.push((id, local.unwrap_or_default()));
+            }
+        }
+    }
+    if boxes.is_empty() && design == *target.model().slide_design() {
+        return Ok(target);
+    }
+    target
+        .preview_edit(|tx| {
+            tx.set_slide_design(design)?;
             for (id, local) in boxes {
                 tx.set_box_design(id, local)?;
             }
             Ok(())
         })
-        .map_err(|e| match e {
-            eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
-            _ => Error::Model(e),
-        })
+        .map_err(rejected)
 }
 
 pub(super) fn build(snapshot: &Snapshot, target: FileFormat) -> Result<Parts> {
-    let model = snapshot.model();
-    let design = model.slide_design();
     match target {
         FileFormat::Pptx(class) => {
+            let snapshot = carry(snapshot, snapshot.clone(), false)?;
+            let model = snapshot.model();
+            let design = model.slide_design();
             if !design.masters.is_empty() && design.themes.is_empty() && styled(model)? {
                 let mut saved = design.clone();
                 let key = String::from("ppt/theme/theme1.xml");
@@ -289,11 +364,19 @@ pub(super) fn build(snapshot: &Snapshot, target: FileFormat) -> Result<Parts> {
             }
         }
         FileFormat::Odp(version) => {
-            if !design.themes.is_empty() && styled(model)? {
-                crate::odf::slides::convert::build(odp_design(snapshot)?.model(), version)
-            } else {
-                crate::odf::slides::convert::build(model, version)
+            let model = snapshot.model();
+            let mut plain = model.slide_design().themes.is_empty() || !styled(model)?;
+            if plain && !model.slide_design().themes.is_empty() {
+                for &id in model.order() {
+                    plain &= !is_text(model, id)?;
+                }
             }
+            let base = if plain {
+                snapshot.clone()
+            } else {
+                odp_design(snapshot)?
+            };
+            crate::odf::slides::convert::build(carry(snapshot, base, true)?.model(), version)
         }
         _ => Err(Error::Unsupported),
     }
@@ -600,6 +683,11 @@ impl Frames<'_> {
         let new = self.after;
         let mut left = old.effective_box(id)?;
         let mut right = new.effective_box(copy)?;
+        if self.odp {
+            for paragraph in &mut left.paragraphs {
+                unstated(&mut paragraph.flow);
+            }
+        }
         require(
             left.style.fill == right.style.fill
                 && left.margins == right.margins
@@ -712,7 +800,11 @@ impl Frames<'_> {
                     || first.child_space == second.child_space),
         )?;
         require(old.text_formats(id)? == new.text_formats(copy)?)?;
-        let mut design = old.box_design(id)?.cloned();
+        let mut design = if is_text(old, id)? {
+            carried(old, id, self.odp)?
+        } else {
+            old.box_design(id)?.cloned()
+        };
         if self.odp
             && let Some(local) = &mut design
         {
@@ -722,14 +814,7 @@ impl Frames<'_> {
             p.clip_horizontal = p.clip_horizontal.filter(|clip| *clip);
         }
         let design = design.filter(|d| *d != BoxDesign::default());
-        if design.as_ref() != new.box_design(copy)? {
-            require(
-                self.odp
-                    && !old.slide_design().themes.is_empty()
-                    && old.box_design(id)?.is_none()
-                    && inherited_frame(old, id)?.as_ref() == new.box_design(copy)?,
-            )?;
-        }
+        require(design.as_ref() == new.box_design(copy)?)?;
         match (old.object(id)?, new.object(copy)?) {
             (Object::Drawing(a), Object::Drawing(b)) => self.drawing(id, copy, a, b),
             (Object::Chart(a), Object::Chart(b)) => {

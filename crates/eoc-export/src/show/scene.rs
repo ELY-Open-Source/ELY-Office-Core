@@ -2,8 +2,8 @@ use std::collections::btree_map::Entry;
 
 use super::*;
 use eoc_model::{
-    DrawingStyle, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape, SlideGeometry,
-    SlideObjectLayer, TextFormat, VectorPath,
+    BoxOverflow, DrawingStyle, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape,
+    SlideGeometry, SlideObjectLayer, TextFormat, VectorPath,
 };
 use eoc_render::{Rotation, SlideTextLine, layout_slide_text};
 use eoc_text::{FontId, FontIssueKind};
@@ -13,6 +13,8 @@ pub(crate) struct Scene {
     pub fields: Vec<Field>,
     pub roots: Vec<Root>,
     pub items: Vec<Item>,
+    /// Text boxes whose text or frame leaves the box or the slide.
+    pub overflows: Vec<ObjectId>,
 }
 
 pub(crate) struct Field {
@@ -82,7 +84,9 @@ fn fits_text(row: &Line, bounds: SlideRect, rotation: i32) -> bool {
     let top = (row.baseline - row.line.ascent) as f64;
     let middle = top + row.line.thickness as f64 / 2.;
     for cluster in &row.line.clusters {
-        if cluster.glyphs.is_empty() {
+        // A blank at the end of a wrapped line may pass the edge, since it has no ink.
+        let blank = |text: &str| text.chars().all(char::is_whitespace);
+        if cluster.glyphs.is_empty() || row.text.get(cluster.bytes.clone()).is_some_and(blank) {
             continue;
         }
         let at = row.x as f64 + cluster.start as f64 + cluster.advance as f64 / 2.;
@@ -102,26 +106,29 @@ fn issues_for(
     checked: &mut BTreeMap<(String, FontId), Option<FontIssueKind>>,
 ) -> Result<()> {
     for cluster in &row.data.line.clusters {
-        let Some(name) =
-            format_at(&row.formats, cluster.bytes.start).and_then(|f| f.font_family.as_ref())
-        else {
-            continue;
-        };
-        let key = (name.clone(), cluster.font);
-        let kind = match checked.entry(key) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
-                let candidates =
-                    fonts.candidates(std::slice::from_ref(name), fonts.info(cluster.font)?.style);
-                let found = if candidates.contains(&(cluster.font, Some(0))) {
-                    None
-                } else if candidates.first().is_some_and(|c| c.1 == Some(0)) {
-                    Some(FontIssueKind::MissingGlyph)
-                } else {
-                    Some(FontIssueKind::MissingFont)
-                };
-                *entry.insert(found)
+        let name =
+            format_at(&row.formats, cluster.bytes.start).and_then(|f| f.font_family.as_ref());
+        let kind = if cluster.glyphs.iter().any(|glyph| glyph.id == 0) {
+            // No font has the character. Its box is drawn as PowerPoint does.
+            Some(FontIssueKind::MissingGlyph)
+        } else if let Some(name) = name {
+            match checked.entry((name.clone(), cluster.font)) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let candidates = fonts
+                        .candidates(std::slice::from_ref(name), fonts.info(cluster.font)?.style);
+                    let found = if candidates.contains(&(cluster.font, Some(0))) {
+                        None
+                    } else if candidates.first().is_some_and(|c| c.1 == Some(0)) {
+                        Some(FontIssueKind::MissingGlyph)
+                    } else {
+                        Some(FontIssueKind::MissingFont)
+                    };
+                    *entry.insert(found)
+                }
             }
+        } else {
+            None
         };
         if let Some(kind) = kind {
             let bytes = paragraph_start + cluster.bytes.start..paragraph_start + cluster.bytes.end;
@@ -129,14 +136,14 @@ fn issues_for(
                 && last.bytes.end == bytes.start
                 && last.used == cluster.font
                 && last.kind == kind
-                && last.requested.as_ref() == Some(name)
+                && last.requested.as_ref() == name
             {
                 last.bytes.end = bytes.end;
             } else {
                 issues.push(FontIssue {
                     bytes,
                     kind,
-                    requested: Some(name.clone()),
+                    requested: name.cloned(),
                     used: cluster.font,
                 });
             }
@@ -145,18 +152,19 @@ fn issues_for(
     Ok(())
 }
 
-/// Without an error for overflow, text that a finished page cannot show completely is accepted.
+/// The lines of a text, and whether any of it leaves its box. `clipped` is the error for text that
+/// the file wants cut off there, which is not drawn yet.
 fn text(
     content: &ResolvedBox,
     bounds: &mut SlideRect,
-    (unsupported, overflow): (Error, Option<Error>),
+    (unsupported, clipped): (Error, Option<Error>),
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
     remaining: &mut usize,
     cancelled: &mut dyn FnMut() -> bool,
-) -> Result<Vec<Row>> {
+) -> Result<(Vec<Row>, bool)> {
     if content.text().is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     if content.width != bounds.width_emu || content.height != bounds.height_emu {
         return Err(unsupported);
@@ -187,11 +195,7 @@ fn text(
         ));
     }
     let layout = layout_slide_text(fonts, content)?;
-    if let Some(overflow) = overflow
-        && layout.overflow.is_some()
-    {
-        return Err(overflow);
-    }
+    let mut overflows = layout.overflow.is_some();
     bounds.width_emu = layout.width;
     bounds.height_emu = layout.height;
     let mut checked = BTreeMap::new();
@@ -205,9 +209,7 @@ fn text(
         let paragraph = row.paragraph;
         let (text, formats, label, numbering) = &parts[paragraph];
         let line = row.line;
-        if overflow.is_some() {
-            layout::check_line(&line, remaining)?;
-        }
+        layout::charge_line(&line, remaining)?;
         let x = row.x;
         let baseline = row.y.checked_add(line.ascent).ok_or(Error::Limit)?;
         if row.label {
@@ -251,17 +253,17 @@ fn text(
         issues_for(fonts, p.bytes.start, &row, issues, &mut checked)?;
         lines.push(row);
     }
-    if let Some(overflow) = overflow
-        && lines
-            .iter()
-            .any(|r| !fits_text(&r.data, *bounds, r.rotation))
-    {
-        return Err(overflow);
+    overflows |= lines
+        .iter()
+        .any(|r| !fits_text(&r.data, *bounds, r.rotation));
+    let clips = content.clip_horizontal || content.vertical_overflow != BoxOverflow::Visible;
+    if let Some(error) = clipped.filter(|_| overflows && clips) {
+        return Err(error);
     }
-    Ok(lines)
+    Ok((lines, overflows))
 }
 
-/// `strict` refuses text that a finished page cannot show completely.
+/// `strict` refuses text that the file itself cuts off at its box.
 #[expect(clippy::too_many_arguments)]
 pub(super) fn read(
     snapshot: &Snapshot,
@@ -284,6 +286,7 @@ pub(super) fn read(
     }
     let size = model.slide_size().ok_or(Error::MissingSize)?;
     let mut fields = Vec::new();
+    let mut overflowing = Vec::new();
     for (mut bounds, content) in model.slide_fields(slide)? {
         checkpoint(cancelled)?;
         if content.text().is_empty() {
@@ -298,7 +301,7 @@ pub(super) fn read(
             }
             _ => {}
         }
-        let lines = text(
+        let (lines, _) = text(
             &content,
             &mut bounds,
             (unsupported, strict.then_some(unsupported)),
@@ -465,7 +468,7 @@ pub(super) fn read(
                 if item.style.fill.is_none() {
                     item.style.fill = content.style.fill.take();
                 }
-                let lines = text(
+                let (lines, overflows) = text(
                     &content,
                     &mut item.bounds,
                     (
@@ -485,7 +488,6 @@ pub(super) fn read(
                     }
                     item.bounds = frame.resized(&item.style, width, height)?;
                 }
-                // A stroke or shadow may leave the page. The text frame may not.
                 let area = geometry.bounds;
                 let beyond = area.left_emu < 0
                     || area.top_emu < 0
@@ -507,8 +509,9 @@ pub(super) fn read(
                         .top_emu
                         .checked_add_unsigned(item.bounds.height_emu)
                         .is_none_or(|v| v > size.height_emu as i64);
-                if strict && beyond {
-                    return Err(Error::TextOverflow(id));
+                if overflows || beyond {
+                    charge(remaining, size_of::<ObjectId>())?;
+                    overflowing.push(id);
                 }
             }
         }
@@ -519,5 +522,6 @@ pub(super) fn read(
         fields,
         roots,
         items,
+        overflows: overflowing,
     })
 }

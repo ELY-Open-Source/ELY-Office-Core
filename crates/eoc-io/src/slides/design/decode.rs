@@ -450,9 +450,16 @@ pub(super) fn safe(root: Node<'_, '_>, class: Conformance) -> bool {
                 ],
                 "normAutofit" => &["fontScale", "lnSpcReduction"],
                 "defPPr" | "pPr" | "lvl1pPr" | "lvl2pPr" | "lvl3pPr" | "lvl4pPr" | "lvl5pPr"
-                | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => {
-                    &["lvl", "algn", "marL", "marR", "indent", "rtl"]
-                }
+                | "lvl6pPr" | "lvl7pPr" | "lvl8pPr" | "lvl9pPr" => &[
+                    "lvl",
+                    "algn",
+                    "marL",
+                    "marR",
+                    "indent",
+                    "rtl",
+                    "eaLnBrk",
+                    "hangingPunct",
+                ],
                 "rPr" | "defRPr" => &["lang", "sz", "b", "i", "spc", "kern"],
                 "endParaRPr"
                     if n.parent_element().is_some_and(|p| {

@@ -736,6 +736,7 @@ dependencies = [
  "eoc-model",
  "eoc-render",
  "eoc-text",
+ "libm",
  "regex",
 ]
 

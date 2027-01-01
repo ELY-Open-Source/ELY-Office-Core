@@ -467,14 +467,11 @@ pub(crate) fn read(
         }
         graphics.finish(model)?;
         for (id, bytes) in protected {
-            model.report(
-                DiagnosticKind::UnsupportedObject,
-                Location::Source {
-                    part: Arc::clone(&part),
-                    bytes,
-                    object: Some(id),
-                },
-            )?;
+            model.report_kept_text(Location::Source {
+                part: Arc::clone(&part),
+                bytes,
+                object: Some(id),
+            })?;
         }
         actions.scan(&part, xml.root_element(), &checks, page, model, remaining)?;
         let opaque: HashSet<_> = checks
@@ -502,6 +499,10 @@ pub(crate) fn read(
     design::read(book, model, range.start)?;
     Ok(total)
 }
+
+/// Top, right, bottom and left inset of a text body that sets none, ECMA-376 Part 1 §21.1.2.1.1.
+/// Binary decks have the same defaults in MS-ODRAW.
+pub(crate) const TEXT_INSETS: [u64; 4] = [45_720, 91_440, 45_720, 91_440];
 
 pub(crate) fn write_design(
     book: &Opc<'_>,

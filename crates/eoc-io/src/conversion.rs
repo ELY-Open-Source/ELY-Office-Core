@@ -20,6 +20,7 @@ pub use show::{ShowConflict, ShowConflictKind};
 mod text;
 mod widths;
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use eoc_model::{DiagnosticKind, Location, Model, ObjectId, Snapshot};
@@ -118,8 +119,22 @@ impl Package {
             subject: ConversionSubject::Format,
             effect: ConversionEffect::Rewrite,
         }];
+        let mut lost = BTreeSet::new();
+        for item in model.unread() {
+            lost.insert((&*item.part, item.bytes.start, item.bytes.end));
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::Diagnostic(item.location()),
+                effect: ConversionEffect::Discard,
+            });
+        }
         for issue in model.diagnostics() {
             let effect = match issue.kind {
+                DiagnosticKind::UnsupportedObject
+                    if matches!(&issue.location, Location::Source { part, bytes, .. }
+                        if lost.contains(&(&**part, bytes.start, bytes.end))) =>
+                {
+                    continue;
+                }
                 DiagnosticKind::UnsupportedObject => ConversionEffect::LoseEditability,
                 DiagnosticKind::BrokenLink
                 | DiagnosticKind::ExternalReference

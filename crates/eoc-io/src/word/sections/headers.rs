@@ -3,10 +3,13 @@ mod tests;
 
 use std::collections::{BTreeMap, VecDeque};
 
-use eoc_model::{BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Section};
+use eoc_model::{
+    BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Model, ObjectId, RunningPages, Section,
+};
 use roxmltree::{Document, Node};
 
 use crate::opc::{self, Opc};
+use crate::word::unread::{Found, Recorder, scan};
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
 #[derive(Clone, Copy)]
@@ -229,6 +232,8 @@ struct Source {
 }
 
 struct Parsed {
+    path: String,
+    unread: Vec<Found>,
     root: &'static str,
     runs: Vec<HeaderRun>,
     sources: Vec<Source>,
@@ -239,6 +244,7 @@ struct Parsed {
 pub(super) struct Catalog<'a> {
     types: Document<'a>,
     parts: BTreeMap<String, Parsed>,
+    line: i64,
 }
 
 impl<'a> Catalog<'a> {
@@ -246,7 +252,43 @@ impl<'a> Catalog<'a> {
         Ok(Self {
             types: xml::parse(book.xml(opc::TYPES)?)?,
             parts: BTreeMap::new(),
+            line: 0,
         })
+    }
+
+    /// Line height for the size of tables that cannot be read.
+    pub(super) fn measured(mut self, line: i64) -> Self {
+        self.line = line;
+        self
+    }
+
+    /// What the headers and footers of a section show in the source but not in the model.
+    pub(super) fn unread(
+        &mut self,
+        book: &Opc<'_>,
+        node: Node<'_, '_>,
+        owner: ObjectId,
+        model: &mut Model,
+    ) -> Result<()> {
+        for slot in SLOTS {
+            let Some(reference) = slot.reference(node, book.class.word())? else {
+                continue;
+            };
+            let pages = match slot.variant {
+                "even" => RunningPages::Even,
+                "first" => RunningPages::First,
+                _ => RunningPages::Odd,
+            };
+            let part = self.get(book, reference, slot)?;
+            Recorder::new(&part.path).running(
+                model,
+                owner,
+                slot.kind == "footer",
+                pages,
+                &part.unread,
+            )?;
+        }
+        Ok(())
     }
 
     fn get(&mut self, book: &Opc<'_>, reference: Node<'_, '_>, slot: Slot) -> Result<&Parsed> {
@@ -266,7 +308,13 @@ impl<'a> Catalog<'a> {
                 return Err(Error::InvalidPackage);
             }
             let doc = xml::parse(book.xml(&path)?)?;
-            let parsed = parse(doc.root_element(), book.class.word(), slot.root())?;
+            let parsed = parse(
+                doc.root_element(),
+                book.class.word(),
+                slot.root(),
+                &path,
+                self.line,
+            )?;
             self.parts.insert(path.clone(), parsed);
         }
         self.parts
@@ -583,7 +631,13 @@ fn plain_content(node: Node<'_, '_>, w: &str) -> bool {
         }
 }
 
-fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
+fn parse(
+    root: Node<'_, '_>,
+    w: &'static str,
+    tag: &'static str,
+    path: &str,
+    line: i64,
+) -> Result<Parsed> {
     if !root.has_tag_name((w, tag)) {
         return Err(Error::InvalidPackage);
     }
@@ -594,7 +648,8 @@ fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
         editable: root.attributes().len() == 0,
     };
     let mut paragraphs = 0;
-    for child in xml::children(root).filter(Node::is_element) {
+    for child in super::super::blocks(root, w) {
+        parser.editable &= xml::parent(child) == Some(root);
         if child.has_tag_name((w, "p")) {
             if paragraphs > 0 {
                 parser.text("\n".into());
@@ -623,6 +678,8 @@ fn parse(root: Node<'_, '_>, w: &str, tag: &'static str) -> Result<Parsed> {
             .ok_or(Error::Limit)
     })?;
     Ok(Parsed {
+        path: path.to_owned(),
+        unread: scan(root, w, line, |_| false)?,
         root: tag,
         runs: parser.runs,
         sources: parser.sources,

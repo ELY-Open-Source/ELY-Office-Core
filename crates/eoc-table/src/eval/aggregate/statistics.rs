@@ -120,7 +120,7 @@ fn rank(items: &[f64], code: u8, k: &Value, culture: super::Culture) -> Value {
     })
 }
 
-pub(super) fn ordered(
+pub(in crate::eval) fn ordered(
     engine: &mut Engine<'_>,
     function: Function,
     mut items: Vec<f64>,

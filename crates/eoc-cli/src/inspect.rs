@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::args::Args;
 use crate::cancel::Cancel;
-use crate::error::Result;
+use crate::error::{Result, unread};
 use crate::input::{Opened, Source, credential};
 use crate::places::{Places, bookmarks, bytes, cell_name, kind};
 
@@ -200,6 +200,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
         },
         "document": summary(&opened, &snapshot)?,
         "diagnostics": places.diagnostics(),
+        "unread": snapshot.model().unread().iter().map(unread).collect::<Vec<_>>(),
         "external_links": opened.session.external_links(&snapshot)?.iter().map(|link| json!({
             "part": link.part,
             "kind": format!("{:?}", link.kind),

@@ -60,6 +60,7 @@ fn sample(style: DrawingStyle, crop: Crop, x: i64, y: i64) -> (Snapshot, OutputP
         images: vec![image].into(),
         overflow: Default::default(),
         flow: Default::default(),
+        unread: Default::default(),
         fragments: Default::default(),
         review_area: None,
         balloons: Default::default(),

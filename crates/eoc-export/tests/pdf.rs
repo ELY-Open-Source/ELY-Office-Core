@@ -299,6 +299,7 @@ fn preview_print_and_pdf_share_the_shaped_ligatures_variable_faces_and_logical_r
         .select(&PageSelection {
             ranges: vec![3..=3, 2..=3, 2..=2],
             allow_clipping: false,
+            allow_omissions: false,
             parity: PageParity::Even,
         })
         .unwrap();
@@ -325,6 +326,7 @@ fn selections_validate_all_endpoints_before_filtering_and_hold_the_preview_revis
         output.select(&PageSelection {
             ranges,
             allow_clipping: false,
+            allow_omissions: false,
             parity: PageParity::Odd,
         })
     };

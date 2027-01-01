@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use eoc_model::{
@@ -88,7 +89,9 @@ fn measured_ink_matches_painted_pixels_in_every_writing_mode_with_rotation_and_c
         BoxWriting::WordArtVerticalRtl,
     ] {
         for (columns, rotation) in [(1, 0), (2, 0), (1, 30 * 60_000)] {
-            let mut body = content("Ag形\nBy式", [200, 200], BoxDesign::default());
+            let mut design = BoxDesign::default();
+            design.properties.paragraph.format.font_size_hundredths_pt = NonZeroU32::new(1200);
+            let mut body = content("Ag形\nBy式", [200, 200], design);
             body.margins = [50 * PX as u64; 4];
             body.writing = writing;
             body.columns = columns;

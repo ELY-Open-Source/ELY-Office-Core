@@ -1,5 +1,6 @@
 """word_cases.py build <folder>: writes every case of tests/word as a DOCX that embeds its fonts, and a list for word_read.ps1.
 word_cases.py freeze <word results>: stores Word's answers (read with -Points) in the case files, with the build.
+With -Pdf as well, horizontal positions come from Word's PDF. Inside a cell Word itself only tells where the cell starts.
 
 The embedded fonts are static instances of the test fonts at their default weight. Needs fontTools."""
 import json
@@ -64,7 +65,7 @@ def build(folder):
         links += f'<Relationship Id="f{number}" Type="{R}/font" Target="fonts/font{number}.odttf"/>'
     rels = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
     names = []
-    for path in sorted(CASES.glob("*.txt")):
+    for path in sorted(CASES.rglob("*.txt")):
         target = folder / f"{path.stem}.docx"
         with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
             for name, body in parts(sections(path)):
@@ -87,14 +88,29 @@ def build(folder):
     print(f"{len(names)} files")
 
 
-def answer(record):
+def printed(path):
+    """Every word of Word's PDF with its left edge, in printing order."""
+    if not path.is_file():
+        return []
+    import pymupdf
+    with pymupdf.open(path) as pdf:
+        return [(word[4], word[0]) for page in pdf for word in page.get_text("words", sort=False)]
+
+
+def answer(record, words):
     """One row per line: page | top | x:text | x:text, from the position of every word start."""
-    rows = []
+    rows, found = [], iter(words)
     for start, end, text, *_ in record["layout"]["paragraphs"]:
+        if text == "\r\x07":
+            continue  # The end of a row, or an empty cell.
         own = [p for p in record["layout"]["points"] if start <= p[0] < end]
         last = None
         for (at, page, x, y), following in zip(own, [p[0] for p in own[1:]] + [end]):
             piece = text[at - start:following - start].rstrip("\r\x07")
+            if words and piece.strip():
+                word, x = next(found, ("", x))
+                if word != piece.strip():
+                    return answer(record, [])
             piece = piece.replace("\x0b", "\\n").replace("\x0c", "\\n").replace("\t", "\\t").replace("\x1f", "\u00ad").replace("\x1e", "\u2011")
             if last != (page, y):
                 rows.append(f"{page} | {y:.2f}")
@@ -104,7 +120,7 @@ def answer(record):
 
 
 def freeze(folder):
-    for path in sorted(CASES.glob("*.txt")):
+    for path in sorted(CASES.rglob("*.txt")):
         source = folder / f"{path.stem}.docx.json"
         if not source.is_file():
             print("no answer:", path.stem)
@@ -114,7 +130,7 @@ def freeze(folder):
             print("not read:", path.stem, record.get("error"))
             continue
         kept = re.split(r"^=== word ", path.read_text("utf8"), flags=re.M)[0].rstrip("\n")
-        rows = "\n".join(answer(record))
+        rows = "\n".join(answer(record, printed(folder / f"{path.stem}.docx.pdf")))
         path.write_bytes(f"{kept}\n=== word {record['build'].split()[-1]}\n{rows}\n".encode())
 
 

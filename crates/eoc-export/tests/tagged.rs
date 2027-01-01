@@ -303,6 +303,7 @@ fn one_paragraph_and_one_table_continue_across_pages_and_a_range_keeps_only_its_
         ranges: std::iter::once(count as u32..=count as u32).collect(),
         parity: PageParity::All,
         allow_clipping: false,
+        allow_omissions: false,
     };
     let last = output.select(&last).unwrap();
     let file = File::open(last.pdf(&mut || false).unwrap());
