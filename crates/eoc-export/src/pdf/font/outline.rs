@@ -176,6 +176,11 @@ pub(super) fn character(
     cluster: &Cluster,
     colors: EmojiColors,
 ) -> Result<Drawn> {
+    let colors = if cluster.synthesis.black {
+        EmojiColors::None
+    } else {
+        colors
+    };
     let mut path = Path {
         scale: [1000.0 / f64::from(face.units_per_em()); 2],
         ..Path::default()

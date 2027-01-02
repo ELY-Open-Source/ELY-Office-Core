@@ -3,6 +3,9 @@ use eoc_model::memory::{Category, MemoryError, Room, claim, collect, recycle};
 use eoc_model::quota::{self, Quota};
 use std::sync::Arc;
 
+pub use density::picture_density;
+
+mod density;
 mod metafile;
 mod raster;
 pub(crate) mod svg;

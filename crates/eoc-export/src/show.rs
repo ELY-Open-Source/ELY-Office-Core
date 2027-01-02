@@ -9,7 +9,7 @@ use eoc_model::{
     CommentTarget, Diagnostic, DiagnosticKind, Impact, Model, ModelError, ObjectId, SlideId,
     SlideRect, SlideSize, Snapshot,
 };
-use eoc_render::{ImagePage, RenderError};
+use eoc_render::{ImagePage, Medium, RenderError};
 use eoc_text::{FontIssue, Fonts, LayoutError, LineBox, TextStyle};
 
 mod bitmap;
@@ -470,17 +470,18 @@ impl<'a> Output<'a> {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
         let resolution = Resolution::dpi(dpi).ok_or(Error::InvalidResolution)?;
-        self.render(index, resolution, background, cancelled)
+        let medium = Medium::PictureFile;
+        self.render(index, resolution, (background, medium), cancelled)
     }
 
     pub(crate) fn render(
         &mut self,
         index: usize,
         resolution: Resolution,
-        background: [u8; 4],
+        ground: ([u8; 4], Medium),
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
-        bitmap::render(self, index, resolution, background, cancelled)
+        bitmap::render(self, index, resolution, ground, cancelled)
     }
 
     /// Drop unselected pages together with the slides only they show.

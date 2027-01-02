@@ -1,4 +1,6 @@
 //! Cells whose paragraphs, tables and pictures are objects of their own.
+use std::collections::BTreeMap;
+
 use super::*;
 use eoc_doc::{OverflowCause, Pagination, UnfinishedCause};
 use eoc_model::{
@@ -511,6 +513,113 @@ fn notes_of_cells_are_numbered_in_reading_order_and_start_beside_their_reference
         let mut cache = Pagination::default();
         cache.through(&snapshot, &mut fonts(), &options(), 1)?;
         assert_eq!(cache.finish(&snapshot, &mut fonts(), &options())?, pages);
+    }
+    Ok(())
+}
+
+/// Lines of a page from top to bottom, with the cells of a row beside each other.
+fn page_lines(page: &OutputPage) -> String {
+    let mut lines = BTreeMap::<i64, Vec<(i64, &str)>>::new();
+    for line in page.lines.iter() {
+        let shown = &line.text[line.line.bytes.clone()];
+        lines
+            .entry(line.baseline)
+            .or_default()
+            .push((line.x, shown));
+    }
+    let lines = lines.into_values().map(|mut line| {
+        line.sort_unstable();
+        line.into_iter().map(|(_, text)| text).collect::<String>()
+    });
+    lines.collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn notes_of_cells_divide_rows_like_in_word() -> Result<()> {
+    // Word 16.0.20625 put the same lines on the same pages.
+    for (rows, paper, header, expected) in [
+        (2, 9, 0, &["A1A|BB|AA|BB2|X|1 N1|2 N2"][..]),
+        (
+            6,
+            5,
+            0,
+            &[
+                "A1A|BB|AA|B|1 N1",
+                "B2|A3A|BB|2 N2|3 N3",
+                "AA|BB4|A5A|4 N4|5 N5",
+                "BB|AA|BB6|X|6 N6",
+            ],
+        ),
+        (
+            6,
+            5,
+            1,
+            &[
+                "AA|BB|AA|BB1|1 N1",
+                "AA|BB|A2A|BB|2 N2",
+                "AA|BB|AA|BB3|3 N3",
+                "AA|BB|A4A|BB|4 N4",
+                "AA|BB|AA|BB5|5 N5",
+                "X",
+            ],
+        ),
+        (
+            7,
+            4,
+            0,
+            &[
+                "A1A|BB|AA|1 N1",
+                "BB2|A3A|2 N2|3 N3",
+                "BB|AA|BB4|4 N4",
+                "A5A|BB|AA|5 N5",
+                "BB6|A7A|6 N6|7 N7",
+                "BB|X",
+            ],
+        ),
+        (
+            5,
+            3,
+            1,
+            &[
+                "AA|BB|AA",
+                "AA|BB|BB1",
+                "1 N1",
+                "AA|BB|A2A",
+                "2 N2",
+                "AA|BB|BB",
+                "AA|BB|AA",
+                "AA|BB|BB3",
+                "3 N3",
+                "AA|BB|A4A",
+                "4 N4",
+                "AA|BB|BB",
+                "X",
+            ],
+        ),
+    ] {
+        let mut model = Model::default();
+        let values = vec!["A\nB"; rows as usize * 2];
+        let mut table = grid(rows, &[1000, 1000], &values)?;
+        let mut layout = table.document_layout().unwrap().clone();
+        layout.header_rows = header;
+        table.set_document_layout(layout)?;
+        let id = model.insert(Object::Table(table))?;
+        model.adopt_cells(id)?;
+        // The files had room for the line above the notes as well.
+        let mut sheet = section(paper, 2000);
+        sheet.page.height += 60;
+        paragraph(&mut model, "X", sheet)?;
+        let mut number = 0;
+        for (row, column) in (header..rows).flat_map(|row| [(row, 0), (row, 1)]) {
+            if (row + column) % 2 == 0 {
+                number += 1;
+                let owner = model.story(at(id, row, column))?[column as usize];
+                cite(&mut model, owner, &format!("N{number}"))?;
+            }
+        }
+        let (_, pages) = printed_pages(model)?;
+        let found: Vec<_> = pages.iter().map(page_lines).collect();
+        assert_eq!(found, expected, "{rows} rows on {paper} lines");
     }
     Ok(())
 }

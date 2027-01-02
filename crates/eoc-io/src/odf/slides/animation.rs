@@ -9,8 +9,8 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
-use super::{ANIM, PRESENTATION, design, objects, text_box};
-use crate::odf::{self, CONTENT, DRAW, STYLES, SVG, units};
+use super::{ANIM, PRESENTATION, anchors::id as key, design, objects, text_box};
+use crate::odf::{self, CONTENT, STYLES, SVG, units};
 use crate::slides::animation::{common, tree};
 use crate::xml::{Edits, escape, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
@@ -63,15 +63,6 @@ pub(crate) fn frames<'a, 'i>(
         .collect())
 }
 
-fn key<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>> {
-    let xml = node.attribute((XML, "id"));
-    let drawing = node.attribute((DRAW, "id"));
-    if xml.zip(drawing).is_some_and(|(a, b)| a != b) {
-        return Err(Error::Unrepresentable);
-    }
-    Ok(xml.or(drawing))
-}
-
 fn paragraphs<'a, 'i>(node: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
     text_box(node).map(design::paragraphs).unwrap_or_default()
 }
@@ -80,16 +71,13 @@ pub(super) fn anchored_paragraphs<'a, 'i>(
     container: Node<'a, 'i>,
 ) -> Result<Option<Vec<Node<'a, 'i>>>> {
     let paragraphs = design::paragraphs(container);
-    if !paragraphs.iter().any(|p| p.has_attribute((XML, "id"))) {
-        return Ok(None);
-    }
     let mut seen = BTreeSet::new();
     for p in &paragraphs {
-        if let Some(id) = p.attribute((XML, "id")) {
+        if let Some(id) = key(*p)? {
             common::check(!id.is_empty() && seen.insert(id))?;
         }
     }
-    Ok(Some(paragraphs))
+    Ok((!seen.is_empty()).then_some(paragraphs))
 }
 
 fn animated(page: Node<'_, '_>) -> bool {

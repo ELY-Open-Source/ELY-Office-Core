@@ -195,16 +195,18 @@ impl Pager<'_> {
         Ok(true)
     }
 
-    /// Reserves the notes line by line, or all at once when the rows cannot be split any further.
+    /// Reserves the notes line by line, as if the text ended there. Returns the first one without
+    /// room. Together they are placed below the whole text and may all go on to the next page.
     pub(super) fn reserve_cell_notes(
         &mut self,
         notes: &[CellNote],
         bottom: i64,
         together: bool,
-    ) -> Result<bool> {
+    ) -> Result<Option<usize>> {
         let settings = self.note_settings();
         let same =
             |a: &CellNote, b: &CellNote| together || a.object == b.object && a.bottom == b.bottom;
+        let mut first = 0;
         for line in notes.chunk_by(same) {
             let mut sorted = Sorted::default();
             for note in line {
@@ -213,14 +215,16 @@ impl Pager<'_> {
             }
             let placed = |notes: &Notes| notes.area.as_ref().map_or(0, Area::placed);
             let (before, expected) = (placed(&self.notes), !sorted.page.is_empty());
-            // Fewer rows can still make room for the first line of the note on this page.
-            if !self.keep_notes(sorted, bottom)?
+            let end = if together { bottom } else { line[0].bottom };
+            // A line goes to the next page rather than only its note.
+            if !self.keep_notes(sorted, end)?
                 || expected && !together && placed(&self.notes) == before
             {
-                return Ok(false);
+                return Ok(Some(first));
             }
+            first += line.len();
         }
-        Ok(true)
+        Ok(None)
     }
 
     pub(super) fn continue_notes(&mut self) -> Result<()> {

@@ -79,7 +79,12 @@ fn formulas(rule: Node<'_, '_>, kind: RuleKind) -> Result<Vec<Slot>> {
             }
         }
         RuleKind::ConditionalFormat => {
-            for node in rule.descendants().skip(1).filter(Node::is_element) {
+            // The look of a rule in an extension stands beside its formulas and holds none.
+            let look = |node: &Node<'_, '_>| {
+                ns == X14 && node.ancestors().any(|n| n.has_tag_name((X14, "dxf")))
+            };
+            let parts = rule.descendants().skip(1).filter(Node::is_element);
+            for node in parts.filter(|node| !look(node)) {
                 if node.has_tag_name((ns, "formula")) && node.parent() == Some(rule) {
                     slots.push(Slot::text(node)?);
                 } else if node.has_tag_name((ns, "cfvo")) {
@@ -228,7 +233,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                     formulas,
                 };
                 if !entry.valid_settings() {
-                    settings = native::preserved(entry.condition_kind(), rule, kind);
+                    settings = native::preserved(entry.condition_kind(), rule, kind, None);
                     entry.settings = settings.clone();
                 }
                 self.result.value.rules.push(entry);

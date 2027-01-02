@@ -199,7 +199,7 @@ pub(super) fn french_declining(asset: &Asset, period: f64) -> f64 {
     if period >= count {
         return 0.0;
     }
-    let mut amount = (cost * rate * raise * share).min(cost - salvage);
+    let mut amount = (cost * (rate * raise * share)).min(cost - salvage);
     let mut left = cost - round(amount);
     for index in 1..=period as u64 {
         if left < salvage {
@@ -207,7 +207,7 @@ pub(super) fn french_declining(asset: &Asset, period: f64) -> f64 {
         }
         let index = index as f64;
         if steady || index < count - 2.0 {
-            amount = left * rate * raise;
+            amount = left * raise * rate;
         } else if index == count - 2.0 {
             amount = left / 2.0;
         }

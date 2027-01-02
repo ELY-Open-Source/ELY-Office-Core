@@ -468,3 +468,61 @@ fn parts_keep_the_sizes_that_they_state_and_the_first_one_sets_the_room_around_s
     );
     assert!(gaps(&first) > gaps(&last));
 }
+
+/// Where Word 16 breaks is measured in 36 files.
+#[test]
+fn a_wide_equation_is_divided_before_operators_and_rather_before_a_relation() {
+    let sum = |letters: &str| {
+        letters
+            .chars()
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join("+")
+    };
+    let whole = |text: &str| {
+        let eq = atom(text);
+        display(&eq, &mut fonts(), &TextStyle::default()).unwrap()
+    };
+    let em = TextStyle::default().size_emu;
+    let text = format!("y={}", sum("abcdefghijkl"));
+    let layout = whole(&text);
+    let wide = layout.width_emu();
+    assert!(layout.divided(wide, wide, em).is_empty());
+    assert!(whole("abcdef").divided(1, 1, em).is_empty());
+
+    // "y" alone is no line of its own, except where the others begin further left than it ends.
+    let lines = layout.divided(wide * 2 / 3, wide / 2, em * 6);
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].width_emu() > wide / 2 && lines[0].width_emu() <= wide * 2 / 3);
+    assert!(lines[1].width_emu() <= wide / 2);
+    assert!(lines[0].width_emu() + lines[1].width_emu() < wide);
+    let lines = layout.divided(wide * 2 / 3, wide, 0);
+    assert_eq!(lines[0].width_emu(), whole("y").width_emu());
+
+    // The relation wins over a sign that would fit behind it.
+    let late = whole(&format!("{}={}", sum("abcdef"), sum("ghijklmn")));
+    let lines = late.divided(late.width_emu() * 2 / 3, late.width_emu(), em);
+    assert_eq!(lines[0].width_emu(), whole(&sum("abcdef")).width_emu());
+
+    // The same in parts of a row, whose paths stay, and nothing of the ink is lost.
+    let row = Equation::Row(vec![atom("ab"), atom("+cd+"), fraction(), atom("+ef")]);
+    let all = display(&row, &mut fonts(), &TextStyle::default()).unwrap();
+    let lines = all.divided(1, 1, em);
+    assert_eq!(lines.len(), 4);
+    let ink = |layout: &MathLayout| {
+        let mut count = 0;
+        let visit = |_: MathPath<'_>| -> std::result::Result<(), ()> {
+            count += 1;
+            Ok(())
+        };
+        layout.try_for_each_path(visit).unwrap();
+        count
+    };
+    assert_eq!(lines.iter().map(ink).sum::<i32>(), ink(&all));
+    assert_eq!(
+        lines[2].bounds(&[2]).unwrap().width_emu,
+        all.bounds(&[2]).unwrap().width_emu
+    );
+    assert_eq!(lines[0].bounds(&[3]).unwrap().width_emu, 0);
+    assert!(lines[2].height_emu() > lines[3].height_emu());
+}

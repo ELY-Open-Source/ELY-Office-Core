@@ -115,12 +115,21 @@ fn label(value: Value, at: CellAddress) -> Result<String> {
     }
 }
 
-fn headers(snapshot: &Snapshot, sheet: &Table, source: CellRange) -> Result<Vec<String>> {
+/// A new report needs a name for each of its fields. One that is refreshed can have got empty columns.
+fn headers(
+    snapshot: &Snapshot,
+    sheet: &Table,
+    source: CellRange,
+    refreshed: bool,
+) -> Result<Vec<String>> {
     let mut seen = HashSet::new();
     (0..source.column_count)
         .map(|column| {
             let at = address(source, 0, column);
-            let name = label(read_value(snapshot, sheet, at)?, at)?;
+            let name = match read_value(snapshot, sheet, at)? {
+                Value::Blank if refreshed => unnamed(column),
+                value => label(value, at)?,
+            };
             if !seen.insert(name.to_lowercase()) {
                 return Err(Error::InvalidHeader(at));
             }
@@ -129,17 +138,23 @@ fn headers(snapshot: &Snapshot, sheet: &Table, source: CellRange) -> Result<Vec<
         .collect()
 }
 
+/// What Excel 16.0.20625 calls a field whose heading is empty when it refreshes a report.
+fn unnamed(column: u32) -> String {
+    format!("Field{}", column + 1)
+}
+
 pub fn fields(snapshot: &Snapshot, source: CellRange) -> Result<Vec<String>> {
-    headers(snapshot, source_table(snapshot, source)?, source)
+    headers(snapshot, source_table(snapshot, source)?, source, false)
 }
 
 pub(super) fn read(
     snapshot: &Snapshot,
     source: CellRange,
+    refreshed: bool,
     stop: &AtomicBool,
 ) -> Result<PivotCache> {
     let sheet = source_table(snapshot, source)?;
-    let names = headers(snapshot, sheet, source)?;
+    let names = headers(snapshot, sheet, source, refreshed)?;
     let rows = records(snapshot, sheet, source) as usize;
     PivotCache::from_fn(names, rows, |row, column| {
         if column == 0 && row.is_multiple_of(1024) {
@@ -147,6 +162,18 @@ pub(super) fn read(
         }
         read_value(snapshot, sheet, address(source, row as u32 + 1, column))
     })
+}
+
+/// The heading of a field is no longer the one of the records.
+pub(super) fn changed(snapshot: &Snapshot, source: CellRange, column: u32) -> Error {
+    let at = address(source, 0, column.min(source.column_count - 1));
+    let sheet = table(snapshot.model(), source.table);
+    let value = sheet.map(|sheet| sheet.value(at.row, at.column));
+    if value == Ok(CellValue::Blank) {
+        Error::InvalidHeader(at)
+    } else {
+        Error::HeaderChanged(at)
+    }
 }
 
 /// A selection shows its items as the records spell them.
@@ -204,7 +231,9 @@ pub(super) fn compare(
                 }
                 Err(error) => return Err(error),
             };
-            let same = if row == 0 {
+            let same = if row == 0 && current == Value::Blank {
+                unnamed(column) == cache.fields()[column as usize]
+            } else if row == 0 {
                 label(current, at).is_ok_and(|name| name == cache.fields()[column as usize])
             } else {
                 let record = cache.record(row as usize - 1);

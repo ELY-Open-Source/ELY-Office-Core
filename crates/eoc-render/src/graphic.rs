@@ -6,8 +6,8 @@ use crate::{
 };
 use eoc_model::memory::{self, Category};
 use eoc_model::{
-    Drawing, DrawingStyle, Effects, Fill, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect,
-    Snapshot,
+    Drawing, DrawingStyle, Effects, Fill, LineJoin, Model, Object, ObjectId, ResolvedBox, Shape,
+    SlideRect, Snapshot,
 };
 use eoc_text::Fonts;
 use sha2::{Digest, Sha256};
@@ -28,19 +28,23 @@ pub use hit::{SlideHit, SlideHitMap, SlideRegion};
 pub use paths::gradient_color;
 pub use pattern::pattern_color;
 mod picture;
+mod picture_fill;
+mod scaling;
 use crate::display::Part;
 use part::Choice;
+pub use picture_fill::FillPicture;
+pub use scaling::Medium;
 mod effects;
 mod shadow;
 pub use shadow::CastShadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
-pub use text::{ColorGlyph, color_glyph};
 pub use text::{
-    GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
+    AsianText, GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
     layout_slide_text, styled_ranges, text_rules, text_style,
 };
+pub use text::{ColorGlyph, color_glyph};
 
 type Result<T> = std::result::Result<T, RenderError>;
 const PAINT_BATCH: usize = 256;
@@ -259,7 +263,7 @@ pub fn slide_pictures(snapshot: &Snapshot, fonts: &mut Fonts, id: ObjectId) -> R
     let effects = effects.unwrap_or_default();
     let group = matches!(drawing(model, id)?.shape, Shape::Group(_));
     let viewport = Viewport::new(1, 1, 2., 1.)?;
-    let mut builder = Builder::new(snapshot, fonts, viewport);
+    let mut builder = Builder::new(snapshot, fonts, viewport, Medium::Paper);
     builder.kept = if group && effects.soft_edge_emu == 0 {
         Kept::Below
     } else if group {
@@ -320,6 +324,7 @@ pub(crate) struct Builder<'a> {
     remaining: usize,
     notices: Vec<(ObjectId, ImageNotice)>,
     kept: Kept,
+    medium: Medium,
 }
 
 fn bounds(drawing: &Drawing) -> Result<Rect> {
@@ -466,7 +471,12 @@ fn grown(rect: Rect, by: f64) -> Rect {
 }
 
 impl<'a> Builder<'a> {
-    pub(crate) fn new(snapshot: &'a Snapshot, fonts: &'a mut Fonts, viewport: Viewport) -> Self {
+    pub(crate) fn new(
+        snapshot: &'a Snapshot,
+        fonts: &'a mut Fonts,
+        viewport: Viewport,
+        medium: Medium,
+    ) -> Self {
         Self {
             snapshot,
             model: snapshot.model(),
@@ -477,6 +487,7 @@ impl<'a> Builder<'a> {
             remaining: MAX_PIXEL_BYTES,
             notices: Vec::new(),
             kept: Kept::Whole,
+            medium,
         }
     }
 
@@ -581,6 +592,23 @@ impl<'a> Builder<'a> {
             return self.layer(id, angle, rgba, choice, 0, None);
         }
         self.layer(id, angle, rgba, choice, 0, parent)
+    }
+
+    /// The scale that gives an upright picture, or a shape that holds one, the pixels between its
+    /// rounded edges, as Office places it.
+    fn whole(&self, id: ObjectId, bounds: Rect) -> Result<[f64; 2]> {
+        let place = self.model.slide_geometry(id)?.bounds;
+        let sides = [
+            (place.left_emu, place.width_emu, bounds.right - bounds.left),
+            (place.top_emu, place.height_emu, bounds.bottom - bounds.top),
+        ];
+        Ok(sides.map(|(start, size, length)| {
+            let start = start as f64;
+            let covered =
+                ((start + size as f64) * self.scale).round() - (start * self.scale).round();
+            // A little less, so that rounding up gives this number again.
+            (covered.max(1.) - 1e-6) / length
+        }))
     }
 
     fn layer(
@@ -782,11 +810,12 @@ impl<'a> Builder<'a> {
                 }
             }
             if let Some(stroke) = style.stroke.filter(|_| !edge) {
-                // Mitred path joins reach up to four half widths.
-                let joins = if matches!(shape, Shape::Path(_)) || form.is_some() {
-                    4.
-                } else {
-                    1.
+                // The points of a path reach out as far as their limit lets them.
+                let joins = match style.join {
+                    LineJoin::Miter(limit) if matches!(shape, Shape::Path(_)) || form.is_some() => {
+                        (f64::from(limit) / 100_000.).max(1.)
+                    }
+                    _ => 1.,
                 };
                 area = grown(area, stroke.width_emu as f64 / 2. * joins);
             }
@@ -804,7 +833,20 @@ impl<'a> Builder<'a> {
             }
             area.validate()?;
         }
-        let surface = Surface::new(bounds, area, [self.scale; 2], &mut self.remaining)?;
+        // A document alone has drawings outside slides, apart from worksheets with their own painter.
+        let medium = match self.medium {
+            Medium::Window if !slide => Medium::DocumentWindow,
+            medium => medium,
+        };
+        let upright = axes[0][1] == 0. && axes[1][0] == 0.;
+        let holds_picture = matches!(style.fill, Some(Fill::Picture(_)))
+            || medium != Medium::Paper && matches!(shape, Shape::Picture(_));
+        let scale = if slide && upright && holds_picture {
+            self.whole(id, bounds)?
+        } else {
+            [self.scale; 2]
+        };
+        let surface = Surface::new(bounds, area, scale, &mut self.remaining)?;
         let (width, height) = surface.body();
         let mut canvas = surface.canvas()?;
         let mut casting = None;
@@ -820,11 +862,12 @@ impl<'a> Builder<'a> {
             (surface.area.bottom - surface.area.top) / f64::from(surface.height),
         ];
         let unit = paths::Scale::new(width, height, bounds).at(surface.origin());
-        let on_slide = if slide && matches!(style.fill, Some(Fill::Pattern { .. })) {
-            Some(self.model.slide_transform(id)?.enlarged(zoom))
-        } else {
-            None
-        };
+        let on_slide =
+            if slide && matches!(style.fill, Some(Fill::Pattern { .. } | Fill::Picture(_))) {
+                Some(self.model.slide_transform(id)?.enlarged(zoom))
+            } else {
+                None
+            };
         let [r, g, b, _] = rgba;
         let base = [r, g, b, 255];
         if let Some(form) = form.as_ref().filter(|_| part.paints_body()) {
@@ -832,13 +875,21 @@ impl<'a> Builder<'a> {
                 let shape = Shape::Path(piece.path.clone());
                 let fill = style.fill.as_ref().and_then(|fill| piece.shade.apply(fill));
                 if fill.is_some() {
-                    paths::fill(&mut canvas, &shape, fill.as_ref(), unit, base, on_slide)?;
+                    paths::fill(
+                        &mut canvas,
+                        &shape,
+                        fill.as_ref(),
+                        unit,
+                        base,
+                        on_slide,
+                        (self.fonts, medium),
+                    )?;
                 }
                 if let Some(stroke) = style.stroke
                     && piece.stroked
                     && effects.inner_shadow.is_none()
                 {
-                    paths::outline(&mut canvas, &shape, unit, stroke)?;
+                    paths::outline(&mut canvas, &shape, unit, stroke, style.join)?;
                 }
             }
         } else if part.paints_body()
@@ -855,6 +906,7 @@ impl<'a> Builder<'a> {
                 unit,
                 base,
                 on_slide,
+                (self.fonts, medium),
             )?;
         }
         match shape {
@@ -876,14 +928,14 @@ impl<'a> Builder<'a> {
             Shape::Picture(picture) => {
                 let page = page.unwrap_or(0);
                 let notice = if surface.pads == [0; 4] {
-                    picture::draw(&mut canvas, picture, page, self.fonts)?
+                    picture::draw(&mut canvas, picture, page, self.fonts, medium)?
                 } else {
                     let _room = memory::reserve(
                         Category::Scratch,
                         u64::from(width) * u64::from(height) * 4,
                     )?;
                     let mut body = Pixmap::new(width, height).ok_or(RenderError::ResourceLimit)?;
-                    let notice = picture::draw(&mut body, picture, page, self.fonts)?;
+                    let notice = picture::draw(&mut body, picture, page, self.fonts, medium)?;
                     let [left, top, ..] = surface.pads;
                     stamp(&mut canvas, &body, [left, top], false);
                     notice
@@ -929,20 +981,27 @@ impl<'a> Builder<'a> {
                     .ok_or(RenderError::InvalidGeometry)?
                     .draw(&mut canvas, unit, base)?
             }
-            Shape::Rectangle | Shape::Ellipse | Shape::Path(_) => paths::fill(
+            Shape::Rectangle | Shape::Ellipse | Shape::Path(_) | Shape::StoryBox(_) => paths::fill(
                 &mut canvas,
                 shape,
                 style.fill.as_ref(),
                 unit,
                 base,
                 on_slide,
+                (self.fonts, medium),
             )?,
         }
         if let Some(inner) = effects.inner_shadow.filter(|_| source.is_none() && !edge) {
             effects::shade(&mut canvas, inner, steps)?;
             if let (Some(form), Some(stroke)) = (&form, style.stroke) {
                 for piece in form.parts.iter().filter(|piece| piece.stroked) {
-                    paths::outline(&mut canvas, &Shape::Path(piece.path.clone()), unit, stroke)?;
+                    paths::outline(
+                        &mut canvas,
+                        &Shape::Path(piece.path.clone()),
+                        unit,
+                        stroke,
+                        style.join,
+                    )?;
                 }
             }
         }
@@ -951,7 +1010,7 @@ impl<'a> Builder<'a> {
             && form.is_none()
             && let Some(stroke) = style.stroke
         {
-            paths::outline(&mut canvas, shape, unit, stroke)?;
+            paths::outline(&mut canvas, shape, unit, stroke, style.join)?;
         }
         if let Some(clip) = &style.clip {
             paths::clip(&mut canvas, clip, unit)?;

@@ -5,7 +5,7 @@ mod split;
 mod story;
 mod turned;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ use super::{
     body::Body,
     columns::Resume,
     emu,
+    notes::CellNote,
     runs::{Content, Measured},
     spacing::Previous,
     unread::{LINE, Room},
@@ -40,6 +41,8 @@ struct CellLine {
     before: i64,
     /// Left and right.
     indent: [i64; 2],
+    /// Its note has no room on this page, so the cell stops above it.
+    held: bool,
 }
 
 #[derive(Clone)]
@@ -143,6 +146,43 @@ impl Grid {
 
     fn complete(&self) -> bool {
         self.first == self.rows.len()
+    }
+
+    fn lines(&mut self, change: &mut impl FnMut(&mut CellLine, bool)) {
+        for cell in self.rows[self.first..]
+            .iter_mut()
+            .flat_map(|row| &mut row.cells)
+        {
+            for (index, item) in cell.items.iter_mut().enumerate() {
+                match item {
+                    Item::Line(line) => change(line, index == 0),
+                    Item::Nested { grid, .. } => grid.lines(change),
+                    Item::Unread(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Stops a cell above the line with this note. Tells how high the line is when its cell begins with
+    /// it, and nothing when no line has it, as in a turned cell.
+    fn hold(&mut self, note: &CellNote) -> Option<Option<i64>> {
+        let mut front = None;
+        self.lines(&mut |line, first| {
+            let content = &line.text.content;
+            let shown = &line.measured.line.bytes;
+            let mut marks = content.note_marks.iter();
+            if content.object == note.object
+                && marks.any(|m| m.index == note.index && shown.contains(&m.display.start))
+            {
+                line.held = true;
+                front = Some(first.then(|| line.before + line.measured.line.thickness));
+            }
+        });
+        front
+    }
+
+    fn release(&mut self) {
+        self.lines(&mut |line, _| line.held = false);
     }
 
     fn noted(&self) -> bool {
@@ -318,8 +358,8 @@ impl<'m> Pager<'m> {
         if noted && floating.is_some() {
             return Err(PaginationError::Unsupported(id));
         }
-        // Less room than the page has, the room before that, and whether notes may be carried over.
-        let (mut cut, mut wider, mut forced) = (None, None, false);
+        // Less room than the page has, the end of the last line held, and whether notes may go on.
+        let (mut cut, mut reach, mut forced) = (None, None, false);
         let full = emu(self.layout.body_y.end - self.layout.body_y.start);
         while !grid.complete() {
             if self.pages.len() > through {
@@ -370,11 +410,17 @@ impl<'m> Pager<'m> {
             };
             let room = (end - top).min(cut.unwrap_or(i64::MAX));
             let Some(plan) = grid.plan(room, full, self.options.show_full_content)? else {
-                if cut.take().is_some() && self.y == body.start && !forced {
-                    (cut, forced) = (wider, true);
+                if self.y == body.start && !forced && (reach.is_some() || cut.is_some()) {
+                    grid.release();
+                    (cut, forced) = (reach.take(), true);
                     continue;
                 }
-                forced = false;
+                grid.release();
+                // A row that cannot be divided stands there whole, with what is left for its notes.
+                if forced && cut.take().is_some() && self.y == body.start {
+                    continue;
+                }
+                (cut, reach, forced) = (None, None, false);
                 if room >= full
                     || placed.is_some()
                         && self.pictures.is_empty()
@@ -412,9 +458,12 @@ impl<'m> Pager<'m> {
                     continue;
                 }
             }
-            let drawn = self.page().lines.len();
             let saved = noted.then(|| (self.save_position(), grid.clone()));
             let before = grid.remaining;
+            // What stands above the first line of the rows.
+            let cells = grid.rows[grid.first].cells.iter();
+            let margin = cells.map(|cell| cell.before).max().unwrap_or(0);
+            let above = margin + if plan.repeat { grid.header_height } else { 0 };
             let start = fixed.then(|| self.fixed_start());
             let place = draw::Position {
                 x: left,
@@ -427,27 +476,49 @@ impl<'m> Pager<'m> {
             if let Some(start) = start {
                 self.fixed_end(start)?;
             }
+            let mut waits = false;
             if let Some((position, undrawn)) = saved {
                 let notes = std::mem::take(&mut self.cell_notes);
-                if !self.reserve_cell_notes(&notes, bottom, forced)? {
-                    // Give up the lowest lines, so that the text ends where the ones above end.
-                    let lines = self.page().lines[drawn..].iter();
-                    let ends: BTreeSet<_> = lines.map(|line| line.bounds().bottom).collect();
-                    let mut ends = ends.into_iter().rev();
-                    let lowest = ends.next().ok_or(PaginationError::InvalidGeometry)?;
+                let placed = self.notes.reserved() > 0;
+                if let Some(index) = self.reserve_cell_notes(&notes, bottom, forced)? {
                     self.restore_position(&position);
                     grid = undrawn;
-                    wider = Some(room);
-                    cut = Some(ends.next().unwrap_or(lowest - 1) - top);
+                    let end = notes[index].bottom - top;
+                    // Word keeps the lines at the top of a page whether their notes have room or not.
+                    let fresh = !placed && self.y == body.start;
+                    match grid.hold(&notes[index]) {
+                        Some(line) if !(fresh && line.is_some_and(|h| end - h <= above)) => {
+                            reach = Some(end);
+                        }
+                        _ => {
+                            grid.release();
+                            (cut, forced) = (Some(end), true);
+                        }
+                    }
                     continue;
                 }
-                (cut, forced) = (None, false);
+                let limit = self.vertical().end;
+                if bottom > limit && !forced {
+                    self.restore_position(&position);
+                    grid = undrawn;
+                    let late = notes.iter().rfind(|note| note.bottom > limit);
+                    if let Some(note) = late.filter(|note| grid.hold(note).is_some()) {
+                        reach = Some(note.bottom - top);
+                    } else {
+                        cut = Some(limit - top);
+                    }
+                    continue;
+                }
+                grid.release();
+                waits = reach.is_some();
+                (cut, reach, forced) = (None, None, false);
             }
             if floating.is_none() || continued {
                 self.y = bottom;
             }
             if !grid.complete() {
-                if grid.remaining >= before && room >= full {
+                // A line that waits for the next page is as high as the ones beside it may have been.
+                if grid.remaining >= before && room >= full && !waits {
                     return Err(PaginationError::Overflow(id));
                 }
                 self.next_column()?;

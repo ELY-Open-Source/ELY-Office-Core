@@ -32,6 +32,16 @@ impl Row {
             .unwrap_or(1)
             .min(self.height)
     }
+
+    /// Whether a line in it has to wait for the next page.
+    fn held(&self) -> bool {
+        let mut items = self.cells.iter().flat_map(|cell| &cell.items);
+        items.any(|item| match item {
+            Item::Line(line) => line.held,
+            Item::Nested { grid, .. } => grid.rows[grid.first..].iter().any(Row::held),
+            Item::Unread(_) => false,
+        })
+    }
 }
 
 impl CellBox {
@@ -44,6 +54,7 @@ impl CellBox {
         let mut height = self.before;
         for item in &self.items {
             let next = match item {
+                Item::Line(line) if line.held => return Ok((height, false)),
                 Item::Line(line) => line.before + line.measured.line.thickness,
                 Item::Unread(place) => place.height,
                 Item::Nested { before, grid, .. } => {
@@ -96,6 +107,21 @@ impl Grid {
             whole &= all && cell.end == index + 1;
         }
         Ok((height.max(1) + if whole { closing } else { 0 }, whole))
+    }
+
+    /// The height of a row above its held lines, beside which the other cells go on. Nothing when no
+    /// cell shows a line there, since a margin alone is no reason to begin a row.
+    fn held_row(&self, index: usize, room: i64, full: i64, expand: bool) -> Result<Option<i64>> {
+        let row = &self.rows[index];
+        if room <= 0 || row.keep || row.exact {
+            return Ok(None);
+        }
+        let mut shown = false;
+        for cell in &row.cells {
+            shown |= cell.fitted(room, 0, (full, expand))?.0 > cell.before;
+        }
+        let height = self.break_row(index, room, full, expand)?.0;
+        Ok(shown.then_some(height))
     }
 
     pub(super) fn capacity(&self, row: usize, full: i64) -> i64 {
@@ -170,6 +196,19 @@ impl Grid {
             };
             let space = room - height - below(index);
             if space <= 0 {
+                break;
+            }
+            if row.held() {
+                let space = room - height - self.closing_line(index);
+                let full = self.capacity(index, full);
+                if let Some(part) = self.held_row(index, space, full, expand)? {
+                    bands.push(Band {
+                        height: part,
+                        complete: false,
+                        clipped: None,
+                    });
+                    height += part;
+                }
                 break;
             }
             if index >= joined {

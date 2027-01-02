@@ -168,6 +168,17 @@ fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()
     Ok(())
 }
 
+/// The series and the setting that a refusal names.
+fn named(result: Result<String>) -> (Option<u32>, ChartDetail) {
+    match result {
+        Err(Error::Model(ModelError::FormatLoss {
+            loss: eoc_model::FormatLoss::Chart(detail),
+            place,
+        })) => (place.series, detail),
+        other => panic!("{other:?} names no setting"),
+    }
+}
+
 #[test]
 fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<()> {
     let (model, sheet) = sample()?;
@@ -183,7 +194,7 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
         let mut line = item(sheet, ChartKind::Line);
         line.name = "L".into();
         line.secondary = true;
-        line.values = region(sheet, 1..4, 2..3);
+        line.values = Some(region(sheet, 1..4, 2..3));
         line.categories = Some(region(sheet, 1..4, 3..4));
         line.trendline = Some(trend);
         let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Column), line]);
@@ -205,8 +216,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
                 )
             {
                 assert_eq!(
-                    serialize(&model, sheet, &chart, version),
-                    Err(Error::Unrepresentable)
+                    named(serialize(&model, sheet, &chart, version)),
+                    (Some(1), ChartDetail::Trendline)
                 );
             } else {
                 let xml = five_rounds(&model, sheet, &chart, version)?;
@@ -218,8 +229,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
     let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Area)]);
     chart.series[0].labels.series = true;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_2),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_2)),
+        (Some(0), ChartDetail::SeriesInLabels)
     );
     Ok(())
 }
@@ -253,7 +264,7 @@ fn cell_names_and_numeric_cache_follow_snapshot_edits_and_undo() -> Result<()> {
         column: 1,
     });
     let mut second = item(sheet, ChartKind::Scatter);
-    second.values = region(sheet, 1..4, 2..3);
+    second.values = Some(region(sheet, 1..4, 2..3));
     second.name = "C".into();
     let chart = Chart::new(String::new(), vec![first, second]);
     let id = model.insert(Object::Chart(chart))?;
@@ -395,7 +406,7 @@ fn local_source_resolves_addresses_style_cascade_and_reused_domains() -> Result<
     let first = &chart.series[0];
     assert_eq!(first.kind, ChartKind::Scatter);
     assert_eq!(first.name, "C");
-    assert_eq!(first.values, region(sheet, 1..4, 1..2));
+    assert_eq!(first.values, Some(region(sheet, 1..4, 1..2)));
     assert_eq!(first.categories, Some(region(sheet, 1..4, 0..1)));
     assert_eq!(
         first.name_cell,
@@ -491,19 +502,19 @@ fn conflicting_plot_directions_and_categories_fail_before_serialization() -> Res
         vec![item(sheet, ChartKind::Column), item(sheet, ChartKind::Bar)],
     );
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(0), ChartDetail::MixedBars)
     );
     chart.series[1].kind = ChartKind::Line;
     chart.series[1].categories = None;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].categories = Some(region(sheet, 1..4, 3..4));
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].secondary = true;
     five_rounds(&model, sheet, &chart, V1_4)?;

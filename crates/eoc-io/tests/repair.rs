@@ -156,7 +156,7 @@ fn reconstruct_root_for_each_app_and_conformance_without_touching_parts() -> Res
 #[test]
 fn append_to_existing_relationships_preserves_xml_binary_and_comment() -> Result<()> {
     let mut files = blank(Docx(Strict))?;
-    let kept = r#"<q:Relationship Id='rId1' Type='urn:2' Target='/p.bin'/>"#;
+    let kept = r#"<q:Relationship Id='rId1' Type='urn:x:2' Target='/p.bin'/>"#;
     let root = format!(r#"<q:Relationships xmlns:q="{RELS}">{kept}</q:Relationships>"#);
     files.insert(ROOT.into(), root.into_bytes());
     files.insert("p.bin".into(), vec![0, 0xfe, 0xff]);

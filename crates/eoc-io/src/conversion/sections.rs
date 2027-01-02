@@ -341,6 +341,15 @@ pub(super) fn styles(
         fields(&mut part, version);
         text.runs = part.odd.unwrap_or_default();
     }
+    matched(texts, model, differences)
+}
+
+/// Those of the texts that the model still has, and a name for each that loses its formats.
+pub(super) fn matched(
+    mut texts: Vec<RunningText>,
+    model: &Model,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Vec<RunningText>> {
     if texts.is_empty() {
         return Ok(texts);
     }
@@ -359,10 +368,11 @@ pub(super) fn styles(
                     .iter()
                     .filter(|text| text.footer == footer && text.runs == *runs);
                 let first = same.next();
-                if first.is_none_or(|first| same.any(|other| other.styles != first.styles)) {
+                if first.is_none_or(|first| same.any(|other| other.lines != first.lines)) {
                     lost = true;
                     unclear.push((footer, runs.clone()));
                 }
+                lost |= first.is_some_and(|first| first.lost);
             }
         }
         if lost {

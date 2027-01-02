@@ -685,6 +685,7 @@ impl<'m> Pager<'m> {
                 measured: Arc::new(line),
                 before: 0,
                 indent: [0; 2],
+                held: false,
             }));
         }
         for (_, child) in nested {

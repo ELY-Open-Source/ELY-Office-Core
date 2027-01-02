@@ -1,6 +1,7 @@
 use eoc::doc::{ReviewView, review_text};
 use eoc::model::{
-    Comment, CommentReply, CommentTarget, EditTarget, Format, Model, ModelError, Object,
+    Comment, CommentReply, CommentTarget, EditTarget, Format, FormatLoss, Model, ModelError,
+    Object,
     ReviewDecision::{Accept, Reject},
     RevisionKind,
 };
@@ -182,13 +183,15 @@ fn replies_and_resolution_stay_attached_after_conversion_and_cannot_be_dropped_s
             assert_eq!(tx.reply_to_comment(id, reply(Some(0), 2))?, 1);
             assert_eq!(tx.reply_to_comment(id, reply(None, 3))?, 2);
             tx.set_comment_resolved(id, true)
-        })?;
+        });
+        if ![STRICT, TRANSITIONAL, EXTENDED].contains(&format) {
+            assert_eq!(revised.err(), Some(FormatLoss::Reply.into()));
+            assert_eq!(doc.snapshot()?.version(), original.version());
+            continue;
+        }
+        let revised = revised?;
         let id = revised.model().comments().next().unwrap().0;
         let thread = revised.model().comment_thread(id)?;
-        if ![STRICT, TRANSITIONAL, EXTENDED].contains(&format) {
-            assert_eq!(file.encode(&revised).err(), Some(Error::Unrepresentable));
-            assert_eq!(doc.snapshot()?.version(), revised.version());
-        }
         let target = if format == EXTENDED {
             TRANSITIONAL
         } else {

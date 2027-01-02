@@ -16,6 +16,16 @@ pub(super) fn settle(
     materialized: Option<Snapshot>,
     target: FileFormat,
 ) -> Result<Option<Snapshot>> {
+    let frames = materialized.as_ref().unwrap_or(source).model().boxes();
+    // The source names each of them as lost.
+    let materialized = if frames.is_empty() {
+        materialized
+    } else {
+        let base = materialized.as_ref().unwrap_or(source);
+        let bare = base
+            .preview_edit(|tx| (frames.into_iter()).try_for_each(|id| tx.remove(id).map(|_| ())))?;
+        Some(bare)
+    };
     let base = materialized.as_ref().unwrap_or(source);
     let model = base.model();
     let styled: Vec<_> = model

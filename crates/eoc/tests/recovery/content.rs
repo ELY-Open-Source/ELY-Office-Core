@@ -197,6 +197,55 @@ fn protected_documents_leave_no_plaintext_and_stay_protected() -> Result {
 }
 
 #[test]
+fn a_protection_returns_with_its_key_and_the_key_itself_is_not_stored() -> Result {
+    const KEY: &str = "Test-only 1";
+    let folder = Folder::new();
+    let store = folder.store();
+    let mut session = Session::default();
+    let id = session.create(FileFormat::Xlsx(Conformance::Transitional))?;
+    let log = start(&session, id, &store)?;
+    set_text(&session, id, "before")?;
+    point(&session, &log)?;
+    let key = eoc::Credential::new(KEY.as_bytes().to_vec());
+    let protect = |session: &Session<'_>, id, protect| -> Result<Snapshot> {
+        let document = session.document(id)?;
+        let now = document.snapshot()?;
+        let sheet = eoc::Protected::Sheet(now.model().order()[0]);
+        let input = session.input(id).ok();
+        Ok(document.edit(now.version(), |tx| {
+            eoc::protect(tx, input, sheet, protect, Some(&key), &|| false).unwrap();
+            Ok(())
+        })?)
+    };
+    protect(&session, id, true)?;
+    point(&session, &log)?;
+    let branch = log.branch();
+    for path in files(&folder.0) {
+        let bytes = fs::read(&path).unwrap();
+        let found = bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes());
+        assert!(!found, "{}", path.display());
+    }
+
+    let mut session = Session::default();
+    let id = inspect(&store, branch)?
+        .restore(&mut session, None)?
+        .document;
+    assert!(set_text(&session, id, "x").is_err());
+    // What the history holds is in the copy, where no compression hides it.
+    let copy = session.encode(&session.document(id)?.snapshot()?, SaveTarget::NewFile)?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&copy[..])).unwrap();
+    for index in 0..archive.len() {
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut archive.by_index(index).unwrap(), &mut data).unwrap();
+        assert!(!data.windows(KEY.len()).any(|w| w == KEY.as_bytes()));
+    }
+    protect(&session, id, false)?;
+    set_text(&session, id, "after")?;
+    assert_eq!(text(&session, id)?, "after");
+    Ok(())
+}
+
+#[test]
 fn manual_workbooks_keep_results_formulas_stale_marks_and_settings() -> Result {
     for format in [
         FileFormat::Xlsx(Conformance::Transitional),
@@ -544,5 +593,85 @@ fn the_cursor_returns_and_the_missing_history_is_reported() -> Result {
     let mut view = session.attach_view(restored.document, layout)?;
     session.restore_cursor(&mut view, &restored)?;
     assert_eq!(session.selected_text(&view)?, ["中文"]);
+    Ok(())
+}
+
+/// A file written before table cells held paragraphs of their own opens with all its text and looks.
+#[test]
+fn a_store_from_before_cells_held_paragraphs_gives_back_every_cell() -> Result {
+    use eoc::model::{Alignment, Cell, CellLayout, Format, Table, TableLayout};
+    let folder = Folder::new();
+    let points = folder.0.join("points");
+    let lines = include_str!("plain_cells.txt").lines();
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let (path, hex) = line.split_once(' ').unwrap_or((line, ""));
+        let bytes: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect();
+        let path = points.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    let store = folder.store();
+    let listed = store.branches().unwrap();
+    assert_eq!(listed.len(), 1);
+    let branch = listed[0].id;
+    for (older, last) in [(false, "edited twice"), (true, "edited")] {
+        let mut recovery = inspect(&store, branch)?;
+        if older {
+            recovery.fall_back(&AFTER_HOST_LOSS)?;
+        }
+        let mut session = Session::default();
+        let restored = recovery.restore(&mut session, None)?;
+        let snapshot = session.document(restored.document)?.snapshot()?;
+        let model = snapshot.model();
+        let &[above, table] = model.order() else {
+            panic!("{:?}", model.order());
+        };
+        assert_eq!(model.object(above)?, &Object::Paragraph("above".into()));
+        let cell = |text: &str| Cell {
+            text: text.into(),
+            ..Cell::default()
+        };
+        let mut inner = Table::new(1, 1).unwrap();
+        inner.set(0, 0, cell("inner")).unwrap();
+        let mut expected = Table::new(2, 2).unwrap();
+        for ((row, column), text) in [
+            ((0, 0), "first\nsecond"),
+            ((0, 1), "beside"),
+            ((1, 1), last),
+        ] {
+            expected.set(row, column, cell(text)).unwrap();
+        }
+        let first = CellLayout {
+            horizontal: Some(Alignment::Center),
+            format: Format {
+                bold: Some(true),
+                ..Format::default()
+            },
+            fill: Some([1, 2, 3]),
+            ..CellLayout::default()
+        };
+        let nested = CellLayout {
+            nested: vec![(0, inner)],
+            ..CellLayout::default()
+        };
+        expected
+            .set_document_layout(TableLayout {
+                widths: vec![2000, 3000],
+                header_rows: 1,
+                cells: [((0, 0), first), ((1, 0), nested)].into(),
+                ..TableLayout::default()
+            })
+            .unwrap();
+        assert_eq!(model.plain_table(table)?, expected);
+        assert!(matches!(model.object(table)?, Object::Table(table) if table.has_stories()));
+        let copy = session.encode(&snapshot, SaveTarget::NewFile)?;
+        let reopened = session.open_bytes(&copy)?;
+        let again = session.document(reopened)?.snapshot()?;
+        let table = again.model().order()[1];
+        assert_eq!(again.model().plain_table(table)?, expected);
+    }
     Ok(())
 }

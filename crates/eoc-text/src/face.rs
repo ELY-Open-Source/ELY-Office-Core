@@ -86,6 +86,23 @@ pub struct FaceInfo {
     /// Ascent and descent of a line in Word, in hundredths of font units.
     word_line: [i32; 2],
     east_asian: bool,
+    /// Whether the font kerns by its GPOS table, not only by an old kern table.
+    pub(crate) kerns: bool,
+    /// Whether the font says that its instructions change the widths of letters, and not from which size on
+    /// they no longer do. Excel and PowerPoint draw the missing bold of such fonts narrower.
+    pub(crate) uneven: bool,
+}
+
+/// The widths of letters in a drawn bold of an uneven font: 1/1.02 of the plain ones. Excel and PowerPoint
+/// 16.0.20625, 37 of 213 fonts, all with one of two bits in their head table and without an LTSH table.
+pub(crate) const UNEVEN_BOLD: [i64; 2] = [50, 51];
+
+fn uneven(face: &Face<'_>) -> bool {
+    const SIZE_OR_WIDTH_CHANGES: u16 = 1 << 2 | 1 << 4;
+    let table = |tag| face.raw_face().table(Tag::from_bytes(tag));
+    let flags = table(b"head").and_then(|head| head.get(16..18));
+    flags.is_some_and(|flags| u16::from_be_bytes([flags[0], flags[1]]) & SIZE_OR_WIDTH_CHANGES != 0)
+        && table(b"LTSH").is_none()
 }
 
 impl FaceInfo {
@@ -98,9 +115,10 @@ impl FaceInfo {
 }
 
 /// Ascent and descent of a line in Word for an East Asian font, in hundredths of font units.
-/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt.
+/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt. Word adds 30 percent, each half in whole
+/// units. That shows in fonts of 256 units such as SimSun: a line is 1.297 times their size and not 1.3.
 fn east_asian_line(above: i32, below: i32) -> [i32; 2] {
-    let half = 15 * (above + below);
+    let half = (15 * (above + below) + 50) / 100 * 100;
     [100 * above + half, 100 * below + half]
 }
 
@@ -338,6 +356,11 @@ impl FaceInfo {
                 [above, below, size, rise, low_size, fall, units]
             },
             east_asian: east_asian(face),
+            uneven: uneven(face),
+            kerns: face.tables().gpos.is_some_and(|table| {
+                let kern = ttf_parser::Tag::from_bytes(b"kern");
+                table.features.find(kern).is_some()
+            }),
         })
     }
 
@@ -432,6 +455,7 @@ impl FaceInfo {
         Synthesis {
             bold: requested.weight >= BOLD && weight < f32::from(BOLD),
             italic: requested.italic && self.slope(true).value == 0.0,
+            black: false,
         }
     }
 

@@ -11,7 +11,7 @@ impl Layout<'_, '_> {
     ) -> Result<()> {
         let mut owner = None;
         let mut changed = BTreeSet::new();
-        for id in after.walk() {
+        for id in after.walk_text() {
             let Some((paragraph, byte)) = after.picture_anchor(id)? else {
                 if !inline.contains(&id) {
                     owner = Some(id);

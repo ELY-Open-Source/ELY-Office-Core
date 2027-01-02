@@ -27,9 +27,13 @@ pub(crate) struct Item {
     pub sideways: bool,
 }
 
-/// A character that is shown as a colourful picture, by itself or through the signs behind it.
+/// The mark that encloses a digit in a key.
+pub(crate) const KEY: char = '\u{20e3}';
+
+/// A character that is shown as a colourful picture, by itself or through the signs behind it. As in Office
+/// a digit needs U+FE0F to become a key, and U+FE0E leaves every sign a letter.
 pub(crate) fn emoji(cluster: &str) -> bool {
-    !cluster.is_ascii() && EMOJI.is_match(cluster)
+    !cluster.is_ascii() && !cluster.contains('\u{fe0e}') && EMOJI.is_match(cluster)
 }
 
 /// Signs for which Office has fonts of their own, as ISO 15924 names them: emoji, other signs that
@@ -293,9 +297,8 @@ impl<'a> Analysis<'a> {
     }
 }
 
-static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A(?:\p{Emoji_Presentation}|\p{Emoji}\u{fe0f}|[#*0-9]\u{20e3})").unwrap()
-});
+static EMOJI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A(?:\p{Emoji_Presentation}|\p{Emoji}\u{fe0f})").unwrap());
 static PICTOGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\p{Emoji}").unwrap());
 static ENCLOSING_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Me}").unwrap());
 

@@ -10,6 +10,8 @@ use eoc_table::remap::{insert_cut, move_range};
 use eoc_table::workbook::{add_sheet, new_workbook, rename_sheet, table};
 
 const MOVES: &str = include_str!("excel/moves.tsv");
+const SHIFTED: &str = include_str!("excel/shifted.tsv");
+const LINE: &str = include_str!("excel/line.tsv");
 const INSERTED: &str = include_str!("excel/inserted.tsv");
 const MERGED: &str = include_str!("excel/merged.tsv");
 const TRANSPOSED: &str = include_str!("excel/transposed.tsv");
@@ -413,10 +415,6 @@ fn cut_cells_are_inserted_as_in_excel() {
                 let line = (row..12).map(|column| read(&next, z, row + offset, column));
                 line.collect::<Vec<_>>().join(",")
             });
-            // What a range across the seam reads after an insert into other columns is open.
-            if (cut, before.1, what) == ("B4:C5", "E4", "right") {
-                continue;
-            }
             for (got, want) in lines.zip(want.split(' ')) {
                 compare(what, got, want);
             }
@@ -430,5 +428,118 @@ fn cut_cells_are_inserted_as_in_excel() {
         }
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
-    assert_eq!(count, 26);
+    assert_eq!(count, 36);
+}
+
+/// Every range of some cells after an edit, as far as it changed.
+fn changed(
+    names: &[String],
+    edit: impl FnOnce(&mut Transaction<'_>, [ObjectId; 3]) -> Result<(), ModelError>,
+) -> Option<String> {
+    let (doc, ids) = book(|tx, [_, _, reader]| {
+        for (row, name) in (0..).zip(names) {
+            let at = CellAddress {
+                table: reader,
+                row,
+                column: 0,
+            };
+            set_value(tx, at, CellValue::Formula(format!("=COUNTA(S!{name})")))?;
+        }
+        Ok(())
+    });
+    let version = doc.snapshot().unwrap().version();
+    let next = match doc.edit(version, |tx| edit(tx, ids)) {
+        Ok(next) => next,
+        Err(ModelError::InvalidRange(_)) => return None,
+        Err(error) => panic!("{error:?}"),
+    };
+    let cells = table(next.model(), ids[2]).unwrap();
+    let found = (0..).zip(names).filter_map(|(row, name)| {
+        let text = cells.formula(row, 0).unwrap().replace('\'', "");
+        let text = text
+            .strip_prefix("=COUNTA(")
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap();
+        let text = text.strip_prefix("S!").unwrap_or(text);
+        (text != name).then(|| format!("{name}>{text}"))
+    });
+    Some(found.collect::<Vec<_>>().join(" "))
+}
+
+#[test]
+fn every_range_follows_cells_that_are_inserted_elsewhere_as_in_excel() {
+    let mut names = Vec::new();
+    for (top, bottom) in (3..9).flat_map(|top| (top..9).map(move |bottom| (top, bottom))) {
+        for (left, right) in ('A'..'I').flat_map(|left| (left..'I').map(move |right| (left, right)))
+        {
+            names.push(format!("{left}{top}:{right}{bottom}"));
+        }
+    }
+    let (mut count, mut wrong) = (0, Vec::new());
+    for [cut, before, way, expected] in rows(SHIFTED) {
+        let axis = if way == "down" {
+            Axis::Rows
+        } else {
+            Axis::Columns
+        };
+        let found = changed(&names, |tx, [s, o, _]| {
+            let target = match before.strip_prefix("O!") {
+                Some(name) => at(o, name),
+                None => at(s, before),
+            };
+            insert_cut(tx, area(s, cut), target, axis)
+        });
+        count += 1;
+        let found = found.unwrap_or("refused".into());
+        if found != expected {
+            let (got, want): (Vec<_>, Vec<_>) =
+                (found.split(' ').collect(), expected.split(' ').collect());
+            let extra: Vec<_> = got
+                .iter()
+                .filter(|one| !want.contains(one))
+                .take(8)
+                .collect();
+            let lost: Vec<_> = want
+                .iter()
+                .filter(|one| !got.contains(one))
+                .take(8)
+                .collect();
+            wrong.push(format!(
+                "{cut} {before} {way}\n  here  {extra:?}\n  Excel {lost:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    assert_eq!(count, 31);
+}
+
+#[test]
+fn a_range_of_one_line_follows_every_cut_in_it_as_in_excel() {
+    let names = ["D4:H4".to_owned(), "D4:H5".to_owned()];
+    let (mut count, mut wrong) = (0, Vec::new());
+    for [how, cut, to, one, two] in rows(LINE) {
+        let found = changed(&names, |tx, [s, ..]| match how {
+            "move" => move_range(tx, area(s, cut), at(s, to)),
+            _ => insert_cut(tx, area(s, cut), at(s, to), Axis::Rows),
+        });
+        let expected = (one != "refused").then(|| {
+            let whole = |name: &str| match name.split_once(':') {
+                Some(_) => name.to_owned(),
+                None => format!("{name}:{name}"),
+            };
+            let pairs = names.iter().zip([one, two].map(whole));
+            let pairs = pairs.filter(|(old, new)| *old != new);
+            let pairs = pairs.map(|(old, new)| format!("{old}>{new}"));
+            pairs.collect::<Vec<_>>().join(" ")
+        });
+        count += 1;
+        if found != expected {
+            wrong.push(format!(
+                "{how} {cut} {to}: here {found:?}, Excel {expected:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    assert!(count > 1500, "{count}");
 }

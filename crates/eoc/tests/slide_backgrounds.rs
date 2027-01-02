@@ -1,8 +1,10 @@
-//! Gradients and patterns given to slides, layouts and masters, saved and changed again.
+//! Gradients, patterns and pictures given to slides, layouts and masters, saved and changed again.
 //! EOC_KEEP names a folder that gets every saved file, so that PowerPoint can open the same ones.
 use std::io::{Cursor, Read, Write};
 
-use eoc::model::{CenterForm, ColorStop, Fill, SlidePaint, Snapshot};
+use eoc::model::{
+    CenterForm, ColorStop, Fill, PictureCover, PictureFill, PictureTiles, SlidePaint, Snapshot,
+};
 use eoc::{
     Conformance::{self, Strict, Transitional},
     FileError,
@@ -102,6 +104,22 @@ fn opened(bytes: &[u8]) -> Result<Snapshot, FileError> {
     Ok(session.document(id)?.snapshot()?)
 }
 
+/// Two pixels, red and blue.
+fn picture(cover: PictureCover) -> Fill {
+    let mut bytes =
+        b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bytes.extend([0; 24]);
+    bytes.extend([0, 0, 255, 255, 0, 0, 0, 0]);
+    let fill = PictureFill {
+        data: eoc::render::picture_data(bytes.into()).unwrap(),
+        crop: [0; 4],
+        alpha: 255,
+        upright: false,
+        cover,
+    };
+    Fill::Picture(fill.into())
+}
+
 #[test]
 fn mixed_backgrounds_of_slides_layouts_and_masters_are_saved_and_changed_in_both_classes()
 -> Result<(), FileError> {
@@ -114,6 +132,7 @@ fn mixed_backgrounds_of_slides_layouts_and_masters_are_saved_and_changed_in_both
             angle: 2_700_000,
             stops: vec![stop(0, [20, 90, 200]), stop(100_000, [250, 220, 40])],
         },
+        picture(PictureCover::Stretched([0; 4])),
         // The preset smGrid.
         Fill::Pattern {
             rows: [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
@@ -146,6 +165,12 @@ fn mixed_backgrounds_of_slides_layouts_and_masters_are_saved_and_changed_in_both
                 stop(100_000, [30, 140, 60]),
             ],
         },
+        picture(PictureCover::Tiled(PictureTiles {
+            size_emu: [19_050 * 20, 9_525 * 30],
+            offset_emu: [0; 2],
+            anchor: [1, 1],
+            mirrored: [false; 2],
+        })),
     ];
     let keep = std::env::var("EOC_KEEP").ok();
     for class in [Strict, Transitional] {

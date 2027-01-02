@@ -1,5 +1,6 @@
 //! ISO/IEC 29500-1 §18.10. Each worksheet owns its reports, the workbook owns their caches.
 mod cache;
+mod counted;
 pub(super) use cache::items;
 mod extension;
 mod fields;
@@ -163,6 +164,11 @@ fn excel(node: Node<'_, '_>) -> bool {
     node.has_attribute("createdVersion")
 }
 
+// Older plain reports have no empty row below their filters. Newer ones name the wrap of the filters.
+fn spaced(node: Node<'_, '_>) -> bool {
+    excel(node) || node.has_attribute("pageWrap")
+}
+
 /// The columns of the table without its filters.
 fn table_width(node: Node<'_, '_>) -> Result<u32> {
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
@@ -179,12 +185,12 @@ fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
         .transpose()?
         .unwrap_or(0);
     // Excel leaves an empty row below its report filters.
-    let filters = filters + u32::from(filters > 0 && excel(node));
+    let filters = filters + u32::from(filters > 0 && spaced(node));
     if filters <= output.first_row {
         output.first_row -= filters;
         output.row_count += filters;
     }
-    if excel(node) {
+    if spaced(node) {
         let columns = location.attribute("colPageCount").map(number).transpose()?;
         let width = columns.unwrap_or(0).saturating_mul(3).saturating_sub(1);
         output.column_count = output.column_count.max(width);
@@ -326,12 +332,13 @@ pub(super) fn read(
             held = super::slicers::held(book)?;
         }
         let mut reports = Vec::new();
-        let mut looks = Vec::new();
+        let (mut looks, mut counts) = (Vec::new(), Vec::new());
         for parts in entries {
             let xml = xml::parse(book.xml(&parts.table)?)?;
             let node = root(&xml, book.class.sheet(), "pivotTableDefinition")?;
             let area = output(id, node)?;
             looks.extend(look::read(node, reader.remaining)?);
+            counts.extend(counted::read(node, reader.remaining)?);
             match reader.open(model, &parts, node, area) {
                 Ok(mut pivot) => {
                     filters::rest(&mut pivot, |name, field, timed| {
@@ -354,13 +361,14 @@ pub(super) fn read(
                 Err(e) => return Err(e),
             }
         }
-        if !reports.is_empty() || !looks.is_empty() {
+        if !reports.is_empty() || !looks.is_empty() || !counts.is_empty() {
             let Object::Table(sheet) = model.object(id)? else {
                 return Err(Error::InvalidRange);
             };
             let mut next = sheet.clone();
             next.set_pivots(reports)?;
             next.set_pivot_looks(looks)?;
+            next.set_pivot_counts(counts);
             model.replace(id, Object::Table(next))?;
         }
     }

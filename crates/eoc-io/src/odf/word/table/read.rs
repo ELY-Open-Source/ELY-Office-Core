@@ -1,6 +1,9 @@
 use std::ops::Range;
+use std::sync::Arc;
 
-use eoc_model::{Alignment, CellLayout, LineSpacing, RowLayout};
+use eoc_model::{
+    Alignment, BoxDesign, CellLayout, CellText, Format, LineSpacing, RowLayout, TextFormat,
+};
 
 use super::styles::Catalog;
 use super::*;
@@ -16,16 +19,17 @@ fn structural(node: Node<'_, '_>) -> Result<()> {
 }
 
 fn attributes(node: Node<'_, '_>, catalog: &Catalog<'_, '_>, keys: &[&str]) -> Result<()> {
-    catalog.known(listed(node, keys))?;
+    catalog.known(listed(node, keys, catalog.guarded))?;
     Ok(())
 }
 
-fn listed(node: Node<'_, '_>, keys: &[&str]) -> Result<()> {
+fn listed(node: Node<'_, '_>, keys: &[&str], guarded: bool) -> Result<()> {
     structural(node)?;
     for a in node.attributes() {
         match (a.namespace(), a.name(), a.value()) {
             (Some(TABLE), name, _) if keys.contains(&name) => {}
             (Some(TABLE), "protected" | "protect" | "is-sub-table", "false" | "0") => {}
+            (Some(TABLE), "protected" | "protect", "true" | "1") if guarded => {}
             (Some(TABLE), "visibility", "visible")
                 if node.has_tag_name((TABLE, "table-column"))
                     || node.has_tag_name((TABLE, "table-row")) => {}
@@ -173,6 +177,38 @@ struct Line<'f> {
     fonts: text::WordFontRanges<'f>,
     align: Option<Alignment>,
     height: Option<LineSpacing>,
+    runs: Vec<TextFormat>,
+}
+
+/// On slides, a span directly in the paragraph with a style and nothing but text.
+fn span(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((TEXT, "span"))
+        && node.attributes().len() == 1
+        && node.has_attribute((TEXT, "style-name"))
+        && node
+            .children()
+            .all(|n| text::plain(n) && !n.has_tag_name((TEXT, "line-break")))
+}
+
+fn spans(node: Node<'_, '_>, catalog: &Catalog<'_, '_>, limit: usize) -> Result<Vec<TextFormat>> {
+    let mut runs: Vec<TextFormat> = Vec::new();
+    text::decode(node, limit, |piece, _, _, bytes| {
+        let parent = piece.parent().filter(|n| n.has_tag_name((TEXT, "span")));
+        let name = parent.and_then(|n| n.attribute((TEXT, "style-name")));
+        let format = catalog.values("text", name)?.cell.format;
+        if let Some(last) = runs.last_mut()
+            && last.bytes.end == bytes.start
+            && last.format == format
+        {
+            last.bytes.end = bytes.end;
+        } else if runs.len() < MAX_EXPANDED_BYTES / size_of::<TextFormat>() {
+            runs.push(TextFormat { bytes, format });
+        } else {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    })?;
+    Ok(runs)
 }
 
 fn paragraph<'f>(
@@ -184,9 +220,9 @@ fn paragraph<'f>(
     if node
         .attributes()
         .any(|a| a.namespace() != Some(TEXT) || a.name() != "style-name")
-        || node
-            .children()
-            .any(|n| !text::plain(n) || n.has_tag_name((TEXT, "line-break")))
+        || node.children().any(|n| {
+            !(text::plain(n) || catalog.slides && span(n)) || n.has_tag_name((TEXT, "line-break"))
+        })
     {
         return Err(Error::Unsupported);
     }
@@ -195,9 +231,14 @@ fn paragraph<'f>(
         Some(fonts) => text::read_with_nodes(node, limit, fonts, |_| Ok(()))?,
         None => (text::read(node, limit)?, Vec::new()),
     };
+    let runs = match catalog.slides {
+        true => spans(node, catalog, limit)?,
+        false => Vec::new(),
+    };
     Ok(Line {
         text,
         fonts,
+        runs,
         align: style.cell.horizontal,
         height: style.cell.line,
     })
@@ -331,6 +372,7 @@ fn slot<'f>(
     let mut horizontal = None;
     let mut spacing = None;
     let mut ranges = Vec::new();
+    let mut runs: Vec<TextFormat> = Vec::new();
     for item in node.children().filter(Node::is_element) {
         if item.has_tag_name((TEXT, "p")) {
             if count > 0 {
@@ -351,6 +393,13 @@ fn slot<'f>(
                 1,
             )?;
             let start = cell.text.len();
+            charge(budget, size_of::<TextFormat>(), line.runs.len())?;
+            runs.extend(line.runs.into_iter().filter_map(|run| {
+                let format = run.format.beyond(&layout.format);
+                let bytes = start + run.bytes.start..start + run.bytes.end;
+                (!bytes.is_empty() && format != Format::default())
+                    .then_some(TextFormat { bytes, format })
+            }));
             ranges
                 .try_reserve(line.fonts.len())
                 .map_err(|_| Error::Limit)?;
@@ -383,6 +432,13 @@ fn slot<'f>(
         .is_some_and(|s| s != cell.text)
     {
         return Err(Error::Unsupported);
+    }
+    if !runs.is_empty() {
+        layout.runs = Some(Arc::new(CellText {
+            text: cell.text.clone(),
+            design: BoxDesign::default(),
+            formats: runs,
+        }));
     }
     if layout != CellLayout::default() {
         charge(budget, size_of::<CellLayout>(), 1)?;

@@ -6,6 +6,7 @@ pub(crate) const MC: &str = "http://schemas.openxmlformats.org/markup-compatibil
 
 fn understood(uri: &str) -> bool {
     uri == MC
+        || uri == crate::word::boxes::WPS
         || [Conformance::Transitional, Conformance::Strict]
             .into_iter()
             .any(|c| [c.word(), c.sheet(), c.presentation(), c.drawing(), c.rel()].contains(&uri))

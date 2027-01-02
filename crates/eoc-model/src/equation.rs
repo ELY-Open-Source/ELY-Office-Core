@@ -13,6 +13,17 @@ pub enum MathOperator {
     Sum,
 }
 
+/// Where an equation without text beside it stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EquationAlignment {
+    Left,
+    Right,
+    Center,
+    /// Centres all lines of an equation together and keeps their indents.
+    #[default]
+    Group,
+}
+
 /// Letters that do not slant as variables do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathStyle {
@@ -217,6 +228,29 @@ impl Model {
     /// Empty when no part states a size.
     pub fn equation_sizes(&self, id: ObjectId) -> Result<&EquationSizes, ModelError> {
         Ok(self.entry(id)?.equation_sizes.as_deref().unwrap_or(&[]))
+    }
+
+    /// Where an equation without text beside it stands between the indents of its paragraph, whose own
+    /// alignment does not count.
+    pub fn equation_alignment(&self, id: ObjectId) -> Result<EquationAlignment, ModelError> {
+        let own = self.entry(id)?.equation_alignment;
+        let usual = self.word_settings().equation_alignment;
+        Ok(own.or(usual).unwrap_or_default())
+    }
+
+    pub fn set_equation_alignment(
+        &mut self,
+        id: ObjectId,
+        alignment: Option<EquationAlignment>,
+    ) -> Result<(), ModelError> {
+        if !matches!(self.object(id)?, Object::Equation(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .equation_alignment = alignment;
+        Ok(())
     }
 
     pub fn set_equation_sizes(

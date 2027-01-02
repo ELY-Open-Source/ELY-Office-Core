@@ -5,7 +5,7 @@ use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ::eoc_worker::KeepError;
-use eoc::model::{ModelError, ObjectId, TableError, memory::MemoryError};
+use eoc::model::{FormatLoss, ModelError, ObjectId, TableError, memory::MemoryError};
 use eoc::recovery;
 use eoc::render::{ImageError, RenderError};
 use eoc::storage::{SaveError, TargetError};
@@ -59,6 +59,12 @@ impl Failure {
         Self::new(EOC_INTERNAL_ERROR, key)
     }
 
+    /// The same from a document of this process and from a worker.
+    fn format_loss(loss: FormatLoss) -> Self {
+        let name = named("model.format_loss", &loss.name());
+        Self::new(EOC_UNSUPPORTED, name)
+    }
+
     pub(crate) fn pending() -> Self {
         Self::new(EOC_PENDING, "")
     }
@@ -101,6 +107,14 @@ impl Failure {
             column,
             ..self
         }
+    }
+
+    /// The place an operation was meant for, unless the error names a closer one.
+    pub(crate) fn near(self, object: ObjectId, row: u32, column: u32) -> Self {
+        if self.object == 0 {
+            return self.at(object, row, column);
+        }
+        self
     }
 
     pub(crate) fn record(self) -> eoc_status {
@@ -178,8 +192,12 @@ pub(crate) fn guard(work: impl FnOnce() -> Result<(), Failure>) -> eoc_status {
 
 /// The variant name of an error, as `area.variant_name`.
 fn key(area: &str, error: &impl Debug) -> String {
+    named(area, &format!("{error:?}"))
+}
+
+fn named(area: &str, variant: &str) -> String {
     let mut name = format!("{area}.");
-    for (index, letter) in format!("{error:?}")
+    for (index, letter) in variant
         .chars()
         .take_while(char::is_ascii_alphanumeric)
         .enumerate()
@@ -221,6 +239,16 @@ impl From<ModelError> for Failure {
             | E::StaleExternal { .. }
             | E::StaleComposition => EOC_STALE_REVISION,
             E::UnconfirmedCell(_) => EOC_CALCULATION_FAILED,
+            E::FormatLoss { loss, place } => {
+                let failure = Self::format_loss(loss);
+                // The row is the place among the drawings of a worksheet and the column the series.
+                let [row, column] =
+                    [place.drawing, place.series].map(|n| n.unwrap_or(EOC_NO_INDEX));
+                return match place.object {
+                    Some(object) => failure.at(object, row, column),
+                    None => failure,
+                };
+            }
             E::NothingToUndo
             | E::NothingToRedo
             | E::NameConflict
@@ -229,6 +257,7 @@ impl From<ModelError> for Failure {
             | E::CustomShowInUse(_)
             | E::SlideInUse { .. }
             | E::SheetInUse(_)
+            | E::ChartInUse { .. }
             | E::StyleInUse(_)
             | E::ObjectInUse { .. }
             | E::CellContent(_)
@@ -247,6 +276,10 @@ impl From<ModelError> for Failure {
             | E::DuplicateCell(cell)
             | E::InvalidNumber(cell) => failure.at(cell.table, cell.row, cell.column),
             E::InvalidRange(range) => failure.at(range.table, range.first_row, range.first_column),
+            // As for a chart loss, the row is the place among the drawings.
+            E::ChartInUse { sheet, drawing } => {
+                failure.at(sheet, u32::try_from(drawing).unwrap_or(EOC_NO_INDEX), 0)
+            }
             E::MissingObject(id)
             | E::SheetInUse(id)
             | E::CustomShowInUse(id)
@@ -505,7 +538,11 @@ impl From<KeepError> for Failure {
             KeepError::UnknownSave => Self::internal("save.unknown"),
             KeepError::Refused(refused) => {
                 let step = refused.subject.step.and_then(|step| step.try_into().ok());
-                let failure: Self = ::eoc_worker::Error::from(KeepError::Refused(refused)).into();
+                let loss = refused.subject.loss;
+                let failure = match loss {
+                    Some(loss) => Self::format_loss(loss),
+                    None => ::eoc_worker::Error::from(KeepError::Refused(refused)).into(),
+                };
                 match step {
                     Some(step) => failure.edit(step),
                     None => failure,
@@ -532,6 +569,28 @@ mod tests {
         assert_eq!(last().status, EOC_INTERNAL_ERROR);
         assert_eq!(guard(|| Err(Failure::pending())), EOC_PENDING);
         assert_eq!(last().status, EOC_INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn a_lost_setting_of_a_chart_keeps_its_name_its_object_and_its_series() {
+        let object = eoc::model::Object::Paragraph("a".into());
+        let object = eoc::model::Model::default().insert(object).unwrap();
+        let loss = eoc::model::ChartLoss {
+            series: Some(1),
+            detail: eoc::model::ChartDetail::HiddenSeries,
+        };
+        let failure = Failure::from(FileError::Model(ModelError::chart_loss(object, None, loss)));
+        assert_eq!(failure.key, "model.format_loss.chart_hidden_series");
+        assert_eq!(failure.status, EOC_UNSUPPORTED);
+        assert_ne!(failure.object, 0);
+        assert_eq!((failure.row, failure.column), (EOC_NO_INDEX, 1));
+        let failure = Failure::from(ModelError::ChartInUse {
+            sheet: object,
+            drawing: 2,
+        });
+        assert_eq!(failure.key, "model.chart_in_use");
+        assert_eq!((failure.status, failure.row), (EOC_CONFLICT, 2));
+        assert_eq!(failure.object, object.value());
     }
 
     #[test]

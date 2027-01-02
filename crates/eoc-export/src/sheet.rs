@@ -8,11 +8,13 @@ pub use text::{
     FormulaOutput, Newline, PrefixPolicy, TextExport, TextOptions, TextReport, export_text,
 };
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use eoc_model::{
-    BannerItem, CalculatedValue, CellAddress, CellKind, CellRange, CellValue, ConditionalStyle,
-    Location, ModelError, ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
+    BannerItem, CalculatedValue, CellAddress, CellKind, CellRange, CellValue, Location, ModelError,
+    ObjectId, PrintArea, RuleKind, RuleLook, SheetVisibility, Snapshot, StyleId, Table, Version,
 };
 use eoc_table::CellOverlay;
 use eoc_table::eval::Context;
@@ -99,7 +101,22 @@ pub(crate) fn format(
     locale: Locale,
     system: DateSystem,
 ) -> Result<Formatted> {
-    let code = data.number_format(at.row, at.column).unwrap_or("General");
+    format_as(
+        data.number_format(at.row, at.column),
+        at,
+        value,
+        locale,
+        system,
+    )
+}
+
+fn format_as(
+    code: Option<&str>,
+    at: CellAddress,
+    value: &CalculatedValue,
+    locale: Locale,
+    system: DateSystem,
+) -> Result<Formatted> {
     let outside;
     let value = match value {
         CalculatedValue::Text(text) if eoc_model::halves::has_halves(text) => {
@@ -108,7 +125,7 @@ pub(crate) fn format(
         }
         other => other,
     };
-    NumberFormat::parse(code)
+    NumberFormat::parse(code.unwrap_or("General"))
         .and_then(|f| f.render(value, locale, system))
         .map_err(|error| SheetError::Format(at, error))
 }
@@ -156,7 +173,7 @@ pub struct PrintedCell {
     pub rect: PrintRect,
     pub style: Option<StyleId>,
     pub bold: bool,
-    pub conditional: ConditionalStyle,
+    pub conditional: RuleLook,
     /// A data bar or an icon.
     pub mark: Option<CellOverlay>,
     pub value: Formatted,
@@ -201,6 +218,22 @@ fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
     eoc_model::tasks::checkpoint().map_err(|error| match error {
         ModelError::Cancelled => SheetError::Cancelled,
         other => SheetError::Model(other),
+    })
+}
+
+/// The cells of a region that conditional formats cover. Empty ones can get a look too.
+fn ruled<'a>(data: &'a Table, region: &PrintArea) -> impl Iterator<Item = (u32, u32)> + 'a {
+    let (rows, columns) = (region.rows.clone(), region.columns.clone());
+    let rules = data.annotations().rules.iter();
+    let rules = rules.filter(|rule| rule.kind == RuleKind::ConditionalFormat);
+    rules.flat_map(move |rule| {
+        let area = rule.range;
+        let within = |own: &Range<u32>, first: u32, count: u32| {
+            own.start.max(first)..own.end.min(first.saturating_add(count))
+        };
+        let across = within(&columns, area.first_column, area.column_count);
+        within(&rows, area.first_row, area.row_count)
+            .flat_map(move |row| across.clone().map(move |column| (row, column)))
     })
 }
 
@@ -264,15 +297,20 @@ impl SheetOutput {
         let mut evaluator = Evaluator::new(snapshot, context).with_last_values();
         let mut unformatted = Vec::new();
         let mut waiting = BTreeMap::new();
-        let mut remaining = context.cell_limit;
+        let remaining = Cell::new(context.cell_limit);
         let mut pages = Vec::new();
         let mut print = |address: CellAddress, rect, style| -> Result<PrintedCell> {
-            remaining = remaining.checked_sub(1).ok_or(SheetError::Limit)?;
+            remaining.set(remaining.get().checked_sub(1).ok_or(SheetError::Limit)?);
             let (raw, unconfirmed) = shown(snapshot, data, address)?;
             if let Some(last) = unconfirmed {
                 waiting.insert(address, last);
             }
-            let value = match format(data, address, &raw, locale, system) {
+            let (conditional, mark) = evaluator
+                .cell(address)
+                .map_err(|e| SheetError::Rule(address, e))?;
+            let own = data.number_format(address.row, address.column);
+            let code = conditional.number_format.as_deref().or(own);
+            let value = match format_as(code, address, &raw, locale, system) {
                 Err(SheetError::Format(at, error)) => Formatted::hashed(error).or_else(|error| {
                     eprintln!("stage=number_format at={at:?} code={error:?}");
                     unformatted.push(at);
@@ -280,9 +318,6 @@ impl SheetOutput {
                 }),
                 value => value,
             }?;
-            let (conditional, mark) = evaluator
-                .cell(address)
-                .map_err(|e| SheetError::Rule(address, e))?;
             let mark = CellOverlay::new(snapshot.model(), address, mark)?;
             let grid = data.grid();
             Ok(PrintedCell {
@@ -338,6 +373,31 @@ impl SheetOutput {
                         push(at.row, at.column, 1, 1, None)?;
                     }
                 }
+                let mut seen: BTreeSet<_> = cells
+                    .iter()
+                    .map(|cell: &PrintedCell| (cell.address.row, cell.address.column))
+                    .collect();
+                for (row, column) in ruled(data, &region) {
+                    checkpoint(cancelled)?;
+                    if !seen.insert((row, column)) || !data.is_anchor(row, column) {
+                        continue;
+                    }
+                    let Some(rect) = layout.rect(i, row..row + 1, column..column + 1) else {
+                        continue;
+                    };
+                    let address = CellAddress {
+                        table: sheet,
+                        row,
+                        column,
+                    };
+                    let cell = print(address, rect, None)?;
+                    if cell.conditional == RuleLook::default() && cell.mark.is_none() {
+                        remaining.set(remaining.get() + 1);
+                    } else {
+                        cells.try_reserve(1).map_err(|_| SheetError::Limit)?;
+                        cells.push(cell);
+                    }
+                }
             }
             cells.sort_unstable_by_key(|cell| (cell.address.row, cell.address.column));
             let mut passing = Vec::new();
@@ -367,7 +427,7 @@ impl SheetOutput {
             "stage=sheet_print version={:?} sheet={sheet:?} pages={} cells={}",
             layout.version(),
             pages.len(),
-            context.cell_limit - remaining
+            context.cell_limit - remaining.get()
         );
         Ok(Self {
             snapshot: snapshot.clone(),

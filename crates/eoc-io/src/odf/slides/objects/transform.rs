@@ -74,7 +74,8 @@ pub(in crate::odf::slides) fn read(frame: Node<'_, '_>, bounds: Bounds) -> Resul
                 }
                 continue;
             }
-            ("rotate", [radians]) => finite(radians)?.sin_cos(),
+            // PowerPoint 16 writes a negative angle for a clockwise turn, unlike a matrix.
+            ("rotate", [radians]) => (-finite(radians)?).sin_cos(),
             ("matrix", [a, b, c, d, e, f]) => {
                 let (cos, sin) = (finite(a)?, finite(b)?);
                 if (cos.hypot(sin) - 1.).abs() > 1e-10
@@ -159,13 +160,22 @@ pub(super) fn write(
         }
         let (sin, cos) = (f64::from(turn.angle) / 60_000.).to_radians().sin_cos();
         let (w, h) = (i128::from(w), i128::from(h));
+        let flip = |flipped| if flipped { -1 } else { 1 };
+        // PowerPoint turns an object only by this function and mirrors none.
+        let turned = if turn.flip_x || turn.flip_y {
+            format!(
+                "scale({} {}) matrix({cos:.16} {sin:.16} {:.16} {cos:.16} 0 0)",
+                flip(turn.flip_x),
+                flip(turn.flip_y),
+                -sin
+            )
+        } else {
+            format!("rotate({:.16})", (-sin).atan2(cos))
+        };
         let transform = format!(
-            "translate({} {}) scale({} {}) matrix({cos:.16} {sin:.16} {:.16} {cos:.16} 0 0) translate({} {})",
+            "translate({} {}) {turned} translate({} {})",
             half(-w),
             half(-h),
-            if turn.flip_x { -1 } else { 1 },
-            if turn.flip_y { -1 } else { 1 },
-            -sin,
             half(2 * i128::from(x) + w),
             half(2 * i128::from(y) + h)
         );

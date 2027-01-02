@@ -4,10 +4,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use zeroize::Zeroize;
+
 use crate::client::background;
 use crate::codec::{Body, Fields};
 use crate::events::Event;
-use crate::outbox::{Outbox, STREAM_WINDOW, StreamKey, credit, credit_frame};
+use crate::outbox::{Bytes, Outbox, STREAM_WINDOW, StreamKey, credit, credit_frame};
 #[cfg(unix)]
 use crate::unix::Channel;
 #[cfg(windows)]
@@ -50,7 +52,7 @@ impl Fault {
 pub(super) enum Bulk {
     None,
     Download,
-    Upload(Arc<Vec<u8>>),
+    Upload(Bytes),
 }
 
 /// The unread part of one stream. It never holds more than the credit it granted.
@@ -310,7 +312,10 @@ impl Link {
         while let Some(mut frame) = self.next_output() {
             let lane = frame.lane();
             let written = frame.write(&mut channel);
-            frame.scrub();
+            // The host sends no other bytes than uploads, and a message among them may hold a key.
+            if frame.op == Op::Chunk {
+                frame.payload.zeroize();
+            }
             if written.is_ok()
                 && let Ok(mut state) = self.lock()
                 && let Some(waiting) = state.waiting.get_mut(&lane)

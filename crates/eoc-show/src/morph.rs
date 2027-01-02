@@ -267,7 +267,7 @@ impl Collector<'_> {
                     Kind::Shape,
                     Content::Text(model.presented_box(id)?.text().to_owned()),
                 ),
-                Shape::Rectangle => (Kind::Shape, Content::Rectangle),
+                Shape::Rectangle | Shape::StoryBox(_) => (Kind::Shape, Content::Rectangle),
                 Shape::Ellipse => (Kind::Shape, Content::Ellipse),
                 Shape::Path(path) => (Kind::Shape, Content::Path(path.clone())),
             },

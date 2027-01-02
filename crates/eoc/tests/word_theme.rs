@@ -469,3 +469,42 @@ fn applying_another_theme_updates_named_style_references_without_materializing_t
     }
     Ok(())
 }
+
+/// The writer knows twelve slots. A role stands for one of them, in a style as in a file of Word.
+#[test]
+fn a_theme_has_slots_only_and_a_style_finds_its_role_in_them() -> Result<()> {
+    use eoc::model::ThemeColor::{Background1, Background2, Dark1, Text1, Text2};
+    for class in [Strict, Transitional] {
+        let bytes = create(class)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let before = doc.snapshot()?;
+        for role in [Text1, Text2, Background1, Background2] {
+            let mut wrong = theme(&before).clone();
+            wrong.colors.insert(role, [1, 2, 3]);
+            let refused = doc.edit(before.version(), |tx| tx.set_theme(wrong));
+            assert!(refused.is_err(), "{role:?}");
+        }
+        let mut dark = theme(&before).clone();
+        dark.colors.insert(Dark1, [1, 2, 3]);
+        let changed = doc.edit(before.version(), |tx| {
+            tx.set_theme(dark)?;
+            let mut name = NamedStyle::new("P1", StyleKind::Paragraph);
+            name.theme_color = Some(Text1);
+            let style = tx.insert_named_style(name, Style::default())?;
+            tx.set_style(before.model().order()[0], Some(style))
+        })?;
+        let saved = session.encode(&changed, SaveTarget::NewFile)?;
+        let mut copy = Session::default();
+        let id = copy.open_bytes(&saved)?;
+        let copy = copy.document(id)?.snapshot()?;
+        for snapshot in [&changed, &copy] {
+            let model = snapshot.model();
+            let style = model.style_by_key("P1").unwrap();
+            assert_eq!(model.named_style(style)?.unwrap().theme_color, Some(Dark1));
+            assert_eq!(model.resolve_style(style)?.color_rgb, Some([1, 2, 3]));
+        }
+    }
+    Ok(())
+}

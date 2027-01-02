@@ -15,6 +15,8 @@ const MITER: f32 = 10.0;
 pub struct Synthesis {
     pub bold: bool,
     pub italic: bool,
+    /// Drawn in the color of the text, whatever colors the font has for it.
+    pub black: bool,
 }
 
 impl Synthesis {
@@ -36,7 +38,7 @@ impl Synthesis {
     }
 
     fn outline(self, face: &Face<'_>, glyph: GlyphId, to: &mut dyn OutlineBuilder) -> bool {
-        if self == Self::default() {
+        if !self.bold && !self.italic {
             return face.outline_glyph(glyph, to).is_some();
         }
         let mut path = Path::default();

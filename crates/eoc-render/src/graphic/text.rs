@@ -4,9 +4,10 @@ use super::{
 };
 use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::memory::{Category, Charge, reserve};
-use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
+use eoc_model::{EditTarget, Emphasis, Ligatures, Model, ObjectId, Script, TextFormat};
 use eoc_text::{
-    Baseline, Caps, Fonts, Ink, LayoutError, LineBox, Paragraph, Shift, StyledRange, TextStyle,
+    Baseline, Caps, EmojiColors, Fonts, Ink, LayoutError, LineBox, Marks, Paragraph, Shift,
+    StyledRange, TextStyle,
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
@@ -15,7 +16,7 @@ mod color;
 mod rules;
 mod slide;
 pub use color::{ColorGlyph, color_glyph};
-pub use rules::{LineRules, TextRule, text_rules};
+pub use rules::{AsianText, LineRules, TextRule, text_rules};
 pub(super) use slide::paint as paint_slide;
 pub use slide::{PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text};
 
@@ -52,6 +53,25 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
         (false, true) => Caps::Small,
         (false, false) => Caps::Plain,
     };
+    if let Some(ligatures) = format.ligatures {
+        for (tag, on) in [
+            (*b"liga", ligatures.standard),
+            (*b"clig", ligatures.contextual),
+            (*b"hlig", ligatures.historical),
+            (*b"dlig", ligatures.discretional),
+        ] {
+            style.features.retain(|feature| feature.tag != tag);
+            let value = u32::from(on);
+            style.features.push(eoc_text::Feature { tag, value });
+        }
+        style.opentype = ligatures != Ligatures::default();
+    }
+    if let Some(emphasis) = format.emphasis {
+        style.marks = Marks {
+            under: emphasis == Emphasis::UnderDot,
+            beside: !matches!(emphasis, Emphasis::None | Emphasis::UnderDot),
+        };
+    }
     if let Some(rtl) = format.rtl {
         style.rtl = Some(rtl);
     }
@@ -421,7 +441,11 @@ fn draw_line(
             .and_then(|range| range.format.color_rgb)
             .map_or(brush.base, |[r, g, b]| [r, g, b, 255]);
         let paint = color(rgba);
-        let colors = fonts.emoji_colors();
+        let colors = if cluster.synthesis.black {
+            EmojiColors::None
+        } else {
+            fonts.emoji_colors()
+        };
         let mut x = cluster.start as f64;
         let mut y = 0.;
         for glyph in &cluster.glyphs {

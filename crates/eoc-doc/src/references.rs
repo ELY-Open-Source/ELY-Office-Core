@@ -158,7 +158,7 @@ pub fn reference_index(model: &Model) -> Result<ReferenceIndex, ReferenceError> 
     let mut counters = Sequences::default();
     let mut targets = Vec::new();
     let mut contents: Option<FieldId> = None;
-    for (offset, paragraph) in model.walk().enumerate() {
+    for (offset, paragraph) in model.walk_text().enumerate() {
         let Object::Paragraph(text) = model.object(paragraph)? else {
             contents = None;
             continue;

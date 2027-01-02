@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eoc_model::memory::{MemoryError, Room, Scope, collect, on_behalf};
 use eoc_model::{Diagnostic, ObjectId, UnreadContent, Version};
-use eoc_render::{ImagePage, RenderError};
+use eoc_render::{ImagePage, Medium, RenderError};
 use eoc_text::Fonts;
 
 use crate::embedding::{NamedFont, Rounds, Trace};
@@ -500,9 +500,16 @@ impl<'a> PageSet<'a> {
         index: usize,
         resolution: Resolution,
         background: [u8; 4],
+        printed: bool,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
         checkpoint(cancelled)?;
+        let medium = match &self.source {
+            _ if printed => Medium::Paper,
+            Source::Document(_) => Medium::DocumentWindow,
+            Source::Sheets(_) => Medium::Window,
+            Source::Slides(_) => Medium::PictureFile,
+        };
         match &mut self.source {
             Source::Document(job) => {
                 let page = job.pages().get(index).ok_or(PageError::InvalidPage)?;
@@ -514,16 +521,18 @@ impl<'a> PageSet<'a> {
                     height,
                     scale: resolution.scale(),
                 };
-                document::render(job, page, &window, background, cancelled)
+                document::render(job, page, &window, (background, medium), cancelled)
             }
-            Source::Sheets(pages) => pages.render(index, resolution, background, cancelled),
+            Source::Sheets(pages) => {
+                pages.render(index, resolution, (background, medium), cancelled)
+            }
             Source::Slides(pages) => {
                 if index >= pages.physical.len() {
                     return Err(PageError::InvalidPage);
                 }
                 Ok(pages
                     .output
-                    .render(index, resolution, background, cancelled)?)
+                    .render(index, resolution, (background, medium), cancelled)?)
             }
         }
     }
@@ -539,7 +548,7 @@ impl<'a> PageSet<'a> {
         let scope = self.scope();
         on_behalf(scope.as_ref(), || {
             let (page, claims) =
-                collect(|| self.rgba(index, resolution, options.background, cancelled));
+                collect(|| self.rgba(index, resolution, options.background, false, cancelled));
             let page = page.inspect_err(|error| {
                 eprintln!(
                     "stage=page_image version={:?} page={index} dpi={} code={error:?}",

@@ -35,6 +35,25 @@ pub enum PivotShow {
 }
 
 impl PivotShow {
+    pub fn base_mut(&mut self) -> Option<&mut PivotFieldKey> {
+        match self {
+            Self::PercentOfParent(key)
+            | Self::Running(key)
+            | Self::PercentOfRunning(key)
+            | Self::RankAscending(key)
+            | Self::RankDescending(key)
+            | Self::Difference(key, _)
+            | Self::PercentOf(key, _)
+            | Self::PercentDifference(key, _) => Some(key),
+            Self::PercentOfRow
+            | Self::PercentOfColumn
+            | Self::PercentOfTotal
+            | Self::Index
+            | Self::PercentOfParentRow
+            | Self::PercentOfParentColumn => None,
+        }
+    }
+
     /// The field whose lines are compared with each other.
     pub fn base(&self) -> Option<&PivotFieldKey> {
         match self {
