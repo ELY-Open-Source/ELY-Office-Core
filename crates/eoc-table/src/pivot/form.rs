@@ -27,7 +27,6 @@ impl Frame {
         if let Some(layout) = unstacked(layout) {
             return Self::new(&layout, report);
         }
-        let pages = layout.page_size().0;
         let several = layout.values.len() > 1;
         let header_rows = if layout.columns.is_empty() {
             1 + u32::from(several && report.values_row)
@@ -43,8 +42,7 @@ impl Frame {
             label_columns.push(column);
         }
         Self {
-            // An empty row separates the filters from the body.
-            top: pages + u32::from(pages > 0),
+            top: layout.filter_rows(),
             header_rows,
             label_columns,
         }

@@ -1,7 +1,7 @@
 use super::resolve::Run;
 use super::{
     Analysis, Cluster, FontIssue, FontIssueKind, Fonts, Glyphs, LayoutError, LineBox, LineMetrics,
-    Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
+    Marks, Paragraph, Range, RubyBox, TextLayout, TextStyle, adjust, leaders::Leaders,
 };
 use super::{Caps, caps};
 use crate::Synthesis;
@@ -31,6 +31,7 @@ struct Measured {
     metrics: Vec<LineMetrics>,
     /// The same of the text alone, as if nothing were raised. Zero for inline objects.
     levels: Vec<LineMetrics>,
+    marks: Vec<Marks>,
     hints: Vec<Hints>,
 }
 
@@ -170,6 +171,7 @@ fn measure(
                 line_gap: 0,
             });
             result.levels.push(LineMetrics::default());
+            result.marks.push(Marks::default());
             result.hints.push(Hints {
                 inline: true,
                 ..Hints::default()
@@ -305,6 +307,8 @@ fn measure(
                 line_gap: metrics.line_gap,
             });
             result.metrics.push(metrics);
+            // A space gives the line this room too, although no sign stands at it.
+            result.marks.push(run.style.marks);
             result.clusters.push(cluster);
             start = end;
         }
@@ -494,6 +498,7 @@ pub(super) fn compose(
         mut clusters,
         mut metrics,
         levels,
+        marks,
         mut hints,
     } = measured;
     for (i, block) in blocks.iter().enumerate() {
@@ -537,6 +542,7 @@ pub(super) fn compose(
         }
         let mut natural = LineMetrics::default();
         let mut plain = LineMetrics::default();
+        let mut signs = Marks::default();
         let mut has_inline = false;
         if line_blocks.is_empty() && fonts.faces().next().is_some() {
             natural = fonts
@@ -569,6 +575,8 @@ pub(super) fn compose(
                     plain.include(levels[index]);
                 }
                 natural.include(value);
+                signs.under |= marks[index].under;
+                signs.beside |= marks[index].beside;
             }
             let base = &mut clusters[block.range.clone()];
             let start = pen;
@@ -665,6 +673,7 @@ pub(super) fn compose(
             clusters: visual.into(),
             ruby: annotations,
             hyphenated: line.hyphenated,
+            marks: signs,
         });
         offset = add(offset, thickness)?;
     }

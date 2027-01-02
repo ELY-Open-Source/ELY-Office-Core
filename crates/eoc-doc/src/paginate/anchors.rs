@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use eoc_model::{
-    Alignment, EMU_PER_PT, Model, Object, ObjectId, ParagraphFlow, ParagraphFormat, PictureLayout,
-    Shape, SlideRect, VerticalOrigin, WrapMode,
+    EMU_PER_PT, Model, Object, ObjectId, ParagraphFlow, ParagraphFormat, PictureLayout, Shape,
+    SlideRect, VerticalOrigin, WrapMode,
 };
 use eoc_text::LineBox;
 
@@ -203,8 +203,8 @@ impl Pager<'_> {
         })
     }
 
-    /// Word 16 centres equations without text beside them between the indents of their paragraph,
-    /// whatever its alignment and the indent of its first line are.
+    /// Word 16 sets equations without text beside them between the indents of their paragraph,
+    /// whatever its alignment and the indent of its first line are. Mostly they are centred.
     pub(super) fn center_equations(
         &self,
         objects: Option<&Vec<(usize, ObjectId)>>,
@@ -218,9 +218,19 @@ impl Pager<'_> {
                 return Ok(());
             }
         }
-        if objects.is_some_and(|objects| !objects.is_empty()) {
-            format.alignment = Some(Alignment::Center);
+        // The last one decides for all in the same line.
+        if let Some(&(_, id)) = objects.and_then(|objects| objects.last()) {
+            format.alignment = Some(self.model.equation_alignment(id)?);
             flow.first_line = Some(0);
+            // Left stays left in a paragraph from right to left.
+            flow.bidi = None;
+            let margins = self.model.word_settings().equation_margins;
+            for (indent, margin) in [&mut flow.start, &mut flow.end].into_iter().zip(margins) {
+                let margin = i32::try_from(margin).map_err(|_| PaginationError::ResourceLimit)?;
+                if margin > 0 {
+                    *indent = Some(indent.unwrap_or(0).saturating_add(margin));
+                }
+            }
         }
         Ok(())
     }
@@ -280,7 +290,7 @@ impl Pager<'_> {
         let anchors = Anchors::new(content, ids);
         let mut text = String::new();
         let mut marks = Vec::with_capacity(ids.len());
-        let mut inline = Vec::with_capacity(ids.len());
+        let mut inline: Vec<(ObjectId, eoc_text::InlineBox)> = Vec::with_capacity(ids.len());
         let mut previous = 0;
         for (index, (at, id)) in anchors.display.into_iter().enumerate() {
             self.charge(size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>())?;
@@ -292,6 +302,19 @@ impl Pager<'_> {
             );
             let byte = text.len();
             let metrics = self.inline_box(id, byte)?;
+            if index > 0
+                && previous == at
+                && self.model.has_word_settings()
+                && let Some((left, item)) = inline.last_mut()
+                && let Object::Equation(own) = self.model.object(*left)?
+                && let Object::Equation(next) = self.model.object(id)?
+            {
+                let (formula, ..) = self.math(*left, own)?;
+                item.advance = item
+                    .advance
+                    .checked_add(formula.0.room_before(own, next))
+                    .ok_or(PaginationError::InvalidGeometry)?;
+            }
             text.push('\u{fffc}');
             inline.push((id, metrics));
             marks.push(super::notes::Anchor {

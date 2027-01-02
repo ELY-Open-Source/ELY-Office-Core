@@ -344,7 +344,7 @@ impl PrintPlan {
                 .scaled(placement.scale)
                 .ok_or(PageError::InvalidResolution)?;
             // The page is only needed until it lies on the paper.
-            let (page, _room) = collect(|| pages.rgba(index, scaled, [255; 4], cancelled));
+            let (page, _room) = collect(|| pages.rgba(index, scaled, [255; 4], true, cancelled));
             let page = page?;
             let origin =
                 [placement.x, placement.y].map(|v| (v as f64 * resolution.scale()).round() as i64);

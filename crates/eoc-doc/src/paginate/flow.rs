@@ -15,7 +15,7 @@ use super::{
     emu,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, line_pitch, natural, set_height, sizes},
+    spacing::{Previous, height, line_pitch, natural, reserve_marks, set_height, sizes},
 };
 use crate::wrap::place_frame;
 use crate::{ListLabel, PlacedPicture, WrapContext, text_intervals};
@@ -419,6 +419,7 @@ impl Pager<'_> {
                 state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
+                    reserve_marks(self.model, line, flow.line, grid)?;
                     let dimensions = height(self.model, sizes(line), flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }
@@ -834,7 +835,16 @@ impl Pager<'_> {
             self.y += h;
         };
         self.marker_fallback(self.pages.len() - 1, object, fallback)?;
-        let x = band.start + (band.end - band.start - width).max(0) / 2;
+        let [left, right] = self.model.word_settings().equation_margins;
+        let (left, right) = (emu(left), emu(right));
+        let spare = (band.end - band.start - width - left - right).max(0);
+        let x = band.start
+            + left
+            + match self.model.equation_alignment(object)? {
+                Alignment::Start => 0,
+                Alignment::End => spare,
+                _ => spare / 2,
+            };
         self.print_math(object, formula, x, self.y + ascent)?;
         self.y += h;
         Ok(())
@@ -938,7 +948,7 @@ impl Pager<'_> {
             y: placed.origin.1,
             width: i64::try_from(frame.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
             height: i64::try_from(frame.height_emu).map_err(|_| PaginationError::ResourceLimit)?,
-            behind: placed.wrap == WrapMode::Behind,
+            behind: placed.behind,
             repeated: false,
             bounds,
         });

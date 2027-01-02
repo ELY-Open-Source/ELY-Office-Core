@@ -16,7 +16,7 @@ const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 /// A toggle of a character style reverses that of the paragraph style.
 const TOGGLES: &[&str] = &["w:outline", "w:shadow", "w:emboss", "w:imprint", HIDDEN];
 const HIDDEN: &str = "w:vanish";
-const VALUES: &[&str] = &["w:em", "w:effect", "w:bdr"];
+const VALUES: &[&str] = &["w:effect", "w:bdr"];
 const EFFECTS: &[&str] = &[
     "w14:glow",
     "w14:shadow",

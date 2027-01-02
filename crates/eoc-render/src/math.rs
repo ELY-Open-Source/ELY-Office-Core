@@ -37,6 +37,8 @@ pub struct MathBox {
 pub struct MathLayout {
     root: Node,
     issues: Vec<(Vec<usize>, FontIssue)>,
+    /// The size of the first part.
+    size: i64,
 }
 
 impl MathLayout {
@@ -53,6 +55,14 @@ impl MathLayout {
             inner.fold(node.head, i64::max)
         }
         head(&self.root)
+    }
+
+    /// The room that Word leaves between this equation and one that follows without any text, as
+    /// between two parts of the same.
+    pub fn room_before(&self, own: &Equation, next: &Equation) -> i64 {
+        let last = letters::ends(own, Class::Start).1;
+        let first = letters::ends(next, last).0;
+        letters::space(last, first, self.size, 0)
     }
 
     pub fn height_emu(&self) -> i64 {
@@ -455,5 +465,6 @@ pub fn sized(
     Ok(MathLayout {
         root,
         issues: builder.issues,
+        size: spaces[0],
     })
 }

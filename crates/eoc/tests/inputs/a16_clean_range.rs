@@ -157,6 +157,7 @@ fn a16_a_clean_copy_and_its_selected_part_hold_no_macro_and_nothing_unselected()
             let part = select(&session, &whole, app)?;
             scan::absent(&part, &[OUTSIDE, NESTED, INNER]);
             scan::absent(&part, &MACROS);
+            scan::own_numbers(&part);
             assert!(scan::find(&part, ORIGINAL).is_some(), "{app:?}");
             assert!(!Package::open(&part)?.1.is_read_only());
             assert_eq!(doc.snapshot()?.version(), whole.version());

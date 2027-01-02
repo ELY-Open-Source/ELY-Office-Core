@@ -4,7 +4,7 @@ use eoc_model::{ChartColor, Effects, Glow, InnerShadow, Reflection, Shadow};
 use super::style::{Recipe, recipe};
 use super::*;
 
-const ANCHORS: [(&str, [u8; 2]); 9] = [
+pub(super) const ANCHORS: [(&str, [u8; 2]); 9] = [
     ("tl", [0, 0]),
     ("t", [1, 0]),
     ("tr", [2, 0]),

@@ -3,11 +3,11 @@ use std::ops::Range;
 use super::{Cause, Site};
 use crate::model::{
     AlignTo, CellAddress, CellRange, CellValue, Comment, CommentId, CommentReply, CommentTarget,
-    Crop, CustomShow, Drawing, Format, LayerOrder, MatchSize, Model, ModelError, Object, ObjectId,
-    Page, ParagraphFormat, ParagraphPlace, ParagraphProperties, Picture, Place, PreferredWidth,
-    Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect,
-    SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, StoryId, Style, StyleId,
-    Table, TableLayout, Transaction, VectorPath,
+    Crop, CustomShow, Drawing, EMU_PER_TWIP, Format, LayerOrder, MatchSize, Model, ModelError,
+    Object, ObjectId, Page, ParagraphFormat, ParagraphPlace, ParagraphProperties, Picture, Place,
+    PreferredWidth, Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis, SlideId,
+    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, StoryId, Style,
+    StyleId, Table, TableLayout, Transaction, VectorPath,
 };
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
@@ -168,6 +168,12 @@ pub enum Operation {
     },
     ProtectSheet {
         sheet: ObjectId,
+        protect: bool,
+    },
+    /// Lifts or sets the protection of a table in a text document, or of the innermost section that
+    /// holds this block. Only parts that the file has can be protected, and one with a key stays.
+    ProtectPart {
+        object: ObjectId,
         protect: bool,
     },
     DefineName {
@@ -336,6 +342,16 @@ fn room(model: &Model, before: ObjectId) -> Result<Option<u32>, ModelError> {
             Ok(inside(
                 section.map_or_else(Page::default, |section| section.page),
             ))
+        }
+        Place::Story {
+            story: StoryId::Box(id),
+            ..
+        } => {
+            let Object::Drawing(drawing) = model.object(id)? else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let inside = drawing.shape.room(drawing.width_emu);
+            Ok(inside.and_then(|emu| u32::try_from(emu / EMU_PER_TWIP as u64).ok()))
         }
         Place::Story {
             story: StoryId::Cell(cell),
@@ -569,6 +585,7 @@ impl Operation {
             | Self::CopySheet { sheet: id, .. }
             | Self::SetSheetVisibility { sheet: id, .. }
             | Self::ProtectSheet { sheet: id, .. }
+            | Self::ProtectPart { object: id, .. }
             | Self::ResizeSheet { sheet: id, .. }
             | Self::SetSlideLink { object: id, .. }
             | Self::SetShowAction { object: id, .. }
@@ -751,6 +768,7 @@ impl Operation {
                 workbook::set_visibility(tx, *sheet, *visibility)
             }
             Self::ProtectSheet { sheet, protect } => workbook::protect_sheet(tx, *sheet, *protect),
+            Self::ProtectPart { object, protect } => tx.protect_part(*object, *protect),
             Self::DefineName {
                 sheet,
                 name,

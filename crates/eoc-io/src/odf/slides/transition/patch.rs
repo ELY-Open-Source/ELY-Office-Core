@@ -120,7 +120,30 @@ fn adjust_filter(
     if let Some(node) = active {
         return set(node, &changes, edits);
     }
-    before_timing(page, encoded("anim:transitionFilter", &changes)?, edits)
+    // A page has one timing tree. PowerPoint drops every slide behind a page with two.
+    let filter = format!(
+        r#"<anim:par xmlns:anim="{ANIM}">{}</anim:par>"#,
+        encoded("anim:transitionFilter", &changes)?
+    );
+    let root = page.children().find(|node| {
+        node.has_tag_name((ANIM, "par"))
+            && node.attribute((PRESENTATION, "node-type")) == Some("timing-root")
+    });
+    if let Some(root) = root {
+        if let Some(first) = root.first_element_child() {
+            let at = first.range().start;
+            edits.replace(at..at, filter);
+            return Ok(());
+        }
+        return edits.append(root, filter);
+    }
+    before_timing(
+        page,
+        format!(
+            r#"<anim:par xmlns:anim="{ANIM}" xmlns:presentation="{PRESENTATION}" presentation:node-type="timing-root">{filter}</anim:par>"#
+        ),
+        edits,
+    )
 }
 
 pub(super) fn before_timing(page: Node<'_, '_>, value: String, edits: &mut Edits) -> Result<()> {

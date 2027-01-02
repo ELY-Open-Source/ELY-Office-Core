@@ -794,11 +794,12 @@ fn rules_hold_newer_functions_as_cells_do() {
         stop_if_true: false,
         condition: Condition::Expression,
         style: ConditionalStyle {
-            fill_rgb: None,
+            fill: None,
             font: Format {
                 bold: Some(true),
                 ..Default::default()
             },
+            ..ConditionalStyle::default()
         },
     };
     let custom = ValidationRule {
@@ -1259,4 +1260,57 @@ fn typed_formulas_are_saved_in_the_form_of_excel() {
         }
     }
     assert!(plain.is_empty(), "{}\n{}", plain.len(), plain.join("\n"));
+}
+
+/// Excel 16.0.20625 refuses a workbook with a name over sheets such as Q1:Q4 without quotes.
+#[test]
+fn spans_of_sheets_with_names_like_cells_stand_in_quotes() {
+    let mut session = Session::default();
+    let id = session
+        .create(DocumentApp::Table.ooxml(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let start = doc.snapshot().unwrap();
+    let first = start.model().order()[0];
+    let source = "=SUM(Q1:Q4!$C$1)";
+    let at = CellAddress {
+        table: first,
+        row: 0,
+        column: 0,
+    };
+    let edited = doc
+        .edit(start.version(), |tx| {
+            rename_sheet(tx, first, "Q1")?;
+            let mut sheets = vec![first];
+            for name in ["Q2", "Q3", "Q4"] {
+                sheets.push(add_sheet(tx, name)?);
+            }
+            for (table, number) in sheets.into_iter().zip([1.0, 2.0, 3.0, 4.0]) {
+                let cell = CellAddress {
+                    table,
+                    row: 0,
+                    column: 2,
+                };
+                set_value(tx, cell, CellValue::Number(number))?;
+            }
+            define_name(tx, None, "Total", source)?;
+            set_value(tx, at, CellValue::Formula(source.into()))?;
+            let plain = CellValue::Formula("=Q1:Q4!$C$1".into());
+            set_value(tx, CellAddress { row: 1, ..at }, plain)?;
+            let named = CellValue::Formula("=Total*2".into());
+            set_value(tx, CellAddress { row: 2, ..at }, named)
+        })
+        .unwrap();
+    let saved = session.encode(&edited, SaveTarget::NewFile).unwrap();
+    let names = part(&saved, "xl/workbook.xml");
+    assert!(names.contains(">SUM(&apos;Q1:Q4&apos;!$C$1)<"), "{names}");
+    let sheet = sheet_text(&saved, 1);
+    let quoted = sheet.contains(">SUM(&apos;Q1:Q4&apos;!$C$1)<") && !sheet.contains(">Q1:Q4!");
+    assert!(quoted, "{sheet}");
+    let cells = [(at, source), (CellAddress { row: 2, ..at }, "=Total*2")];
+    print(
+        "sheet-spans",
+        &saved,
+        cells.into_iter().map(|(at, text)| (at, text.to_owned())),
+    );
 }

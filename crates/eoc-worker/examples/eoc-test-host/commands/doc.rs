@@ -5,15 +5,19 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eoc::doc::{PrintOptions, ReferenceTarget, list_labels, page_text, paginate, reference_index};
+use eoc::doc::{
+    LetterCase, PrintOptions, ReferenceTarget, change_case, list_labels, page_text, paginate,
+    reference_index,
+};
 use eoc::model::{
     Affinity, Alignment, BatchEdit, BorderStyle, Cell, CellAddress, CellBorder, Comment, CommentId,
     CommentReply, CommentTarget, CommentThread, ContentId, Document, Drawing, Field, Format,
     HeaderRun, LineSpacing, ListLevel, ListSuffix, Marker, Model, NamedStyle, Note, NumberFormat,
     Numbering, Object, ObjectId, ParagraphFlow, ParagraphFormat, ParagraphProperties, Picture,
     PictureLayout, ReferenceKind, ReviewDecision, Revision, RevisionId, RevisionKind, Script,
-    Section, Shape, Snapshot, Style, StyleKind, TabAlignment, TabLeader, TabStop, Table,
-    TableLayout, TextAnchor, TextReference, Transaction, Typing, Version, WrapMode, WrapSide,
+    Section, Shape, Snapshot, Strike, Style, StyleKind, TabAlignment, TabLeader, TabStop, Table,
+    TableLayout, TextAnchor, TextReference, Transaction, Typing, Underline, Version, WrapMode,
+    WrapSide,
 };
 use eoc::text::{Fonts, TextStyle};
 use eoc::{EditTarget, Layout, Position, SelectMode, Session, View};
@@ -94,6 +98,19 @@ fn format(spec: &Value) -> Step<Format> {
         match key.as_str() {
             "bold" => out.bold = value.as_bool(),
             "italic" => out.italic = value.as_bool(),
+            "small_caps" => out.small_caps = value.as_bool(),
+            "strikeout" => {
+                let on = value.as_bool().ok_or_else(|| broken("strikeout"))?;
+                out.strike = Some(if on { Strike::Single } else { Strike::None });
+            }
+            "underline" => {
+                out.underline = Some(match text(value)? {
+                    "none" => Underline::None,
+                    "single" => Underline::Single,
+                    "double" => Underline::Double,
+                    other => return Err(broken(other)),
+                });
+            }
             "family" => out.font_family = value.as_str().map(Into::into),
             "pt" => {
                 let size = value.as_f64().ok_or_else(|| broken("pt"))? * 100.;
@@ -119,6 +136,14 @@ fn described(format: &Format, key: &str) -> Step<Value> {
     Ok(match key {
         "bold" => json!(format.bold.unwrap_or(false)),
         "italic" => json!(format.italic.unwrap_or(false)),
+        "small_caps" => json!(format.small_caps.unwrap_or(false)),
+        "strikeout" => json!(format.strike.unwrap_or_default() == Strike::Single),
+        "underline" => match format.underline.unwrap_or_default() {
+            Underline::None => json!("none"),
+            Underline::Single => json!("single"),
+            Underline::Double => json!("double"),
+            other => return Err(broken(other)),
+        },
         "family" => json!(format.font_family),
         "pt" => json!(
             format
@@ -546,6 +571,39 @@ impl Doc {
                     value.italic = Some(true);
                 }
                 self.format(expected, value)
+            }
+            "op.format.case_upper"
+            | "op.format.case_lower"
+            | "op.format.case_title"
+            | "op.format.case_sentence"
+            | "delta.format.case_upper"
+            | "delta.format.case_lower"
+            | "delta.format.case_title"
+            | "delta.format.case_sentence"
+            | "delta.format.case_toggle" => {
+                let case = match name.rsplit('_').next().unwrap_or_default() {
+                    "upper" => LetterCase::Upper,
+                    "lower" => LetterCase::Lower,
+                    "title" => LetterCase::Words,
+                    "sentence" => LetterCase::Sentences,
+                    _ => LetterCase::Toggled,
+                };
+                let source = self.doc.checked_snapshot(expected)?;
+                let chosen = [(EditTarget::Object(self.line()?), self.selection.clone())];
+                change_case(&self.doc, &source, &chosen, case)?;
+                Ok(())
+            }
+            "op.format.underline"
+            | "delta.format.double_underline"
+            | "op.format.strikeout"
+            | "delta.format.small_caps" => {
+                let spec = match name {
+                    "op.format.underline" => json!({ "underline": "single" }),
+                    "delta.format.double_underline" => json!({ "underline": "double" }),
+                    "op.format.strikeout" => json!({ "strikeout": true }),
+                    _ => json!({ "small_caps": true }),
+                };
+                self.format(expected, format(&spec)?)
             }
             "op.format.superscript" | "op.format.subscript" => self.format(
                 expected,

@@ -1,5 +1,6 @@
 pub(super) mod equations;
 pub(super) mod flow;
+pub(super) mod guard;
 mod pictures;
 pub(super) mod properties;
 mod references;
@@ -15,6 +16,7 @@ pub(crate) use pictures::place::{Held, write as write_held};
 pub(crate) use properties::valid_language;
 pub(crate) use references::field::holds as holds_field;
 pub(crate) use references::styles::{NoteStyles, write as write_note_styles};
+pub(crate) use review::release;
 pub(crate) use sections::columns::{Columns, write as write_columns};
 pub(crate) use sections::headers::{
     holds as holds_running_field, write_styles as write_running_styles,
@@ -178,6 +180,7 @@ pub(super) fn read(
         bytes: node.range(),
         object,
     };
+    let mut guards = guard::Reader::new(body);
     let mut index: usize = 0;
     let mut loaded = Vec::new();
     let mut fonts = Vec::new();
@@ -198,12 +201,13 @@ pub(super) fn read(
                     Ok((grid, found)) => {
                         *remaining = budget;
                         let id = model.insert(Object::Table(grid))?;
+                        guards.add(p, id)?;
                         if !found.is_empty() {
                             cells.try_reserve(1).map_err(|_| Error::Limit)?;
                             cells.push((id, found));
                         }
-                        if protected(p)? {
-                            model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
+                        if protected(p)? || table::protected(p)? {
+                            model.report_guarded(location(p, Some(id)))?;
                         }
                         if runs::intersects(&restricted, p) {
                             model
@@ -213,11 +217,11 @@ pub(super) fn read(
                     Err(Error::Unsupported) => {
                         match table::stories::open(p, styles, model, remaining) {
                             Ok((id, cells)) => {
+                                guards.add(p, id)?;
                                 let kind = DiagnosticKind::UnsupportedObject;
                                 model.report(kind, location(p, Some(id)))?;
                                 if protected(p)? || table::protected(p)? {
-                                    let kind = DiagnosticKind::ProtectedRegion;
-                                    model.report(kind, location(p, Some(id)))?;
+                                    model.report_guarded(location(p, Some(id)))?;
                                 }
                                 frames.extend(cells);
                             }
@@ -263,7 +267,8 @@ pub(super) fn read(
         let standalone = objects.len() == 1 && pictures::standalone(p, objects[0].0);
         if standalone {
             let (frame, object) = objects.pop().ok_or(Error::InvalidPackage)?;
-            pictures::insert(model, frame, object, None, &reader, blocked)?;
+            let id = pictures::insert(model, frame, object, None, &reader, blocked)?;
+            guards.add(p, id)?;
             continue;
         }
         let limit = remaining
@@ -382,8 +387,9 @@ pub(super) fn read(
             Err(Error::Unsupported) => editable = false,
             Err(e) => return Err(e),
         }
+        guards.add(p, id)?;
         if protected(p)? {
-            model.report(DiagnosticKind::ProtectedRegion, location(p, Some(id)))?;
+            model.report_guarded(location(p, Some(id)))?;
         } else if references::contents::generated(p)? {
             model.report_generated(location(p, Some(id)))?;
         }
@@ -422,6 +428,7 @@ pub(super) fn read(
         )?;
         sections::read(parts, &loaded, model)?;
     }
+    guards.finish(model)?;
     for (id, ranges) in fonts {
         record_fonts(model, id, ranges, remaining)?;
     }

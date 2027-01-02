@@ -101,7 +101,7 @@ fn deck(styles: &str, props: &str, size: [u32; 2], cells: &[((u32, u32), &str)])
         .replace("</p:spTree>", &format!("{frame}</p:spTree>"));
     parts.set(SLIDE, slide)?;
     if !styles.is_empty() {
-        let list = format!(r#"<a:tblStyleLst xmlns:a="{a}" def="">{styles}</a:tblStyleLst>"#);
+        let list = format!(r#"<a:tblStyleLst xmlns:a="{a}" def="{MINE}">{styles}</a:tblStyleLst>"#);
         parts.add("ppt/tableStyles.xml", list)?;
         let rels = "ppt/_rels/presentation.xml.rels";
         let text = parts.text(rels)?.replace(

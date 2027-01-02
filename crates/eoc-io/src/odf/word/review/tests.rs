@@ -114,6 +114,98 @@ fn four_profiles_track_a_replacement_and_decide_each_original_change() -> Result
 }
 
 #[test]
+fn deleted_text_leaves_its_comment_on_the_rest_or_takes_it_out_of_the_file() -> Result<()> {
+    for profile in PROFILES {
+        let (package, doc) = Package::create(FileFormat::Odt(profile))?;
+        let start = doc.snapshot()?;
+        let id = start.model().order()[0];
+        let initial = doc.edit(start.version(), |tx| {
+            tx.replace(id, Object::Paragraph("1形式2".into()))?;
+            tx.insert(Object::Paragraph("3".into()))?;
+            tx.insert_comment(comment(id, 1..7)).map(drop)
+        })?;
+        let (copy, doc) = Package::open(&package.encode(&initial)?)?;
+        let start = doc.snapshot()?;
+        let p = start.model().order()[0];
+        // The deleted bytes, or the whole paragraph, and the range that is left.
+        for (bytes, left) in [
+            (Some(1..7), None),
+            (Some(0..8), None),
+            (Some(1..4), Some(1..4)),
+            (Some(4..7), Some(1..4)),
+            (None, None),
+        ] {
+            let now = doc.snapshot()?;
+            let edited = doc.edit(now.version(), |tx| match &bytes {
+                Some(bytes) => {
+                    tx.replace_utf8(eoc_model::EditTarget::Object(p), &[(bytes.clone(), "")])
+                }
+                None => tx.remove(p).map(drop),
+            })?;
+            let saved = copy.encode(&edited);
+            let saved = saved.unwrap_or_else(|error| panic!("{profile:?} {bytes:?}: {error:?}"));
+            let (_, again) = Package::open(&saved)?;
+            let found = again.snapshot()?;
+            let model = found.model();
+            let first = model.order()[0];
+            let comments: Vec<_> = model.comments().map(|(_, found)| found.clone()).collect();
+            let expected: Vec<_> = left
+                .map(|bytes| comment(first, bytes))
+                .into_iter()
+                .collect();
+            assert_eq!(comments, expected, "{profile:?} {bytes:?}");
+            let back = doc.undo(edited.version())?;
+            let (_, again) = Package::open(&copy.encode(&back)?)?;
+            assert_eq!(again.snapshot()?.model().comments().count(), 1);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_paragraph_takes_its_changes_out_of_the_list() -> Result<()> {
+    for profile in PROFILES {
+        let parts = sample(profile, "<text:p>1形式2</text:p><text:p>34</text:p>")?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let start = doc.snapshot()?;
+        let [first, other] = [0, 1].map(|index| start.model().order()[index]);
+        let open = doc.edit(start.version(), |tx| {
+            tx.insert_comment(comment(first, 0..1)).map(drop)
+        })?;
+        let open = doc.track_text(open.version(), first, 1..7, "new", "1", Some(0))?;
+        let open = doc.track_text(open.version(), other, 1..2, "5", "2", Some(0))?;
+        let (copy, doc) = Package::open(&package.encode(&open)?)?;
+        let base = doc.snapshot()?;
+        let regions = |parts: &Parts| -> Result<usize> {
+            Ok(parts.text(CONTENT)?.matches("<text:changed-region").count())
+        };
+        assert_eq!(regions(&copy.parts)?, 4);
+        let [first, other] = [0, 1].map(|index| base.model().order()[index]);
+        let gone = doc.edit(base.version(), |tx| tx.remove(first).map(drop))?;
+        let saved = copy.encode(&gone);
+        let saved = saved.unwrap_or_else(|error| panic!("{profile:?}: {error:?}"));
+        let (last, again) = Package::open(&saved)?;
+        let found = again.snapshot()?;
+        let id = found.model().order()[0];
+        assert_eq!(paragraph(found.model(), id)?, "35");
+        assert_eq!(found.model().comments().count(), 0);
+        assert_eq!(regions(&last.parts)?, 2, "{profile:?}");
+        let kinds = |model: &Model, id| -> Result<Vec<_>> {
+            Ok(model
+                .revisions(id)?
+                .iter()
+                .map(|r| r.kind.clone())
+                .collect())
+        };
+        assert_eq!(kinds(found.model(), id)?, kinds(base.model(), other)?);
+        let back = doc.undo(gone.version())?;
+        let (last, _) = Package::open(&copy.encode(&back)?)?;
+        assert_eq!(regions(&last.parts)?, 4);
+    }
+    Ok(())
+}
+
+#[test]
 fn named_range_comments_follow_text_and_extended_replies_keep_parent_order() -> Result<()> {
     for profile in PROFILES {
         let (package, doc) = Package::create(FileFormat::Odt(profile))?;

@@ -1,0 +1,625 @@
+# Excel 16.0.20625: workbook | cell | fill | font | left top right bottom | number format | text
+office	A1	-	000000	- - - -	General	-4
+office	B1	262626	FFFFFF	1/2/D86DCD 1/2/D86DCD 1/2/D86DCD 1/2/D86DCD	General	-4
+office	C1	-	000000	- - - -	General	-4
+office	D1	DAF2D0	4EA72E b	- - - -	General	red
+office	E1	-	000000	- - - -	General	red
+office	F1	-	000000	- - - -	General	-4
+office	G1	-	000000	- - - -	General	-4
+office	H1	-	000000	- - - -	General	-4
+office	I1	-	000000	- - - -	General	46386
+office	J1	pattern 14 156082 FBE2D5	000000	- - - -	General	-4
+office	K1	gradient 90 0=156082 1=F3B898	000000	- - - -	General	-4
+office	L1	-	A02B93	- - - -	General	-4.00 x
+office	M1	pattern -4124 000000 FFFFFF	000000	- - - -	General	-4
+office	N1	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	-4
+office	O1	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	-4.0
+office	P1	pattern -4125 156082 E97132	000000	- - - -	General	-4
+office	Q1	pattern -4125 156082 F3B898	000000	- - - -	General	-4
+office	R1	156082	000000 b u2	- - - -	General	-4
+office	S1	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-4.000
+office	T1	-	000000	- 1/2/FF0000 - -	General	-4
+office	U1	pattern -4125 156082 4EA72E	000000	- - - -	General	-4
+office	V1	-	000000	- - - -	General	-4
+office	W1	E97132	000000	- - - -	General	-4
+office	X1	E97132	000000	- - - 1/2/000000	General	-4
+office	Y1	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	-4.00
+office	Z1	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-4
+office	A2	-	000000	- - - -	General	-2
+office	B2	262626	FFFFFF	1/2/D86DCD 1/2/D86DCD 1/2/D86DCD 1/2/D86DCD	General	-2
+office	C2	-	000000	- - - -	General	-2
+office	D2	-	000000	- - - -	General	blue
+office	E2	-	000000	- - - -	General	blue
+office	F2	-	000000	- - - -	General	-2
+office	G2	-	000000	- - - -	General	-2
+office	H2	-	000000	- - - -	General	-2
+office	I2	-	000000	- - - -	General	46387
+office	J2	pattern 14 156082 FBE2D5	000000	- - - -	General	-2
+office	K2	gradient 90 0=156082 1=F3B898	000000	- - - -	General	-2
+office	L2	-	A02B93	- - - -	General	-2.00 x
+office	M2	pattern -4124 000000 FFFFFF	000000	- - - -	General	-2
+office	N2	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	-2
+office	O2	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	-2.0
+office	P2	pattern -4125 156082 E97132	000000	- - - -	General	-2
+office	Q2	pattern -4125 156082 F3B898	000000	- - - -	General	-2
+office	R2	156082	000000 b u2	- - - -	General	-2
+office	S2	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-2.000
+office	T2	-	000000	- 1/2/FF0000 - -	General	-2
+office	U2	pattern -4125 156082 4EA72E	000000	- - - -	General	-2
+office	V2	-	000000	- - - -	General	-2
+office	W2	E97132	000000	- - - -	General	-2
+office	X2	E97132	000000	- - - 1/2/000000	General	-2
+office	Y2	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	-2.00
+office	Z2	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-2
+office	A3	-	000000	- - - -	General	0
+office	B3	-	000000	- - - -	General	0
+office	C3	FF9900	000080	- - - -4115/2/FF0000	General	0
+office	D3	DAF2D0	4EA72E b	- - - -	General	dark red
+office	E3	-	000000	- - - -	General	dark red
+office	F3	-	000000	- - - -	General	0
+office	G3	-	000000	- - - -	General	0
+office	H3	-	000000	- - - -	General	0
+office	I3	-	000000	- - - -	General	46388
+office	J3	pattern 14 156082 FBE2D5	000000	- - - -	General	0
+office	K3	gradient 90 0=156082 1=F3B898	000000	- - - -	General	0
+office	L3	-	A02B93	- - - -	General	0.00 x
+office	M3	pattern -4124 000000 FFFFFF	000000	- - - -	General	0
+office	N3	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	0
+office	O3	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	0.0
+office	P3	pattern -4125 156082 E97132	000000	- - - -	General	0
+office	Q3	pattern -4125 156082 F3B898	000000	- - - -	General	0
+office	R3	156082	000000 b u2	- - - -	General	0
+office	S3	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	0.000
+office	T3	-	000000	- 1/2/FF0000 - -	General	0
+office	U3	pattern -4125 156082 4EA72E	000000	- - - -	General	0
+office	V3	-	000000	- - - -	General	0
+office	W3	E97132	000000	- - - -	General	0
+office	X3	E97132	000000	- - - 1/2/000000	General	0
+office	Y3	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	0.00
+office	Z3	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	0
+office	A4	F7C7AC	104861	- - - -	General	2
+office	B4	-	000000	- - - -	General	2
+office	C4	-	000000	- - - -	General	2
+office	D4	-	000000	- - - -	General	green
+office	E4	-	000000	- - - -	General	green
+office	F4	-	000000	- - - -	General	2
+office	G4	61CBF3	000000	- - - -	General	2
+office	H4	-	000000	- - - -	General	2
+office	I4	156082	FFFFFF s	- - - -	General	46389
+office	J4	pattern 14 156082 FBE2D5	000000	- - - -	General	2
+office	K4	gradient 90 0=156082 1=F3B898	000000	- - - -	General	2
+office	L4	-	A02B93	- - - -	General	2.00 x
+office	M4	pattern -4124 000000 FFFFFF	000000	- - - -	General	2
+office	N4	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	2
+office	O4	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	2.0
+office	P4	pattern -4125 156082 E97132	000000	- - - -	General	2
+office	Q4	pattern -4125 156082 F3B898	000000	- - - -	General	2
+office	R4	156082	000000 b u2	- - - -	General	2
+office	S4	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	2.000
+office	T4	-	000000	- 1/2/FF0000 - -	General	2
+office	U4	pattern -4125 156082 4EA72E	000000	- - - -	General	2
+office	V4	-	000000	- - - -	General	2
+office	W4	E97132	000000	- - - -	General	2
+office	X4	E97132	000000	- - - 1/2/000000	General	2
+office	Y4	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	2.00
+office	Z4	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	2
+office	A5	F7C7AC	104861	- - - -	General	4
+office	B5	-	000000	- - - -	General	4
+office	C5	-	000000	- - - -	General	4
+office	D5	DAF2D0	4EA72E b	- - - -	General	red
+office	E5	-	000000	- - - -	General	red
+office	F5	196B24	000000	- - - -	General	4
+office	G5	61CBF3	000000	- - - -	General	4
+office	H5	-	000000	- - - -	General	4
+office	I5	-	000000	- - - -	General	46390
+office	J5	pattern 14 156082 FBE2D5	000000	- - - -	General	4
+office	K5	gradient 90 0=156082 1=F3B898	000000	- - - -	General	4
+office	L5	-	A02B93	- - - -	General	4.00 x
+office	M5	pattern -4124 000000 FFFFFF	000000	- - - -	General	4
+office	N5	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	4
+office	O5	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	4.0
+office	P5	pattern -4125 156082 E97132	000000	- - - -	General	4
+office	Q5	pattern -4125 156082 F3B898	000000	- - - -	General	4
+office	R5	156082	000000 b u2	- - - -	General	4
+office	S5	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	4.000
+office	T5	-	000000	- 1/2/FF0000 - -	General	4
+office	U5	pattern -4125 156082 4EA72E	000000	- - - -	General	4
+office	V5	-	000000	- - - -	General	4
+office	W5	E97132	000000	- - - -	General	4
+office	X5	E97132	000000	- - - 1/2/000000	General	4
+office	Y5	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	4.00
+office	Z5	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	4
+office	A6	F7C7AC	104861	- - - -	General	6
+office	B6	-	000000	- - - -	General	6
+office	C6	-	000000	- - - -	General	6
+office	D6	-	000000	- - - -	General	
+office	E6	0D2339	000000	- - - -	General	
+office	F6	196B24	000000	- - - -	General	6
+office	G6	61CBF3	000000	- - - -	General	6
+office	H6	-	000000	- - - -	General	6
+office	I6	-	000000	- - - -	General	46391
+office	J6	pattern 14 156082 FBE2D5	000000	- - - -	General	6
+office	K6	gradient 90 0=156082 1=F3B898	000000	- - - -	General	6
+office	L6	-	A02B93	- - - -	General	6.00 x
+office	M6	pattern -4124 000000 FFFFFF	000000	- - - -	General	6
+office	N6	pattern -4125 FF0000 FFFFFF	000000	- - - -	General	6
+office	O6	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	6.0
+office	P6	pattern -4125 156082 E97132	000000	- - - -	General	6
+office	Q6	pattern -4125 156082 F3B898	000000	- - - -	General	6
+office	R6	156082	000000 b u2	- - - -	General	6
+office	S6	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	6.000
+office	T6	-	000000	- 1/2/FF0000 - -	General	6
+office	U6	pattern -4125 156082 4EA72E	000000	- - - -	General	6
+office	V6	-	000000	- - - -	General	6
+office	W6	E97132	000000	- - - -	General	6
+office	X6	E97132	000000	- - - 1/2/000000	General	6
+office	Y6	gradient 45 0=FFFFFF 1=156082	000000	- - - -	General	6.00
+office	Z6	pattern -4125 000000 A02B93	000000	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	6
+second	A1	-	202020	- - - -	General	-4
+second	B1	414141	F8F8F0	1/2/20FFFF 1/2/20FFFF 1/2/20FFFF 1/2/20FFFF	General	-4
+second	C1	-	202020	- - - -	General	-4
+second	D1	FCEBC2	B8860B b	- - - -	General	red
+second	E1	-	202020	- - - -	General	red
+second	F1	-	202020	- - - -	General	-4
+second	G1	-	202020	- - - -	General	-4
+second	H1	-	202020	- - - -	General	-4
+second	I1	-	202020	- - - -	General	46386
+second	J1	pattern 14 C8102E CDEFDC	202020	- - - -	General	-4
+second	K1	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	-4
+second	L1	-	008B8B	- - - -	General	-4.00 x
+second	M1	pattern -4124 000000 FFFFFF	202020	- - - -	General	-4
+second	N1	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-4
+second	O1	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	-4.0
+second	P1	pattern -4125 C8102E 2E8B57	202020	- - - -	General	-4
+second	Q1	pattern -4125 C8102E 84D7A9	202020	- - - -	General	-4
+second	R1	C8102E	202020 b u2	- - - -	General	-4
+second	S1	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-4.000
+second	T1	-	202020	- 1/2/FF0000 - -	General	-4
+second	U1	pattern -4125 C8102E B8860B	202020	- - - -	General	-4
+second	V1	-	202020	- - - -	General	-4
+second	W1	2E8B57	202020	- - - -	General	-4
+second	X1	2E8B57	202020	- - - 1/2/000000	General	-4
+second	Y1	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	-4.00
+second	Z1	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-4
+second	A2	-	202020	- - - -	General	-2
+second	B2	414141	F8F8F0	1/2/20FFFF 1/2/20FFFF 1/2/20FFFF 1/2/20FFFF	General	-2
+second	C2	-	202020	- - - -	General	-2
+second	D2	-	202020	- - - -	General	blue
+second	E2	-	202020	- - - -	General	blue
+second	F2	-	202020	- - - -	General	-2
+second	G2	-	202020	- - - -	General	-2
+second	H2	-	202020	- - - -	General	-2
+second	I2	-	202020	- - - -	General	46387
+second	J2	pattern 14 C8102E CDEFDC	202020	- - - -	General	-2
+second	K2	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	-2
+second	L2	-	008B8B	- - - -	General	-2.00 x
+second	M2	pattern -4124 000000 FFFFFF	202020	- - - -	General	-2
+second	N2	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-2
+second	O2	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	-2.0
+second	P2	pattern -4125 C8102E 2E8B57	202020	- - - -	General	-2
+second	Q2	pattern -4125 C8102E 84D7A9	202020	- - - -	General	-2
+second	R2	C8102E	202020 b u2	- - - -	General	-2
+second	S2	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-2.000
+second	T2	-	202020	- 1/2/FF0000 - -	General	-2
+second	U2	pattern -4125 C8102E B8860B	202020	- - - -	General	-2
+second	V2	-	202020	- - - -	General	-2
+second	W2	2E8B57	202020	- - - -	General	-2
+second	X2	2E8B57	202020	- - - 1/2/000000	General	-2
+second	Y2	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	-2.00
+second	Z2	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-2
+second	A3	-	202020	- - - -	General	0
+second	B3	-	202020	- - - -	General	0
+second	C3	FF9900	000080	- - - -4115/2/FF0000	General	0
+second	D3	FCEBC2	B8860B b	- - - -	General	dark red
+second	E3	-	202020	- - - -	General	dark red
+second	F3	-	202020	- - - -	General	0
+second	G3	-	202020	- - - -	General	0
+second	H3	-	202020	- - - -	General	0
+second	I3	-	202020	- - - -	General	46388
+second	J3	pattern 14 C8102E CDEFDC	202020	- - - -	General	0
+second	K3	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	0
+second	L3	-	008B8B	- - - -	General	0.00 x
+second	M3	pattern -4124 000000 FFFFFF	202020	- - - -	General	0
+second	N3	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	0
+second	O3	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	0.0
+second	P3	pattern -4125 C8102E 2E8B57	202020	- - - -	General	0
+second	Q3	pattern -4125 C8102E 84D7A9	202020	- - - -	General	0
+second	R3	C8102E	202020 b u2	- - - -	General	0
+second	S3	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	0.000
+second	T3	-	202020	- 1/2/FF0000 - -	General	0
+second	U3	pattern -4125 C8102E B8860B	202020	- - - -	General	0
+second	V3	-	202020	- - - -	General	0
+second	W3	2E8B57	202020	- - - -	General	0
+second	X3	2E8B57	202020	- - - 1/2/000000	General	0
+second	Y3	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	0.00
+second	Z3	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	0
+second	A4	9CDEBA	960C24	- - - -	General	2
+second	B4	-	202020	- - - -	General	2
+second	C4	-	202020	- - - -	General	2
+second	D4	-	202020	- - - -	General	green
+second	E4	-	202020	- - - -	General	green
+second	F4	-	202020	- - - -	General	2
+second	G4	A69BE1	202020	- - - -	General	2
+second	H4	-	202020	- - - -	General	2
+second	I4	C8102E	F8F8F0 s	- - - -	General	46389
+second	J4	pattern 14 C8102E CDEFDC	202020	- - - -	General	2
+second	K4	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	2
+second	L4	-	008B8B	- - - -	General	2.00 x
+second	M4	pattern -4124 000000 FFFFFF	202020	- - - -	General	2
+second	N4	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	2
+second	O4	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	2.0
+second	P4	pattern -4125 C8102E 2E8B57	202020	- - - -	General	2
+second	Q4	pattern -4125 C8102E 84D7A9	202020	- - - -	General	2
+second	R4	C8102E	202020 b u2	- - - -	General	2
+second	S4	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	2.000
+second	T4	-	202020	- 1/2/FF0000 - -	General	2
+second	U4	pattern -4125 C8102E B8860B	202020	- - - -	General	2
+second	V4	-	202020	- - - -	General	2
+second	W4	2E8B57	202020	- - - -	General	2
+second	X4	2E8B57	202020	- - - 1/2/000000	General	2
+second	Y4	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	2.00
+second	Z4	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	2
+second	A5	9CDEBA	960C24	- - - -	General	4
+second	B5	-	202020	- - - -	General	4
+second	C5	-	202020	- - - -	General	4
+second	D5	FCEBC2	B8860B b	- - - -	General	red
+second	E5	-	202020	- - - -	General	red
+second	F5	FF8C00	202020	- - - -	General	4
+second	G5	A69BE1	202020	- - - -	General	4
+second	H5	-	202020	- - - -	General	4
+second	I5	-	202020	- - - -	General	46390
+second	J5	pattern 14 C8102E CDEFDC	202020	- - - -	General	4
+second	K5	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	4
+second	L5	-	008B8B	- - - -	General	4.00 x
+second	M5	pattern -4124 000000 FFFFFF	202020	- - - -	General	4
+second	N5	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	4
+second	O5	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	4.0
+second	P5	pattern -4125 C8102E 2E8B57	202020	- - - -	General	4
+second	Q5	pattern -4125 C8102E 84D7A9	202020	- - - -	General	4
+second	R5	C8102E	202020 b u2	- - - -	General	4
+second	S5	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	4.000
+second	T5	-	202020	- 1/2/FF0000 - -	General	4
+second	U5	pattern -4125 C8102E B8860B	202020	- - - -	General	4
+second	V5	-	202020	- - - -	General	4
+second	W5	2E8B57	202020	- - - -	General	4
+second	X5	2E8B57	202020	- - - 1/2/000000	General	4
+second	Y5	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	4.00
+second	Z5	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	4
+second	A6	9CDEBA	960C24	- - - -	General	6
+second	B6	-	202020	- - - -	General	6
+second	C6	-	202020	- - - -	General	6
+second	D6	-	202020	- - - -	General	
+second	E6	1C3455	202020	- - - -	General	
+second	F6	FF8C00	202020	- - - -	General	6
+second	G6	A69BE1	202020	- - - -	General	6
+second	H6	-	202020	- - - -	General	6
+second	I6	-	202020	- - - -	General	46391
+second	J6	pattern 14 C8102E CDEFDC	202020	- - - -	General	6
+second	K6	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	6
+second	L6	-	008B8B	- - - -	General	6.00 x
+second	M6	pattern -4124 000000 FFFFFF	202020	- - - -	General	6
+second	N6	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	6
+second	O6	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	6.0
+second	P6	pattern -4125 C8102E 2E8B57	202020	- - - -	General	6
+second	Q6	pattern -4125 C8102E 84D7A9	202020	- - - -	General	6
+second	R6	C8102E	202020 b u2	- - - -	General	6
+second	S6	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	6.000
+second	T6	-	202020	- 1/2/FF0000 - -	General	6
+second	U6	pattern -4125 C8102E B8860B	202020	- - - -	General	6
+second	V6	-	202020	- - - -	General	6
+second	W6	2E8B57	202020	- - - -	General	6
+second	X6	2E8B57	202020	- - - 1/2/000000	General	6
+second	Y6	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	6.00
+second	Z6	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	6
+copied	A1	-	202020	- - - -	General	-4
+copied	B1	414141	F8F8F0	1/2/20FFFF 1/2/20FFFF 1/2/20FFFF 1/2/20FFFF	General	-4
+copied	C1	-	202020	- - - -	General	-4
+copied	D1	FCEBC2	B8860B b	- - - -	General	red
+copied	E1	-	202020	- - - -	General	red
+copied	F1	-	202020	- - - -	General	-4
+copied	G1	-	202020	- - - -	General	-4
+copied	H1	-	202020	- - - -	General	-4
+copied	I1	-	202020	- - - -	General	46386
+copied	J1	pattern 14 C8102E CDEFDC	202020	- - - -	General	-4
+copied	K1	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	-4
+copied	L1	-	008B8B	- - - -	General	-4.00 x
+copied	M1	pattern -4124 000000 FFFFFF	202020	- - - -	General	-4
+copied	N1	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-4
+copied	O1	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	-4.0
+copied	P1	pattern -4125 C8102E 2E8B57	202020	- - - -	General	-4
+copied	Q1	pattern -4125 C8102E 84D7A9	202020	- - - -	General	-4
+copied	R1	C8102E	202020 b u2	- - - -	General	-4
+copied	S1	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-4.000
+copied	T1	-	202020	- 1/2/FF0000 - -	General	-4
+copied	U1	pattern -4125 C8102E B8860B	202020	- - - -	General	-4
+copied	V1	-	202020	- - - -	General	-4
+copied	W1	2E8B57	202020	- - - -	General	-4
+copied	X1	2E8B57	202020	- - - 1/2/000000	General	-4
+copied	Y1	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	-4.00
+copied	Z1	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-4
+copied	A2	-	202020	- - - -	General	-2
+copied	B2	414141	F8F8F0	1/2/20FFFF 1/2/20FFFF 1/2/20FFFF 1/2/20FFFF	General	-2
+copied	C2	-	202020	- - - -	General	-2
+copied	D2	-	202020	- - - -	General	blue
+copied	E2	-	202020	- - - -	General	blue
+copied	F2	-	202020	- - - -	General	-2
+copied	G2	-	202020	- - - -	General	-2
+copied	H2	-	202020	- - - -	General	-2
+copied	I2	-	202020	- - - -	General	46387
+copied	J2	pattern 14 C8102E CDEFDC	202020	- - - -	General	-2
+copied	K2	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	-2
+copied	L2	-	008B8B	- - - -	General	-2.00 x
+copied	M2	pattern -4124 000000 FFFFFF	202020	- - - -	General	-2
+copied	N2	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-2
+copied	O2	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	-2.0
+copied	P2	pattern -4125 C8102E 2E8B57	202020	- - - -	General	-2
+copied	Q2	pattern -4125 C8102E 84D7A9	202020	- - - -	General	-2
+copied	R2	C8102E	202020 b u2	- - - -	General	-2
+copied	S2	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-2.000
+copied	T2	-	202020	- 1/2/FF0000 - -	General	-2
+copied	U2	pattern -4125 C8102E B8860B	202020	- - - -	General	-2
+copied	V2	-	202020	- - - -	General	-2
+copied	W2	2E8B57	202020	- - - -	General	-2
+copied	X2	2E8B57	202020	- - - 1/2/000000	General	-2
+copied	Y2	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	-2.00
+copied	Z2	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-2
+copied	A3	-	202020	- - - -	General	0
+copied	B3	-	202020	- - - -	General	0
+copied	C3	FF9900	000080	- - - -4115/2/FF0000	General	0
+copied	D3	FCEBC2	B8860B b	- - - -	General	dark red
+copied	E3	-	202020	- - - -	General	dark red
+copied	F3	-	202020	- - - -	General	0
+copied	G3	-	202020	- - - -	General	0
+copied	H3	-	202020	- - - -	General	0
+copied	I3	-	202020	- - - -	General	46388
+copied	J3	pattern 14 C8102E CDEFDC	202020	- - - -	General	0
+copied	K3	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	0
+copied	L3	-	008B8B	- - - -	General	0.00 x
+copied	M3	pattern -4124 000000 FFFFFF	202020	- - - -	General	0
+copied	N3	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	0
+copied	O3	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	0.0
+copied	P3	pattern -4125 C8102E 2E8B57	202020	- - - -	General	0
+copied	Q3	pattern -4125 C8102E 84D7A9	202020	- - - -	General	0
+copied	R3	C8102E	202020 b u2	- - - -	General	0
+copied	S3	pattern 9 000000 008B8B	FF8C00	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	0.000
+copied	T3	-	202020	- 1/2/FF0000 - -	General	0
+copied	U3	pattern -4125 C8102E B8860B	202020	- - - -	General	0
+copied	V3	-	202020	- - - -	General	0
+copied	W3	2E8B57	202020	- - - -	General	0
+copied	X3	2E8B57	202020	- - - 1/2/000000	General	0
+copied	Y3	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	0.00
+copied	Z3	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	0
+copied	A4	9CDEBA	960C24	- - - -	General	2
+copied	B4	-	202020	- - - -	General	2
+copied	C4	-	202020	- - - -	General	2
+copied	D4	-	202020	- - - -	General	green
+copied	E4	-	202020	- - - -	General	green
+copied	F4	-	202020	- - - -	General	2
+copied	G4	A69BE1	202020	- - - -	General	2
+copied	H4	-	202020	- - - -	General	2
+copied	I4	C8102E	F8F8F0 s	- - - -	General	46389
+copied	J4	pattern 14 C8102E CDEFDC	202020	- - - -	General	2
+copied	K4	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	2
+copied	L4	-	008B8B	- - - -	General	2.00 x
+copied	M4	pattern -4124 000000 FFFFFF	202020	- - - -	General	2
+copied	N4	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	2
+copied	O4	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	2.0
+copied	P4	pattern -4125 C8102E 2E8B57	202020	- - - -	General	2
+copied	Q4	pattern -4125 C8102E 84D7A9	202020	- - - -	General	2
+copied	R4	C8102E	202020 b u2	- - - -	General	2
+copied	S4	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	2.000
+copied	T4	-	202020	- 1/2/FF0000 - -	General	2
+copied	U4	pattern -4125 C8102E B8860B	202020	- - - -	General	2
+copied	V4	-	202020	- - - -	General	2
+copied	W4	2E8B57	202020	- - - -	General	2
+copied	X4	2E8B57	202020	- - - 1/2/000000	General	2
+copied	Y4	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	2.00
+copied	Z4	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	2
+copied	A5	9CDEBA	960C24	- - - -	General	4
+copied	B5	-	202020	- - - -	General	4
+copied	C5	-	202020	- - - -	General	4
+copied	D5	FCEBC2	B8860B b	- - - -	General	red
+copied	E5	-	202020	- - - -	General	red
+copied	F5	FF8C00	202020	- - - -	General	4
+copied	G5	A69BE1	202020	- - - -	General	4
+copied	H5	-	202020	- - - -	General	4
+copied	I5	-	202020	- - - -	General	46390
+copied	J5	pattern 14 C8102E CDEFDC	202020	- - - -	General	4
+copied	K5	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	4
+copied	L5	-	008B8B	- - - -	General	4.00 x
+copied	M5	pattern -4124 000000 FFFFFF	202020	- - - -	General	4
+copied	N5	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	4
+copied	O5	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	4.0
+copied	P5	pattern -4125 C8102E 2E8B57	202020	- - - -	General	4
+copied	Q5	pattern -4125 C8102E 84D7A9	202020	- - - -	General	4
+copied	R5	C8102E	202020 b u2	- - - -	General	4
+copied	S5	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	4.000
+copied	T5	-	202020	- 1/2/FF0000 - -	General	4
+copied	U5	pattern -4125 C8102E B8860B	202020	- - - -	General	4
+copied	V5	-	202020	- - - -	General	4
+copied	W5	2E8B57	202020	- - - -	General	4
+copied	X5	2E8B57	202020	- - - 1/2/000000	General	4
+copied	Y5	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	4.00
+copied	Z5	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	4
+copied	A6	9CDEBA	960C24	- - - -	General	6
+copied	B6	-	202020	- - - -	General	6
+copied	C6	-	202020	- - - -	General	6
+copied	D6	-	202020	- - - -	General	
+copied	E6	1C3455	202020	- - - -	General	
+copied	F6	FF8C00	202020	- - - -	General	6
+copied	G6	A69BE1	202020	- - - -	General	6
+copied	H6	-	202020	- - - -	General	6
+copied	I6	-	202020	- - - -	General	46391
+copied	J6	pattern 14 C8102E CDEFDC	202020	- - - -	General	6
+copied	K6	gradient 90 0=C8102E 1=84D7A9	202020	- - - -	General	6
+copied	L6	-	008B8B	- - - -	General	6.00 x
+copied	M6	pattern -4124 000000 FFFFFF	202020	- - - -	General	6
+copied	N6	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	6
+copied	O6	2E8B57	C8102E	- 1/2/C8102E - -4118/2/6A5ACD	General	6.0
+copied	P6	pattern -4125 C8102E 2E8B57	202020	- - - -	General	6
+copied	Q6	pattern -4125 C8102E 84D7A9	202020	- - - -	General	6
+copied	R6	C8102E	202020 b u2	- - - -	General	6
+copied	S6	pattern 9 000000 2E8B57	FF8C00	- 1/2/C8102E 1/4/000000 1/4/000000	0.000	6.000
+copied	T6	-	202020	- 1/2/FF0000 - -	General	6
+copied	U6	pattern -4125 C8102E B8860B	202020	- - - -	General	6
+copied	V6	-	202020	- - - -	General	6
+copied	W6	2E8B57	202020	- - - -	General	6
+copied	X6	2E8B57	202020	- - - 1/2/000000	General	6
+copied	Y6	gradient 45 0=F8F8F0 1=C8102E	202020	- - - -	General	6.00
+copied	Z6	pattern -4125 000000 008B8B	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	6
+kept	A1	-	202020	- - - -	General	-4
+kept	B1	262626	FFFFFF	1/2/D86DCD 1/2/D86DCD 1/2/D86DCD 1/2/D86DCD	General	-4
+kept	C1	-	202020	- - - -	General	-4
+kept	D1	DAF2D0	4EA72E b	- - - -	General	red
+kept	E1	-	202020	- - - -	General	red
+kept	F1	-	202020	- - - -	General	-4
+kept	G1	-	202020	- - - -	General	-4
+kept	H1	-	202020	- - - -	General	-4
+kept	I1	-	202020	- - - -	General	46386
+kept	J1	pattern 14 156082 FBE2D5	202020	- - - -	General	-4
+kept	K1	gradient 90 0=156082 1=F3B898	202020	- - - -	General	-4
+kept	L1	-	A02B93	- - - -	General	-4.00 x
+kept	M1	pattern -4124 000000 FFFFFF	202020	- - - -	General	-4
+kept	N1	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-4
+kept	O1	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	-4.0
+kept	P1	pattern -4125 156082 E97132	202020	- - - -	General	-4
+kept	Q1	pattern -4125 156082 F3B898	202020	- - - -	General	-4
+kept	R1	156082	202020 b u2	- - - -	General	-4
+kept	S1	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-4.000
+kept	T1	-	202020	- 1/2/FF0000 - -	General	-4
+kept	U1	pattern -4125 156082 4EA72E	202020	- - - -	General	-4
+kept	V1	-	202020	- - - -	General	-4
+kept	W1	E97132	202020	- - - -	General	-4
+kept	X1	E97132	202020	- - - 1/2/000000	General	-4
+kept	Y1	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	-4.00
+kept	Z1	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-4
+kept	A2	-	202020	- - - -	General	-2
+kept	B2	262626	FFFFFF	1/2/D86DCD 1/2/D86DCD 1/2/D86DCD 1/2/D86DCD	General	-2
+kept	C2	-	202020	- - - -	General	-2
+kept	D2	-	202020	- - - -	General	blue
+kept	E2	-	202020	- - - -	General	blue
+kept	F2	-	202020	- - - -	General	-2
+kept	G2	-	202020	- - - -	General	-2
+kept	H2	-	202020	- - - -	General	-2
+kept	I2	-	202020	- - - -	General	46387
+kept	J2	pattern 14 156082 FBE2D5	202020	- - - -	General	-2
+kept	K2	gradient 90 0=156082 1=F3B898	202020	- - - -	General	-2
+kept	L2	-	A02B93	- - - -	General	-2.00 x
+kept	M2	pattern -4124 000000 FFFFFF	202020	- - - -	General	-2
+kept	N2	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	-2
+kept	O2	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	-2.0
+kept	P2	pattern -4125 156082 E97132	202020	- - - -	General	-2
+kept	Q2	pattern -4125 156082 F3B898	202020	- - - -	General	-2
+kept	R2	156082	202020 b u2	- - - -	General	-2
+kept	S2	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	-2.000
+kept	T2	-	202020	- 1/2/FF0000 - -	General	-2
+kept	U2	pattern -4125 156082 4EA72E	202020	- - - -	General	-2
+kept	V2	-	202020	- - - -	General	-2
+kept	W2	E97132	202020	- - - -	General	-2
+kept	X2	E97132	202020	- - - 1/2/000000	General	-2
+kept	Y2	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	-2.00
+kept	Z2	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	-2
+kept	A3	-	202020	- - - -	General	0
+kept	B3	-	202020	- - - -	General	0
+kept	C3	FF9900	000080	- - - -4115/2/FF0000	General	0
+kept	D3	DAF2D0	4EA72E b	- - - -	General	dark red
+kept	E3	-	202020	- - - -	General	dark red
+kept	F3	-	202020	- - - -	General	0
+kept	G3	-	202020	- - - -	General	0
+kept	H3	-	202020	- - - -	General	0
+kept	I3	-	202020	- - - -	General	46388
+kept	J3	pattern 14 156082 FBE2D5	202020	- - - -	General	0
+kept	K3	gradient 90 0=156082 1=F3B898	202020	- - - -	General	0
+kept	L3	-	A02B93	- - - -	General	0.00 x
+kept	M3	pattern -4124 000000 FFFFFF	202020	- - - -	General	0
+kept	N3	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	0
+kept	O3	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	0.0
+kept	P3	pattern -4125 156082 E97132	202020	- - - -	General	0
+kept	Q3	pattern -4125 156082 F3B898	202020	- - - -	General	0
+kept	R3	156082	202020 b u2	- - - -	General	0
+kept	S3	pattern 9 000000 A02B93	196B24	1/4/000000 1/4/000000 1/4/000000 1/4/000000	0.000	0.000
+kept	T3	-	202020	- 1/2/FF0000 - -	General	0
+kept	U3	pattern -4125 156082 4EA72E	202020	- - - -	General	0
+kept	V3	-	202020	- - - -	General	0
+kept	W3	E97132	202020	- - - -	General	0
+kept	X3	E97132	202020	- - - 1/2/000000	General	0
+kept	Y3	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	0.00
+kept	Z3	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	0
+kept	A4	F7C7AC	104861	- - - -	General	2
+kept	B4	-	202020	- - - -	General	2
+kept	C4	-	202020	- - - -	General	2
+kept	D4	-	202020	- - - -	General	green
+kept	E4	-	202020	- - - -	General	green
+kept	F4	-	202020	- - - -	General	2
+kept	G4	61CBF3	202020	- - - -	General	2
+kept	H4	-	202020	- - - -	General	2
+kept	I4	156082	FFFFFF s	- - - -	General	46389
+kept	J4	pattern 14 156082 FBE2D5	202020	- - - -	General	2
+kept	K4	gradient 90 0=156082 1=F3B898	202020	- - - -	General	2
+kept	L4	-	A02B93	- - - -	General	2.00 x
+kept	M4	pattern -4124 000000 FFFFFF	202020	- - - -	General	2
+kept	N4	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	2
+kept	O4	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	2.0
+kept	P4	pattern -4125 156082 E97132	202020	- - - -	General	2
+kept	Q4	pattern -4125 156082 F3B898	202020	- - - -	General	2
+kept	R4	156082	202020 b u2	- - - -	General	2
+kept	S4	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	2.000
+kept	T4	-	202020	- 1/2/FF0000 - -	General	2
+kept	U4	pattern -4125 156082 4EA72E	202020	- - - -	General	2
+kept	V4	-	202020	- - - -	General	2
+kept	W4	E97132	202020	- - - -	General	2
+kept	X4	E97132	202020	- - - 1/2/000000	General	2
+kept	Y4	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	2.00
+kept	Z4	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	2
+kept	A5	F7C7AC	104861	- - - -	General	4
+kept	B5	-	202020	- - - -	General	4
+kept	C5	-	202020	- - - -	General	4
+kept	D5	DAF2D0	4EA72E b	- - - -	General	red
+kept	E5	-	202020	- - - -	General	red
+kept	F5	196B24	000000	- - - -	General	4
+kept	G5	61CBF3	202020	- - - -	General	4
+kept	H5	-	202020	- - - -	General	4
+kept	I5	-	202020	- - - -	General	46390
+kept	J5	pattern 14 156082 FBE2D5	202020	- - - -	General	4
+kept	K5	gradient 90 0=156082 1=F3B898	202020	- - - -	General	4
+kept	L5	-	A02B93	- - - -	General	4.00 x
+kept	M5	pattern -4124 000000 FFFFFF	202020	- - - -	General	4
+kept	N5	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	4
+kept	O5	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	4.0
+kept	P5	pattern -4125 156082 E97132	202020	- - - -	General	4
+kept	Q5	pattern -4125 156082 F3B898	202020	- - - -	General	4
+kept	R5	156082	202020 b u2	- - - -	General	4
+kept	S5	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	4.000
+kept	T5	-	202020	- 1/2/FF0000 - -	General	4
+kept	U5	pattern -4125 156082 4EA72E	202020	- - - -	General	4
+kept	V5	-	202020	- - - -	General	4
+kept	W5	E97132	202020	- - - -	General	4
+kept	X5	E97132	202020	- - - 1/2/000000	General	4
+kept	Y5	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	4.00
+kept	Z5	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	4
+kept	A6	F7C7AC	104861	- - - -	General	6
+kept	B6	-	202020	- - - -	General	6
+kept	C6	-	202020	- - - -	General	6
+kept	D6	-	202020	- - - -	General	
+kept	E6	0D2339	202020	- - - -	General	
+kept	F6	196B24	000000	- - - -	General	6
+kept	G6	61CBF3	202020	- - - -	General	6
+kept	H6	-	202020	- - - -	General	6
+kept	I6	-	202020	- - - -	General	46391
+kept	J6	pattern 14 156082 FBE2D5	202020	- - - -	General	6
+kept	K6	gradient 90 0=156082 1=F3B898	202020	- - - -	General	6
+kept	L6	-	A02B93	- - - -	General	6.00 x
+kept	M6	pattern -4124 000000 FFFFFF	202020	- - - -	General	6
+kept	N6	pattern -4125 FF0000 FFFFFF	202020	- - - -	General	6
+kept	O6	E97132	156082	- 1/2/156082 - -4118/2/0F9ED5	General	6.0
+kept	P6	pattern -4125 156082 E97132	202020	- - - -	General	6
+kept	Q6	pattern -4125 156082 F3B898	202020	- - - -	General	6
+kept	R6	156082	202020 b u2	- - - -	General	6
+kept	S6	pattern 9 000000 E97132	196B24	- 1/2/156082 1/4/000000 1/4/000000	0.000	6.000
+kept	T6	-	202020	- 1/2/FF0000 - -	General	6
+kept	U6	pattern -4125 156082 4EA72E	202020	- - - -	General	6
+kept	V6	-	202020	- - - -	General	6
+kept	W6	E97132	202020	- - - -	General	6
+kept	X6	E97132	202020	- - - 1/2/000000	General	6
+kept	Y6	gradient 45 0=FFFFFF 1=156082	202020	- - - -	General	6.00
+kept	Z6	pattern -4125 000000 A02B93	202020	-4115/2/000000 -4115/2/000000 -4115/2/000000 -4115/2/000000	General	6

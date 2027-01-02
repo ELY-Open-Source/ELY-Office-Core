@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    BorderLine, CellAddress, CellAlignment, CellHorizontal, CellVertical, ConditionalStyle,
-    LineStyle, Snapshot,
+    BorderLine, CellAddress, CellAlignment, CellHorizontal, CellVertical, LineStyle, RuleLook,
+    Snapshot,
 };
 use eoc_render::{CellLine, LineRun, Rect, text_style};
 use eoc_text::TextStyle;
@@ -33,7 +33,7 @@ pub type CheckBoxes = BTreeMap<(u32, u32), CheckBox>;
 /// The boxes that the given cells of one worksheet show.
 pub fn check_boxes<'a>(
     snapshot: &Snapshot,
-    cells: impl IntoIterator<Item = (CellAddress, Option<&'a ConditionalStyle>)>,
+    cells: impl IntoIterator<Item = (CellAddress, Option<&'a RuleLook>)>,
     style: &TextStyle,
 ) -> Result<CheckBoxes> {
     let mut found = CheckBoxes::new();

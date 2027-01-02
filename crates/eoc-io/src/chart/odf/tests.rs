@@ -168,6 +168,14 @@ fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()
     Ok(())
 }
 
+/// The series and the setting that a refusal names.
+fn named(result: Result<String>) -> (Option<u32>, ChartDetail) {
+    match result {
+        Err(Error::Model(ModelError::ChartLoss { loss, .. })) => (loss.series, loss.detail),
+        other => panic!("{other:?} names no setting"),
+    }
+}
+
 #[test]
 fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<()> {
     let (model, sheet) = sample()?;
@@ -205,8 +213,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
                 )
             {
                 assert_eq!(
-                    serialize(&model, sheet, &chart, version),
-                    Err(Error::Unrepresentable)
+                    named(serialize(&model, sheet, &chart, version)),
+                    (Some(1), ChartDetail::Trendline)
                 );
             } else {
                 let xml = five_rounds(&model, sheet, &chart, version)?;
@@ -218,8 +226,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
     let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Area)]);
     chart.series[0].labels.series = true;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_2),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_2)),
+        (Some(0), ChartDetail::SeriesInLabels)
     );
     Ok(())
 }
@@ -491,19 +499,19 @@ fn conflicting_plot_directions_and_categories_fail_before_serialization() -> Res
         vec![item(sheet, ChartKind::Column), item(sheet, ChartKind::Bar)],
     );
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(0), ChartDetail::MixedBars)
     );
     chart.series[1].kind = ChartKind::Line;
     chart.series[1].categories = None;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].categories = Some(region(sheet, 1..4, 3..4));
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].secondary = true;
     five_rounds(&model, sheet, &chart, V1_4)?;

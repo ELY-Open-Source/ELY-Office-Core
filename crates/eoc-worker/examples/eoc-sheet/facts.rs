@@ -229,7 +229,7 @@ fn rules(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                     &format!("stop={}", flag(c.stop_if_true)),
                     formula(0),
                     formula(1),
-                    &format!("fill={}", rgb(c.style.fill_rgb)),
+                    &format!("fill={}", rgb(c.style.shown(model).fill_rgb())),
                     &format!("font={}", rgb(*color_rgb)),
                     &format!("bold={}", bold.map_or("", flag)),
                 ]);
@@ -316,8 +316,7 @@ fn tables(lines: &mut Lines, sheet: &str, id: ObjectId, table: &Table) {
     for pivot in table.pivots() {
         // Excel names the place of the table without its page fields and the empty row below them.
         let at = pivot.layout.anchor;
-        let pages = pivot.layout.page_size().0;
-        let place = cell(at.row + pages + u32::from(pages > 0), at.column);
+        let place = cell(at.row + pivot.layout.filter_rows(), at.column);
         lines.add(&["pivot", sheet, &pivot.layout.name, &place]);
     }
     for spark in &table.annotations().sparklines {

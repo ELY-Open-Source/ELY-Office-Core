@@ -1,12 +1,10 @@
 //! The shape of a timeline, one layout for painting and for clicks. Sizes were measured in the PDF
 //! output of Excel 16.0.20625.
-use eoc_model::{Model, ModelError, Theme, Timeline, TimelineLevel};
+use eoc_model::{Model, ModelError, SlicerFace, Theme, Timeline, TimelineLevel, TimelineLook};
 use eoc_text::{Fonts, TextStyle};
 
 use super::{MONTHS, Period, caption, chosen, date, periods};
-use crate::look::{
-    Area, BLACK, Look, PT, Result, Writer, accent, advance, inside, lit, opaque, tinted,
-};
+use crate::look::{Area, Look, PT, Result, Writer, accent, advance, inside, lit, opaque, tinted};
 
 const LEFT: f64 = 5.94 * PT;
 /// The line under the caption, and how far everything moves up without a caption.
@@ -22,7 +20,9 @@ const GAP: f64 = 2. * PT;
 const WHITE: [u8; 4] = [255; 4];
 const LINE: [u8; 4] = [0xc4, 0xc4, 0xc4, 255];
 const SIGN: [u8; 4] = [0x78, 0x77, 0x75, 255];
-const TEXT: [u8; 4] = [0x80, 0x80, 0x80, 255];
+const TEXT: [u8; 3] = [0x80; 3];
+/// The width of a thin line of a style in EMUs.
+const THIN: u32 = 12_700;
 /// The button beside the caption, from the right edge. Only the screen has it.
 const BUTTON: [f64; 2] = [24. * PT, 3. * PT];
 const FUNNEL: [u8; 4] = [0x6d, 0x6d, 0x6d, 255];
@@ -64,7 +64,7 @@ struct Colors {
     accent: [u8; 3],
     /// A chosen bar at its top and at its bottom.
     chosen: [[u8; 3]; 2],
-    bar: [u8; 4],
+    bar: [u8; 3],
 }
 
 /// The colors of a built-in style as Excel 16.0.20625 prints them. None for a style of the workbook.
@@ -75,20 +75,101 @@ fn colors(style: &str, theme: Option<&Theme>) -> Option<Colors> {
         return Some(Colors {
             accent,
             chosen: [tinted(accent, 60), accent],
-            bar: [0xd9, 0xd9, 0xd9, 255],
+            bar: [0xd9; 3],
         });
     }
     let accent = accent(theme, kind.strip_prefix("Dark")?)?;
     Some(Colors {
         accent,
         chosen: [accent, tinted(accent, -50)],
-        bar: [0xbf, 0xbf, 0xbf, 255],
+        bar: [0xbf; 3],
     })
 }
 
-/// Whether this is a built-in style. Timelines in a style of the workbook are drawn like new ones.
+/// Whether this is a built-in style. The workbook can have styles of its own beside them.
 pub fn draws_style(style: &str) -> bool {
     colors(style, None).is_some()
+}
+
+/// The look of a timeline and the color of the track of its scroll bar.
+fn painted(
+    model: &Model,
+    timeline: &Timeline,
+    theme: Option<&Theme>,
+) -> Result<(TimelineLook, [u8; 3])> {
+    if let Some(own) = model.timeline_look(&timeline.style) {
+        let track = own.chosen.fill.map_or([0; 3], |[top, _]| top);
+        return Ok((*own, lit(track, 90)));
+    }
+    let colors = colors(&timeline.style, theme)
+        .or_else(|| colors(Timeline::STYLE, theme))
+        .ok_or(ModelError::InvalidLocation)?;
+    let filled = |fill| SlicerFace {
+        fill: Some(fill),
+        ..SlicerFace::default()
+    };
+    let written = |color| SlicerFace {
+        text: Some(color),
+        ..SlicerFace::default()
+    };
+    let look = TimelineLook {
+        whole: SlicerFace {
+            line: Some((colors.accent, THIN)),
+            ..filled([[255; 3]; 2])
+        },
+        header: SlicerFace {
+            bold: Some(true),
+            ..SlicerFace::default()
+        },
+        selection: written(tinted(colors.accent, -25)),
+        level: written(TEXT),
+        headings: written(TEXT),
+        periods: written(TEXT),
+        chosen: filled(colors.chosen),
+        other: filled([colors.bar; 2]),
+        between: filled([tinted(colors.accent, 40); 2]),
+    };
+    Ok((look, lit(colors.accent, 90)))
+}
+
+/// Excel draws only thin lines in a timeline, and around a bar only when it has a fill.
+fn thin(face: &SlicerFace) -> Option<[u8; 4]> {
+    face.line
+        .filter(|(_, width)| *width == THIN)
+        .map(|(color, _)| opaque(color))
+}
+
+/// A bar or what lies behind the chosen ones. The margins cut it off without a line.
+fn block(look: &mut Look, face: &SlicerFace, [x0, top, x1, bottom]: Area, width: f64) {
+    let (left, right) = (x0.max(LEFT), x1.min(width - LEFT));
+    let Some([light, dark]) = face.fill.filter(|_| left < right) else {
+        return;
+    };
+    let area = [left, top, right, bottom];
+    if light == dark {
+        look.face(area, opaque(light));
+    } else {
+        look.gradient(area, |share| eased(light, dark, share));
+    }
+    let Some(line) = thin(face) else {
+        return;
+    };
+    match (left > x0, right < x1) {
+        (false, false) => look.outline(area, 0.75, line),
+        (false, true) => {
+            let edge = [[right, top], [left, top], [left, bottom], [right, bottom]];
+            look.stroke(&edge, 0.75, line);
+        }
+        (true, false) => {
+            let edge = [[left, top], [right, top], [right, bottom], [left, bottom]];
+            look.stroke(&edge, 0.75, line);
+        }
+        (true, true) => {
+            for y in [top, bottom] {
+                look.stroke(&[[left, y], [right, y]], 0.75, line);
+            }
+        }
+    }
 }
 
 /// The color at a part of the way down a bar. Excel eases in and out and mixes light, not numbers.
@@ -114,9 +195,10 @@ fn eased(a: [u8; 3], b: [u8; 3], share: f64) -> [u8; 3] {
     })
 }
 
-/// The width of one day.
-fn day_width(level: TimelineLevel) -> f64 {
+/// The width of one day. Bold names of months need more room.
+fn day_width(level: TimelineLevel, bold: bool) -> f64 {
     let points = match level {
+        TimelineLevel::Months if bold => 1.25,
         TimelineLevel::Years => 0.1115,
         TimelineLevel::Quarters => 0.2825,
         TimelineLevel::Months => 1.2,
@@ -172,13 +254,17 @@ fn lift(timeline: &Timeline) -> f64 {
     }
 }
 
-/// The part of a bar that lies between the margins.
-fn bar(timeline: &Timeline, start: i32, period: &Period, width: f64) -> Option<Area> {
-    let day = day_width(timeline.level);
+/// The bar of a period, which can reach over the margins.
+fn bar(timeline: &Timeline, start: i32, period: &Period, day: f64) -> Area {
     let x = LEFT + f64::from(period.first - start) * day;
     let end = LEFT + f64::from(period.last + 1 - start) * day - GAP;
     let [top, bottom] = BARS.map(|y| y - lift(timeline));
-    let area = [x.max(LEFT), top, end.min(width - LEFT), bottom];
+    [x, top, end, bottom]
+}
+
+/// The part of it between the margins.
+fn seen([x0, top, x1, bottom]: Area, width: f64) -> Option<Area> {
+    let area = [x0.max(LEFT), top, x1.min(width - LEFT), bottom];
     (area[0] < area[2]).then_some(area)
 }
 
@@ -190,19 +276,30 @@ fn start(timeline: &Timeline, periods: &[Period]) -> i32 {
 
 /// The days of the period at a place inside the timeline.
 pub(crate) fn period_at(
-    timeline: &Timeline,
+    (model, timeline): (&Model, &Timeline),
     periods: &[Period],
     [width, _]: [f64; 2],
     at: [f64; 2],
 ) -> Option<[i32; 2]> {
     let start = start(timeline, periods);
-    let found = periods
-        .iter()
-        .find(|period| bar(timeline, start, period, width).is_some_and(|area| inside(area, at)))?;
+    let own = model.timeline_look(&timeline.style);
+    let names = own.map(|own| own.periods.within(&own.whole));
+    let bold = names.is_some_and(|names| names.bold == Some(true));
+    let day = day_width(timeline.level, bold);
+    let found = periods.iter().find(|period| {
+        let area = seen(bar(timeline, start, period, day), width);
+        area.is_some_and(|area| inside(area, at))
+    })?;
     Some([found.first, found.last])
 }
 
-fn scrollbar(look: &mut Look, timeline: &Timeline, periods: &[Period], width: f64, track: [u8; 4]) {
+fn scrollbar(
+    look: &mut Look,
+    timeline: &Timeline,
+    periods: &[Period],
+    (width, day): (f64, f64),
+    track: [u8; 4],
+) {
     let [top, bottom] = SCROLL.map(|y| y - lift(timeline));
     let right = width - LEFT;
     let (from, to) = (LEFT + ARROW + 1.44 * PT, right - ARROW - 1.44 * PT);
@@ -213,7 +310,7 @@ fn scrollbar(look: &mut Look, timeline: &Timeline, periods: &[Period], width: f6
         return;
     };
     let days = f64::from(last.last + 1 - first.first);
-    let view = ((right - LEFT) / day_width(timeline.level)).min(days);
+    let view = ((right - LEFT) / day).min(days);
     let scrolled = f64::from(start(timeline, periods) - first.first).min(days - view);
     look.face([from, top + 2.94 * PT, to, bottom - 3.06 * PT], track);
     let thumb = from + (to - from) * scrolled / days;
@@ -244,52 +341,72 @@ pub(crate) fn look(
     let periods = periods(model, timeline)?;
     let chosen = chosen(model, timeline)?;
     let system = model.calculation_settings().date_system;
-    let colors = colors(&timeline.style, theme)
-        .or_else(|| colors(Timeline::STYLE, theme))
-        .ok_or(ModelError::InvalidLocation)?;
-    let (accent, lift) = (opaque(colors.accent), lift(timeline));
+    let (colors, track) = painted(model, timeline, theme)?;
+    let whole = colors.whole;
+    let lift = lift(timeline);
     let mut look = Look::default();
     let half = 0.375 * PT;
-    look.frame(
-        [half, half, width - half, height - half],
-        WHITE,
-        0.75,
-        accent,
-    );
+    // Without a fill the cells behind the timeline show through.
+    let ground = whole.fill.map(|[top, _]| opaque(top));
+    let line = thin(&whole);
+    let area = [half, half, width - half, height - half];
+    match (ground, line) {
+        (Some(ground), Some(line)) => look.frame(area, ground, 0.75, line),
+        (Some(ground), None) => look.face([0., 0., width, height], ground),
+        (None, Some(line)) => look.outline(area, 0.75, line),
+        (None, None) => {}
+    }
     let inner = [LEFT, 0., width - LEFT, height];
+    let written = |face: &SlicerFace, points: f64| {
+        let face = face.within(&whole);
+        let mut own = style.clone();
+        own.size_emu = (points * PT) as i64;
+        if face.bold == Some(true) {
+            own.style.weight = 700;
+        }
+        own.style.italic |= face.italic == Some(true);
+        (own, opaque(face.text.unwrap_or([0; 3])))
+    };
     let mut writer = Writer {
         fonts,
         style: style.clone(),
     };
     if timeline.header {
-        let [line, text, button_down] = grown(timeline);
-        let line = HEADER + line;
-        look.face([LEFT, line - half, width - LEFT, line + half], accent);
+        let [down, text, button_down] = grown(timeline);
+        let middle = HEADER + down;
+        if let Some([top, _]) = colors.header.fill {
+            let edge = 0.72 * PT;
+            let area = [edge, edge, width - edge, middle + 0.69 * PT];
+            look.face(area, opaque(top));
+        }
+        if let Some(line) = line {
+            look.face([LEFT, middle - half, width - LEFT, middle + half], line);
+        }
         if !timeline.caption.is_empty() {
-            writer.style.style.weight = 700;
-            writer.style.size_emu = (11. * PT) as i64;
+            let (own, color) = written(&colors.header, 11.);
+            writer.style = own;
             let label = if screen {
                 let area = [LEFT, 0., (width - BUTTON[0]).max(LEFT), height];
-                writer.short_label(&timeline.caption, LEFT, 0., BLACK, area)?
+                writer.short_label(&timeline.caption, LEFT, 0., color, area)?
             } else {
-                writer.label(&timeline.caption, LEFT, 0., BLACK, inner)?
+                writer.label(&timeline.caption, LEFT, 0., color, inner)?
             };
             look.labels.push(label.on(12.7 * PT + text));
-            writer.style = style.clone();
         }
         if screen {
             button(&mut look, width, button_down, chosen.is_some());
         }
     }
-    let dark = opaque(tinted(colors.accent, -25));
-    writer.style.size_emu = (10. * PT) as i64;
     if timeline.label {
-        let label = writer.label(&caption(system, chosen)?, LEFT, 0., dark, inner)?;
+        let (own, color) = written(&colors.selection, 10.);
+        writer.style = own;
+        let label = writer.label(&caption(system, chosen)?, LEFT, 0., color, inner)?;
         look.labels.push(label.on(LABEL - lift));
     }
-    writer.style.size_emu = (9. * PT) as i64;
     if timeline.scale {
-        let mut label = writer.label(level_name(timeline.level), 0., 0., TEXT, inner)?;
+        let (own, color) = written(&colors.level, 9.);
+        writer.style = own;
+        let mut label = writer.label(level_name(timeline.level), 0., 0., color, inner)?;
         label.at[0] = width - 16.5 * PT - advance(&label);
         look.labels.push(label.on(LABEL - lift));
         let (x, y) = (width - 14.34 * PT, LABEL - lift - 4.3 * PT);
@@ -297,27 +414,38 @@ pub(crate) fn look(
         look.polygon(&corners, [0xb2, 0xb2, 0xb2, 255]);
     }
     let start = start(timeline, &periods);
+    let (names, names_color) = written(&colors.periods, 9.);
+    let (headings, headings_color) = written(&colors.headings, 9.);
+    let day = day_width(timeline.level, names.style.weight == 700);
+    // All time is a choice of every period, on the screen and in print.
+    let inside = |period: &Period| {
+        chosen.is_none_or(|[first, last]| first <= period.first && period.last <= last)
+    };
+    for period in periods.iter().filter(|period| !inside(period)) {
+        let area = bar(timeline, start, period, day);
+        block(&mut look, &colors.other, area, width);
+    }
+    let bars = periods.iter().filter(|period| inside(period));
+    let bars: Vec<_> = bars
+        .map(|period| bar(timeline, start, period, day))
+        .collect();
+    if let (Some([x0, top, ..]), Some([_, _, x1, bottom])) = (bars.first(), bars.last()) {
+        // The last chosen period also fills the gap behind it.
+        let area = [*x0, *top, x1 + GAP, *bottom];
+        block(&mut look, &colors.between, area, width);
+    }
+    for area in bars {
+        block(&mut look, &colors.chosen, area, width);
+    }
     let mut headed = false;
     for period in &periods {
-        let Some(area) = bar(timeline, start, period, width) else {
+        if seen(bar(timeline, start, period, day), width).is_none() {
             continue;
-        };
-        // All time is a choice of every period, on the screen and in print.
-        let inside =
-            chosen.is_none_or(|[first, last]| first <= period.first && period.last <= last);
-        if inside {
-            // Chosen periods also fill the gap behind them.
-            let [x0, top, x1, bottom] = area;
-            let end = (x1 + GAP).min(width - LEFT);
-            look.face([x0, top, end, bottom], opaque(tinted(colors.accent, 40)));
-            let [light, dark] = colors.chosen;
-            look.gradient(area, |share| eased(light, dark, share));
-        } else {
-            look.face(area, colors.bar);
         }
         // A scrolled period keeps its text at its own start, where the margin cuts it off.
-        let x = LEFT + f64::from(period.first - start) * day_width(timeline.level) + 0.75 * PT;
-        let label = writer.label(&period.label, x, 0., TEXT, inner)?;
+        let x = LEFT + f64::from(period.first - start) * day + 0.75 * PT;
+        writer.style = names.clone();
+        let label = writer.label(&period.label, x, 0., names_color, inner)?;
         look.labels.push(label.on(NAMES - lift));
         let heading = match &period.heading {
             Some(heading) => Some(heading.clone()),
@@ -334,14 +462,14 @@ pub(crate) fn look(
             None => None,
         };
         if let Some(heading) = heading {
-            let label = writer.label(&heading, x, 0., TEXT, inner)?;
+            writer.style = headings.clone();
+            let label = writer.label(&heading, x, 0., headings_color, inner)?;
             look.labels.push(label.on(HEADING - lift));
         }
         headed |= period.first >= start;
     }
     if timeline.scrollbar {
-        let track = opaque(lit(colors.accent, 90));
-        scrollbar(&mut look, timeline, &periods, width, track);
+        scrollbar(&mut look, timeline, &periods, (width, day), opaque(track));
     }
     Ok(look)
 }

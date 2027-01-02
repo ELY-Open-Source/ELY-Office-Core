@@ -131,18 +131,16 @@ fn docx_paragraphs_that_word_wrote_go_and_new_ones_stand_before_each_of_them() -
             run("e"),
             run("f")
         ),
-    ];
-    // The model keeps paragraphs with tracked text or unread objects.
-    let tied = [
         format!(
             r#"<d:p {number}><d:ins d:id="9" d:author="A">{}</d:ins></d:p>"#,
             run("h")
         ),
-        format!(
-            r#"<d:p {number}><d:r><m:AlternateContent xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006"><m:Choice xmlns:q="urn:q" Requires="q"><q:box/></m:Choice><m:Fallback><d:pict/></m:Fallback></m:AlternateContent></d:r>{}</d:p>"#,
-            run("i")
-        ),
     ];
+    // The model keeps paragraphs with unread objects.
+    let tied = [format!(
+        r#"<d:p {number}><d:r><m:AlternateContent xmlns:m="http://schemas.openxmlformats.org/markup-compatibility/2006"><m:Choice xmlns:q="urn:q" Requires="q"><q:box/></m:Choice><m:Fallback><d:pict/></m:Fallback></m:AlternateContent></d:r>{}</d:p>"#,
+        run("i")
+    )];
     let paragraphs: Vec<_> = removable.iter().chain(&tied).collect();
     let texts = ["a", "b", "cd", "g", "ef", "h", "i"];
     for class in [Strict, Transitional] {

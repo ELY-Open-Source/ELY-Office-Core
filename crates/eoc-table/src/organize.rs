@@ -7,8 +7,8 @@ mod text;
 
 pub use clip::{Arriving, CopiedCells, PasteLimits, PastedCells, paste_cells, paste_pictures};
 pub use filter::{
-    FILTER_DATABASE, apply_filter, check_texts, clear_filter, filter_database,
-    read_filter_visibility, reapply_filters, settle,
+    FILTER_DATABASE, apply_filter, clear_filter, filter_database, read_filter_visibility,
+    reapply_filters, settle,
 };
 pub(crate) use filter::{
     Matcher, excluded_rows, is_database, moment, publish as publish_filters, resize_filters,

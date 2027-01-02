@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use super::*;
-use eoc_model::{ConditionalRule, RuleDrawing, ScaleStop, ScaleValue};
+use eoc_model::{
+    ConditionalRule, RuleDrawing, RuleFill, RuleLook, RulePattern, ScaleStop, ScaleValue,
+};
 
 pub(super) struct Scale(Vec<(f64, [u8; 3])>);
 
@@ -141,7 +143,7 @@ impl Evaluator<'_> {
         rule: &SheetRule,
         options: &ConditionalRule,
         at: CellAddress,
-    ) -> Result<Option<ConditionalStyle>> {
+    ) -> Result<Option<RuleLook>> {
         let applies = match &options.condition {
             Condition::Expression
             | Condition::Text(..)
@@ -158,11 +160,12 @@ impl Evaluator<'_> {
             | Condition::Duplicates { .. }) => {
                 let value = self.value(at)?;
                 if !self.rankings.contains_key(&key) {
-                    let ranking = self.ranking(rule, condition)?;
-                    self.rankings.insert(key, ranking);
+                    let ranked = self.ranked(rule, condition)?;
+                    self.rankings.insert(key, ranked);
                 }
                 self.rankings
                     .get_mut(&key)
+                    .and_then(|ranked| ranked.of(at))
                     .is_some_and(|ranking| ranking.applies(&value))
             }
             Condition::CellIs(op) => self.compares(rule, at, *op, &self.value(at)?, None)?,
@@ -174,13 +177,18 @@ impl Evaluator<'_> {
                     let scale = self.scale(rule, stops)?;
                     self.scales.insert(key, scale);
                 }
-                return Ok(Some(ConditionalStyle {
-                    fill_rgb: Some(self.scales[&key].color(n)),
-                    ..options.style.clone()
+                let color = self.scales[&key].color(n);
+                return Ok(Some(RuleLook {
+                    fill: Some(RuleFill::Plain {
+                        pattern: Some(RulePattern::Solid),
+                        ink: None,
+                        paper: Some(color),
+                    }),
+                    ..RuleLook::default()
                 }));
             }
         };
-        Ok(applies.then(|| options.style.clone()))
+        Ok(applies.then(|| options.style.shown(self.snapshot.model())))
     }
 
     /// Passes on what ends the whole operation. Any other error costs the rule its look.
@@ -209,12 +217,12 @@ impl Evaluator<'_> {
     }
 
     /// The look without bars and icons.
-    pub fn style(&mut self, at: CellAddress) -> Result<ConditionalStyle> {
+    pub fn style(&mut self, at: CellAddress) -> Result<RuleLook> {
         Ok(self.cell(at)?.0)
     }
 
     /// Rules without a result are left out and listed in `skipped`.
-    pub fn cell(&mut self, at: CellAddress) -> Result<(ConditionalStyle, CellMark)> {
+    pub fn cell(&mut self, at: CellAddress) -> Result<(RuleLook, CellMark)> {
         let sheet = table(self.snapshot.model(), at.table)?;
         if !sheet.is_anchor(at.row, at.column) {
             return Err(ModelError::InvalidCell(at).into());
@@ -225,7 +233,7 @@ impl Evaluator<'_> {
                 continue;
             }
             let key = (at.table, index);
-            let priority = match &rule.settings {
+            let priority = match rule.settings.shown() {
                 RuleSettings::Conditional(options) => options.priority,
                 RuleSettings::Drawn(options) => options.priority,
                 RuleSettings::Preserved { .. } | RuleSettings::Validation(_) => {
@@ -251,10 +259,10 @@ impl Evaluator<'_> {
             choices.push((priority, key, rule));
         }
         choices.sort_by_key(|entry| entry.0);
-        let mut result = ConditionalStyle::default();
+        let mut result = RuleLook::default();
         let mut mark = CellMark::default();
         for (_, key, rule) in choices {
-            let options = match &rule.settings {
+            let options = match rule.settings.shown() {
                 RuleSettings::Conditional(options) => options,
                 RuleSettings::Drawn(options) => {
                     if let Err(error) = self.draw(key, rule, &options.drawing, at, &mut mark) {
@@ -264,17 +272,14 @@ impl Evaluator<'_> {
                 }
                 RuleSettings::Preserved { .. } | RuleSettings::Validation(_) => continue,
             };
-            let mut current = match self.effect(key, rule, options, at) {
-                Ok(Some(style)) => style,
+            match self.effect(key, rule, options, at) {
+                Ok(Some(look)) => result = result.before(look),
                 Ok(None) => continue,
                 Err(error) => {
                     self.skip(key, rule, error)?;
                     continue;
                 }
-            };
-            current.font.overlay(&result.font);
-            current.fill_rgb = result.fill_rgb.or(current.fill_rgb);
-            result = current;
+            }
             if options.stop_if_true {
                 break;
             }

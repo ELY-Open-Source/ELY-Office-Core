@@ -30,8 +30,8 @@ use std::collections::BTreeMap;
 
 pub(crate) use groups::{fill_groups, rewritten, validate_tables};
 pub use order::{SortKey, permute_rows, sort_confirmed, sort_rows};
-use swap::Swap;
 pub use swap::insert_cut;
+use swap::{Swap, across, lines, with_lines};
 
 type Result<T> = std::result::Result<T, ModelError>;
 type Tables = BTreeMap<ObjectId, Table>;
@@ -200,21 +200,54 @@ fn trimmed(area: CellRange, to: CellRange) -> CellRange {
     next
 }
 
+/// Whether moved cells land on this whole line of an area.
+fn covers(area: CellRange, to: CellRange, axis: Axis, line: u32) -> bool {
+    let (own, over) = (lines(area, across(axis)), lines(to, across(axis)));
+    lines(to, axis).contains(&line) && over.start <= own.start && own.end <= over.end
+}
+
+/// The ends of an area along one axis that belong to a part over its edge: the first, the last.
+fn edges(area: CellRange, part: CellRange, axis: Axis) -> [bool; 2] {
+    let (whole, cut) = (lines(area, axis), lines(part, axis));
+    [cut.start == whole.start, cut.end == whole.end]
+}
+
+/// An area of which only a part of one edge was moved, while the cells land on the whole edge across.
+/// Excel then follows the moved part, or drops the last line if the part lies at its end.
+fn cornered(area: CellRange, part: CellRange, from: CellRange, to: CellRange) -> Option<CellRange> {
+    for axis in [Axis::Rows, Axis::Columns] {
+        let whole = lines(area, axis);
+        let [first, last] = edges(area, part, axis);
+        let covered = first && covers(area, to, axis, whole.end - 1)
+            || last && covers(area, to, axis, whole.start);
+        let cross = across(axis);
+        let [begins, ends] = edges(area, part, cross);
+        if !covered || begins && ends {
+            continue;
+        }
+        if begins {
+            return Some(translated(part, from, to));
+        }
+        if ends {
+            let own = lines(area, cross);
+            let shorter = with_lines(area, cross, own.start..own.end - 1);
+            return Some(trimmed(shorter, to));
+        }
+    }
+    None
+}
+
 /// A range after a part of it was moved, as Excel has it. Only a whole edge takes the range along or
 /// shortens it: in its own direction on the sheet, or away to another one.
 fn reshaped(area: CellRange, part: CellRange, from: CellRange, to: CellRange) -> CellRange {
-    let lines = |r: CellRange, rows: bool| {
-        let (start, count) = if rows {
-            (r.first_row, r.row_count)
-        } else {
-            (r.first_column, r.column_count)
-        };
-        i64::from(start)..i64::from(start) + i64::from(count)
-    };
-    for rows in [true, false] {
-        let (whole, cut) = (lines(area, rows), lines(part, rows));
-        let leading = cut.start == whole.start;
-        if lines(part, !rows) != lines(area, !rows) || !leading && cut.end != whole.end {
+    let here = from.table == to.table;
+    if here && let Some(new) = cornered(area, part, from, to) {
+        return new;
+    }
+    for axis in [Axis::Rows, Axis::Columns] {
+        let (whole, cut) = (lines(area, axis), lines(part, axis));
+        let ([leading, trailing], cross) = (edges(area, part, axis), across(axis));
+        if lines(part, cross) != lines(area, cross) || !leading && !trailing {
             continue;
         }
         let rest = if leading {
@@ -222,37 +255,33 @@ fn reshaped(area: CellRange, part: CellRange, from: CellRange, to: CellRange) ->
         } else {
             whole.start..cut.start
         };
-        let kept = if from.table != to.table {
-            rest
+        if !here {
+            return with_lines(area, axis, rest);
+        }
+        let far = if leading { whole.end - 1 } else { whole.start };
+        let covered = covers(area, to, axis, far);
+        let moved = translated(part, from, to);
+        if lines(to, cross) != lines(from, cross) {
+            return if covered { moved } else { area };
+        }
+        let (landing, source, new) = (lines(to, axis), lines(from, axis), lines(moved, axis));
+        let (beyond, outside) = if leading {
+            (landing.start >= whole.end, source.start < whole.start)
         } else {
-            let way = lines(to, rows).start - lines(from, rows).start;
-            let moved = cut.start + way..cut.end + way;
-            let beyond = if leading {
-                moved.start >= whole.end
-            } else {
-                moved.end <= whole.start
-            };
-            if beyond || lines(to, !rows) != lines(from, !rows) {
-                return area;
-            }
-            rest.start.min(moved.start)..rest.end.max(moved.end)
+            (landing.end <= whole.start, source.end > whole.end)
         };
-        let (start, count) = (kept.start as u32, (kept.end - kept.start) as u32);
-        return if rows {
-            CellRange {
-                first_row: start,
-                row_count: count,
-                ..area
-            }
-        } else {
-            CellRange {
-                first_column: start,
-                column_count: count,
-                ..area
-            }
+        if beyond {
+            return area;
+        }
+        // Cells that came from outside of the range cut it off where they land.
+        let kept = match (outside && !covered, leading) {
+            (true, true) => new.start..whole.end,
+            (true, false) => whole.start..new.end,
+            (false, _) => rest.start.min(new.start)..rest.end.max(new.end),
         };
+        return with_lines(area, axis, kept);
     }
-    area
+    if here { trimmed(area, to) } else { area }
 }
 
 fn error(e: TableError) -> ModelError {

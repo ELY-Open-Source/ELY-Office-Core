@@ -29,7 +29,7 @@ impl SpellingCache {
             None => undeclared,
         };
         let mut overrides = BTreeMap::new();
-        for id in model.walk() {
+        for id in model.walk_text() {
             tasks::checkpoint()?;
             if !matches!(model.object(id)?, Object::Paragraph(_)) {
                 continue;

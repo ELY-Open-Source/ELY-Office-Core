@@ -1,13 +1,13 @@
 //! One workbook per pivot table feature, built by Excel 16.0.20625. The cells it shows are the expected answers.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eoc::model::{
     CalculatedValue, CellAddress, CellFill, CellHorizontal, CellKind, CellPoint, CellRange,
-    CellValue, DiagnosticKind, Document, ObjectId, PivotAxis, PivotFunction, PivotItem,
-    PivotLayout, PivotMeasure, SheetGraphic, Snapshot,
+    CellValue, DiagnosticKind, Document, Object, ObjectId, PivotAxis, PivotForm, PivotFunction,
+    PivotGroup, PivotItem, PivotLayout, PivotMeasure, SheetGraphic, Snapshot,
 };
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::eval::Context;
@@ -130,13 +130,20 @@ const PAGES: [&str; 14] = [
 ];
 
 /// Texts that differ only in capitals or are long.
-const TEXTS: [&str; 10] = [
+const TEXTS: [&str; 17] = [
     "text_case",
     "text_case_absent",
+    "text_case_get",
+    "text_case_group",
     "text_case_hidden",
     "text_case_inner",
+    "text_case_label",
     "text_case_page",
+    "text_case_renamed",
+    "text_case_slicer",
+    "text_case_slicer_out",
     "text_case_sorted",
+    "text_case_top",
     "text_letters",
     "text_long",
     "text_long_absent",
@@ -906,6 +913,206 @@ fn a_plain_report_over_long_texts_has_records_with_a_version() {
         let found = differences(&cells(&plain), &cells(&reopened));
         assert!(found.is_empty(), "{name}: {found:?}");
     }
+}
+
+/// A group made by hand without its source field, built from nothing. Excel keeps one like this only
+/// when the group has a name and the items of the field are in the file.
+#[test]
+fn a_group_made_by_hand_gets_a_name_and_keeps_its_source_field() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let bytes = std::fs::read(folder.join("order_hand_alone.xlsx")).unwrap();
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let excel = workbook::table(start.model(), report(&start))
+        .unwrap()
+        .pivots()[0]
+        .clone();
+    let empty = pivot::delete(document, &start, excel.layout.anchor).unwrap();
+    let empty = calculated(document, &empty);
+    let item = |text: &str| PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap();
+    let mut layout = PivotLayout::new("Made", excel.layout.source, excel.layout.anchor);
+    layout.place(0, PivotAxis::Rows, 0).unwrap();
+    layout.rows[0].group = Some(PivotGroup::Items(vec![(
+        "Group1".into(),
+        vec![item("Pen"), item("Cap")],
+    )]));
+    layout.values = vec![PivotMeasure::new(1, PivotFunction::Sum, "Sum")];
+    layout.report.clone_from(&excel.layout.report);
+    let made = pivot::create(document, &empty, layout).unwrap();
+    assert!(differences(&cells(&start), &cells(&made)).is_empty());
+    let saved = session.encode(&made, SaveTarget::NewFile).unwrap();
+    let mut other = Session::default();
+    let id = other.open_bytes(&saved).unwrap();
+    for state in [made, other.document(id).unwrap().snapshot().unwrap()] {
+        let layout = &workbook::table(state.model(), report(&state))
+            .unwrap()
+            .pivots()[0]
+            .layout;
+        assert_eq!(layout.rows[0].name(), Some("Flag2"));
+        assert_eq!(layout.filters.len(), 1);
+        assert_eq!(
+            (layout.filters[0].field, layout.filters[0].name()),
+            (0, None)
+        );
+        assert!(differences(&cells(&start), &cells(&state)).is_empty());
+    }
+}
+
+/// A new report beside one of Excel. Without these settings Excel shows other headings or one row more
+/// after its next refresh.
+#[test]
+fn a_new_report_says_how_excel_shows_its_headings() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    for (name, form, several) in [
+        ("renamed_tabular", PivotForm::Tabular, false),
+        ("form_outline", PivotForm::Outline, false),
+        ("text_case_inner", PivotForm::Compact, true),
+    ] {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let start = calculated(document, &document.snapshot().unwrap());
+        let sheet = workbook::table(start.model(), report(&start)).unwrap();
+        let mut layout = sheet.pivots()[0].layout.clone();
+        assert!(layout.rows.iter().all(|row| row.form == form), "{name}");
+        layout.name = "Fresh".into();
+        layout.anchor.row += 200;
+        if several {
+            let mut count = PivotMeasure::new(1, PivotFunction::Count, "Number");
+            count.format = None;
+            layout.values.push(count);
+        }
+        let next = pivot::create(document, &start, layout).unwrap();
+        let saved = session.encode(&next, SaveTarget::NewFile).unwrap();
+        let tables = parts(&saved, |part| {
+            part.starts_with("xl/pivotTables/pivotTable") && part.ends_with(".xml")
+        });
+        let fresh = tables.values().find(|xml| xml.contains("name=\"Fresh\""));
+        let fresh = fresh.unwrap();
+        let fields: Vec<_> = fresh.split("<pivotField ").skip(1).collect();
+        let marked = |key: &str| {
+            let on = format!("{key}=\"0\"");
+            fields
+                .iter()
+                .all(|field| field.split('>').next().unwrap().contains(&on))
+        };
+        assert_eq!(marked("compact"), form != PivotForm::Compact, "{name}");
+        assert_eq!(marked("outline"), form == PivotForm::Tabular, "{name}");
+        assert_eq!(fresh.contains("hideValuesRow=\"1\""), several, "{name}");
+    }
+}
+
+/// A column of the source is gone. Until the next refresh the records keep its field.
+#[test]
+fn a_source_with_fewer_columns_than_the_records_is_shown_saved_and_refreshed() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let bytes = std::fs::read(folder.join("group_items.xlsx")).unwrap();
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes).unwrap();
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let reports = |state: &Snapshot| {
+        let sheet = workbook::table(state.model(), report(state)).unwrap();
+        sheet.pivots().to_vec()
+    };
+    let mut changed = reports(&start);
+    let fields = changed[0].cache.fields().to_vec();
+    assert_eq!(fields.last().unwrap(), "Price");
+    changed[0].layout.source.column_count -= 1;
+    let sheet = report(&start);
+    let narrow = document
+        .edit(start.version(), |tx| {
+            let mut table = workbook::table(tx.model(), sheet)?.clone();
+            table.set_pivots(changed.clone())?;
+            tx.replace(sheet, Object::Table(table))
+        })
+        .unwrap();
+    let layout = reports(&narrow)[0].layout.clone();
+    let same = pivot::update(document, &narrow, layout.clone()).unwrap();
+    assert!(differences(&cells(&start), &cells(&same)).is_empty());
+    let saved = session.encode(&same, SaveTarget::NewFile).unwrap();
+    let mut other = Session::default();
+    let id = other.open_bytes(&saved).unwrap();
+    let document = other.document(id).unwrap();
+    let reopened = document.snapshot().unwrap();
+    let pivot = &reports(&reopened)[0];
+    let [wide, narrow] = [&pivot.layout.width, &pivot.layout.source.column_count].map(|n| *n);
+    assert_eq!((wide, narrow), (6, 5));
+    assert_eq!(pivot.cache.fields(), fields);
+    assert!(differences(&cells(&start), &cells(&reopened)).is_empty());
+    let fresh = pivot::refresh(document, &reopened, layout_anchor(&reopened)).unwrap();
+    let pivot = &reports(&fresh)[0];
+    assert_eq!(pivot.cache.fields(), &fields[..5]);
+    assert_eq!(pivot.layout.width, 5);
+    assert!(differences(&cells(&start), &cells(&fresh)).is_empty());
+}
+
+fn layout_anchor(state: &Snapshot) -> CellAddress {
+    let sheet = workbook::table(state.model(), report(state)).unwrap();
+    sheet.pivots()[0].layout.anchor
+}
+
+/// A slicer has one item for all spellings, and the letters that Excel keeps apart stay apart.
+#[test]
+fn a_slicer_has_the_items_that_its_pivot_table_has() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let load = |name: &str| {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        (session, id)
+    };
+    let items = |state: &Snapshot| {
+        let sheet = workbook::table(state.model(), report(state)).unwrap();
+        let SheetGraphic::Slicer(slicer) = &sheet.drawings()[0].graphic else {
+            panic!();
+        };
+        let items = slicers::items(state, slicer).unwrap().into_iter();
+        items
+            .map(|item| (item.text, item.chosen))
+            .collect::<Vec<_>>()
+    };
+    for (name, expected) in [
+        (
+            "before/text_case_slicer",
+            vec![("North", true), ("south", true)],
+        ),
+        (
+            "before/text_case_slicer_out",
+            vec![("North", false), ("south", true)],
+        ),
+        (
+            "text_case_slicer",
+            vec![("Centre", true), ("NORTH", true), ("south", true)],
+        ),
+    ] {
+        let (session, id) = load(name);
+        let state = session.document(id).unwrap().snapshot().unwrap();
+        let expected = expected.into_iter().map(|(text, on)| (text.to_owned(), on));
+        assert_eq!(items(&state), expected.collect::<Vec<_>>(), "{name}");
+    }
+    let (session, id) = load("text_letters");
+    let document = session.document(id).unwrap();
+    let start = document.snapshot().unwrap();
+    let sheet = report(&start);
+    let anchor = workbook::table(start.model(), sheet).unwrap().pivots()[0]
+        .layout
+        .anchor;
+    let corner = |row, column| CellPoint {
+        row,
+        column,
+        offset: [0, 0],
+    };
+    let place = (sheet, [corner(1, 8), corner(12, 10)]);
+    let next = slicers::insert_for_pivot(document, &start, place, anchor, "Region").unwrap();
+    let pivot = &workbook::table(next.model(), sheet).unwrap().pivots()[0];
+    let in_report: HashSet<PivotItem> = pivot.cache.column(0).cloned().collect();
+    assert_eq!(items(&next).len(), in_report.len());
+    assert!(items(&next).iter().any(|(text, _)| text == "straße"));
+    assert!(items(&next).iter().any(|(text, _)| text == "STRASSE"));
 }
 
 /// Filters can be wider than the table below them. What somebody typed beside the table stays.

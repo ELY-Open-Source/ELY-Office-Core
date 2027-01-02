@@ -4,7 +4,8 @@
 use std::ops::Range;
 
 use super::sequence::Sequence;
-use crate::{CommentId, CommentSpot, CommentTarget, Model, ModelError, ObjectId};
+use super::{Revision, RevisionKind, install};
+use crate::{CommentId, CommentSpot, CommentTarget, Model, ModelError, Object, ObjectId};
 
 /// A comment with the letters it stands on, counted in the text with everything that was removed.
 pub(super) struct Remark {
@@ -56,6 +57,51 @@ impl Model {
         } else {
             Err(ModelError::InvalidLocation)
         }
+    }
+
+    /// Removes text that has open changes or comments, which go with it as in Word. None when there are
+    /// no such ones.
+    pub(crate) fn remove_reviewed(&mut self, id: ObjectId) -> Result<Option<Object>, ModelError> {
+        let all: Vec<_> = self.walk_from(&[id]).collect();
+        if !all.iter().any(|&id| self.is_reviewed(id)) {
+            return Ok(None);
+        }
+        let mut next = self.fork();
+        let before = next.paragraph_beside(id, false)?;
+        next.release_reviewed(&all)?;
+        let object = next.remove(id)?;
+        if let Some(before) = before {
+            next.relink_changes(before)?;
+        }
+        *self = next;
+        Ok(Some(object))
+    }
+
+    fn is_reviewed(&self, id: ObjectId) -> bool {
+        matches!(self.object(id), Ok(Object::Paragraph(_)))
+            && (self.revisions(id).is_ok_and(|all| !all.is_empty())
+                || self.comments.paragraph_comments(id).next().is_some())
+    }
+
+    /// Takes changes and comments off text that is about to go.
+    pub(crate) fn release_reviewed(&mut self, ids: &[ObjectId]) -> Result<(), ModelError> {
+        for &id in ids {
+            if !self.is_reviewed(id) {
+                continue;
+            }
+            let comments: Vec<_> = self.comments.paragraph_comments(id).collect();
+            for key in comments {
+                self.comments.forget(key);
+            }
+            let changes = self.revisions(id)?.to_vec();
+            let left = |change: &Revision| matches!(change.kind, RevisionKind::MoveFrom { .. });
+            if changes.iter().any(left) {
+                return Err(ModelError::InvalidLocation);
+            }
+            install(self, id, Vec::new())?;
+            self.leave_moved(&changes, id)?;
+        }
+        Ok(())
     }
 
     /// Takes the comments off a paragraph before its text and changes are written anew. `offset` is

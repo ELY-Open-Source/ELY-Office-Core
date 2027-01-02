@@ -22,6 +22,9 @@ const KNOWN: [(&str, &[&str]); 5] = [
 // Records of the last refresh. They hold elements or text and decide nothing about the report.
 const RECORDS: [&str; 2] = ["cacheVersionInfo", "dataSourceClean"];
 
+/// Settings of a report, MS-XLSX §2.6.
+pub(super) const TABLE: &str = "{962EF5D1-5CA2-4c93-8EF4-DBF5C05439D2}";
+
 /// Settings of a field, MS-XLSX §2.6.
 pub(super) const FIELD: &str = "{2946ED86-A175-432a-8AC1-64E0C546D7DE}";
 

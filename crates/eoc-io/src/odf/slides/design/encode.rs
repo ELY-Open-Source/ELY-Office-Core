@@ -299,12 +299,13 @@ impl Writer {
             } else {
                 String::new()
             };
-            let anchor = anchors
-                .and_then(|items| items.get(physical))
-                .and_then(|p| p.attribute((super::super::animation::XML, "id")))
-                .map(|id| escape(id).map(|id| format!(r#" xml:id="{id}""#)))
-                .transpose()?
-                .unwrap_or_default();
+            let mut anchor = String::new();
+            let old = anchors.and_then(|items| items.get(physical));
+            for (prefix, ns) in [("xml", super::super::animation::XML), ("text", TEXT)] {
+                if let Some(id) = old.and_then(|p| p.attribute((ns, "id"))) {
+                    anchor.push_str(&format!(r#" {prefix}:id="{}""#, escape(id)?));
+                }
+            }
             xml.push_str(&format!(r#"<text:p xmlns:text="{TEXT}"{attr}{anchor}>"#));
             while offset < end {
                 let mut stop = end;

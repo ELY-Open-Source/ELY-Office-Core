@@ -38,7 +38,7 @@ pub(super) fn insert(
     anchor: Option<(ObjectId, usize)>,
     reader: &picture::Reader<'_, '_>,
     blocked: bool,
-) -> Result<()> {
+) -> Result<ObjectId> {
     let preview = matches!(object, Object::Equation(_))
         && frame.children().any(|n| n.has_tag_name((DRAW, "image")));
     let id = model.insert(object)?;
@@ -54,26 +54,22 @@ pub(super) fn insert(
     } else {
         false
     };
-    let mut report = |kind| {
-        model.report(
-            kind,
-            Location::Source {
-                part: Arc::from(CONTENT),
-                bytes: frame.range(),
-                object: Some(id),
-            },
-        )
+    let location = || Location::Source {
+        part: Arc::from(CONTENT),
+        bytes: frame.range(),
+        object: Some(id),
     };
     if protected(frame)? {
-        report(DiagnosticKind::ProtectedRegion)?;
+        model.report_guarded(location())?;
     }
+    let mut report = |kind| model.report(kind, location());
     if blocked || preview || unsupported {
         report(DiagnosticKind::UnsupportedObject)?;
     }
     if let Some(kind) = reader.protection(frame) {
         report(kind)?;
     }
-    Ok(())
+    Ok(id)
 }
 
 fn drawing(model: &Model, id: ObjectId) -> Result<&Drawing> {

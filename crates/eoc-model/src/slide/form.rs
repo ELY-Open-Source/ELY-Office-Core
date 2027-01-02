@@ -225,6 +225,8 @@ impl FormShade {
                 background,
                 ..
             } => [*foreground, *background] = [mix(*foreground), mix(*background)],
+            // How PowerPoint shades a picture is not measured.
+            Fill::Picture(_) => {}
         }
         Some(fill)
     }

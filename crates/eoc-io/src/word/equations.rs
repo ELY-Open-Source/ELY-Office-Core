@@ -2,7 +2,7 @@
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use eoc_model::{Equation, Model, Object, ObjectId};
+use eoc_model::{Alignment, Equation, Model, Object, ObjectId};
 use roxmltree::Node;
 
 use super::properties::font_size;
@@ -34,29 +34,72 @@ fn charge(value: &Equation, remaining: &mut usize) -> Result<()> {
     Ok(())
 }
 
-// Justification belongs to the enclosing display paragraph and stays in its original XML.
-fn justified<'a, 'i>(node: Node<'a, 'i>, ns: &str) -> Option<Node<'a, 'i>> {
-    if !node.has_tag_name((ns, "oMathPara")) || node.attributes().len() != 0 {
-        return None;
+/// Word takes a centred group of equations as centred, also when their widths differ.
+pub(super) fn alignment(value: &str) -> Option<Alignment> {
+    match value {
+        "left" => Some(Alignment::Start),
+        "right" => Some(Alignment::End),
+        "center" | "centerGroup" => Some(Alignment::Center),
+        _ => None,
     }
+}
+
+/// What a display paragraph says for all its equations.
+fn justified(node: Node<'_, '_>, ns: &str) -> Option<Alignment> {
     let props = node.first_element_child()?;
-    let math = props.next_sibling_element()?;
     let jc = props.first_element_child()?;
-    (props.has_tag_name((ns, "oMathParaPr"))
-        && props.attributes().len() == 0
-        && jc.has_tag_name((ns, "jc"))
+    (is_para(node) && justification(props, ns))
+        .then(|| alignment(jc.attribute((ns, "val"))?))
+        .flatten()
+}
+
+fn justification(props: Node<'_, '_>, ns: &str) -> bool {
+    if !props.has_tag_name((ns, "oMathParaPr")) || props.attributes().len() != 0 {
+        return false;
+    }
+    let Some(jc) = props.first_element_child() else {
+        return props.children().all(whitespace);
+    };
+    jc.has_tag_name((ns, "jc"))
         && jc.attributes().len() == 1
-        && matches!(
-            jc.attribute((ns, "val")),
-            Some("left" | "right" | "center" | "centerGroup")
-        )
+        && jc.attribute((ns, "val")).and_then(alignment).is_some()
         && jc.children().all(whitespace)
         && props.children().all(|n| n == jc || whitespace(n))
-        && math.has_tag_name((ns, "oMath"))
-        && node
-            .children()
-            .all(|n| n == props || n == math || whitespace(n)))
-    .then_some(math)
+}
+
+fn is_para(node: Node<'_, '_>) -> bool {
+    is_math(node) && node.tag_name().name() == "oMathPara"
+}
+
+/// The equations of a display paragraph, without one whose settings need another look.
+fn members<'a, 'i>(node: Node<'a, 'i>, ns: &str) -> Vec<Node<'a, 'i>> {
+    if !is_para(node) || node.attributes().len() != 0 {
+        return Vec::new();
+    }
+    let parts = || node.children().filter(|n| !whitespace(*n));
+    let settings = parts().next().filter(|n| justification(*n, ns));
+    let found: Vec<_> = parts().skip(usize::from(settings.is_some())).collect();
+    if found.iter().all(|n| n.has_tag_name((ns, "oMath")))
+        && (settings.is_some() || found.len() > 1)
+    {
+        found
+    } else {
+        Vec::new()
+    }
+}
+
+/// The display paragraph around an equation of several, which is nothing without them.
+pub(super) fn around<'a, 'i>(node: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    node.parent_element().filter(|n| is_para(*n))
+}
+
+/// Whether all of an equation or of its display paragraph has become objects.
+pub(super) fn is_read(node: Node<'_, '_>, objects: &[Inline<'_, '_>]) -> bool {
+    let span = node.range();
+    let next = objects.partition_point(|item| item.node().range().start < span.start);
+    objects
+        .get(next)
+        .is_some_and(|item| item.node().range().start < span.end)
 }
 
 pub(super) fn collect<'a, 'i>(
@@ -96,25 +139,35 @@ pub(super) fn collect<'a, 'i>(
         {
             continue;
         }
-        let root = justified(node, omml_namespace(class)).unwrap_or(node);
-        match read_omml_node(root, class) {
-            Ok((value, sizes, look)) => {
-                *remaining = remaining
-                    .checked_sub(size_of::<Object>())
-                    .ok_or(Error::Limit)?;
-                charge(&value, remaining)?;
-                *remaining = remaining
-                    .checked_sub(size_of_val(sizes.as_slice()))
-                    .ok_or(Error::Limit)?;
-                // The notice about font settings also covers a size that cannot be read.
-                let sizes = sizes
-                    .into_iter()
-                    .map(|raw| font_size(raw?).ok())
-                    .collect::<Vec<Option<NonZeroU32>>>();
-                items.push(Inline::Equation(node, value, sizes, look));
-            }
-            Err(Error::Unsupported) => {}
-            Err(other) => return Err(other),
+        let members = members(node, omml_namespace(class));
+        // One equation stands for its display paragraph, several stand for themselves.
+        let found = match members[..] {
+            [] => vec![(node, read_omml_node(node, class))],
+            [root] => vec![(node, read_omml_node(root, class))],
+            _ => members
+                .iter()
+                .map(|&root| (root, read_omml_node(root, class)))
+                .collect(),
+        };
+        if found
+            .iter()
+            .any(|(_, read)| matches!(read, Err(Error::Unsupported)))
+        {
+            continue;
+        }
+        let side = justified(node, omml_namespace(class));
+        for (place, read) in found {
+            let (value, sizes, look) = read?;
+            *remaining = remaining
+                .checked_sub(size_of::<Object>() + size_of_val(sizes.as_slice()))
+                .ok_or(Error::Limit)?;
+            charge(&value, remaining)?;
+            // The notice about font settings also covers a size that cannot be read.
+            let sizes = sizes
+                .into_iter()
+                .map(|raw| font_size(raw?).ok())
+                .collect::<Vec<Option<NonZeroU32>>>();
+            items.push(Inline::Equation(place, value, (sizes, side), look));
         }
     }
     Ok(())

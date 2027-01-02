@@ -22,7 +22,7 @@ mod build;
 mod styles;
 pub(super) use build::attach;
 use build::{add_caches, listed, pivot_list};
-pub(super) use styles::looks;
+pub(super) use styles::{Looks, looks};
 
 const SLICER: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const TABLE: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";

@@ -140,6 +140,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Exempt("reads a text body of an opened package again when an edit of it is saved"),
     ),
     (
+        "eoc-io/src/slides/design/pictured.rs::open",
+        Targets(&["pptx", "potx", "ppsx", "pptm"]),
+    ),
+    (
         "eoc-io/src/slides/media/assets.rs::load",
         Exempt("returns a named part of a container already read"),
     ),
@@ -215,6 +219,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-render/src/image.rs::detect", Targets(IMAGES)),
     ("eoc-render/src/image.rs::picture_data", Targets(IMAGES)),
     ("eoc-render/src/image.rs::stored_picture", Targets(IMAGES)),
+    (
+        "eoc-render/src/image/density.rs::picture_density",
+        Targets(IMAGES),
+    ),
     (
         "eoc-show/src/media.rs::authorize",
         Exempt("keeps media bytes for the host decoder. Captions have their own target"),

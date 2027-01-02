@@ -221,6 +221,7 @@ impl From<ModelError> for Failure {
             | E::StaleExternal { .. }
             | E::StaleComposition => EOC_STALE_REVISION,
             E::UnconfirmedCell(_) => EOC_CALCULATION_FAILED,
+            E::ChartLoss { .. } => EOC_LOSSY_SAVE,
             E::NothingToUndo
             | E::NothingToRedo
             | E::NameConflict
@@ -238,6 +239,16 @@ impl From<ModelError> for Failure {
         };
         let failure = Self::new(status, key("model", &error));
         match error {
+            E::ChartLoss {
+                object,
+                drawing,
+                loss,
+            } => {
+                // The row is the place among the drawings of a worksheet and the column the series.
+                let name = key(&failure.key, &loss.detail);
+                let [row, column] = [drawing, loss.series].map(|n| n.unwrap_or(EOC_NO_INDEX));
+                Self::new(status, name).at(object, row, column)
+            }
             E::StaleRevision { expected, actual }
             | E::StaleCalculation { expected, actual }
             | E::StaleExternal { expected, actual } => failure.versions(expected, actual),
@@ -532,6 +543,24 @@ mod tests {
         assert_eq!(last().status, EOC_INTERNAL_ERROR);
         assert_eq!(guard(|| Err(Failure::pending())), EOC_PENDING);
         assert_eq!(last().status, EOC_INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn a_lost_setting_of_a_chart_keeps_its_name_its_object_and_its_series() {
+        let object = eoc::model::Object::Paragraph("a".into());
+        let object = eoc::model::Model::default().insert(object).unwrap();
+        let failure = Failure::from(FileError::Model(ModelError::ChartLoss {
+            object,
+            drawing: None,
+            loss: eoc::model::ChartLoss {
+                series: Some(1),
+                detail: eoc::model::ChartDetail::HiddenSeries,
+            },
+        }));
+        assert_eq!(failure.key, "model.chart_loss.hidden_series");
+        assert_eq!(failure.status, EOC_LOSSY_SAVE);
+        assert_ne!(failure.object, 0);
+        assert_eq!((failure.row, failure.column), (EOC_NO_INDEX, 1));
     }
 
     #[test]

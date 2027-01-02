@@ -24,6 +24,7 @@ mod settings;
 pub(crate) use settings::write_settings;
 pub(crate) mod sheets;
 mod show;
+mod slides;
 mod tables;
 pub(crate) use show::expressible;
 pub use show::{ShowConflict, ShowConflictKind};
@@ -119,19 +120,7 @@ pub enum ConversionSubject {
     ChartWorkbook(ObjectId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChartDetail {
-    /// The values below the chart.
-    DataTable,
-    /// The angles and the depth in which a chart is seen. That it has depth is kept.
-    View,
-    /// Cones and pyramids that end at the highest value. They end at their own.
-    BodyToMaximum,
-    /// Error bars of more or less than one standard deviation, or with a list of amounts.
-    ErrorBars,
-    /// Error bars without a line at their ends. They get one.
-    OpenErrorBars,
-}
+pub use eoc_model::ChartDetail;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConversionDifference {
@@ -399,6 +388,12 @@ impl Package {
             let odp = matches!(target, FileFormat::Odp(_));
             // An import has listed its unknown effects above.
             let foreign = !matches!(self.input, Input::Import(_));
+            let materialized = if odp {
+                let base = materialized.as_ref().unwrap_or(snapshot);
+                Some(base.for_new_file()?)
+            } else {
+                materialized
+            };
             show::settle(snapshot, materialized, odp, foreign, &mut differences)?
         } else {
             materialized
@@ -478,6 +473,11 @@ impl Package {
             materialized
         };
         let materialized = formats(snapshot, materialized, target, &mut differences)?;
+        let materialized = if matches!(target, FileFormat::Odp(_)) {
+            slides::settle(snapshot, materialized, target, &mut differences)?
+        } else {
+            materialized
+        };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
             let output = materialized.as_ref().unwrap_or(snapshot).model();

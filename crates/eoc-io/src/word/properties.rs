@@ -1,9 +1,9 @@
 mod defaults;
 mod direct;
 pub(crate) use defaults::write as write_defaults;
-pub(super) use direct::run as read_format;
+pub(super) use direct::{run as read_format, usual as read_style_format};
 pub(super) mod styles;
-pub(super) use direct::{common_font, font_size, record};
+pub(super) use direct::{common_font, complex_values, font_size, record};
 
 use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -592,6 +592,9 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
             changes.push(Property::set(name, if value { "1" } else { "0" }));
         }
     }
+    if let Some(emphasis) = format.emphasis {
+        changes.push(Property::set("em", direct::emphasis_name(emphasis)));
+    }
     if let Some(strike) = format.strike {
         // Word keeps one of the two, and a run states both to turn off what its style has.
         for (name, kind) in [("strike", Strike::Single), ("dstrike", Strike::Double)] {
@@ -850,6 +853,18 @@ fn patch_run(
         splits = &splits[1..];
     }
     split_run(run, w, segments, splits, budget, edits)
+}
+
+/// Whether text of the paragraph itself stands in a branch for some programs. A box in a run does not.
+fn branches(p: Node<'_, '_>, w: &str) -> Result<bool> {
+    if !p.descendants().any(wrapper) {
+        return Ok(false);
+    }
+    let text = collect(p, w)?.segments;
+    Ok(text.iter().any(|segment| {
+        let mut outer = segment.node.ancestors().take_while(|n| *n != p);
+        outer.any(wrapper)
+    }))
 }
 
 /// Whether a run can change its look where it stands in the paragraph.
@@ -1175,10 +1190,9 @@ pub(super) fn write_changed(
             continue;
         };
         // Fields and open changes do not stand in the way of another format of the paragraph.
+        let tracked = |n| super::review::tracked(n, w) && !super::boxes::inside(n, p);
         if p.ancestors().any(wrapper)
-            || diff.text
-                && p.descendants()
-                    .any(|n| wrapper(n) || super::review::tracked(n, w))
+            || diff.text && (branches(p, w)? || p.descendants().any(tracked))
         {
             return Err(Error::Unrepresentable);
         }

@@ -2,44 +2,6 @@ use eoc_model::ReviewDecision;
 
 use super::*;
 
-fn changes_across_mark(
-    before: &Model,
-    after: &Model,
-    id: ObjectId,
-    p: Node<'_, '_>,
-    w: &str,
-) -> Result<bool> {
-    let Some(ranges) = after.text_edits(id) else {
-        return Ok(false);
-    };
-    let mut marks = p.children().filter(|n| comments::mark(*n, w)).peekable();
-    if marks.peek().is_none() || before.object(id)? == after.object(id)? {
-        return Ok(false);
-    }
-    let old = collect(p, w)?;
-    if old.text != model_text(before, id)? {
-        return Err(Error::InvalidPackage);
-    }
-    let new = model_text(after, id)?;
-    let changed = |i: usize| -> Result<bool> {
-        let (source, target) = &ranges[i];
-        Ok(old.text.get(source.clone()).ok_or(Error::Unrepresentable)?
-            != new.get(target.clone()).ok_or(Error::Unrepresentable)?)
-    };
-    let mut previous = None;
-    for mark in marks {
-        let at = edge(&old.segments, mark.range().start);
-        if previous.replace(at) == Some(at) {
-            continue;
-        }
-        let i = ranges.partition_point(|(source, _)| source.end <= at);
-        if i > 0 && i < ranges.len() && changed(i - 1)? && changed(i)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// Whether the review writer writes the text of this paragraph. It tells then whether the paragraph
 /// has another style or format, which is written like any other.
 pub(in crate::word) fn defer(
@@ -47,15 +9,10 @@ pub(in crate::word) fn defer(
     source: ObjectId,
     after: &Model,
     id: ObjectId,
-    p: Node<'_, '_>,
-    w: &str,
 ) -> Result<Option<bool>> {
     let old = before.revisions(source)?;
     let new = after.revisions(id)?;
-    if old.is_empty()
-        && new.is_empty()
-        && (source != id || !changes_across_mark(before, after, id, p, w)?)
-    {
+    if old.is_empty() && new.is_empty() {
         return Ok(None);
     }
     let rejected = |key| {
@@ -183,7 +140,7 @@ pub(in crate::word) fn write(
 ) -> Result<()> {
     after.validate_revisions()?;
     let mut revisions = BTreeSet::new();
-    for id in after.walk() {
+    for id in after.walk_text() {
         if matches!(after.object(id)?, Object::Paragraph(_)) && changed(before, after, id)? {
             revisions.insert(id);
         }
@@ -201,7 +158,7 @@ pub(in crate::word) fn write(
     let root = doc.root_element();
     let body = crate::word::body(root, book.class)?;
     let mut comments = comments::Writer::new(book, root, before, after)?;
-    if comments.touched().is_empty() && revisions.is_empty() {
+    if comments.touched().is_empty() && revisions.is_empty() && !comments.lost() {
         return Ok(());
     }
     let ids: BTreeMap<_, _> = crate::word::paragraph_ids(book, out, after)?
@@ -258,6 +215,11 @@ pub(in crate::word) fn write(
     let updated = edits.apply(source)?;
     if updated != source {
         out.set(book.main, updated)?;
+    }
+    if comments.lost() {
+        let original = xml::parse(book.xml(book.main)?)?;
+        let written = xml::parse(out.text(book.main)?)?;
+        comments.drop_lost(original.root_element(), written.root_element())?;
     }
     comments.save(book, out)
 }

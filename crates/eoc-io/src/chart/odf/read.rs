@@ -696,7 +696,7 @@ pub(super) fn read_source(
         // How several kinds share one stack is not defined.
         return Err(Error::Unsupported);
     }
-    let actual = Plot::from_chart(&chart, version, Error::Unsupported)?;
+    let actual = Plot::from_chart(&chart, version).map_err(|_| Error::Unsupported)?;
     if actual.horizontal != horizontal {
         return Err(Error::Unsupported);
     }

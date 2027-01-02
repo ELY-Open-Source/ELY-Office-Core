@@ -139,7 +139,10 @@ impl Pager<'_> {
             self.fonts,
             &line,
             &content.formats,
-            eoc_render::LineRules::Word { trailing_spaces },
+            eoc_render::LineRules::Word {
+                trailing_spaces,
+                asian: super::spacing::asian_text(self.model),
+            },
         )
         .map_err(|reason| PaginationError::Render {
             object: content.object,

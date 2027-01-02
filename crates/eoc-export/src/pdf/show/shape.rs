@@ -1,7 +1,7 @@
 use super::{content::Body, *};
 use crate::pdf::vector::path;
 use crate::show::gradient::Gradient;
-use eoc_model::{DrawingStyle, Fill, Stroke, VectorPath};
+use eoc_model::{DrawingStyle, Fill, LineJoin, Stroke, VectorPath};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
 
 fn transform(
@@ -139,6 +139,17 @@ impl Painter<'_, '_> {
             "{r} {g} {b} RG 1 J {} w",
             pt(stroke.width_emu as i64)
         )?;
+        match item.style.join {
+            LineJoin::Miter(limit) => {
+                writeln!(
+                    page.content,
+                    "{} M",
+                    real((f64::from(limit) / 100_000.).max(1.))
+                )?;
+            }
+            LineJoin::Round => page.content.push_str("1 j\n"),
+            LineJoin::Bevel => page.content.push_str("2 j\n"),
+        }
         geometry(page, item, part, &mut self.out)?;
         page.content.push_str("S\nQ\nEMC\n");
         Ok(())
@@ -150,6 +161,7 @@ impl Painter<'_, '_> {
         item: &Item,
         part: Option<&VectorPath>,
         fill: Option<&Fill>,
+        fonts: &Fonts,
     ) -> Result<()> {
         let Some(fill) = fill.filter(|fill| !matches!(fill, Fill::Solid([_, _, _, 0]))) else {
             return Ok(());
@@ -164,6 +176,14 @@ impl Painter<'_, '_> {
             page.content.push_str(&color([r, g, b]));
             geometry(page, item, part, &mut self.out)?;
             page.content.push_str(if even { "f*\n" } else { "f\n" });
+        } else if let Fill::Picture(picture) = fill {
+            geometry(page, item, part, &mut self.out)?;
+            page.content.push_str(if even { "W* n\n" } else { "W n\n" });
+            self.paints
+                .opacity(page, multiply(picture.alpha, style.opacity))?;
+            let area = (dimensions, style.angle, [style.flip_x, style.flip_y]);
+            self.paints
+                .pictured(&mut self.out, page, picture, area, fonts, invalid)?;
         } else if matches!(fill, Fill::Pattern { .. }) {
             self.paints
                 .pattern(&mut self.out, page, fill, style.opacity, invalid)?;
@@ -184,7 +204,13 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn shape(&mut self, page: &mut Page, item: &Item, body: Body) -> Result<()> {
+    pub(super) fn shape(
+        &mut self,
+        page: &mut Page,
+        item: &Item,
+        body: Body,
+        fonts: &Fonts,
+    ) -> Result<()> {
         let invalid = PdfError::Unsupported(item.id);
         // The body with its effects is on the page already, as a picture.
         let plain = item.effects.is_some().then(|| DrawingStyle {
@@ -245,13 +271,13 @@ impl Painter<'_, '_> {
         if let Some(form) = &form {
             for part in &form.parts {
                 let shaded = fill.and_then(|fill| part.shade.apply(fill));
-                self.cover(page, item, Some(&part.path), shaded.as_ref())?;
+                self.cover(page, item, Some(&part.path), shaded.as_ref(), fonts)?;
                 if let Some(stroke) = style.stroke.filter(|_| part.stroked) {
                     self.stroke(page, item, Some(&part.path), stroke)?;
                 }
             }
         } else {
-            self.cover(page, item, None, fill)?;
+            self.cover(page, item, None, fill, fonts)?;
         }
         if let Ink::Text { lines } = &item.ink {
             let mirrored = style.flip_x != style.flip_y;

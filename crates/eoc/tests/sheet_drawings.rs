@@ -1437,3 +1437,51 @@ fn a_missing_character_in_a_chart_label_is_printed_and_named_with_sheet_and_char
     }
     Ok(())
 }
+
+#[test]
+fn a_changed_setting_of_a_chart_on_an_open_document_worksheet_is_refused_by_its_name() -> Result<()>
+{
+    use eoc::model::{ChartDetail, ChartLoss};
+    type Change = fn(&mut Chart);
+    let changes: [(Change, Option<u32>, ChartDetail); 3] = [
+        (
+            |chart| chart.title = "Other".into(),
+            None,
+            ChartDetail::Title,
+        ),
+        (
+            |chart| chart.series[0].labels.value ^= true,
+            Some(0),
+            ChartDetail::SeriesLook,
+        ),
+        (
+            |chart| chart.series[0].kind = ChartKind::Line,
+            Some(0),
+            ChartDetail::Kind,
+        ),
+    ];
+    for (change, series, detail) in changes {
+        let (_, doc) = Package::open(&ods(OdfVersion::V1_4))?;
+        let state = doc.snapshot()?;
+        let front = state.model().order()[0];
+        let mut cells = table(&state).clone();
+        let mut drawings = cells.drawings().to_vec();
+        let at = drawings.iter().position(|d| d.name == "Chart").unwrap();
+        let SheetGraphic::Chart(chart) = &mut drawings[at].graphic else {
+            panic!("a chart")
+        };
+        change(chart);
+        cells.set_drawings(drawings).unwrap();
+        let refused = doc.edit(state.version(), |tx| {
+            tx.replace(front, Object::Table(cells))
+        });
+        let wanted = ModelError::ChartLoss {
+            object: front,
+            drawing: Some(at as u32),
+            loss: ChartLoss { series, detail },
+        };
+        assert_eq!(refused.err(), Some(wanted));
+        assert_eq!(doc.snapshot()?.version(), state.version());
+    }
+    Ok(())
+}

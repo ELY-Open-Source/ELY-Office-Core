@@ -227,6 +227,7 @@ pub(super) fn publish(
         let place = |field: &PivotField| (field.field, field.name().map(str::to_lowercase));
         draft.layout.filters.sort_by_key(place);
         draft.layout.dates.sort_by_key(|dates| dates.field);
+        draft.layout.tight = false;
         draft.bind(model, &replaced)?;
         if !names.insert(draft.layout.name.to_lowercase()) {
             return Err(ModelError::NameConflict.into());

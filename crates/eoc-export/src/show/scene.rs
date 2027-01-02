@@ -512,7 +512,7 @@ pub(super) fn read(
                 }
                 item.ink = Ink::Group;
             }
-            Shape::Rectangle => {}
+            Shape::Rectangle | Shape::StoryBox(_) => {}
             Shape::Ellipse => item.ink = Ink::Ellipse,
             Shape::Connector { .. } => {
                 item.style.angle = 0;

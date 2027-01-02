@@ -404,7 +404,12 @@ fn video_keeps_only_pixels_in_the_visible_poster_crop_and_never_opens_its_source
     let mut out = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
     let image = out.image(0, 48, [0; 4], &mut || false).unwrap();
     assert_eq!(sample(&image, 0, 0), [0; 4]);
-    assert_eq!(sample(&image, 102, 55), BLUE);
+    // A picture file of PowerPoint shows 37 % of what lies behind a cut so close beside it.
+    let cut = sample(&image, 102, 55);
+    for (channel, (red, blue)) in cut.iter().zip(RED.iter().zip(BLUE)) {
+        let wanted = f64::from(*red) * 0.37 + f64::from(blue) * 0.63;
+        assert!((f64::from(*channel) - wanted).abs() <= 3., "{cut:?}");
+    }
     assert_eq!(sample(&image, 285, 141), BLUE);
     let pdf = plain::plain(&out.pdf(&mut || false).unwrap());
     let text = String::from_utf8_lossy(&pdf);

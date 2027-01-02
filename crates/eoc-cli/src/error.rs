@@ -235,6 +235,7 @@ impl From<ModelError> for Failure {
                 ..
             } => Code::Unsupported,
             Restricted { .. } => Code::ReadOnly,
+            ChartLoss { .. } => Code::Unsupported,
             UnconfirmedCell(_) => Code::CalculationFailed,
             StaleRevision { .. } | StaleCalculation { .. } | StaleExternal { .. } => {
                 Code::StaleRevision
@@ -260,7 +261,7 @@ impl From<ModelError> for Failure {
                     reason,
                     DiagnosticKind::ProtectedRegion | DiagnosticKind::ProtectedStructure
                 );
-                // Another file does not help here, and nothing lifts such a protection yet.
+                // Another file does not help here. What does is added where the place is known.
                 let failure = if protected {
                     failure.with("choices", json!([]))
                 } else {
@@ -270,6 +271,20 @@ impl From<ModelError> for Failure {
                     Some(id) => failure.at(Site::Object(id)),
                     None => failure,
                 }
+            }
+            ChartLoss {
+                object,
+                drawing,
+                loss,
+            } => {
+                let mut failure = failure.with("detail", format!("{:?}", loss.detail));
+                if let Some(series) = loss.series {
+                    failure = failure.with("series", series);
+                }
+                if let Some(drawing) = drawing {
+                    failure = failure.with("drawing", drawing);
+                }
+                failure.at(Site::Object(object))
             }
             UnconfirmedCell(at) | InvalidCell(at) | CellContent(at) | DuplicateCell(at)
             | InvalidNumber(at) => failure.at(Site::Cell(at)),

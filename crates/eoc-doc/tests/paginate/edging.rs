@@ -143,7 +143,7 @@ fn missing_sides_let_the_others_run_to_the_paper_or_the_text() -> Result<()> {
 }
 
 #[test]
-fn compound_lines_meet_in_the_corners_and_have_dark_gaps() -> Result<()> {
+fn compound_lines_meet_in_the_corners_and_have_white_gaps() -> Result<()> {
     let page = one_page(bordered(PageBorders {
         lines: around(RuleStyle::ThinThickSmallGap, 12, 24),
         ..PageBorders::default()
@@ -155,7 +155,7 @@ fn compound_lines_meet_in_the_corners_and_have_dark_gaps() -> Result<()> {
     assert_eq!(found[2], [4894, 4900, 200, 6400]);
     assert_eq!(found[3], [4876, 4888, 218, 6388]);
     assert_eq!(found.len(), 8);
-    let gaps = dots(&page, [38; 3]);
+    let gaps = dots(&page, [255; 3]);
     assert_eq!(gaps[0], [212, 218, 212, 6394]);
     assert_eq!(gaps.len(), 4);
     let page = one_page(bordered(PageBorders {
@@ -164,6 +164,47 @@ fn compound_lines_meet_in_the_corners_and_have_dark_gaps() -> Result<()> {
         ..PageBorders::default()
     }))?;
     assert_eq!(dots(&page, BLUE)[2], [4888, 4900, 200, 6400]);
+    Ok(())
+}
+
+#[test]
+fn unlike_lines_do_not_meet_in_a_corner() -> Result<()> {
+    let plain = around(RuleStyle::Single, 12, 20);
+    let sides = |top: [i64; 2], from: i64| {
+        [
+            [166, 178, from, 6434],
+            [4922, 4934, from, 6434],
+            [166, 4934, top[0], top[1]],
+            [166, 4934, 6422, 6434],
+        ]
+    };
+    for (style, size, space, top, from) in [
+        // Another thickness or another kind of line above, then only another distance.
+        (RuleStyle::Single, 24, 20, [166, 191], 191),
+        (RuleStyle::Thick, 12, 20, [166, 178], 178),
+        (RuleStyle::Single, 12, 10, [83, 95], 83),
+    ] {
+        let lines = ParagraphBorders {
+            top: around(style, size, space).top,
+            ..plain
+        };
+        let page = one_page(bordered(PageBorders {
+            lines,
+            ..PageBorders::default()
+        }))?;
+        assert_eq!(dots(&page, BLUE), sides(top, from), "{style:?} {size}");
+    }
+    let page = one_page(bordered(PageBorders {
+        lines: ParagraphBorders {
+            top: around(RuleStyle::Double, 12, 20).top,
+            ..plain
+        },
+        ..PageBorders::default()
+    }))?;
+    let found = dots(&page, BLUE);
+    assert_eq!(found[0], [166, 178, 202, 6434]);
+    assert_eq!(found[2..4], [[166, 4934, 166, 178], [166, 4934, 190, 202]]);
+    assert_eq!(dots(&page, [255; 3]), [[166, 4934, 178, 190]]);
     Ok(())
 }
 

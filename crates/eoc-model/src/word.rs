@@ -25,6 +25,8 @@ pub struct WordSettings {
     pub auto_hyphenation: Option<bool>,
     pub hyphenation_zone: Option<u32>,
     pub character_spacing_control: Option<CharacterSpacingControl>,
+    /// East Asian language of the text defaults, or else that of the theme.
+    pub default_asian_language: Option<String>,
     /// East Asian font of the document defaults alone, before any style.
     pub default_asian_font: Option<String>,
     pub default_format: Format,
@@ -35,6 +37,10 @@ pub struct WordSettings {
     pub table_indent: Option<i32>,
     /// A page border that counts from the text leaves the header or the footer outside.
     pub borders_leave_out: [bool; 2],
+    /// Where equations without text beside them stand that do not say it themselves.
+    pub equation_alignment: Option<crate::Alignment>,
+    /// Room in twips at the left and right of such equations.
+    pub equation_margins: [u32; 2],
 }
 
 impl WordSettings {
