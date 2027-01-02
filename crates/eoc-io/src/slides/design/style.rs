@@ -1,7 +1,7 @@
 //! Fill, line and text color that a shape takes from the theme through its style.
 //! ECMA-376 Part 1 §20.1.4.1 and §20.1.4.2. What the shape states itself comes first.
 use eoc_model::{
-    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, Shadow, Stroke,
+    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, LineJoin, Shadow, Stroke,
 };
 
 use super::cast::{self, Cast};
@@ -149,7 +149,7 @@ impl Recipe {
 #[derive(Default)]
 pub(super) struct Styles {
     fills: BTreeMap<u32, Recipe>,
-    lines: BTreeMap<u32, (u64, Recipe)>,
+    lines: BTreeMap<u32, (u64, Recipe, Option<LineJoin>)>,
     /// None for a style with a body in space.
     effects: BTreeMap<u32, Option<Cast>>,
 }
@@ -158,11 +158,27 @@ pub(super) struct Styles {
 pub(super) struct Look {
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
+    pub join: LineJoin,
     pub shadow: Option<Shadow>,
     pub effects: Effects,
     pub text: Option<[u8; 3]>,
     /// The first setting that is not drawn as the file states it.
     pub unread: Option<std::ops::Range<usize>>,
+}
+
+/// The corners that a line names.
+fn join(line: Node<'_, '_>, a: &str) -> Result<Option<LineJoin>> {
+    if child(line, a, "round")?.is_some() {
+        return Ok(Some(LineJoin::Round));
+    }
+    if child(line, a, "bevel")?.is_some() {
+        return Ok(Some(LineJoin::Bevel));
+    }
+    let Some(miter) = child(line, a, "miter")? else {
+        return Ok(None);
+    };
+    let limit = plain(miter, "lim").and_then(|text| percentage(text).ok());
+    Ok(Some(LineJoin::Miter(limit.unwrap_or(800_000))))
 }
 
 fn change(node: Node<'_, '_>) -> Result<Option<ColorChange>> {
@@ -358,7 +374,7 @@ impl Styles {
                 && let Some(fill) = solid(fill, class)?
             {
                 let width = numeric(node, "w")?.unwrap_or(THIN);
-                styles.lines.insert(index, (width, fill));
+                styles.lines.insert(index, (width, fill, join(node, a)?));
             }
         }
         for (node, index) in listed("effectStyleLst")? {
@@ -501,7 +517,7 @@ impl Decoder {
         let stated = own.and_then(|n| fill_node(n, a));
         let from_style = reference("lnRef")?.filter(|(_, index)| *index != 0);
         let themed = from_style.and_then(|(_, index)| self.styles.lines.get(&index));
-        width = width.or(themed.map(|(width, _)| *width));
+        width = width.or(themed.map(|(width, ..)| *width));
         if let Some(node) = stated {
             match solid(node, self.class)?.and_then(|recipe| paint(&recipe, None)) {
                 Some(color) => stroke = color,
@@ -509,7 +525,7 @@ impl Decoder {
             }
         } else if let Some((node, _)) = from_style {
             let color = supplied(node)?;
-            match themed.and_then(|(_, recipe)| paint(recipe, color.as_ref())) {
+            match themed.and_then(|(_, recipe, _)| paint(recipe, color.as_ref())) {
                 Some(color) => stroke = color,
                 None => missed(node),
             }
@@ -549,6 +565,17 @@ impl Decoder {
                 rgba,
             })
             .filter(|stroke| stroke.width_emu > 0);
+        if look.stroke.is_some() {
+            let line = child(props, a, "ln")?;
+            let own = line.map(|line| join(line, a)).transpose()?.flatten();
+            // A line that names no join has round corners in PowerPoint.
+            look.join = own
+                .or(themed.and_then(|(.., join)| *join))
+                .unwrap_or(LineJoin::Round);
+            if look.join == LineJoin::Round && preset.is_some_and(presets::pointed) {
+                look.join = LineJoin::Miter(800_000);
+            }
+        }
         Ok(look)
     }
 }
@@ -606,6 +633,11 @@ pub(super) fn apply(
             style.fill = look.fill;
         }
         style.stroke = look.stroke;
+        // A straight line has no corners.
+        style.join = match drawing.shape {
+            Shape::Connector { .. } => LineJoin::default(),
+            _ => look.join,
+        };
         style.shadow = look.shadow;
         style.effects = look.effects;
         let text = super::super::art::is_text(model, id)?;

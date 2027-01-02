@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use super::{Table, TableError};
 use crate::{CellAddress, CellRange, Model, ModelError, Object, ObjectId};
-pub use cache::{PivotCache, PivotItem};
+pub use cache::{PivotCache, PivotItem, folded};
 pub use form::{PivotForm, PivotReport, PivotSort};
 pub use formula::PivotFormula;
 pub use kept::KeptPivot;
@@ -263,7 +263,10 @@ pub enum PivotAxis {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PivotLayout {
     pub name: String,
+    /// The range that a refresh reads. Columns can have come or gone since the last one.
     pub source: CellRange,
+    /// The fields of the records. Calculated fields follow them.
+    pub width: u32,
     /// The table or defined name that a refresh takes the source from. `source` is the range it had last.
     pub source_name: Option<String>,
     /// Set when the worksheet of the source is gone. `source` then only tells the size of the
@@ -306,6 +309,7 @@ impl PivotLayout {
     pub fn new(name: impl Into<String>, source: CellRange, anchor: CellAddress) -> Self {
         Self {
             name: name.into(),
+            width: source.column_count,
             source,
             source_name: None,
             lost: None,
@@ -387,7 +391,7 @@ impl PivotLayout {
     ) -> Result<(), TableError> {
         let fields = self.axis(axis);
         let len = fields.len() - usize::from(fields.iter().any(|f| f.field == field));
-        if position > len || field >= self.source.column_count {
+        if position > len || field >= self.width {
             return Err(TableError::InvalidLayout);
         }
         let item = self.remove(field).unwrap_or_else(|| PivotField::new(field));
@@ -444,6 +448,7 @@ impl PivotLayout {
         if !valid_label(&self.name)
             || source.row_count < 2
             || source.column_count == 0
+            || self.width == 0
             || source.first_row.checked_add(source.row_count).is_none()
             || source
                 .first_column
@@ -470,7 +475,7 @@ impl PivotLayout {
             fields.insert(field.field);
             // One source field can appear once by itself and once for each named group made from it.
             let name = field.name();
-            if field.field >= source.column_count
+            if field.field >= self.width
                 || !entries.insert((field.field, name.map(str::to_lowercase)))
                 || name.is_some_and(|name| !valid_label(name))
                 || field.texts.is_some() && field.group.is_none()
@@ -537,7 +542,7 @@ impl PivotLayout {
             {
                 return Err(TableError::InvalidLayout);
             }
-            if value.field as usize >= source.column_count as usize + self.calculated.len()
+            if value.field as usize >= self.width as usize + self.calculated.len()
                 || !valid_label(&value.caption)
                 || self.report.is_none() && value.show.is_some()
                 || !names.insert(value.caption.to_lowercase())
@@ -616,7 +621,7 @@ impl Table {
                 || pivot.body_columns == 0
                 || pivot.body_columns > output.column_count
                 || !names.insert(layout.name.to_lowercase())
-                || layout.source.column_count as usize != pivot.cache.fields().len()
+                || layout.width as usize != pivot.cache.fields().len()
                 || layout.lost.is_none()
                     && (layout.source.table == output.table && !layout.source.fits(self)
                         || pivot

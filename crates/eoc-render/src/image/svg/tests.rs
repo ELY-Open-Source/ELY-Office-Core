@@ -107,3 +107,24 @@ fn text_uses_only_supplied_font_bytes() -> Result<(), ImageError> {
     );
     Ok(())
 }
+
+#[test]
+fn shapes_too_far_out_are_refused_and_large_ones_are_drawn() -> Result<(), ImageError> {
+    for (reach, seen) in [("2000000", true), ("8000000", false), ("4294967295", false)] {
+        for shape in [
+            format!(r##"<circle cx="{reach}" cy="8" r="{reach}" fill="#00ff00"/>"##),
+            format!(
+                r##"<g clip-path="url(#c)"><rect width="24" height="16" fill="#00ff00"/></g><clipPath id="c"><circle cx="{reach}" cy="8" r="{reach}"/></clipPath>"##
+            ),
+        ] {
+            let found = decode_image(&svg(&shape), 0);
+            if seen {
+                let rgba = found?.page.rgba;
+                assert_eq!(rgba[(8 * 24 + 12) * 4..][..4], [0, 255, 0, 255], "{shape}");
+            } else {
+                assert_eq!(found, Err(ImageError::Unsupported), "{shape}");
+            }
+        }
+    }
+    Ok(())
+}

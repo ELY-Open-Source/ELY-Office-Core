@@ -55,7 +55,8 @@ const MITIGATIONS: u64 = DEP
     | STRICT_HANDLES
     | NO_WIN32K
     | NO_EXTENSION_POINTS
-    | NO_DYNAMIC_CODE
+    // AddressSanitizer writes its checks into the functions of the system when the process starts.
+    | if cfg!(sanitizer) { 0 } else { NO_DYNAMIC_CODE }
     | NO_CUSTOM_FONTS
     | PREFER_SYSTEM_IMAGES;
 
@@ -291,10 +292,14 @@ impl Launch {
         let jobs = [job.as_raw_handle()];
         let token = confined_token(&self.package)?;
         let mut attributes = Attributes::new(5)?;
-        attributes.set(
-            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-            &ALL_APPLICATION_PACKAGES_OPT_OUT,
-        )?;
+        // The runtime of AddressSanitizer does not start with the rights of a restricted package. No
+        // such build is shipped.
+        if !cfg!(sanitizer) {
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+                &ALL_APPLICATION_PACKAGES_OPT_OUT,
+            )?;
+        }
         attributes.set(
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
             &CHILD_PROCESS_RESTRICTED,

@@ -135,14 +135,7 @@ impl<'a> Targets<'a> {
                 }
             }
             let keep = start >= skip_until;
-            let xml = node.attribute((XML, "id"));
-            let draw = if node.has_tag_name((DRAW, "glue-point")) {
-                None
-            } else {
-                node.attribute((DRAW, "id"))
-            };
-            require(xml.zip(draw).is_none_or(|(a, b)| a == b))?;
-            let id = xml.or(draw);
+            let id = super::slides::anchors::id(node)?;
             if let Some(key) = id {
                 require(
                     !key.is_empty()

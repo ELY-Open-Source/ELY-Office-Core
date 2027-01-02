@@ -11,7 +11,8 @@ use crate::opc::{
 use crate::xml::{Edits, children, parse};
 use crate::{Conformance, Error, Parts, Result, slides};
 use eoc_model::{
-    CenterForm, ColorStop, DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings,
+    CenterForm, ColorStop, DrawingStyle, Fill, LineJoin, Model, Object, ObjectId,
+    SlideObjectSettings,
 };
 use roxmltree::Node;
 
@@ -169,6 +170,20 @@ pub(in crate::slides) fn gradient(class: Conformance, angle: i32, stops: &[Color
     )
 }
 
+fn joined(class: Conformance, join: LineJoin) -> String {
+    let a = class.drawing();
+    match join {
+        LineJoin::Round => format!(r#"<a:round xmlns:a="{a}"/>"#),
+        LineJoin::Bevel => format!(r#"<a:bevel xmlns:a="{a}"/>"#),
+        LineJoin::Miter(limit) => {
+            format!(
+                r#"<a:miter xmlns:a="{a}" lim="{}"/>"#,
+                measure(class, limit)
+            )
+        }
+    }
+}
+
 fn insert_before(
     props: Node<'_, '_>,
     a: &str,
@@ -267,15 +282,23 @@ fn paint(
             )?;
         }
     }
-    if old.stroke != new.stroke {
+    let corners = new.stroke.is_some() && (old.stroke.is_none() || old.join != new.join);
+    if old.stroke != new.stroke || corners {
         if group {
             return Err(Error::Unrepresentable);
         }
         if let Some(line) = child(props, a, "ln")? {
+            // An empty element takes only one piece of content.
+            let together =
+                corners && old.stroke != new.stroke && !children(line).any(|n| n.is_element());
             match new.stroke {
+                Some(_) if old.stroke == new.stroke => {}
                 Some(stroke) => {
                     set_attribute(line, "w", &stroke.width_emu.to_string(), edits)?;
-                    let text = solid(class, stroke.rgba);
+                    let mut text = solid(class, stroke.rgba);
+                    if together {
+                        text.push_str(&joined(class, new.join));
+                    }
                     if let Some(fill) = children(line).find(|n| {
                         n.tag_name().namespace() == Some(a)
                             && matches!(
@@ -301,14 +324,23 @@ fn paint(
                     }
                 }
             }
+            if corners && !together {
+                let text = joined(class, new.join);
+                let named = ["round", "bevel", "miter"];
+                match children(line).find(|n| named.iter().any(|tag| n.has_tag_name((a, *tag)))) {
+                    Some(join) => edits.replace(join.range(), text),
+                    None => insert_before(line, a, &["headEnd", "tailEnd", "extLst"], text, edits)?,
+                }
+            }
         } else {
             let text = new.stroke.map_or_else(
                 || format!(r#"<a:ln xmlns:a="{a}"><a:noFill/></a:ln>"#),
                 |stroke| {
                     format!(
-                        r#"<a:ln xmlns:a="{a}" w="{}">{}</a:ln>"#,
+                        r#"<a:ln xmlns:a="{a}" w="{}">{}{}</a:ln>"#,
                         stroke.width_emu,
-                        solid(class, stroke.rgba)
+                        solid(class, stroke.rgba),
+                        joined(class, new.join)
                     )
                 },
             );

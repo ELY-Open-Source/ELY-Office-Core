@@ -37,10 +37,10 @@ pub use geometry::{
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX, nearest,
 };
 pub use graphic::{
-    CastShadow, CenterAxis, EffectPicture, GlyphCanvas, LineRules, Pictured, PositionedSlideLine,
-    SlideHit, SlideHitMap, SlideRegion, SlideTextInk, SlideTextLine, TextRule, blended,
-    gradient_color, layout_slide_text, pattern_color, slide_pictures, styled_ranges, text_rules,
-    text_style,
+    AsianText, CastShadow, CenterAxis, EffectPicture, GlyphCanvas, LineRules, Pictured,
+    PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk, SlideTextLine, TextRule,
+    blended, gradient_color, layout_slide_text, pattern_color, slide_pictures, styled_ranges,
+    text_rules, text_style,
 };
 pub use graphic::{ColorGlyph, color_glyph};
 pub use grid::{Grid, MergeIndex};

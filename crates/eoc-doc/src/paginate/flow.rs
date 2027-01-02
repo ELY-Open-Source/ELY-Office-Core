@@ -15,7 +15,7 @@ use super::{
     emu,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, line_pitch, natural, set_height, sizes},
+    spacing::{Previous, height, line_pitch, natural, reserve_marks, set_height, sizes},
 };
 use crate::wrap::place_frame;
 use crate::{ListLabel, PlacedPicture, WrapContext, text_intervals};
@@ -419,6 +419,7 @@ impl Pager<'_> {
                 state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
+                    reserve_marks(self.model, line, flow.line, grid)?;
                     let dimensions = height(self.model, sizes(line), flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }

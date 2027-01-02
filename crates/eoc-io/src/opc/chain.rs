@@ -158,7 +158,7 @@ pub(crate) fn discard_volatile(
         sheets.insert(attr(node, "sheetId").unwrap_or_default().to_owned(), id);
     }
     let formula = |model: &Model, id: ObjectId, at: (u32, u32)| {
-        let table = eoc_table::workbook::table(model, id).ok()?;
+        let table = eoc_table::workbook::cells(model, id).ok()?;
         table.formula(at.0, at.1).map(str::to_owned)
     };
     let doc = xml::parse(book.xml(&part.path)?)?;

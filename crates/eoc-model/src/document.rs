@@ -651,6 +651,9 @@ impl Document {
             if state.current.content_id() == state.saved.id {
                 return Ok(false);
             }
+            if state.saved.id.is_unsaved() {
+                return Ok(true);
+            }
             (
                 Arc::clone(&state.current.content.model),
                 Arc::clone(&state.saved.model),
@@ -706,7 +709,9 @@ impl Document {
             }
             (state.saved.clone(), state.saved_results.clone())
         };
-        if snapshot.content_id() != saved.id && !snapshot.model().same_content(&saved.model) {
+        if saved.id.is_unsaved()
+            || snapshot.content_id() != saved.id && !snapshot.model().same_content(&saved.model)
+        {
             return Ok(true);
         }
         Ok(snapshot.results_differ(&saved.model, &results))

@@ -79,7 +79,7 @@ impl Document {
                 saved_content: state.saved.id,
                 modified: content != state.saved.id,
             };
-            if !found.modified {
+            if !found.modified || found.saved_content.is_unsaved() {
                 return Ok(found);
             }
             (

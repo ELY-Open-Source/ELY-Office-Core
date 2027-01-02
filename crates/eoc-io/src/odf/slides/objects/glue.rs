@@ -10,6 +10,16 @@ fn standard(shape: &Shape) -> Option<[u32; 4]> {
     }
 }
 
+/// Whether a connector can name this site of its target in a new file.
+pub(crate) fn numbered(site: ConnectionSite, target: &Drawing) -> bool {
+    match site {
+        ConnectionSite::Site(index) => {
+            standard(&target.shape).is_some_and(|sites| sites.contains(&index))
+        }
+        ConnectionSite::Unplaced(_) => false,
+    }
+}
+
 pub(super) fn read(
     line: Node<'_, '_>,
     key: &str,

@@ -350,6 +350,7 @@ pub(super) fn read(
         bound.source,
         origin(output),
     );
+    layout.width = bound.cache.fields().len() as u32;
     layout.source_name.clone_from(&bound.source_name);
     layout.lost.clone_from(&bound.lost);
     if layout.lost.is_some() {

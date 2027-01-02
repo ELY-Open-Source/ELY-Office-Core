@@ -45,7 +45,12 @@ fn text_of(snapshot: &Snapshot, keep: impl Fn(eoc::model::ObjectId) -> bool) -> 
                     out.push(text.clone());
                 }
             }
-            Object::Table(table) => out.extend(table.cells().map(|(_, cell)| cell.text.clone())),
+            // The other format may hold the lines of a cell as paragraphs of their own.
+            Object::Table(table) => {
+                for (_, cell) in table.cells() {
+                    out.extend(cell.text.split('\n').map(str::to_owned));
+                }
+            }
             _ => {}
         }
     }

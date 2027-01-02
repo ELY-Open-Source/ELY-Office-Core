@@ -1344,8 +1344,10 @@ fn two_losses_during_a_recovery_isolate_only_the_offending_document() {
     // Nothing of this document ran yet, so it is not at fault although it was next.
     assert!(!host.is_isolated(fault).unwrap());
     let mut isolated = Vec::new();
+    // A recovery takes ten times as long under a sanitizer.
+    let step = if cfg!(sanitizer) { 1_000 } else { 100 };
     for tries in 0..300 {
-        blame::lose_recovery(&mut host, fault, Duration::from_micros(100 * (tries % 30)));
+        blame::lose_recovery(&mut host, fault, Duration::from_micros(step * (tries % 30)));
         let lost = host.take_affected().unwrap();
         isolated.extend(
             lost.iter()

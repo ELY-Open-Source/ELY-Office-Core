@@ -913,6 +913,11 @@ impl GridLayout<'_> {
     }
 
     fn draw(&self, tile: &mut GridTile, fonts: &mut Fonts, style: &TextStyle) -> Result<()> {
+        let pointed = self.pointer.map(|point| self.object_at(point));
+        let hovered = match pointed.transpose()?.flatten() {
+            Some((index, Spot::Slicer(Some(entry)))) => Some((index, entry)),
+            _ => None,
+        };
         for item in &self.drawings {
             let Some(clip) = intersect(item.area, tile.area) else {
                 continue;
@@ -922,7 +927,9 @@ impl GridLayout<'_> {
             let ink = item.ink.get_or_init(|| {
                 let form = ChartForm::Screen;
                 let place = (self.sheet, item.index);
-                Artwork::new(form, self.snapshot, place, item.size, fonts, style)
+                let hovered = hovered.filter(|(index, _)| *index == item.index);
+                let size = (item.size, hovered.map(|(_, entry)| entry));
+                Artwork::new(form, self.snapshot, place, size, fonts, style)
                     .and_then(|art| Ok((self.ink(item, &art, fonts)?, art.complete())))
                     .inspect_err(|error| {
                         if drawing.graphic != SheetGraphic::Unsupported {
@@ -1109,7 +1116,10 @@ impl GridLayout<'_> {
                     if timelines::clear_at(timeline, item.size, at) {
                         Spot::TimelineClear
                     } else {
-                        Spot::Timeline(timelines::period_at(timeline, &periods, item.size, at))
+                        Spot::Timeline({
+                            let model = self.snapshot.model();
+                            timelines::period_at((model, timeline), &periods, item.size, at)
+                        })
                     }
                 }
                 _ => Spot::Drawing,

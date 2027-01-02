@@ -1,7 +1,7 @@
 use super::{content::Body, *};
 use crate::pdf::vector::path;
 use crate::show::gradient::Gradient;
-use eoc_model::{DrawingStyle, Fill, Stroke, VectorPath};
+use eoc_model::{DrawingStyle, Fill, LineJoin, Stroke, VectorPath};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
 
 fn transform(
@@ -139,6 +139,17 @@ impl Painter<'_, '_> {
             "{r} {g} {b} RG 1 J {} w",
             pt(stroke.width_emu as i64)
         )?;
+        match item.style.join {
+            LineJoin::Miter(limit) => {
+                writeln!(
+                    page.content,
+                    "{} M",
+                    real((f64::from(limit) / 100_000.).max(1.))
+                )?;
+            }
+            LineJoin::Round => page.content.push_str("1 j\n"),
+            LineJoin::Bevel => page.content.push_str("2 j\n"),
+        }
         geometry(page, item, part, &mut self.out)?;
         page.content.push_str("S\nQ\nEMC\n");
         Ok(())

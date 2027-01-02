@@ -256,6 +256,44 @@ fn size(tree: &usvg::Tree) -> Result<(u32, u32), ImageError> {
     Ok((size.width(), size.height()))
 }
 
+/// Beyond this a single-precision coordinate no longer tells a quarter of a pixel, which tiny-skia
+/// needs. It then writes outside of the picture, which ends the process and not only the drawing.
+const FARTHEST: f32 = 4_194_304.;
+
+fn check_extent(group: &usvg::Group, scale: f32) -> Result<(), ImageError> {
+    for node in group.children() {
+        if let usvg::Node::Group(group) = node {
+            check_extent(group, scale)?;
+        }
+        let mut result = Ok(());
+        node.subroots(|root| {
+            if result.is_ok() {
+                result = check_extent(root, scale);
+            }
+        });
+        result?;
+        let bounds = node.abs_stroke_bounding_box();
+        if bounds.is_some_and(|b| {
+            [b.left(), b.top(), b.right(), b.bottom()]
+                .into_iter()
+                .any(|v| (v * scale).abs() > FARTHEST)
+        }) {
+            return Err(ImageError::Unsupported);
+        }
+    }
+    Ok(())
+}
+
+fn render(
+    tree: &usvg::Tree,
+    transform: Transform,
+    canvas: &mut tiny_skia::PixmapMut<'_>,
+) -> Result<(), ImageError> {
+    check_extent(tree.root(), transform.sx.max(transform.sy).max(1.))?;
+    resvg::render(tree, transform, canvas);
+    Ok(())
+}
+
 pub(super) fn dimensions(bytes: &[u8]) -> Result<(u32, u32), ImageError> {
     size(&parse(bytes, None)?)
 }
@@ -269,7 +307,7 @@ pub(super) fn decode(bytes: &[u8], fonts: &Fonts) -> Result<ImagePage, ImageErro
         width as f32 / tree.size().width(),
         height as f32 / tree.size().height(),
     );
-    resvg::render(&tree, scale, &mut pixmap.as_mut());
+    render(&tree, scale, &mut pixmap.as_mut())?;
     Ok(ImagePage {
         width,
         height,
@@ -298,6 +336,5 @@ pub(crate) fn paint(
         -(crop.left() as f32) * sx,
         -(crop.top() as f32) * sy,
     );
-    resvg::render(&tree, transform, &mut canvas.as_mut());
-    Ok(())
+    render(&tree, transform, &mut canvas.as_mut())
 }

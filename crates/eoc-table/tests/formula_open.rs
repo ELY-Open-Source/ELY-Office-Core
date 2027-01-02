@@ -31,6 +31,15 @@ fn open_formula_rewrites_tokens_without_touching_strings_or_gaps() {
 
 #[test]
 fn direct_import_normalizes_only_the_required_syntax() {
+    // In A1, `x:S!A1` is the cell A1 of the sheets x to S.
+    for source in ["x:[S.A1]", "of:=SUM(x:['S'.A1])"] {
+        assert_eq!(
+            from_open_formula(source).unwrap_err().kind,
+            ErrorKind::Unrepresentable,
+            "{source}"
+        );
+    }
+    assert_eq!(from_open_formula("[S.A1]:[S.B2]").unwrap(), "=S!A1:S!B2");
     assert_eq!(
         from_open_formula("SUM([.A1];[.B1])").unwrap(),
         "=SUM(A1,B1)"

@@ -69,6 +69,7 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
             "strike" | "dstrike" => format.strike.is_some(),
             "caps" => format.caps.is_some(),
             "smallCaps" => format.small_caps.is_some(),
+            "em" => format.emphasis.is_some(),
             "u" if format.underline.is_some() && attrs(n, w, &["val", "color"]) => continue,
             "color" => format.color_rgb.is_some(),
             "highlight" => format.highlight_rgb.is_some() && one(pr, w, "shd")?.is_none(),

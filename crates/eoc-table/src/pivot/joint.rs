@@ -206,7 +206,7 @@ fn axes(layout: &mut PivotLayout) -> [&mut Vec<PivotField>; 4] {
 
 /// Another list of calculated fields. Values of a field that is gone leave the report.
 fn recalculate(layout: &mut PivotLayout, from: &PivotLayout) -> Result<()> {
-    let width = layout.source.column_count;
+    let width = layout.width;
     let mut places = Vec::with_capacity(layout.values.len());
     for value in &layout.values {
         let Some(own) = value.field.checked_sub(width) else {
@@ -408,7 +408,7 @@ pub(super) fn regroup(
     let wrong = groups
         .iter()
         .any(|group| group.field != field || group.group.is_none());
-    if wrong || field >= layout.source.column_count {
+    if wrong || field >= layout.width {
         return Err(Error::Grouping(field));
     }
     let (named, own): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| g.name().is_some());

@@ -8,7 +8,7 @@ use super::{
 use crate::math::MathLayout;
 use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
 use eoc_model::memory::pledge;
-use eoc_model::{Picture, Shape, Stroke, VectorPath};
+use eoc_model::{LineJoin, Picture, Shape, Stroke, VectorPath};
 use eoc_text::Fonts;
 use tiny_skia::{Color, FilterQuality, Paint, Pattern, PixmapPaint, SpreadMode, Transform};
 
@@ -188,7 +188,7 @@ impl GlyphCanvas {
             paths::fill(&mut self.0, &shape, None, unit, rgba, None)?;
         }
         if let Some(stroke) = stroke {
-            paths::outline(&mut self.0, &shape, unit, stroke)?;
+            paths::outline(&mut self.0, &shape, unit, stroke, LineJoin::default())?;
         }
         Ok(())
     }

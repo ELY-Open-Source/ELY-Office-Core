@@ -83,6 +83,31 @@ fn change(document: &eoc_model::Document, row: u32, column: u32) -> Result<()> {
 }
 
 #[test]
+fn a_workbook_with_a_repeated_sheet_name_keeps_every_sheet_when_a_cell_changes() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let second = "<c><v>17</v></c><c><f>A1*2</f><v>34</v></c>";
+        let mut parts = indexed_book(class, "<c><v>1</v></c>", second, "")?;
+        let book = parts.text("book/a.xml")?.replace(REVISED, ORIGINAL);
+        parts.set("book/a.xml", book.clone())?;
+        let (package, document) = crate::Package::open(&parts.encode()?)?;
+        change(&document, 0, 1)?;
+        let edited = document.snapshot()?;
+        let bytes = package.encode(&edited)?;
+        let out = Parts::read(&bytes)?;
+        assert_eq!(out.text("book/a.xml")?, book);
+        assert!(out.text("book/b.xml")?.contains("<f>A1*2</f><v>34</v>"));
+        let (_, reopened) = crate::Package::open(&bytes)?;
+        let saved = reopened.snapshot()?;
+        let (old, new) = (edited.model(), saved.model());
+        assert_eq!(new.order().len(), 2);
+        for (&a, &b) in old.order().iter().zip(new.order()) {
+            assert_eq!(old.object(a)?, new.object(b)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn workbook_order_copies_and_deletion_follow_ids_and_reindex_views() -> Result<()> {
     for class in [Conformance::Strict, Conformance::Transitional] {
         let mut parts = indexed_book(

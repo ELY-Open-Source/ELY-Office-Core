@@ -273,10 +273,11 @@ mod tests {
             )
         };
         assert_ne!(done, 0);
-        // Other tests allocate between the two reads.
+        // Other tests allocate between the two reads, and more of it under a sanitizer.
+        let others = if cfg!(sanitizer) { 256 } else { 32 };
         let system = counters.PrivateWorkingSetSize as u64;
         assert!(
-            measured.private.abs_diff(system) < 32 << 20,
+            measured.private.abs_diff(system) < others << 20,
             "{} {system}",
             measured.private
         );

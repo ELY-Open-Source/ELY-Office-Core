@@ -312,7 +312,7 @@ pub(super) fn items(
             Some(caption) => caption,
             None => text(&value, &format, system)?,
         };
-        let key = text.to_uppercase();
+        let key = eoc_model::folded(&text);
         if let Some(&index) = known.get(&key) {
             let item = &mut items[index];
             item.chosen |= chosen;

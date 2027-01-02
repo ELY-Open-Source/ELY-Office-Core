@@ -110,6 +110,7 @@ pub fn create_until(
 ) -> Result<Snapshot> {
     cancelled(stop)?;
     let latest = doc.checked_snapshot(base.version())?;
+    layout.width = layout.source.column_count;
     layout.validate()?;
     let sheet = table(latest.model(), layout.anchor.table)?;
     if sheet
@@ -207,6 +208,7 @@ fn change(
         let previous = get(&latest, layout.anchor)?;
         if layout.source != previous.layout.source {
             layout.lost = None;
+            layout.width = layout.source.column_count;
         }
         layout.validate()?;
         if drafts.iter().any(|d| d.old == Some(previous.output)) {
@@ -270,6 +272,7 @@ pub fn refresh_until(
 fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Result<PivotLayout> {
     let mut layout = previous.layout.clone();
     layout.source = source;
+    layout.width = cache.fields().len() as u32;
     layout.lost = None;
     if previous.cache.fields() != cache.fields() {
         let rebind = |field: &mut u32| -> Result<()> {

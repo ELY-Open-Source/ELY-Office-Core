@@ -79,6 +79,12 @@ pub enum Operation {
         #[serde(default)]
         path: Vec<Step>,
     },
+    ProtectPart {
+        object: usize,
+        #[serde(default)]
+        path: Vec<Step>,
+        protect: bool,
+    },
     SetCell {
         sheet: String,
         cell: String,

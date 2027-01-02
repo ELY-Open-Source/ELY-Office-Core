@@ -1,3 +1,4 @@
+mod complex;
 mod language;
 
 use eoc_model::{
@@ -693,6 +694,52 @@ fn a_file_without_paragraph_defaults_has_the_spacing_of_word() -> Result<()> {
             })?;
             let (_, again) = Package::open(&package.encode(&edited)?)?;
             assert_eq!(again.snapshot()?.model().word_settings().default_flow, flow);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signs_of_emphasis_are_read_changed_and_saved() -> Result<()> {
+    use eoc_model::Emphasis;
+    let all = [
+        ("dot", Emphasis::Dot),
+        ("comma", Emphasis::Comma),
+        ("circle", Emphasis::Circle),
+        ("underDot", Emphasis::UnderDot),
+        ("none", Emphasis::None),
+    ];
+    for class in [Strict, Transitional] {
+        for (index, (name, emphasis)) in all.into_iter().enumerate() {
+            let body = format!(
+                r#"<w:p><w:r><w:rPr><w:b/><w:em x:k="1" w:val="{name}"/></w:rPr><w:t>12</w:t></w:r></w:p>"#
+            );
+            let (package, doc) = open(class, xml_document(class, &body))?;
+            let before = doc.snapshot()?;
+            let id = before.model().order()[0];
+            let stated = |model: &Model, id| -> Result<Vec<_>> {
+                let runs = model.layout_formats(EditTarget::Object(id))?;
+                Ok(runs.into_iter().map(|run| run.format.emphasis).collect())
+            };
+            assert_eq!(stated(before.model(), id)?, [Some(emphasis)]);
+            assert_eq!(before.model().diagnostics().count(), 0);
+            let (next, wanted) = all[(index + 1) % all.len()];
+            let changed = doc.edit(before.version(), |tx| {
+                let format = Format {
+                    emphasis: Some(wanted),
+                    ..Format::default()
+                };
+                tx.set_text_format(id, 0..2, format)
+            })?;
+            let (saved, again) = Package::open(&package.encode(&changed)?)?;
+            let xml = std::str::from_utf8(saved.part(MAIN)?).unwrap();
+            assert!(
+                xml.contains(&format!(r#"<w:em x:k="1" w:val="{next}"/>"#)),
+                "{xml}"
+            );
+            let again = again.snapshot()?;
+            let id = again.model().order()[0];
+            assert_eq!(stated(again.model(), id)?, [Some(wanted)]);
         }
     }
     Ok(())

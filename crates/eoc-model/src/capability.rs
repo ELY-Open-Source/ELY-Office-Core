@@ -305,6 +305,11 @@ impl Model {
                 }
             })
             .max_by_key(|issue| issue.level);
+        // One step may lift a protection and change what it closed.
+        let closed = std::cell::LazyCell::new(|| self.closed_after(other));
+        let lifted = |issue: &Diagnostic, id| {
+            changes.protection && issue.output == Some(Output::Author) && !closed.contains(&id)
+        };
         // A lock stops typing. The formula in a locked cell still follows its inputs.
         let passes = |issue: &Diagnostic| {
             issue.output == Some(Output::Formula) || issue.kind == DiagnosticKind::ProtectedRegion
@@ -326,6 +331,7 @@ impl Model {
                 let beside = changes.beside_cells(id, self, other);
                 for issue in issues {
                     if untouched(issue)
+                        || lifted(issue, id)
                         || (calculation && passes(issue) && local)
                         || permitted && issue.kind == DiagnosticKind::ProtectedRegion
                     {
@@ -458,6 +464,7 @@ impl Model {
     ) -> Result<(), ModelError> {
         self.check_sheet_changes(after, changes)?;
         self.check_field_ends(after, changes)?;
+        self.check_charts(after, changes)?;
         after.check_animation_edits(self, changes)?;
         for &id in changes.inserted.iter().chain(&changes.updated) {
             if after.objects.contains_key(&id) {

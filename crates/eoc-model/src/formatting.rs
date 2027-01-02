@@ -54,10 +54,47 @@ impl Format {
         self.strike = changes.strike.or(self.strike);
         self.caps = changes.caps.or(self.caps);
         self.small_caps = changes.small_caps.or(self.small_caps);
+        self.emphasis = changes.emphasis.or(self.emphasis);
         self.rtl = changes.rtl.or(self.rtl);
         self.baseline = changes.baseline.or(self.baseline);
         if changes.alt_language.is_some() {
             self.alt_language.clone_from(&changes.alt_language);
+        }
+    }
+
+    /// The properties that differ from those in `below`. Laid over it, they give the same text,
+    /// unless `below` states something that this format leaves open.
+    pub fn beyond(&self, below: &Self) -> Self {
+        fn own<T: PartialEq + Clone>(run: &Option<T>, below: &Option<T>) -> Option<T> {
+            run.clone().filter(|_| run != below)
+        }
+        Self {
+            spacing: own(&self.spacing, &below.spacing),
+            width_percent: own(&self.width_percent, &below.width_percent),
+            position: own(&self.position, &below.position),
+            kern: own(&self.kern, &below.kern),
+            snap_to_grid: own(&self.snap_to_grid, &below.snap_to_grid),
+            bold: own(&self.bold, &below.bold),
+            italic: own(&self.italic, &below.italic),
+            hidden: own(&self.hidden, &below.hidden),
+            language: own(&self.language, &below.language),
+            font_family: own(&self.font_family, &below.font_family),
+            font_size_hundredths_pt: own(
+                &self.font_size_hundredths_pt,
+                &below.font_size_hundredths_pt,
+            ),
+            color_rgb: own(&self.color_rgb, &below.color_rgb),
+            script: own(&self.script, &below.script),
+            highlight_rgb: own(&self.highlight_rgb, &below.highlight_rgb),
+            underline: own(&self.underline, &below.underline),
+            underline_rgb: own(&self.underline_rgb, &below.underline_rgb),
+            rtl: own(&self.rtl, &below.rtl),
+            strike: own(&self.strike, &below.strike),
+            caps: own(&self.caps, &below.caps),
+            small_caps: own(&self.small_caps, &below.small_caps),
+            emphasis: own(&self.emphasis, &below.emphasis),
+            baseline: own(&self.baseline, &below.baseline),
+            alt_language: own(&self.alt_language, &below.alt_language),
         }
     }
 }

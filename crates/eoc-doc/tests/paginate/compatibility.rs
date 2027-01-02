@@ -716,3 +716,56 @@ fn a_large_list_label_raises_its_line_but_does_not_deepen_it() -> Result<()> {
     }
     Ok(())
 }
+
+/// Word 16.0.20625 leaves the room for the signs below Chinese letters and above Japanese ones.
+#[test]
+fn the_language_of_the_document_decides_where_a_line_has_room_for_emphasis() -> Result<()> {
+    use eoc_model::Emphasis;
+    let quarter = ROW / 4;
+    for (language, emphasis, line, above, height) in [
+        ("zh-CN", Emphasis::Dot, None, 0, ROW + quarter),
+        ("ja-JP", Emphasis::Dot, None, quarter, ROW + quarter),
+        ("ja-JP", Emphasis::UnderDot, None, 0, ROW + quarter),
+        ("zh-CN", Emphasis::None, None, 0, ROW),
+        (
+            "zh-CN",
+            Emphasis::Dot,
+            Some(LineSpacing::Auto(480)),
+            0,
+            2 * ROW,
+        ),
+        (
+            "ja-JP",
+            Emphasis::Dot,
+            Some(LineSpacing::Auto(480)),
+            quarter,
+            2 * ROW,
+        ),
+    ] {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings {
+            compatibility_mode: Some(15),
+            default_asian_language: Some(language.into()),
+            ..WordSettings::default()
+        })?;
+        let first = paragraph(&mut model, "A", section(9, 3000))?;
+        let mut props = model.paragraph_properties(first)?.clone();
+        props.flow.line = line;
+        model.set_paragraph_properties(first, props)?;
+        let format = Format {
+            emphasis: Some(emphasis),
+            ..Format::default()
+        };
+        model.set_text_format(first, 0..1, format)?;
+        let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &options())?;
+        let found = &output[0].lines[0];
+        let case = format!("{language} {emphasis:?} {line:?}");
+        assert!(
+            (found.baseline - MARGIN - ASCENT - above).abs() <= 1,
+            "{case}"
+        );
+        assert!((found.line.thickness - height).abs() <= 1, "{case}");
+        assert_eq!(found.rules.len(), usize::from(emphasis != Emphasis::None));
+    }
+    Ok(())
+}

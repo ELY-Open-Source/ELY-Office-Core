@@ -51,6 +51,7 @@ impl Snapshot {
         if changes.cells.len() > limit
             || changes.workbook
             || changes.theme
+            || changes.protection
             || !(changes.inserted.is_empty()
                 && changes.removed.is_empty()
                 && changes.reordered.is_empty()
@@ -81,6 +82,15 @@ impl Snapshot {
     }
 }
 
+/// Stands for a saved content of a recovered document. Even an empty one is in no file yet.
+const UNSAVED: u64 = u64::MAX;
+
+impl ContentId {
+    pub(super) fn is_unsaved(self) -> bool {
+        self.generation == UNSAVED
+    }
+}
+
 impl Document {
     pub fn replay_cells(
         &self,
@@ -100,7 +110,7 @@ impl Document {
             paths: text::Paths::new(),
             id: ContentId {
                 document: current.version.document,
-                generation: u64::MAX,
+                generation: UNSAVED,
             },
             model: Arc::new(Model::default()),
             held: current.content.held.next(),
@@ -184,6 +194,17 @@ mod tests {
         assert!(document.is_modified().unwrap());
         assert!(document.needs_write(&current).unwrap());
         assert!(!document.can_undo(current.version()).unwrap());
+        document.mark_saved(&current).unwrap();
+        assert!(!document.is_modified().unwrap());
+    }
+
+    #[test]
+    fn an_empty_recovered_document_is_unsaved_too() {
+        let document = Document::new(Model::default()).unwrap();
+        let current = document.mark_recovered().unwrap();
+        assert!(document.is_modified().unwrap());
+        assert!(document.save_state().unwrap().modified);
+        assert!(document.needs_write(&current).unwrap());
         document.mark_saved(&current).unwrap();
         assert!(!document.is_modified().unwrap());
     }

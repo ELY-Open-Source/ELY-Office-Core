@@ -1,11 +1,42 @@
-//! Underlines and strikes, in one place for screens, pictures and PDF.
+//! Underlines, strikes and signs of emphasis, in one place for screens, pictures and PDF.
+mod signs;
 mod word;
 
-use eoc_model::{Format, Strike, TextFormat, Underline};
+use eoc_model::{Emphasis, Format, Strike, TextFormat, Underline};
 use eoc_text::{Cluster, Fonts, LayoutError, LineBox};
 use ttf_parser::{Face, Tag};
 
 use super::Result;
+
+/// The East Asian text of a document, which decides about the sign and the side of emphasis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AsianText {
+    #[default]
+    Chinese,
+    Traditional,
+    Japanese,
+    Korean,
+}
+
+impl AsianText {
+    pub fn of(language: Option<&str>) -> Self {
+        let tag = language.unwrap_or_default().to_ascii_lowercase();
+        let mut parts = tag.split('-');
+        match parts.next() {
+            Some("ja") => Self::Japanese,
+            Some("ko") => Self::Korean,
+            Some("zh") if parts.any(|part| matches!(part, "tw" | "hk" | "mo" | "hant")) => {
+                Self::Traditional
+            }
+            _ => Self::Chinese,
+        }
+    }
+
+    /// Whether a line leaves the room for its signs above the letters.
+    pub fn marks_above(self) -> bool {
+        self != Self::Chinese
+    }
+}
 
 /// How an application draws the lines of its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +45,7 @@ pub enum LineRules {
     Word {
         /// Spaces that end a line carry its underline.
         trailing_spaces: bool,
+        asian: AsianText,
     },
     /// PowerPoint 16.0.20625.
     Slide,
@@ -31,6 +63,7 @@ impl Default for LineRules {
     fn default() -> Self {
         Self::Word {
             trailing_spaces: false,
+            asian: AsianText::Chinese,
         }
     }
 }
@@ -40,7 +73,7 @@ impl LineRules {
     pub const SHEET: Self = Self::Sheet { cell: None };
 }
 
-/// A filled piece of an underline or strike.
+/// A filled piece of an underline, a strike or a sign of emphasis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextRule {
     /// Corners in EMU, from the start of the line to the right and from its baseline up.
@@ -212,6 +245,7 @@ pub fn text_rules(
     let lined = |format: &Format| {
         format.underline.unwrap_or_default() != Underline::None
             || format.strike.unwrap_or_default() != Strike::None
+            || format.emphasis.unwrap_or_default() != Emphasis::None
     };
     if !formats.iter().any(|run| lined(&run.format)) {
         return Ok(Vec::new());
@@ -237,8 +271,19 @@ pub fn text_rules(
         blank.push(!cluster.glyphs.iter().any(|glyph| inked(glyph.id)));
     }
     let (sheet, cell) = match rules {
-        LineRules::Word { trailing_spaces } => {
-            return word::rules(fonts, &clusters, &blank, format, trailing_spaces);
+        LineRules::Word {
+            trailing_spaces,
+            asian,
+        } => {
+            let mut all = signs::rules(&clusters, &blank, format, asian);
+            all.extend(word::rules(
+                fonts,
+                &clusters,
+                &blank,
+                format,
+                trailing_spaces,
+            )?);
+            return Ok(all);
         }
         LineRules::Slide => (false, None),
         LineRules::Sheet { cell } => (true, cell),

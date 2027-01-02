@@ -49,10 +49,11 @@ fn room(cells: &[u8], calculation: Option<&Calculation>) -> Result<Charge> {
 impl RecoveryContent {
     pub fn streams(&self) -> Result<Vec<RecoveryStream<'_>>> {
         let mut out = Vec::new();
-        for name in self.parts.names() {
+        // What stands in for a missing part is made anew when the point is opened.
+        for part in self.parts.entries() {
             out.push(RecoveryStream {
-                name: format!("{PART}{name}"),
-                bytes: self.parts.bytes(name)?,
+                name: format!("{PART}{}", part.name),
+                bytes: self.parts.stored_bytes(part.name)?,
             });
         }
         let calculation = self.calculation.as_ref();

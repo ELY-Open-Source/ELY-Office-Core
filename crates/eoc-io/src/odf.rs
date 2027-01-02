@@ -607,8 +607,12 @@ pub(super) fn read_range(
             )?;
             sheet::filters::read(body, model, &loaded, remaining)?;
             sheet::pivot::read(body, model, &loaded, remaining)?;
+            model.limit_charts(eoc_model::ChartRules::Stored);
         }
-        DocumentApp::Show => slides::read(body, styles, range, model, remaining, parts)?,
+        DocumentApp::Show => {
+            slides::read(body, styles, range, model, remaining, parts)?;
+            model.limit_charts(crate::chart::rules(version(root, parts)?));
+        }
     }
     Ok(total)
 }
@@ -678,6 +682,17 @@ pub(super) fn write(
         .as_ref()
         .and_then(|n| n.source.as_ref())
         .unwrap_or(parts);
+    let lifted = (app == DocumentApp::Doc)
+        .then(|| word::guard::lifted(parts, before, after))
+        .transpose()?
+        .flatten();
+    let parts = match &lifted {
+        Some(parts) => {
+            out.set(CONTENT, parts.text(CONTENT)?.to_owned())?;
+            parts
+        }
+        None => parts,
+    };
     let original = parts.text(CONTENT)?;
     let tree = parse(original)?;
     let body = body(tree.root_element(), app)?;
@@ -737,6 +752,7 @@ pub(super) fn write(
             out,
             doc_units.as_deref().unwrap_or(after.order()),
         )?;
+        word::guard::set(parts, before, after, out)?;
     }
     Ok(())
 }

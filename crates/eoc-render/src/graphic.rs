@@ -6,8 +6,8 @@ use crate::{
 };
 use eoc_model::memory::{self, Category};
 use eoc_model::{
-    Drawing, DrawingStyle, Effects, Fill, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect,
-    Snapshot,
+    Drawing, DrawingStyle, Effects, Fill, LineJoin, Model, Object, ObjectId, ResolvedBox, Shape,
+    SlideRect, Snapshot,
 };
 use eoc_text::Fonts;
 use sha2::{Digest, Sha256};
@@ -36,11 +36,11 @@ pub use shadow::CastShadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
-pub use text::{ColorGlyph, color_glyph};
 pub use text::{
-    GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
+    AsianText, GlyphCanvas, LineRules, PositionedSlideLine, SlideTextInk, SlideTextLine, TextRule,
     layout_slide_text, styled_ranges, text_rules, text_style,
 };
+pub use text::{ColorGlyph, color_glyph};
 
 type Result<T> = std::result::Result<T, RenderError>;
 const PAINT_BATCH: usize = 256;
@@ -782,11 +782,12 @@ impl<'a> Builder<'a> {
                 }
             }
             if let Some(stroke) = style.stroke.filter(|_| !edge) {
-                // Mitred path joins reach up to four half widths.
-                let joins = if matches!(shape, Shape::Path(_)) || form.is_some() {
-                    4.
-                } else {
-                    1.
+                // The points of a path reach out as far as their limit lets them.
+                let joins = match style.join {
+                    LineJoin::Miter(limit) if matches!(shape, Shape::Path(_)) || form.is_some() => {
+                        (f64::from(limit) / 100_000.).max(1.)
+                    }
+                    _ => 1.,
                 };
                 area = grown(area, stroke.width_emu as f64 / 2. * joins);
             }
@@ -838,7 +839,7 @@ impl<'a> Builder<'a> {
                     && piece.stroked
                     && effects.inner_shadow.is_none()
                 {
-                    paths::outline(&mut canvas, &shape, unit, stroke)?;
+                    paths::outline(&mut canvas, &shape, unit, stroke, style.join)?;
                 }
             }
         } else if part.paints_body()
@@ -942,7 +943,13 @@ impl<'a> Builder<'a> {
             effects::shade(&mut canvas, inner, steps)?;
             if let (Some(form), Some(stroke)) = (&form, style.stroke) {
                 for piece in form.parts.iter().filter(|piece| piece.stroked) {
-                    paths::outline(&mut canvas, &Shape::Path(piece.path.clone()), unit, stroke)?;
+                    paths::outline(
+                        &mut canvas,
+                        &Shape::Path(piece.path.clone()),
+                        unit,
+                        stroke,
+                        style.join,
+                    )?;
                 }
             }
         }
@@ -951,7 +958,7 @@ impl<'a> Builder<'a> {
             && form.is_none()
             && let Some(stroke) = style.stroke
         {
-            paths::outline(&mut canvas, shape, unit, stroke)?;
+            paths::outline(&mut canvas, shape, unit, stroke, style.join)?;
         }
         if let Some(clip) = &style.clip {
             paths::clip(&mut canvas, clip, unit)?;

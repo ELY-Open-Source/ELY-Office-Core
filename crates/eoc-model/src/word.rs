@@ -25,6 +25,8 @@ pub struct WordSettings {
     pub auto_hyphenation: Option<bool>,
     pub hyphenation_zone: Option<u32>,
     pub character_spacing_control: Option<CharacterSpacingControl>,
+    /// East Asian language of the text defaults, or else that of the theme.
+    pub default_asian_language: Option<String>,
     /// East Asian font of the document defaults alone, before any style.
     pub default_asian_font: Option<String>,
     pub default_format: Format,

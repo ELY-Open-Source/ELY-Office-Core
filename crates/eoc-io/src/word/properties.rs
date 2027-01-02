@@ -1,9 +1,9 @@
 mod defaults;
 mod direct;
 pub(crate) use defaults::write as write_defaults;
-pub(super) use direct::run as read_format;
+pub(super) use direct::{run as read_format, usual as read_style_format};
 pub(super) mod styles;
-pub(super) use direct::{common_font, font_size, record};
+pub(super) use direct::{common_font, complex_values, font_size, record};
 
 use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -591,6 +591,9 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
         if let Some(value) = value {
             changes.push(Property::set(name, if value { "1" } else { "0" }));
         }
+    }
+    if let Some(emphasis) = format.emphasis {
+        changes.push(Property::set("em", direct::emphasis_name(emphasis)));
     }
     if let Some(strike) = format.strike {
         // Word keeps one of the two, and a run states both to turn off what its style has.

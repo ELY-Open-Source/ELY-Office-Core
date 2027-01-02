@@ -91,12 +91,30 @@ pub struct Stroke {
     pub rgba: [u8; 4],
 }
 
+/// How the lines of an outline meet at a corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineJoin {
+    Round,
+    Bevel,
+    /// A point of at most this length, in thousandths of a percent of the width of the line. A
+    /// longer one is cut off.
+    Miter(u32),
+}
+
+impl Default for LineJoin {
+    fn default() -> Self {
+        Self::Miter(400_000)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawingStyle {
     /// The outline of a text box that is not a plain rectangle.
     pub form: Option<Arc<Form>>,
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
+    /// The corners of the stroke.
+    pub join: LineJoin,
     pub opacity: u8,
     pub shadow: Option<Shadow>,
     pub effects: Effects,
@@ -112,6 +130,7 @@ impl Default for DrawingStyle {
             form: None,
             fill: None,
             stroke: None,
+            join: LineJoin::default(),
             opacity: 255,
             shadow: None,
             effects: Effects::default(),

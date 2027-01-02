@@ -196,9 +196,9 @@ impl<'a> Layout<'a> {
         mut ranges: BTreeMap<Position, CellRange>,
     ) -> Result<Self> {
         let model = snapshot.model();
-        let sheet = eoc_table::workbook::table(model, id)?;
+        let sheet = eoc_table::workbook::cells(model, id)?;
         let previous = if before.order().contains(&id) {
-            Some(eoc_table::workbook::table(before, id)?)
+            Some(eoc_table::workbook::cells(before, id)?)
         } else {
             None
         };

@@ -34,8 +34,9 @@ fn outer<'a, 'i>(root: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     })
 }
 
-/// Alternatives around controls, embedded objects, slicers and timelines of a worksheet. Only one
-/// branch tells their place and state, and their own writer keeps it, so there is no copy to follow.
+/// Alternatives around controls, embedded objects, slicers and timelines of a worksheet, and inside its
+/// filters. Only one branch tells their place and state, and their own writer keeps it, so there is no
+/// copy to follow.
 fn controls(wrapper: Node<'_, '_>) -> bool {
     if !wrapper.has_tag_name(WRAPPER) {
         return false;
@@ -50,7 +51,12 @@ fn controls(wrapper: Node<'_, '_>) -> bool {
         .children()
         .filter(|branch| branch.children().any(|n| n.is_element()))
         .count();
-    holds("control", sheet)
+    let column = |n: Node<'_, '_>| {
+        let mut all = classes.iter();
+        all.any(|c| n.has_tag_name((c.sheet(), "filterColumn")))
+    };
+    wrapper.ancestors().any(column)
+        || holds("control", sheet)
         || holds("oleObject", sheet)
         || filled == 1 && holds("twoCellAnchor", crate::sheet::drawings::namespace)
         || crate::sheet::shows_slicer(wrapper)

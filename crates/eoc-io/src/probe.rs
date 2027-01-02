@@ -86,6 +86,7 @@ fn identify(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Probe> {
         });
     }
     let mut parts = crate::encryption::unprotected(bytes)?;
+    opc::missing::fill(&mut parts)?;
     odf::missing::fill(&mut parts)?;
     inspect(&parts, extension).map(|(probe, _)| probe)
 }

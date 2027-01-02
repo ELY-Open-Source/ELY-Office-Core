@@ -1,6 +1,6 @@
 use eoc_model::{
-    ColorStop, Crop, DrawingStyle, Effects, Fill, Model, ModelError, MorphMode, Object, ObjectId,
-    Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
+    ColorStop, Crop, DrawingStyle, Effects, Fill, LineJoin, Model, ModelError, MorphMode, Object,
+    ObjectId, Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
 };
 use eoc_render::gradient_color;
 use eoc_text::Fonts;
@@ -33,6 +33,7 @@ pub(super) struct Look {
     pub opacity: f64,
     pub fill: Fill,
     pub stroke: Option<Stroke>,
+    pub join: LineJoin,
     pub shadow: Option<Shadow>,
     pub clip: Option<Outline>,
     pub body: Body,
@@ -58,6 +59,7 @@ impl Look {
             opacity: 1.,
             fill: CLEAR,
             stroke: None,
+            join: LineJoin::default(),
             shadow: None,
             clip: None,
             body,
@@ -113,6 +115,7 @@ impl Look {
             look.fill = CLEAR;
         }
         look.stroke = style.stroke;
+        look.join = style.join;
         look.shadow = style.shadow;
         look.clip = style.clip.as_ref().map(|path| Outline::path(path, size));
         look.turn(&style);
@@ -190,6 +193,7 @@ impl Look {
         look.content = size.map(|v| v as f64);
         look.fill = style.fill.clone().unwrap_or(CLEAR);
         look.stroke = style.stroke;
+        look.join = style.join;
         look.shadow = style.shadow;
         look.clip = style
             .clip

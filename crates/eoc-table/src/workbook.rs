@@ -13,6 +13,14 @@ pub fn table(model: &Model, id: ObjectId) -> Result<&Table, ModelError> {
     }
 }
 
+/// Like `table`, also for a sheet whose name the workbook cannot use, as when two have the same.
+pub fn cells(model: &Model, id: ObjectId) -> Result<&Table, ModelError> {
+    match model.object(id)? {
+        Object::Table(table) => Ok(table),
+        _ => Err(ModelError::InvalidLocation),
+    }
+}
+
 fn properties(model: &Model, id: ObjectId) -> Result<&Worksheet, ModelError> {
     model.sheet(id).ok_or(ModelError::MissingObject(id))
 }

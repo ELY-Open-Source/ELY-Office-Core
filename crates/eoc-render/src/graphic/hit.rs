@@ -3,8 +3,8 @@ use std::ops::Range;
 use super::{Result, paths::line_style, slide_text};
 use crate::{EMU_PER_LOGICAL_PX, RenderError};
 use eoc_model::{
-    Drawing, DrawingStyle, Fill, Model, Object, ObjectId, Segment, Shape, SlideId, SlideRect,
-    SlideTransform, Snapshot, VectorPath, Version,
+    Drawing, DrawingStyle, Fill, LineJoin, Model, Object, ObjectId, Segment, Shape, SlideId,
+    SlideRect, SlideTransform, Snapshot, VectorPath, Version,
 };
 use eoc_text::Fonts;
 use tiny_skia::{Path, PathBuilder, PathSegment};
@@ -165,7 +165,7 @@ impl Area {
     }
 
     // A line of no length has no painted border and is reachable by tolerance alone.
-    fn stroked(mut self, half: Option<f64>) -> Self {
+    fn stroked(mut self, half: Option<f64>, join: LineJoin) -> Self {
         let Some(half) = half else { return self };
         let unit = EMU_PER_LOGICAL_PX as f64;
         let mut source = PathBuilder::new();
@@ -182,7 +182,7 @@ impl Area {
         }
         self.border = source
             .finish()
-            .and_then(|path| path.stroke(&line_style((2. * half / unit) as f32), 4.))
+            .and_then(|path| path.stroke(&line_style((2. * half / unit) as f32, join), 4.))
             .map(|border| {
                 Box::new(Self {
                     lines: trace(&border, unit),
@@ -302,7 +302,9 @@ fn regions(
             area.lines = flatten(&path, transform);
         }
         area.fill = content.style.fill.as_ref().is_some_and(opaque);
-        let mut result = vec![body(area.stroked(stroke(&content.style)))];
+        let mut result = vec![body(
+            area.stroked(stroke(&content.style), content.style.join),
+        )];
         let mirrored = transform.mirrored();
         for row in rows.iter().flat_map(|(_, rows)| rows) {
             let start = content
@@ -345,7 +347,7 @@ fn regions(
         Shape::Picture(_) => {}
         _ => area.fill = style.fill.as_ref().is_none_or(opaque),
     }
-    Ok(vec![body(area.stroked(half))])
+    Ok(vec![body(area.stroked(half, style.join))])
 }
 
 impl SlideHitMap {

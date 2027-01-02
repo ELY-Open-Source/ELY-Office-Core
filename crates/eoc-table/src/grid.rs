@@ -119,6 +119,8 @@ pub struct GridView {
     /// The leading and top split panes scroll independently of the trailing panes.
     pub leading_scroll: Point,
     pub selection: Option<Selection>,
+    /// The place of the pointer. The item of a slicer under it is shown lit.
+    pub pointer: Option<DevicePoint>,
     /// Number of additional visible tracks on each side, capped by MAX_PREFETCH and cell_limit.
     pub prefetch: u32,
     /// Work budget across all panes. Only visible cells are mandatory.
@@ -146,6 +148,7 @@ impl GridView {
             scroll: Point::default(),
             leading_scroll: Point::default(),
             selection: None,
+            pointer: None,
             prefetch: 0,
             cell_limit: 262_144,
         })
@@ -219,6 +222,7 @@ impl GridView {
             sparks: crate::sparks::Sparks::default(),
             tables: snapshot.model().table_looks(table),
             lines,
+            pointer: self.pointer,
         };
         let selection = self
             .selection
@@ -302,6 +306,7 @@ pub struct GridLayout<'a> {
     sparks: crate::sparks::Sparks,
     tables: eoc_model::TableLooks<'a>,
     lines: Option<RowLines>,
+    pointer: Option<DevicePoint>,
 }
 
 impl GridLayout<'_> {

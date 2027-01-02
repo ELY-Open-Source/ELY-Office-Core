@@ -412,6 +412,21 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
     } else {
         usize::from(source.starts_with('='))
     };
+    // Before a sheet, A1 takes the name and the colon for the first of several sheets.
+    let references = formula.references();
+    for run in scan.tokens.windows(3).filter(|_| !excel) {
+        if let [
+            Kind::Reference(name),
+            Kind::Binary(Binary::Range),
+            Kind::Reference(cell),
+        ] = [&run[0], &run[1], &run[2]].map(|token| token.kind)
+            && matches!(references[name].target, Target::Name(_))
+            && references[name].qualifier.is_none()
+            && references[cell].sheet.is_some()
+        {
+            return Err(error(ErrorKind::Unrepresentable, run[2].bytes.clone()));
+        }
+    }
     for token in scan.tokens {
         let text = &source[token.bytes.clone()];
         out.push_str(&source[copied..token.bytes.start]);

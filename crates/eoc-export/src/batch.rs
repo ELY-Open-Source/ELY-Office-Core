@@ -1,10 +1,11 @@
 //! Output of many files. Each item succeeds, fails or stops on its own.
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::ops::Range;
 
 use eoc_doc::{OutputPage, Pagination, PrintOptions};
 use eoc_model::{
-    CellAddress, Diagnostic, Location, Object, ObjectId, SheetVisibility, SlideId, Snapshot,
+    CellAddress, Diagnostic, Location, Model, Object, ObjectId, SheetVisibility, SlideId, Snapshot,
     Version,
 };
 use eoc_table::eval::Context;
@@ -12,7 +13,7 @@ use eoc_table::format::Locale;
 use eoc_table::grid::ColumnMetrics;
 use eoc_table::print::Ruler;
 use eoc_table::rules::SkippedRule;
-use eoc_text::{FontIssue, Fonts};
+use eoc_text::{FontIssue, FontIssueKind, Fonts};
 
 use crate::embedding::{Failure, Rounds, Trace, embed};
 use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
@@ -162,6 +163,9 @@ pub enum Notice {
         /// UTF-8 range in the label.
         issue: FontIssue,
     },
+    /// The document states this font for its text as a whole, as every new one does, and it is not installed.
+    /// It is named once and has no place: nothing in the file is wrong.
+    DefaultFont(FontIssue),
     DocumentFont {
         physical: u32,
         object: ObjectId,
@@ -444,7 +448,7 @@ impl<S: Sink> Job<'_, '_, S> {
                 self.receipt.notices.extend(clipped);
                 let unfinished = pages.unfinished().into_iter().map(Notice::Unfinished);
                 self.receipt.notices.extend(unfinished);
-                self.document_fonts(output.preview(), &pages.pages(), &shown);
+                self.document_fonts(output.preview(), &pages.pages(), (snapshot.model(), &shown));
                 let trace = matches!(target, Target::Pdf(_)).then(|| Trace::document(&output));
                 self.pages(pages, target, rounds, trace)
             }
@@ -583,8 +587,10 @@ impl<S: Sink> Job<'_, '_, S> {
         &mut self,
         pages: &[OutputPage],
         selected: &[PageInfo],
-        shown: &eoc_doc::Shown,
+        (model, shown): (&Model, &eoc_doc::Shown),
     ) {
+        let defaults = model.default_families();
+        let mut named = BTreeSet::new();
         let mut selected = selected.iter().map(|info| info.physical).peekable();
         for page in pages {
             if selected.next_if_eq(&page.physical).is_none() {
@@ -592,7 +598,22 @@ impl<S: Sink> Job<'_, '_, S> {
             }
             for line in page.lines.iter().filter(|line| !line.repeated) {
                 let start = line.line.bytes.start;
-                let notices = line.issues.iter().map(|issue| {
+                let mut own = Vec::new();
+                for issue in &line.issues {
+                    match &issue.requested {
+                        Some(family)
+                            if issue.kind == FontIssueKind::MissingFont
+                                && defaults.iter().any(|known| known == family) =>
+                        {
+                            if named.insert(family.clone()) {
+                                let notice = Notice::DefaultFont(issue.clone());
+                                self.receipt.notices.push(notice);
+                            }
+                        }
+                        _ => own.push(issue),
+                    }
+                }
+                let notices = own.into_iter().map(|issue| {
                     let bytes = line.source.as_ref().map(|source| {
                         source.start + issue.bytes.start - start
                             ..source.start + issue.bytes.end - start

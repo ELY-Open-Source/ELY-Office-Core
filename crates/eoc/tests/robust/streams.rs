@@ -1,4 +1,4 @@
-use eoc::model::{CalculationMode, CellAddress, CellValue};
+use eoc::model::{CalculationMode, CellAddress, CellValue, ModelError, Snapshot};
 use eoc::table::edit::set_value;
 use eoc::{DocumentApp, FileError};
 use eoc_io::Package;
@@ -17,6 +17,15 @@ fn parts(content: &RecoveryContent) -> Parts {
         .into_iter()
         .map(|stream| (stream.name, stream.bytes.to_vec()))
         .collect()
+}
+
+/// The edited document, or nothing where the whole file only allows reading, as one with a repeated
+/// sheet name does.
+fn edited(result: Result<Snapshot, ModelError>) -> Option<Snapshot> {
+    match result {
+        Err(ModelError::Restricted { object: None, .. }) => None,
+        result => Some(result.unwrap()),
+    }
 }
 
 /// The streams of one recovery point, packed as a ZIP so that each can be damaged on its own.
@@ -38,13 +47,12 @@ pub fn point(rng: &mut Rng) -> Case {
     let mut earlier = None;
     if package.input().app() == DocumentApp::Table {
         if rng.one_in(2) {
-            snapshot = document
-                .edit(snapshot.version(), |tx| {
-                    let mut settings = tx.model().calculation_settings();
-                    settings.mode = CalculationMode::Manual;
-                    tx.set_calculation_settings(settings)
-                })
-                .unwrap();
+            snapshot = edited(document.edit(snapshot.version(), |tx| {
+                let mut settings = tx.model().calculation_settings();
+                settings.mode = CalculationMode::Manual;
+                tx.set_calculation_settings(settings)
+            }))
+            .unwrap_or(snapshot);
         }
         earlier = Some(package.capture_recovery(&snapshot, None).unwrap());
         let table = snapshot.model().order()[0];
@@ -60,9 +68,8 @@ pub fn point(rng: &mut Rng) -> Case {
             column: rng.below(9) as u32,
         };
         let value = values[rng.below(4)].clone();
-        snapshot = document
-            .edit(snapshot.version(), |tx| set_value(tx, at, value))
-            .unwrap();
+        snapshot = edited(document.edit(snapshot.version(), |tx| set_value(tx, at, value)))
+            .unwrap_or(snapshot);
     }
     let content = package
         .capture_recovery(&snapshot, earlier.as_ref())

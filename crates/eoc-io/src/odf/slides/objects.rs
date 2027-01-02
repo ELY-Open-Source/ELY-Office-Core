@@ -5,10 +5,12 @@ use eoc_model::{ConnectionSite, DrawingStyle, SlideObjectSettings, SlideRect};
 pub(in crate::odf) mod figure;
 mod finish;
 mod glue;
+pub(crate) use glue::numbered;
 mod line;
 pub(super) mod native;
 mod paint;
 pub(super) mod transform;
+pub(in crate::odf::slides) use finish::ids;
 pub(in crate::odf) use finish::{changed, finish};
 #[cfg(test)]
 mod tests;

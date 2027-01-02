@@ -1,8 +1,8 @@
 use super::{Point, Rect, RenderError, Result, Rotation, bounds, drawing, multiply};
 use crate::{EMU_PER_LOGICAL_PX, MAX_EMU};
 use eoc_model::{
-    ColorStop, DrawingStyle, Fill, Model, ObjectId, Segment, Shape, SlideTransform, Stroke,
-    VectorPath,
+    ColorStop, DrawingStyle, Fill, LineJoin, Model, ObjectId, Segment, Shape, SlideTransform,
+    Stroke, VectorPath,
 };
 use tiny_skia::{FillRule, Mask, Paint, Path, PathBuilder, Pixmap, Transform};
 
@@ -206,24 +206,43 @@ pub(super) fn outline(
     shape: &Shape,
     scale: Scale,
     stroke: Stroke,
+    join: LineJoin,
 ) -> Result<()> {
     let (path, _) = scale.geometry(shape)?;
-    line(canvas, &path, scale, stroke)
+    line(canvas, &path, scale, stroke, join)
 }
 
-pub(super) fn line_style(width: f32) -> tiny_skia::Stroke {
-    tiny_skia::Stroke {
+pub(super) fn line_style(width: f32, join: LineJoin) -> tiny_skia::Stroke {
+    let mut style = tiny_skia::Stroke {
         width,
         line_cap: tiny_skia::LineCap::Round,
         ..Default::default()
-    }
+    };
+    style.line_join = match join {
+        LineJoin::Round => tiny_skia::LineJoin::Round,
+        LineJoin::Bevel => tiny_skia::LineJoin::Bevel,
+        LineJoin::Miter(limit) => {
+            style.miter_limit = (limit as f32 / 100_000.).max(1.);
+            tiny_skia::LineJoin::Miter
+        }
+    };
+    style
 }
 
-fn line(canvas: &mut Pixmap, path: &Path, scale: Scale, stroke: Stroke) -> Result<()> {
+fn line(
+    canvas: &mut Pixmap,
+    path: &Path,
+    scale: Scale,
+    stroke: Stroke,
+    join: LineJoin,
+) -> Result<()> {
     if stroke.width_emu > MAX_EMU {
         return Err(RenderError::InvalidGeometry);
     }
-    let stroke_style = line_style((stroke.width_emu as f64 * scale.x.min(scale.y)) as f32);
+    let stroke_style = line_style(
+        (stroke.width_emu as f64 * scale.x.min(scale.y)) as f32,
+        join,
+    );
     canvas.stroke_path(
         path,
         &color(stroke.rgba),
@@ -344,6 +363,7 @@ impl Connector {
             &b.finish().ok_or(RenderError::InvalidGeometry)?,
             scale,
             stroke,
+            LineJoin::default(),
         )
     }
 }

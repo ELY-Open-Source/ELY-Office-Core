@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use eoc::model::{
-    AnimatedBox, AnimationFormula, CellValue, Document, DocumentId, Drawing, FormulaInput,
-    MediaCaption, MediaKind, MediaSource, Model, ModelError, Object, Shape, SlideMedia,
-    SlideObjectSettings, SlideSize, Snapshot, VectorPath,
+    AnimatedBox, AnimationFormula, Capability, CellValue, DiagnosticKind, Document, DocumentId,
+    Drawing, FormulaInput, MediaCaption, MediaKind, MediaSource, Model, ModelError, Object, Shape,
+    SlideMedia, SlideObjectSettings, SlideSize, Snapshot, VectorPath,
 };
 use eoc::{Conformance, DocumentApp, FileError, FileFormat, Input, OdfVersion, Session, Source};
 use eoc_io::Package;
@@ -242,7 +242,18 @@ fn paths(bytes: &[u8], opened: &Opened) {
     same("the file block-wise read", whole, &seen(&blocks));
     let mut session = Session::default();
     let other = session.open(source);
-    assert_eq!(other.err(), opened.as_ref().err().copied());
+    // Each model counts its objects on, so the error may name another number.
+    let plain = |error: FileError| {
+        let text = format!("{error:?}");
+        let parts = text.split("ObjectId(").enumerate();
+        let kept =
+            parts.map(|(n, part)| part.trim_start_matches(|c: char| n > 0 && c.is_ascii_digit()));
+        kept.collect::<Vec<_>>().join("ObjectId(")
+    };
+    assert_eq!(
+        other.err().map(plain),
+        opened.as_ref().err().copied().map(plain)
+    );
     if let Ok((package, _)) = opened {
         package.check_source(&file).unwrap();
         assert_eq!(
@@ -431,7 +442,11 @@ fn round_trip(case: &Case, package: &Package, document: &Document) {
             );
         }
         Err(error) => {
-            assert!(!case.valid, "a valid document cannot be edited: {error:?}");
+            let repeated = input.app() == DocumentApp::Table && nameless(before.model());
+            assert!(
+                !case.valid || repeated && error == LOCKED,
+                "a valid document cannot be edited: {error:?}"
+            );
             assert_eq!(document.snapshot().unwrap().version(), before.version());
         }
     }
@@ -443,6 +458,18 @@ fn round_trip(case: &Case, package: &Package, document: &Document) {
     }
 }
 
+/// The refusal of a wider change while the file holds something that is only kept.
+const LOCKED: FileError = FileError::Model(ModelError::Restricted {
+    object: None,
+    level: Capability::Preserve,
+    reason: DiagnosticKind::UnsupportedObject,
+});
+
+/// Whether a sheet of this workbook lost its name, because another one has it already.
+fn nameless(model: &Model) -> bool {
+    model.order().iter().any(|&id| model.sheet(id).is_none())
+}
+
 /// No other format stores a repeated sheet name. Before ODF 1.4 there is no error value without a
 /// formula.
 fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
@@ -451,7 +478,7 @@ fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
     if format.app() != DocumentApp::Table {
         return false;
     }
-    if model.order().iter().any(|&id| model.sheet(id).is_none()) {
+    if nameless(model) {
         return true;
     }
     old && model.order().iter().any(|&id| match model.object(id) {
@@ -484,7 +511,7 @@ fn convert(case: &Case, package: &Package, document: &Document) {
         .and_then(|plan| plan.encode_confirmed())
     {
         Ok(bytes) => bytes,
-        Err(FileError::Unrepresentable) if exceeds(&snapshot, format) => return,
+        Err(FileError::Unrepresentable | LOCKED) if exceeds(&snapshot, format) => return,
         Err(error) => {
             assert!(!case.valid, "cannot convert to {format:?}: {error:?}");
             return;

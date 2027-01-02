@@ -351,13 +351,13 @@ fn bindings(
         return Err(Error::Unrepresentable);
     }
     for ((tab, path), &id) in tabs.iter().zip(paths).zip(after.order()) {
-        let table = eoc_table::workbook::table(after, id)?;
+        let table = eoc_table::workbook::cells(after, id)?;
         let stored = sheet::signs::lowered(after, id, table)?;
         sheet::workbook::check_formulas(book, path, &stored)?;
         if renamed || reordered {
             let old = tab
                 .source
-                .map(|i| eoc_table::workbook::table(before, before.order()[i]))
+                .map(|i| eoc_table::workbook::cells(before, before.order()[i]))
                 .transpose()?;
             for (r, c) in table.indexed_cells(CellKind::Formula) {
                 let source = table.formula(r, c).ok_or(Error::Unrepresentable)?;

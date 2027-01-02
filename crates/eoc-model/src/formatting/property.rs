@@ -21,6 +21,7 @@ pub enum FormatProperty {
     Strike,
     Caps,
     SmallCaps,
+    Emphasis,
     RightToLeft,
     Baseline,
     Language,
@@ -29,6 +30,8 @@ pub enum FormatProperty {
     MixedFill,
     /// The outline of a text box that is not a rectangle. No [`Format`] states it.
     Outline,
+    /// How long the point of a corner may be before it is cut off. No [`Format`] states it.
+    MiterLimit,
 }
 
 impl Format {
@@ -45,11 +48,14 @@ impl Format {
             FormatProperty::Strike => self.strike.is_some(),
             FormatProperty::Caps => self.caps.is_some(),
             FormatProperty::SmallCaps => self.small_caps.is_some(),
+            FormatProperty::Emphasis => self.emphasis.is_some(),
             FormatProperty::RightToLeft => self.rtl.is_some(),
             FormatProperty::Baseline => self.baseline.is_some(),
             FormatProperty::Language => self.language.is_some(),
             FormatProperty::AltLanguage => self.alt_language.is_some(),
-            FormatProperty::MixedFill | FormatProperty::Outline => false,
+            FormatProperty::MixedFill | FormatProperty::Outline | FormatProperty::MiterLimit => {
+                false
+            }
         }
     }
 
@@ -73,11 +79,16 @@ impl Format {
             FormatProperty::Strike => self.strike.take().is_some_and(|v| v != Default::default()),
             FormatProperty::Caps => self.caps.take() == Some(true),
             FormatProperty::SmallCaps => self.small_caps.take() == Some(true),
+            FormatProperty::Emphasis => {
+                (self.emphasis.take()).is_some_and(|v| v != Default::default())
+            }
             FormatProperty::RightToLeft => self.rtl.take() == Some(true),
             FormatProperty::Baseline => self.baseline.take().is_some_and(|v| v != 0),
             FormatProperty::Language => self.language.take().is_some(),
             FormatProperty::AltLanguage => self.alt_language.take().is_some(),
-            FormatProperty::MixedFill | FormatProperty::Outline => false,
+            FormatProperty::MixedFill | FormatProperty::Outline | FormatProperty::MiterLimit => {
+                false
+            }
         }
     }
 }

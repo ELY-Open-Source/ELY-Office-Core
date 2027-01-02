@@ -56,13 +56,6 @@ pub const KNOWN: &[Known] = &[
         file: ("font", "known-coverage-order.ttf"),
         debug_only: true,
     },
-    // tiny-skia 0.12.0 asserts the order of path edges, which coordinates near the i32 limit break.
-    Known {
-        targets: &["image-svg"],
-        failure: "tiny-skia-0.12.0/src/scan/path.rs: assertion failed: edges[curr_idx].last_y",
-        file: ("image-svg", "known-huge-radius.svg"),
-        debug_only: true,
-    },
 ];
 
 pub fn known(target: &Target, failure: &str) -> bool {

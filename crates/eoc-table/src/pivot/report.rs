@@ -397,7 +397,7 @@ fn compute(layout: &PivotLayout, cache: &PivotCache, stop: &AtomicBool) -> Resul
     if !cache.available() {
         return Err(Error::CacheUnavailable);
     }
-    if cache.fields().len() != layout.source.column_count as usize {
+    if cache.fields().len() != layout.width as usize {
         return Err(Error::Table(TableError::InvalidLayout));
     }
     let measures = layout.values.len();

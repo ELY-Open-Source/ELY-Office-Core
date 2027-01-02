@@ -17,7 +17,7 @@ use crate::paginate::{
     body::Body,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, natural, set_height, sizes},
+    spacing::{Previous, height, natural, reserve_marks, set_height, sizes},
 };
 
 pub(super) enum Block<'a> {
@@ -247,6 +247,7 @@ impl<'m> Pager<'m> {
             };
             for mut measured in shaped {
                 let line = &mut measured.line;
+                reserve_marks(self.model, line, flow.line, grid)?;
                 set_height(
                     line,
                     height(self.model, sizes(line), flow.line, grid, false)?,

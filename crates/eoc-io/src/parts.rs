@@ -622,7 +622,7 @@ impl Parts {
         }
     }
 
-    fn stored_bytes(&self, name: &str) -> Result<&[u8]> {
+    pub(crate) fn stored_bytes(&self, name: &str) -> Result<&[u8]> {
         self.payload(self.stored(name))
     }
 

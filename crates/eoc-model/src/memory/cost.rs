@@ -132,6 +132,10 @@ impl Model {
                 * size_of::<(crate::diagnostics::FontKey, crate::diagnostics::FontRuns)>()
             + self.cell_fonts.len() * size_of::<std::sync::Arc<str>>()
             + self
+                .guarded_parts()
+                .map(|(_, part)| size_of_val(part) + size_of_val(part.members.as_slice()))
+                .sum::<usize>()
+            + self
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())
                 .sum::<usize>()

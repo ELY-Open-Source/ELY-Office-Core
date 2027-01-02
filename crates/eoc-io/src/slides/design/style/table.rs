@@ -420,7 +420,7 @@ impl Brush<'_> {
             Paint::None => return None,
             Paint::Own(color) => (edge.width, self.color(color)?),
             Paint::Listed(index, color) => {
-                let Some((width, recipe)) = self.styles.lines.get(index) else {
+                let Some((width, recipe, _)) = self.styles.lines.get(index) else {
                     self.unread = true;
                     return None;
                 };

@@ -210,6 +210,7 @@ fn every_row_column_measure_and_subtotal_uses_only_matching_source_records() {
     let (_, mut layout) = sample();
     layout.source.row_count = 8;
     layout.source.column_count = 5;
+    layout.width = 5;
     layout.rows[0].subtotal = true;
     layout.place(1, PivotAxis::Rows, 1).unwrap();
     layout.place(2, PivotAxis::Columns, 0).unwrap();
@@ -756,6 +757,7 @@ fn a_thousand_groups_twelve_columns_and_two_measures_match_every_slot() {
     let (_, mut layout) = sample();
     layout.source.row_count = 24_001;
     layout.source.column_count = 4;
+    layout.width = 4;
     layout.columns.push(PivotField::new(1));
     layout.values = vec![measure(2, F::Sum, "N"), measure(3, F::Max, "P")];
     let cache = PivotCache::from_fn(

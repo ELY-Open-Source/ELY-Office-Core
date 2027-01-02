@@ -170,6 +170,12 @@ pub enum Operation {
         sheet: ObjectId,
         protect: bool,
     },
+    /// Lifts or sets the protection of a table in a text document, or of the innermost section that
+    /// holds this block. Only parts that the file has can be protected, and one with a key stays.
+    ProtectPart {
+        object: ObjectId,
+        protect: bool,
+    },
     DefineName {
         sheet: Option<ObjectId>,
         name: String,
@@ -569,6 +575,7 @@ impl Operation {
             | Self::CopySheet { sheet: id, .. }
             | Self::SetSheetVisibility { sheet: id, .. }
             | Self::ProtectSheet { sheet: id, .. }
+            | Self::ProtectPart { object: id, .. }
             | Self::ResizeSheet { sheet: id, .. }
             | Self::SetSlideLink { object: id, .. }
             | Self::SetShowAction { object: id, .. }
@@ -751,6 +758,7 @@ impl Operation {
                 workbook::set_visibility(tx, *sheet, *visibility)
             }
             Self::ProtectSheet { sheet, protect } => workbook::protect_sheet(tx, *sheet, *protect),
+            Self::ProtectPart { object, protect } => tx.protect_part(*object, *protect),
             Self::DefineName {
                 sheet,
                 name,

@@ -473,12 +473,50 @@ fn holding(tree: &str, shapes: &str) -> String {
     tree.replace("</p:spTree>", &format!("{shapes}</p:spTree>"))
 }
 
+/// Gives parts the names that the relationships use for them, as the case of letters makes no
+/// difference between the names of parts. Returns whether a name changed.
+fn respell(parts: &mut Parts, links: &Relations) -> Result<bool> {
+    let mut stored = BTreeMap::new();
+    for name in parts.names() {
+        stored
+            .entry(name.to_ascii_lowercase())
+            .and_modify(|name| *name = None)
+            .or_insert(Some(name.to_owned()));
+    }
+    let targets = links.iter().flat_map(|(from, all)| {
+        let inside = all.values().filter(|rel| !rel.external);
+        inside.filter_map(|rel| resolve(from, &rel.target).ok())
+    });
+    let mut used = BTreeSet::from([relationship::path("")]);
+    for target in targets {
+        used.insert(relationship::path(&target));
+        used.insert(target);
+    }
+    let mut changed = false;
+    for name in used.iter().filter(|name| !name.is_empty()) {
+        if parts.contains(name) {
+            continue;
+        }
+        if let Some(Some(old)) = stored.get(&name.to_ascii_lowercase())
+            && !used.contains(old)
+            && parts.contains(old)
+        {
+            parts.rename(old, name)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 /// Puts a stand-in in the place of every part that is named and missing.
 pub(crate) fn fill(parts: &mut Parts) -> Result<()> {
     if !parts.contains(TYPES) {
         return Ok(());
     }
     let mut links = relationship::read(parts)?;
+    while respell(parts, &links)? {
+        links = relationship::read(parts)?;
+    }
     let mut gaps = Vec::new();
     let mut bodies = BTreeMap::new();
     let Some((class, main)) = main(parts, &links) else {

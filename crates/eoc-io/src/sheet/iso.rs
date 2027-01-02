@@ -78,7 +78,7 @@ pub(super) fn rebase(
     table: ObjectId,
 ) -> Result<String> {
     let target = model.calculation_settings().date_system;
-    let values = eoc_table::workbook::table(model, table)?;
+    let values = eoc_table::workbook::cells(model, table)?;
     if !source.contains(r#""d""#) && !source.contains("'d'") {
         return Ok(source);
     }

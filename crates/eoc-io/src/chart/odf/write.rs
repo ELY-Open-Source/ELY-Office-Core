@@ -6,7 +6,7 @@ use eoc_model::{
 
 use super::look::{Kind, Look, properties, styles};
 use super::plain::plain;
-use super::{CHART, Plot, cache};
+use super::{CHART, Plot, cache, lost};
 use crate::chart::reference;
 use crate::odf::sheet::encode_number;
 use crate::odf::{DRAW, FO, OFFICE, STYLE, SVG, TABLE, TEXT, XLINK, paragraph};
@@ -290,8 +290,8 @@ pub fn write_odf(
     }
     source.validate()?;
     let chart = &plain(source, snapshot.model().chart_theme(id)?.as_ref());
-    let plot = Plot::from_chart(chart, version, Error::Unrepresentable)?;
-    let looks = styles(chart, &plot, version, sheets)?;
+    let plot = Plot::from_chart(chart, version).map_err(|loss| lost(id, loss))?;
+    let looks = styles(chart, &plot, version, sheets).map_err(|stop| stop.on(id))?;
     let data = snapshot.chart_data(id)?;
     let extra = if version == OdfVersion::V1_4Extended {
         r#" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#

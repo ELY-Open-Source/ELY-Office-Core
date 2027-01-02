@@ -1,6 +1,7 @@
 mod extended;
 mod levels;
 mod look;
+mod loss;
 mod paint;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use crate::{
 pub use extended::*;
 pub use levels::*;
 pub use look::*;
+pub use loss::*;
 pub use paint::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

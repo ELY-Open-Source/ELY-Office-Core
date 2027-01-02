@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 
-use eoc::{SaveTarget, Session};
+use eoc::{FileError, SaveTarget, Session};
 use eoc_model::{
     Cell, CellAddress, CellValue, Comment, CommentTarget, DiagnosticKind, Document, HeaderRun,
     Location, Model, Object, ObjectId, Shape, SheetGraphic, Snapshot,
@@ -355,6 +355,31 @@ fn answers(table: &'static str) -> BTreeMap<(&'static str, String), &'static str
     rows
 }
 
+/// What a second recovery after another one shows. Each point holds the parts of the file and no more.
+fn recovered_twice(file: &str, kept: &Parts) -> String {
+    let (mut package, mut document) = eoc_io::Package::open(&pack(kept)).unwrap();
+    for _ in 0..2 {
+        let snapshot = document.snapshot().unwrap();
+        let content = package.capture_recovery(&snapshot, None).unwrap();
+        let streams = content.streams().unwrap();
+        let held: Vec<_> = streams
+            .iter()
+            .filter_map(|stream| stream.name.strip_prefix("part:"))
+            .filter(|name| !kept.contains_key(*name))
+            .collect();
+        assert!(held.is_empty(), "{file}: {held:?}");
+        let streams = streams
+            .iter()
+            .map(|stream| Ok((stream.name.clone(), stream.bytes.to_vec())));
+        let restored = match eoc_io::Package::restore_recovery::<FileError>(streams, None) {
+            Ok(restored) => restored,
+            Err(error) => return format!("{error:?}"),
+        };
+        (package, document) = (restored.package, restored.document);
+    }
+    facts(file, document.snapshot().unwrap().model())
+}
+
 #[test]
 fn a_missing_part_never_stops_the_rest_of_the_file() {
     let mut rows = answers(OFFICE);
@@ -406,11 +431,45 @@ fn a_missing_part_never_stops_the_rest_of_the_file() {
                 if unpack(&saved) != kept {
                     wrong.push(format!("{file}\t{gone}\tsaved with changes"));
                 }
+                let again = recovered_twice(file, &kept);
+                if again != shown {
+                    wrong.push(format!("{file}\t{gone}\trecovered: {again}"));
+                }
             }
         }
     }
     assert!(rows.is_empty(), "{rows:?}");
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_part_is_found_whatever_the_case_of_its_name() {
+    for (file, main, bytes) in FILES {
+        let parts = unpack(bytes);
+        let (_, whole) = open(bytes, file);
+        let names: Vec<_> = parts.keys().filter(|name| *name != TYPES).collect();
+        let all = |names: &[&String]| {
+            let mut other = parts.clone();
+            for &name in names {
+                let data = other.remove(name).unwrap();
+                other.insert(name.to_ascii_uppercase(), data);
+            }
+            other
+        };
+        let mut cases: Vec<_> = names.iter().map(|name| all(&[*name])).collect();
+        cases.push(all(&names));
+        for other in cases {
+            let other = pack(&other);
+            let (_, found) = open(&other, file);
+            assert_eq!(
+                facts(file, found.model()),
+                facts(file, whole.model()),
+                "{file}"
+            );
+            assert_eq!(lost(found.model()), lost(whole.model()), "{file}");
+            assert_eq!(eoc::probe(&other, None).unwrap().main_part, main);
+        }
+    }
 }
 
 #[test]

@@ -177,7 +177,10 @@ pub(crate) fn declaration<'a, 's>(root: Node<'a, 's>, main: &str) -> Result<Node
     let ext = main.rsplit_once('.').map(|(_, ext)| ext);
     for node in root.children().filter(Node::is_element) {
         if node.has_tag_name((NS, "Override"))
-            && node.attribute("PartName").and_then(|s| s.strip_prefix('/')) == Some(main)
+            && node
+                .attribute("PartName")
+                .and_then(|s| s.strip_prefix('/'))
+                .is_some_and(|name| name.eq_ignore_ascii_case(main))
             && specific.replace(node).is_some()
         {
             return Err(Error::InvalidPackage);

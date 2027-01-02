@@ -747,7 +747,7 @@ impl Placer<'_, '_> {
                         ChartForm::Print,
                         &output.snapshot,
                         (output.sheet, number),
-                        size,
+                        (size, None),
                         self.fonts,
                         self.style,
                     );

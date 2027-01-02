@@ -213,8 +213,28 @@ fn statistics() -> Option<&'static File> {
         .as_ref()
 }
 
+/// A checked process looks for leaks when it ends. That needs a second process and ptrace, which a
+/// confined one has given up, so it ends just before. Its host and the tests are searched.
+#[cfg(sanitizer)]
+fn end_unsearched() -> io::Result<()> {
+    type End = extern "C" fn(libc::c_int, *mut libc::c_void);
+    // SAFETY: glibc declares the function with these types.
+    unsafe extern "C" {
+        fn on_exit(end: End, value: *mut libc::c_void) -> libc::c_int;
+    }
+    extern "C" fn end(status: libc::c_int, _: *mut libc::c_void) {
+        // SAFETY: The call takes a plain integer and does not return.
+        unsafe { libc::_exit(status) }
+    }
+    // SAFETY: The function lives as long as the process and does not use the null value.
+    done(unsafe { on_exit(end, std::ptr::null_mut()) }.into())?;
+    Ok(())
+}
+
 /// Fails on a kernel without Landlock or seccomp instead of running with fewer limits.
 pub(crate) fn confine() -> io::Result<()> {
+    #[cfg(sanitizer)]
+    end_unsearched()?;
     statistics().ok_or(io::ErrorKind::Unsupported)?;
     limit(libc::RLIMIT_CORE, 0)?;
     // The shadow memory of a sanitizer counts as data and is far larger than any limit.
@@ -317,7 +337,9 @@ mod tests {
             .output()
             .unwrap();
         let log = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let passed = output.status.success() && log.contains("1 passed");
+        assert!(passed, "{:?} {log} {errors}", output.status);
         assert_eq!(fs::read(&path).unwrap(), b"foreig");
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,

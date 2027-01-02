@@ -705,7 +705,9 @@ pub(crate) fn read_range(
     let mut formats = constraints::formats(root_style)?;
     formats.set_colors(styles::Colors::read(book, root_style)?)?;
     if start == 0 {
-        model.set_slicer_looks(slicers::looks(root_style, &formats.looks.colors())?);
+        let looks = slicers::looks(root_style, &formats.looks.colors())?;
+        model.set_slicer_looks(looks.slicers);
+        model.set_timeline_looks(looks.timelines);
     }
     model.set_character_widths(true);
     model.set_plain_bold(formats.plain().bold);

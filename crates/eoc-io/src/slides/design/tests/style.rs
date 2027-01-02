@@ -707,3 +707,158 @@ fn glow_soft_edge_inner_shadow_and_reflection_are_read_and_survive_changes() -> 
     );
     Ok(())
 }
+
+#[test]
+fn corners_of_a_line_come_from_the_line_its_style_or_are_round_and_are_saved() -> Result<()> {
+    use eoc_model::LineJoin::{Bevel, Miter, Round};
+    let red = r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#;
+    let line = |join: &str| format!(r#"<a:ln w="25400">{red}{join}</a:ln>"#);
+    let bare = STYLE.replace(r#"lnRef idx="2""#, r#"lnRef idx="0""#);
+    // As PowerPoint draws them. The lines of this theme are mitred.
+    let cases = [
+        ("rect", line(""), "", Round),
+        ("rect", line(""), STYLE, Miter(800_000)),
+        ("rect", line(""), &bare, Round),
+        ("rect", r#"<a:ln w="25400"/>"#.into(), STYLE, Miter(800_000)),
+        ("rect", line("<a:round/>"), STYLE, Round),
+        ("triangle", line("<a:bevel/>"), STYLE, Bevel),
+        (
+            "triangle",
+            line(r#"<a:miter lim="200000"/>"#),
+            "",
+            Miter(200_000),
+        ),
+        // A star has points even where its line wants round corners.
+        ("star5", line("<a:round/>"), "", Miter(800_000)),
+        ("star5", line("<a:bevel/>"), "", Bevel),
+    ];
+    let shapes: String = (2..)
+        .zip(&cases)
+        .map(|(id, (preset, line, style, _))| {
+            shape(id, line, style, "").replace(r#"prst="rect""#, &format!(r#"prst="{preset}""#))
+        })
+        .collect();
+    let mut parts = deck(&shapes)?;
+    let theme = parts.text(THEME)?;
+    let theme = mitred(theme);
+    parts.set(THEME, theme)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let state = doc.snapshot()?;
+    let joins = |model: &Model| -> Result<Vec<_>> {
+        let styles = model.order().iter().map(|&id| model.drawing_style(id));
+        let found = styles.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(found
+            .into_iter()
+            .flatten()
+            .map(|style| style.join)
+            .collect())
+    };
+    let expected: Vec<_> = cases.iter().map(|case| case.3).collect();
+    assert_eq!(joins(state.model())?, expected);
+    // Every line gets the corners of another one. Stars cannot be round.
+    let ids = state.model().order().to_vec();
+    let mut turned = expected.clone();
+    turned[..7].rotate_left(1);
+    turned[7..].copy_from_slice(&[Bevel, Miter(300_000)]);
+    let changed = doc.edit(state.version(), |tx| {
+        for (&id, join) in ids.iter().zip(&turned) {
+            let mut style = tx.model().drawing_style(id)?.cloned().unwrap_or_default();
+            style.join = *join;
+            if id == ids[3] {
+                let rgba = [0, 0, 255, 255];
+                style.stroke = style.stroke.map(|stroke| Stroke { rgba, ..stroke });
+            }
+            tx.set_drawing_style(id, style)?;
+        }
+        Ok(())
+    })?;
+    let again = Package::open(&package.encode(&changed)?)?.1.snapshot()?;
+    assert_eq!(joins(again.model())?, turned);
+    let stroke = |model: &Model, at: usize| -> Result<Option<Stroke>> {
+        let style = model.drawing_style(model.order()[at])?;
+        Ok(style.and_then(|style| style.stroke))
+    };
+    assert_eq!(stroke(again.model(), 3)?, stroke(changed.model(), 3)?);
+    Ok(())
+}
+
+/// Gives every line of the theme a mitre, as the themes of PowerPoint have.
+fn mitred(theme: &str) -> String {
+    let lines = theme.split("</a:ln>").collect::<Vec<_>>();
+    let miter = r#"<a:miter lim="800000"/></a:ln>"#;
+    lines.join(miter)
+}
+
+#[test]
+fn corners_reach_opendocument_and_only_a_limit_that_shows_is_listed() -> Result<()> {
+    use eoc_model::{Drawing, FormatProperty::MiterLimit, LineJoin, Segment, VectorPath};
+    let odp = crate::FileFormat::Odp(crate::OdfVersion::V1_4);
+    let (package, doc) = Package::create(crate::FileFormat::Pptx(Conformance::Transitional))?;
+    let start = doc.snapshot()?;
+    let page = start.model().slides()[0];
+    let spike = Shape::Path(VectorPath {
+        segments: vec![
+            Segment::Move([0, 1_905_000]),
+            Segment::Line([317_500, 0]),
+            Segment::Line([635_000, 1_905_000]),
+            Segment::Close,
+        ],
+        even_odd: false,
+    });
+    let mut ids = Vec::new();
+    let state = doc.edit(start.version(), |tx| {
+        for (shape, join) in [
+            (Shape::Rectangle, LineJoin::Miter(800_000)),
+            (Shape::Rectangle, LineJoin::Round),
+            (Shape::Rectangle, LineJoin::Miter(100_000)),
+            (spike, LineJoin::Miter(800_000)),
+        ] {
+            let drawing = Drawing {
+                left_emu: 635_000,
+                top_emu: 635_000,
+                width_emu: 635_000,
+                height_emu: 1_905_000,
+                shape,
+            };
+            let id = tx.insert_on_slide(page, drawing)?;
+            let style = DrawingStyle {
+                stroke: Some(Stroke {
+                    width_emu: 127_000,
+                    rgba: [255, 0, 0, 255],
+                }),
+                join,
+                ..Default::default()
+            };
+            tx.set_drawing_style(id, style)?;
+            ids.push(id);
+        }
+        Ok(())
+    })?;
+    // A path with a long point is named. The writer of ODP knows free shapes only as lines.
+    let plan = package.plan_conversion(&state, odp)?;
+    let lost: Vec<_> = plan
+        .differences()
+        .iter()
+        .filter_map(|difference| match difference.subject {
+            crate::ConversionSubject::TextProperty {
+                object,
+                property: MiterLimit,
+            } => object,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost, [ids[3]]);
+    let state = doc.edit(state.version(), |tx| tx.remove(ids[3]).map(drop))?;
+    let plan = package.plan_conversion(&state, odp)?;
+    let saved = Package::open(&plan.encode_confirmed()?)?.1.snapshot()?;
+    let joins: Vec<_> = saved
+        .model()
+        .order()
+        .iter()
+        .map(|&id| Ok(saved.model().drawing_style(id)?.map(|style| style.join)))
+        .collect::<Result<_>>()?;
+    let usual = LineJoin::default();
+    let expected = [usual, LineJoin::Round, LineJoin::Bevel].map(Some);
+    assert_eq!(joins, expected);
+    Ok(())
+}

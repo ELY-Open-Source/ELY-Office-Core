@@ -15,6 +15,7 @@ mod equation;
 pub mod format;
 mod formatting;
 mod graphic;
+mod guard;
 pub mod halves;
 pub mod memory;
 mod new_paragraph;
@@ -60,7 +61,8 @@ pub use comments::{
     Comment, CommentId, CommentReply, CommentSpot, CommentTarget, CommentThread, NoteBox,
 };
 pub use diagnostics::{
-    Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
+    ComplexLook, ComplexValues, Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location,
+    WordFonts, text_change,
 };
 pub use divided::Division;
 pub use document::{
@@ -73,9 +75,10 @@ pub use format::DateSystem;
 pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{
-    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, Reflection, Segment,
-    Shadow, Stroke, VectorPath,
+    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, LineJoin, Reflection,
+    Segment, Shadow, Stroke, VectorPath,
 };
+pub use guard::{GuardKind, GuardedPart};
 pub use new_paragraph::ParagraphPlace;
 pub use notes::*;
 pub use numbers::{NumberFormat, format_number};
@@ -89,7 +92,8 @@ pub use settings::*;
 pub use slide::*;
 pub use story::{Place, StoryId, Walk};
 pub use style::{
-    Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont, Underline,
+    Emphasis, Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont,
+    Underline,
 };
 pub use table::*;
 pub use unread::*;
@@ -153,6 +157,14 @@ pub enum ModelError {
     PrecisionConfirmationRequired,
     InvalidEquation,
     InvalidChart,
+    /// The file format of this document cannot hold a setting that the change gives a chart.
+    ChartLoss {
+        /// The chart, or the worksheet on which it is a drawing.
+        object: ObjectId,
+        /// Its place among the drawings of the worksheet.
+        drawing: Option<u32>,
+        loss: ChartLoss,
+    },
     InvalidComment,
     MissingComment(CommentId),
     CommentInUse(CommentId),
@@ -193,8 +205,6 @@ pub enum ModelError {
     NameConflict,
     LastSheet,
     InvalidFormula,
-    /// A filter compares with a text over 255 characters, and Excel would not open the file.
-    LongFilterText,
     SheetInUse(ObjectId),
     DuplicateTimer(u64),
     InvalidTimer,
@@ -281,6 +291,8 @@ pub struct Model {
     running: OrdMap<(ObjectId, bool, RunningPages), Vec<ObjectId>>,
     /// The data table of each chart that owns one, to find it from the chart.
     chart_tables: OrdMap<ObjectId, ObjectId>,
+    /// None where the file holds every setting of a chart.
+    chart_rules: Option<ChartRules>,
     styles: OrdMap<StyleId, Style>,
     names: OrdMap<StyleId, Arc<NamedStyle>>,
     style_keys: OrdMap<String, StyleId>,
@@ -295,11 +307,13 @@ pub struct Model {
     sheet_palette: Option<Arc<SheetPalette>>,
     slicer_gaps: OrdMap<String, Arc<[PivotItem]>>,
     slicer_looks: Option<Arc<std::collections::BTreeMap<String, SlicerLook>>>,
+    timeline_looks: Option<Arc<std::collections::BTreeMap<String, TimelineLook>>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
+    guards: OrdMap<u32, Arc<GuardedPart>>,
     fonts: OrdMap<diagnostics::FontKey, diagnostics::FontRuns>,
     unread: Option<Arc<Vec<UnreadContent>>>,
     /// Cells whose whole text has one family. The others are in `fonts`.
@@ -325,8 +339,10 @@ impl Model {
             && self.sheet_palette == other.sheet_palette
             && self.slicer_gaps == other.slicer_gaps
             && self.slicer_looks == other.slicer_looks
+            && self.timeline_looks == other.timeline_looks
             && self.external == other.external
             && self.running == other.running
+            && self.guards == other.guards
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
 
@@ -347,7 +363,9 @@ impl Model {
             incoming: self.incoming.clone(),
             owners: self.owners.clone(),
             running: self.running.clone(),
+            guards: self.guards.clone(),
             chart_tables: self.chart_tables.clone(),
+            chart_rules: self.chart_rules,
             styles: self.styles.clone(),
             names: self.names.clone(),
             style_keys: self.style_keys.clone(),
@@ -362,6 +380,7 @@ impl Model {
             sheet_palette: self.sheet_palette.clone(),
             slicer_gaps: self.slicer_gaps.clone(),
             slicer_looks: self.slicer_looks.clone(),
+            timeline_looks: self.timeline_looks.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
