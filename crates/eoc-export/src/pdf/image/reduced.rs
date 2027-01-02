@@ -24,9 +24,11 @@ pub(super) fn target(count: usize, length: f64) -> usize {
     }
 }
 
-/// Screenshots and drawings with few colors stay sharp and lossless, as in Word.
-pub(super) fn has_palette(data: &[u8]) -> bool {
-    let png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(25) == Some(&3);
+/// Screenshots and drawings with few colors stay sharp and lossless, as in Word. So do pictures
+/// with one bit for each sample.
+pub(super) fn stays_sharp(data: &[u8]) -> bool {
+    let png = data.starts_with(b"\x89PNG\r\n\x1a\n")
+        && (data.get(24) == Some(&1) || data.get(25) == Some(&3));
     png || data.starts_with(b"GIF8")
 }
 

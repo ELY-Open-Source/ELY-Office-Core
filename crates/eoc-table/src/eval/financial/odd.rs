@@ -50,12 +50,24 @@ pub(super) fn last(priced: bool, terms: Terms, dates: [i64; 3], numbers: [f64; 3
     while terms.at(due, -count)? > paid {
         count += 1;
     }
+    let months = 12 / terms.frequency;
+    let reaches = |end: bool| -> Scalar<bool> {
+        let mut date = paid;
+        while date < due {
+            date = terms.days.following(date, months, end)?;
+        }
+        Ok(date == due)
+    };
+    // A maturity that only month ends lead to stretches the last period instead of beginning another one.
+    let stretched = terms.days.ends_month(paid)? && reaches(true)? && !reaches(false)?;
     let (mut whole, mut gone, mut left) = (0.0, 0.0, 0.0);
     let mut start = paid;
     while start < due {
-        let end = terms.days.clipped(start, 12 / terms.frequency)?;
+        let end = terms.days.clipped(start, months)?;
         let size = terms.days.whole(start, end, terms.basis)?;
-        whole += terms.days.whole(start, end.min(due), terms.basis)? / size;
+        let closing = stretched && end < due && terms.days.clipped(end, months)? > due;
+        let paying = if closing { due } else { end.min(due) };
+        whole += terms.days.whole(start, paying, terms.basis)? / size;
         if end <= settled {
             gone += 1.0;
         } else {
@@ -63,6 +75,9 @@ pub(super) fn last(priced: bool, terms: Terms, dates: [i64; 3], numbers: [f64; 3
                 gone += terms.between(start, settled)? / size;
             }
             left += terms.between(start.max(settled), end.min(due))? / size;
+        }
+        if closing {
+            break;
         }
         start = end;
     }
@@ -205,19 +220,20 @@ pub(super) fn first(priced: bool, terms: Terms, dates: [i64; 4], numbers: [f64; 
         let value = bond.price(payment, growth, redemption) - given;
         let step = value * frequency / bond.slope(payment, growth, redemption);
         if !step.is_finite() {
-            break;
+            return Err(invalid());
         }
         if step.abs() < YIELD_STEP {
-            return Ok(found);
+            break;
         }
         found += step;
     }
-    Err(invalid())
+    // Excel shows the last value even where the search jumps to and fro. YIELD refuses that.
+    Ok(found)
 }
 
-/// ACCRINT. The last part runs from the period before the first payment, or from a later one that holds the
-/// settlement, so it is negative for an early settlement. Without the interest since the issue, Excel leaves
-/// out the whole periods between the two parts.
+/// ACCRINT. The last part runs from the payment before the settlement, or from the one before the first payment, so it
+/// is negative for an early settlement. Without the interest since the issue, Excel leaves out the whole periods
+/// between the two parts. It walks from payment to payment, so a day that a short month cut stays cut.
 pub(super) fn accrued(
     terms: Terms,
     dates: [i64; 3],
@@ -226,55 +242,56 @@ pub(super) fn accrued(
     all: bool,
 ) -> Scalar<f64> {
     let [issued, first, settled] = dates;
-    if issued >= settled || first == terms.days.first || rate <= 0.0 || par <= 0.0 {
+    let none = terms.days.first;
+    if issued >= settled || issued == none || first == none || rate <= 0.0 || par <= 0.0 {
         return Err(invalid());
     }
-    // The first regular date that is not before the issue.
-    let (mut k, mut date) = (0, first);
-    while date > issued {
-        let earlier = terms.at(first, k - 1)?;
-        if earlier < issued {
-            break;
-        }
-        (k, date) = (k - 1, earlier);
-    }
-    while date < issued {
-        k += 1;
-        date = terms.at(first, k)?;
-    }
+    let end = terms.days.ends_month(first)?;
+    let months = 12 / terms.frequency;
+    let earlier = |date: i64| terms.days.following(date, -months, end);
     let size = match terms.basis {
-        Basis::Actual => terms.size(terms.at(first, -1)?, first),
+        Basis::Actual => terms.size(earlier(first)?, first),
         _ => terms.size(0, 0),
     };
     let part = |start: i64| Ok(terms.between(start, settled)? / size);
-    let opening = || {
-        let own = matches!(terms.basis, Basis::Actual | Basis::European30);
-        let whole = if own && date > issued {
-            terms.between(terms.at(first, k - 1)?, date)?
-        } else {
-            size
-        };
-        Ok(terms.between(issued, date)? / whole)
-    };
-    let total = if all && settled > first {
-        if date >= settled {
-            part(issued)?
-        } else {
-            let (mut last, mut at) = (k.max(0), terms.at(first, k.max(0))?);
-            loop {
-                let next = terms.at(first, last + 1)?;
-                if next >= settled {
-                    break;
-                }
-                (last, at) = (last + 1, next);
-            }
-            opening()? + f64::from(last - k) + part(at)?
+    let payment = par * rate / f64::from(terms.frequency);
+    let mut paid = first;
+    let reached = all && settled > first;
+    if reached {
+        let mut next = terms.days.following(paid, months, end)?;
+        while next < settled {
+            paid = next;
+            next = terms.days.following(paid, months, end)?;
         }
-    } else if k >= 0 {
-        part(issued)?
-    } else {
-        let between = if all { f64::from(-1 - k) } else { 0.0 };
-        opening()? + between + part(terms.at(first, -1)?)?
+    }
+    if paid <= issued {
+        return Ok(payment * part(issued)?);
+    }
+    // A period before the issue matters only when the issue is no payment date itself.
+    let (mut whole, mut date, mut before) = (0, paid, None);
+    while date > issued {
+        let start = earlier(date)?;
+        if start < issued {
+            before = Some(start);
+            break;
+        }
+        (whole, date) = (whole + 1, start);
+    }
+    if !reached && whole == 0 {
+        return Ok(payment * part(issued)?);
+    }
+    let own = match (before, terms.basis) {
+        (None, _) | (_, Basis::Actual365) => size,
+        // Excel measures this period in months of 30 days.
+        (Some(start), Basis::Actual360) => terms.days.whole(start, date, Basis::American30)?,
+        (Some(start), basis) => terms.days.whole(start, date, basis)?,
     };
-    Ok(par * rate / f64::from(terms.frequency) * total)
+    let opening = terms.between(issued, date)? / own;
+    let total = if reached {
+        opening + f64::from(whole) + part(paid)?
+    } else {
+        let between = if all { f64::from(whole - 1) } else { 0.0 };
+        opening + (between + part(earlier(first)?)?)
+    };
+    Ok(payment * total)
 }

@@ -218,6 +218,7 @@ impl<'a> Index<'a> {
         p: Node<'_, '_>,
         id: ObjectId,
         objects: &[super::Inline<'_, '_>],
+        boxes: &[super::boxes::TextBox<'_, '_>],
     ) -> Result<()> {
         let w = book.class.word();
         let properties = model.paragraph_properties(id)?;
@@ -247,6 +248,11 @@ impl<'a> Index<'a> {
             let Some(parent) = xml::parent(node) else {
                 continue;
             };
+            // What stands in a box belongs to the paragraphs there.
+            let at = node.range().start;
+            if boxes.iter().any(|item| item.node.range().contains(&at)) {
+                continue;
+            }
             if parent.tag_name().namespace() != Some(w)
                 || matches!(
                     parent.tag_name().name(),
@@ -255,11 +261,15 @@ impl<'a> Index<'a> {
             {
                 continue;
             }
-            if (node.has_tag_name((w, "drawing")) || super::equations::is_math(node))
-                && objects
-                    .binary_search_by_key(&node.range().start, |item| item.node().range().start)
-                    .is_ok()
-            {
+            let read = if super::equations::is_math(node) {
+                super::equations::is_read(node, objects)
+            } else {
+                node.has_tag_name((w, "drawing"))
+                    && objects
+                        .binary_search_by_key(&node.range().start, |item| item.node().range().start)
+                        .is_ok()
+            };
+            if read {
                 continue;
             }
             if super::equations::is_math(node) {

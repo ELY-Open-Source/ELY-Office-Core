@@ -5,7 +5,8 @@ use eoc_model::{
     Stroke, Table, Transaction, VectorPath, WorksheetGrid,
 };
 use eoc_render::{
-    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart,
+    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Medium, Rect, RenderError, Rotation,
+    chart,
 };
 use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
 
@@ -248,11 +249,12 @@ pub struct Artwork(Ink);
 
 impl Artwork {
     /// `index` counts the drawings of the worksheet. `size` is the anchor's extent in sheet EMUs.
+    /// `hovered` is the item of a slicer under the pointer.
     pub fn new(
         form: chart::ChartForm,
         snapshot: &Snapshot,
         (sheet, index): (ObjectId, usize),
-        size: [f64; 2],
+        (size, hovered): ([f64; 2], Option<usize>),
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Self> {
@@ -278,7 +280,14 @@ impl Artwork {
             }
             SheetGraphic::Slicer(slicer) => Ink::Object(
                 size,
-                slicers::look(snapshot, (slicer, plain), size, fonts, style, screen)?,
+                slicers::look(
+                    snapshot,
+                    (slicer, plain),
+                    size,
+                    fonts,
+                    style,
+                    (screen, hovered),
+                )?,
             ),
             SheetGraphic::Timeline(timeline) => {
                 let model = snapshot.model();
@@ -440,6 +449,7 @@ impl Artwork {
         frame: Rect,
         scale: f64,
         fonts: &Fonts,
+        medium: Medium,
     ) -> Result<()> {
         for piece in self.pieces(frame, scale) {
             match piece {
@@ -456,7 +466,7 @@ impl Artwork {
                     frame,
                     angle,
                     flips,
-                } => canvas.picture(picture, frame, angle, flips, fonts)?,
+                } => canvas.picture(picture, frame, angle, flips, fonts, medium)?,
                 Piece::Path {
                     path,
                     fill,

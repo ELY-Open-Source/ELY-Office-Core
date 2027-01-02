@@ -217,6 +217,7 @@ fn merged_rectangles_keep_ordered_nested_blocks_outer_edges_and_editable_split_c
                 bold: Some(true),
                 ..eoc_model::Format::default()
             },
+            complex: eoc_model::ComplexValues::default(),
             horizontal: Some(Alignment::Center),
             line: Some(eoc_model::LineSpacing::Exact(300)),
             vertical: VerticalAlign::Bottom,

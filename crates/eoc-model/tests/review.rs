@@ -457,10 +457,13 @@ fn ordinary_edits_divide_marks_and_reject_structural_loss_and_broken_graphemes()
             tx.replace_utf8(EditTarget::Object(p), &[(3..3, "\u{301}")])
         }),
         doc.edit(expected, |tx| tx.duplicate(p).map(|_| ())),
-        doc.edit(expected, |tx| tx.remove(p).map(|_| ())),
     ] {
         assert_eq!(err.err(), Some(ModelError::InvalidLocation));
     }
+    // A paragraph goes with its open changes, as in Word.
+    let gone = pending.preview_edit(|tx| tx.remove(p).map(drop))?;
+    gone.model().validate_revisions()?;
+    assert!(gone.model().object(p).is_err());
     assert_eq!(doc.snapshot()?.version(), expected);
     let updated = doc.edit(expected, |tx| {
         tx.replace(p, Object::Paragraph("甲AXYB".into()))

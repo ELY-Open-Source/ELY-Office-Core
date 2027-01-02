@@ -4,7 +4,7 @@ use eoc_model::{
     Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ObjectId,
     ParagraphFlow, ParagraphFormat, Section,
 };
-use eoc_text::{Feature, Justification, Paragraph, StyledRange, TextStyle};
+use eoc_text::{Feature, Justification, Paragraph, Squeeze, StyledRange, TextStyle};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -32,8 +32,9 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
         return;
     }
     let settings = model.word_settings();
-    let extensions = matches!(settings.mode(), 14 | 15);
-    let enabled = extensions && settings.enabled("enableOpenTypeFeatures");
+    // Word 16.0.20625 takes the switch in every mode, and in the newest one it is on unless it is turned off.
+    let switch = settings.compatibility.get("enableOpenTypeFeatures");
+    let enabled = switch.copied().unwrap_or(settings.mode() == 15);
     // MS-DOC sprmCHpsKern and ISO 29500 §17.3.2.19 require an explicit kerning threshold.
     if !style.features.iter().any(|f| f.tag == *b"kern") {
         style.features.push(Feature {
@@ -41,25 +42,25 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
             value: 0,
         });
     }
+    // Ligatures form only where the text asks for them, see `Format::ligatures`.
+    for tag in [*b"liga", *b"clig", *b"calt"] {
+        if !style.features.iter().any(|feature| feature.tag == tag) {
+            style.features.push(Feature { tag, value: 0 });
+        }
+    }
     if enabled {
         return;
     }
+    style.opentype = false;
     // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled. Word 16.0.20625
     // kerns without the switch as well, in every mode.
     for f in &mut style.features {
         if matches!(
             &f.tag,
-            b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
+            b"liga" | b"clig" | b"calt" | b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
         ) || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
         {
             f.value = 0;
-        }
-    }
-    for tag in [*b"liga", *b"clig", *b"calt"] {
-        if let Some(feature) = style.features.iter_mut().find(|f| f.tag == tag) {
-            feature.value = 0;
-        } else {
-            style.features.push(Feature { tag, value: 0 });
         }
     }
 }
@@ -194,27 +195,38 @@ impl Pager<'_> {
         p.printer = self.options.printer.clone();
         p.word_metrics = word;
         p.rtl = self.direction(flow);
+        // What the document lacks in Word without an East Asian font in its defaults.
+        let plain = word && !self.asian_lines;
         p.kinsoku = flow.kinsoku.unwrap_or(true);
+        p.letters_break = !plain || settings.mode() == 15;
         // Measured in Word: in mode 15 a mark hangs over the edge of justified and distributed lines only.
         let hangs = !word
             || settings.mode() != 15
             || matches!(align, Alignment::Justify | Alignment::Distribute);
         p.hanging = hangs
+            && !plain
             && flow.overflow_punct.unwrap_or(word)
             && !(content.char_pitch.is_some() && settings.enabled("doNotWrapTextWithPunct"));
         p.top_line_punct = flow.top_line_punct.unwrap_or(false);
-        p.auto_space_latin = flow.auto_space_de.unwrap_or(word);
-        p.auto_space_digits = flow.auto_space_dn.unwrap_or(word);
+        p.auto_space_latin = flow.auto_space_de.unwrap_or(word) && !plain;
+        p.auto_space_digits = flow.auto_space_dn.unwrap_or(word) && !plain;
         p.word_wrap = flow.word_wrap != Some(true);
         p.compress = settings
             .character_spacing_control
-            .map_or(!word, |mode| mode != CharacterSpacingControl::DoNotCompress);
+            .map_or(!word, |mode| mode != CharacterSpacingControl::DoNotCompress)
+            && !plain;
         p.compress_kana = matches!(
             settings.character_spacing_control,
             Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)
-        );
-        p.squeeze_spaces = word && settings.mode() == 15;
-        p.close_pairs = self.close_pairs;
+        ) && !plain;
+        p.letters_fill = !plain;
+        p.squeeze = match align {
+            _ if !word => Squeeze::Marks,
+            _ if settings.mode() != 15 => Squeeze::Half,
+            Alignment::Justify | Alignment::Distribute => Squeeze::Balanced,
+            _ => Squeeze::Never,
+        };
+        p.close_pairs = self.asian_lines;
         if let Some(label) = label.filter(|label| word && !label.text.is_empty()) {
             p.label_bytes = label.text.len() + usize::from(label.suffix != ListSuffix::Nothing);
         }

@@ -7,8 +7,8 @@ use eoc::model::memory::{self, Category, Priority};
 use eoc::model::quota::{self, Exceeded, Limits, Quota, Report};
 use eoc::model::tasks::{Scheduler, Watch};
 use eoc::model::{
-    CellAddress, CellRange, DocumentId, Model, ModelError, ObjectId, Place as Location, SlideId,
-    Snapshot,
+    CellAddress, CellRange, DocumentId, FormatLoss, LossPlace, Model, ModelError, ObjectId,
+    Place as Location, SlideId, Snapshot,
 };
 use eoc::render::ImageError;
 use eoc::text::LayoutError;
@@ -101,8 +101,9 @@ pub(super) struct Refusal {
     pub error: Error,
     pub place: Option<Place>,
     pub quota: Option<Box<Exceeded>>,
-    /// The operation of a transaction that failed.
-    pub step: Option<u64>,
+    /// The operation of a transaction that failed. A frame holds fewer than this can count.
+    pub step: Option<u32>,
+    pub loss: Option<FormatLoss>,
 }
 
 type Result<T> = std::result::Result<T, Refusal>;
@@ -114,6 +115,7 @@ impl From<Error> for Refusal {
             place: None,
             quota: None,
             step: None,
+            loss: None,
         }
     }
 }
@@ -134,7 +136,8 @@ impl Refusal {
             encode_cause(Cause {
                 place: self.place,
                 quota: self.quota.as_deref().copied(),
-                step: self.step,
+                step: self.step.map(u64::from),
+                loss: self.loss,
             })
         } else {
             Vec::new()
@@ -169,6 +172,7 @@ pub(super) fn model_error(error: ModelError) -> Error {
         | ModelError::StaleExternal { .. } => Error::StaleRevision,
         ModelError::Cancelled => Error::Cancelled,
         ModelError::ReadOnly | ModelError::Restricted { .. } => Error::ReadOnly,
+        ModelError::FormatLoss { .. } => Error::Unsupported,
         ModelError::UnconfirmedCell(_) => Error::CalculationFailed,
         ModelError::WrongDocument
         | ModelError::MissingObject(_)
@@ -191,6 +195,13 @@ pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal
     let place = model.and_then(|model| match error {
         ModelError::MissingObject(id)
         | ModelError::SheetInUse(id)
+        | ModelError::ChartInUse { sheet: id, .. }
+        | ModelError::FormatLoss {
+            place: LossPlace {
+                object: Some(id), ..
+            },
+            ..
+        }
         | ModelError::ObjectInUse { source: id, .. }
         | ModelError::SlideInUse { source: id, .. }
         | ModelError::Restricted {
@@ -211,7 +222,12 @@ pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal
         }
         _ => None,
     });
+    let loss = match error {
+        ModelError::FormatLoss { loss, .. } => Some(loss),
+        _ => None,
+    };
     Refusal {
+        loss,
         place,
         ..model_error(error).into()
     }

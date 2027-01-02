@@ -132,8 +132,8 @@ fn send(
     };
     // What the document holds at revision 1.
     let inspect = |number| request(Op::Ask, number, document, &[0, 1, 0, 0]);
-    let update = exchange(&mut channel, insert(2))?.payload;
-    let state = exchange(&mut channel, inspect(1))?.payload;
+    let update = exchange(&mut channel, insert(2))?.payload.clone();
+    let state = exchange(&mut channel, inspect(1))?.payload.clone();
 
     let mut bytes = old_frame(case, document)?;
     if control {
@@ -165,10 +165,10 @@ fn send(
         "resume",
         "terms",
     )?;
-    let kept = exchange(&mut channel, inspect(2))?.payload;
+    let kept = exchange(&mut channel, inspect(2))?.payload.clone();
     check(kept == state, "resume", "document")?;
     // The same write again returns its first answer and changes nothing.
-    let repeated = exchange(&mut channel, insert(2))?.payload;
+    let repeated = exchange(&mut channel, insert(2))?.payload.clone();
     check(repeated == update, "resume", "repeat")?;
     exchange(&mut channel, request(Op::CloseDocument, 3, document, &[]))?;
     let mut close = Frame::new(Op::CloseSession, 3, generation);

@@ -59,6 +59,22 @@ fn a_c_client_uses_the_dynamic_library() {
 }
 
 #[test]
+fn a_c_program_runs_operations_of_every_group_in_this_process_and_in_a_worker() {
+    for link in [Link::Static, Link::Dynamic] {
+        let folder = scratch(&format!("operations-{link:?}"));
+        let program = compile(
+            &folder,
+            &source("operations.c"),
+            "include",
+            Language::C,
+            link,
+        );
+        assert_eq!(output(&program, &[&builds().worker, &folder]), "done\n");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[test]
 fn a_client_of_the_older_header_runs_with_both_libraries() {
     for link in [Link::Static, Link::Dynamic] {
         let folder = scratch(&format!("old-{link:?}"));

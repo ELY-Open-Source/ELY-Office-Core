@@ -66,29 +66,47 @@ pub(super) struct Stroke {
     pub(super) shade: Option<f64>,
 }
 
+/// The step of the middle line in an embossed border.
+const MIDDLE: f64 = -30.;
+
 /// The color of a line in an embossed border. Word moves the brightness, which it counts to 240, by fixed
-/// steps, from a darker start for light colors. Measured for four colors and the automatic one.
+/// steps, from a lighter start for dark colors and a darker one for light colors. Measured for 284 colors.
 fn shaded(color: Option<[u8; 3]>, step: f64) -> [u8; 3] {
-    let Some(color) = color else {
-        return match step {
-            40. => [192; 3],
-            -30. => [96; 3],
-            _ => [0; 3],
-        };
+    let gray = |light: u8, middle: u8, dark: u8| match step {
+        40. => [light; 3],
+        MIDDLE => [middle; 3],
+        _ => [dark; 3],
+    };
+    let color = match color {
+        None | Some([0, 0, 0]) => return gray(192, 96, 0),
+        Some([255, 255, 255]) => return gray(255, 160, 128),
+        Some(color) => color,
     };
     let [max, min] = [color.iter().max(), color.iter().min()].map(|v| f64::from(*v.unwrap_or(&0)));
     let sum = max + min;
     let light = sum * 240. / 510.;
-    let start = if light > 100. { light - 40. } else { light };
-    let target = (start + step).clamp(0., 240.) / 240.;
+    let start = match light.round() {
+        ..60.0 => light + 40.,
+        120.0.. => light - 40.,
+        _ => light,
+    };
     let pure = (max - min) / sum.min(510. - sum).max(1.);
-    let spread = (1. - (2. * target - 1.).abs()) * pure;
-    color.map(|part| {
-        let place = (f64::from(part) - min) / (max - min).max(1.) - 0.5;
-        let part = if max > min { spread * place } else { 0. };
-        ((target + part) * 255.).round().clamp(0., 255.) as u8
-    })
+    let moved = |target: f64| {
+        let target = target.clamp(0., 240.) / 240.;
+        let spread = (1. - (2. * target - 1.).abs()) * pure;
+        color.map(|part| {
+            let place = (f64::from(part) - min) / (max - min).max(1.) - 0.5;
+            let part = if max > min { spread * place } else { 0. };
+            (target + part) * 255.
+        })
+    };
+    let parts = match step == MIDDLE && start.round() < 64. {
+        true => moved(start).map(|part| part / 2.),
+        false => moved(start + step),
+    };
+    parts.map(|part| part.round().clamp(0., 255.) as u8)
 }
+
 /// The lines of a border from above or from the left, and the room for all of them.
 /// Measured in Word for widths from 1/4 to 6 points. All four sides have the same order.
 /// The room in the text is exact, and what is drawn is cut off to whole dots.
@@ -116,7 +134,7 @@ pub(super) fn strokes(line: ParagraphBorder, fit: fn(i64) -> i64) -> (Vec<Stroke
             } else {
                 wide
             };
-            let mut lights = [40., -30., -40.];
+            let mut lights = [40., MIDDLE, -40.];
             if line.style == S::Engrave {
                 lights.reverse();
             }
@@ -606,6 +624,17 @@ mod tests {
                 [[0, 77, 255], [0, 32, 107], [0, 26, 85]],
             ),
             (None, [[192; 3], [96; 3], [0; 3]]),
+            (Some([0; 3]), [[192; 3], [96; 3], [0; 3]]),
+            (Some([255; 3]), [[255; 3], [160; 3], [128; 3]]),
+            (Some([1; 3]), [[86; 3], [22; 3], [1; 3]]),
+            (Some([61; 3]), [[145; 3], [71; 3], [60; 3]]),
+            (Some([126; 3]), [[168; 3], [94; 3], [83; 3]]),
+            (Some([127; 3]), [[127; 3], [53; 3], [42; 3]]),
+            (
+                Some([17, 34, 51]),
+                [[60, 119, 179], [22, 45, 67], [17, 34, 51]],
+            ),
+            (Some([0, 255, 0]), [[0, 255, 0], [0, 107, 0], [0, 85, 0]]),
         ] {
             for (step, expected) in [40., -30., -40.].into_iter().zip(expected) {
                 let found = shaded(color, step);

@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use eoc_model::{
     BorderStyle, CellBorder, HorizontalOrigin, Object, ObjectId, PictureLayout, VerticalAlign,
-    WrapMode,
 };
 
 use super::{
@@ -69,7 +68,10 @@ impl CellLine {
         });
         let pictures = content.inline.iter();
         let pictures = pictures.filter(|(_, item)| shown.contains(&item.byte));
-        text.chain(pictures.map(|&(id, _)| (id, 0..0))).collect()
+        let mut shown: Vec<_> = text.chain(pictures.map(|&(id, _)| (id, 0..0))).collect();
+        // An equation may have several boxes.
+        shown.dedup_by(|a, b| a == b && a.1.is_empty());
+        shown
     }
 }
 
@@ -335,7 +337,7 @@ impl Pager<'_> {
             y: placed.origin.1,
             width,
             height,
-            behind: placed.wrap == WrapMode::Behind,
+            behind: placed.behind,
             repeated: pos.repeated,
             bounds,
         });

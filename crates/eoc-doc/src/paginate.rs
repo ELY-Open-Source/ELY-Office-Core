@@ -440,8 +440,9 @@ struct Pager<'a> {
     previous: Option<spacing::Previous>,
     open_box: Option<decoration::OpenBox>,
     unread: unread::Index,
-    /// Measured in Word: pairs of marks close up only where the document defaults name an East Asian font.
-    close_pairs: bool,
+    /// Measured in Word: only where the document defaults name an East Asian font do marks close up, give way
+    /// and hang, and do letters keep a gap to Latin text and fill a justified line. Styles do not count.
+    asian_lines: bool,
     running: running::Running<'a>,
     /// Absent when a layout starts from nothing and is not kept.
     shapes: Option<shapes::Shapes>,
@@ -541,7 +542,7 @@ impl<'a> Pager<'a> {
         }
         let comments = review::comments_visible(model, options)?;
         review::reserve(&mut section, comments, options.review_view())?;
-        let close_pairs = model.has_word_settings()
+        let asian_lines = model.has_word_settings()
             && (model.word_settings().default_asian_font.as_deref())
                 .is_some_and(|family| fonts.east_asian_family(family));
         let mut pager = Pager {
@@ -568,7 +569,7 @@ impl<'a> Pager<'a> {
             previous: None,
             open_box: None,
             unread: unread::index(model),
-            close_pairs,
+            asian_lines,
             shapes: None,
             budget: LAYOUT_BYTES,
         };

@@ -3,8 +3,9 @@ use std::ops::Range;
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{LayoutError, Paragraph, TabAlignment, TabLeader};
+use crate::{LayoutError, Paragraph, Squeeze, TabAlignment, TabLeader};
 
+mod fit;
 mod spacing;
 mod tabs;
 pub(crate) use spacing::{EastAsian, Hints, justify, western};
@@ -29,6 +30,14 @@ pub(crate) struct Line {
     pub leaders: Vec<(usize, TabLeader)>,
     last_tab: TabAlignment,
     pub insets: Vec<i64>,
+    /// The automatic gap after each unit, which its advance holds already.
+    gaps: Vec<i64>,
+    /// Units that stand like East Asian letters, for lines that Word fits.
+    asian: Vec<bool>,
+    /// Units with pair kerning.
+    kerned: Vec<bool>,
+    /// The text ends at the edge although the paragraph does not ask for it: a mark hangs or gave way.
+    stretched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +65,9 @@ struct Rule {
     gap: i64,
     shrink: [i64; 2],
     hanging: bool,
+    /// The em of a unit that stands like an East Asian letter, else zero.
+    asian: i64,
+    kerned: bool,
 }
 
 fn class(ch: char) -> BreakClass {
@@ -133,6 +145,13 @@ fn edge(
     {
         return Edge::Locked;
     }
+    if !p.letters_break && (wide(ch) || wide(next)) && !ch.is_whitespace() {
+        return if p.word_wrap {
+            Edge::Emergency
+        } else {
+            Edge::Locked
+        };
+    }
     let restricted = left == OpenPunctuation
         || matches!(ch, '‘' | '“')
         || matches!(
@@ -158,7 +177,11 @@ fn edge(
         Edge::Allowed
     } else if ch == '\u{ad}' {
         Edge::Hyphen
-    } else if allowed {
+    } else if allowed
+        || !p.slide
+            && (matches!(ch, '’' | '”') && wide(next) || wide(ch) && matches!(next, '‘' | '“'))
+    {
+        // UAX #14 keeps quotation marks with the letters on both sides, which East Asian text does not.
         Edge::Allowed
     } else if hyphen && !ch.is_whitespace() && !next.is_whitespace() {
         Edge::Hyphen
@@ -226,11 +249,17 @@ fn rules(
             automatic: hyphen && ch != '\u{ad}',
             gap,
             shrink: if single && !unit.ruby {
-                spacing::shrink(ch, hint, width, unit.advance)
+                spacing::shrink(ch, hint, width, unit.advance, p.squeeze)
             } else {
                 [0; 2]
             },
             hanging: p.hanging && single && !unit.ruby && hint.language.hang(ch),
+            asian: if p.letters_fill && spacing::asian(ch, hint) {
+                hint.em
+            } else {
+                0
+            },
+            kerned: hint.kerned,
         });
         start = end;
     }
@@ -248,6 +277,18 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    /// What this unit loses at the end of a line.
+    fn slack(&self, index: usize) -> i128 {
+        let boxes = &self.paragraph.inline_boxes;
+        if boxes.is_empty() {
+            return 0;
+        }
+        let start = self.units[index].bytes.start;
+        boxes
+            .binary_search_by_key(&start, |object| object.byte)
+            .map_or(0, |found| i128::from(boxes[found].gap))
+    }
+
     fn shrink(&self, index: usize, first: usize, squeeze: bool) -> i64 {
         let rule = &self.rules[index];
         let p = self.paragraph;
@@ -280,67 +321,9 @@ impl Plan<'_> {
         })
     }
 
-    /// Width of the text, width of the spaces in it and their number, without spaces at the end.
-    fn content(&self, range: Range<usize>) -> [i128; 3] {
-        let (mut x, mut spaces, mut count) = (0, 0, 0);
-        let mut found = [0; 3];
-        for i in range.clone() {
-            let rule = &self.rules[i];
-            let advance = i128::from(self.units[i].advance);
-            x += advance
-                + if i > range.start {
-                    i128::from(rule.gap)
-                } else {
-                    0
-                };
-            if rule.width == Width::Space {
-                spaces += advance;
-                count += 1;
-            } else if rule.width != Width::Zero {
-                found = [x, spaces, count];
-            }
-        }
-        found
-    }
-
-    /// The end of a justified line that takes one more word than fits. Measured in Word: no space gives up
-    /// more than a quarter of its width, or more than half of what it would gain without the word.
-    fn squeezed(&self, start: usize, end: usize) -> Option<usize> {
-        let p = self.paragraph;
-        if !p.squeeze_spaces || p.justify != crate::Justification::Justify {
-            return None;
-        }
-        let ends = |&i: &usize| {
-            matches!(
-                self.rules[i].edge,
-                Edge::Allowed | Edge::Hyphen | Edge::Required
-            )
-        };
-        let next = (end..self.units.len()).find(ends)? + 1;
-        // What Word does at a paragraph end, with tabs or with East Asian text has not been measured.
-        let plain = |i: usize| {
-            let text = &self.text[self.units[i].bytes.clone()];
-            matches!(
-                self.rules[i].width,
-                Width::Fixed | Width::Punctuation | Width::Space
-            ) && !text.chars().any(spacing::east)
-        };
-        if next == self.units.len()
-            || self.rules[next - 1].edge != Edge::Allowed
-            || !(start..next).all(plain)
-        {
-            return None;
-        }
-        let limit = i128::from(p.limit);
-        let [short, _, few] = self.content(start..end);
-        let [long, spaces, many] = self.content(start..next);
-        let missing = long - limit;
-        let fits = missing > 0 && 4 * missing <= spaces;
-        (fits && 2 * missing * few <= (limit - short) * many).then_some(next)
-    }
-
     fn line_end(&self, start: usize) -> Result<usize, LayoutError> {
         let limit = i128::from(self.paragraph.limit);
+        let word = self.paragraph.squeeze != Squeeze::Marks;
         let mut preferred = None;
         let mut emergency = None;
         let mut word_end = 0;
@@ -351,18 +334,24 @@ impl Plan<'_> {
             if i > start {
                 x += i128::from(rule.gap);
             }
-            let amount = self.amount(i, x, self.shrink(i, start, true))?.width;
-            let hangs = rule.hanging && i != start && x <= limit;
+            let amount = self.amount(i, x, self.shrink(i, start, !word))?.width;
+            let hangs = !word && rule.hanging && i != start && x <= limit;
             x += i128::from(amount);
             // Ordinary trailing spaces retain their measured caret positions outside the margin.
             if !matches!(rule.width, Width::Space | Width::Zero) {
-                ink = if hangs { x.min(limit) } else { x };
+                ink = if hangs {
+                    x.min(limit)
+                } else {
+                    x - self.slack(i)
+                };
             }
             if ink > limit
                 && let Some(end) = preferred.or(emergency)
             {
-                let more = preferred.and_then(|end| self.squeezed(start, end));
-                return Ok(more.unwrap_or(end));
+                if word && preferred.is_some() {
+                    return Ok(self.taken(start, end)?.unwrap_or(end));
+                }
+                return Ok(end);
             }
             if rule.edge == Edge::Required {
                 return Ok(i + 1);
@@ -409,7 +398,12 @@ impl Plan<'_> {
             last_tab: TabAlignment::Start,
             hanging: 0,
             insets: Vec::new(),
+            gaps: Vec::new(),
+            asian: Vec::new(),
+            kerned: Vec::new(),
+            stretched: false,
         };
+        let word = p.squeeze != Squeeze::Marks;
         line.advances
             .try_reserve_exact(range.len())
             .map_err(|_| LayoutError::ResourceLimit)?;
@@ -438,6 +432,11 @@ impl Plan<'_> {
                     leader,
                     alignment,
                 } = self.amount(i, x, shrink)?;
+                let amount = if i == last {
+                    amount - self.slack(i) as i64
+                } else {
+                    amount
+                };
                 if rule.width == Width::Tab {
                     line.last_tab = alignment;
                 }
@@ -446,7 +445,7 @@ impl Plan<'_> {
                 }
                 line.advances.push(amount);
                 line.insets.push(shrink);
-                let hangs = rule.hanging && j != 0 && x <= limit;
+                let hangs = !word && rule.hanging && j != 0 && x <= limit;
                 x += i128::from(amount);
                 if !matches!(rule.width, Width::Space | Width::Zero) {
                     hanging = if hangs { (x - limit).max(0) } else { 0 };
@@ -458,7 +457,7 @@ impl Plan<'_> {
                 ink = x;
                 hanging = 0;
             }
-            if !squeeze && (p.compress || p.compress_kana) && ink > limit {
+            if !squeeze && !word && (p.compress || p.compress_kana) && ink > limit {
                 continue;
             }
             if x > i128::from(i64::MAX) {
@@ -490,6 +489,9 @@ impl Plan<'_> {
                 }
             }
             break;
+        }
+        if word {
+            self.fit(&mut line)?;
         }
         Ok(line)
     }
@@ -534,6 +536,10 @@ pub(crate) fn plan(
             last_tab: TabAlignment::Start,
             hanging: 0,
             hyphenated: false,
+            gaps: Vec::new(),
+            asian: Vec::new(),
+            kerned: Vec::new(),
+            stretched: false,
         });
     }
     Ok(result)

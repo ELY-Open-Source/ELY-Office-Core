@@ -129,7 +129,7 @@ pub(super) fn head(model: &Model, id: ObjectId) -> Result<Option<usize>> {
 /// The roles the paragraphs of every list should have in the written document.
 pub(super) fn wanted(model: &Model) -> Result<BTreeMap<ObjectId, Role>> {
     let mut result = BTreeMap::new();
-    for id in model.walk() {
+    for id in model.walk_text() {
         if !matches!(model.object(id)?, eoc_model::Object::Paragraph(_))
             || model.paragraph_properties(id)?.references.is_empty()
             || head(model, id)?.is_none()

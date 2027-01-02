@@ -1,4 +1,5 @@
 mod beside;
+mod edges;
 mod edits;
 mod ends;
 mod foreign;

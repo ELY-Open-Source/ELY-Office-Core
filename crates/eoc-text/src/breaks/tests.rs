@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{LayoutError, Line, Unit, lines};
+use super::{Hints, LayoutError, Line, Paragraph, Unit, lines, plan};
 
 fn units(text: &str) -> Vec<Unit> {
     text.grapheme_indices(true)
@@ -285,6 +285,66 @@ fn every_margin_consumes_each_logical_unit_exactly_once() {
             }
             assert_eq!(cursor, measured.len());
             assert!(result.last().unwrap().units.is_empty());
+        }
+    }
+}
+
+/// Measured in Word 16.0.20625 in steps of a tenth of a point: how much may be missing before the line no
+/// longer takes its last letter. Words are two letters wide, in Times New Roman between letters of SimSun.
+#[test]
+fn a_justified_line_takes_one_more_letter_up_to_the_limits_of_word() {
+    use crate::{Justification, Squeeze};
+    const PT: i64 = 12_700;
+    // Words, spaces, a mark that hangs, and the missing width that still fits and that does not.
+    let measured = [
+        (1, 0, false, 2.67, 2.77),
+        (2, 0, false, 3.44, 3.54),
+        (3, 0, false, 3.67, 3.77),
+        (4, 0, false, 3.84, 3.94),
+        (0, 2, false, 1.45, 1.55),
+        (1, 1, false, 3.07, 3.17),
+        (2, 3, false, 3.64, 3.74),
+        (2, 0, true, 1.64, 1.74),
+        (3, 0, true, 0.67, 0.77),
+        (2, 2, true, 0.94, 1.04),
+    ];
+    for (words, spaces, hangs, fits, fails) in measured {
+        let mut text = "字h".repeat(words) + &"字 ".repeat(spaces);
+        let width = |c: char| match c {
+            ' ' => 3.0,
+            'h' => 14.67,
+            _ => 12.0,
+        };
+        let natural = |text: &str| text.chars().map(width).sum::<f64>() + words as f64 * 5.406;
+        while natural(&text) < 228.0 {
+            text.push('字');
+        }
+        let full = natural(&text);
+        let end = text.chars().count() + usize::from(hangs);
+        text += if hangs { "。字字字" } else { "字字字" };
+        let units: Vec<_> = (text.char_indices())
+            .map(|(at, c)| Unit {
+                bytes: at..at + c.len_utf8(),
+                advance: (width(c) * PT as f64) as i64,
+                hyphen: 0,
+                ruby: false,
+            })
+            .collect();
+        let hint = |c: char| Hints {
+            em: 12 * PT,
+            full: c != 'h',
+            after: Some((2.406 * PT as f64) as i64),
+            ..Hints::default()
+        };
+        let hints: Vec<_> = text.chars().map(hint).collect();
+        for (missing, taken) in [(fits, true), (fails, false)] {
+            let mut p = Paragraph::new(((full - missing) * PT as f64) as i64, 1);
+            (p.auto_space_latin, p.auto_space_digits) = (true, true);
+            (p.justify, p.squeeze) = (Justification::Justify, Squeeze::Balanced);
+            (p.compress, p.hanging) = (false, hangs);
+            let lines = plan(&text, &units, &p, &hints).unwrap();
+            let case = (words, spaces, hangs, missing);
+            assert_eq!(lines[0].units.end == end, taken, "{case:?}");
         }
     }
 }

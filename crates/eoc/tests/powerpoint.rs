@@ -3,9 +3,9 @@ use std::io::{Cursor, Read, Write};
 
 use eoc::export::show::{Options, Output};
 use eoc::model::{
-    BoxDesign, BoxFont, Capability, DiagnosticKind, Drawing, EditTarget, Format, FormatProperty,
-    Impact, ModelError, Object, Script, Shape, SlideLossKind, SlideResize, SlideSize,
-    SlideThemeMode, Snapshot, Strike, Underline,
+    BoxDesign, BoxFont, Capability, DiagnosticKind, Drawing, EditTarget, Format, FormatLoss,
+    FormatProperty, Impact, ModelError, Object, Script, Shape, SlideLossKind, SlideResize,
+    SlideSize, SlideThemeMode, Snapshot, Strike, Underline,
 };
 use eoc::show::timeline::{Part, Timeline};
 use eoc::{
@@ -631,7 +631,7 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         );
     }
 
-    // An edit that the file cannot hold is still refused when it is saved.
+    // An edit that the file cannot hold is refused, and the slide stays as it was.
     let host = session.create(odp).unwrap();
     let document = session.document(host).unwrap();
     let before = document.snapshot().unwrap();
@@ -652,8 +652,10 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
             };
             tx.set_text_format(id, 0..4, format)
         })
-        .unwrap();
-    assert!(session.encode(&spaced, SaveTarget::NewFile).is_err());
+        .err();
+    let loss = FormatLoss::Text(FormatProperty::Spacing);
+    assert_eq!(spaced, Some(loss.into()));
+    assert_eq!(document.snapshot().unwrap().version(), before.version());
 }
 
 /// Flags of runs, details of fonts and the last paragraph mark are not in the model. Text that has

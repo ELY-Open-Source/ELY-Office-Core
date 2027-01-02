@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{SheetPermissions, SheetProtection, WorksheetGrid};
+use eoc_model::{SheetPermissions, SheetProtection, StoredKey, WorksheetGrid};
 use roxmltree::Node;
 
 use super::{after, child, children, constraints, flag, reference, set_attribute};
 use crate::sheet::area;
+use crate::sheet::guard::{self, SHEET};
 use crate::xml::Edits;
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
@@ -28,7 +29,10 @@ const FREE: [&str; 2] = ["objects", "scenarios"];
 fn plain(node: Node<'_, '_>) -> bool {
     node.attributes().all(|a| {
         a.namespace().is_none()
-            && (a.name() == "sheet" || LOCKED.contains(&a.name()) || FREE.contains(&a.name()))
+            && (a.name() == "sheet"
+                || LOCKED.contains(&a.name())
+                || FREE.contains(&a.name())
+                || SHEET.contains(&a.name()))
     }) && !node
         .children()
         .any(|n| n.is_element() || (n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())))
@@ -40,11 +44,19 @@ pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
     };
     Ok(if flag(node, "sheet")? != Some(true) {
         SheetProtection::None
-    } else if plain(node) {
+    } else if plain(node) && guard::key(node, &SHEET).is_ok() {
         SheetProtection::Locked
     } else {
         SheetProtection::Source
     })
+}
+
+/// The key of a protection that is described here.
+pub(super) fn key(sheet: Node<'_, '_>) -> Result<Option<StoredKey>> {
+    match child(sheet, "sheetProtection")? {
+        Some(node) if protection(sheet)? == SheetProtection::Locked => guard::key(node, &SHEET),
+        _ => Ok(None),
+    }
 }
 
 /// The attributes say what is locked. Without one Excel takes its default, which locks everything but

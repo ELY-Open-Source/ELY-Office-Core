@@ -3,6 +3,7 @@
 mod areas;
 mod clipboard;
 mod compose;
+pub mod form;
 mod operation;
 mod query;
 mod row;
@@ -29,7 +30,7 @@ use crate::table::format::{Culture, Locale};
 use crate::text::{ChartWord, Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
-    FileError, FindError, FindScope, Input, Movement, Position, Search, SearchError, SearchOptions,
+    FileError, FindError, FindScope, Movement, Position, Search, SearchError, SearchOptions,
     SelectMode, Session, TextRange, View,
 };
 
@@ -565,6 +566,7 @@ fn listed(changes: &ChangeSet) -> usize {
         styles,
         theme: _,
         workbook: _,
+        protection: _,
         slides,
         comments,
         external,
@@ -581,6 +583,22 @@ fn listed(changes: &ChangeSet) -> usize {
         + cells.len()
 }
 
+/// Runs operations as one edit of a document that no desk shows.
+pub fn apply(
+    (session, fonts): (&Session<'_>, &Fonts),
+    expected: Version,
+    operations: &[Operation],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Snapshot> {
+    transact(
+        (session, fonts),
+        expected,
+        operations,
+        &Cell::new(0),
+        cancelled,
+    )
+}
+
 /// Runs operations as one edit and names the one that stopped it.
 fn transact(
     (session, fonts): (&Session<'_>, &Fonts),
@@ -592,7 +610,7 @@ fn transact(
     if operations.is_empty() {
         return Err(ModelError::InvalidLocation.into());
     }
-    let app = session.input(expected.document).ok().map(Input::app);
+    let input = session.input(expected.document).ok();
     let failed = Cell::new(None);
     let result = session.document(expected.document)?.edit(expected, |tx| {
         for (step, operation) in operations.iter().enumerate() {
@@ -600,10 +618,12 @@ fn transact(
                 Err(ModelError::Cancelled.into())
             } else {
                 let count = operation.changed_rules(tx.model());
-                operation.apply(tx, (app, fonts), cancelled).and_then(|()| {
-                    changed_rules.set(changed_rules.get() + count?);
-                    Ok(())
-                })
+                operation
+                    .apply(tx, (input, fonts), cancelled)
+                    .and_then(|()| {
+                        changed_rules.set(changed_rules.get() + count?);
+                        Ok(())
+                    })
             };
             if let Err(cause) = applied {
                 failed.set(Some(Refused {

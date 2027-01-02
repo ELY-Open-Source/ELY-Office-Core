@@ -851,7 +851,7 @@ fn charts_bring_their_data_and_shared_guides_stay_behind() -> Test {
                     _ => None,
                 })
                 .unwrap();
-            let Object::Table(table) = model.object(chart.series[0].values.table)? else {
+            let Object::Table(table) = model.object(chart.series[0].values.unwrap().table)? else {
                 unreachable!()
             };
             assert_eq!(table.value(2, 1), CellValue::Number(2.5));

@@ -54,7 +54,7 @@ impl Buttons {
         let Some(wanted) = chart.look.pivot_buttons else {
             return Some(Self::default());
         };
-        let cells = chart.series.first()?.values;
+        let cells = chart.series.first()?.values?;
         let Ok(Object::Table(table)) = model.object(cells.table) else {
             return None;
         };

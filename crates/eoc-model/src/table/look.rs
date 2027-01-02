@@ -31,29 +31,62 @@ pub enum FillPattern {
 
 /// The offset is in 1/100000 of the gradient.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct GradientStop {
+pub struct GradientStop<C = Rgb> {
     pub offset: u32,
-    pub rgb: Rgb,
+    pub rgb: C,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum CellFill {
-    Solid(Rgb),
+pub enum CellFill<C = Rgb> {
+    Solid(C),
     Pattern {
         pattern: FillPattern,
-        ink: Rgb,
-        paper: Rgb,
+        ink: C,
+        paper: C,
     },
     /// Clockwise angle in 1/60000 degree. Zero runs from left to right.
     Linear {
         angle: i32,
-        stops: Vec<GradientStop>,
+        stops: Vec<GradientStop<C>>,
     },
     /// Left, top, right and bottom of the inner rectangle, in 1/100000 of the cell.
     Path {
         inner: [u32; 4],
-        stops: Vec<GradientStop>,
+        stops: Vec<GradientStop<C>>,
     },
+}
+
+impl<C: Copy> CellFill<C> {
+    /// The same fill in other colors.
+    pub fn map<D>(&self, color: impl Fn(C) -> D) -> CellFill<D> {
+        let recolored = |stops: &[GradientStop<C>]| {
+            let stops = stops.iter().map(|stop| GradientStop {
+                offset: stop.offset,
+                rgb: color(stop.rgb),
+            });
+            stops.collect()
+        };
+        match self {
+            Self::Solid(own) => CellFill::Solid(color(*own)),
+            Self::Pattern {
+                pattern,
+                ink,
+                paper,
+            } => CellFill::Pattern {
+                pattern: *pattern,
+                ink: color(*ink),
+                paper: color(*paper),
+            },
+            Self::Linear { angle, stops } => CellFill::Linear {
+                angle: *angle,
+                stops: recolored(stops),
+            },
+            Self::Path { inner, stops } => CellFill::Path {
+                inner: *inner,
+                stops: recolored(stops),
+            },
+        }
+    }
 }
 
 /// Declared from the weakest to the strongest style of equal width, after CSS 2.2 §17.6.2.1.
@@ -75,10 +108,20 @@ pub enum LineStyle {
 
 /// The width covers the whole line, including the gap of a double line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct BorderLine {
+pub struct BorderLine<C = Rgb> {
     pub width_emu: u32,
     pub style: LineStyle,
-    pub rgb: Rgb,
+    pub rgb: C,
+}
+
+impl<C> BorderLine<C> {
+    pub fn map<D>(self, color: impl FnOnce(C) -> D) -> BorderLine<D> {
+        BorderLine {
+            width_emu: self.width_emu,
+            style: self.style,
+            rgb: color(self.rgb),
+        }
+    }
 }
 
 impl BorderLine {

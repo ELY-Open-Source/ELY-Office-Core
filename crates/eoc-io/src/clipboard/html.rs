@@ -1005,42 +1005,5 @@ fn embedded(source: &str) -> Option<Vec<u8>> {
     let (kind, data) = source[5..].split_once(',')?;
     kind.to_ascii_lowercase()
         .ends_with(";base64")
-        .then(|| base64(data))?
-}
-
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(text.len() / 4 * 3 + 3).ok()?;
-    let (mut bits, mut count, mut ended) = (0u32, 0, false);
-    for b in text.bytes() {
-        let value = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => {
-                ended = true;
-                continue;
-            }
-            b' ' | b'\t' | b'\r' | b'\n' => continue,
-            _ => return None,
-        };
-        if ended {
-            return None;
-        }
-        bits = bits << 6 | u32::from(value);
-        count += 1;
-        if count == 4 {
-            out.extend_from_slice(&bits.to_be_bytes()[1..]);
-            (bits, count) = (0, 0);
-        }
-    }
-    match count {
-        0 => {}
-        2 => out.push((bits >> 4) as u8),
-        3 => out.extend_from_slice(&(bits >> 2).to_be_bytes()[2..]),
-        _ => return None,
-    }
-    Some(out)
+        .then(|| crate::base64::decode(data))?
 }

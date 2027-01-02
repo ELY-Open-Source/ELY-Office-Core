@@ -368,6 +368,11 @@ impl Names {
                     continue;
                 }
                 Notice::SlideFont(issue) => self.font(issue),
+                Notice::DefaultFont(issue) => {
+                    let mut value = self.font(issue);
+                    value["kind"] = "MissingDefaultFont".into();
+                    value
+                }
                 Notice::CellFont(cell, issue) => {
                     let mut value = self.font(issue);
                     value["location"] = places.cell(*cell);

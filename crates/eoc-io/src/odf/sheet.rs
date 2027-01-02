@@ -531,13 +531,18 @@ pub(super) fn protection(node: Node<'_, '_>) -> Result<eoc_model::SheetProtectio
     }
     if node.attribute((TABLE, "name")).is_none_or(str::is_empty)
         || node.has_attribute((TABLE, "protect"))
-        || node
-            .attributes()
-            .any(|a| a.name().starts_with("protection-key"))
+        || crate::odf::guard::key(node, TABLE).is_err()
     {
         return Ok(SheetProtection::Source);
     }
     Ok(SheetProtection::Locked)
+}
+
+pub(super) fn key(node: Node<'_, '_>) -> Result<Option<eoc_model::StoredKey>> {
+    if protection(node)? != eoc_model::SheetProtection::Locked {
+        return Ok(None);
+    }
+    crate::odf::guard::key(node, TABLE)
 }
 
 fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Changes<'a>> {

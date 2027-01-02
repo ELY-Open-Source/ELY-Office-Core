@@ -102,10 +102,14 @@ fn read(path: &Path) -> Case {
             "settings",
             "defaults",
             "numbering",
+            "asian",
         ] {
             let mut value = section(key);
             if key == "section" && value.is_empty() {
                 value = r#"<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/>"#;
+            }
+            if key == "asian" && value.is_empty() {
+                value = "EOC-Hans";
             }
             body = body.replace(&format!("{{{key}}}"), value);
         }
@@ -306,6 +310,48 @@ fn aligned_lines_stand_where_word_prints_them() {
                 show(&found)
             )
             .unwrap();
+        }
+    }
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// Every line ends where it ends in Word, and every letter stands within the limit of the project. Word states
+/// these places in half points, and the caret before a mark that opens instead of the mark.
+#[test]
+fn filled_lines_break_and_spread_as_in_word() {
+    let cases = cases(&folder().join("filled"));
+    assert!(!cases.is_empty());
+    let mut report = String::new();
+    for case in cases {
+        let found = lines(&laid_out(&package(&case)).unwrap());
+        assert!(!case.word.is_empty(), "{} has no answer", case.name);
+        let same = |word: &Line, line: &Line| {
+            let mut clusters = line.pieces.iter();
+            let text = |line: &Line| -> String {
+                let text: String = line.pieces.iter().map(|p| p.text.as_str()).collect();
+                text.trim_end().to_owned()
+            };
+            text(word) == text(line)
+                && word.pieces.iter().all(|piece| {
+                    let first = clusters.next().and_then(|cluster| cluster.x);
+                    for _ in piece.text.chars().skip(1) {
+                        clusters.next();
+                    }
+                    piece.text.starts_with(['（', '“'])
+                        || (piece.x.zip(first)).is_some_and(|(a, b)| (a - b).abs() <= WITHIN + 0.25)
+                })
+        };
+        if found.len() != case.word.len() {
+            writeln!(report, "## {}: {} lines", case.name, found.len()).unwrap();
+        }
+        for (word, line) in case.word.iter().zip(&found) {
+            if !same(word, line) {
+                let (word, line) = (
+                    show(std::slice::from_ref(word)),
+                    show(std::slice::from_ref(line)),
+                );
+                write!(report, "## {}\nWord\n{word}found\n{line}", case.name).unwrap();
+            }
         }
     }
     assert!(report.is_empty(), "\n{report}");

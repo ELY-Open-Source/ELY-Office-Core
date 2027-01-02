@@ -43,6 +43,39 @@ pub(in crate::slides) fn preset(name: &str, own: &[Adjustment<'_>]) -> Option<(A
     Some(form.map_or((usual, false), |form| (form, true)))
 }
 
+/// Outlines whose corners PowerPoint 16.0.20625 never rounds: they look the same with `round` and with
+/// `miter`. It still cuts them off for `bevel` and for a low limit.
+const POINTED: [&str; 24] = [
+    "bentUpArrow",
+    "chevron",
+    "cube",
+    "downArrow",
+    "ellipseRibbon",
+    "ellipseRibbon2",
+    "leftArrowCallout",
+    "leftRightArrowCallout",
+    "leftUpArrow",
+    "moon",
+    "notchedRightArrow",
+    "plus",
+    "quadArrowCallout",
+    "rightArrow",
+    "star16",
+    "star24",
+    "star32",
+    "star4",
+    "star5",
+    "star8",
+    "stripedRightArrow",
+    "upArrow",
+    "upDownArrow",
+    "upDownArrowCallout",
+];
+
+pub(in crate::slides) fn pointed(name: &str) -> bool {
+    POINTED.contains(&name)
+}
+
 /// Adds the adjustment as the guide `x1`, `x2` and so on, within the limits of PowerPoint.
 fn adjust(form: &mut Form, line: &str, own: &[Adjustment<'_>], number: usize) -> Option<()> {
     let words: Vec<_> = line.split(' ').collect();

@@ -160,6 +160,7 @@ impl Output<'_> {
             fields: &scene.fields,
             roots: &[],
             items: &scene.items,
+            medium: Medium::Window,
         };
         let id = |root: &scene::Root| match root {
             scene::Root::Drawing(id) => *id,
@@ -195,6 +196,7 @@ impl Output<'_> {
                     fields: &[],
                     roots: &scene.roots[start..first],
                     items: &scene.items,
+                    medium: Medium::Window,
                 };
                 scenery(&still, self.fonts, &mut page, bounds, dpi, cancelled)?;
                 continue;

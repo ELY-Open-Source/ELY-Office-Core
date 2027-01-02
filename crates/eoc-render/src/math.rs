@@ -3,6 +3,7 @@
 mod compose;
 mod font;
 mod letters;
+mod lines;
 mod path;
 mod symbols;
 #[cfg(test)]
@@ -37,6 +38,10 @@ pub struct MathBox {
 pub struct MathLayout {
     root: Node,
     issues: Vec<(Vec<usize>, FontIssue)>,
+    /// The size of the first part.
+    size: i64,
+    /// Whether the children of the root stand side by side.
+    row: bool,
 }
 
 impl MathLayout {
@@ -53,6 +58,14 @@ impl MathLayout {
             inner.fold(node.head, i64::max)
         }
         head(&self.root)
+    }
+
+    /// The room that Word leaves between this equation and one that follows without any text, as
+    /// between two parts of the same.
+    pub fn room_before(&self, own: &Equation, next: &Equation) -> i64 {
+        let last = letters::ends(own, Class::Start).1;
+        let first = letters::ends(next, last).0;
+        letters::space(last, first, self.size, 0)
     }
 
     pub fn height_emu(&self) -> i64 {
@@ -158,7 +171,7 @@ impl MathLayout {
 }
 
 // Coordinates in a node are relative to its baseline, with positive y going down.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Node {
     x: i64,
     y: i64,
@@ -171,9 +184,11 @@ struct Node {
     head: i64,
     children: Vec<Node>,
     ink: Vec<Ink>,
+    /// What a line can be divided into. Only text has them.
+    tokens: Vec<lines::Token>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Ink {
     path: Path,
     glyph: Option<(FontId, u16)>,
@@ -455,5 +470,7 @@ pub fn sized(
     Ok(MathLayout {
         root,
         issues: builder.issues,
+        size: spaces[0],
+        row: matches!(equation, Equation::Row(_)),
     })
 }

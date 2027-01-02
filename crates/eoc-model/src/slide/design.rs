@@ -142,6 +142,14 @@ pub enum PlaceholderKind {
     SlideImage,
 }
 
+impl PlaceholderKind {
+    /// Whether PresentationML has this kind only on pages for notes and handouts. PowerPoint does
+    /// not open a presentation with one on a slide, a layout or a master.
+    pub fn is_for_paper(self) -> bool {
+        matches!(self, Self::Header | Self::SlideImage)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Placeholder {
     pub kind: PlaceholderKind,
@@ -407,7 +415,7 @@ impl Model {
         self.assign_box_design(id, design)
     }
 
-    /// See [`Transaction::keep_shown_fonts`].
+    /// Lets the East Asian and complex letters of a text box keep the fonts that `runs` name for all letters.
     pub fn keep_shown_fonts(
         &mut self,
         id: ObjectId,
@@ -472,15 +480,6 @@ impl Transaction<'_> {
         let mut design = self.0.box_design(id)?.cloned().unwrap_or_default();
         design.name_fonts(&bytes, &[Some(BoxFont::Named(family)), None]);
         self.0.set_box_design(id, design)
-    }
-
-    /// Lets the East Asian and complex letters of a text box keep the fonts that `runs` name for all letters.
-    pub fn keep_shown_fonts(
-        &mut self,
-        id: ObjectId,
-        runs: &[TextFormat],
-    ) -> Result<(), ModelError> {
-        self.0.keep_shown_fonts(id, runs)
     }
 }
 

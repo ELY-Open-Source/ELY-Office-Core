@@ -51,6 +51,7 @@ impl Snapshot {
         if changes.cells.len() > limit
             || changes.workbook
             || changes.theme
+            || changes.protection
             || !(changes.inserted.is_empty()
                 && changes.removed.is_empty()
                 && changes.reordered.is_empty()

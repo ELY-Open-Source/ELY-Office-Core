@@ -2,6 +2,8 @@ use std::ops::{Deref, DerefMut};
 
 use eoc::model::memory::{Category, Charge, Scope, on_behalf, vector};
 
+use zeroize::Zeroize;
+
 use crate::Error;
 
 /// Bytes together with their charge. Every reader shares the block, so it is counted once.
@@ -44,6 +46,10 @@ impl Block {
 
     pub(super) fn append(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
+    }
+
+    pub(super) fn wipe(&mut self) {
+        self.bytes.zeroize();
     }
 
     pub(super) fn zero(&mut self, size: usize) {

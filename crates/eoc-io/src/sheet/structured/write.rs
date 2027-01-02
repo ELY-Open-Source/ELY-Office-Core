@@ -17,6 +17,8 @@ use roxmltree::Node;
 mod patch;
 mod query;
 
+pub(in crate::sheet) use query::{names, queried};
+
 fn name(value: &str) -> Result<String> {
     Ok(encode_name(value)?
         .replace('\n', "&#10;")
@@ -212,12 +214,14 @@ pub(in crate::sheet) fn write(
                         let sheets = [old.ok_or(Error::Unrepresentable)?, new];
                         let tables: [&StructuredTable; 2] = [prev, next];
                         let query = query::follow(book, &part, tables, ns)?;
-                        let fields = query.as_ref().map(|query| &query.fields);
-                        let updated =
-                            patch::update(node, tables, sheets, changed_filter, fields, ns)?;
+                        let own = query.as_ref();
+                        let updated = patch::update(node, tables, sheets, changed_filter, own, ns)?;
                         out.set(&part, updated)?;
                         if let Some(query) = query {
-                            out.set(&query.part, query.text)?;
+                            match query.text {
+                                Some(text) => out.set(&query.part, text)?,
+                                None => opc::remove_table_query(book, out, &part, &query.part)?,
+                            }
                         }
                     }
                 } else {
@@ -226,6 +230,9 @@ pub(in crate::sheet) fn write(
                         || link.children().next().is_some()
                     {
                         return Err(Error::Unrepresentable);
+                    }
+                    if let Some(query) = book.single_related(&part, "queryTable")? {
+                        opc::remove_table_query(book, out, &part, &query)?;
                     }
                     opc::remove_sheet_table(book, out, path, rid)?;
                     if !tables.is_empty() {
