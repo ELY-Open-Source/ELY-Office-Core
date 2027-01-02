@@ -248,6 +248,18 @@ struct Plan<'a> {
 }
 
 impl Plan<'_> {
+    /// What this unit loses at the end of a line.
+    fn slack(&self, index: usize) -> i128 {
+        let boxes = &self.paragraph.inline_boxes;
+        if boxes.is_empty() {
+            return 0;
+        }
+        let start = self.units[index].bytes.start;
+        boxes
+            .binary_search_by_key(&start, |object| object.byte)
+            .map_or(0, |found| i128::from(boxes[found].gap))
+    }
+
     fn shrink(&self, index: usize, first: usize, squeeze: bool) -> i64 {
         let rule = &self.rules[index];
         let p = self.paragraph;
@@ -297,7 +309,7 @@ impl Plan<'_> {
                 spaces += advance;
                 count += 1;
             } else if rule.width != Width::Zero {
-                found = [x, spaces, count];
+                found = [x - self.slack(i), spaces, count];
             }
         }
         found
@@ -356,7 +368,11 @@ impl Plan<'_> {
             x += i128::from(amount);
             // Ordinary trailing spaces retain their measured caret positions outside the margin.
             if !matches!(rule.width, Width::Space | Width::Zero) {
-                ink = if hangs { x.min(limit) } else { x };
+                ink = if hangs {
+                    x.min(limit)
+                } else {
+                    x - self.slack(i)
+                };
             }
             if ink > limit
                 && let Some(end) = preferred.or(emergency)
@@ -438,6 +454,11 @@ impl Plan<'_> {
                     leader,
                     alignment,
                 } = self.amount(i, x, shrink)?;
+                let amount = if i == last {
+                    amount - self.slack(i) as i64
+                } else {
+                    amount
+                };
                 if rule.width == Width::Tab {
                     line.last_tab = alignment;
                 }

@@ -22,7 +22,7 @@ mod build;
 mod styles;
 pub(super) use build::attach;
 use build::{add_caches, listed, pivot_list};
-pub(super) use styles::looks;
+pub(super) use styles::{Looks, looks};
 
 const SLICER: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const TABLE: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
@@ -83,11 +83,11 @@ fn pivots(cache: Node<'_, '_>, tabs: &BTreeMap<String, ObjectId>) -> Result<Opti
         .find(|n| n.has_tag_name((ns, "pivotTables")))
     else {
         let field = decode_name(cache.attribute("sourceName").ok_or(Error::InvalidXml)?)?;
-        let (pivots, rest) = (Vec::new(), None);
         return Ok(Some(PivotSource {
-            pivots,
+            pivots: Vec::new(),
             field,
-            rest,
+            rest: None,
+            order: None,
         }));
     };
     let mut pivots = Vec::new();
@@ -106,6 +106,7 @@ fn pivots(cache: Node<'_, '_>, tabs: &BTreeMap<String, ObjectId>) -> Result<Opti
         pivots,
         field,
         rest: None,
+        order: None,
     }))
 }
 
@@ -228,9 +229,34 @@ struct Settings {
     marks: SlicerMarks,
 }
 
+/// The items of a slicer in the order of the file, which Excel shows until it refreshes them.
+fn ordered(
+    book: &Opc<'_>,
+    root: Node<'_, '_>,
+    source: &PivotSource,
+) -> Result<Option<Arc<Vec<PivotItem>>>> {
+    let node = |name: &str| root.descendants().find(|n| n.has_tag_name((SLICER, name)));
+    let (Some(tabular), Some(list)) = (node("tabular"), node("items")) else {
+        return Ok(None);
+    };
+    let id = tabular.attribute("pivotCacheId").ok_or(Error::InvalidXml)?;
+    let system = super::settings::read(book)?.date_system;
+    let shared = match shared_items(book, id, &source.field, system, book.parts) {
+        Err(Error::Unrepresentable) => return Ok(None),
+        shared => shared?,
+    };
+    let mut order = Vec::new();
+    for item in list.children().filter(|n| n.has_tag_name((SLICER, "i"))) {
+        let place = number(item.attribute("x").ok_or(Error::InvalidXml)?)?;
+        order.extend(shared.get(place as usize).cloned());
+    }
+    Ok((!order.is_empty()).then(|| Arc::new(order)))
+}
+
 /// Reads the state of a cache whose pivot tables are gone. Returns whether the source is complete.
 fn completed(book: &Opc<'_>, root: Node<'_, '_>, source: &mut PivotSource) -> Result<bool> {
     if !source.pivots.is_empty() {
+        source.order = ordered(book, root, source)?;
         return Ok(true);
     }
     let system = super::settings::read(book)?.date_system;

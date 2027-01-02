@@ -335,6 +335,7 @@ pub fn runner(id: &str) -> Option<Replay> {
                 | "chart.insert"
                 | "chart.change"
                 | "sparkline"
+                | "link.remove"
                 | "page.setup"
                 | "break.row"
                 | "break.row_remove"

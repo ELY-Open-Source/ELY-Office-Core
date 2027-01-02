@@ -31,6 +31,15 @@ pub(super) struct Piece {
     pub revision: Option<(RevisionId, usize)>,
 }
 
+/// An equation with more than one box in the text.
+#[derive(PartialEq)]
+pub(super) struct Parts {
+    /// To draw it in one piece when no line ends in it.
+    pub whole: Option<super::flow::Formula>,
+    /// Each with its place in its box.
+    pub each: Vec<(i64, super::flow::Formula)>,
+}
+
 #[derive(PartialEq)]
 pub(crate) struct Content {
     pub(super) note: Option<usize>,
@@ -49,6 +58,7 @@ pub(crate) struct Content {
     pub(super) hyphens: Vec<usize>,
     pub(super) hyphens_missing: bool,
     pub(super) inline: Vec<(ObjectId, eoc_text::InlineBox)>,
+    pub(super) parts: BTreeMap<ObjectId, Parts>,
     pub(super) note_marks: Vec<super::notes::Anchor>,
     pub(super) note_page: usize,
     pub(super) decoration: Option<super::decoration::Decoration>,
@@ -137,6 +147,7 @@ impl Content {
             hyphens: Vec::new(),
             hyphens_missing: false,
             inline: Vec::new(),
+            parts: BTreeMap::new(),
             note_marks: Vec::new(),
             note_page: 0,
             decoration: None,

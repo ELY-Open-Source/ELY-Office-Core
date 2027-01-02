@@ -247,7 +247,10 @@ fn own(state: &Snapshot, source: &Chart, layout: &ChartLayout) -> Facts {
         facts.insert(format!("series {at} kind"), kind);
         let axes = if series.secondary { "2" } else { "1" };
         facts.insert(format!("series {at} axes"), axes.into());
-        facts.insert(format!("series {at} values"), place(state, series.values));
+        facts.insert(
+            format!("series {at} values"),
+            place(state, series.values.unwrap()),
+        );
         let categories = series.categories.map(|range| place(state, range));
         let categories = categories.unwrap_or_default();
         facts.insert(format!("series {at} categories"), categories);
@@ -412,7 +415,7 @@ fn pivot_charts_show_the_points_of_excel_without_totals() {
             ]
         );
         assert_eq!(
-            (chart.series[0].values.row_count, row.name.as_str()),
+            (chart.series[0].values.unwrap().row_count, row.name.as_str()),
             (16, "Total")
         );
         let texts = |wanted: &dyn Fn(LabelKind) -> bool| -> Vec<&str> {
@@ -653,7 +656,7 @@ fn pivot_charts(state: &Snapshot) -> BTreeMap<String, Vec<Shown>> {
                 let pivot = series.pivot.as_deref().unwrap();
                 Shown {
                     name: series.name.clone(),
-                    cells: [Some(series.values), series.categories, pivot.name_cells]
+                    cells: [series.values, series.categories, pivot.name_cells]
                         .map(|range| range.map(area)),
                     points: PivotSeries {
                         name_cells: None,

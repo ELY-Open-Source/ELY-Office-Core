@@ -65,7 +65,8 @@ pub(super) fn editable(container: Node<'_, '_>) -> bool {
             return false;
         }
         let attrs: &[&str] = match n.tag_name().name() {
-            "p" | "span" => &["style-name"],
+            "p" => &["style-name", "id"],
+            "span" => &["style-name"],
             "list" => &["style-name", "continue-list", "continue-numbering"],
             "list-item" => &["start-value", "style-override"],
             "numbered-paragraph" => &["list-id", "level", "style-name", "start-value"],

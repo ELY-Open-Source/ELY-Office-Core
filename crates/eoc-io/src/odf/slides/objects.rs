@@ -5,10 +5,12 @@ use eoc_model::{ConnectionSite, DrawingStyle, SlideObjectSettings, SlideRect};
 pub(in crate::odf) mod figure;
 mod finish;
 mod glue;
+pub(crate) use glue::numbered;
 mod line;
 pub(super) mod native;
 mod paint;
 pub(super) mod transform;
+pub(in crate::odf::slides) use finish::ids;
 pub(in crate::odf) use finish::{changed, finish};
 #[cfg(test)]
 mod tests;
@@ -470,7 +472,7 @@ fn kind(value: &Drawing) -> Kind {
     match value.shape {
         Shape::Rectangle => Kind::Rectangle,
         Shape::Ellipse => Kind::Ellipse,
-        Shape::TextBox(_) => Kind::Text,
+        Shape::TextBox(_) | Shape::StoryBox(_) => Kind::Text,
         Shape::Picture(_) => Kind::Image,
         Shape::Group(_) => Kind::Group,
         Shape::Connector { .. } => Kind::Line,

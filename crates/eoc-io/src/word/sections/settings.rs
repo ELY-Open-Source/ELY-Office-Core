@@ -9,6 +9,7 @@ use roxmltree::{Document, Node};
 
 use super::{flag, measure, on, one, write::attributes};
 use crate::opc::{self, Opc};
+use crate::word::equations;
 use crate::xml::{self, Edits};
 use crate::{Error, Parts, Result};
 
@@ -87,6 +88,23 @@ pub(in crate::word) fn read_settings(
         ],
         ..WordSettings::default()
     };
+    let math = crate::math::omml_namespace(book.class);
+    if let Some(props) = xml::children(root).find(|n| n.has_tag_name((math, "mathPr"))) {
+        let value = |name| {
+            let found = xml::children(props).find(|n| n.has_tag_name((math, name)))?;
+            found.attribute((math, "val"))
+        };
+        settings.equation_alignment = value("defJc").and_then(equations::alignment);
+        for (margin, name) in settings
+            .equation_margins
+            .iter_mut()
+            .zip(["lMargin", "rMargin"])
+        {
+            // Word opens a file with a value that is no distance.
+            *margin = measure(value(name), 0u32).unwrap_or(0);
+        }
+        settings.equation_indent = value("wrapIndent").and_then(|v| measure(Some(v), 0u32).ok());
+    }
     if let Some(node) = one(root, w, "characterSpacingControl")? {
         settings.character_spacing_control = match node.attribute((w, "val")) {
             Some("doNotCompress") => Some(CharacterSpacingControl::DoNotCompress),

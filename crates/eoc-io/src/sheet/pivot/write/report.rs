@@ -246,6 +246,18 @@ impl Writer<'_> {
                 None if shown.is_none() => self.put("showAll", "0"),
                 None => {}
             }
+            // One field in the compact form is enough for Excel to replace the names in the headings.
+            if old.is_none() && shown.is_none() {
+                for (key, off) in [
+                    ("compact", PivotForm::Compact),
+                    ("outline", PivotForm::Outline),
+                ] {
+                    let used = |f: &PivotField| f.form == PivotForm::Compact || f.form == off;
+                    if !spec.rows.iter().any(used) {
+                        self.put(key, "0");
+                    }
+                }
+            }
             let Some(field) = shown else {
                 self.xml.push('>');
                 if let Some(old) = old {
@@ -696,8 +708,14 @@ pub(super) fn definition<'a>(
         xml.push_str(r#"<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0"/>"#);
     }
     filters::write(&mut xml, pivot, maps, notes)?;
+    let bare = spec.columns.is_empty() && spec.values.len() > 1 && spec.stack().is_none();
     if let Some(notes) = notes {
         copy(&mut xml, notes.table, "extLst")?;
+    } else if bare && !texts.values_row {
+        let (uri, space) = (extension::TABLE, show::X14);
+        xml.push_str(&format!(
+            r#"<extLst><ext uri="{uri}" xmlns:x14="{space}"><x14:pivotTableDefinition hideValuesRow="1"/></ext></extLst>"#
+        ));
     }
     xml.push_str("</pivotTableDefinition>");
     Ok(xml)

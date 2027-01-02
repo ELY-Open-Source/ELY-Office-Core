@@ -2,7 +2,7 @@ use super::{
     Engine, EvalError, Operand, Result, Shape, Value,
     scalar::{Scalar, error, number, numeric, text},
 };
-use crate::format::Culture;
+use crate::format::{Culture, DateSystem};
 
 mod calendar;
 mod finance;
@@ -37,6 +37,30 @@ impl Engine<'_> {
 
     /// Next to an array, many of these functions refuse a range for the first result, take its first cell for
     /// the second one and its last cell for all others. Each further range is refused once more.
+    /// In a 1904 workbook only a typed text loses the epoch. The text of a cell counts like its number.
+    pub(super) fn cell_texts(
+        &mut self,
+        mut args: Vec<Operand>,
+        count: usize,
+    ) -> Result<Vec<Operand>> {
+        if self.culture.system != DateSystem::Excel1904 {
+            return Ok(args);
+        }
+        for arg in args.iter_mut().take(count) {
+            let one = matches!(&*arg, Operand::Areas(areas) if areas.len() == 1);
+            if !one || !arg.shape().single() {
+                continue;
+            }
+            let value = self.scalar(arg.clone())?;
+            if matches!(value, Value::Text(_))
+                && let Ok(found) = numeric(&value, self.culture)
+            {
+                *arg = Operand::Scalar(number(found));
+            }
+        }
+        Ok(args)
+    }
+
     pub(super) fn walked_inputs(&mut self, mut args: Vec<Operand>) -> Result<Vec<Operand>> {
         let arrays = args.iter().filter(|arg| matches!(arg, Operand::Array(_)));
         let shape = arrays.fold(Shape::ONE, |shape, arg| shape.join(arg.shape()));

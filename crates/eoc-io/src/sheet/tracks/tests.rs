@@ -214,7 +214,7 @@ fn public_range_edits_keep_existing_exceptions_and_never_turn_acl_entries_into_p
         }
         for attr in [
             r#"hashValue="AA==""#,
-            r#"password="3210""#,
+            r#"password="3210x""#,
             r#"selectLockedCells="1""#,
         ] {
             let source = source.replace(

@@ -3,6 +3,7 @@ use crate::{DocumentApp, Package};
 use eoc_model::{EditTarget, ModelError};
 
 mod inheritance;
+mod pictured;
 mod style;
 mod themes;
 

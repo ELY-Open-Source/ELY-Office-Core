@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use eoc::desk::form;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -9,117 +10,31 @@ use crate::strict;
 pub const VERSION: u64 = 1;
 pub const KIND: &str = "manifest";
 
-/// Where an action applies. Indexes and byte ranges always refer to the opened source.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum Target {
-    Bookmark {
-        bookmark: String,
-    },
-    Cell {
-        sheet: String,
-        cell: String,
-    },
-    Object {
-        object: usize,
-        #[serde(default)]
-        path: Vec<Step>,
-        bytes: Option<[usize; 2]>,
-    },
+/// An edit of the document. Object numbers and byte ranges always refer to the opened source.
+#[derive(Clone, Debug)]
+pub struct Edit {
+    pub name: String,
+    pub fields: Vec<(String, form::Value)>,
 }
 
-/// From a table to one block in one of its cells. Reports name the same steps.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Step {
-    pub cell: String,
-    pub block: usize,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum Input {
-    Blank(()),
-    Boolean(bool),
-    Number(f64),
-    Text(String),
-    Formula { formula: String },
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Format {
-    pub bold: Option<bool>,
-    pub italic: Option<bool>,
-    pub font: Option<String>,
-    pub size_pt: Option<f64>,
-    pub color: Option<String>,
+impl Edit {
+    /// Whether it formats text with a font, whose letters then have to be looked up.
+    pub fn names_font(&self) -> bool {
+        let font = |fields: &[(String, form::Value)]| {
+            fields
+                .iter()
+                .any(|(name, value)| name == "font" && *value != form::Value::Nothing)
+        };
+        self.name == "format_text"
+            && self.fields.iter().any(|(name, value)| {
+                name == "format" && matches!(value, form::Value::Record(format) if font(format))
+            })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Operation {
-    ReplaceText {
-        target: Target,
-        from: Option<String>,
-        to: String,
-    },
-    FormatText {
-        target: Target,
-        format: Format,
-    },
-    InsertParagraph {
-        before: Option<usize>,
-        #[serde(default)]
-        path: Vec<Step>,
-        text: String,
-    },
-    RemoveObject {
-        object: usize,
-        #[serde(default)]
-        path: Vec<Step>,
-    },
-    SetCell {
-        sheet: String,
-        cell: String,
-        value: Input,
-    },
-    SetRange {
-        sheet: String,
-        range: String,
-        values: Vec<Vec<Input>>,
-    },
-    SetNumberFormat {
-        sheet: String,
-        range: String,
-        code: Option<String>,
-    },
-    AddSheet {
-        name: String,
-    },
-    RenameSheet {
-        sheet: String,
-        name: String,
-    },
-    MoveSheet {
-        sheet: String,
-        to: usize,
-    },
-    SetNotes {
-        slide: usize,
-        text: String,
-    },
-    HideSlide {
-        slide: usize,
-        hidden: bool,
-    },
-    MoveSlide {
-        slide: usize,
-        to: usize,
-    },
-    RemoveSlide {
-        slide: usize,
-    },
+pub enum Output {
     SaveCopy {
         file: String,
     },
@@ -130,12 +45,51 @@ pub enum Operation {
     },
 }
 
-impl Operation {
-    pub fn file(&self) -> Option<&str> {
-        match self {
-            Self::SaveCopy { file } | Self::ExportPdf { file, .. } => Some(file),
-            _ => None,
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Edit(Edit),
+    Output(Output),
+}
+
+fn field(value: Value) -> Option<form::Value> {
+    Some(match value {
+        Value::Null => form::Value::Nothing,
+        Value::Bool(value) => form::Value::Boolean(value),
+        Value::Number(number) => match (number.as_i64(), number.as_u64()) {
+            (Some(number), _) => form::Value::Whole(number.into()),
+            (_, Some(number)) => form::Value::Whole(number.into()),
+            _ => form::Value::Number(number.as_f64()?),
+        },
+        Value::String(text) => form::Value::Text(text),
+        Value::Array(items) => {
+            form::Value::List(items.into_iter().map(field).collect::<Option<_>>()?)
         }
+        Value::Object(map) => form::Value::Record(fields(map)?),
+    })
+}
+
+fn fields(map: Map<String, Value>) -> Option<Vec<(String, form::Value)>> {
+    map.into_iter()
+        .map(|(name, value)| Some((name, field(value)?)))
+        .collect()
+}
+
+impl Operation {
+    fn read(name: &str, mut map: Map<String, Value>) -> Option<Self> {
+        if matches!(name, "save_copy" | "export_pdf") {
+            return serde_json::from_value(map.into()).ok().map(Self::Output);
+        }
+        map.remove("op");
+        let fields = fields(map)?;
+        form::check(name, &fields).ok()?;
+        Some(Self::Edit(Edit {
+            name: name.to_owned(),
+            fields,
+        }))
+    }
+
+    pub fn is_output(&self) -> bool {
+        matches!(self, Self::Output(_))
     }
 }
 
@@ -212,8 +166,12 @@ pub fn actions(values: Vec<Value>, kind: &'static str) -> Result<Vec<Action>> {
                 .filter(|(key, _)| members.contains(&key.as_str()))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            let operation = serde_json::from_value(Value::Object(map))
-                .map_err(|_| invalid(raw, "InvalidAction"))?;
+            // A key comes from an option. What stands here is not repeated.
+            if map.contains_key("key") {
+                return Err(invalid(raw, "KeyInFile").with("field", "key"));
+            }
+            let operation =
+                Operation::read(&name, map).ok_or_else(|| invalid(raw, "InvalidAction"))?;
             Ok(Action {
                 index,
                 id,
@@ -292,17 +250,48 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_refused_by_name_and_not_repeated() {
+        for (op, place) in [
+            ("protect_sheet", json!({"sheet": "S"})),
+            ("protect_structure", json!({})),
+            ("protect_part", json!({"object": 1})),
+        ] {
+            let mut action = json!({"id": 1, "op": op, "protect": false});
+            for (name, value) in place.as_object().unwrap() {
+                action[name] = value.clone();
+            }
+            assert_eq!(read(json!([action])).unwrap().actions.len(), 1, "{op}");
+            for key in [
+                json!("Test-only"),
+                json!({"text": "Test-only"}),
+                json!(null),
+            ] {
+                action["key"] = key;
+                let error = read(json!([action])).err().unwrap();
+                assert_eq!(error.reason, "KeyInFile");
+                assert_eq!(error.fields["field"], "key");
+                assert!(!format!("{:?}", error.fields).contains("Test-only"));
+            }
+        }
+    }
+
+    #[test]
     fn cell_values_keep_their_type() {
         let actions = json!([{"id": 1, "op": "set_range", "sheet": "S", "range": "A1:E1",
             "values": [[null, true, 2, "2", {"formula": "=A1"}]]}]);
         let manifest = read(actions).unwrap();
-        let Operation::SetRange { values, .. } = &manifest.actions[0].operation else {
+        let Operation::Edit(edit) = &manifest.actions[0].operation else {
             panic!("operation");
         };
-        assert!(matches!(
-            values[0].as_slice(),
-            [Input::Blank(()), Input::Boolean(true), Input::Number(2.), Input::Text(t), Input::Formula { .. }]
-                if t == "2"
-        ));
+        let formula = ("formula".to_owned(), form::Value::Text("=A1".into()));
+        let row = form::Value::List(vec![
+            form::Value::Nothing,
+            form::Value::Boolean(true),
+            form::Value::Whole(2),
+            form::Value::Text("2".into()),
+            form::Value::Record(vec![formula]),
+        ]);
+        let values = ("values".to_owned(), form::Value::List(vec![row]));
+        assert!(edit.fields.contains(&values), "{edit:?}");
     }
 }

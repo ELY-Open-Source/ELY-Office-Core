@@ -2,6 +2,7 @@
 use eoc_model::{BarAxis, DataBar, DrawnRule, IconRule, IconSet, RuleDrawing, SheetColor};
 
 use super::*;
+use crate::sheet::styles::{Colors, stated_color};
 
 /// The rule of the extension list that completes this one.
 fn extension<'a, 'i>(node: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
@@ -24,8 +25,9 @@ fn part<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.is_element() && n.tag_name().name() == name)
 }
 
-fn paint(node: Node<'_, '_>, name: &str) -> Result<Option<SheetColor>> {
-    part(node, name).map(spark::stated).transpose()
+fn paint(node: Node<'_, '_>, name: &str, colors: &Colors) -> Result<Option<SheetColor>> {
+    let node = part(node, name);
+    node.map(|node| colors.stated(node, [0; 3])).transpose()
 }
 
 fn length(node: Node<'_, '_>, name: &str, usual: u8) -> Result<u8> {
@@ -38,13 +40,13 @@ fn limits<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
         .filter(|n| n.is_element() && n.tag_name().name() == "cfvo")
 }
 
-fn bar(node: Node<'_, '_>) -> Result<DataBar> {
+fn bar(node: Node<'_, '_>, colors: &Colors) -> Result<DataBar> {
     let source = child(node, "dataBar")?.ok_or(Error::Unsupported)?;
     let mut ends = limits(source);
     let (Some(low), Some(high), None) = (ends.next(), ends.next(), ends.next()) else {
         return Err(Error::Unsupported);
     };
-    let color = paint(source, "color")?.ok_or(Error::Unsupported)?;
+    let color = paint(source, "color", colors)?.ok_or(Error::Unsupported)?;
     let mut bar = DataBar {
         low: limit(low)?,
         high: limit(high)?,
@@ -81,19 +83,20 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
         length(more, "maxLength", 90)?,
     ];
     bar.gradient = flag(more, "gradient")?.unwrap_or(true);
-    if let Some(color) = paint(more, "fillColor")? {
+    if let Some(color) = paint(more, "fillColor", colors)? {
         bar.color = color;
     }
     if flag(more, "border")? == Some(true) {
-        bar.border = Some(paint(more, "borderColor")?.unwrap_or(bar.color));
+        bar.border = Some(paint(more, "borderColor", colors)?.unwrap_or(bar.color));
     }
     if flag(more, "negativeBarColorSameAsPositive")? != Some(true) {
-        bar.negative = Some(paint(more, "negativeFillColor")?.unwrap_or([255, 0, 0].into()));
+        bar.negative =
+            Some(paint(more, "negativeFillColor", colors)?.unwrap_or([255, 0, 0].into()));
     }
     bar.negative_border = bar.border;
     if bar.border.is_some()
         && flag(more, "negativeBarBorderColorSameAsPositive")? == Some(false)
-        && let Some(color) = paint(more, "negativeBorderColor")?
+        && let Some(color) = paint(more, "negativeBorderColor", colors)?
     {
         bar.negative_border = Some(color);
     }
@@ -103,7 +106,7 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
         Some("none") => BarAxis::None,
         Some(_) => return Err(Error::Unsupported),
     };
-    bar.axis_color = paint(more, "axisColor")?.unwrap_or_default();
+    bar.axis_color = paint(more, "axisColor", colors)?.unwrap_or_default();
     bar.right_to_left = match more.attribute("direction") {
         None | Some("context") => None,
         Some("leftToRight") => Some(false),
@@ -157,13 +160,13 @@ fn icons(node: Node<'_, '_>) -> Result<IconRule> {
     })
 }
 
-pub(super) fn read(node: Node<'_, '_>) -> Result<RuleSettings> {
+pub(super) fn read(node: Node<'_, '_>, colors: &Colors) -> Result<RuleSettings> {
     let bars = node.attribute("type") == Some("dataBar");
     let extended = node.tag_name().namespace() == Some(X14);
     let drawing = if bars && extended {
         RuleDrawing::Extension
     } else if bars {
-        RuleDrawing::Bar(bar(node)?)
+        RuleDrawing::Bar(bar(node, colors)?)
     } else {
         RuleDrawing::Icons(icons(node)?)
     };
@@ -262,16 +265,15 @@ fn write_bar(bar: &DataBar, formulas: &[String]) -> Result<[String; 2]> {
     } else {
         r#" showValue="0""#
     };
-    let color = spark::attributes(bar.color);
+    let color = stated_color("color", bar.color);
     out[0] = format!(
-        r#"<dataBar minLength="{low}" maxLength="{high}"{value}>{}<color {color}/></dataBar>"#,
+        r#"<dataBar minLength="{low}" maxLength="{high}"{value}>{}{color}</dataBar>"#,
         out[0]
     );
     let mut attributes = format!(r#"minLength="{low}" maxLength="{high}""#);
     let mut colors = String::new();
     let mut paint = |name: &str, color: SheetColor| {
-        let color = spark::attributes(color);
-        colors.push_str(&format!("<x14:{name} {color}/>"));
+        colors.push_str(&stated_color(&format!("x14:{name}"), color));
     };
     if let Some(color) = bar.border {
         attributes.push_str(r#" border="1""#);

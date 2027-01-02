@@ -69,6 +69,7 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
             "strike" | "dstrike" => format.strike.is_some(),
             "caps" => format.caps.is_some(),
             "smallCaps" => format.small_caps.is_some(),
+            "em" => format.emphasis.is_some(),
             "u" if format.underline.is_some() && attrs(n, w, &["val", "color"]) => continue,
             "color" => format.color_rgb.is_some(),
             "highlight" => format.highlight_rgb.is_some() && one(pr, w, "shd")?.is_none(),
@@ -274,7 +275,11 @@ fn changed_run(run: Node<'_, '_>, w: &str, tag: &str) -> bool {
 
 /// Every change has to be shown and decided. Other markup of the paragraph only has to stay.
 fn readable(p: Node<'_, '_>, w: &str) -> Result<()> {
-    if p.ancestors().any(crate::word::wrapper) || p.descendants().any(crate::word::wrapper) {
+    // A box as a whole stands in such a branch without any effect on the text in it.
+    let mut outer = p
+        .ancestors()
+        .take_while(|n| !crate::word::boxes::content(*n, w));
+    if outer.any(crate::word::wrapper) || p.descendants().any(crate::word::wrapper) {
         return Err(Error::Unsupported);
     }
     for n in p.descendants().filter(|n| tracked(*n, w)) {

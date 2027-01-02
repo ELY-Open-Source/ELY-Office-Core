@@ -15,9 +15,9 @@ use crate::{
     workbook::{last_value, table},
 };
 use eoc_model::{
-    CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionKind,
-    ConditionalStyle, Model, ModelError, ObjectId, RuleKind, RuleOperator, RuleSettings, SheetRule,
-    Snapshot, Transaction, ValidationKind,
+    CalculatedValue as Value, CellAddress, CellRange, CellValue, Condition, ConditionKind, Model,
+    ModelError, ObjectId, RuleKind, RuleLook, RuleOperator, RuleSettings, SheetRule, Snapshot,
+    Transaction, ValidationKind,
 };
 use std::collections::BTreeMap;
 
@@ -267,7 +267,7 @@ pub struct Evaluator<'a> {
     snapshot: &'a Snapshot,
     context: &'a Context,
     scales: BTreeMap<(ObjectId, usize), style::Scale>,
-    rankings: BTreeMap<(ObjectId, usize), ranking::Ranking>,
+    rankings: BTreeMap<(ObjectId, usize), ranking::Ranked>,
     drawings: BTreeMap<(ObjectId, usize), marks::Drawing>,
     skipped: BTreeMap<(ObjectId, usize), SkippedRule>,
     last_values: bool,
@@ -300,7 +300,7 @@ impl<'a> Evaluator<'a> {
 }
 
 /// The look of one cell. Unlike the evaluator this fails when any rule has no result.
-pub fn style(snapshot: &Snapshot, at: CellAddress, context: &Context) -> Result<ConditionalStyle> {
+pub fn style(snapshot: &Snapshot, at: CellAddress, context: &Context) -> Result<RuleLook> {
     let mut evaluator = Evaluator::new(snapshot, context);
     let style = evaluator.style(at)?;
     match evaluator.skipped.into_values().next() {

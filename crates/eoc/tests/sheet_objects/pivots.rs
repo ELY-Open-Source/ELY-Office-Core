@@ -11,6 +11,7 @@ use super::*;
 
 /// Sales by product. Region and Date are on no axis: East is off, and January to June are chosen.
 const REPORT: &[u8] = include_bytes!("../../../../tests/fixtures/objects/pivot_slicer.xlsx");
+const ZOOM: f64 = 2.;
 const SLICER: &str = "xl/slicerCaches/slicerCache1.xml";
 const TIMELINE: &str = "xl/timelineCaches/timelineCache1.xml";
 
@@ -416,7 +417,6 @@ fn the_items_of_a_pivot_slicer_are_stored_in_their_shown_order() -> Result {
 /// colors are those of its screen picture.
 #[test]
 fn a_slicer_in_a_style_of_the_workbook_has_the_colors_of_excel() -> Result {
-    const ZOOM: f64 = 2.;
     let bytes = include_bytes!("../../../../tests/fixtures/objects/slicer_styles.xlsx");
     let (session, start) = open(bytes)?;
     let doc = session.document(start.version().document)?;
@@ -430,11 +430,13 @@ fn a_slicer_in_a_style_of_the_workbook_has_the_colors_of_excel() -> Result {
     assert_eq!(full.whole.fill, Some([[0xff, 0xf2, 0xcc]; 2]));
     assert_eq!(full.whole.line, Some(([0, 0x80, 0], 19_050)));
     assert_eq!(full.header.line.map(|(color, _)| color), Some([255, 0, 0]));
-    assert!(full.header.italic && !full.header.bold && full.items[0].bold && !full.items[2].bold);
+    let bold = [full.header, full.items[0], full.items[2]].map(|face| face.bold);
+    assert_eq!(bold, [Some(false), Some(true), Some(false)]);
+    assert_eq!(full.header.italic, Some(true));
     let bare = start.model().slicer_look("Mine bare").unwrap();
     assert_eq!((bare.whole, bare.items[2]), Default::default());
     let copy = start.model().slicer_look("Mine copy").unwrap();
-    assert!(copy.header.bold);
+    assert_eq!(copy.header.bold, Some(true));
 
     let mut fonts = Fonts::default();
     let face = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
@@ -629,7 +631,6 @@ fn the_periods_and_the_caption_of_a_timeline_are_those_of_excel() -> Result {
 
 #[test]
 fn a_timeline_is_drawn_and_hit_at_its_periods() -> Result {
-    const ZOOM: f64 = 2.;
     let (session, start) = open(REPORT)?;
     let id = start.model().order()[0];
     let view = GridView::new(2_000, 1_200, ZOOM, 1.).unwrap();
@@ -702,5 +703,278 @@ fn a_timeline_is_drawn_and_hit_at_its_periods() -> Result {
     let clear =
         |y| (200..330).filter(move |x| hit(f64::from(*x), y) == Some((1, Spot::TimelineClear)));
     assert_eq!((clear(10.).count(), clear(25.).count()), (21, 0));
+    Ok(())
+}
+
+/// Excel 16.0.20625 did the same with the same file. Each object goes with its field at the refresh.
+#[test]
+fn a_slicer_or_timeline_goes_with_the_source_column_of_its_field() -> Result {
+    let report = include_bytes!("../../../../tests/fixtures/objects/pivot_slicer.xlsx");
+    // Without its only row field or value the report cannot be refreshed.
+    for (column, left) in [(0, Some("Date")), (1, None), (2, Some("Region")), (3, None)] {
+        let (session, start) = open(report)?;
+        let doc = session.document(start.version().document)?;
+        let [sheet, data] = start.model().order()[..] else {
+            panic!()
+        };
+        let names = |state: &Snapshot| -> Vec<String> {
+            let sheets = state.model().order().iter();
+            let drawings = sheets.flat_map(|id| table(state.model(), *id).unwrap().drawings());
+            let names = drawings.filter_map(|drawing| match &drawing.graphic {
+                eoc::model::SheetGraphic::Slicer(slicer) => match &slicer.source {
+                    eoc::model::SlicerSource::Pivots(source) => Some(source.field.clone()),
+                    eoc::model::SlicerSource::Table { .. } => None,
+                },
+                eoc::model::SheetGraphic::Timeline(timeline) => Some(timeline.source.field.clone()),
+                _ => None,
+            });
+            names.collect()
+        };
+        let narrow = doc.edit(start.version(), |tx| {
+            use eoc::table::edit::{Axis, Resize, resize};
+            resize(tx, data, Axis::Columns, column, 1, Resize::Delete)
+        })?;
+        assert_eq!(names(&narrow), ["Region", "Date"], "{column}");
+        let anchor = table(narrow.model(), sheet)?.pivots()[0].layout.anchor;
+        let fresh = eoc::table::pivot::refresh(doc, &narrow, anchor);
+        let Some(left) = left else {
+            assert!(
+                matches!(fresh, Err(eoc::table::pivot::Error::HeaderChanged(_))),
+                "{column}"
+            );
+            let (_, saved) = open(&session.encode(&narrow, SaveTarget::NewFile)?)?;
+            assert_eq!(names(&saved), ["Region", "Date"], "{column}");
+            continue;
+        };
+        let fresh = fresh.unwrap();
+        let (_, saved) = open(&session.encode(&fresh, SaveTarget::NewFile)?)?;
+        for state in [&fresh, &saved] {
+            assert_eq!(names(state), [left], "{column}");
+            let sheet = table(state.model(), state.model().order()[0])?;
+            assert_eq!(sheet.pivots()[0].output.row_count, 5, "{column}");
+        }
+        let back = doc.undo(doc.undo(fresh.version())?.version())?;
+        assert_eq!(back.content_id(), start.content_id());
+    }
+    Ok(())
+}
+
+/// The colors, places and lines are those of Excel 16.0.20625, see
+/// bench/office/excel_timeline_styles.ps1.
+#[test]
+fn timelines_are_drawn_in_the_styles_of_the_workbook() -> Result {
+    let bytes = include_bytes!("../../../../tests/fixtures/objects/timeline_styles.xlsx");
+    let (session, start) = open(bytes)?;
+    let doc = session.document(start.version().document)?;
+    let id = start.model().order()[0];
+    let drawing = &table(start.model(), id)?.drawings()[1];
+    assert!(!drawing.partial);
+    let eoc::model::DrawingAnchor::Cells([from, _]) = drawing.anchor else {
+        panic!()
+    };
+    let full = start.model().timeline_look("Time full").unwrap();
+    assert_eq!(full.whole.line, Some(([0, 0x80, 0], 19_050)));
+    assert_eq!(full.between.fill, Some([[0xfa, 0xd2, 0x3c]; 2]));
+    assert_eq!(
+        [full.selection, full.level, full.headings, full.periods].map(|face| face.bold),
+        [Some(true), Some(false), Some(true), Some(false)]
+    );
+    let empty = start.model().timeline_look("Time empty");
+    assert_eq!(empty, Some(&Default::default()));
+
+    let mut fonts = Fonts::default();
+    let face = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+    fonts.add_embedded(face.as_slice().into()).unwrap();
+    let whole = DeviceRect {
+        x: 0,
+        y: 0,
+        width: 2_000,
+        height: 1_400,
+    };
+    // The cells behind a timeline show through where its style has no fill.
+    const CELLS: [u8; 3] = [0x11, 0x22, 0x33];
+    let mut state = doc.edit(start.version(), |tx| {
+        update_look(tx, area(id, 0, 0, 60, 30), |look| {
+            look.fill = Some(eoc::model::CellFill::Solid(CELLS));
+        })
+    })?;
+    // The ground, the header, its line, January, February, the gap behind it, and the frame.
+    let cells = 0x11_2233;
+    for (style, colors) in [
+        (
+            "Time full",
+            [
+                0xff_f2cc, 0x00_4080, 0x00_4080, 0xfa_b43c, 0xfa_963c, 0xfa_d23c, 0xff_f2cc,
+            ],
+        ),
+        (
+            "Time bare",
+            [cells, cells, cells, cells, 0x00_b050, cells, cells],
+        ),
+        ("Time lines", [cells; 7]),
+        (
+            "Time whole",
+            [
+                0xdc_f0ff, 0xdc_f0ff, 0xc8_00c8, 0xdc_f0ff, 0xdc_f0ff, 0xdc_f0ff, 0xc8_00c8,
+            ],
+        ),
+        (
+            "Time head",
+            [cells, cells, cells, cells, 0xff_c800, 0xff_c800, cells],
+        ),
+    ] {
+        state = doc.edit(state.version(), |tx| {
+            timelines::change(tx, id, 1, |timeline| {
+                timeline.style = style.into();
+                timeline.first = None;
+            })
+        })?;
+        let view = GridView::new(whole.width, whole.height, ZOOM, 1.).unwrap();
+        let grid = view.layout(&state, id).unwrap();
+        let tile = grid
+            .paint(&mut fonts, &super::style(), whole, 1 << 25)
+            .unwrap();
+        let corner = grid
+            .visible()
+            .iter()
+            .find(|cell| cell.address == at(id, from.row, from.column))
+            .unwrap();
+        let [dx, dy] = from.offset.map(|v| v as f64 / 9_525. * ZOOM);
+        let place = |x: f64, y: f64| {
+            let x = f64::from(corner.clip.x) + dx + x * ZOOM * 96. / 72.;
+            let y = f64::from(corner.clip.y) + dy + y * ZOOM * 96. / 72.;
+            [x, y]
+        };
+        let pixel = |[x, y]: [f64; 2]| {
+            let [x, y] = place(x, y);
+            let place = y as usize * tile.stride() + x as usize * 4;
+            let [red, green, blue] = [0, 1, 2].map(|i| u32::from(tile.pixels()[place + i]));
+            red << 16 | green << 8 | blue
+        };
+        let found = [
+            [150., 122.],
+            [100., 4.],
+            [100., 18.15],
+            [20., 76.],
+            [60., 76.],
+            [77.05, 76.],
+            [150., 0.375],
+        ];
+        let format = |colors: [u32; 7]| colors.map(|v| format!("{v:06x}"));
+        assert_eq!(format(found.map(pixel)), format(colors), "{style}");
+        // Bold names of months need more room, which moves the bars under a click.
+        let [x, y] = place(190.9, 76.);
+        let point = DevicePoint { x, y };
+        let Some((1, Spot::Timeline(Some([first, _])))) = grid.object_at(point).unwrap() else {
+            panic!("{style}")
+        };
+        let bold = matches!(style, "Time lines" | "Time whole");
+        let month = if bold { 5 } else { 6 };
+        assert_eq!(first, day(&state, 2024, month, 1), "{style}");
+        let (_, saved) = open(&session.encode(&state, SaveTarget::NewFile)?)?;
+        let drawing = &table(saved.model(), saved.model().order()[0])?.drawings()[1];
+        let SheetGraphic::Timeline(timeline) = &drawing.graphic else {
+            panic!()
+        };
+        assert_eq!((&*timeline.style, drawing.partial), (style, false));
+        assert_eq!(
+            saved.model().timeline_look(style),
+            state.model().timeline_look(style)
+        );
+    }
+    let unknown = doc.edit(state.version(), |tx| {
+        timelines::change(tx, id, 1, |timeline| timeline.style = "Nobody".into())
+    });
+    assert_eq!(unknown.err(), Some(ModelError::InvalidLocation));
+    Ok(())
+}
+
+/// The colors are those of the copies that Excel 16.0.20625 makes of its styles, see
+/// bench/office/excel_slicer_hover.ps1.
+#[test]
+fn the_slicer_item_under_the_pointer_is_shown_lit() -> Result {
+    let bytes = include_bytes!("../../../../tests/fixtures/objects/slicer_hover.xlsx");
+    let (session, start) = open(bytes)?;
+    let doc = session.document(start.version().document)?;
+    let id = start.model().order()[0];
+    let look = start.model().slicer_look("Whole font").unwrap();
+    // Items take the font of the whole slicer, except where they say that they are not bold.
+    let fonts = look.items.map(|item| {
+        let item = item.within(&look.whole);
+        (item.text, item.bold, item.italic)
+    });
+    let red = Some([200, 0, 0]);
+    let lean = (red, Some(true), Some(true));
+    assert_eq!(fonts, [lean, lean, (red, Some(false), Some(false)), lean]);
+    let yellow = [[0xf8, 0xe1, 0x62], [0xfc, 0xf7, 0xe0]];
+    let copy = start.model().slicer_look("Copy SlicerStyleDark2").unwrap();
+    assert!(copy.hovered.iter().all(|face| face.fill == Some(yellow)));
+
+    let drawing = &table(start.model(), id)?.drawings()[0];
+    let eoc::model::DrawingAnchor::Cells([from, _]) = drawing.anchor else {
+        panic!()
+    };
+    let mut fonts = Fonts::default();
+    let face = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
+    fonts.add_embedded(face.as_slice().into()).unwrap();
+    let whole = DeviceRect {
+        x: 0,
+        y: 0,
+        width: 2_000,
+        height: 1_000,
+    };
+    let mut state = start;
+    for style in ["SlicerStyleLight1", "Copy SlicerStyleDark2", "Whole font"] {
+        state = doc.edit(state.version(), |tx| {
+            eoc::table::slicers::change(tx, id, 0, |slicer| slicer.style = style.into())
+        })?;
+        let mut view = GridView::new(whole.width, whole.height, ZOOM, 1.).unwrap();
+        let grid = view.layout(&state, id).unwrap();
+        let corner = grid
+            .visible()
+            .iter()
+            .find(|cell| cell.address == at(id, from.row, from.column))
+            .unwrap();
+        let [dx, dy] = from.offset.map(|v| v as f64 / 9_525. * ZOOM);
+        let clip = corner.clip;
+        let place = |x: f64, y: f64| DevicePoint {
+            x: f64::from(clip.x) + dx + x * ZOOM * 96. / 72.,
+            y: f64::from(clip.y) + dy + y * ZOOM * 96. / 72.,
+        };
+        // The top and the bottom of the first item, and the middle of the second one.
+        let mut colors = |pointer| {
+            view.pointer = pointer;
+            let grid = view.layout(&state, id).unwrap();
+            let tile = grid
+                .paint(&mut fonts, &super::style(), whole, 1 << 24)
+                .unwrap();
+            [(90., 25.5), (90., 40.5), (90., 53.)].map(|(x, y)| {
+                let at = place(x, y);
+                let place = at.y as usize * tile.stride() + at.x as usize * 4;
+                [0, 1, 2].map(|i| tile.pixels()[place + i])
+            })
+        };
+        let plain = colors(None);
+        let first = colors(Some(place(90., 33.)));
+        let second = colors(Some(place(90., 53.)));
+        assert_eq!(first[2], plain[2], "{style}");
+        assert_eq!(second[..2], plain[..2], "{style}");
+        // Beside the items nothing changes.
+        assert_eq!(colors(Some(place(90., 4.))), plain, "{style}");
+        if style == "Whole font" {
+            // This style has no look for the pointer.
+            assert_eq!((first, second), (plain, plain));
+            continue;
+        }
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 16);
+        assert!(
+            near(first[0], yellow[0]) && near(first[1], yellow[1]),
+            "{style} {first:x?}"
+        );
+        assert!(
+            !near(plain[0], yellow[0]) && second[2] != plain[2],
+            "{style} {plain:x?}"
+        );
+    }
     Ok(())
 }

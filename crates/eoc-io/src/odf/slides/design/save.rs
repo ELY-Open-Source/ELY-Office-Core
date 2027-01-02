@@ -111,8 +111,14 @@ impl Changes<'_, '_> {
                 && old.placeholder_hidden == new.placeholder_hidden,
         )?;
         let prev = encode::background(old)?;
-        let next = encode::background(new)?;
+        let mut next = encode::background(new)?;
         if prev != next {
+            if scope == Scope::Content && old.background != new.background {
+                // PowerPoint shows the background of the master as long as that counts as visible.
+                let visible = new.background.is_none();
+                let attribute = format!(r#" presentation:background-visible="{visible}""#);
+                next.insert_str(next.len() - "/>".len(), &attribute);
+            }
             let source = self
                 .styles
                 .background(node, scope)

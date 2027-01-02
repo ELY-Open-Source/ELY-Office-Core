@@ -154,6 +154,9 @@ impl Session<'_> {
                     bytes: Some(bytes.clone()),
                 });
                 let pictures = order.iter().copied().filter(|&id| {
+                    if matches!(model.object(id), Ok(object) if object.story_box().is_some()) {
+                        return false;
+                    }
                     let anchor = model.picture_anchor(id).ok().flatten();
                     anchor.is_some_and(|(owner, at)| owner == object && bytes.contains(&at))
                 });

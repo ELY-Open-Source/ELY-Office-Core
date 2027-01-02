@@ -89,7 +89,7 @@ pub(crate) fn join_source(
     let rest = before.without_rows(&gone)?;
     let model = rest.with_joins_of(after)?;
     rows::settle(settled, (&places, w), &mut edits)?;
-    for id in after.walk() {
+    for id in after.walk_text() {
         if !matches!(after.object(id)?, Object::Paragraph(_)) || before.object(id).is_err() {
             continue;
         }

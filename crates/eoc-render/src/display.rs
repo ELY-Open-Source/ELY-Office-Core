@@ -1,6 +1,6 @@
 use crate::ImageNotice;
 use crate::geometry::Rotation;
-use crate::graphic::{Builder, Ink};
+use crate::graphic::{Builder, Ink, Medium};
 use crate::{DevicePoint, DeviceRect, Layout, Point, Rect, RenderError, Viewport};
 use eoc_model::memory::{self, Charge, Priority, Scope};
 use eoc_model::{ModelError, ObjectId, SlideTransform, Snapshot, Version};
@@ -245,6 +245,7 @@ pub struct DisplayList {
     // Tiles painted later belong to the document that this frame shows.
     pub(crate) scope: Option<Scope>,
     reused: usize,
+    medium: Medium,
 }
 
 impl DisplayList {
@@ -273,9 +274,22 @@ impl DisplayList {
         draws: &[Draw],
         fonts: &mut Fonts,
     ) -> Result<Self, RenderError> {
-        Self::build(snapshot, resources, layout, viewport, draws, fonts, |_| {
-            None
-        })
+        let medium = Medium::Window;
+        Self::drawn_for(medium, snapshot, resources, layout, viewport, draws, fonts)
+    }
+
+    /// Like `with_fonts`, for another medium than a window.
+    pub fn drawn_for(
+        medium: Medium,
+        snapshot: &Snapshot,
+        resources: u64,
+        layout: Layout,
+        viewport: Viewport,
+        draws: &[Draw],
+        fonts: &mut Fonts,
+    ) -> Result<Self, RenderError> {
+        let place = (resources, layout, viewport, medium);
+        Self::build(snapshot, place, draws, fonts, |_| None)
     }
 
     /// Like `with_fonts` for the view of `base`, taking over what `base` prepared for objects that `kept` accepts.
@@ -299,9 +313,7 @@ impl DisplayList {
         }
         Self::build(
             snapshot,
-            resources,
-            layout,
-            viewport,
+            (resources, layout, viewport, base.medium),
             draws,
             fonts,
             |draw| {
@@ -319,16 +331,14 @@ impl DisplayList {
 
     fn build(
         snapshot: &Snapshot,
-        resources: u64,
-        layout: Layout,
-        viewport: Viewport,
+        (resources, layout, viewport, medium): (u64, Layout, Viewport, Medium),
         draws: &[Draw],
         fonts: &mut Fonts,
         find: impl Fn(&Draw) -> Option<(Command, Arc<Prepared>)>,
     ) -> Result<Self, RenderError> {
         let mut commands = Vec::new();
         let mut inks = Vec::new();
-        let mut builder = Builder::new(snapshot, fonts, viewport);
+        let mut builder = Builder::new(snapshot, fonts, viewport, medium);
         inks.try_reserve_exact(draws.len())
             .map_err(|_| RenderError::ResourceLimit)?;
         commands
@@ -367,6 +377,7 @@ impl DisplayList {
             scope: memory::current()
                 .map(|scope| scope.for_document().with_priority(Priority::Ordinary)),
             reused,
+            medium,
         })
     }
 

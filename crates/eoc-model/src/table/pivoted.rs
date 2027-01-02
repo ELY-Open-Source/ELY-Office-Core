@@ -35,6 +35,31 @@ impl PivotLine {
     }
 }
 
+/// The lines of a report that one of its conditional formats compares a value with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PivotCount {
+    /// Names the rule.
+    pub priority: u32,
+    /// A value is compared within its column and a group of rows. Otherwise with those beside it.
+    pub by_rows: bool,
+    /// The first row or column of the values.
+    pub first: u32,
+    /// None where it is not known what Excel compares.
+    pub lines: Option<Vec<PivotLine>>,
+}
+
+impl PivotCount {
+    /// The first line of the group: all before it that have the same outer items.
+    pub fn group(&self, line: u32) -> Option<u32> {
+        let lines = self.lines.as_ref()?;
+        let at = line.checked_sub(self.first)? as usize;
+        let own = lines.get(at)?;
+        let outer = (own.level + own.fields).saturating_sub(1);
+        let start = lines[..=at].iter().rposition(|line| line.level < outer);
+        Some(self.first + start.unwrap_or(0) as u32)
+    }
+}
+
 /// Where the labels of a row field stand.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PivotLabels {
@@ -410,6 +435,15 @@ impl Table {
     /// The shapes and styles of pivot tables, also of those that are kept without a layout.
     pub fn pivot_looks(&self) -> &[PivotLook] {
         self.pivot_looks.as_deref().unwrap_or_default()
+    }
+
+    /// What the rules of pivot tables count over, where that is not all of their cells.
+    pub fn pivot_counts(&self) -> &[PivotCount] {
+        self.pivot_counts.as_deref().unwrap_or_default()
+    }
+
+    pub fn set_pivot_counts(&mut self, counts: Vec<PivotCount>) {
+        self.pivot_counts = (!counts.is_empty()).then(|| Arc::from(counts));
     }
 
     pub fn set_pivot_looks(&mut self, looks: Vec<PivotLook>) -> Result<(), TableError> {

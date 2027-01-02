@@ -767,3 +767,51 @@ fn only_slides_round_advances_to_eighths_of_a_point() {
     let step = rounded as f64 / 4. / 12_700. * 8.;
     assert!((step - step.round()).abs() < 1e-3, "{step}");
 }
+
+/// A copy of the Latin font in which an old kern table with one pair stands in the place of its GPOS table.
+fn old_kerning(pair: [u16; 2], value: i16) -> Vec<u8> {
+    let mut data = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf").to_vec();
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let record = (0..count)
+        .map(|index| 12 + 16 * index)
+        .find(|&at| &data[at..at + 4] == b"GPOS")
+        .unwrap();
+    let start = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+    let mut table = Vec::new();
+    // The version, one subtable with its version, length and kind, and one pair with the search fields.
+    for field in [0, 1, 0, 20, 1, 1, 6, 0, 0, pair[0], pair[1], value as u16] {
+        table.extend(u16::to_be_bytes(field));
+    }
+    data[record..record + 4].copy_from_slice(b"kern");
+    let length = u32::try_from(table.len()).unwrap();
+    data[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+    data[start..start + table.len()].copy_from_slice(&table);
+    data
+}
+
+/// Word 16.0.20625.20254 kerns Garamond, Arial Narrow, Century and five more fonts with an old kern table only
+/// where the text asks for no ligatures. Fonts with a GPOS table like Times New Roman keep their pairs.
+#[test]
+fn an_old_kern_table_counts_only_without_the_opentype_tables() {
+    let p = Paragraph::new(i64::MAX / 4, 1500);
+    let wide = |fonts: &mut Fonts, kern: u32, opentype: bool| {
+        let style = TextStyle {
+            features: vec![Feature {
+                tag: *b"kern",
+                value: kern,
+            }],
+            opentype,
+            ..style()
+        };
+        single(fonts, "AV", &style, &p)
+    };
+    let mut latin = fonts();
+    let plain = wide(&mut latin, 0, false);
+    let glyphs = [0, 1].map(|at: usize| plain.clusters[at].glyphs[0].id);
+    let mut old = Fonts::default();
+    old.add_embedded(old_kerning(glyphs, -300).into()).unwrap();
+    let apart = wide(&mut old, 0, false).advance;
+    assert!(wide(&mut old, 1, false).advance < apart);
+    assert_eq!(wide(&mut old, 1, true).advance, apart);
+    assert!(wide(&mut latin, 1, true).advance < plain.advance);
+}

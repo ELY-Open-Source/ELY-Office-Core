@@ -139,6 +139,25 @@ pub(super) fn drop_part(out: &mut Parts, path: &str, kind: &str) -> Result<()> {
     out.remove(path)
 }
 
+/// The table stays, or goes in a next step. The connection of the query always stays, as in Excel.
+pub(crate) fn remove_table_query(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    table: &str,
+    path: &str,
+) -> Result<()> {
+    check(book, path, "queryTable", "queryTable")?;
+    let links = incoming(out, path)?;
+    let [(from, rid)] = &links[..] else {
+        return Err(Error::Unrepresentable);
+    };
+    if from != table {
+        return Err(Error::Unrepresentable);
+    }
+    unlink(out, table, rid)?;
+    drop_part(out, path, "queryTable")
+}
+
 pub(crate) fn remove_sheet_table(
     book: &Opc<'_>,
     out: &mut Parts,

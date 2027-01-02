@@ -1,6 +1,6 @@
 use eoc_model::{
-    AnimationEffect, CustomShow, Document, Drawing, Impact, Shape, ShowSetup, SlideTransition,
-    Snapshot, Transaction,
+    AnimationEffect, CustomShow, Document, Drawing, FormatLoss, Impact, Shape, ShowSetup,
+    SlideTransition, Snapshot, Transaction,
 };
 
 use super::*;
@@ -160,6 +160,25 @@ fn pptx_and_ppsx_keep_show_options_and_every_action_through_repeated_saves() -> 
 }
 
 #[test]
+fn a_morph_in_an_open_document_presentation_is_a_conflict_of_its_slide() -> Result<()> {
+    let (_, _, state) = draft(FileFormat::Odp(Default::default()), 2)?;
+    let page = state.model().slides()[1];
+    let morph = SlideTransition {
+        effect: eoc_model::TransitionEffect::Morph(eoc_model::MorphMode::Word),
+        ..Default::default()
+    };
+    // No edit of the file, which refuses it.
+    let pictured = state.project(|tx| tx.set_slide_transition(page, morph))?;
+    let found = listed(pictured.model(), true, false, false)?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].slide, found[0].kind),
+        (Some(page), ShowConflictKind::Morph)
+    );
+    Ok(())
+}
+
+#[test]
 fn unmodelled_show_properties_and_text_links_survive_or_block_the_save() -> Result<()> {
     let class = Conformance::Transitional;
     let (p, a) = (class.presentation(), class.drawing());
@@ -199,16 +218,18 @@ fn unmodelled_show_properties_and_text_links_survive_or_block_the_save() -> Resu
     assert!(xml.find("sldAll") < xml.find("penClr"));
     let removed = doc.edit(edited.version(), |tx| tx.set_custom_shows(Vec::new()))?;
     assert_eq!(package.encode(&removed).err(), Some(Error::Unrepresentable));
-    let paused = doc.edit(removed.version(), |tx| {
-        tx.set_show_setup(ShowSetup {
-            repeat: true,
-            pause_ms: 5,
-            ..Default::default()
-        })
-    })?;
-    let found = package.show_conflicts(&paused, FileFormat::Pptx(class))?;
+    let pause = ShowSetup {
+        repeat: true,
+        pause_ms: 5,
+        ..Default::default()
+    };
+    let paused = doc.edit(removed.version(), |tx| tx.set_show_setup(pause.clone()));
+    assert_eq!(paused.err(), Some(FormatLoss::ShowPause.into()));
+    assert_eq!(doc.snapshot()?.version(), removed.version());
+    let (other, doc, state) = draft(FileFormat::Odp(Default::default()), 2)?;
+    let paused = doc.edit(state.version(), |tx| tx.set_show_setup(pause))?;
+    let found = other.show_conflicts(&paused, FileFormat::Pptx(class))?;
     assert_eq!(kinds(&found), [ShowConflictKind::Pause]);
-    assert_eq!(package.encode(&paused).err(), Some(Error::Unrepresentable));
 
     let xml = parts
         .text(path)?

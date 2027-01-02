@@ -1,18 +1,16 @@
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use eoc::desk::form::{self, Sheet, Step, TextPlace, TextUse};
 use eoc::doc::ReferenceIndex;
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Format, Model, ModelError, ObjectId, ParagraphPlace,
-    SlideId, Snapshot, Transaction, Version,
+    CellAddress, CommentId, Model, ModelError, ObjectId, SlideId, Snapshot, StyleId, Transaction,
+    Version,
 };
-use eoc::table::formula::{self, ExpressionKind};
-use eoc::table::{edit as sheet_edit, workbook};
 use eoc::text::Fonts;
-use eoc::{DocumentApp, EditTarget, SaveTarget, Session, format_text};
+use eoc::{DocumentApp, EditTarget, Input, SaveTarget, Session};
 use serde_json::{Value, json};
 
 use crate::args::Args;
@@ -20,162 +18,135 @@ use crate::calc::{self, Settings};
 use crate::cancel::Cancel;
 use crate::error::{Code, Failure, Result, Site};
 use crate::input::{Opened, Source, credential, read};
-use crate::manifest::{Action, Input, Manifest, Operation, Step, Target};
+use crate::manifest::{Action, Manifest, Operation, Output as Wanted};
 use crate::pages::{Typeface, pdf};
 use crate::places::{Places, bookmarks};
 use crate::store::{Output, describe, publish};
 
-/// Applies actions whose object indexes and byte ranges refer to one source revision.
+/// Applies actions whose object numbers and byte ranges refer to one source revision.
 struct Editor<'a> {
     source: &'a Model,
     index: &'a ReferenceIndex,
     cancel: &'a Cancel,
-    replaced: HashMap<EditTarget, Vec<(Range<usize>, usize)>>,
+    input: Option<Input>,
     fonts: &'a Fonts,
+    replaced: HashMap<EditTarget, Vec<(Range<usize>, usize)>>,
 }
 
-fn area(model: &Model, sheet: &str, range: &str) -> Result<CellRange> {
-    let id = model
-        .sheet_by_name(sheet)
-        .ok_or_else(|| Failure::argument("MissingSheet"))?;
-    named_range(id, range)
+/// The source with the sheets that earlier actions left.
+struct Found<'e, 'a> {
+    editor: &'e mut Editor<'a>,
+    current: &'e Model,
 }
 
-fn named_range(table: ObjectId, range: &str) -> Result<CellRange> {
-    let invalid = || Failure::argument("InvalidCellRange");
-    let parsed = formula::parse(&format!("={range}")).map_err(|_| invalid())?;
-    let ExpressionKind::Reference(at) = parsed.nodes()[parsed.root()].kind else {
-        return Err(invalid());
+fn sheet(model: &Model, sheet: Sheet<'_>) -> Result<ObjectId> {
+    let found = match sheet {
+        Sheet::Name(name) => model.sheet_by_name(name),
+        // A manifest names sheets, whose numbers no report shows.
+        Sheet::Number(_) => None,
     };
-    let reference = &parsed.references()[at];
-    if reference.qualifier.is_some() {
-        return Err(invalid());
-    }
-    reference.range(table).ok_or_else(invalid)
+    found.ok_or_else(|| Failure::argument("MissingSheet"))
 }
 
-fn cell(model: &Model, sheet: &str, name: &str) -> Result<CellAddress> {
-    single(area(model, sheet, name)?)
+fn index(number: u64) -> Option<usize> {
+    usize::try_from(number).ok()
 }
 
-fn single(range: CellRange) -> Result<CellAddress> {
-    if range.row_count != 1 || range.column_count != 1 {
-        return Err(Failure::argument("InvalidCellRange"));
-    }
-    Ok(CellAddress {
-        table: range.table,
-        row: range.first_row,
-        column: range.first_column,
-    })
-}
+impl form::Places for Found<'_, '_> {
+    type Error = Failure;
 
-fn value(input: &Input) -> CellValue {
-    match input {
-        Input::Blank(()) => CellValue::Blank,
-        Input::Boolean(value) => CellValue::Boolean(*value),
-        Input::Number(value) => CellValue::Number(*value),
-        Input::Text(value) => CellValue::Text(value.clone()),
-        Input::Formula { formula } => CellValue::Formula(formula.clone()),
-    }
-}
-
-fn color(text: &str) -> Option<[u8; 3]> {
-    if text.len() != 6 || !text.is_ascii() {
-        return None;
-    }
-    let channel = |at: usize| u8::from_str_radix(&text[at..at + 2], 16).ok();
-    Some([channel(0)?, channel(2)?, channel(4)?])
-}
-
-fn text_format(source: &crate::manifest::Format) -> Result<Format> {
-    let invalid = || Failure::argument("InvalidFormat");
-    let size = source
-        .size_pt
-        .map(|size| {
-            let hundredths = (size * 100.).round();
-            (1.0..=f64::from(u32::MAX))
-                .contains(&hundredths)
-                .then(|| NonZeroU32::new(hundredths as u32))
-                .flatten()
-                .ok_or_else(invalid)
-        })
-        .transpose()?;
-    let rgb = source
-        .color
-        .as_deref()
-        .map(|text| color(text).ok_or_else(invalid))
-        .transpose()?;
-    let format = Format {
-        bold: source.bold,
-        italic: source.italic,
-        font_family: source.font.clone(),
-        font_size_hundredths_pt: size,
-        color_rgb: rgb,
-        ..Format::default()
-    };
-    if format == Format::default() {
-        return Err(invalid());
-    }
-    Ok(format)
-}
-
-impl Editor<'_> {
     /// The body object at this position, or the block that the path reaches in its cells.
-    fn object(&self, index: usize, path: &[Step]) -> Result<ObjectId> {
-        let pick = |list: &[ObjectId], index: usize| {
+    fn object(&mut self, number: u64, path: &[Step]) -> Result<ObjectId> {
+        let source = self.editor.source;
+        let pick = |list: &[ObjectId], at: Option<usize>| {
             let missing = || Failure::argument("MissingObject").with("objects", list.len());
-            list.get(index).copied().ok_or_else(missing)
+            at.and_then(|at| list.get(at)).copied().ok_or_else(missing)
         };
-        let mut id = pick(self.source.order(), index)?;
+        let mut id = pick(source.order(), index(number))?;
         for step in path {
-            let at = single(named_range(id, &step.cell)?)?;
-            id = pick(self.source.story(at)?, step.block)?;
+            let at = CellAddress {
+                table: id,
+                row: step.row,
+                column: step.column,
+            };
+            id = pick(source.story(at)?, Some(step.block))?;
         }
         Ok(id)
     }
 
-    fn slide(&self, number: usize) -> Result<SlideId> {
-        let slides = self.source.slides();
-        number
-            .checked_sub(1)
-            .and_then(|at| slides.get(at))
+    fn sheet(&mut self, name: Sheet<'_>) -> Result<ObjectId> {
+        sheet(self.current, name)
+    }
+
+    fn slide(&mut self, number: u64) -> Result<SlideId> {
+        let slides = self.editor.source.slides();
+        index(number)
+            .and_then(|number| slides.get(number.checked_sub(1)?))
             .copied()
             .ok_or_else(|| Failure::argument("MissingSlide").with("slides", slides.len()))
     }
 
-    fn text(&self, target: &Target) -> Result<(EditTarget, Range<usize>)> {
-        let (target, bytes) = match target {
-            Target::Bookmark { bookmark } => {
-                let found = self
-                    .index
-                    .bookmarks
-                    .get(bookmark)
-                    .ok_or_else(|| Failure::argument("MissingBookmark"))?;
-                (
-                    EditTarget::Object(found.paragraph),
-                    Some(found.bytes.clone()),
-                )
-            }
-            Target::Cell { sheet, cell: name } => {
-                (EditTarget::Cell(cell(self.source, sheet, name)?), None)
-            }
-            Target::Object {
-                object,
-                path,
-                bytes,
-            } => (
-                EditTarget::Object(self.object(*object, path)?),
-                bytes.map(|[start, end]| start..end),
-            ),
-        };
-        let text = target.text(self.source)?;
-        let bytes = bytes.unwrap_or(0..text.len());
-        if text.get(bytes.clone()).is_none() {
-            return Err(Failure::argument("InvalidTextRange").with("length", text.len()));
-        }
-        Ok((target, bytes))
+    fn style(&mut self, _: u64) -> Result<StyleId> {
+        Err(Failure::new(Code::Unsupported, "StyleReference"))
     }
 
+    fn comment(&mut self, number: u64) -> Result<CommentId> {
+        let source = self.editor.source;
+        let missing =
+            || Failure::argument("MissingComment").with("comments", source.comments().count());
+        let found = index(number).and_then(|number| source.comments().nth(number));
+        found.map(|(id, _)| id).ok_or_else(missing)
+    }
+
+    fn text(
+        &mut self,
+        place: TextPlace<'_>,
+        purpose: TextUse<'_>,
+    ) -> Result<(EditTarget, Range<usize>)> {
+        let source = self.editor.source;
+        let (target, bytes) = match place {
+            TextPlace::Bookmark(name) => {
+                let found = self.editor.index.bookmarks.get(name);
+                let found = found.ok_or_else(|| Failure::argument("MissingBookmark"))?;
+                let bytes = Some(found.bytes.clone());
+                (EditTarget::Object(found.paragraph), bytes)
+            }
+            TextPlace::Object(id, bytes) => (EditTarget::Object(id), bytes),
+            TextPlace::Cell {
+                sheet: name,
+                row,
+                column,
+                bytes,
+            } => {
+                let table = sheet(source, name)?;
+                (EditTarget::Cell(CellAddress { table, row, column }), bytes)
+            }
+        };
+        let text = target.text(source)?;
+        let bytes = bytes.unwrap_or(0..text.len());
+        let Some(before) = text.get(bytes.clone()) else {
+            return Err(Failure::argument("InvalidTextRange").with("length", text.len()));
+        };
+        let TextUse::Replace { from, to } = purpose else {
+            return Ok((target, self.editor.current(target, &bytes, false)?));
+        };
+        if from.is_some_and(|expected| expected != before) {
+            return Err(
+                Failure::new(Code::Conflict, "TextMismatch").at(match target {
+                    EditTarget::Object(id) => Site::Object(id),
+                    EditTarget::Cell(at) => Site::Cell(at),
+                }),
+            );
+        }
+        let range = self.editor.current(target, &bytes, true)?;
+        let group = self.editor.replaced.entry(target).or_default();
+        let at = group.partition_point(|(old, _)| old.start < bytes.start);
+        group.insert(at, (bytes, to.len()));
+        Ok((target, range))
+    }
+}
+
+impl Editor<'_> {
     /// Map a source range past the replacements already made in the same text.
     fn current(
         &self,
@@ -200,118 +171,17 @@ impl Editor<'_> {
     }
 
     fn apply(&mut self, tx: &mut Transaction<'_>, operation: &Operation) -> Result<()> {
-        match operation {
-            Operation::ReplaceText { target, from, to } => {
-                let (target, bytes) = self.text(target)?;
-                let before = &target.text(self.source)?[bytes.clone()];
-                if from.as_deref().is_some_and(|expected| expected != before) {
-                    return Err(
-                        Failure::new(Code::Conflict, "TextMismatch").at(match target {
-                            EditTarget::Object(id) => Site::Object(id),
-                            EditTarget::Cell(at) => Site::Cell(at),
-                        }),
-                    );
-                }
-                let range = self.current(target, &bytes, true)?;
-                tx.replace_utf8(target, &[(range, to)])?;
-                let group = self.replaced.entry(target).or_default();
-                let at = group.partition_point(|(old, _)| old.start < bytes.start);
-                group.insert(at, (bytes, to.len()));
-            }
-            Operation::FormatText { target, format } => {
-                let (target, bytes) = self.text(target)?;
-                let EditTarget::Object(id) = target else {
-                    return Err(Failure::new(Code::Unsupported, "CellTextFormat"));
-                };
-                let range = self.current(target, &bytes, false)?;
-                format_text(tx, self.fonts, id, range, &text_format(format)?)?;
-            }
-            Operation::InsertParagraph { before, path, text } => {
-                let Some(before) = before else {
-                    if !path.is_empty() {
-                        return Err(Failure::argument("MissingObject"));
-                    }
-                    tx.insert_paragraph(text.clone(), ParagraphPlace::End)?;
-                    return Ok(());
-                };
-                let next = self.object(*before, path)?;
-                tx.insert_paragraph(text.clone(), ParagraphPlace::Before(next))?;
-            }
-            Operation::RemoveObject { object, path } => {
-                tx.remove(self.object(*object, path)?)?;
-            }
-            Operation::SetCell {
-                sheet,
-                cell: name,
-                value: input,
-            } => {
-                let at = cell(tx.model(), sheet, name)?;
-                sheet_edit::set_value(tx, at, value(input))?;
-            }
-            Operation::SetRange {
-                sheet,
-                range,
-                values,
-            } => {
-                let range = area(tx.model(), sheet, range)?;
-                if values.len() != range.row_count as usize
-                    || values
-                        .iter()
-                        .any(|row| row.len() != range.column_count as usize)
-                {
-                    return Err(Failure::argument("RangeSize")
-                        .with("rows", range.row_count)
-                        .with("columns", range.column_count));
-                }
-                let values = values.iter().flatten().map(value);
-                let cancelled = || self.cancel.check().is_err();
-                sheet_edit::set_values(tx, range, values, &cancelled)?;
-            }
-            Operation::SetNumberFormat { sheet, range, code } => {
-                let range = area(tx.model(), sheet, range)?;
-                for row in range.first_row..range.first_row + range.row_count {
-                    self.cancel.check()?;
-                    for column in range.first_column..range.first_column + range.column_count {
-                        let at = CellAddress {
-                            table: range.table,
-                            row,
-                            column,
-                        };
-                        sheet_edit::set_number_format(tx, at, code.clone())?;
-                    }
-                }
-            }
-            Operation::AddSheet { name } => {
-                workbook::add_sheet(tx, name)?;
-            }
-            Operation::RenameSheet { sheet, name } => {
-                let id = area(tx.model(), sheet, "A1")?.table;
-                workbook::rename_sheet(tx, id, name)?;
-            }
-            Operation::MoveSheet { sheet, to } => {
-                let id = area(tx.model(), sheet, "A1")?.table;
-                workbook::move_sheet(tx, id, place(*to)?)?;
-            }
-            Operation::SetNotes { slide, text } => {
-                tx.set_slide_notes(self.slide(*slide)?, text.clone())?;
-            }
-            Operation::HideSlide { slide, hidden } => {
-                tx.set_slide_hidden(self.slide(*slide)?, *hidden)?;
-            }
-            Operation::MoveSlide { slide, to } => {
-                tx.move_slide(self.slide(*slide)?, place(*to)?)?;
-            }
-            Operation::RemoveSlide { slide } => tx.remove_slide(self.slide(*slide)?)?,
-            Operation::SaveCopy { .. } | Operation::ExportPdf { .. } => {}
-        }
-        Ok(())
+        let Operation::Edit(edit) = operation else {
+            return Ok(());
+        };
+        let mut found = Found {
+            current: tx.model(),
+            editor: self,
+        };
+        let operation = form::read(&edit.name, &edit.fields, &mut found)?;
+        let cancelled = || self.cancel.check().is_err();
+        Ok(operation.apply(tx, (self.input, self.fonts), &cancelled)?)
     }
-}
-
-fn place(number: usize) -> Result<usize> {
-    number
-        .checked_sub(1)
-        .ok_or_else(|| Failure::argument("InvalidPosition"))
 }
 
 /// The first action whose prefix the document rejects when the batch only fails as a whole.
@@ -319,7 +189,7 @@ fn culprit<'a>(
     snapshot: &Snapshot,
     index: &ReferenceIndex,
     edits: &[&'a Action],
-    fonts: &Fonts,
+    (input, fonts): (Option<Input>, &Fonts),
     cancel: &Cancel,
 ) -> Option<&'a Action> {
     (1..=edits.len()).find_map(|count| {
@@ -328,8 +198,9 @@ fn culprit<'a>(
                 source: snapshot.model(),
                 index,
                 cancel,
-                replaced: HashMap::new(),
+                input,
                 fonts,
+                replaced: HashMap::new(),
             };
             for action in &edits[..count] {
                 editor
@@ -358,7 +229,7 @@ pub fn commit(
     };
     let edits: Vec<_> = actions
         .iter()
-        .filter(|action| action.operation.file().is_none())
+        .filter(|action| !action.operation.is_output())
         .collect();
     let places = Places::new(&snapshot);
     let blame = |action: Option<&Action>, failure: Failure| {
@@ -375,10 +246,10 @@ pub fn commit(
         return Ok(snapshot);
     }
     let index = bookmarks(snapshot.model())?;
-    let names_font = |action: &&Action| matches!(&action.operation, Operation::FormatText { format, .. } if format.font.is_some());
-    let fonts = if opened.session.input(opened.id)?.app() == DocumentApp::Show
-        && edits.iter().any(names_font)
-    {
+    let input = opened.session.input(opened.id)?;
+    let names_font =
+        |action: &&Action| matches!(&action.operation, Operation::Edit(edit) if edit.names_font());
+    let fonts = if input.app() == DocumentApp::Show && edits.iter().any(names_font) {
         Typeface::load(args, opened)?.fonts
     } else {
         Fonts::default()
@@ -387,8 +258,9 @@ pub fn commit(
         source: snapshot.model(),
         index: &index,
         cancel,
-        replaced: HashMap::new(),
+        input: Some(input),
         fonts: &fonts,
+        replaced: HashMap::new(),
     };
     let failed = Cell::new(None);
     let mut started = false;
@@ -410,7 +282,7 @@ pub fn commit(
         Some((action, failure)) => blame(Some(action), failure),
         None => {
             let action = if started {
-                culprit(&snapshot, &index, &edits, &fonts, cancel)
+                culprit(&snapshot, &index, &edits, (Some(input), &fonts), cancel)
             } else {
                 edits.first().copied()
             };
@@ -477,10 +349,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
     let key = credential(args, cancel)?;
     let key = key.as_ref().map(|k| k.as_slice());
     let manifest = Manifest::read(&read(source_file, cancel)?)?;
-    let named = manifest
-        .actions
-        .iter()
-        .any(|a| a.operation.file().is_some());
+    let named = manifest.actions.iter().any(|a| a.operation.is_output());
     match (&single, &directory, named) {
         (Some(_), None, false) | (None, Some(_), true) => {}
         (Some(_), Some(_), _) => return Err(Failure::argument("OutputGivenTwice")),
@@ -521,16 +390,16 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
     for action in &manifest.actions {
         let mut produce = |directory: &PathBuf| -> Result<()> {
             match &action.operation {
-                Operation::SaveCopy { file: name } => {
+                Operation::Output(Wanted::SaveCopy { file: name }) => {
                     let path = file(directory, name, extension)?;
                     let bytes = save_copy(&opened, &snapshot, &settings, key, cancel)?;
                     outputs.push(Output { path, bytes });
                     reports.push(json!({ "kind": "copy", "action": action.id }));
                 }
-                Operation::ExportPdf {
+                Operation::Output(Wanted::ExportPdf {
                     file: name,
                     allow_unprotected,
-                } => {
+                }) => {
                     let path = file(directory, name, "pdf")?;
                     if encrypted && !allow_unprotected {
                         return Err(Failure::new(
@@ -544,7 +413,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
                         "kind": "pdf", "action": action.id, "layout": report,
                     }));
                 }
-                _ => {}
+                Operation::Edit(_) => {}
             }
             Ok(())
         };
@@ -607,8 +476,9 @@ mod tests {
                 source: snapshot.model(),
                 index: &index,
                 cancel: &cancel,
-                replaced: HashMap::new(),
+                input: None,
                 fonts: &Fonts::default(),
+                replaced: HashMap::new(),
             };
             for action in &actions {
                 if let Err(failure) = editor.apply(tx, &action.operation) {
@@ -659,6 +529,86 @@ mod tests {
         assert_eq!(next.model().order(), base.model().order());
         let back = document.undo(next.version()).unwrap();
         assert_eq!(back.content_id(), base.content_id());
+    }
+
+    #[test]
+    fn a_protected_part_opens_for_the_actions_after_it() {
+        use eoc::model::{GuardKind, GuardedPart, Location};
+        let mut model = Model::default();
+        let ids = ["free", "closed"].map(|text| {
+            let paragraph = Object::Paragraph(text.into());
+            model.insert(paragraph).unwrap()
+        });
+        let part = GuardedPart {
+            kind: GuardKind::Section,
+            protected: true,
+            keyed: false,
+            key: None,
+            members: vec![ids[1]],
+        };
+        model.record_guard(0, part).unwrap();
+        model.report_guarded(Location::Object(ids[1])).unwrap();
+        let document = Document::new(model).unwrap();
+        let protect = |object: usize, protect: bool| json!({ "id": 1, "op": "protect_part", "object": object, "protect": protect });
+        let write = json!({ "id": 2, "op": "replace_text", "to": "open",
+            "target": { "object": 1 } });
+        let refused = run(&document, vec![write.clone()]).err().unwrap();
+        assert_eq!(refused.code, Code::ReadOnly);
+        assert_eq!(refused.fields["restriction"], "ProtectedRegion");
+        let refused = run(&document, vec![protect(0, true)]).err().unwrap();
+        assert_eq!(refused.code, Code::InvalidArgument);
+        let next = run(&document, vec![protect(1, false), write]).unwrap();
+        let text = EditTarget::Object(ids[1]).text(next.model()).unwrap();
+        assert_eq!(text, "open");
+    }
+
+    #[test]
+    fn comments_follow_the_text_that_an_earlier_action_moved() {
+        let (document, _) = sample();
+        let comment = |id: u64, target: Value| {
+            json!({ "id": id, "op": "insert_comment", "target": target, "author": "A",
+                "created_unix_ms": 5, "text": "why" })
+        };
+        let cell = json!([{ "cell": "A1", "block": 0 }]);
+        let first = run(
+            &document,
+            vec![
+                json!({ "id": 1, "op": "replace_text", "to": "long",
+                    "target": { "object": 1, "path": cell, "bytes": [0, 1] } }),
+                comment(2, json!({ "object": 1, "path": cell, "bytes": [1, 2] })),
+            ],
+        )
+        .unwrap();
+        let (_, found) = first.model().comments().next().unwrap();
+        let eoc::model::CommentTarget::Text { paragraph, bytes } = &found.target else {
+            panic!("{found:?}");
+        };
+        let text = EditTarget::Object(*paragraph).text(first.model()).unwrap();
+        assert_eq!((text, &text[bytes.clone()]), ("longB", "B"));
+        // A number names a comment of the source.
+        let remove = |number: u64| json!({ "id": 1, "op": "remove_comment", "comment": number });
+        let failure = run(&document, vec![remove(1)]).err().unwrap();
+        assert_eq!(failure.reason, "MissingComment");
+        assert_eq!(failure.fields["comments"], 1);
+        let next = run(&document, vec![remove(0)]).unwrap();
+        assert_eq!(next.model().comments().count(), 0);
+    }
+
+    #[test]
+    fn a_style_number_is_refused_because_no_report_shows_one() {
+        let (document, _) = sample();
+        let set = |style: Value| json!({ "id": 1, "op": "set_style", "object": 0, "style": style });
+        let failure = run(&document, vec![set(json!(0))]).err().unwrap();
+        assert_eq!(
+            (failure.code, failure.reason.as_str()),
+            (Code::Unsupported, "StyleReference")
+        );
+        let format = json!({ "id": 1, "op": "set_paragraph_format", "object": 0,
+            "format": { "alignment": "center" } });
+        let next = run(&document, vec![format]).unwrap();
+        let first = next.model().order()[0];
+        let found = next.model().paragraph_format(first).unwrap();
+        assert_eq!(found.alignment, Some(eoc::model::Alignment::Center));
     }
 
     #[test]

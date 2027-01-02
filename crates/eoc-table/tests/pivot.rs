@@ -141,15 +141,17 @@ fn create_edit_reorder_refresh_delete_and_undo_preserve_the_source_and_the_old_s
         &saved.cache,
         &pivot::get(&reordered, first).unwrap().cache
     ));
-    assert_eq!(value(&reordered, first, 2, 0), CellValue::Number(6.));
+    // Without row fields the first column is kept for the name of the value.
+    assert_eq!(value(&reordered, first, 2, 0), CellValue::Blank);
+    assert_eq!(value(&reordered, first, 2, 1), CellValue::Number(6.));
     assert_eq!(value(&reordered, first, 3, 1), CellValue::Blank);
     assert_eq!(
         pivot::status(&reordered, first),
         Ok(Status::SourceChanged(addr(id, 1, 1)))
     );
     let refreshed = pivot::refresh(&doc, &reordered, first).unwrap();
-    assert_eq!(value(&refreshed, first, 2, 0), CellValue::Number(10.));
-    assert_eq!(value(&refreshed, first, 2, 2), CellValue::Number(13.));
+    assert_eq!(value(&refreshed, first, 2, 1), CellValue::Number(10.));
+    assert_eq!(value(&refreshed, first, 2, 3), CellValue::Number(13.));
     assert_eq!(pivot::status(&refreshed, first), Ok(Status::Current));
     assert_eq!(value(&created, first, 1, 1), CellValue::Number(6.));
     let removed = pivot::delete(&doc, &refreshed, first).unwrap();
@@ -157,7 +159,7 @@ fn create_edit_reorder_refresh_delete_and_undo_preserve_the_source_and_the_old_s
         pivot::get(&removed, first),
         Err(Error::Missing(_))
     ));
-    assert_eq!(value(&removed, first, 2, 2), CellValue::Blank);
+    assert_eq!(value(&removed, first, 2, 3), CellValue::Blank);
     assert_eq!(
         table(removed.model(), id).unwrap().value(1, 1),
         CellValue::Number(8.)
@@ -210,6 +212,7 @@ fn every_row_column_measure_and_subtotal_uses_only_matching_source_records() {
     let (_, mut layout) = sample();
     layout.source.row_count = 8;
     layout.source.column_count = 5;
+    layout.width = 5;
     layout.rows[0].subtotal = true;
     layout.place(1, PivotAxis::Rows, 1).unwrap();
     layout.place(2, PivotAxis::Columns, 0).unwrap();
@@ -225,7 +228,7 @@ fn every_row_column_measure_and_subtotal_uses_only_matching_source_records() {
         (report.rows.len(), report.columns.len(), report.records),
         (7, 3, 6)
     );
-    assert_eq!((report.first_data_row, report.first_data_column), (3, 2));
+    assert_eq!((report.first_data_row, report.first_data_column), (5, 2));
     assert_eq!(report.cell(0, 0), Some(&text("S")));
     assert_eq!(report.cell(0, 1), Some(&Value::Boolean(true)));
     assert_eq!(report.rows[2].kind, ItemKind::Subtotal);
@@ -263,7 +266,7 @@ fn every_row_column_measure_and_subtotal_uses_only_matching_source_records() {
                 };
                 assert_eq!(report.value(r, c, m), Some(&expected), "{r} {c} {m}");
                 assert_eq!(
-                    report.cell(3 + r as u32, 2 + (3 * c + m) as u32),
+                    report.cell(5 + r as u32, 2 + (3 * c + m) as u32),
                     Some(&expected)
                 );
             }
@@ -756,6 +759,7 @@ fn a_thousand_groups_twelve_columns_and_two_measures_match_every_slot() {
     let (_, mut layout) = sample();
     layout.source.row_count = 24_001;
     layout.source.column_count = 4;
+    layout.width = 4;
     layout.columns.push(PivotField::new(1));
     layout.values = vec![measure(2, F::Sum, "N"), measure(3, F::Max, "P")];
     let cache = PivotCache::from_fn(
@@ -773,7 +777,7 @@ fn a_thousand_groups_twelve_columns_and_two_measures_match_every_slot() {
     )
     .unwrap();
     let result = pivot::summarize(&layout, &cache).unwrap();
-    assert_eq!(result.range, area(layout.anchor, 1003, 27));
+    assert_eq!(result.range, area(layout.anchor, 1004, 27));
     for r in 0..=1000 {
         for c in 0..=12 {
             let rows = if r == 1000 { 0..1000 } else { r..r + 1 };

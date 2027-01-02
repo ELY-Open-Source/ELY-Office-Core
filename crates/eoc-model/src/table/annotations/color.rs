@@ -3,7 +3,7 @@ use super::super::styled::sheet_tint;
 use super::SparkNumber;
 use crate::Model;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum SheetColor {
     Rgb([u8; 3]),
     /// A color of the workbook's theme.

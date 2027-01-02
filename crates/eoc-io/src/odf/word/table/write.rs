@@ -1,7 +1,10 @@
 use crate::odf::write_rgb as rgb;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use eoc_model::{Alignment, BorderStyle, CellDirection, CellLayout, RowLayout, VerticalAlign};
+use eoc_model::{
+    Alignment, BorderStyle, BoxDesign, CellDirection, CellLayout, Format, RowLayout, TextFormat,
+    VerticalAlign,
+};
 
 use super::super::flow::{line_attribute, points};
 use super::*;
@@ -10,6 +13,9 @@ use text::FO;
 
 pub(in crate::odf) struct Writer {
     modern: bool,
+    /// Writes equal columns and empty cells one by one, as PowerPoint sees only the first of a
+    /// group, and the format of the text with the cell.
+    pub(in crate::odf) slides: bool,
     used: BTreeSet<String>,
     styles: BTreeMap<String, String>,
     next: usize,
@@ -35,16 +41,33 @@ fn push(target: &mut String, fragment: &str) -> Result<()> {
     Ok(())
 }
 
-fn style_xml(family: &str, name: &str, master: &str, properties: &str) -> String {
+fn style_xml(family: &str, name: &str, master: &str, properties: &str, text: &str) -> String {
+    let mut children = String::new();
+    if !properties.is_empty() {
+        children = format!("<style:{family}-properties {properties}/>");
+    }
+    if !text.is_empty() {
+        children.push_str(&format!("<style:text-properties{text}/>"));
+    }
     format!(
-        r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"{master}><style:{family}-properties {properties}/></style:style>"#
+        r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"{master}>{children}</style:style>"#
     )
 }
 
-fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {
-    if layout.format != eoc_model::Format::default() {
+/// Attributes for the text of a cell. Programs use them in tables on slides only.
+fn cell_text(format: &Format, slides: bool) -> Result<String> {
+    if *format == Format::default() {
+        return Ok(String::new());
+    }
+    if !slides {
         return Err(Error::Unrepresentable);
     }
+    super::super::properties::text_xml_attributes(&super::super::properties::slide_attributes(
+        format,
+    )?)
+}
+
+fn cell_properties(layout: &CellLayout, modern: bool) -> Result<String> {
     let mut attributes = String::new();
     let mode = match layout.direction {
         CellDirection::LeftToRight => None,
@@ -160,6 +183,7 @@ impl Writer {
         }
         Ok(Self {
             modern: version(root)?,
+            slides: false,
             used,
             styles,
             next: 0,
@@ -171,8 +195,12 @@ impl Writer {
     }
 
     fn style(&mut self, family: &str, properties: &str) -> Result<String> {
+        self.style_with(family, properties, "")
+    }
+
+    fn style_with(&mut self, family: &str, properties: &str, text: &str) -> Result<String> {
         let properties = properties.trim_ascii();
-        if properties.is_empty() {
+        if properties.is_empty() && text.is_empty() {
             return Ok(String::new());
         }
         let master = match &self.master {
@@ -184,7 +212,7 @@ impl Writer {
         if family == "table" {
             self.master = None;
         }
-        let template = style_xml(family, "", &master, properties);
+        let template = style_xml(family, "", &master, properties, text);
         let name = match self.styles.entry(template) {
             Entry::Occupied(existing) => existing.into_mut(),
             Entry::Vacant(slot) => {
@@ -197,12 +225,12 @@ impl Writer {
                 };
                 push(
                     &mut self.additions,
-                    &style_xml(family, &name, &master, properties),
+                    &style_xml(family, &name, &master, properties, text),
                 )?;
                 slot.insert(name)
             }
         };
-        let prefix = if family == "paragraph" {
+        let prefix = if matches!(family, "paragraph" | "text") {
             "text"
         } else {
             "table"
@@ -215,7 +243,7 @@ impl Writer {
         while column < count {
             let width = layout.widths.get(column as usize);
             let mut next = column + 1;
-            while next < count && layout.widths.get(next as usize) == width {
+            while !self.slides && next < count && layout.widths.get(next as usize) == width {
                 next += 1;
             }
             let mut props = format!(r#"style:use-optimal-column-width="{}""#, !layout.fixed);
@@ -230,6 +258,45 @@ impl Writer {
             column = next;
         }
         Ok(())
+    }
+
+    /// A line from `start` in the text of the cell. PowerPoint takes the format of a text from spans
+    /// only, so each states all of it.
+    fn spans(
+        &mut self,
+        line: &str,
+        start: usize,
+        format: &Format,
+        runs: &[TextFormat],
+    ) -> Result<String> {
+        let mut xml = String::new();
+        let mut at = 0;
+        loop {
+            let run = runs.iter().find(|run| run.bytes.end > start + at);
+            let begin = run.map_or(line.len(), |run| run.bytes.start.saturating_sub(start));
+            let (end, format) = match run {
+                Some(run) if begin <= at => {
+                    let mut own = format.clone();
+                    own.overlay(&run.format);
+                    (run.bytes.end - start, own)
+                }
+                _ => (begin, format.clone()),
+            };
+            let end = end.min(line.len());
+            let piece = line.get(at..end).ok_or(Error::Unrepresentable)?;
+            let value = text::content(piece, false)?;
+            let attributes = cell_text(&format, self.slides)?;
+            if attributes.is_empty() {
+                xml.push_str(&value);
+            } else {
+                let style = self.style_with("text", "", &attributes)?;
+                xml.push_str(&format!("<text:span{style}>{value}</text:span>"));
+            }
+            at = end;
+            if at >= line.len() {
+                return Ok(xml);
+            }
+        }
     }
 
     fn cell(
@@ -248,7 +315,8 @@ impl Writer {
             charge(&mut self.budget, size_of::<CellLayout>(), 1)?;
         }
         let attrs = cell_properties(format, self.modern)?;
-        let mut style = self.style("table-cell", &attrs)?;
+        let text = cell_text(&format.format, self.slides)?;
+        let mut style = self.style_with("table-cell", &attrs, &text)?;
         for (span, key) in [(cell.row_span, ROW_SPAN), (cell.column_span, COL_SPAN)] {
             if span > 1 {
                 style.push_str(&format!(r#" table:{key}="{span}""#));
@@ -262,6 +330,7 @@ impl Writer {
             return push(xml, &cell);
         }
         if cell.text.is_empty()
+            && text.is_empty()
             && format.nested.is_empty()
             && format.horizontal.is_none()
             && format.line.is_none()
@@ -294,16 +363,30 @@ impl Writer {
         };
         let mut nested = format.nested.iter().peekable();
         let mut count = 0;
+        let runs = format.runs.as_deref().map(|runs| runs.moved(&cell.text));
+        if runs
+            .as_ref()
+            .is_some_and(|runs| !self.slides || runs.design != BoxDesign::default())
+        {
+            return Err(Error::Unrepresentable);
+        }
+        let runs = runs.as_ref().map_or(&[][..], |runs| &runs.formats);
+        let mut start = 0;
         for line in cell.text.split('\n') {
             while nested.peek().is_some_and(|(at, _)| *at == count) {
                 let (_, child) = nested.next().ok_or(Error::Unrepresentable)?;
                 self.table(child, None, xml, depth - 1)?;
             }
-            if !cell.text.is_empty() || !paragraph.is_empty() || nested.peek().is_some() {
-                let value = text::content(line, false)?;
+            if !cell.text.is_empty()
+                || !text.is_empty()
+                || !paragraph.is_empty()
+                || nested.peek().is_some()
+            {
+                let value = self.spans(line, start, &format.format, runs)?;
                 push(xml, &format!("<text:p{paragraph}>{value}</text:p>"))?;
             }
             count += 1;
+            start += line.len() + 1;
         }
         for (at, child) in nested {
             if *at != count {
@@ -409,7 +492,8 @@ impl Writer {
                 }
                 if cell.is_none() && format.is_none() {
                     let mut next = col + 1;
-                    while next < table.columns()
+                    while !self.slides
+                        && next < table.columns()
                         && occupied[next as usize] <= row
                         && table.cell(row, next).is_none()
                         && !layout.cells.contains_key(&(row, next))

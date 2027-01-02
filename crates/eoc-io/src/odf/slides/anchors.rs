@@ -18,13 +18,28 @@ pub(in crate::odf) struct References {
     next: u32,
 }
 
-fn id<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>> {
-    let xml = node.attribute((XML, "id"));
-    let drawing = node.attribute((DRAW, "id"));
-    if xml.zip(drawing).is_some_and(|(x, y)| x != y) {
+/// The attributes that name an object or paragraph. PowerPoint writes and reads the older ones.
+const NAMES: [&str; 3] = [XML, DRAW, TEXT];
+
+pub(in crate::odf) fn names(node: Node<'_, '_>, namespace: &str) -> bool {
+    match namespace {
+        XML => true,
+        DRAW => !node.has_tag_name((DRAW, "glue-point")),
+        TEXT => node.has_tag_name((TEXT, "p")) || node.has_tag_name((TEXT, "h")),
+        _ => false,
+    }
+}
+
+pub(in crate::odf) fn id<'a>(node: Node<'a, '_>) -> Result<Option<&'a str>> {
+    let mut found = NAMES
+        .into_iter()
+        .filter(|ns| names(node, ns))
+        .filter_map(|ns| node.attribute((ns, "id")));
+    let first = found.next();
+    if found.any(|other| Some(other) != first) {
         return Err(Error::Unrepresentable);
     }
-    Ok(xml.or(drawing))
+    Ok(first)
 }
 
 impl References {
@@ -35,9 +50,7 @@ impl References {
         let mut idrefs = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for node in body.document().descendants().filter(Node::is_element) {
-            if !node.has_tag_name((DRAW, "glue-point"))
-                && let Some(value) = id(node)?
-            {
+            if let Some(value) = id(node)? {
                 if value.is_empty() || !ids.insert(value) {
                     return Err(Error::Unrepresentable);
                 }

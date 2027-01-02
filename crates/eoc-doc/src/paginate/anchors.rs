@@ -1,19 +1,29 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc_model::{
-    Alignment, EMU_PER_PT, Model, Object, ObjectId, ParagraphFlow, ParagraphFormat, PictureLayout,
-    Shape, SlideRect, VerticalOrigin, WrapMode,
+    Alignment, EMU_PER_PT, EMU_PER_TWIP, EquationAlignment, Model, Object, ObjectId, ParagraphFlow,
+    ParagraphFormat, PictureLayout, Shape, SlideRect, VerticalOrigin, WrapMode,
 };
 use eoc_text::LineBox;
 
+use super::flow::Formula;
 use super::{
     Pager, PaginationError, PrintedImage, Result,
-    runs::{Content, Measured},
+    runs::{Content, Measured, Parts},
 };
 use crate::wrap::place_frame;
 use crate::{PlacedPicture, WrapContext};
+
+pub(super) fn side(alignment: EquationAlignment) -> Alignment {
+    match alignment {
+        EquationAlignment::Left => Alignment::Start,
+        EquationAlignment::Right => Alignment::End,
+        EquationAlignment::Center | EquationAlignment::Group => Alignment::Center,
+    }
+}
 
 /// The frame and wrapping of an object that stands in the text.
 pub(super) fn framed(model: &Model, id: ObjectId) -> Result<(SlideRect, Cow<'_, PictureLayout>)> {
@@ -28,6 +38,9 @@ pub(super) fn framed(model: &Model, id: ObjectId) -> Result<(SlideRect, Cow<'_, 
         _ => Err(PaginationError::InvalidGeometry),
     }
 }
+
+/// A distance, which belongs to it, and what the line needs.
+type EquationLine = (Formula, i64, eoc_text::LineMetrics);
 
 pub(super) struct Anchors {
     display: Vec<(usize, ObjectId)>,
@@ -198,13 +211,14 @@ impl Pager<'_> {
         Ok(eoc_text::InlineBox {
             byte,
             advance: extent(w, dx, left + right)?,
+            gap: 0,
             ascent: extent(h, dy, top)?,
             descent: bottom,
         })
     }
 
-    /// Word 16 centres equations without text beside them between the indents of their paragraph,
-    /// whatever its alignment and the indent of its first line are.
+    /// Word 16 sets equations without text beside them between the indents of their paragraph,
+    /// whatever its alignment and the indent of its first line are. Mostly they are centred.
     pub(super) fn center_equations(
         &self,
         objects: Option<&Vec<(usize, ObjectId)>>,
@@ -218,9 +232,19 @@ impl Pager<'_> {
                 return Ok(());
             }
         }
-        if objects.is_some_and(|objects| !objects.is_empty()) {
-            format.alignment = Some(Alignment::Center);
+        // The last one decides for all in the same line.
+        if let Some(&(_, id)) = objects.and_then(|objects| objects.last()) {
+            format.alignment = Some(side(self.model.equation_alignment(id)?));
             flow.first_line = Some(0);
+            // Left stays left in a paragraph from right to left.
+            flow.bidi = None;
+            let margins = self.model.word_settings().equation_margins;
+            for (indent, margin) in [&mut flow.start, &mut flow.end].into_iter().zip(margins) {
+                let margin = i32::try_from(margin).map_err(|_| PaginationError::ResourceLimit)?;
+                if margin > 0 {
+                    *indent = Some(indent.unwrap_or(0).saturating_add(margin));
+                }
+            }
         }
         Ok(())
     }
@@ -251,6 +275,73 @@ impl Pager<'_> {
         style
     }
 
+    /// The lines of an equation without text that is too wide for its column, with their places in it
+    /// and the room that they need.
+    pub(super) fn equation_lines(
+        &mut self,
+        id: ObjectId,
+        width: i64,
+    ) -> Result<Option<Vec<EquationLine>>> {
+        let Object::Equation(equation) = self.model.object(id)? else {
+            return Ok(None);
+        };
+        if !self.model.has_word_settings() || !self.model.equation_stands_alone(id)? {
+            return Ok(None);
+        }
+        let ((layout, color), (_, text), _) = self.math(id, equation)?;
+        if width <= 0 || layout.width_emu() <= width {
+            return Ok(None);
+        }
+        let indent = self.model.word_settings().equation_indent.unwrap_or(1440);
+        let indent = i64::from(indent) * EMU_PER_TWIP;
+        let indent = if indent < width { indent } else { 0 };
+        let lines = layout.divided(width, width - indent, indent);
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        let others = lines[1..].iter().map(|line| indent + line.width_emu());
+        let widest = others.chain([lines[0].width_emu()]).max().unwrap_or(0);
+        let alignment = self.model.equation_alignment(id)?;
+        let group = match alignment {
+            EquationAlignment::Group => (width - widest).max(0) / 2,
+            _ => 0,
+        };
+        let lines = lines.into_iter().enumerate().map(|(index, line)| {
+            let spare = (width - line.width_emu()).max(0);
+            let offset = match alignment {
+                _ if index > 0 => group + indent,
+                EquationAlignment::Left | EquationAlignment::Group => group,
+                EquationAlignment::Right => spare,
+                EquationAlignment::Center => spare / 2,
+            };
+            let metrics = self.around(&line, text);
+            ((Arc::new(line), color), offset, metrics)
+        });
+        Ok(Some(lines.collect()))
+    }
+
+    /// An equation beside text and its parts, between which a line may end, each with the room behind
+    /// it and what the line needs.
+    fn equation_parts(&mut self, id: ObjectId) -> Result<Option<(Formula, Vec<EquationLine>)>> {
+        let Object::Equation(equation) = self.model.object(id)? else {
+            return Ok(None);
+        };
+        if !self.model.has_word_settings() || self.model.equation_stands_alone(id)? {
+            return Ok(None);
+        }
+        let (whole, (_, text), _) = self.math(id, equation)?;
+        let parts = whole.0.segments();
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        let parts = parts.into_iter().map(|(part, gap)| {
+            let metrics = self.around(&part, text);
+            ((Arc::new(part), whole.1), gap, metrics)
+        });
+        let parts = parts.collect();
+        Ok(Some((whole, parts)))
+    }
+
     /// The room in a line for an object that stands in the text.
     fn inline_box(&mut self, id: ObjectId, byte: usize) -> Result<eoc_text::InlineBox> {
         if let Object::Equation(equation) = self.model.object(id)? {
@@ -260,6 +351,7 @@ impl Pager<'_> {
             return Ok(eoc_text::InlineBox {
                 byte,
                 advance: formula.0.width_emu(),
+                gap: 0,
                 ascent: if word { line.ascent } else { baseline },
                 descent: if word {
                     line.descent
@@ -276,11 +368,12 @@ impl Pager<'_> {
         &mut self,
         content: &mut Content,
         ids: &[(usize, ObjectId)],
+        width: Option<i64>,
     ) -> Result<()> {
         let anchors = Anchors::new(content, ids);
         let mut text = String::new();
         let mut marks = Vec::with_capacity(ids.len());
-        let mut inline = Vec::with_capacity(ids.len());
+        let mut inline: Vec<(ObjectId, eoc_text::InlineBox)> = Vec::with_capacity(ids.len());
         let mut previous = 0;
         for (index, (at, id)) in anchors.display.into_iter().enumerate() {
             self.charge(size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>())?;
@@ -291,6 +384,80 @@ impl Pager<'_> {
                     .ok_or(PaginationError::InvalidGeometry)?,
             );
             let byte = text.len();
+            if let Some(width) = width
+                && let Some(lines) = self.equation_lines(id, width)?
+            {
+                let mut parts = Vec::with_capacity(lines.len());
+                for (formula, offset, metrics) in lines {
+                    // As wide as the column, so that no line takes two of them.
+                    let item = eoc_text::InlineBox {
+                        byte: text.len(),
+                        advance: width,
+                        gap: 0,
+                        ascent: metrics.ascent,
+                        descent: metrics.descent,
+                    };
+                    self.charge(
+                        size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>(),
+                    )?;
+                    text.push('\u{fffc}');
+                    inline.push((id, item));
+                    parts.push((offset, formula));
+                }
+                let whole = None;
+                content.parts.insert(id, Parts { whole, each: parts });
+                marks.push(super::notes::Anchor {
+                    index,
+                    at,
+                    display: byte..text.len(),
+                    family: None,
+                });
+                previous = at;
+                continue;
+            }
+            if index > 0
+                && previous == at
+                && self.model.has_word_settings()
+                && let Some((left, item)) = inline.last_mut()
+                && let Object::Equation(own) = self.model.object(*left)?
+                && let Object::Equation(next) = self.model.object(id)?
+            {
+                let (formula, ..) = self.math(*left, own)?;
+                let gap = formula.0.room_before(own, next);
+                item.advance = item
+                    .advance
+                    .checked_add(gap)
+                    .ok_or(PaginationError::InvalidGeometry)?;
+                item.gap += gap;
+            }
+            if let Some((whole, parts)) = self.equation_parts(id)? {
+                let mut each = Vec::with_capacity(parts.len());
+                for (formula, gap, metrics) in parts {
+                    let item = eoc_text::InlineBox {
+                        byte: text.len(),
+                        advance: formula.0.width_emu() + gap,
+                        gap,
+                        ascent: metrics.ascent,
+                        descent: metrics.descent,
+                    };
+                    self.charge(
+                        size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>(),
+                    )?;
+                    text.push('\u{fffc}');
+                    inline.push((id, item));
+                    each.push((0, formula));
+                }
+                let whole = Some(whole);
+                content.parts.insert(id, Parts { whole, each });
+                marks.push(super::notes::Anchor {
+                    index,
+                    at,
+                    display: byte..text.len(),
+                    family: None,
+                });
+                previous = at;
+                continue;
+            }
             let metrics = self.inline_box(id, byte)?;
             text.push('\u{fffc}');
             inline.push((id, metrics));

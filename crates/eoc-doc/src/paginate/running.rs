@@ -210,11 +210,11 @@ impl Pager<'_> {
 
     /// Lays a header out on the last page and returns where it ends, the spacing after it included.
     fn lay_story(&mut self, key: Key, x: &Range<u32>, y: i64, fields: Fields) -> Result<i64> {
-        let blocks = self.story_blocks(key).to_vec();
         let context = match self.running.contexts.get(&key) {
             Some(context) => Arc::clone(context),
             None => {
-                let context = Arc::new(Body::of_story(self.model, &blocks)?);
+                let blocks = self.story_blocks(key);
+                let context = Arc::new(Body::of_story(self.model, blocks)?);
                 self.running.contexts.insert(key, Arc::clone(&context));
                 context
             }
@@ -234,7 +234,7 @@ impl Pager<'_> {
         self.y = y;
         let outer = self.running.fields.replace(fields);
         let mut result = Ok(());
-        for &id in &blocks {
+        for &id in &context.ids {
             result = self.object(id, &context);
             if result.is_err() {
                 break;

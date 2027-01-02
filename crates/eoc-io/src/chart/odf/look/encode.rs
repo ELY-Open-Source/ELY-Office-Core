@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    AxisLook, BarShape, Blanks, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartMarker,
-    ChartNumberFormat, ChartShape, ChartText, ColorChange, ColorSource, Crossing, DataLabels,
-    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LineDash, MarkerSymbol, ObjectId,
-    PointLook, Series, Stacking, TickLabels, TickMark, TitleLook, Trendline,
+    AxisLook, BarShape, Blanks, Chart, ChartColor, ChartDetail, ChartFill, ChartKind, ChartLine,
+    ChartLoss, ChartMarker, ChartNumberFormat, ChartShape, ChartText, ColorChange, ColorSource,
+    Crossing, DataLabels, ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LineDash,
+    MarkerSymbol, ObjectId, PointLook, Series, Stacking, TickLabels, TickMark, TitleLook,
+    Trendline,
 };
 
 use super::{
@@ -12,16 +13,56 @@ use super::{
     stacking,
 };
 use crate::chart::odf::write::{error_key, logical};
-use crate::chart::odf::{Plot, kept_view};
+use crate::chart::odf::{Plot, kept_view, lost};
 use crate::chart::reference;
 use crate::odf::paragraph;
 use crate::xml::escape;
-use crate::{Error, OdfVersion, Result};
+use crate::{Error, OdfVersion};
+
+/// Why a chart has no form in ODF.
+#[derive(Debug)]
+pub(in crate::chart::odf) enum Stop {
+    Lost(ChartLoss),
+    Failed(Error),
+}
+
+type Result<T> = std::result::Result<T, Stop>;
+
+impl From<Error> for Stop {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<ChartDetail> for Stop {
+    fn from(detail: ChartDetail) -> Self {
+        Self::Lost(detail.into())
+    }
+}
+
+impl Stop {
+    fn in_series(self, place: usize) -> Self {
+        match self {
+            Self::Lost(loss) => Self::Lost(ChartLoss {
+                series: Some(place as u32),
+                ..loss
+            }),
+            failed => failed,
+        }
+    }
+
+    pub fn on(self, object: ObjectId) -> Error {
+        match self {
+            Self::Lost(loss) => lost(object, loss),
+            Self::Failed(error) => error,
+        }
+    }
+}
 
 /// The standard has no words for a setting.
-fn refuse(condition: bool) -> Result<()> {
+fn refuse(condition: bool, detail: ChartDetail) -> Result<()> {
     if condition {
-        Err(Error::Unrepresentable)
+        Err(detail.into())
     } else {
         Ok(())
     }
@@ -37,7 +78,7 @@ fn chart(look: &mut Look, name: &'static str, value: impl ToString) {
 
 fn ink(look: &mut Look, names: [&'static str; 2], color: &ChartColor) -> Result<()> {
     let ColorSource::Rgb([r, g, b]) = color.source else {
-        return Err(Error::Unrepresentable);
+        return Err(ChartDetail::Color.into());
     };
     put(
         look,
@@ -56,7 +97,7 @@ fn ink(look: &mut Look, names: [&'static str; 2], color: &ChartColor) -> Result<
             );
             Ok(())
         }
-        _ => Err(Error::Unrepresentable),
+        _ => Err(ChartDetail::Color.into()),
     }
 }
 
@@ -75,13 +116,13 @@ fn line(look: &mut Look, line: Option<&ChartLine>) -> Result<()> {
             put(look, Kind::Graphic, "stroke", "solid");
             ink(look, ["stroke-color", "stroke-opacity"], color)?;
         }
-        Some(ChartFill::Linear { .. }) => return Err(Error::Unrepresentable),
+        Some(ChartFill::Linear { .. }) => return Err(ChartDetail::Gradient.into()),
     }
     match line.dash {
         None => {}
         // Only a line that already has a pattern can keep it.
         Some(LineDash::Dash) => put(look, Kind::Graphic, "stroke", "dash"),
-        Some(_) => return Err(Error::Unrepresentable),
+        Some(_) => return Err(ChartDetail::Dash.into()),
     }
     Ok(())
 }
@@ -94,7 +135,7 @@ fn shape(look: &mut Look, shape: &ChartShape) -> Result<()> {
             put(look, Kind::Graphic, "fill", "solid");
             ink(look, ["fill-color", "opacity"], color)?;
         }
-        Some(ChartFill::Linear { .. }) => return Err(Error::Unrepresentable),
+        Some(ChartFill::Linear { .. }) => return Err(ChartDetail::Gradient.into()),
     }
     line(look, shape.line.as_ref())
 }
@@ -127,14 +168,17 @@ fn text(look: &mut Look, text: &ChartText) -> Result<()> {
         })) if changes.is_empty() => {
             put(look, Kind::Text, "color", format!("#{r:02x}{g:02x}{b:02x}"));
         }
-        Some(_) => return Err(Error::Unrepresentable),
+        Some(_) => return Err(ChartDetail::TextColor.into()),
     }
     for (name, face) in [
         ("font-family", &text.latin),
         ("font-family-asian", &text.east_asian),
     ] {
         if let Some(face) = face {
-            refuse(face.starts_with('+') || face.contains(['\'', '"', ',']))?;
+            refuse(
+                face.starts_with('+') || face.contains(['\'', '"', ',']),
+                ChartDetail::Font,
+            )?;
             put(look, Kind::Text, name, face.clone());
         }
     }
@@ -145,7 +189,8 @@ fn text(look: &mut Look, text: &ChartText) -> Result<()> {
 }
 
 fn title(source: &TitleLook) -> Result<Look> {
-    refuse(source.overlay || source.automatic)?;
+    refuse(source.overlay, ChartDetail::TitleOverlay)?;
+    refuse(source.automatic, ChartDetail::AutomaticTitle)?;
     let mut look = Look::new();
     shape(&mut look, &source.shape)?;
     text(&mut look, &source.text)?;
@@ -160,14 +205,21 @@ fn number_format(look: &mut Look, name: &'static str, format: Option<&ChartNumbe
 }
 
 fn marker(look: &mut Look, marker: &ChartMarker) -> Result<()> {
-    refuse(marker.shape != ChartShape::default())?;
+    refuse(
+        marker.shape != ChartShape::default(),
+        ChartDetail::MarkerColors,
+    )?;
     match marker.symbol {
         None => {}
         Some(MarkerSymbol::None) => chart(look, "symbol-type", "none"),
         Some(symbol) => {
             let known = SYMBOLS.iter().find(|(known, _)| *known == symbol);
             chart(look, "symbol-type", "named-symbol");
-            chart(look, "symbol-name", known.ok_or(Error::Unrepresentable)?.1);
+            chart(
+                look,
+                "symbol-name",
+                known.ok_or(ChartDetail::MarkerSymbol)?.1,
+            );
         }
     }
     if let Some(size) = marker.size {
@@ -192,7 +244,7 @@ fn labels(
     chart(look, "data-label-number", number);
     chart(look, "data-label-text", shown.category);
     if version == OdfVersion::V1_2 {
-        refuse(shown.series)?;
+        refuse(shown.series, ChartDetail::SeriesInLabels)?;
     } else {
         chart(look, "data-label-series", shown.series);
     }
@@ -204,7 +256,7 @@ fn labels(
         chart(
             look,
             "label-position",
-            known.ok_or(Error::Unrepresentable)?.1,
+            known.ok_or(ChartDetail::LabelPosition)?.1,
         );
     }
     if let Some(separator) = &source.separator {
@@ -217,14 +269,17 @@ fn labels(
 fn axis(source: &AxisLook, secondary: bool) -> Result<Look> {
     let mut look = Look::new();
     let scale = &source.scale;
-    refuse(
-        scale.dates.is_some()
-            || scale.unit.is_some()
-            || scale.log_base.is_some_and(|base| base.get() != 10.)
-            || source.between.is_some()
-            || source.label_step.is_some()
-            || source.tick_step.is_some(),
-    )?;
+    let log = scale.log_base.is_some_and(|base| base.get() != 10.);
+    for (stated, detail) in [
+        (scale.dates.is_some(), ChartDetail::DateAxis),
+        (scale.unit.is_some(), ChartDetail::DisplayUnit),
+        (log, ChartDetail::LogBase),
+        (source.between.is_some(), ChartDetail::CrossBetween),
+        (source.label_step.is_some(), ChartDetail::LabelStep),
+        (source.tick_step.is_some(), ChartDetail::TickStep),
+    ] {
+        refuse(stated, detail)?;
+    }
     for (name, value) in [
         ("minimum", scale.minimum),
         ("maximum", scale.maximum),
@@ -235,9 +290,12 @@ fn axis(source: &AxisLook, secondary: bool) -> Result<Look> {
         }
     }
     if let Some(minor) = scale.minor {
-        let major = scale.major.ok_or(Error::Unrepresentable)?;
+        let major = scale.major.ok_or(ChartDetail::MinorStep)?;
         let parts = (major.get() / minor.get()).round();
-        refuse(!(1. ..=1e6).contains(&parts) || major.get() / parts != minor.get())?;
+        refuse(
+            !(1. ..=1e6).contains(&parts) || major.get() / parts != minor.get(),
+            ChartDetail::MinorStep,
+        )?;
         chart(&mut look, "interval-minor-divisor", parts);
     }
     if scale.log_base.is_some() {
@@ -308,7 +366,7 @@ fn trend(kind: Trendline, series: &Series, version: OdfVersion) -> Result<Look> 
     };
     chart(&mut look, "regression-type", name);
     if let Some(name) = &series.look.trend_name {
-        refuse(version == OdfVersion::V1_2)?;
+        refuse(version == OdfVersion::V1_2, ChartDetail::TrendlineName)?;
         chart(&mut look, "regression-name", name);
     }
     line(&mut look, series.look.trend_line.as_ref())?;
@@ -317,7 +375,7 @@ fn trend(kind: Trendline, series: &Series, version: OdfVersion) -> Result<Look> 
 
 fn error_bars(source: &ErrorBars, sheets: &[(ObjectId, &str)]) -> Result<Look> {
     // An indicator has no setting for the lines at its ends.
-    refuse(!source.capped)?;
+    refuse(!source.capped, ChartDetail::OpenErrorBars)?;
     let mut look = Look::new();
     let category = match &source.amount {
         ErrorAmount::Fixed(value) => {
@@ -330,7 +388,7 @@ fn error_bars(source: &ErrorBars, sheets: &[(ObjectId, &str)]) -> Result<Look> {
             "percentage"
         }
         ErrorAmount::Deviations(count) => {
-            refuse(count.get() != 1.)?;
+            refuse(count.get() != 1., ChartDetail::ErrorBars)?;
             "standard-deviation"
         }
         ErrorAmount::Standard => "standard-error",
@@ -342,7 +400,9 @@ fn error_bars(source: &ErrorBars, sheets: &[(ObjectId, &str)]) -> Result<Look> {
                     Some(ErrorSource::Cells(range)) => {
                         chart(&mut look, name, reference(*range, sheets, true)?);
                     }
-                    Some(ErrorSource::List(_)) => return Err(Error::Unrepresentable),
+                    Some(ErrorSource::List(_) | ErrorSource::Lost) => {
+                        return Err(ChartDetail::ErrorBars.into());
+                    }
                 }
             }
             "cell-range"
@@ -367,7 +427,7 @@ fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
     let mut look = Look::new();
     let settings = &source.look;
     chart(&mut look, "vertical", plot.horizontal);
-    match stacking(source).ok_or(Error::Unrepresentable)? {
+    match stacking(source).ok_or(ChartDetail::MixedStacking)? {
         Stacking::None => {}
         Stacking::Stacked => chart(&mut look, "stacked", true),
         Stacking::Percent => chart(&mut look, "percentage", true),
@@ -400,7 +460,7 @@ fn plot_area(source: &Chart, plot: &Plot) -> Result<Look> {
         chart(&mut look, "lines", true);
     }
     if let Some(view) = settings.view {
-        refuse(Some(view) != kept_view(source))?;
+        refuse(Some(view) != kept_view(source), ChartDetail::View)?;
         chart(&mut look, "three-dimensional", true);
         chart(&mut look, "deep", view.rows);
         chart(&mut look, "right-angled-axes", disc.is_none());
@@ -440,15 +500,18 @@ pub(in crate::chart::odf) fn styles(
     sheets: &[(ObjectId, &str)],
 ) -> Result<BTreeMap<String, Look>> {
     let settings = &source.look;
-    refuse(
-        settings.rounded
-            || settings.style.is_some()
-            || settings.dates_1904
-            || settings.vary_colors.is_some()
-            || settings.legend.overlay
-            || !settings.legend.hidden.is_empty()
-            || settings.table.is_some(),
-    )?;
+    let legend = &settings.legend;
+    for (stated, detail) in [
+        (settings.rounded, ChartDetail::RoundedCorners),
+        (settings.style.is_some(), ChartDetail::Style),
+        (settings.dates_1904, ChartDetail::DateSystem),
+        (settings.vary_colors.is_some(), ChartDetail::VaryColors),
+        (legend.overlay, ChartDetail::LegendOverlay),
+        (!legend.hidden.is_empty(), ChartDetail::LegendEntries),
+        (settings.table.is_some(), ChartDetail::DataTable),
+    ] {
+        refuse(stated, detail)?;
+    }
     let mut all = BTreeMap::new();
     let mut extra = |name: String, look: Look| {
         if !look.is_empty() {
@@ -512,48 +575,61 @@ pub(in crate::chart::odf) fn styles(
         }
     }
     all.insert("P".into(), plot_area(source, plot)?);
-    for (index, series) in source.series.iter().enumerate() {
-        let settings = &series.look;
-        refuse(settings.invert_negative || settings.color_index.is_some())?;
-        let mut look = Look::new();
-        shape(&mut look, &settings.shape)?;
-        marker(&mut look, &settings.marker)?;
-        labels(&mut look, series.labels, &settings.labels, version)?;
-        if settings.smooth {
-            chart(&mut look, "interpolation", "cubic-spline");
-        }
-        if let Some(distance) = settings.explosion {
-            chart(&mut look, "pie-offset", distance);
-        }
-        if let Some(body) = settings.solid {
-            let name = match body {
-                BarShape::Box => "cuboid",
-                BarShape::Cylinder => "cylinder",
-                BarShape::Cone => "cone",
-                BarShape::Pyramid => "pyramid",
-                BarShape::ConeToMax | BarShape::PyramidToMax => {
-                    return Err(Error::Unrepresentable);
-                }
-            };
-            chart(&mut look, "solid-type", name);
-        }
-        all.insert(format!("S{index}"), look);
-        for bars in &settings.errors {
-            all.insert(error_key(index, bars.across), error_bars(bars, sheets)?);
-        }
-        let mut area = Look::new();
-        shape(&mut area, &settings.labels.shape)?;
-        if !area.is_empty() {
-            all.insert(format!("DS{index}"), area);
-        }
-        if let Some(kind) = series.trendline {
-            all.insert(format!("R{index}"), trend(kind, series, version)?);
-        }
-        for (at, source) in &settings.points {
-            point(&mut all, format!("S{index}P{at}"), source, version)?;
-        }
+    for (place, series) in source.series.iter().enumerate() {
+        series_styles(&mut all, place, series, version, sheets)
+            .map_err(|stop| stop.in_series(place))?;
     }
     Ok(all)
+}
+
+fn series_styles(
+    all: &mut BTreeMap<String, Look>,
+    index: usize,
+    series: &Series,
+    version: OdfVersion,
+    sheets: &[(ObjectId, &str)],
+) -> Result<()> {
+    let settings = &series.look;
+    refuse(settings.invert_negative, ChartDetail::InvertNegative)?;
+    refuse(settings.color_index.is_some(), ChartDetail::Color)?;
+    let mut look = Look::new();
+    shape(&mut look, &settings.shape)?;
+    marker(&mut look, &settings.marker)?;
+    labels(&mut look, series.labels, &settings.labels, version)?;
+    if settings.smooth {
+        chart(&mut look, "interpolation", "cubic-spline");
+    }
+    if let Some(distance) = settings.explosion {
+        chart(&mut look, "pie-offset", distance);
+    }
+    if let Some(body) = settings.solid {
+        let name = match body {
+            BarShape::Box => "cuboid",
+            BarShape::Cylinder => "cylinder",
+            BarShape::Cone => "cone",
+            BarShape::Pyramid => "pyramid",
+            BarShape::ConeToMax | BarShape::PyramidToMax => {
+                return Err(ChartDetail::BodyToMaximum.into());
+            }
+        };
+        chart(&mut look, "solid-type", name);
+    }
+    all.insert(format!("S{index}"), look);
+    for bars in &settings.errors {
+        all.insert(error_key(index, bars.across), error_bars(bars, sheets)?);
+    }
+    let mut area = Look::new();
+    shape(&mut area, &settings.labels.shape)?;
+    if !area.is_empty() {
+        all.insert(format!("DS{index}"), area);
+    }
+    if let Some(kind) = series.trendline {
+        all.insert(format!("R{index}"), trend(kind, series, version)?);
+    }
+    for (at, source) in &settings.points {
+        point(all, format!("S{index}P{at}"), source, version)?;
+    }
+    Ok(())
 }
 
 /// The property elements of one style, after the attributes and children that `raw` keeps.
@@ -561,7 +637,7 @@ pub(in crate::chart::odf) fn styles(
 pub(in crate::chart::odf) fn properties(
     look: &Look,
     raw: &[(String, String); 3],
-) -> Result<String> {
+) -> crate::Result<String> {
     let mut xml = String::new();
     for ((kind, tag), (attrs, children)) in PROPERTIES.into_iter().zip(raw) {
         let mut attrs = attrs.clone();

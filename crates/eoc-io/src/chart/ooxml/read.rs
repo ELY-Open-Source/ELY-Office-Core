@@ -122,6 +122,7 @@ fn read_root(
         remaining: 4_194_304,
         scope,
         pivot: pivot.is_some(),
+        embedded: link.is_some(),
     };
     let (series, [primary, secondary]) =
         reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
@@ -243,6 +244,8 @@ struct Reader<'a, 'n> {
     scope: Scope<'n>,
     /// The series belong to a pivot table, whose stored points are shown.
     pivot: bool,
+    /// The chart brings its cells along in a workbook of its own.
+    embedded: bool,
 }
 
 fn legend(

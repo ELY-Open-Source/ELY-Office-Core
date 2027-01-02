@@ -52,7 +52,7 @@ fn colored(state: &Snapshot, table: ObjectId, rows: usize) -> String {
                 column: 0,
             };
             let style = evaluator.style(at).unwrap();
-            if style.fill_rgb == Some(GREEN) {
+            if style.fill_rgb() == Some(GREEN) {
                 '1'
             } else {
                 '0'
@@ -92,7 +92,7 @@ fn color_scales_give_every_value_the_color_of_excel() -> Result<()> {
             column,
         };
         *row += 1;
-        let [r, g, b] = evaluator.style(at).unwrap().fill_rgb.unwrap();
+        let [r, g, b] = evaluator.style(at).unwrap().fill_rgb().unwrap();
         assert_eq!(format!("{r:02X}{g:02X}{b:02X}"), fields[3], "{answer}");
     }
     assert_eq!(rows, [300; 8]);

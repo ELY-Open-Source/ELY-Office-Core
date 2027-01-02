@@ -13,11 +13,11 @@ use super::{
 };
 use crate::ListLabel;
 use crate::paginate::{
-    anchors::{Anchors, framed},
+    anchors::{Anchors, framed, side},
     body::Body,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, natural, set_height, sizes},
+    spacing::{Previous, height, natural, reserve_marks, set_height, sizes},
 };
 
 pub(super) enum Block<'a> {
@@ -71,6 +71,7 @@ impl<'m> Pager<'m> {
     fn lone_object(&mut self, id: ObjectId, object: &Object, cell: &CellLayout) -> Result<Text> {
         let mut unfinished = Vec::new();
         let boxed = |advance, ascent, descent| eoc_text::InlineBox {
+            gap: 0,
             byte: 0,
             advance,
             ascent,
@@ -114,19 +115,23 @@ impl<'m> Pager<'m> {
         } else {
             content.text = "".into();
         }
+        let [start, end] = match object {
+            Object::Equation(_) => self.model.word_settings().equation_margins.map(emu),
+            _ => [0; 2],
+        };
         Ok(Text {
             content,
             flow: ParagraphFlow::default(),
             label: None,
             unfinished,
             align: match object {
-                Object::Equation(_) => Alignment::Center,
+                Object::Equation(_) => side(self.model.equation_alignment(id)?),
                 _ => cell.horizontal.unwrap_or(Alignment::Start),
             },
             style: None,
-            start: 0,
+            start,
             first: 0,
-            end: 0,
+            end,
         })
     }
 
@@ -153,7 +158,7 @@ impl<'m> Pager<'m> {
         self.show_fields(&mut content)?;
         self.charge(content.text.len())?;
         if let Some(pictures) = context.inline.get(&id) {
-            self.prepare_inline(&mut content, pictures)?;
+            self.prepare_inline(&mut content, pictures, None)?;
         }
         self.prepare_cell_notes(&mut content)?;
         let mut unfinished = Vec::new();
@@ -247,6 +252,7 @@ impl<'m> Pager<'m> {
             };
             for mut measured in shaped {
                 let line = &mut measured.line;
+                reserve_marks(self.model, line, flow.line, grid)?;
                 set_height(
                     line,
                     height(self.model, sizes(line), flow.line, grid, false)?,

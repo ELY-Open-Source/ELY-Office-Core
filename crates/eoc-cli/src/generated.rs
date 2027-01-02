@@ -60,7 +60,7 @@ fn damage(rng: &mut Rng, text: &str) -> Vec<u8> {
 fn action(rng: &mut Rng, id: u64) -> Value {
     let index = rng.below(100);
     let text = rng.text();
-    let mut out = match rng.below(9) {
+    let mut out = match rng.below(12) {
         0 => json!({"op": "replace_text", "target": {"bookmark": text}, "to": rng.text()}),
         1 => json!({"op": "format_text", "target": {"object": index, "bytes": [0, index]},
             "format": {"bold": true, "size_pt": 11.5, "color": "1F4E79"}}),
@@ -71,6 +71,12 @@ fn action(rng: &mut Rng, id: u64) -> Value {
         5 => json!({"op": "set_range", "sheet": text, "range": "A1:B1", "values": [[null, 2.5]]}),
         6 => json!({"op": "move_slide", "slide": index, "to": 0}),
         7 => json!({"op": "save_copy", "file": text}),
+        8 => json!({"op": "sort_rows", "sheet": text, "range": [index, 0, 2, 1],
+            "keys": [{"column": index, "descending": rng.one_in(2)}]}),
+        9 => json!({"op": "insert_comment", "target": {"slide": index, "x_emu": 1, "y_emu": -1},
+            "author": text, "created_unix_ms": index, "text": rng.text()}),
+        10 => json!({"op": "set_transition", "slide": index,
+            "transition": {"effect": {"kind": "morph", "mode": "word"}}}),
         _ => json!({"op": "hide_slide", "slide": index, "hidden": rng.one_in(2)}),
     };
     out["id"] = id.into();

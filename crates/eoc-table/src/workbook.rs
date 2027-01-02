@@ -1,7 +1,8 @@
 use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellValue, CommentId, DefinedName, Document, Model,
-    ModelError, Object, ObjectId, SheetDrawing, SheetPermissions, SheetProtection, SheetVisibility,
-    Snapshot, Table, Transaction, Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
+    ModelError, NewContent, Object, ObjectId, SheetDrawing, SheetPermissions, SheetProtection,
+    SheetVisibility, Snapshot, Table, Transaction, Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    Worksheet,
 };
 
 use crate::formula::{self, Reference, quote_sheet, valid_name, valid_sheet_name};
@@ -120,6 +121,9 @@ pub fn set_visibility(
     id: ObjectId,
     visibility: SheetVisibility,
 ) -> Result<(), ModelError> {
+    if properties(tx.model(), id)?.visibility != visibility {
+        tx.model().admits(NewContent::Visibility(visibility))?;
+    }
     let mut spec = properties(tx.model(), id)?.clone();
     if visibility != SheetVisibility::Visible && !has_other_visible(tx.model(), id) {
         return Err(ModelError::LastSheet);

@@ -250,6 +250,7 @@ impl Task {
             };
             for mut measured in shaped {
                 let line = &mut measured.line;
+                super::super::spacing::reserve_marks(pager.model, line, flow.line, grid)?;
                 let single = super::super::spacing::natural(line.metrics)?;
                 let geometry = height(pager.model, sizes(line), flow.line, grid, false)?;
                 set_height(line, geometry);
