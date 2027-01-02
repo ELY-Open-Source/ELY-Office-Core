@@ -492,3 +492,64 @@ fn first_batch_and_full_open_apply_the_same_default_graphic_crop_and_protection(
     }
     same_objects(full.model(), complete.model())
 }
+
+#[test]
+fn a_word_document_keeps_its_pictures_inside_the_text() -> Result<()> {
+    let data = picture_data(GIF.into())?;
+    let image = || {
+        Object::Drawing(Drawing {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 127_000,
+            height_emu: 127_000,
+            shape: Shape::Picture(Picture {
+                data: data.clone(),
+                crop: Crop::default(),
+                alt_text: String::new(),
+            }),
+        })
+    };
+    let (package, doc) = Package::create(FileFormat::Docx(crate::Conformance::Transitional))?;
+    let blank = doc.snapshot()?;
+    let first = blank.model().order()[0];
+    // Before, inside and after text with entities and spaces, two at one place, and an empty text.
+    let expected = [
+        ("a<&b  中c", vec![0, 2, 3, 3, 10]),
+        ("", vec![0]),
+        ("end", vec![]),
+    ];
+    let filled = doc.edit(blank.version(), |tx| {
+        for (text, places) in &expected {
+            let paragraph = tx.insert(Object::Paragraph((*text).into()))?;
+            for &byte in places {
+                let id = tx.insert(image())?;
+                tx.set_picture_anchor(id, paragraph, byte)?;
+            }
+        }
+        tx.remove(first)?;
+        Ok(())
+    })?;
+    for version in VERSIONS {
+        let plan = package.plan_conversion(&filled, FileFormat::Odt(version))?;
+        let saved = Package::open(&plan.encode_confirmed()?)?.1.snapshot()?;
+        let model = saved.model();
+        let mut found: Vec<(String, Vec<usize>)> = Vec::new();
+        for &id in model.order() {
+            match model.object(id)? {
+                Object::Paragraph(text) => found.push((text.to_string(), Vec::new())),
+                _ => {
+                    let (owner, byte) = model.picture_anchor(id)?.ok_or(Error::InvalidPackage)?;
+                    let (text, places) = found.last_mut().ok_or(Error::InvalidPackage)?;
+                    assert_eq!(
+                        model.object(owner)?,
+                        &Object::Paragraph(text.as_str().into())
+                    );
+                    places.push(byte);
+                }
+            }
+        }
+        let found: Vec<_> = found.iter().map(|(t, p)| (t.as_str(), p.clone())).collect();
+        assert_eq!(found, expected);
+    }
+    Ok(())
+}

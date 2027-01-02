@@ -230,6 +230,7 @@ fn drawings() -> (Model, Vec<eoc::model::ObjectId>) {
                 rgba: [0, 0, 0, 120],
                 offset_emu: [6 * EMU_PER_LOGICAL_PX; 2],
                 blur_emu: 4 * unit,
+                ..Shadow::default()
             });
             let style = DrawingStyle {
                 fill: Some(fill),

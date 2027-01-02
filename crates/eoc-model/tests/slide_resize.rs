@@ -173,6 +173,7 @@ fn fit_and_fill_previews_separate_new_overflow_from_source_overflow_and_commit_o
                 offset_emu: [100_000, 0],
                 blur_emu: 20_000,
                 rgba: [0, 0, 0, 255],
+                ..Shadow::default()
             }),
             ..Default::default()
         },
@@ -950,6 +951,7 @@ fn non_integral_scale_does_not_treat_rounded_extents_as_a_shear() -> Result<()> 
                 offset_emu: [-30, 30],
                 blur_emu: 3000,
                 rgba: [0, 0, 0, 80],
+                ..Shadow::default()
             }),
             ..Default::default()
         },

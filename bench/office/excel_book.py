@@ -16,8 +16,11 @@ ACROSS = {"S": 20, "A": 16}
 HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 
 with (ROOT / "specs/functions.tsv").open(encoding="utf-8", newline="") as _src:
-    PREFIX = {row["function"]: row["namespace"] for row in csv.DictReader(_src, delimiter="\t", quoting=csv.QUOTE_NONE)
-              if row["namespace"] not in ("builtin", "-")}
+    _rows = list(csv.DictReader(_src, delimiter="\t", quoting=csv.QUOTE_NONE))
+PREFIX = {row["function"]: row["namespace"] for row in _rows if row["namespace"] not in ("builtin", "-")}
+# LOG10 alone is a cell, TRUE and FALSE are values, and Excel stores the others here without a prefix.
+PLAIN = ("LOG10", "TRUE", "FALSE", "LET", "LAMBDA", "ISO.CEILING", "NETWORKDAYS.INTL", "WORKDAY.INTL")
+BARE = {row["function"]: "_xleta." + row["function"] for row in _rows if row["function"] not in PLAIN}
 
 
 def column(index):
@@ -32,9 +35,9 @@ def stored(formula):
     """The form a file holds: future functions, LAMBDA parameters and functions passed as values carry prefixes."""
     def outside(text):
         text = re.sub(r"\b([A-Z][A-Z0-9.]*)\(", lambda m: PREFIX.get(m[1], "") + m[0], text)
-        text = re.sub(r"\[(v[xyz])\]", r"_xlop.\1", text)
-        text = re.sub(r"(?<=[,(])(SUM|MAX|ABS|LEN|ATAN2|COUNTA|PERCENTOF|ARRAYTOTEXT)(?=[,)])", r"_xleta.\1", text)
-        return re.sub(r"(?<!\.)\bv[xyz]\b", r"_xlpm.\g<0>", text)
+        text = re.sub(r"\[(v[a-z])\]", r"_xlop.\1", text)
+        text = re.sub(r"(?<![\w.!:$#])([A-Z][A-Z0-9.]*)(?![\w.!:$(])", lambda m: BARE.get(m[1], m[1]), text)
+        return re.sub(r"(?<!\.)\bv[a-z]\b", r"_xlpm.\g<0>", text)
     return "".join(part if part.startswith('"') else outside(part)
                    for part in re.split(r'("(?:[^"]|"")*")', formula[1:]))
 

@@ -111,6 +111,7 @@ pub fn list(page: Page, viewport: Viewport) -> Arc<DisplayList> {
             offset_emu: [6 * PX, 9 * PX],
             blur_emu: 7 * PX as u64,
             rgba: [30, 30, 30, 180],
+            ..Shadow::default()
         }),
         fill: Some(Fill::Solid([240, 140, page.tint, 255])),
         ..plain()
@@ -176,6 +177,7 @@ pub fn slide(moved: i64, viewport: Viewport) -> Arc<DisplayList> {
                 offset_emu: [5 * PX, 8 * PX],
                 blur_emu: 4 * PX as u64,
                 rgba: [0, 0, 0, 160],
+                ..Shadow::default()
             }),
             angle: 20 * 60_000,
             ..DrawingStyle::default()

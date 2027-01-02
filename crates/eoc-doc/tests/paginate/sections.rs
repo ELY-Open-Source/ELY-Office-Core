@@ -45,8 +45,9 @@ fn add(model: &mut Model, text: &str, flow: ParagraphFlow) -> Result<ObjectId> {
 #[test]
 fn parity_sheets_count_physically_but_print_no_running_text_and_restarts_use_the_new_section()
 -> Result<()> {
+    // Pages V and VI: the printed number decides about even headers in Word, not the sheet.
     for (kind, prefix, headers) in [
-        (SectionBreak::OddPage, "A", ["F", "E", "O"]),
+        (SectionBreak::OddPage, "A", ["F", "O", "E"]),
         (SectionBreak::EvenPage, "A\nB", ["F", "O", "E"]),
     ] {
         let mut model = Model::default();
@@ -195,13 +196,27 @@ fn next_column_sections_share_the_sheet_until_the_last_column_and_mirror_the_bin
 #[test]
 fn only_the_final_sheet_rebalances_and_no_column_balance_retains_normal_flow() -> Result<()> {
     let text = "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL\nM";
-    for disabled in [false, true] {
-        let mut model = if disabled {
-            word(&["noColumnBalance"])?
-        } else {
-            word(&[])?
-        };
+    // Word levels the columns only above a continuous section, and mode 15 ignores the exception.
+    for (disabled, mode, next, level) in [
+        (false, 12, Some(SectionBreak::Continuous), true),
+        (true, 12, Some(SectionBreak::Continuous), false),
+        (true, 15, Some(SectionBreak::Continuous), true),
+        (false, 15, Some(SectionBreak::NextPage), false),
+        (false, 15, Some(SectionBreak::NextColumn), false),
+        (false, 12, None, false),
+        (false, 15, None, false),
+    ] {
+        let off: &[&str] = if disabled { &["noColumnBalance"] } else { &[] };
+        let mut model = word(off)?;
+        let mut settings = model.word_settings().clone();
+        settings.compatibility_mode = Some(mode);
+        model.set_word_settings(settings)?;
         let p = paragraph(&mut model, text, columns(4))?;
+        if let Some(start) = next {
+            let mut tail = section(4, 3600);
+            tail.start = start;
+            paragraph(&mut model, "Z", tail)?;
+        }
         properties(
             &mut model,
             p,
@@ -211,15 +226,17 @@ fn only_the_final_sheet_rebalances_and_no_column_balance_retains_normal_flow() -
             },
         )?;
         let output = pages(model)?;
-        assert_eq!(output.len(), 2);
+        // A column filled to its end leaves no room below the columns.
+        assert_eq!(output.len(), if level || next.is_none() { 2 } else { 3 });
         assert_eq!(printed(&output, p), text);
         mapping(&output, p, text);
         for (page, count, left) in [
             (&output[0], 8, 4),
-            (&output[1], 5, if disabled { 4 } else { 3 }),
+            (&output[1], 5, if level { 3 } else { 4 }),
         ] {
-            assert_eq!(page.lines.len(), count);
-            for (i, line) in page.lines.iter().enumerate() {
+            let lines: Vec<_> = page.lines.iter().filter(|line| line.object == p).collect();
+            assert_eq!(lines.len(), count);
+            for (i, line) in lines.into_iter().enumerate() {
                 let column = usize::from(i >= left);
                 assert_eq!(line.x, MARGIN + column as i64 * 1300 * EMU_PER_TWIP);
                 assert_eq!(top(page, i), MARGIN + (i - column * left) as i64 * ROW);
@@ -404,6 +421,75 @@ fn vertical_alignment_distributes_only_the_unused_height_inside_the_page_margins
             };
             assert_eq!(top(page, i), MARGIN + i as i64 * ROW + shift);
         }
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625: the spacing after the last paragraph counts as text, in modes 12 and 15.
+#[test]
+fn vertical_alignment_keeps_the_spacing_after_the_last_paragraph() -> Result<()> {
+    for mode in [
+        PageAlignment::Center,
+        PageAlignment::Bottom,
+        PageAlignment::Justify,
+    ] {
+        let mut paper = section(8, 2400);
+        paper.vertical_alignment = mode;
+        let mut model = word(&[])?;
+        paragraph(&mut model, "A", paper)?;
+        model.insert(Object::Paragraph("B".into()))?;
+        model.insert(Object::Paragraph("C".into()))?;
+        let after = ParagraphFlow {
+            after: Some(200),
+            ..ParagraphFlow::default()
+        };
+        for id in model.order().to_vec() {
+            properties(&mut model, id, after.clone())?;
+        }
+        let output = pages(model)?;
+        let page = &output[0];
+        let step = ROW + 200 * EMU_PER_TWIP;
+        let spare = 8 * i64::from(ROW_TWIPS) * EMU_PER_TWIP - 3 * step;
+        for i in 0..3 {
+            let shift = match mode {
+                PageAlignment::Center => spare / 2,
+                PageAlignment::Justify => spare * i as i64 / 2,
+                _ => spare,
+            };
+            assert_eq!(top(page, i), MARGIN + i as i64 * step + shift);
+        }
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625: footnotes keep the text of their page at the top, only a stretched page stays stretched.
+#[test]
+fn a_page_with_footnotes_is_stretched_but_neither_centered_nor_lowered() -> Result<()> {
+    for (mode, moved) in [
+        (PageAlignment::Center, false),
+        (PageAlignment::Bottom, false),
+        (PageAlignment::Justify, true),
+    ] {
+        let mut paper = section(8, 2400);
+        paper.vertical_alignment = mode;
+        let mut model = word(&[])?;
+        let id = paragraph(&mut model, "A", paper)?;
+        let mut props = model.paragraph_properties(id)?.clone();
+        props.references = vec![TextReference {
+            bytes: 1..1,
+            kind: ReferenceKind::Footnote(eoc_model::Note {
+                citation: None,
+                body: "F".into(),
+                format: Default::default(),
+            }),
+        }];
+        model.set_paragraph_properties(id, props)?;
+        let last = model.insert(Object::Paragraph("B".into()))?;
+        let output = pages(model)?;
+        let lines = &output[0].lines;
+        assert_eq!(top(&output[0], 0), MARGIN);
+        let b = lines.iter().position(|line| line.object == last).unwrap();
+        assert_eq!(top(&output[0], b) > MARGIN + ROW, moved);
     }
     Ok(())
 }

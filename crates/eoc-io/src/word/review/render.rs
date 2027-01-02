@@ -42,20 +42,29 @@ impl Batch {
             (true, false) => "moveTo",
         };
         let data = attributes(mark)?;
-        let mut head = String::new();
-        let mut tail = format!("</w:{tag}>");
-        if mark.moved {
-            if mark.time.is_none() {
-                return Err(Error::Unrepresentable);
-            }
-            let name = self.move_name(mark.id)?;
-            let key = self.ids.allocate()?;
-            head = format!(r#"<w:{tag}RangeStart{ns} w:id="{key}" w:name="{name}"{data}/>"#);
-            tail.push_str(&format!(r#"<w:{tag}RangeEnd{ns} w:id="{key}"/>"#));
-        }
         let id = self.ids.allocate()?;
-        head.push_str(&format!(r#"<w:{tag}{ns} w:id="{id}"{data}>"#));
-        Ok((head, tail))
+        let head = format!(r#"<w:{tag}{ns} w:id="{id}"{data}>"#);
+        Ok((head, format!("</w:{tag}>")))
+    }
+
+    /// The marks around all text of a move at one of its places.
+    pub(super) fn range(
+        &mut self,
+        mark: &ReviewMark,
+        removed: bool,
+        ns: &str,
+    ) -> Result<(String, String)> {
+        if mark.time.is_none() {
+            return Err(Error::Unrepresentable);
+        }
+        let tag = if removed { "moveFrom" } else { "moveTo" };
+        let data = attributes(mark)?;
+        let name = self.move_name(mark.id)?;
+        let key = self.ids.allocate()?;
+        Ok((
+            format!(r#"<w:{tag}RangeStart{ns} w:id="{key}" w:name="{name}"{data}/>"#),
+            format!(r#"<w:{tag}RangeEnd{ns} w:id="{key}"/>"#),
+        ))
     }
 
     /// The mark of a paragraph end that was inserted or removed.
@@ -114,8 +123,8 @@ pub(super) fn declaration(p: Node<'_, '_>, w: &str) -> String {
 struct Edge<'a> {
     /// Bookmark edges and note references with their source position.
     marks: Vec<(usize, &'a str)>,
-    open: Vec<i64>,
-    close: Vec<i64>,
+    open: Vec<Vec<i64>>,
+    close: Vec<Vec<i64>>,
 }
 
 fn retain_marks<'a>(
@@ -184,6 +193,8 @@ struct Writer<'a, 'i, 'b> {
     out: String,
     /// The insertion that is open, with its end tag.
     around: Option<(RevisionId, String)>,
+    /// The move that is open, with the mark of its end.
+    arrived: Option<(RevisionId, String)>,
 }
 
 fn attributes(mark: &ReviewMark) -> Result<String> {
@@ -257,12 +268,23 @@ impl Writer<'_, '_, '_> {
     }
 
     /// Opens the element of an insertion, or leaves the one that is open.
-    fn enter(&mut self, mark: Option<&ReviewMark>) -> Result<()> {
-        if self.around.as_ref().map(|(id, _)| *id) == mark.map(|mark| mark.id) {
+    fn enter(&mut self, part: Option<&ReviewPart>) -> Result<()> {
+        let arrived = part.and_then(ReviewPart::arrived);
+        let moves = self.arrived.as_ref().map(|(id, _)| *id) != arrived.map(|mark| mark.id);
+        let mark = part.and_then(|part| part.inserted.as_ref());
+        if !moves && self.around.as_ref().map(|(id, _)| *id) == mark.map(|mark| mark.id) {
             return Ok(());
         }
-        if let Some((_, tail)) = self.around.take() {
-            self.push(&tail)?;
+        self.step_out()?;
+        if moves {
+            if let Some((_, tail)) = self.arrived.take() {
+                self.push(&tail)?;
+            }
+            if let Some(mark) = arrived {
+                let (head, tail) = self.batch.range(mark, false, &self.ns)?;
+                self.push(&head)?;
+                self.arrived = Some((mark.id, tail));
+            }
         }
         if let Some(mark) = mark {
             let (head, tail) = self.batch.wrap(mark, false, &self.ns)?;
@@ -272,18 +294,25 @@ impl Writer<'_, '_, '_> {
         Ok(())
     }
 
+    fn step_out(&mut self) -> Result<()> {
+        match self.around.take() {
+            Some((_, tail)) => self.push(&tail),
+            None => Ok(()),
+        }
+    }
+
     fn edge(&mut self, edge: Edge<'_>) -> Result<()> {
-        for key in edge.close.into_iter().rev() {
-            self.push(&place::end(&self.ns.clone(), key))?;
+        for keys in edge.close.into_iter().rev() {
+            self.push(&place::end(&self.ns.clone(), &keys))?;
         }
         if !edge.marks.is_empty() {
-            self.enter(None)?;
+            self.step_out()?;
         }
         for (_, xml) in edge.marks {
             self.push(xml)?;
         }
-        for key in edge.open {
-            self.push(&place::start(&self.ns.clone(), key))?;
+        for keys in edge.open {
+            self.push(&place::start(&self.ns.clone(), &keys))?;
         }
         Ok(())
     }
@@ -354,8 +383,11 @@ impl Writer<'_, '_, '_> {
             cuts.entry(mark.bytes.start)
                 .or_default()
                 .open
-                .push(mark.key);
-            cuts.entry(mark.bytes.end).or_default().close.push(mark.key);
+                .push(mark.keys());
+            cuts.entry(mark.bytes.end)
+                .or_default()
+                .close
+                .push(mark.keys());
         }
         let revisions = model.revisions(id)?;
         let mut at = 0;
@@ -365,8 +397,13 @@ impl Writer<'_, '_, '_> {
                     self.edge(edge)?;
                 }
                 if let Some(mark) = &part.removed {
-                    self.enter(part.inserted.as_ref())?;
-                    let (head, tail) = self.batch.wrap(mark, true, &self.ns)?;
+                    self.enter(Some(&part))?;
+                    let (mut head, mut tail) = self.batch.wrap(mark, true, &self.ns)?;
+                    if mark.moved {
+                        let (first, last) = self.batch.range(mark, true, &self.ns)?;
+                        head.insert_str(0, &first);
+                        tail.push_str(&last);
+                    }
                     self.push(&head)?;
                     self.runs(&part)?;
                     self.push(&tail)?;
@@ -379,7 +416,7 @@ impl Writer<'_, '_, '_> {
                 let len = part.text.len().min(next - at);
                 let rest = part.split(len);
                 let front = std::mem::replace(&mut part, rest);
-                self.enter(front.inserted.as_ref())?;
+                self.enter(Some(&front))?;
                 self.runs(&front)?;
                 at += len;
                 if part.text.is_empty() {
@@ -422,6 +459,7 @@ pub(super) fn paragraph(
         budget,
         out: String::new(),
         around: None,
+        arrived: None,
     };
     writer.properties(model.revisions(id)?)?;
     writer.body(model, id, anchors)?;

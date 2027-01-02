@@ -210,6 +210,7 @@ pub(super) fn read(catalog: &Catalog<'_, '_>, name: Option<&str>) -> Result<(Cel
             up: diagonal("diagonal-bl-tr")?,
         },
         alignment: alignment(catalog, name, &unread)?,
+        check_box: false,
     };
     Ok((look, unread.get()))
 }
@@ -229,6 +230,9 @@ fn encode_line(line: Option<BorderLine>) -> Result<String> {
 
 /// Attributes that turn the old look into the new one. Everything else in the style stays.
 pub(super) fn changes(plain: &Face, old: &CellLook, new: &CellLook) -> Result<Vec<Change>> {
+    if new.check_box {
+        return Err(Error::Unrepresentable);
+    }
     let mut out = super::font::changes(&plain.with(&old.font)?, &plain.with(&new.font)?)?;
     if old.fill != new.fill {
         let value = match &new.fill {

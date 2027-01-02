@@ -7,7 +7,7 @@ use eoc::model::{
     ConditionalRule, ConditionalStyle, DocumentId, FilterColumn, FilterCondition, FilterCriterion,
     FilterOperator, Format, ObjectId, Orientation, PivotAxis, PivotFunction, PivotGroup,
     PivotLayout, PivotMeasure, PivotPeriod, PrintArea, PrintOrder, PrintPaper, PrintScale,
-    RuleOperator, RulePrompt, ScaleStop, ScaleValue, SheetPrintSettings, SheetRule,
+    RuleOperator, RulePrompt, ScaleStop, ScaleValue, SheetColor, SheetPrintSettings, SheetRule,
     SheetVisibility, Snapshot, TableTotal, TotalFunction, Transaction, ValidationKind,
     ValidationRule, ValidationSeverity,
 };
@@ -295,7 +295,10 @@ fn rule_cells(session: &mut Session<'_>, id: DocumentId) -> Snapshot {
                 SheetRule::conditional(area(sheet, reference), rule, formulas),
             )?;
         }
-        let stop = |value, rgb| ScaleStop { value, rgb };
+        let stop = |value, rgb| ScaleStop {
+            value,
+            color: SheetColor::Rgb(rgb),
+        };
         for (index, (reference, stops)) in [
             (
                 "E1:E5",

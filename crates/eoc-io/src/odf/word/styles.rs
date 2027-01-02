@@ -1,4 +1,5 @@
 //! ODF 1.4 Part 3 §§3.15.2–3.15.3 and 16.2. A family and a name identify a style.
+pub(in crate::odf) mod fonts;
 mod references;
 mod write;
 
@@ -192,7 +193,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 .transpose()?;
             if let Some(props) = child(node, STYLE, "paragraph-properties")? {
                 name.paragraph.alignment = properties::alignment(props);
-                match flow::read(props) {
+                match flow::read_text(props) {
                     Ok(flow) => name.flow = flow,
                     Err(Error::Unsupported) => {}
                     Err(error) => return Err(error),

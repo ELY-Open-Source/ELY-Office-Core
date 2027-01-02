@@ -53,11 +53,13 @@ pub(in crate::word) fn write(
     if opened.markers.len() != previous.len() && !(previous.is_empty() && opened.empty_tail()) {
         return Err(Error::Unrepresentable);
     }
-    let original: Vec<_> = previous
-        .into_iter()
-        .zip(&opened.markers)
-        .map(|((id, section), &(_, node))| (id, node, section))
-        .collect();
+    let (mut original, mut implied) = (Vec::new(), None);
+    for ((id, section), &(_, node)) in previous.into_iter().zip(&opened.markers) {
+        match node {
+            Some(node) => original.push((id, node, section)),
+            None => implied = Some(section),
+        }
+    }
     let source = source(body, w)?;
     let mut starts = Vec::new();
     let mut next = target.into_iter().peekable();
@@ -70,7 +72,7 @@ pub(in crate::word) fn write(
         return Err(Error::Unrepresentable);
     }
     let mut initial = Section::default();
-    if starts.first().is_some_and(|entry| entry.0 != 0) {
+    if !ids.is_empty() && starts.first().is_none_or(|entry| entry.0 != 0) {
         initial.page.mirror = flags.mirror;
         initial.different_even = flags.even;
         starts.insert(0, (0, ids[0].1, &initial));
@@ -92,14 +94,20 @@ pub(in crate::word) fn write(
             }
         };
         let standing = source.markers.iter().find(|(place, _)| *place == site);
-        let standing = standing.map(|(_, node)| &text[node.range()]);
+        let standing = standing.and_then(|(_, node)| *node);
+        if site == Site::Body && standing.is_none() && implied == Some(section) {
+            continue;
+        }
+        let standing = standing.map(|node| &text[node.range()]);
         let target = (id, section, standing);
-        let value = render(book, out, &mut catalog, parent, &original, target)?;
+        let models = (before, after);
+        let value = render(book, out, &mut catalog, parent, &original, models, target)?;
         budget = budget.checked_sub(value.len()).ok_or(Error::Limit)?;
         output.insert(site, value);
     }
     let mut edits = Edits::default();
     for &(site, node) in &source.markers {
+        let Some(node) = node else { continue };
         let value = output.remove(&site).unwrap_or_default();
         if text[node.range()] != value {
             if node.parent_element() != xml::parent(node) {
@@ -227,7 +235,16 @@ pub(super) struct Patch<'a, 'i> {
     tail: String,
 }
 
-impl Patch<'_, '_> {
+impl<'a, 'i> Patch<'a, 'i> {
+    /// The element of this name that stands in the section itself.
+    fn own(&self, key: &str) -> Result<Option<Node<'a, 'i>>> {
+        let found = one(self.node, self.w, key)?;
+        if found.is_some_and(|node| node.parent_element() != Some(self.node)) {
+            return Err(Error::Unrepresentable);
+        }
+        Ok(found)
+    }
+
     pub(super) fn insert(&mut self, key: &str, child: String) -> Result<()> {
         let at = ORDER
             .iter()
@@ -244,6 +261,22 @@ impl Patch<'_, '_> {
             self.tail.push_str(&child);
         }
         Ok(())
+    }
+
+    fn replace(
+        &mut self,
+        key: &str,
+        source: Option<Node<'_, '_>>,
+        block: Option<String>,
+    ) -> Result<()> {
+        match (source, block) {
+            (Some(node), block) => {
+                self.edits.replace(node.range(), block.unwrap_or_default());
+                Ok(())
+            }
+            (None, Some(block)) => self.insert(key, block),
+            (None, None) => Ok(()),
+        }
     }
 
     fn leaf(&mut self, key: &str, fields: &[(&str, Option<String>)]) -> Result<()> {
@@ -342,6 +375,31 @@ impl Patch<'_, '_> {
                     ("gutter", Some(page.gutter.to_string())),
                 ],
             )?;
+        }
+        let previous = old.and_then(|s| s.borders.as_ref());
+        if previous != section.borders.as_ref() {
+            let source = self.own("pgBorders")?;
+            let block = section
+                .borders
+                .as_ref()
+                .map(|new| crate::word::flow::page_border_block(previous, new, source, self.w));
+            self.replace("pgBorders", source, block)?;
+        }
+        if old.and_then(|s| s.line_numbers) != section.line_numbers {
+            if let Some(new) = section.line_numbers {
+                self.leaf(
+                    "lnNumType",
+                    &[
+                        ("countBy", Some(new.every.to_string())),
+                        ("start", (new.start > 0).then(|| new.start.to_string())),
+                        ("distance", new.distance.map(|n| n.to_string())),
+                        ("restart", Some(page::restart_name(new.restart).into())),
+                    ],
+                )?;
+            } else {
+                let source = self.own("lnNumType")?;
+                self.replace("lnNumType", source, None)?;
+            }
         }
         if old.is_none_or(|s| {
             s.number_format != section.number_format || s.number_start != section.number_start
@@ -473,6 +531,7 @@ fn render(
     catalog: &mut Catalog<'_>,
     parent: Node<'_, '_>,
     original: &[(ObjectId, Node<'_, '_>, &Section)],
+    (before, after): (&Model, &Model),
     (id, section, standing): (ObjectId, &Section, Option<&str>),
 ) -> Result<String> {
     let w = book.class.word();
@@ -511,21 +570,30 @@ fn render(
         tail: String::new(),
     };
     for slot in SLOTS {
-        let after = slot.runs(section);
-        if old.and_then(|s| slot.runs(s)) == after {
+        let runs = slot.runs(section);
+        let blocks = after.story(slot.story(id))?;
+        // Two headers can have the same text and differ in all else, so their blocks tell which one this is.
+        let same = |key: ObjectId| {
+            blocks.is_empty() || before.story(slot.story(key)).is_ok_and(|old| old == blocks)
+        };
+        let equal = |(_, _, old): &&(ObjectId, Node<'_, '_>, &Section)| slot.runs(old) == runs;
+        let exact = original.iter().filter(equal).find(|(key, _, _)| same(*key));
+        if old.and_then(|s| slot.runs(s)) == runs
+            && (exact.is_none() || origin.is_none_or(|(key, _, _)| same(*key)))
+        {
             continue;
         }
         // A header that another section had goes over with its part, whatever that holds.
-        let donor = original.iter().find(|(_, _, old)| slot.runs(old) == after);
+        let donor = exact.or_else(|| original.iter().find(equal));
         let reference = match donor {
-            Some(&(_, node, _)) if after.is_some() => slot.reference(node, w)?,
+            Some(&(_, node, _)) if runs.is_some() => slot.reference(node, w)?,
             _ => None,
         };
         if let Some(reference) = reference {
             check_names(reference, parent)?;
             patch.take_header(slot, reference)?;
         } else {
-            patch.header(book, out, catalog, slot, after)?;
+            patch.header(book, out, catalog, slot, runs)?;
         }
     }
     patch.page(old, section)?;

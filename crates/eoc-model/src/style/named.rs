@@ -272,7 +272,7 @@ impl Model {
             if let Some(meta) = self.named_style(key)? {
                 format.heading_level = format.heading_level.or(meta.paragraph.heading_level);
                 format.alignment = format.alignment.or(meta.paragraph.alignment);
-                flow.inherit(&meta.flow);
+                flow.inherit_below_list(&meta.flow);
             }
             current = self.style(key)?.parent;
         }
@@ -289,12 +289,12 @@ impl Model {
             let (inherited, parent) = self.inherited_paragraph(style)?;
             format.heading_level = format.heading_level.or(inherited.heading_level);
             format.alignment = format.alignment.or(inherited.alignment);
-            flow.inherit(&parent);
+            flow.inherit_below_list(&parent);
         }
         if let Some(layout) = self.cell_layout(id) {
             format.alignment = format.alignment.or(layout.horizontal);
             if let Some(defaults) = &layout.flow {
-                flow.inherit(defaults);
+                flow.inherit_below_list(defaults);
             }
             flow.line = flow.line.or(layout.line);
         }
@@ -302,17 +302,38 @@ impl Model {
             let defaults = &settings.default_paragraph;
             format.heading_level = format.heading_level.or(defaults.heading_level);
             format.alignment = format.alignment.or(defaults.alignment);
-            flow.inherit(&settings.default_flow);
+            flow.inherit_below_list(&settings.default_flow);
         }
         Ok((format, flow))
     }
 }
 
 impl ParagraphFlow {
+    /// Word 16 puts the indents of a list level directly below the element that names the list, each
+    /// on its own, and an element that takes a paragraph out of its list sets both of them to zero.
+    pub(crate) fn inherit_below_list(&mut self, parent: &Self) {
+        let (start, first_line) = match &self.numbering {
+            Some(list) => list
+                .levels
+                .get(usize::from(list.level))
+                .map_or((None, None), |level| (level.indent, level.first_line)),
+            None if self.suppress_numbering => (Some(0), Some(0)),
+            None => (None, None),
+        };
+        if parent.start.is_some() {
+            self.start = self.start.or(start);
+        }
+        if parent.first_line.is_some() {
+            self.first_line = self.first_line.or(first_line);
+        }
+        self.inherit(parent);
+    }
+
     pub fn inherit(&mut self, parent: &Self) {
         self.start = self.start.or(parent.start);
         self.end = self.end.or(parent.end);
         self.first_line = self.first_line.or(parent.first_line);
+        self.character_indents.inherit(&parent.character_indents);
         self.before = self.before.or(parent.before);
         self.after = self.after.or(parent.after);
         self.before_lines = self.before_lines.or(parent.before_lines);
@@ -330,6 +351,7 @@ impl ParagraphFlow {
         self.bidi = self.bidi.or(parent.bidi);
         self.adjust_right_indent = self.adjust_right_indent.or(parent.adjust_right_indent);
         self.suppress_auto_hyphens = self.suppress_auto_hyphens.or(parent.suppress_auto_hyphens);
+        self.suppress_line_numbers = self.suppress_line_numbers.or(parent.suppress_line_numbers);
         self.line = self.line.or(parent.line);
         if self.numbering.is_none() && !self.suppress_numbering {
             self.suppress_numbering = parent.suppress_numbering;
@@ -377,6 +399,14 @@ impl Transaction<'_> {
         name: NamedStyle,
         style: Style,
     ) -> Result<(), ModelError> {
+        let mut name = name;
+        if let Some(old) = self.0.named_style(id)? {
+            let inherited = match style.parent {
+                Some(parent) => self.0.inherited_paragraph(parent)?.1,
+                None => ParagraphFlow::default(),
+            };
+            name.flow.settle_indents(&old.flow, &inherited);
+        }
         self.0.update_named_style(id, name, style)
     }
 }

@@ -157,6 +157,18 @@ impl Chart {
         if !self.look.valid() || !axes.iter().all(|a| a.x.look.valid() && a.y.look.valid()) {
             return Err(ModelError::InvalidChart);
         }
+        // Depth is known for bars, which all have it then or none, and for pies.
+        let solid = |item: &Series| item.look.solid.is_some();
+        let bars = |item: &Series| matches!(item.kind, ChartKind::Column | ChartKind::Bar);
+        let deep = self.look.view.is_some();
+        let disc = deep && self.series.iter().all(|s| s.kind == ChartKind::Pie);
+        if self
+            .series
+            .iter()
+            .any(|s| solid(s) != (deep && !disc) || deep && !disc && !bars(s))
+        {
+            return Err(ModelError::InvalidChart);
+        }
         let mut groups = BTreeMap::new();
         for item in &self.series {
             let common = (item.stacking, item.look.connected);
@@ -183,7 +195,11 @@ impl Chart {
             let rings = matches!(item.kind, ChartKind::Doughnut | ChartKind::Pie);
             if (rings && (item.secondary || item.trendline.is_some()))
                 || (!rings && item.labels.percent)
-                || (item.kind == ChartKind::Scatter && item.categories.is_none())
+                || item
+                    .look
+                    .errors
+                    .iter()
+                    .any(|bars| rings || deep || bars.across && item.kind != ChartKind::Scatter)
             {
                 return Err(ModelError::InvalidChart);
             }
@@ -213,6 +229,8 @@ pub struct SeriesData {
     pub category_format: Option<String>,
     /// Points in hidden rows or columns that the chart leaves out. Empty when all are shown.
     pub hidden: Vec<bool>,
+    /// For each of the error bars their own amounts above and below, without those of hidden cells.
+    pub errors: Vec<[Vec<Option<f64>>; 2]>,
 }
 
 impl SeriesData {
@@ -226,6 +244,13 @@ fn count(range: CellRange) -> u64 {
 }
 
 const POINT_LIMIT: u64 = 4_194_304;
+
+/// What a cell means for a chart that wants numbers.
+enum Plotted {
+    Blank,
+    Number(f64),
+    Text,
+}
 
 fn addresses(range: CellRange) -> impl Iterator<Item = CellAddress> {
     (range.first_row..range.first_row + range.row_count).flat_map(move |row| {
@@ -315,12 +340,17 @@ impl Snapshot {
         };
         if let Some(value) = self.checked_result(addr)? {
             return Ok(match value {
-                CalculatedValue::Text(s) => Some(copy(s)?),
+                CalculatedValue::Text(s) => Some(copy(&crate::halves::visible(s))?),
                 CalculatedValue::Number(n) => Some(n.to_string()),
                 CalculatedValue::Blank => None,
                 CalculatedValue::Boolean(b) => Some(if *b { "TRUE" } else { "FALSE" }.into()),
-                CalculatedValue::Error(_) => return Err(ModelError::UnconfirmedCell(addr)),
+                CalculatedValue::Error(code) => Some(copy(code)?),
             });
+        }
+        // A file may hold a typed value as 0 or 1.
+        if table.cell_kind(addr.row, addr.column) == CellKind::Boolean {
+            let on = table.value(addr.row, addr.column) == CellValue::Boolean(true);
+            return Ok(Some(if on { "TRUE" } else { "FALSE" }.into()));
         }
         if numeric
             && table.cell_kind(addr.row, addr.column) == CellKind::Number
@@ -395,12 +425,80 @@ impl Snapshot {
         })
     }
 
+    fn chart_error(&self, addr: CellAddress) -> Result<bool, ModelError> {
+        if let Some(value) = self.checked_result(addr)? {
+            return Ok(matches!(value, CalculatedValue::Error(_)));
+        }
+        let table = self.chart_table(addr)?;
+        Ok(table.cell_kind(addr.row, addr.column) == CellKind::Error)
+    }
+
     fn chart_occupied(&self, addr: CellAddress) -> Result<bool, ModelError> {
         if let Some(value) = self.checked_result(addr)? {
             return Ok(*value != CalculatedValue::Blank);
         }
         let cell = self.chart_table(addr)?.cell(addr.row, addr.column);
         Ok(cell.is_some_and(|cell| !cell.text.is_empty()))
+    }
+
+    /// Excel 16.0.20625 plots errors as zero, but leaves out #N/A. `digits` reads numbers from texts.
+    fn plotted(&self, addr: CellAddress, digits: bool) -> Result<Plotted, ModelError> {
+        let truth = |value| Plotted::Number(f64::from(u8::from(value)));
+        let error = |code: &str| match code {
+            "#N/A" => Plotted::Blank,
+            _ => Plotted::Number(0.),
+        };
+        if let Some(value) = self.checked_result(addr)? {
+            return Ok(match value {
+                CalculatedValue::Blank => Plotted::Blank,
+                CalculatedValue::Number(number) => Plotted::Number(*number),
+                CalculatedValue::Boolean(value) => truth(*value),
+                CalculatedValue::Error(code) => error(code),
+                CalculatedValue::Text(_) => Plotted::Text,
+            });
+        }
+        Ok(match self.chart_table(addr)?.value(addr.row, addr.column) {
+            CellValue::Blank => Plotted::Blank,
+            CellValue::Number(number) => Plotted::Number(number),
+            CellValue::Boolean(value) => truth(value),
+            CellValue::Error(code) => error(&code),
+            CellValue::Formula(_) => return Err(ModelError::UnconfirmedCell(addr)),
+            CellValue::Text(text) if text.is_empty() => Plotted::Blank,
+            CellValue::Text(_) if !digits => Plotted::Text,
+            CellValue::Text(text) if text.starts_with('=') => {
+                return Err(ModelError::UnconfirmedCell(addr));
+            }
+            CellValue::Text(text) => match number(&text, addr) {
+                Ok(number) => Plotted::Number(number),
+                Err(_) => Plotted::Text,
+            },
+        })
+    }
+
+    /// The value of a point. A text counts as zero.
+    fn chart_value(&self, addr: CellAddress, digits: bool) -> Result<Option<f64>, ModelError> {
+        Ok(match self.plotted(addr, digits)? {
+            Plotted::Blank => None,
+            Plotted::Number(number) => Some(number),
+            Plotted::Text => Some(0.),
+        })
+    }
+
+    /// The places of scattered points. None if a text among them makes Excel count the points.
+    fn chart_places(
+        &self,
+        range: CellRange,
+        digits: bool,
+    ) -> Result<Option<Vec<Option<f64>>>, ModelError> {
+        let mut places = Vec::with_capacity(count(range) as usize);
+        for addr in addresses(range) {
+            places.push(match self.plotted(addr, digits)? {
+                Plotted::Blank => None,
+                Plotted::Number(number) => Some(number),
+                Plotted::Text => return Ok(None),
+            });
+        }
+        Ok(Some(places))
     }
 
     fn chart_format(&self, range: CellRange) -> Result<Option<String>, ModelError> {
@@ -452,22 +550,56 @@ impl Snapshot {
         Ok(out)
     }
 
+    /// Excel 16.0.20625 skips hidden cells, draws nothing for a blank one, and takes text as zero.
+    fn error_amounts(
+        &self,
+        source: Option<&ErrorSource>,
+        look: &ChartLook,
+        digits: bool,
+    ) -> Result<Vec<Option<f64>>, ModelError> {
+        let range = match source {
+            None => return Ok(Vec::new()),
+            Some(ErrorSource::List(list)) => {
+                return Ok(list.iter().map(|n| n.map(Scalar::get)).collect());
+            }
+            Some(ErrorSource::Cells(range)) => *range,
+        };
+        let hidden = if look.plot_hidden {
+            Vec::new()
+        } else {
+            self.chart_hidden(range)?
+        };
+        let mut amounts = Vec::with_capacity(count(range) as usize);
+        for (index, addr) in addresses(range).enumerate() {
+            if hidden.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            amounts.push(self.chart_value(addr, digits)?);
+        }
+        Ok(amounts)
+    }
+
+    /// The points of a chart that is an object. Its table may hold numbers as text.
     pub fn chart_data(&self, id: ObjectId) -> Result<ChartData, ModelError> {
         match self.model().object(id)? {
-            Object::Chart(chart) => self.chart_points(chart),
+            Object::Chart(chart) => self.points(chart, true),
             _ => Err(ModelError::InvalidLocation),
         }
     }
 
     /// The data of a chart that is no object of its own, such as one above a worksheet.
     pub fn chart_points(&self, chart: &Chart) -> Result<ChartData, ModelError> {
+        self.points(chart, false)
+    }
+
+    fn points(&self, chart: &Chart, digits: bool) -> Result<ChartData, ModelError> {
         self.model().check_complete()?;
         if chart.series.is_empty() {
             return Err(ModelError::InvalidChart);
         }
         for item in &chart.series {
-            for range in [Some(item.values), item.categories, item.name_range()] {
-                let Some(range) = range else { continue };
+            let own = [Some(item.values), item.categories, item.name_range()];
+            for range in own.into_iter().flatten().chain(item.error_ranges()) {
                 match self.model().object(range.table)? {
                     Object::Table(table) if range.fits(table) => {}
                     _ => return Err(ModelError::InvalidRange(range)),
@@ -481,7 +613,18 @@ impl Snapshot {
             remaining = remaining
                 .checked_sub(count(item.values))
                 .and_then(|n| n.checked_sub(item.categories.map_or(0, count)))
+                .and_then(|n| n.checked_sub(item.error_ranges().map(count).sum()))
                 .ok_or(ModelError::ResourceLimit)?;
+            let bars = item.look.errors.iter();
+            let errors = bars
+                .map(|bars| {
+                    let [plus, minus] = bars.sources();
+                    Ok([
+                        self.error_amounts(plus, &chart.look, digits)?,
+                        self.error_amounts(minus, &chart.look, digits)?,
+                    ])
+                })
+                .collect::<Result<Vec<_>, ModelError>>()?;
             if let Some(pivot) = &item.pivot {
                 bytes = bytes
                     .checked_sub(item.name.len() + pivot.bytes())
@@ -495,6 +638,7 @@ impl Snapshot {
                     value_format: pivot.value_format.clone(),
                     category_format: None,
                     hidden: Vec::new(),
+                    errors,
                 });
                 continue;
             }
@@ -508,11 +652,7 @@ impl Snapshot {
                     .ok_or(ModelError::ResourceLimit)?;
                 item.name.clone()
             };
-            let values = self.chart_column(item.values, |addr| {
-                self.chart_text(addr, &mut bytes, true)?
-                    .map(|s| number(&s, addr))
-                    .transpose()
-            })?;
+            let values = self.chart_column(item.values, |addr| self.chart_value(addr, digits))?;
             let categories = levels
                 .first()
                 .map(|&range| {
@@ -520,14 +660,7 @@ impl Snapshot {
                         if levels.len() > 1 {
                             return self.chart_label(addr, &mut bytes, &chart.look);
                         }
-                        let text =
-                            self.chart_text(addr, &mut bytes, item.kind == ChartKind::Scatter)?;
-                        if item.kind == ChartKind::Scatter
-                            && let Some(x) = &text
-                        {
-                            number(x, addr)?;
-                        }
-                        Ok(text)
+                        self.chart_text(addr, &mut bytes, item.kind == ChartKind::Scatter)
                     })
                 })
                 .transpose()?;
@@ -558,7 +691,7 @@ impl Snapshot {
                 let mut list = Vec::with_capacity(count(range) as usize);
                 for addr in addresses(range) {
                     let number = self.chart_number(addr)?;
-                    if number.is_none() && self.chart_occupied(addr)? {
+                    if number.is_none() && self.chart_occupied(addr)? && !self.chart_error(addr)? {
                         return Ok(None);
                     }
                     found |= number.is_some();
@@ -566,14 +699,12 @@ impl Snapshot {
                 }
                 Ok(found.then_some(list))
             };
-            // A scatter chart takes numbers from text as well.
-            let category_numbers = match &categories {
+            let category_numbers = match item.categories {
                 _ if levels.len() > 1 => None,
-                Some(list) if item.kind == ChartKind::Scatter => {
-                    let parse = |text: &Option<String>| text.as_ref()?.trim().parse().ok();
-                    Some(list.iter().map(parse).collect())
+                Some(range) if item.kind == ChartKind::Scatter => {
+                    self.chart_places(range, digits)?
                 }
-                _ => item.categories.map(numbers).transpose()?.flatten(),
+                range => range.map(numbers).transpose()?.flatten(),
             };
             data.push(SeriesData {
                 category_numbers,
@@ -584,6 +715,7 @@ impl Snapshot {
                     .transpose()?
                     .flatten(),
                 hidden,
+                errors,
                 name,
                 values,
                 categories,

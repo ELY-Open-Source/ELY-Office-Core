@@ -626,6 +626,43 @@ fn cjk_compression_changes_spacing_without_rescaling_glyphs_or_breaking_kinsoku(
     }
 }
 
+/// Word 16.0.20625, in modes 12, 14 and 15.
+#[test]
+fn two_marks_in_a_row_close_up_where_both_have_pair_kerning() {
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Hans"));
+    let plain = style("EOC-Hans");
+    let mut kerned = plain.clone();
+    kerned.pair_kerning = true;
+    let mut p = Paragraph::new(100_000, 1200);
+    p.compress = false;
+    p.close_pairs = true;
+    let mut advances = |text: &str, base: &TextStyle, ranges: &[StyledRange], p: &Paragraph| {
+        let layout = fonts.layout(text, base, ranges, p).unwrap();
+        check_mapping(text, &layout);
+        let clusters = layout.lines[0].clusters.iter();
+        clusters.map(|c| c.advance).collect::<Vec<_>>()
+    };
+    for (text, expected) in [
+        ("中）、中", [1000, 500, 1000, 1000]),
+        ("中》（中", [1000, 500, 1000, 1000]),
+        ("中《（中", [1000, 500, 1000, 1000]),
+        ("中（）中", [1000; 4]),
+        ("中）中、", [1000; 4]),
+    ] {
+        assert_eq!(advances(text, &kerned, &[], &p), expected, "{text}");
+        assert_eq!(advances(text, &plain, &[], &p), [1000; 4], "{text}");
+    }
+    assert_eq!(advances("））、", &kerned, &[], &p), [500, 500, 1000]);
+    let second = [StyledRange {
+        bytes: 6..12,
+        style: plain.clone(),
+    }];
+    assert_eq!(advances("中）、中", &kerned, &second, &p), [1000; 4]);
+    p.close_pairs = false;
+    assert_eq!(advances("中）、中", &kerned, &[], &p), [1000; 4]);
+}
+
 #[test]
 fn style_ruby_and_hyphen_positions_must_respect_full_graphemes_and_input_order() {
     let mut fonts = Fonts::default();

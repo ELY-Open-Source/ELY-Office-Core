@@ -10,7 +10,7 @@ mod view;
 
 use std::ops::Range;
 
-use eoc_model::{SheetProtection, Table, WorksheetGrid};
+use eoc_model::{SheetPermissions, SheetProtection, Table, WorksheetGrid};
 use roxmltree::Node;
 
 use super::constraints::{self, Formats, flag};
@@ -55,6 +55,39 @@ pub(super) fn inherited_style(
 
 pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
     locks::protection(sheet)
+}
+
+pub(super) fn permissions(sheet: Node<'_, '_>) -> Result<SheetPermissions> {
+    locks::permissions(sheet)
+}
+
+/// The worksheet with these permissions in its protection. Without protection they say nothing.
+pub(super) fn permit(
+    source: String,
+    ns: &str,
+    protection: SheetProtection,
+    wanted: SheetPermissions,
+) -> Result<String> {
+    if protection == SheetProtection::None {
+        return Ok(source);
+    }
+    let body = Blocks::split(&source, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    let sheet = super::root(&doc, ns, "worksheet")?;
+    if locks::permissions(sheet)? == wanted {
+        return Ok(source);
+    }
+    let mut edits = Edits::default();
+    locks::permit(sheet, wanted, &mut edits)?;
+    let output = edits.apply(&source)?;
+    let body = Blocks::split(&output, List::Rows)?;
+    let frame = body.frame();
+    let doc = body.parse(&frame)?;
+    if locks::permissions(super::root(&doc, ns, "worksheet")?)? != wanted {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(output)
 }
 
 pub(super) fn geometry(sheet: &str, ns: &str) -> Result<WorksheetGrid> {
@@ -151,6 +184,16 @@ fn after(root: Node<'_, '_>, preceding: &[&str], text: String, edits: &mut Edits
 
 const BEFORE_FORMAT: &[&str] = &["sheetPr", "dimension", "sheetViews"];
 
+fn drop_empty_columns(source: String, ns: &str) -> Result<String> {
+    let doc = crate::xml::parse(&source)?;
+    let sheet = super::root(&doc, ns, "worksheet")?;
+    let mut edits = Edits::default();
+    for list in children(sheet, "cols").filter(|list| children(*list, "col").next().is_none()) {
+        edits.replace(list.range(), String::new());
+    }
+    edits.apply(&source)
+}
+
 pub(super) fn write(
     old: &Table,
     new: &Table,
@@ -164,7 +207,9 @@ pub(super) fn write(
     let grid = new.grid().unwrap_or(&default);
     grid.validate(ROWS, COLUMNS)
         .map_err(|_| Error::Unrepresentable)?;
-    let geometry = before.rows != grid.rows || before.columns != grid.columns;
+    let geometry = before.rows != grid.rows
+        || before.columns != grid.columns
+        || before.line_sides() != grid.line_sides();
     let panes = before.rtl != grid.rtl || before.panes() != grid.panes();
     let locks = old_protection != new_protection || !before.unlocked().eq(grid.unlocked());
     if !geometry && !panes && !locks {
@@ -174,6 +219,7 @@ pub(super) fn write(
     let frame = body.frame();
     let doc = body.parse(&frame)?;
     let sheet = super::root(&doc, ns, "worksheet")?;
+    let usual = save::standard(sheet)?;
     let mut edits = Edits::default();
     let mut rows = Edits::default();
     if panes {
@@ -193,13 +239,29 @@ pub(super) fn write(
     }
     let mut edits = body.frame_edits(edits);
     edits.extend(rows);
-    let output = edits.apply(source)?;
+    let output = crate::xml::blocks::in_frame(edits.apply(source)?, |source| {
+        drop_empty_columns(source, ns)
+    })?;
     let body = Blocks::split(&output, List::Rows)?;
     let frame = body.frame();
     let doc = body.parse(&frame)?;
     let sheet = super::root(&doc, ns, "worksheet")?;
     if geometry {
-        let check = data::geometry(&body, sheet)?;
+        let mut check = data::geometry(&body, sheet)?;
+        // A column without a width of its own was written with the standard one, which a width that
+        // went with its column may have named.
+        let size = |text: &str| column_emu(crate::xml::finite_number(text)?);
+        let standard = [size(&usual)?, size(&save::standard(sheet)?)?];
+        let plain: Vec<u32> = check
+            .columns
+            .sizes()
+            .filter(|(_, size)| standard.contains(size))
+            .flat_map(|(range, _)| range)
+            .filter(|column| grid.columns.sizes().all(|(own, _)| !own.contains(column)))
+            .collect();
+        for column in plain {
+            check.columns.set_size(column..column + 1, None)?;
+        }
         if check.rows != grid.rows.including_filters() || check.columns != grid.columns {
             return Err(Error::Unrepresentable);
         }

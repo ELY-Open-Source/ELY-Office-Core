@@ -1,4 +1,4 @@
-use eoc_model::{EMU_PER_PT, WorksheetGrid, digits_from_width};
+use eoc_model::{EMU_PER_PT, GridTracks, WorksheetGrid, digits_from_width};
 use roxmltree::Node;
 
 use super::outline::{Bands, Track, summary_after};
@@ -40,6 +40,8 @@ fn push(target: &mut String, text: &str) -> Result<()> {
     Ok(())
 }
 
+const LINES: [&str; 2] = ["thickTop", "thickBot"];
+
 fn measure(size: u64, row: bool) -> Result<String> {
     if row { height(size) } else { width(size) }
 }
@@ -52,7 +54,22 @@ fn keys(row: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn attributes(track: Track, row: bool) -> Result<String> {
+/// Excel gives a column that has settings but no width no room at all.
+pub(super) fn standard(sheet: Node<'_, '_>) -> Result<String> {
+    let standard = data::Standard::new(sheet)?;
+    for node in children(sheet, "cols").flat_map(|list| children(list, "col")) {
+        if let Some(width) = node.attribute("width")
+            && standard.names(node)?
+        {
+            return Ok(width.to_owned());
+        }
+    }
+    Ok(standard.text().to_owned())
+}
+
+/// `standard` is the width of a column without one of its own.
+fn attributes(track: Track, standard: Option<&str>) -> Result<String> {
+    let row = standard.is_none();
     let (key, custom) = keys(row);
     let mut out = String::new();
     if let Some(size) = track.size {
@@ -61,6 +78,8 @@ fn attributes(track: Track, row: bool) -> Result<String> {
         if !track.fitted {
             out.push_str(&format!(r#" {custom}="1""#));
         }
+    } else if let Some(width) = standard {
+        out.push_str(&format!(r#" {key}="{width}""#));
     }
     if track.hidden {
         out.push_str(r#" hidden="1""#);
@@ -71,10 +90,20 @@ fn attributes(track: Track, row: bool) -> Result<String> {
     if track.collapsed {
         out.push_str(r#" collapsed="1""#);
     }
+    for (key, _) in LINES.iter().zip(track.lines).filter(|(_, line)| *line) {
+        out.push_str(&format!(r#" {key}="1""#));
+    }
     Ok(out)
 }
 
-fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edits) -> Result<()> {
+fn update(
+    node: Node<'_, '_>,
+    standard: Option<&str>,
+    old: Track,
+    new: Track,
+    edits: &mut Edits,
+) -> Result<()> {
+    let row = standard.is_none();
     let (key, custom) = keys(row);
     let reveal_zero = old.hidden && !new.hidden && old.size.is_none() && node.has_attribute(key);
     if (old.size, old.fitted) != (new.size, new.fitted) || reveal_zero {
@@ -86,12 +115,20 @@ fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edi
                 set_attribute(node, custom, "1", edits)?;
             }
         } else {
-            clear(node, key, edits);
+            match standard {
+                Some(width) => set_attribute(node, key, width, edits)?,
+                None => clear(node, key, edits),
+            }
             clear(node, custom, edits);
         }
         if !row {
             clear(node, "bestFit", edits);
         }
+    } else if let Some(width) = standard
+        && new.size.is_none()
+        && !node.has_attribute(key)
+    {
+        set_attribute(node, key, width, edits)?;
     }
     for (key, a, b) in [
         ("hidden", old.hidden, new.hidden),
@@ -99,6 +136,13 @@ fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edi
     ] {
         if a != b {
             set_attribute(node, key, if b { "1" } else { "0" }, edits)?;
+        }
+    }
+    for (key, (a, b)) in LINES.iter().zip(old.lines.into_iter().zip(new.lines)) {
+        if a != b && b {
+            set_attribute(node, key, "1", edits)?;
+        } else if a != b {
+            clear(node, key, edits);
         }
     }
     if old.level != new.level {
@@ -146,7 +190,7 @@ fn write_rows(
                 continue;
             }
             let track = new.get(r);
-            let attrs = attributes(track, true)?;
+            let attrs = attributes(track, None)?;
             let visible = if zero && !track.hidden {
                 r#" hidden="0""#
             } else {
@@ -190,7 +234,7 @@ fn write_rows(
             let a = old.get(r);
             let b = new.get(r);
             if a != b {
-                update(node, true, a, b, edits)?;
+                update(node, None, a, b, edits)?;
             }
         }
         if block.end > 0 {
@@ -213,13 +257,14 @@ pub(in crate::sheet) fn style_columns(
     let doc = body.parse(&frame)?;
     let sheet = doc.root_element();
     let mut edits = Edits::default();
-    let bands = Bands::new(&eoc_model::GridTracks::default(), true, COLUMNS)?;
-    write_columns(sheet, ns, &bands, &bands, styles, &mut edits)?;
+    let bands = Bands::new(&GridTracks::default(), &Default::default(), true, COLUMNS)?;
+    let standard = standard(sheet)?;
+    write_columns((sheet, &standard), ns, &bands, &bands, styles, &mut edits)?;
     body.frame_edits(edits).apply(source)
 }
 
 fn write_columns(
-    sheet: Node<'_, '_>,
+    (sheet, standard): (Node<'_, '_>, &str),
     ns: &str,
     old: &Bands,
     new: &Bands,
@@ -239,6 +284,10 @@ fn write_columns(
     }
     edges.sort_unstable();
     edges.dedup();
+    // Nothing is left to say about a column that lost its width and had no other settings.
+    let idle = |node: Node<'_, '_>, old: Track, new: Track, style: Option<u32>| {
+        old != new && new.is_empty() && style.is_none() && !node.has_attribute("style")
+    };
     let mut pending = String::new();
     let mut parts = String::new();
     for pair in edges.windows(2) {
@@ -253,7 +302,7 @@ fn write_columns(
         let span = node.map(column).transpose()?;
         let Some((node, span)) = node.zip(span).filter(|(_, range)| range.contains(&start)) else {
             if !b.is_empty() || style.is_some() {
-                let mut attrs = attributes(b, false)?;
+                let mut attrs = attributes(b, Some(standard))?;
                 if let Some(id) = style {
                     attrs.push_str(&format!(r#" style="{id}""#));
                 }
@@ -271,12 +320,14 @@ fn write_columns(
             let at = node.range().start;
             edits.replace(at..at, std::mem::take(&mut pending));
         }
-        if span.start == start && span.end == end {
+        if span.start == start && span.end == end && idle(node, a, b, style) {
+            edits.replace(node.range(), String::new());
+        } else if span.start == start && span.end == end {
             if let Some(id) = style {
                 set_attribute(node, "style", &id.to_string(), edits)?;
             }
             if a != b {
-                update(node, false, a, b, edits)?;
+                update(node, Some(standard), a, b, edits)?;
             }
         } else {
             if node.has_children()
@@ -305,8 +356,10 @@ fn write_columns(
             if let Some(id) = style {
                 set_attribute(node, "style", &id.to_string(), &mut local)?;
             }
-            update(node, false, a, b, &mut local)?;
-            push(&mut parts, &local.apply_node(node)?)?;
+            update(node, Some(standard), a, b, &mut local)?;
+            if !idle(node, a, b, style) {
+                push(&mut parts, &local.apply_node(node)?)?;
+            }
             if span.end == end {
                 edits.replace(node.range(), std::mem::take(&mut parts));
             }
@@ -405,12 +458,17 @@ pub(super) fn write(
         (true, &before.rows, &grid.rows, ROWS),
         (false, &before.columns, &grid.columns, COLUMNS),
     ] {
-        if a == b {
+        let lines = if row {
+            [before, grid].map(WorksheetGrid::line_sides)
+        } else {
+            Default::default()
+        };
+        if a == b && lines[0] == lines[1] {
             continue;
         }
         let after = summary_after(sheet, row)?;
-        let old = Bands::new(a, after, limit)?;
-        let new = Bands::new(b, after, limit)?;
+        let old = Bands::new(a, &lines[0], after, limit)?;
+        let new = Bands::new(b, &lines[1], after, limit)?;
         let size = (a.default_size() != b.default_size()).then_some(b.default_size());
         let depth = (old.depth != new.depth).then_some(new.depth);
         if row {
@@ -432,12 +490,17 @@ pub(super) fn write(
     let zero = defaults
         .zero
         .unwrap_or(grid.rows.hidden().map(|r| r.len()).sum::<usize>() > ROWS as usize / 2);
+    let default = defaults.cols.flatten();
     defaults.write(sheet, ns, edits)?;
     for (row, old, new) in axes {
         if row {
             write_rows((body, sheet), ns, &old, &new, zero, rows)?;
         } else {
-            write_columns(sheet, ns, &old, &new, &[], edits)?;
+            let standard = match default {
+                Some(size) => width(size)?,
+                None => standard(sheet)?,
+            };
+            write_columns((sheet, &standard), ns, &old, &new, &[], edits)?;
         }
     }
     Ok(())

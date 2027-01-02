@@ -5,12 +5,17 @@ use std::collections::BTreeSet;
 // Restore inherited namespace bindings on the copied root, leaving all local declarations untouched.
 fn fragment(node: Node<'_, '_>, destination: Node<'_, '_>) -> Result<String> {
     let parent = node.parent_element().ok_or(Error::Unrepresentable)?;
-    if node.descendants().filter(Node::is_element).any(|n| {
-        n.attributes()
-            .any(|a| a.name().eq_ignore_ascii_case("id") || a.name().eq_ignore_ascii_case("uid"))
-            || n.has_tag_name((X14, "id"))
-    }) {
-        return Err(Error::Unrepresentable);
+    // The id of a rule joins its two parts on one sheet. Other ids would lead out of it.
+    let taken = |id: &str| destination.document().input_text().contains(id);
+    for n in node.descendants().filter(Node::is_element) {
+        let rule = n.has_tag_name((X14, "cfRule"));
+        let tied = n.attributes().any(|a| {
+            a.name().eq_ignore_ascii_case("id")
+                && !(rule && a.namespace().is_none() && !taken(a.value()))
+        });
+        if tied || n.has_tag_name((X14, "id")) && n.text().is_none_or(|id| taken(id.trim())) {
+            return Err(Error::Unrepresentable);
+        }
     }
     let mut bindings = String::new();
     for ns in node.namespaces() {

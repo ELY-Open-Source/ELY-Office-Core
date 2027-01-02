@@ -61,6 +61,13 @@ impl ChangeSet {
         changes.comments.extend(
             before
                 .comments
+                .spots
+                .diff(&after.comments.spots)
+                .map(changed_key),
+        );
+        changes.comments.extend(
+            before
+                .comments
                 .notes
                 .diff(&after.comments.notes)
                 .map(changed_key),
@@ -142,6 +149,7 @@ impl ChangeSet {
                 }
             }
         }
+        changes.invalidated.extend(after.changed_gaps(before));
         changes.theme = before.theme != after.theme;
         let mut style_update = changes.theme;
         for change in before.names.diff(&after.names) {

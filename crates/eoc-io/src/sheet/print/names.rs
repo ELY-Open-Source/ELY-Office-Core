@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use eoc_model::{
     DefinedName, DiagnosticKind, Location, Model, Object, ObjectId, PrintArea, SheetPrintSettings,
+    Tab,
 };
 use eoc_table::formula::{self, Binary, Endpoint, ExpressionKind, Target};
 use roxmltree::Node;
@@ -272,7 +273,8 @@ pub(in crate::sheet) fn generated(model: &Model, root: Node<'_, '_>) -> Result<V
     let names = titles(root)?;
     let mut result = Vec::new();
     let mut budget = crate::MAX_EXPANDED_BYTES;
-    for (at, &id) in model.order().iter().enumerate() {
+    for &id in model.order() {
+        let at = model.tab_index(id).ok_or(Error::Unrepresentable)?;
         let Some(settings) = options(model, id) else {
             continue;
         };
@@ -315,7 +317,11 @@ pub(crate) fn verify(model: &Model, root: Node<'_, '_>) -> Result<()> {
                 continue;
             };
             let at = index as usize;
-            let id = *model.order().get(at).ok_or(Error::Unrepresentable)?;
+            let id = match model.tabs().nth(at) {
+                Some(Tab::Sheet(id)) => id,
+                Some(Tab::Other(_)) => continue,
+                None => return Err(Error::Unrepresentable),
+            };
             let title = names.get(at).ok_or(Error::Unrepresentable)?;
             let formula = text(item, &name)?;
             if let Some(written) = parse(kind, &formula, title, id) {

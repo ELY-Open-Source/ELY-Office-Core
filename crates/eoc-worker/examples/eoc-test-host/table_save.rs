@@ -1,3 +1,4 @@
+use super::authoring::Room;
 use super::{Case, Failure, Outcome, check, invalid};
 use eoc::model::{
     CalculatedValue::Number, CalculationMode as Mode, CalculationState, CellAddress, CellValue,
@@ -9,8 +10,9 @@ use eoc::table::{
     eval::Context,
     workbook::table,
 };
-use eoc::{Conformance, FileFormat, SavePlan, SaveTarget, Session, WorkbookSaveError};
+use eoc::{Conformance, FileFormat, SavePlan, SaveTarget, Session, Source, WorkbookSaveError};
 use serde_json::Value;
+use std::fs::{self, File};
 use std::sync::{Arc, atomic::AtomicBool};
 
 const STAGE: &str = "table_save";
@@ -167,32 +169,66 @@ pub(super) fn run(case: &Case) -> Outcome {
                 number(&case.observe["B1"][i])?,
             )?;
         }
-        let doc = session.document(auto)?;
-        let base = doc.snapshot()?;
-        let bad = at(&base, 1);
-        let expression = case.input["unknown"].as_str().ok_or_else(invalid)?;
-        let changed = doc.edit(base.version(), |tx| {
-            set_value(tx, bad, CellValue::Formula(expression.into()))
-        })?;
-        let result = session.prepare_workbook_save(
-            changed.version(),
-            SaveTarget::NewFile,
+        let last = session.document(auto)?.snapshot()?;
+        refuse(case, &session.encode(&last, SaveTarget::NewFile)?)?;
+    }
+    Ok(())
+}
+
+/// Only the original is protected from a formula without a result. A new file says that it needs a calculation.
+fn refuse(case: &Case, original: &[u8]) -> Outcome {
+    let room = Room::new()?;
+    let path = room.file("original.xlsx");
+    fs::write(&path, original)?;
+    let file = File::open(&path)?;
+    let mut session = Session::default();
+    let id = session.open(Source {
+        file: &file,
+        credential: None,
+    })?;
+    let doc = session.document(id)?;
+    let base = doc.snapshot()?;
+    let bad = at(&base, 1);
+    let expression = case.input["unknown"].as_str().ok_or_else(invalid)?;
+    let changed = doc.edit(base.version(), |tx| {
+        set_value(tx, bad, CellValue::Formula(expression.into()))
+    })?;
+    let mut engine = Calculator::default();
+    let mut plan = |snapshot: &Snapshot, target| {
+        session.prepare_workbook_save(
+            snapshot.version(),
+            target,
             &mut engine,
             FIXED,
             Arc::new(AtomicBool::new(false)),
-        );
-        let kept = doc.snapshot()?;
-        check(
-            matches!(result, Err(WorkbookSaveError::Failed(ref failures)) if failures.contains_key(&bad))
-                && kept.calculation_state(bad) == CalculationState::Uncomputed
-                && kept.confirmed_result(bad).is_none()
-                && table(kept.model(), bad.table)?.formula(0, 1) == Some(expression)
-                && doc.is_modified()?,
-            STAGE,
-            "failure",
-        )?;
-    }
-    Ok(())
+        )
+    };
+    let result = plan(&changed, SaveTarget::Original);
+    let kept = doc.snapshot()?;
+    check(
+        matches!(result, Err(WorkbookSaveError::Failed(ref failures)) if failures.contains_key(&bad))
+            && kept.calculation_state(bad) == CalculationState::Uncomputed
+            && kept.confirmed_result(bad).is_none()
+            && table(kept.model(), bad.table)?.formula(0, 1) == Some(expression)
+            && doc.is_modified()?
+            && fs::read(&path)? == original,
+        STAGE,
+        "failure",
+    )?;
+    let Ok((round, SavePlan::Write(bytes))) = plan(&kept, SaveTarget::NewFile) else {
+        return Err(Failure::assertion(STAGE, "new_file"));
+    };
+    let copy = session.open_bytes(&bytes)?;
+    let restored = session.document(copy)?.snapshot()?;
+    let cell = at(&restored, 1);
+    check(
+        round.failures.contains_key(&bad)
+            && restored.calculation_state(cell) == CalculationState::Stale
+            && restored.model().formula_cache(cell).is_none()
+            && table(restored.model(), cell.table)?.formula(0, 1) == Some(expression),
+        STAGE,
+        "new_file",
+    )
 }
 
 #[test]

@@ -286,6 +286,7 @@ fn every_object_field_has_a_decision() -> Result<()> {
                 revisions,
                 decided,
                 joined,
+                divided,
                 formats,
                 slide,
                 slide_object,
@@ -298,6 +299,8 @@ fn every_object_field_has_a_decision() -> Result<()> {
                 picture_layout,
                 picture_anchor,
                 picture_layer,
+                equation_sizes,
+                fitted,
             } = host.entry(copy)?;
             let old = model.entry(id)?;
             assert_eq!(*object, old.object);
@@ -310,9 +313,10 @@ fn every_object_field_has_a_decision() -> Result<()> {
             assert!(formats.is_none() && box_design.is_none());
             // Word structures are refused before anything is copied.
             assert!(style.is_none() && properties.is_none() && revisions.is_none());
-            assert!(decided.is_none() && joined.is_none());
+            assert!(decided.is_none() && joined.is_none() && divided.is_none());
             assert!(picture_layout.is_none() && picture_anchor.is_none());
-            assert!(picture_layer.is_none());
+            assert!(picture_layer.is_none() && fitted.is_none());
+            assert!(equation_sizes.is_none());
         }
     }
     Ok(())

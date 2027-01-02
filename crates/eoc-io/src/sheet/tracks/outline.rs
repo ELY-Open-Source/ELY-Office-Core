@@ -108,6 +108,8 @@ pub(super) struct Track {
     pub hidden: bool,
     pub level: u32,
     pub collapsed: bool,
+    /// Excel makes room for a line above and below, and believes what the file says.
+    pub lines: [bool; 2],
 }
 
 impl Track {
@@ -122,7 +124,17 @@ pub(super) struct Bands {
 }
 
 impl Bands {
-    pub(super) fn new(tracks: &GridTracks, after: bool, count: u32) -> Result<Self> {
+    pub(super) fn new(
+        tracks: &GridTracks,
+        lines: &[Vec<Range<u32>>; 2],
+        after: bool,
+        count: u32,
+    ) -> Result<Self> {
+        // Lines down to the end of the sheet would need an element for each of its rows.
+        let lines = lines.each_ref().map(|side| {
+            let side = side.iter().filter(|rows| rows.end < count);
+            side.cloned().collect::<Vec<_>>()
+        });
         let mut levels = BTreeMap::<u32, (i32, i32)>::from([(0, (0, 0)), (count, (0, 0))]);
         let mut markers = BTreeSet::new();
         for (range, size) in tracks.sizes() {
@@ -132,7 +144,7 @@ impl Bands {
             levels.entry(range.start).or_default();
             levels.entry(range.end).or_default();
         }
-        for range in tracks.fitted() {
+        for range in tracks.fitted().chain(lines.iter().flatten().cloned()) {
             levels.entry(range.start).or_default();
             levels.entry(range.end).or_default();
         }
@@ -185,6 +197,10 @@ impl Bands {
                     hidden: hidden > 0,
                     level: level as u32,
                     collapsed: markers.contains(&at),
+                    lines: lines.each_ref().map(|side| {
+                        let index = side.partition_point(|rows| rows.end <= at);
+                        side.get(index).is_some_and(|rows| rows.contains(&at))
+                    }),
                 },
             );
         }

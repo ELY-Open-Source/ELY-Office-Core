@@ -410,7 +410,9 @@ fn formatted_empty_cells_and_whole_columns_print_but_whole_rows_do_not_extend_th
         ),
         (0..3, 0..10)
     );
-    let scene = plan.scene(&state, 0, |_, _| None).unwrap();
+    let scene = plan
+        .scene(&state, 0, &Default::default(), |_, _| None)
+        .unwrap();
     // The single cell and three rows of the column.
     assert_eq!(scene.areas.len(), 1 + 3);
     Ok(())

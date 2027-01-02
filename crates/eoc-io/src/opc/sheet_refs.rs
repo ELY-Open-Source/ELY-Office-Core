@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CellKind, Model, ObjectId};
+use eoc_model::{CellKind, Model, ObjectId, Tab as Place};
 use eoc_table::formula;
 use roxmltree::Document;
 
 use super::{Opc, TYPES, declaration};
-use crate::xml::{parse, selected};
+use crate::xml::{Edits, escape, parse, selected};
 use crate::{Error, Parts, Result, sheet};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -18,15 +18,14 @@ struct Tab<'a> {
 
 fn tabs<'a>(book: &Opc<'_>, tree: &'a Document<'_>) -> Result<Vec<Tab<'a>>> {
     let mut names = BTreeSet::new();
-    let ns = book.class.sheet();
     let mut tabs = Vec::new();
-    for node in tree
-        .descendants()
-        .filter(|n| n.has_tag_name((ns, "sheet")) && selected(*n))
-    {
+    for (node, kind, _) in sheet::Tabs::read(book, tree.root_element())?.all {
         let name = sheet::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?)?;
         if !names.insert(name.to_uppercase()) {
             return Err(Error::Unrepresentable);
+        }
+        if kind.is_some() {
+            continue;
         }
         tabs.push(Tab {
             name,
@@ -44,13 +43,125 @@ fn tabs<'a>(book: &Opc<'_>, tree: &'a Document<'_>) -> Result<Vec<Tab<'a>>> {
     Ok(tabs)
 }
 
-fn check_source(
-    node: roxmltree::Node<'_, '_>,
-    names: &BTreeSet<&str>,
-    ids: &BTreeSet<u32>,
-) -> Result<()> {
+/// The sheets that lost their names, each with its new one. A removed sheet has none.
+type Names = BTreeMap<String, Option<String>>;
+
+fn lost(before: &Model, after: &Model) -> Names {
+    let sheets = before.order().iter().filter_map(|&id| {
+        let old = &before.sheet(id)?.name;
+        let new = after.sheet(id).map(|sheet| sheet.name.clone());
+        (new.as_ref() != Some(old)).then(|| (old.to_uppercase(), new))
+    });
+    sheets.collect()
+}
+
+fn named<'a>(reference: &'a formula::Reference, names: &'a Names) -> Option<&'a Option<String>> {
+    if reference.workbook.is_some() {
+        return None;
+    }
+    names.get(&reference.sheet.as_ref()?.to_uppercase())
+}
+
+/// A reference of a chart with the new names of its sheets. Excel writes #REF! for a removed one.
+fn renamed(value: &str, names: &Names) -> Result<Option<String>> {
+    let Ok(parsed) = formula::parse(value) else {
+        return Ok(None);
+    };
+    let mut updated = None;
+    for reference in parsed.references().iter().rev() {
+        let Some(name) = named(reference, names) else {
+            continue;
+        };
+        if reference.end_sheet.is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        let text: &mut String = updated.get_or_insert_with(|| value.to_owned());
+        match name {
+            Some(name) => {
+                let place = reference.qualifier.clone().ok_or(Error::Unrepresentable)?;
+                text.replace_range(place, &formula::quote_sheet(name));
+            }
+            None => text.replace_range(reference.bytes.clone(), "#REF!"),
+        }
+    }
+    Ok(updated)
+}
+
+/// The workbook part of `[Book.xlsx]Sheet!Table`, and the sheet.
+fn pivot_source(value: &str) -> Option<(&str, &str, &str)> {
+    let (sheet, table) = value.rsplit_once('!')?;
+    let at = sheet.find(']').map_or(0, |at| at + 1);
+    Some((&sheet[..at], &sheet[at..], table))
+}
+
+fn is_reference(node: roxmltree::Node<'_, '_>) -> bool {
+    matches!(node.tag_name().name(), "f" | "sqref")
+}
+
+/// Excel keeps one point of a series without cells, and no categories.
+fn lost_points(cache: roxmltree::Node<'_, '_>) -> String {
+    let Some(ns) = cache
+        .tag_name()
+        .namespace()
+        .filter(|_| cache.tag_name().name() == "numCache")
+    else {
+        return String::new();
+    };
+    format!(
+        r#"<numCache xmlns="{ns}"><formatCode>General</formatCode><ptCount val="1"/><pt idx="0"><v>1</v></pt></numCache>"#
+    )
+}
+
+/// `fresh` parts still have the references of the source file. The others were changed with the model.
+fn carry(source: &str, names: &Names, fresh: bool) -> Result<String> {
+    let doc = parse(source)?;
+    let mut edits = Edits::default();
+    for node in doc.descendants().filter(roxmltree::Node::is_element) {
+        match node.tag_name().name() {
+            "worksheetSource" | "rangeSet" if fresh => {
+                // Without its sheet a pivot table keeps its records and the name, as in Excel.
+                if let Some(attr) = node.attribute_node("sheet")
+                    && let Some(Some(name)) =
+                        names.get(&sheet::decode_name(attr.value())?.to_uppercase())
+                {
+                    edits.replace(attr.range_value(), sheet::encode_name(name)?);
+                }
+            }
+            "name"
+                if node
+                    .parent_element()
+                    .is_some_and(|n| n.tag_name().name() == "pivotSource") =>
+            {
+                if let Some((book, tab, table)) = node.text().and_then(pivot_source)
+                    && let Some(Some(name)) = names.get(&tab.to_uppercase())
+                {
+                    edits.set_inner(node, escape(&format!("{book}{name}!{table}"))?)?;
+                }
+            }
+            _ if fresh && is_reference(node) => {
+                let text = node.text().unwrap_or_default();
+                if let Some(text) = renamed(text, names)? {
+                    edits.set_inner(node, escape(&text)?)?;
+                    let parent = node.parent().ok_or(Error::InvalidXml)?;
+                    if text.contains("#REF!") {
+                        for cache in parent
+                            .children()
+                            .filter(|n| n.tag_name().name().ends_with("Cache"))
+                        {
+                            edits.replace(cache.range(), lost_points(cache));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    edits.apply(source)
+}
+
+fn check_source(node: roxmltree::Node<'_, '_>, names: &Names, ids: &BTreeSet<u32>) -> Result<()> {
     if let Some(name) = node.attribute("sheet")
-        && names.contains(sheet::decode_name(name)?.to_uppercase().as_str())
+        && let Some(Some(_)) = names.get(&sheet::decode_name(name)?.to_uppercase())
     {
         return Err(Error::Unrepresentable);
     }
@@ -62,70 +173,70 @@ fn check_source(
     Ok(())
 }
 
-fn validate_formula(value: &str, changed: &BTreeSet<&str>) -> Result<()> {
-    let Some((prefix, _)) = value.split_once('!') else {
-        return Err(Error::Unrepresentable);
+/// Refuses text that still names a sheet that is gone.
+fn validate_formula(value: &str, names: &Names) -> Result<()> {
+    let stale = match formula::parse(value) {
+        Ok(parsed) => {
+            let mut references = parsed.references().iter();
+            references.any(|r| r.end_sheet.is_some() || named(r, names).is_some())
+        }
+        Err(_) => {
+            let text = value.to_uppercase();
+            let quoted = |name: &String| text.contains(&name.replace('\'', "''"));
+            text.contains('!') && names.keys().any(quoted)
+        }
     };
-    let formula = prefix.trim().trim_start_matches('=');
-    let name = match formula
-        .strip_prefix('\'')
-        .and_then(|s| s.strip_suffix('\''))
-    {
-        Some(quoted) => quoted.replace("''", "'"),
-        None => formula.to_owned(),
-    };
-    if name.contains([':', '[', ']', '(', ')', ',', ';'])
-        || value.matches('!').count() != 1
-        || changed.contains(name.to_uppercase().as_str())
-    {
+    if stale {
         return Err(Error::Unrepresentable);
     }
     Ok(())
 }
 
-fn dependent_parts(book: &Opc<'_>, names: &BTreeSet<&str>, ids: &BTreeSet<u32>) -> Result<()> {
-    let mut seen = BTreeSet::new();
+const DEPENDENT: [&str; 5] = [
+    "chart",
+    "chartEx",
+    "pivotCacheDefinition",
+    "pivotTable",
+    "calcChain",
+];
+
+/// The parts besides worksheets that name sheets, each once, with the kind of its relation.
+fn dependent_parts(book: &Opc<'_>) -> Result<BTreeMap<String, &'static str>> {
+    let mut found = BTreeMap::new();
     for (from, links) in &book.links {
-        for link in links.values() {
-            if link.external {
-                continue;
-            }
+        for link in links.values().filter(|link| !link.external) {
             let kind = link.kind.rsplit('/').next().ok_or(Error::InvalidPackage)?;
-            if !matches!(
-                kind,
-                "chart" | "chartEx" | "pivotCacheDefinition" | "pivotTable" | "calcChain"
-            ) {
+            let Some(kind) = DEPENDENT.into_iter().find(|known| *known == kind) else {
                 continue;
+            };
+            // The cache writer removes only the workbook's dedicated calculation chain.
+            if from != book.main || !link.matches(book.class, "calcChain") {
+                found.insert(link.internal(from, book.parts)?, kind);
             }
-            if from == book.main && link.matches(book.class, "calcChain") {
-                // The cache writer removes only the workbook's dedicated calculation chain.
-                super::chain::check_removal(book)?;
-                continue;
+        }
+    }
+    Ok(found)
+}
+
+fn check_part(source: &str, kind: &str, names: &Names, ids: &BTreeSet<u32>) -> Result<()> {
+    let tree = parse(source)?;
+    for n in tree
+        .descendants()
+        .filter(|n| n.is_element() && selected(*n))
+    {
+        match n.tag_name().name() {
+            "worksheetSource" | "rangeSet" => check_source(n, names, ids)?,
+            _ if matches!(kind, "chart" | "chartEx") && is_reference(n) => {
+                validate_formula(n.text().unwrap_or_default(), names)?;
             }
-            let path = link.internal(from, book.parts)?;
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            let tree = parse(book.xml(&path)?)?;
-            for n in tree
-                .descendants()
-                .filter(|n| n.is_element() && selected(*n))
-            {
-                match n.tag_name().name() {
-                    "worksheetSource" | "rangeSet" => check_source(n, names, ids)?,
-                    "f" if matches!(kind, "chart" | "chartEx") => {
-                        validate_formula(n.text().ok_or(Error::Unrepresentable)?, names)?;
-                    }
-                    "c" if kind == "calcChain" => {
-                        if let Some(sheet) = n.attribute("i")
-                            && ids.contains(&sheet.parse::<u32>().map_err(|_| Error::InvalidXml)?)
-                        {
-                            return Err(Error::Unrepresentable);
-                        }
-                    }
-                    _ => {}
+            "c" if kind == "calcChain" => {
+                if let Some(sheet) = n.attribute("i")
+                    && ids.contains(&sheet.parse::<u32>().map_err(|_| Error::InvalidXml)?)
+                {
+                    return Err(Error::Unrepresentable);
                 }
             }
+            _ => {}
         }
     }
     Ok(())
@@ -142,47 +253,7 @@ fn check_formula(
         return Ok(());
     }
     let parsed = formula::parse(value).map_err(|_| Error::Unrepresentable)?;
-    for node in parsed.nodes() {
-        let formula::ExpressionKind::Call { name, arguments } = &node.kind else {
-            continue;
-        };
-        if !name
-            .rsplit('.')
-            .next()
-            .is_some_and(|n| n.eq_ignore_ascii_case("INDIRECT"))
-        {
-            continue;
-        }
-        let [id] = arguments.as_slice() else {
-            return Err(Error::Unrepresentable);
-        };
-        let formula::ExpressionKind::Text(text) = &parsed.nodes()[*id].kind else {
-            return Err(Error::Unrepresentable);
-        };
-        let address = formula::parse(text).map_err(|_| Error::Unrepresentable)?;
-        let formula::ExpressionKind::Reference(index) = address.nodes()[address.root()].kind else {
-            return Err(Error::Unrepresentable);
-        };
-        let reference = &address.references()[index];
-        if text.starts_with('=')
-            || reference.workbook.is_some()
-            || reference.end_sheet.is_some()
-            || !matches!(reference.target, formula::Target::Cells { .. })
-        {
-            return Err(Error::Unrepresentable);
-        }
-        if let Some(sheet) = &reference.sheet {
-            let target = written
-                .get(&sheet.to_uppercase())
-                .copied()
-                .ok_or(Error::Unrepresentable)?;
-            if Some(target) != after.sheet_by_name(sheet)
-                || previous.is_some() && Some(target) != before.sheet_by_name(sheet)
-            {
-                return Err(Error::Unrepresentable);
-            }
-        }
-    }
+    // A text for INDIRECT is read when the workbook is calculated, so it stays as it was typed.
     let unchanged = previous == Some(value);
     let mut original = BTreeSet::new();
     if let Some(old) = previous.filter(|old| !unchanged && old.contains('!')) {
@@ -246,13 +317,14 @@ fn bindings(
                 .attribute("localSheetId")
                 .map(|value| {
                     let index = value.parse::<usize>().map_err(|_| Error::InvalidXml)?;
-                    after
-                        .order()
-                        .get(index)
-                        .copied()
-                        .ok_or(Error::Unrepresentable)
+                    after.tabs().nth(index).ok_or(Error::Unrepresentable)
                 })
                 .transpose()?;
+            let scope = match scope {
+                None => None,
+                Some(Place::Sheet(id)) => Some(id),
+                Some(Place::Other(_)) => continue,
+            };
             let name = sheet::decode_name(item.attribute("name").ok_or(Error::InvalidXml)?)?;
             if sheet::print_names::owned(after, scope, &name) {
                 continue;
@@ -280,7 +352,8 @@ fn bindings(
     }
     for ((tab, path), &id) in tabs.iter().zip(paths).zip(after.order()) {
         let table = eoc_table::workbook::table(after, id)?;
-        sheet::workbook::check_formulas(book, path, table)?;
+        let stored = sheet::signs::lowered(after, id, table)?;
+        sheet::workbook::check_formulas(book, path, &stored)?;
         if renamed || reordered {
             let old = tab
                 .source
@@ -312,7 +385,6 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, before: &Model, after: &Model) 
         || new.len() != planned.len()
         || old.len() != old_paths.len()
         || new.len() != paths.len()
-        || !new.iter().any(|tab| tab.state == "visible")
     {
         return Err(Error::Unrepresentable);
     }
@@ -329,8 +401,7 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, before: &Model, after: &Model) 
         old_ids.insert(tab.id);
         old_links.insert(tab.link);
     }
-    let mut names = BTreeSet::new();
-    let mut ids = BTreeSet::new();
+    let mut renamed = false;
     for (((id, path), tab), target) in after.order().iter().zip(&paths).zip(&new).zip(&planned) {
         if declaration(types.root_element(), path)?.attribute("ContentType")
             != Some(sheet::WORKSHEET)
@@ -344,8 +415,7 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, before: &Model, after: &Model) 
                 return Err(Error::Unrepresentable);
             }
             if old[i].name != tab.name {
-                names.insert(old[i].name.to_uppercase());
-                names.insert(tab.name.to_uppercase());
+                renamed = true;
             }
         } else {
             if book.parts.contains(path)
@@ -354,27 +424,60 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, before: &Model, after: &Model) 
             {
                 return Err(Error::Unrepresentable);
             }
-            names.insert(tab.name.to_uppercase());
-            ids.insert(tab.id);
+            renamed = true;
         }
     }
     for &i in original.values() {
         if out.contains(&old_paths[i]) {
             return Err(Error::Unrepresentable);
         }
-        names.insert(old[i].name.to_uppercase());
-        ids.insert(old[i].id);
+        renamed = true;
     }
-    bindings(
-        &written,
-        &new_xml,
-        &paths,
-        before,
-        after,
-        &planned,
-        !names.is_empty(),
-    )?;
-    dependent_parts(book, &names.iter().map(String::as_str).collect(), &ids)
+    bindings(&written, &new_xml, &paths, before, after, &planned, renamed)?;
+    if book.single_related(book.main, "calcChain")?.is_some() {
+        super::chain::check_removal(book)?;
+    }
+    Ok(())
+}
+
+/// No chart or pivot cache may still name a sheet that is gone once every part is written.
+pub(crate) fn dependents(
+    source: &Parts,
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+) -> Result<()> {
+    let names = lost(before, after);
+    let stage = out.clone();
+    let (book, written) = (Opc::open(source)?, Opc::open(&stage)?);
+    let (old, _) = sheet::worksheets(&book)?;
+    let (new, _) = sheet::worksheets(&written)?;
+    let now = tabs(&written, &new)?;
+    let was = tabs(&book, &old)?;
+    let ids = was
+        .iter()
+        .filter(|old| now.iter().all(|tab| tab.id != old.id))
+        .map(|tab| tab.id)
+        .collect::<BTreeSet<_>>();
+    if names.is_empty() && ids.is_empty() {
+        return Ok(());
+    }
+    // A name that another sheet took over cannot be told from a stale one any more.
+    let gone = names
+        .iter()
+        .filter(|(name, _)| now.iter().all(|tab| tab.name.to_uppercase() != **name))
+        .map(|(name, new)| (name.clone(), new.clone()))
+        .collect::<Names>();
+    for (path, kind) in dependent_parts(&written)? {
+        let text = written.xml(&path)?;
+        let fresh = source.contains(&path) && source.bytes(&path)? == stage.bytes(&path)?;
+        let updated = carry(text, &names, fresh)?;
+        check_part(&updated, kind, &gone, &ids)?;
+        if updated != text {
+            out.set(&path, updated)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -387,16 +490,24 @@ mod tests {
 
     #[test]
     fn linked_ranges_cannot_acquire_or_lose_a_target() -> Result<()> {
-        let names = BTreeSet::from(["A'B", "数据"]);
-        for value in ["'A''B'!$A$1", "数据!A3", "X:Y!B2", "X!B2,Y!C3"] {
+        let names = Names::from([("A'B".into(), Some("C D".into())), ("数据".into(), None)]);
+        for value in ["'A''B'!$A$1", "数据!A3", "X:Y!B2"] {
             assert_eq!(validate_formula(value, &names), Err(Error::Unrepresentable));
         }
-        validate_formula("'X'!A1:B2", &names)?;
-        let cache = parse("<worksheetSource sheet='数据' ref='A1:B2'/>")?;
+        for value in ["'X'!A1:B2", "(X!B2,Y!C3)", "_xlchart.v1.0", "#REF!"] {
+            validate_formula(value, &names)?;
+            assert_eq!(renamed(value, &names)?, None);
+        }
+        let moved = renamed("('A''B'!$A$1,X!B2)", &names)?;
+        assert_eq!(moved.as_deref(), Some("('C D'!$A$1,X!B2)"));
+        assert_eq!(renamed("数据!A3", &names)?.as_deref(), Some("#REF!"));
+        let cache = parse("<worksheetSource sheet='A&apos;B' ref='A1:B2'/>")?;
         assert_eq!(
             check_source(cache.root_element(), &names, &BTreeSet::new()),
             Err(Error::Unrepresentable)
         );
+        let text = carry(cache.input_text(), &names, true)?;
+        assert_eq!(text, "<worksheetSource sheet='C D' ref='A1:B2'/>");
         Ok(())
     }
 

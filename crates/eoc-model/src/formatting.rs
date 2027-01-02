@@ -50,9 +50,11 @@ impl Format {
         self.script = changes.script.or(self.script);
         self.highlight_rgb = changes.highlight_rgb.or(self.highlight_rgb);
         self.underline = changes.underline.or(self.underline);
+        self.underline_rgb = changes.underline_rgb.or(self.underline_rgb);
         self.strike = changes.strike.or(self.strike);
         self.caps = changes.caps.or(self.caps);
         self.small_caps = changes.small_caps.or(self.small_caps);
+        self.rtl = changes.rtl.or(self.rtl);
         self.baseline = changes.baseline.or(self.baseline);
         if changes.alt_language.is_some() {
             self.alt_language.clone_from(&changes.alt_language);
@@ -110,6 +112,7 @@ pub(super) fn rebase(
     formats: &mut Option<Arc<[TextFormat]>>,
     edits: &[(Range<usize>, &str)],
     before: &str,
+    plain: &[Range<usize>],
 ) {
     let Some(runs) = formats.as_ref() else { return };
     let mut edge = map_edges(edits, before);
@@ -121,6 +124,9 @@ pub(super) fn rebase(
             edge(run.bytes.start)
         };
         append(&mut result, start..edge(run.bytes.end), &run.format);
+    }
+    for range in plain {
+        result = update(&result, range, &Format::default());
     }
     *formats = (!result.is_empty()).then(|| result.into());
 }

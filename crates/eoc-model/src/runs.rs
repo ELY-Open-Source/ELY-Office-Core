@@ -12,6 +12,8 @@ pub(crate) struct Runs {
     length: Option<usize>,
     /// The paragraph is in no file.
     added: bool,
+    /// Where the text in the file begins that Enter put into another paragraph.
+    until: Option<usize>,
 }
 
 /// What was there before an edit does not make a difference when the text is the same again.
@@ -62,12 +64,46 @@ impl Runs {
         self.ranges.as_deref().unwrap_or_default()
     }
 
+    /// Runs of a paragraph of a file.
+    pub(crate) fn of(ranges: Vec<Run>) -> Self {
+        Self {
+            length: ranges.last().map(|(source, _)| source.end),
+            ranges: Some(ranges.into()),
+            added: false,
+            until: None,
+        }
+    }
+
+    /// The same runs at other places of the text.
+    pub(crate) fn moved(&self, ranges: Vec<Run>) -> Self {
+        Self {
+            length: self.length.or(ranges.last().map(|(source, _)| source.end)),
+            ranges: self.ranges.as_ref().map(|_| ranges.into()),
+            added: self.added,
+            until: None,
+        }
+    }
+
+    pub(crate) fn until(&self) -> Option<usize> {
+        self.until
+    }
+
+    pub(crate) fn end_at(&mut self, until: Option<usize>) {
+        self.until = until;
+    }
+
+    /// The length of the text in the file. Until an edit it is the one of the text.
+    pub(crate) fn source_len(&self, len: usize) -> usize {
+        self.length.unwrap_or(len)
+    }
+
     /// A paragraph that no file has.
     pub(crate) fn added() -> Self {
         Self {
             ranges: None,
             length: Some(0),
             added: true,
+            until: None,
         }
     }
 
@@ -82,6 +118,7 @@ impl Runs {
             ranges: None,
             length: last.or(self.length).or(Some(before)),
             added: self.added,
+            until: None,
         }
     }
 
@@ -119,6 +156,7 @@ impl Runs {
             ranges: (!all.is_empty()).then(|| all.into()),
             length: Some(left + right),
             added: self.added && next.added,
+            until: None,
         }
     }
 

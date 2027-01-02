@@ -84,7 +84,7 @@ impl<'a> Numbers<'a> {
         if let Some(&raw) = self.raw.get(&id)
             && let std::collections::btree_map::Entry::Vacant(entry) = self.custom.entry(id)
         {
-            let code = strings::decode(raw)?;
+            let code = strings::decode_format(raw)?;
             if code.is_empty() {
                 return Err(Error::InvalidXml);
             }

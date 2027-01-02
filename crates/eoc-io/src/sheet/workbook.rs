@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CellKind, Model, SheetVisibility, Table, valid_sheet_name};
+use eoc_model::{CellKind, Model, SheetVisibility, Tab as Place, Table, valid_sheet_name};
 use roxmltree::Node;
 
-use super::{WORKSHEET, child, children, number, order, root, strings, update};
+use super::copies::Copier;
+use super::{Tabs, WORKSHEET, child, children, number, order, root, strings, update};
 use crate::opc::{self, Opc, relationship};
 use crate::xml::blocks::{Blocks, List, in_frame};
 use crate::xml::{Edits, escape, parse};
@@ -14,231 +15,6 @@ pub(super) fn structure_locked(main: Node<'_, '_>) -> Result<bool> {
         return Ok(false);
     };
     Ok(super::constraints::flag(node, "lockStructure")?.unwrap_or(false))
-}
-
-fn check_sheet(
-    book: &Opc<'_>,
-    path: &str,
-    parts: &Parts,
-    fixed: bool,
-    keep_printer: bool,
-    before: &Model,
-    id: eoc_model::ObjectId,
-) -> Result<bool> {
-    let body = Blocks::split(book.xml(path)?, List::Rows)?;
-    let frame = body.frame();
-    let doc = body.parse(&frame)?;
-    let sheet = root(&doc, book.class.sheet(), "worksheet")?;
-    let page = child(sheet, "pageSetup")?;
-    let printer = page.and_then(|node| node.attribute((book.class.rel(), "id")));
-    let rels = relationship::path(path);
-    let notes = super::notes::allowed(book, path, sheet, before, id)?;
-    if parts.contains(&rels) {
-        let links = parse(parts.text(&rels)?)?;
-        if (!fixed && printer.is_none() && notes.is_empty())
-            || links
-                .root_element()
-                .children()
-                .filter(Node::is_element)
-                .any(|link| {
-                    let kind = link
-                        .attribute("Type")
-                        .and_then(|s| s.strip_prefix(book.class.rel()));
-                    !link.has_tag_name((relationship::NS, "Relationship"))
-                        || !link.attribute("Id").is_some_and(|id| notes.contains(id))
-                            && match kind {
-                                Some("/image") => !fixed,
-                                Some("/printerSettings") => {
-                                    !keep_printer
-                                        || printer.is_none()
-                                        || link.attribute("Id") != printer
-                                }
-                                _ => true,
-                            }
-                })
-        {
-            return Err(Error::Unrepresentable);
-        }
-    }
-    let mut sections = super::annotations::sections(before, id, sheet)?;
-    if let Some(node) = child(sheet, "autoFilter")? {
-        let current = eoc_table::workbook::table(before, id)?
-            .filters()
-            .iter()
-            .find(|f| f.table_id.is_none())
-            .ok_or(Error::Unrepresentable)?;
-        let raw = node.attribute("ref").ok_or(Error::Unrepresentable)?;
-        let (rows, columns) = super::area(&raw.replace('$', ""))?;
-        if node.parent() != Some(sheet)
-            || node.attributes().len() != 1
-            || node
-                .children()
-                .filter(Node::is_element)
-                .any(|n| !n.has_tag_name((book.class.sheet(), "filterColumn")))
-            || current.rows != rows
-            || current.columns != columns
-            || current
-                .criteria
-                .iter()
-                .any(|c| matches!(c.condition, eoc_model::FilterCondition::Preserved))
-        {
-            return Err(Error::Unrepresentable);
-        }
-        sections.push(node.range());
-        sections.sort_unstable_by_key(|span| span.start);
-    }
-    let mut pending = sections.iter().peekable();
-    let mut shared = false;
-    for n in sheet.descendants().filter(Node::is_element) {
-        let at = n.range().start;
-        while pending.peek().is_some_and(|s| s.end <= at) {
-            pending.next();
-        }
-        if pending.peek().is_some_and(|s| s.contains(&at)) {
-            continue;
-        }
-        if n.parent() == Some(sheet)
-            && n.has_tag_name((book.class.sheet(), "extLst"))
-            && pending.peek().is_some_and(|s| n.range().contains(&s.start))
-        {
-            continue;
-        }
-        if fixed
-            && n.has_tag_name((book.class.sheet(), "picture"))
-            && !n.has_children()
-            && n.attributes().len() == 1
-            && n.has_attribute((book.class.rel(), "id"))
-        {
-            continue;
-        }
-        if fixed && n.has_tag_name((book.class.sheet(), "sheetProtection")) && !n.has_children() {
-            continue;
-        }
-        if n.parent() == Some(sheet)
-            && n.has_tag_name((book.class.sheet(), "legacyDrawing"))
-            && !n.has_children()
-            && n.attributes().len() == 1
-            && n.attribute((book.class.rel(), "id"))
-                .is_some_and(|id| notes.contains(id))
-        {
-            continue;
-        }
-        if n.has_tag_name((book.class.sheet(), "f")) && !portable(n) {
-            return Err(Error::Unrepresentable);
-        }
-        let brk = n.has_tag_name((book.class.sheet(), "brk"));
-        if brk
-            && n.parent_element().is_none_or(|p| {
-                p.parent() != Some(sheet)
-                    || !matches!(p.tag_name().name(), "rowBreaks" | "colBreaks")
-            })
-        {
-            return Err(Error::Unrepresentable);
-        }
-        if matches!(n.tag_name().name(), "pageSetup" | "rowBreaks" | "colBreaks")
-            && n.parent() != Some(sheet)
-        {
-            return Err(Error::Unrepresentable);
-        }
-        if n.tag_name().namespace() != Some(book.class.sheet())
-            || !matches!(
-                n.tag_name().name(),
-                "worksheet"
-                    | "sheetPr"
-                    | "outlinePr"
-                    | "pageSetUpPr"
-                    | "tabColor"
-                    | "dimension"
-                    | "sheetViews"
-                    | "sheetView"
-                    | "pane"
-                    | "selection"
-                    | "sheetFormatPr"
-                    | "cols"
-                    | "col"
-                    | "sheetData"
-                    | "row"
-                    | "c"
-                    | "f"
-                    | "v"
-                    | "mergeCells"
-                    | "mergeCell"
-                    | "is"
-                    | "t"
-                    | "pageMargins"
-                    | "pageSetup"
-                    | "rowBreaks"
-                    | "colBreaks"
-                    | "brk"
-                    | "printOptions"
-            )
-            || n.attributes().any(|a| {
-                if keep_printer
-                    && Some(n) == page
-                    && a.name() == "id"
-                    && a.namespace() == Some(book.class.rel())
-                {
-                    return false;
-                }
-                !matches!(
-                    a.namespace(),
-                    None | Some("http://www.w3.org/XML/1998/namespace")
-                ) || matches!(a.name(), "codeName" | "vm")
-                    || a.name() == "cm" && !n.has_tag_name("c")
-                    || a.name() == "id" && (!brk || a.namespace().is_some())
-            })
-        {
-            return Err(Error::Unrepresentable);
-        }
-        shared |= n.has_tag_name("c") && n.attribute("t") == Some("s");
-    }
-    if body.is_split() {
-        body.visit(path, sheet, |sheet, first, _| {
-            let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
-            for n in data.descendants().filter(Node::is_element) {
-                check_row_markup(book, n)?;
-                shared |= n.has_tag_name("c") && n.attribute("t") == Some("s");
-            }
-            Ok(first)
-        })?;
-    }
-    Ok(shared)
-}
-
-/// A formula that says all about itself: a plain one, or an array with its own range. The metadata that marks a dynamic
-/// array belongs to the workbook, so it stays true on every worksheet.
-fn portable(formula: Node<'_, '_>) -> bool {
-    let array = formula.attribute("t") == Some("array");
-    formula
-        .attribute("t")
-        .is_none_or(|kind| matches!(kind, "normal" | "array"))
-        && formula.attributes().all(|a| {
-            crate::xml::is_space(&a)
-                || matches!(a.name(), "t" | "ca" | "bx")
-                || array && matches!(a.name(), "ref" | "aca")
-        })
-        && formula.text().is_some_and(|text| !text.is_empty())
-        && formula.children().all(|n| n.is_text())
-}
-
-fn check_row_markup(book: &Opc<'_>, n: Node<'_, '_>) -> Result<()> {
-    let formula = n.has_tag_name((book.class.sheet(), "f")) && !portable(n);
-    let known = n.tag_name().namespace() == Some(book.class.sheet())
-        && matches!(
-            n.tag_name().name(),
-            "sheetData" | "row" | "c" | "f" | "v" | "is" | "t"
-        );
-    let foreign = n.attributes().any(|a| {
-        !matches!(
-            a.namespace(),
-            None | Some("http://www.w3.org/XML/1998/namespace")
-        ) || matches!(a.name(), "codeName" | "vm" | "id")
-            || a.name() == "cm" && !n.has_tag_name("c")
-    });
-    if formula || !known || foreign {
-        return Err(Error::Unrepresentable);
-    }
-    Ok(())
 }
 
 pub(crate) fn formula_matches(source: &str, body: Option<&str>) -> bool {
@@ -280,6 +56,23 @@ pub(crate) fn check_formulas(book: &Opc<'_>, path: &str, table: &Table) -> Resul
         return Err(Error::Unrepresentable);
     }
     Ok(())
+}
+
+/// The name by which macros know a sheet must be unique, and a copy gets none.
+pub(super) fn clear_code_name(source: String, ns: &str) -> Result<String> {
+    if !source.contains("codeName") {
+        return Ok(source);
+    }
+    in_frame(source, |source| {
+        let doc = parse(&source)?;
+        let mut edits = Edits::default();
+        if let Some(properties) = child(root(&doc, ns, "worksheet")?, "sheetPr")?
+            && let Some(attr) = properties.attribute_node("codeName")
+        {
+            edits.replace(attr.range(), String::new());
+        }
+        edits.apply(&source)
+    })
 }
 
 pub(super) fn clear_selection(source: String, ns: &str) -> Result<String> {
@@ -324,9 +117,9 @@ pub(crate) fn plan(before: &Model, after: &Model) -> Result<Vec<Tab>> {
         return Err(Error::Limit);
     }
     let tabs = sequence(before, after, 31)?;
-    if !tabs
-        .iter()
-        .any(|tab| tab.visibility == SheetVisibility::Visible)
+    let shown = |visibility| visibility == SheetVisibility::Visible;
+    if !(tabs.iter().any(|tab| shown(tab.visibility))
+        || after.other_tabs().iter().any(|tab| shown(tab.visibility)))
         || tabs.iter().any(|tab| !valid_sheet_name(&tab.name))
     {
         return Err(Error::Unrepresentable);
@@ -337,6 +130,9 @@ pub(crate) fn plan(before: &Model, after: &Model) -> Result<Vec<Tab>> {
 pub(crate) fn sequence(before: &Model, after: &Model, limit: usize) -> Result<Vec<Tab>> {
     let mut original = BTreeMap::new();
     let mut reserved = BTreeSet::new();
+    for tab in after.other_tabs() {
+        reserved.insert(tab.name.to_uppercase());
+    }
     for (index, &id) in before.order().iter().enumerate() {
         let tab = before.sheet(id).ok_or(Error::Unrepresentable)?;
         original.insert(id, index);
@@ -379,72 +175,58 @@ pub(crate) fn sequence(before: &Model, after: &Model, limit: usize) -> Result<Ve
     Ok(tabs)
 }
 
+fn same(a: &Place<'_>, b: &Place<'_>) -> bool {
+    match (a, b) {
+        (Place::Sheet(a), Place::Sheet(b)) => a == b,
+        (Place::Other(a), Place::Other(b)) => a.part == b.part,
+        _ => false,
+    }
+}
+
+/// The selected and the first tab follow their tabs. All other settings of the views stay.
 fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -> Result<()> {
-    let positions: BTreeMap<_, _> = after
-        .order()
-        .iter()
+    let old_tabs = before.tabs().collect::<Vec<_>>();
+    let visible = after
+        .tabs()
         .enumerate()
-        .filter(|&(_, &id)| {
-            after
-                .sheet(id)
-                .is_some_and(|tab| tab.visibility == SheetVisibility::Visible)
+        .filter(|(_, tab)| {
+            let visibility = match tab {
+                Place::Sheet(id) => after.sheet(*id).map(|sheet| sheet.visibility),
+                Place::Other(tab) => Some(tab.visibility),
+            };
+            visibility == Some(SheetVisibility::Visible)
         })
-        .map(|(i, &id)| (id, i))
-        .collect();
-    let first = positions
-        .values()
-        .copied()
-        .min()
-        .ok_or(Error::Unrepresentable)?;
+        .collect::<Vec<_>>();
+    let &(first, _) = visible.first().ok_or(Error::Unrepresentable)?;
     let ns = main.tag_name().namespace().ok_or(Error::InvalidXml)?;
-    let views = child(main, "bookViews")?;
-    for node in main.children().filter(Node::is_element) {
-        if node.tag_name().namespace() != Some(ns) {
-            return Err(Error::Unrepresentable);
-        }
-        match node.tag_name().name() {
-            "sheets" => {}
-            "fileVersion" | "workbookPr" | "calcPr" | "workbookProtection"
-                if !node.children().any(|n| n.is_element()) => {}
-            "definedNames" => {
-                for item in node.children().filter(Node::is_element) {
-                    if !item.has_tag_name((ns, "definedName"))
-                        || item.children().any(|n| !n.is_text())
-                    {
-                        return Err(Error::Unrepresentable);
-                    }
-                }
+    let list = child(main, "bookViews")?;
+    let mut found = false;
+    for view in list
+        .into_iter()
+        .flat_map(|list| children(list, "workbookView"))
+    {
+        found = true;
+        for key in ["activeTab", "firstSheet"] {
+            let attr = view.attribute_node(key);
+            let old = attr.map(|a| number(a.value())).transpose()?.unwrap_or(0) as usize;
+            let target = old_tabs
+                .get(old)
+                .and_then(|tab| visible.iter().find(|(_, new)| same(tab, new)))
+                .map_or(first, |&(at, _)| at);
+            if target == old {
+                continue;
             }
-            "bookViews" => {
-                for view in node.children().filter(Node::is_element) {
-                    if !view.has_tag_name((ns, "workbookView"))
-                        || view.children().any(|n| n.is_element())
-                    {
-                        return Err(Error::Unrepresentable);
-                    }
-                    for key in ["activeTab", "firstSheet"] {
-                        let attr = view.attribute_node(key);
-                        let old =
-                            attr.map(|a| number(a.value())).transpose()?.unwrap_or(0) as usize;
-                        let id = before.order().get(old).ok_or(Error::InvalidPackage)?;
-                        let target = positions.get(id).copied().unwrap_or(first);
-                        if target != old {
-                            if let Some(attr) = attr {
-                                edits.replace(attr.range_value(), target.to_string());
-                            } else {
-                                update::insert_attr(edits, view, format!(r#" {key}="{target}""#))?;
-                            }
-                        }
-                    }
-                }
+            if let Some(attr) = attr {
+                edits.replace(attr.range_value(), target.to_string());
+            } else {
+                update::insert_attr(edits, view, format!(r#" {key}="{target}""#))?;
             }
-            _ => return Err(Error::Unrepresentable),
         }
     }
-    if first != 0 && views.is_none_or(|list| !list.children().any(|n| n.is_element())) {
+    if first != 0 && !found {
         let view =
             format!(r#"<workbookView xmlns="{ns}" activeTab="{first}" firstSheet="{first}"/>"#);
-        if let Some(list) = views {
+        if let Some(list) = list {
             edits.append(list, view)?;
         } else {
             let at = child(main, "sheets")?
@@ -458,6 +240,82 @@ fn views(main: Node<'_, '_>, before: &Model, after: &Model, edits: &mut Edits) -
         }
     }
     Ok(())
+}
+
+/// Takes the caches out of the workbook whose reports all stood on removed sheets. Gives the links to them.
+fn unused_caches(
+    book: &Opc<'_>,
+    main: Node<'_, '_>,
+    removed: &BTreeSet<&str>,
+    spared: &BTreeSet<String>,
+    edits: &mut Edits,
+) -> Result<BTreeMap<String, String>> {
+    const KIND: &str = "pivotCacheDefinition";
+    let gone = orphans(book, removed)?;
+    let mut users = BTreeMap::<String, Vec<&str>>::new();
+    let mut owned = BTreeMap::new();
+    for (from, links) in &book.links {
+        for (id, link) in links
+            .iter()
+            .filter(|(_, link)| link.matches(book.class, KIND))
+        {
+            let part = link.internal(from, book.parts)?;
+            if from == book.main {
+                owned.insert(id.clone(), part);
+            } else {
+                users.entry(part).or_default().push(from);
+            }
+        }
+    }
+    owned.retain(|_, part| {
+        let users = users.get(part);
+        !spared.contains(part)
+            && users.is_some_and(|users| users.iter().all(|&user| gone.contains(user)))
+    });
+    let Some(list) = child(main, "pivotCaches")?.filter(|_| !owned.is_empty()) else {
+        return Ok(owned);
+    };
+    let caches: Vec<_> = children(list, "pivotCache").collect();
+    let (left, lost): (Vec<_>, Vec<_>) = caches.into_iter().partition(|node| {
+        let id = node.attribute((book.class.rel(), "id"));
+        id.is_none_or(|id| !owned.contains_key(id))
+    });
+    if left.is_empty() {
+        edits.replace(list.range(), String::new());
+    } else {
+        for node in lost {
+            edits.replace(node.range(), String::new());
+        }
+    }
+    Ok(owned)
+}
+
+/// Parts that were reached only through removed sheets, whose content must not stay in the file.
+fn orphans(book: &Opc<'_>, removed: &BTreeSet<&str>) -> Result<BTreeSet<String>> {
+    let reach = |start: Vec<String>, skip: &BTreeSet<&str>| -> Result<BTreeSet<String>> {
+        let mut seen = BTreeSet::new();
+        let mut pending = start;
+        while let Some(from) = pending.pop() {
+            for link in book.links.get(&from).into_iter().flat_map(|l| l.values()) {
+                if link.external {
+                    continue;
+                }
+                let Ok(to) = link.internal(&from, book.parts) else {
+                    continue;
+                };
+                if !skip.contains(to.as_str()) && seen.insert(to.clone()) {
+                    pending.push(to);
+                }
+            }
+        }
+        Ok(seen)
+    };
+    let kept = reach(vec![String::new()], removed)?;
+    let gone = reach(
+        removed.iter().map(|&path| path.to_owned()).collect(),
+        &BTreeSet::new(),
+    )?;
+    Ok(gone.difference(&kept).cloned().collect())
 }
 
 fn tab_xml(
@@ -528,21 +386,19 @@ pub(super) fn rewrite(
     let mut edits = Edits::default();
     views(main, before, after, &mut edits)?;
     let list = child(main, "sheets")?.ok_or(Error::InvalidXml)?;
-    let sheets: Vec<_> = children(list, "sheet").collect();
+    let every = Tabs::read(book, main)?;
+    let sheets: Vec<_> = every.worksheets().collect();
+    let entries: Vec<_> = every.all.iter().map(|(node, ..)| *node).collect();
     if sheets.len() != before.order().len()
         || sheets.len() != paths.len()
+        || entries.len() != before.tabs().count()
         || list.parent() != Some(main)
-        || list.children().filter(Node::is_element).count() != sheets.len()
+        || entries.iter().any(|entry| entry.parent() != Some(list))
+        || list.children().filter(Node::is_element).count() != entries.len()
     {
         return Err(Error::Unrepresentable);
     }
     let existing: BTreeSet<_> = after.order().iter().copied().collect();
-    let copied: BTreeSet<_> = after
-        .order()
-        .iter()
-        .filter_map(|&id| after.copy_source(id))
-        .collect();
-    let unchanged = order::unchanged_positions(before, after)?;
     let input = out.clone();
     let rel_path = relationship::path(book.main);
     let links = parse(input.text(&rel_path)?)?;
@@ -550,99 +406,63 @@ pub(super) fn rewrite(
     let mut rel_edits = Edits::default();
     let mut type_edits = Edits::default();
     let mut relations = BTreeMap::new();
-    let mut used_links = BTreeSet::new();
     for link in links
         .root_element()
         .children()
         .filter(|n| n.has_tag_name((relationship::NS, "Relationship")))
     {
-        let id = link.attribute("Id").ok_or(Error::InvalidPackage)?;
-        if link.attribute("Type") == Some(super::notes::PERSON_REL)
-            && before
-                .comments()
-                .any(|(id, _)| matches!(before.cell_note_visible(id), Ok(None)))
-        {
-            used_links.insert(id.to_owned());
-            continue;
-        }
-        let kind = link
-            .attribute("Type")
-            .and_then(|s| s.strip_prefix(book.class.rel()))
-            .ok_or(Error::Unrepresentable)?;
-        if !matches!(
-            kind,
-            "/worksheet"
-                | "/styles"
-                | "/sharedStrings"
-                | "/theme"
-                | "/calcChain"
-                | "/sheetMetadata"
-        ) {
-            return Err(Error::Unrepresentable);
-        }
-        if kind == "/worksheet" {
-            relations.insert(id, link);
-        }
-        used_links.insert(id.to_owned());
+        relations.insert(link.attribute("Id").ok_or(Error::InvalidPackage)?, link);
     }
-    let mut names = BTreeSet::new();
+    let mut used_links: BTreeSet<_> = relations.keys().map(|&id| id.to_owned()).collect();
     let mut ids = BTreeSet::new();
+    for entry in &entries {
+        ids.insert(number(
+            entry.attribute("sheetId").ok_or(Error::InvalidXml)?,
+        )?);
+    }
+    let mut removed = BTreeSet::new();
     let mut shared = Vec::new();
     for (index, &sheet) in sheets.iter().enumerate() {
-        let original = before
-            .sheet(before.order()[index])
-            .ok_or(Error::Unrepresentable)?;
-        if sheet.parent() != Some(list)
-            || sheet.attribute("state").unwrap_or("visible") != state(original.visibility)
-            || sheet.attributes().any(|attr| match attr.namespace() {
-                Some(ns) => ns != book.class.rel() || attr.name() != "id",
-                None => !matches!(attr.name(), "name" | "sheetId" | "state"),
-            })
-            || sheet
-                .children()
-                .any(|child| !child.is_text() || child.text().is_some_and(|s| !s.trim().is_empty()))
-        {
-            return Err(Error::Unrepresentable);
-        }
-        let name = strings::decode(sheet.attribute("name").ok_or(Error::InvalidXml)?)?;
-        let number = number(sheet.attribute("sheetId").ok_or(Error::InvalidXml)?)?;
-        if name != original.name
-            || !valid_sheet_name(&name)
-            || number > 65_534
-            || !names.insert(name.to_uppercase())
-        {
-            return Err(Error::InvalidPackage);
-        }
-        ids.insert(number);
+        let id = before.order()[index];
         let path = &paths[index];
-        let declaration = opc::declaration(types.root_element(), path)?;
-        if declaration.attribute("ContentType") != Some(WORKSHEET) {
-            return Err(Error::InvalidPackage);
-        }
-        let rel = relations
-            .remove(rel_id(sheet, book)?)
-            .ok_or(Error::InvalidPackage)?;
-        let has_strings = check_sheet(
-            book,
-            path,
-            &input,
-            unchanged.contains(&index),
-            existing.contains(&before.order()[index]) && !copied.contains(&before.order()[index]),
-            before,
-            before.order()[index],
-        )?;
+        let text = book.xml(path)?;
+        let has_strings = text.contains(r#"t="s""#) || text.contains("t='s'");
         shared.push(has_strings);
-        if !existing.contains(&before.order()[index]) {
+        if existing.contains(&id) {
+            continue;
+        }
+        removed.insert(path.as_str());
+        let rel = relations
+            .get(rel_id(sheet, book)?)
+            .ok_or(Error::InvalidPackage)?;
+        rel_edits.replace(rel.range(), String::new());
+        *counts_changed |= has_strings;
+    }
+    if !removed.is_empty() {
+        // Slicers and timelines without a report still read their items there.
+        let spared = super::slicers::spared(book, before, after)?
+            .into_values()
+            .collect();
+        let caches = unused_caches(book, main, &removed, &spared, &mut edits)?;
+        for id in caches.keys() {
+            let rel = relations.get(id.as_str()).ok_or(Error::InvalidPackage)?;
             rel_edits.replace(rel.range(), String::new());
+        }
+        let mut starts = removed.clone();
+        starts.extend(caches.values().map(String::as_str));
+        let mut gone = orphans(book, &starts)?;
+        gone.extend(starts.iter().map(|&path| path.to_owned()));
+        for path in &gone {
+            let declaration = opc::declaration(types.root_element(), path)?;
             if declaration.has_tag_name((opc::NS, "Override")) {
                 type_edits.replace(declaration.range(), String::new());
             }
             out.remove(path)?;
-            *counts_changed |= has_strings;
+            let rels = relationship::path(path);
+            if out.contains(&rels) {
+                out.remove(&rels)?;
+            }
         }
-    }
-    if !relations.is_empty() {
-        return Err(Error::Unrepresentable);
     }
     let mut files: BTreeSet<_> = input.names().map(str::to_ascii_lowercase).collect();
     let mut new_links = String::new();
@@ -651,13 +471,18 @@ pub(super) fn rewrite(
     let mut numbers = (1..=65_534u32).filter(|n| !ids.contains(n));
     let mut link_number = 0u32;
     let mut file_number = 0u32;
-    let replacements = tabs.into_iter().zip(after.order()).map(|(tab, &id)| {
+    let mut rewritten = BTreeMap::new();
+    for (tab, &id) in tabs.iter().zip(after.order()) {
         let index = tab.source.unwrap_or(usize::MAX);
         let sheet = tab.source.map(|i| sheets[i]);
-        let path = tab.source.map_or(&paths[0], |i| &paths[i]);
+        let path = tab
+            .source
+            .or((!paths.is_empty()).then_some(0))
+            .map_or("xl/worksheets/", |i| &paths[i]);
         if before.order().get(index) == Some(&id) {
-            destinations.push((index, path.clone()));
-            return tab_xml(book, sheet, &tab, None);
+            destinations.push((index, path.to_owned()));
+            rewritten.insert(id, tab_xml(book, sheet, tab, None)?);
+            continue;
         }
         *counts_changed |= tab.source.is_some_and(|i| shared[i]);
         let number = numbers.next().ok_or(Error::Limit)?;
@@ -683,11 +508,32 @@ pub(super) fn rewrite(
             escape(&file)?
         ));
         new_types.push_str(&opc::override_xml(&file, WORKSHEET)?);
+        if tab.source.is_some() {
+            let mut copier = Copier {
+                book,
+                out,
+                types: types.root_element(),
+                files: &mut files,
+                declared: &mut new_types,
+                messages: BTreeMap::new(),
+            };
+            copier.sheet(path, &file)?;
+        }
         destinations.push((index, file));
-        tab_xml(book, sheet, &tab, Some((number, link)))
+        rewritten.insert(id, tab_xml(book, sheet, tab, Some((number, link)))?);
+    }
+    let text = main.document().input_text();
+    let replacements = after.tabs().map(|tab| match tab {
+        Place::Sheet(id) => rewritten.remove(&id).ok_or(Error::Unrepresentable),
+        Place::Other(tab) => every
+            .all
+            .iter()
+            .find(|(.., path)| *path == tab.part)
+            .map(|(node, ..)| text[node.range()].to_owned())
+            .ok_or(Error::Unrepresentable),
     });
-    order::rewrite(&sheets, replacements, &mut edits)?;
-    out.set(book.main, edits.apply(main.document().input_text())?)?;
+    order::rewrite(&entries, replacements, &mut edits)?;
+    out.set(book.main, edits.apply(text)?)?;
     if !new_links.is_empty() {
         rel_edits.append(links.root_element(), new_links)?;
         type_edits.append(types.root_element(), new_types)?;

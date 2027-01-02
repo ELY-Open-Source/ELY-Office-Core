@@ -38,9 +38,19 @@ pub fn named_source(model: &Model, name: &str) -> Option<CellRange> {
 
 /// Where the values of a report are now.
 pub(super) fn current(model: &Model, layout: &PivotLayout) -> Result<CellRange> {
-    match &layout.source_name {
-        Some(name) => named_source(model, name).ok_or(Error::MissingSource(layout.anchor)),
-        None => Ok(layout.source),
+    let missing = Error::MissingSource(layout.anchor);
+    match (&layout.source_name, &layout.lost) {
+        (Some(name), _) => named_source(model, name).ok_or(missing),
+        (None, None) => Ok(layout.source),
+        // A worksheet that has the old name again is the source again.
+        (None, Some(lost)) => {
+            let named = lost.sheet.as_deref().filter(|_| !lost.linked);
+            let sheet = named.and_then(|name| model.sheet_by_name(name));
+            Ok(CellRange {
+                table: sheet.ok_or(missing)?,
+                ..layout.source
+            })
+        }
     }
 }
 
@@ -139,6 +149,22 @@ pub(super) fn read(
     })
 }
 
+/// A selection shows its items as the records spell them.
+pub(super) fn respell(layout: &mut PivotLayout, cache: &PivotCache) {
+    let axes = layout.rows.iter_mut().chain(&mut layout.columns);
+    for field in axes.chain(&mut layout.pages).chain(&mut layout.filters) {
+        let Some(include) = &mut field.include else {
+            continue;
+        };
+        let known: HashSet<_> = cache.column(field.field).collect();
+        for item in include {
+            if let Some(own) = known.get(item) {
+                item.clone_from(own);
+            }
+        }
+    }
+}
+
 /// Compare the actual source values, including confirmed formula and spill results.
 pub fn status(snapshot: &Snapshot, anchor: CellAddress) -> Result<Status> {
     let pivot = get(snapshot, anchor)?;
@@ -181,9 +207,10 @@ pub(super) fn compare(
             let same = if row == 0 {
                 label(current, at).is_ok_and(|name| name == cache.fields()[column as usize])
             } else {
-                cache
-                    .value(row as usize - 1, column)
-                    .is_some_and(|old| old == current)
+                let record = cache.record(row as usize - 1);
+                let old = record.and_then(|record| record.get(column as usize));
+                // Another spelling is the same item.
+                old.is_some_and(|old| PivotItem::try_from(current).is_ok_and(|new| *old == new))
             };
             if !same {
                 return Ok(Status::SourceChanged(at));

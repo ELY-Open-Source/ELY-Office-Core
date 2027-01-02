@@ -1,6 +1,7 @@
 pub(crate) mod clean;
 pub(crate) mod embedded;
 mod fonts;
+pub(crate) mod missing;
 pub(crate) mod pages;
 mod picture;
 pub(crate) mod sheet;
@@ -9,10 +10,15 @@ pub(crate) mod slides;
 mod tests;
 mod text;
 pub(super) use fonts::{embedded_families, embedded_fonts};
-pub(crate) use text::{FO, paragraph, read as read_text, set as set_text};
+pub(crate) use text::{FO, paragraph, read as read_text, script, set as set_text};
 mod verify;
 mod word;
-pub(crate) use word::{protected as section_protected, runs, valid_language};
+pub(crate) use word::{
+    Columns, DocumentFonts, Held, NoteStyles, ScriptFonts, assemble_tables, hold_flow, hold_levels,
+    holds_field, holds_running_field, protected as section_protected, read_document_fonts, runs,
+    separate_formulas, table_token, valid_language, write_columns, write_fonts, write_held,
+    write_note_styles, write_running_styles,
+};
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -584,9 +590,12 @@ pub(super) fn read_range(
                 }
                 loaded.push(id);
             }
+            let mut plain = Vec::new();
             for (node, &id) in units(body, app).skip(range.start).zip(&loaded) {
                 rules.read(node, model, id, remaining)?;
+                plain.push((id, sheet::anchors(node)?));
             }
+            crate::sheet::signs::read(model, &plain)?;
             let mut drawings = sheet::drawings::Reader::new(parts, root, styles)?;
             let tabs: Vec<_> = units(body, app).take(range.end).collect();
             crate::sheet::load_drawings(

@@ -32,6 +32,13 @@ impl Dictionary {
         }
         Ok(())
     }
+
+    /// Like `insert`, but the spelling of the records replaces that of the file.
+    fn respell(&mut self, item: &PivotItem, budget: &mut usize) -> Result<()> {
+        self.insert(item, budget)?;
+        self.values[self.indexes[item]].clone_from(item);
+        Ok(())
+    }
 }
 
 /// The distinct values of one source field.
@@ -49,6 +56,8 @@ pub(super) struct Source {
 pub(super) struct Slot<'a> {
     pub source: usize,
     pub name: Option<String>,
+    /// The place of a formula in the layout.
+    pub made: Option<usize>,
     /// The field whose group this is, of any report on the cache.
     pub maker: Option<&'a PivotField>,
     /// The field of this report. Without one the report does not show the entry.
@@ -92,10 +101,22 @@ impl Fields<'_> {
             .ok_or(Error::Unrepresentable)
     }
 
+    /// The number of the field that a value adds up.
+    pub fn value(&self, field: u32) -> Result<usize> {
+        match (field as usize).checked_sub(self.sources.len()) {
+            None => Ok(field as usize),
+            Some(made) => self
+                .slots
+                .iter()
+                .position(|slot| slot.made == Some(made))
+                .ok_or(Error::Unrepresentable),
+        }
+    }
+
     /// The last group made from a source field.
     pub fn parent(&self, source: usize) -> Option<usize> {
         let mut groups = self.slots.iter().skip(self.sources.len());
-        let last = groups.rposition(|slot| slot.source == source)?;
+        let last = groups.rposition(|slot| slot.made.is_none() && slot.source == source)?;
         Some(self.sources.len() + last)
     }
 }
@@ -329,7 +350,7 @@ fn collect(
         }
     }
     for item in cache.column(index as u32) {
-        source.items.insert(item, budget)?;
+        source.items.respell(item, budget)?;
     }
     let mut numbers = source.items.values.iter().filter_map(PivotItem::as_number);
     source.dated = dated && numbers.all(|n| datetime(n, system).is_ok())
@@ -389,6 +410,13 @@ pub(super) fn build<'a>(
         slot.name = field.name().map(str::to_owned);
         slot.maker = Some(field);
         (slot.groups, slot.dates) = (Some(Rc::new(keys)), dates);
+    }
+    for (made, own) in reports[0].layout.calculated.iter().enumerate() {
+        derived.push(Slot {
+            name: Some(own.name.clone()),
+            made: Some(made),
+            ..Slot::default()
+        });
     }
     // Groups keep the order of the file. Later ones are made from earlier ones.
     let place = |slot: &Slot<'_>| {
@@ -456,7 +484,8 @@ pub(super) fn compatible(a: &PivotTable, b: &PivotTable) -> bool {
             .map(|field| (field.field, field.name().map(str::to_lowercase)))
             .collect()
     };
-    named(a) == named(b)
+    a.layout.calculated == b.layout.calculated
+        && named(a) == named(b)
         && a.layout.placed().all(|left| {
             b.layout
                 .placed()

@@ -177,7 +177,8 @@ use std::collections::BTreeMap;
 type Position = (u32, u32);
 
 pub(super) struct Layout<'a> {
-    pub sheet: &'a Table,
+    /// As the file holds it, without the signs that a reader sets.
+    pub sheet: Cow<'a, Table>,
     pub system: eoc_model::DateSystem,
     pub ranges: BTreeMap<Position, CellRange>,
     pub followers: BTreeSet<Position>,
@@ -321,7 +322,7 @@ impl<'a> Layout<'a> {
         changed.extend(ranges.keys().chain(&clear).map(|&(r, _)| r..r + 1));
         Ok(Self {
             changed,
-            sheet,
+            sheet: super::signs::lowered(model, id, sheet)?,
             ranges,
             followers,
             clear,
@@ -402,11 +403,11 @@ impl<'a> Layout<'a> {
                         .formula_kind(r, c)
                         .ok_or(Error::Unrepresentable)?;
                     if kind == &FormulaKind::DataTable {
-                        let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
-                            .map_err(|_| Error::Unrepresentable)?;
                         if f.attribute("t") == Some("dataTable") {
                             continue;
                         }
+                        let spec = eoc_table::calculation::DataTable::from_sheet(model, area)
+                            .map_err(|_| Error::Unrepresentable)?;
                         if !super::cache::ordinary(cell)? {
                             return Err(Error::Unrepresentable);
                         }

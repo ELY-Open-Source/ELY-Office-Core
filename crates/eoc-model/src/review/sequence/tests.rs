@@ -312,18 +312,23 @@ fn each_change_over_the_same_text_is_decided_alone() {
 }
 
 #[test]
-fn moved_text_is_neither_entered_nor_taken_away() {
+fn moved_text_can_be_edited_and_text_at_its_edges_stays_outside() {
     let mut sequence = parse("1[+F:ABCD]2");
     for part in &mut sequence.parts {
         if let Some(mark) = &mut part.inserted {
             mark.moved = true;
         }
     }
-    for bytes in [3..3, 2..4, 0..6] {
-        let plain = sequence.clone().edit(&bytes, "x");
-        let tracked = sequence.clone().track(&bytes, "x", "m", None);
-        assert_eq!(plain, Err(ModelError::InvalidLocation));
-        assert_eq!(tracked, Err(ModelError::InvalidLocation));
+    for (bytes, plain, tracked) in [
+        (3..3, "1[+F:ABxCD]2", "1[+F:AB][+m:x][+F:CD]2"),
+        (2..4, "1[+F:AxD]2", "1[+F:A][+F-m:BC][+m:x][+F:D]2"),
+        (0..6, "x", "[-m:1][+F-m:ABCD][-m:2][+m:x]"),
+    ] {
+        let mut typed = sequence.clone();
+        typed.edit(&bytes, "x").unwrap();
+        let mut marked = sequence.clone();
+        marked.track(&bytes, "x", "m", None).unwrap();
+        assert_eq!([show(&typed), show(&marked)], [plain, tracked], "{bytes:?}");
     }
     sequence.edit(&(1..1), "x").unwrap();
     sequence.edit(&(6..6), "y").unwrap();

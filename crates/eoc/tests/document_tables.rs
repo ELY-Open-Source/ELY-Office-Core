@@ -1,6 +1,7 @@
 use eoc::model::{
-    Alignment, BorderStyle, Cell, CellAddress, CellBorder, CellDirection, CellLayout, Model,
-    Object, ObjectId, ParagraphFormat, RowLayout, Snapshot, Table, TableLayout, VerticalAlign,
+    Alignment, BorderStyle, Cell, CellAddress, CellBorder, CellDirection, CellLayout, EditTarget,
+    Model, Object, ObjectId, ParagraphFormat, RowLayout, Snapshot, Table, TableLayout,
+    VerticalAlign,
 };
 use eoc::{Conformance, FileFormat, OdfVersion};
 use eoc_io::{Error, Package, Result};
@@ -297,8 +298,36 @@ fn bare_table_moves_copies_and_converts_without_losing_cells() -> Result<()> {
         let conversion = package.plan_conversion(&reduced, target)?;
         let bytes = conversion.encode_confirmed()?;
         let result = Package::open(&bytes)?.1.snapshot()?;
-        assert_eq!(result.model().order().len(), 3);
-        assert_eq!(table_at(&result, 0)?, grid);
+        let model = result.model();
+        assert_eq!(model.order().len(), 3);
+        if !matches!(format, FileFormat::Docx(_)) {
+            assert_eq!(table_at(&result, 0)?, grid);
+            continue;
+        }
+        // ODT gets the size of all text in a style of its paragraphs, so its cells are not plain text.
+        let id = model.order()[0];
+        let Object::Table(table) = model.object(id)? else {
+            panic!()
+        };
+        // ODT has no margins of its own, so the ones that Word takes for granted are stated.
+        for cell in table.document_layout().unwrap().cells.values() {
+            assert_eq!(cell.margins, [0, 10, 0, 10].map(Some));
+        }
+        for (row, column) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(table.is_anchor(row, column), grid.is_anchor(row, column));
+            if !grid.is_anchor(row, column) {
+                continue;
+            }
+            let mut lines = Vec::new();
+            for index in 0.. {
+                let Some(line) = block(model, id, (row, column), index)? else {
+                    break;
+                };
+                lines.push(EditTarget::Object(line).text(model)?);
+            }
+            let expected = grid.cell(row, column).map_or("", |cell| cell.text.as_str());
+            assert_eq!(lines.join("\n"), expected);
+        }
     }
     Ok(())
 }

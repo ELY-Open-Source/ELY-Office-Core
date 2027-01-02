@@ -300,13 +300,21 @@ fn headings_grid_lines_and_centering_move_and_frame_the_cells() {
             let x = if rtl { 319 - x } else { x };
             pixel(&image, x, y)
         };
-        let gray = [128; 3];
         assert_eq!(at(left + 24 + 30, 10 + 20 + 10), blue);
         assert_eq!(at(left + 24 + 64 + 30, 10 + 20 + 10), [255; 3]);
         assert_eq!(at(left - 3, 40), [255; 3]);
-        let line = |x: u32, y: u32| [-1, 0].iter().any(|d| at((x as i32 + d) as u32, y) == gray);
-        // The outline of the headings and the outer edge of the last cells.
-        assert!(line(left, 45) && line(left + 24, 15) && line(left + 24 + 128, 60));
+        // Blue and white have a full channel, lines have none.
+        let line = |x: u32, y: u32| {
+            let dark = |d: &i32| at((x as i32 + d) as u32, y).iter().all(|&c| c < 200);
+            [-1, 0].iter().any(dark)
+        };
+        // The frame around the page, and the line between the row numbers and the cells, are black.
+        for (x, y) in [(left, 45), (left + 24, 15), (left + 24 + 128, 60)] {
+            let black = [-1, 0]
+                .iter()
+                .any(|d| at((x as i32 + d) as u32, y) == [0; 3]);
+            assert!(black, "{x} {y}");
+        }
         assert!(
             !line(left + 24 + 64, 40),
             "a filled cell hides its grid line"

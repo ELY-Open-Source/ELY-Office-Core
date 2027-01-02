@@ -1,4 +1,4 @@
-use super::{DrawnRule, RuleDrawing, RuleKind, SheetRule};
+use super::{DrawnRule, RuleDrawing, RuleKind, SheetColor, SheetRule};
 use crate::Format;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -103,7 +103,7 @@ pub enum ScaleValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScaleStop {
     pub value: ScaleValue,
-    pub rgb: [u8; 3],
+    pub color: SheetColor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,22 +202,85 @@ pub enum ConditionKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuleSettings {
     /// The source can follow remapped ranges, but its other semantics are not editable.
-    Preserved(ConditionKind),
+    Preserved {
+        kind: ConditionKind,
+        priority: Option<u32>,
+    },
     Drawn(DrawnRule),
     Validation(ValidationRule),
     Conditional(ConditionalRule),
 }
 
-impl RuleSettings {
-    /// Whether only the source of the rule states all of it, so that it cannot be edited.
-    pub fn is_fixed(&self) -> bool {
-        matches!(self, Self::Preserved(_) | Self::Drawn(_))
+impl Default for RuleSettings {
+    fn default() -> Self {
+        Self::Preserved {
+            kind: ConditionKind::Unknown,
+            priority: None,
+        }
     }
 }
 
-impl Default for RuleSettings {
-    fn default() -> Self {
-        Self::Preserved(ConditionKind::Unknown)
+impl RuleSettings {
+    /// Whether only the source of the rule states all of it, so that it cannot be edited.
+    pub fn is_fixed(&self) -> bool {
+        matches!(self, Self::Preserved { .. } | Self::Drawn(_))
+    }
+
+    /// Whether the rule has no form outside its source: it is not understood, or completes another.
+    pub fn is_bound(&self) -> bool {
+        matches!(self, Self::Preserved { .. }) || self.is_extension()
+    }
+
+    /// Whether it only completes another rule of the file, which has the place for both.
+    pub fn is_extension(&self) -> bool {
+        matches!(self, Self::Drawn(rule) if rule.drawing == RuleDrawing::Extension)
+    }
+
+    /// The colors of color scales and data bars without the theme they refer to.
+    pub fn fix_colors(&mut self, model: &crate::Model) {
+        let fix = |color: &mut SheetColor| *color = color.rgb(model).into();
+        match self {
+            Self::Conditional(ConditionalRule {
+                condition: Condition::ColorScale(stops),
+                ..
+            }) => stops.iter_mut().for_each(|stop| fix(&mut stop.color)),
+            Self::Drawn(DrawnRule {
+                drawing: RuleDrawing::Bar(bar),
+                ..
+            }) => {
+                let others = [&mut bar.border, &mut bar.negative, &mut bar.negative_border];
+                others.into_iter().flatten().for_each(fix);
+                fix(&mut bar.color);
+                fix(&mut bar.axis_color);
+            }
+            _ => {}
+        }
+    }
+
+    /// The place of a conditional format in its sheet, if the file gives one.
+    pub fn priority(&self) -> Option<u32> {
+        match self {
+            Self::Preserved { priority, .. } => *priority,
+            Self::Validation(_) => None,
+            Self::Drawn(rule) => (!self.is_extension()).then_some(rule.priority),
+            Self::Conditional(rule) => Some(rule.priority),
+        }
+    }
+
+    /// Gives another place to a rule that has one.
+    pub fn set_priority(&mut self, new: u32) {
+        if self.is_extension() {
+            return;
+        }
+        match self {
+            Self::Preserved {
+                priority: Some(priority),
+                ..
+            }
+            | Self::Drawn(DrawnRule { priority, .. })
+            | Self::Conditional(ConditionalRule { priority, .. }) => *priority = new,
+            Self::Preserved { .. } | Self::Validation(_) => {}
+        }
     }
 }
 
@@ -268,7 +331,7 @@ impl SheetRule {
 
     pub fn condition_kind(&self) -> ConditionKind {
         match &self.settings {
-            RuleSettings::Preserved(kind) => *kind,
+            RuleSettings::Preserved { kind, .. } => *kind,
             RuleSettings::Validation(_) => ConditionKind::Unknown,
             RuleSettings::Drawn(rule) => match rule.drawing {
                 RuleDrawing::Icons(_) => ConditionKind::IconSet,
@@ -292,7 +355,7 @@ impl SheetRule {
     pub fn valid_settings(&self) -> bool {
         let count = self.formulas.len();
         match &self.settings {
-            RuleSettings::Preserved(_) => true,
+            RuleSettings::Preserved { .. } => true,
             RuleSettings::Drawn(rule) => {
                 let formulas = |limits: &[&ScaleValue]| {
                     let formula = |limit: &&&ScaleValue| ***limit == ScaleValue::Formula;

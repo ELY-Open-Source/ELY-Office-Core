@@ -1,5 +1,7 @@
 mod decision;
 mod ends;
+mod remarks;
+mod rows;
 mod sequence;
 mod track;
 
@@ -102,12 +104,13 @@ impl RevisionKind {
         }
     }
 
-    /// Insertions, removals and changes of format lie over each other.
+    /// Insertions, removals, changes of format and moved text lie over each other.
     fn layer(&self) -> usize {
         match self {
-            Self::Insertion | Self::MoveTo => 0,
+            Self::Insertion => 0,
             Self::Deletion { .. } | Self::MoveFrom { .. } => 1,
             Self::Formatting { .. } | Self::Paragraph { .. } => 2,
+            Self::MoveTo => 3,
         }
     }
 
@@ -154,7 +157,7 @@ fn metadata(author: &str, time: Option<i64>) -> Result<(), ModelError> {
 
 /// Insertions do not overlap each other, and neither do removals or changes of format.
 fn validate_ranges(text: &str, revisions: &[Revision]) -> Result<(), ModelError> {
-    let (mut start, mut ends) = (0, [0; 3]);
+    let (mut start, mut ends) = (0, [0; 4]);
     let mut edges = Vec::new();
     for revision in revisions {
         let bytes = &revision.bytes;
@@ -187,7 +190,12 @@ fn validate_ranges(text: &str, revisions: &[Revision]) -> Result<(), ModelError>
 
 fn validate_removed(revision: &Revision, revisions: &[Revision]) -> Result<(), ModelError> {
     let formatting = revision.kind.is_formatting();
-    if !formatting && revision.kind != RevisionKind::Insertion && !revision.removed.is_empty() {
+    let holds = formatting
+        || matches!(
+            revision.kind,
+            RevisionKind::Insertion | RevisionKind::MoveTo
+        );
+    if !holds && !revision.removed.is_empty() {
         return Err(ModelError::InvalidLocation);
     }
     for part in &revision.removed {
@@ -206,8 +214,8 @@ fn validate_removed(revision: &Revision, revisions: &[Revision]) -> Result<(), M
 /// An entry that was found, in every paragraph that it reaches.
 struct Found<'a> {
     first: &'a Revision,
-    /// The text that was moved to and from a place, with its paragraph ends.
-    moved: [Option<String>; 2],
+    /// Whether the two places of a move were found, first the one it went to.
+    moved: [bool; 2],
 }
 
 /// Checks the entries of paragraphs in the order of the document.
@@ -215,46 +223,42 @@ struct Found<'a> {
 struct Entries<'a> {
     found: BTreeMap<RevisionId, Found<'a>>,
     /// The entries that reach the end of the paragraph before.
-    above: [Option<RevisionId>; 2],
+    above: [Option<RevisionId>; 4],
 }
 
 impl<'a> Entries<'a> {
-    fn paragraph(&mut self, text: &str, revisions: &'a [Revision]) -> Result<(), ModelError> {
+    fn paragraph(&mut self, revisions: &'a [Revision]) -> Result<(), ModelError> {
         let mut above = std::mem::take(&mut self.above);
         for revision in revisions {
             let layer = revision.kind.layer();
             let goes_on = above.get_mut(layer).and_then(Option::take) == Some(revision.id);
             let moved = match &revision.kind {
-                RevisionKind::MoveTo => Some(&text[revision.bytes.clone()]),
-                RevisionKind::MoveFrom { text, .. } => Some(text.as_str()),
+                RevisionKind::MoveTo => Some(0),
+                RevisionKind::MoveFrom { .. } => Some(1),
                 _ => None,
             };
             let entry = match self.found.entry(revision.id) {
                 btree_map::Entry::Vacant(slot) => slot.insert(Found {
                     first: revision,
-                    moved: [None, None],
+                    moved: [false; 2],
                 }),
                 btree_map::Entry::Occupied(slot) => {
                     let entry = slot.into_mut();
-                    let other_end = moved.is_some()
-                        && entry.moved[layer].is_none()
-                        && entry.moved[1 - layer].is_some();
+                    let other_end =
+                        moved.is_some_and(|side| !entry.moved[side] && entry.moved[1 - side]);
                     if !(goes_on || other_end)
                         || entry.first.author != revision.author
                         || entry.first.created_unix_ms != revision.created_unix_ms
-                        || goes_on && moved.is_some() != entry.moved[layer].is_some()
+                        || goes_on && moved.is_some_and(|side| !entry.moved[side])
+                        || goes_on && moved.is_none() && entry.moved != [false; 2]
                     {
                         return Err(ModelError::InvalidLocation);
                     }
                     entry
                 }
             };
-            if let Some(moved) = moved {
-                let all = entry.moved[layer].get_or_insert_default();
-                all.push_str(moved);
-                if revision.end {
-                    all.push('\r');
-                }
+            if let Some(side) = moved {
+                entry.moved[side] = true;
             }
             if revision.end {
                 self.above[layer] = Some(revision.id);
@@ -293,24 +297,50 @@ fn validate(text: &str, revisions: &[Revision]) -> Result<(), ModelError> {
             RevisionKind::Insertion => {
                 !selected.is_empty() || !revision.removed.is_empty() || revision.end
             }
-            RevisionKind::MoveTo => !selected.is_empty() || revision.end,
+            RevisionKind::MoveTo => {
+                !selected.is_empty() || !revision.removed.is_empty() || revision.end
+            }
         };
         if !valid {
             return Err(ModelError::InvalidLocation);
         }
     }
-    let mut entries = Entries::default();
-    entries.paragraph(text, revisions)?;
-    // The two ends of a move can only be compared here when no paragraph end went with them.
-    let whole = |entry: &Found<'_>| {
-        entry.moved.iter().flatten().count() == 2
-            && revisions.iter().all(|r| r.id != entry.first.id || !r.end)
-    };
-    entries.found.retain(|_, entry| whole(entry));
-    entries.finish()
+    Entries::default().paragraph(revisions)
+}
+
+/// Moves that a paragraph was the destination of.
+fn arrivals(revisions: &[Revision]) -> impl Iterator<Item = RevisionId> + '_ {
+    let arrived = revisions.iter().filter(|r| r.kind == RevisionKind::MoveTo);
+    arrived.map(|r| r.id)
 }
 
 impl Model {
+    /// When nothing is left at the destination of a move, its source only holds removed text.
+    pub(super) fn leave_moved(
+        &mut self,
+        before: &[Revision],
+        id: ObjectId,
+    ) -> Result<(), ModelError> {
+        let now = self.revisions(id)?;
+        let gone: Vec<_> = arrivals(before)
+            .filter(|&key| arrivals(now).all(|other| other != key))
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let left =
+            |r: &Revision| matches!(r.kind, RevisionKind::MoveFrom { .. }) && gone.contains(&r.id);
+        let all: Vec<_> = self.walk().collect();
+        for id in all {
+            if self.revisions(id)?.iter().any(left) {
+                let mut sequence = track::sequence(self, id)?;
+                gone.iter().for_each(|&key| sequence.leave(key));
+                install(self, id, sequence.revisions()?)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn revisions(&self, id: ObjectId) -> Result<&[Revision], ModelError> {
         Ok(self.entry(id)?.revisions.as_deref().unwrap_or_default())
     }
@@ -334,6 +364,15 @@ impl Model {
         }
         install(self, id, revisions)?;
         self.follow_changes(id).map(drop)
+    }
+
+    /// Replaces the changes of a paragraph, for a new file that holds fewer kinds of them.
+    pub fn replace_revisions(
+        &mut self,
+        id: ObjectId,
+        revisions: Vec<Revision>,
+    ) -> Result<(), ModelError> {
+        install(self, id, revisions)
     }
 
     /// Adds the list that the paragraph was in before its format changed.
@@ -408,19 +447,60 @@ impl Model {
         for id in self.walk() {
             let entry = self.entry(id)?;
             match (entry.object.as_ref(), entry.revisions.as_deref()) {
-                (Object::Paragraph(text), Some(revisions)) => {
-                    entries.paragraph(text, revisions)?;
+                (Object::Paragraph(_), Some(revisions)) => {
+                    entries.paragraph(revisions)?;
                     count -= 1;
                 }
                 // A picture stands in the text that it is anchored in.
                 _ if entry.picture_anchor.is_some() => {}
-                _ => entries.above = [None, None],
+                _ => entries.above = [None; 4],
             }
         }
         if count > 0 {
             return Err(ModelError::InvalidLocation);
         }
         entries.finish()
+    }
+}
+
+impl Model {
+    /// Sets the changes of a paragraph without looking at those around it.
+    pub(crate) fn record_changes(
+        &mut self,
+        id: ObjectId,
+        revisions: Vec<Revision>,
+    ) -> Result<(), ModelError> {
+        install(self, id, revisions)
+    }
+
+    /// The changes of both parts when a paragraph is divided in whole runs. Everything that belongs
+    /// to its end and to its own format goes with the rear part.
+    pub(crate) fn cut_changes(
+        &self,
+        id: ObjectId,
+        (end, start): (usize, usize),
+        renamed: &[(RevisionId, RevisionId)],
+    ) -> Result<(Vec<Revision>, Vec<Revision>), ModelError> {
+        if self.revisions(id)?.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let whole = track::sequence(self, id)?;
+        let (mut front, mut rear) = (whole.clone(), whole);
+        front.keep_front(end, end > start)?;
+        rear.keep_rear(start)?;
+        let front = front.revisions()?;
+        let mut rear = rear.revisions()?;
+        for revision in &mut rear {
+            let new = renamed.iter().find(|(old, _)| *old == revision.id);
+            let old = revision.id;
+            let new = match new {
+                Some((_, new)) => *new,
+                None if front.iter().any(|r| r.id == old) => RevisionId::new()?,
+                None => continue,
+            };
+            revision.id = new;
+        }
+        Ok((front, rear))
     }
 }
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::append;
 use crate::{
-    BoxDesign, Entry, Format, Model, ModelError, Numbering, ObjectId, ParagraphFlow,
+    BoxDesign, Entry, Format, Model, ModelError, Numbering, Object, ObjectId, ParagraphFlow,
     ParagraphProperties, ReferenceKind, RevisionKind, TextFormat, Transaction,
 };
 
@@ -16,15 +16,19 @@ pub enum FormatProperty {
     Kern,
     SnapToGrid,
     Hidden,
+    UnderlineColor,
     Underline,
     Strike,
     Caps,
     SmallCaps,
+    RightToLeft,
     Baseline,
     Language,
     AltLanguage,
     /// A gradient or pattern of a shape, slide, layout or master. No [`Format`] states it.
     MixedFill,
+    /// The outline of a text box that is not a rectangle. No [`Format`] states it.
+    Outline,
 }
 
 impl Format {
@@ -36,14 +40,16 @@ impl Format {
             FormatProperty::Kern => self.kern.is_some(),
             FormatProperty::SnapToGrid => self.snap_to_grid.is_some(),
             FormatProperty::Hidden => self.hidden.is_some(),
+            FormatProperty::UnderlineColor => self.underline_rgb.is_some(),
             FormatProperty::Underline => self.underline.is_some(),
             FormatProperty::Strike => self.strike.is_some(),
             FormatProperty::Caps => self.caps.is_some(),
             FormatProperty::SmallCaps => self.small_caps.is_some(),
+            FormatProperty::RightToLeft => self.rtl.is_some(),
             FormatProperty::Baseline => self.baseline.is_some(),
             FormatProperty::Language => self.language.is_some(),
             FormatProperty::AltLanguage => self.alt_language.is_some(),
-            FormatProperty::MixedFill => false,
+            FormatProperty::MixedFill | FormatProperty::Outline => false,
         }
     }
 
@@ -56,6 +62,10 @@ impl Format {
             FormatProperty::Kern => self.kern.take().is_some_and(|v| v != 0),
             FormatProperty::SnapToGrid => self.snap_to_grid.take() == Some(false),
             FormatProperty::Hidden => self.hidden.take() == Some(true),
+            FormatProperty::UnderlineColor => {
+                let lined = self.underline.is_some_and(|v| v != Default::default());
+                self.underline_rgb.take().is_some() && lined
+            }
             FormatProperty::Underline => self
                 .underline
                 .take()
@@ -63,10 +73,11 @@ impl Format {
             FormatProperty::Strike => self.strike.take().is_some_and(|v| v != Default::default()),
             FormatProperty::Caps => self.caps.take() == Some(true),
             FormatProperty::SmallCaps => self.small_caps.take() == Some(true),
+            FormatProperty::RightToLeft => self.rtl.take() == Some(true),
             FormatProperty::Baseline => self.baseline.take().is_some_and(|v| v != 0),
             FormatProperty::Language => self.language.take().is_some(),
             FormatProperty::AltLanguage => self.alt_language.take().is_some(),
-            FormatProperty::MixedFill => false,
+            FormatProperty::MixedFill | FormatProperty::Outline => false,
         }
     }
 }
@@ -132,6 +143,20 @@ fn properties(value: &mut ParagraphProperties, change: Change<'_>) {
 }
 
 fn entry(value: &mut Entry, change: Change<'_>) {
+    if let Object::Table(table) = &*value.object
+        && table.document_layout().is_some()
+    {
+        let mut next = table.clone();
+        next.revise_cells(&mut |cell| {
+            change(&mut cell.format);
+            if let Some(local) = &mut cell.flow {
+                flow(local, change);
+            }
+        });
+        if next != *table {
+            value.object = Arc::new(Object::Table(next));
+        }
+    }
     if let Some(next) = value.formats.as_ref().and_then(|old| runs(old, change)) {
         value.formats = (!next.is_empty()).then(|| next.into());
     }
@@ -172,8 +197,7 @@ fn entry(value: &mut Entry, change: Change<'_>) {
 
 impl Model {
     /// Passes every stored text format to `change`, with the object that holds it, or `None` for
-    /// styles, masters, layouts and defaults. Formats in Word table cells and in printed headers of
-    /// worksheets are left out.
+    /// styles, masters, layouts and defaults. Formats in printed headers of worksheets are left out.
     pub fn change_formats(&mut self, mut change: impl FnMut(Option<ObjectId>, &mut Format)) {
         let model = self;
         let mut entries = Vec::new();
@@ -221,9 +245,41 @@ impl Model {
         }
         model.deck.change_formats(common);
     }
+
+    /// Passes the properties of every paragraph to `change`, also of one that is closed to editing.
+    pub fn change_properties(
+        &mut self,
+        mut change: impl FnMut(ObjectId, &mut ParagraphProperties),
+    ) {
+        let mut entries = Vec::new();
+        for (&id, old) in &self.objects {
+            if !matches!(*old.object, crate::Object::Paragraph(_)) {
+                continue;
+            }
+            let mut next = old.clone();
+            let mut own = old.properties.clone().unwrap_or_default();
+            revise(&mut own, |own| change(id, own));
+            next.properties = (*own != ParagraphProperties::default()).then_some(own);
+            if next != *old {
+                entries.push((id, next));
+            }
+        }
+        for (id, next) in entries {
+            self.objects.insert(id, next);
+        }
+    }
 }
 
 impl Transaction<'_> {
+    /// See [`Model::change_properties`].
+    pub fn change_properties(
+        &mut self,
+        change: impl FnMut(ObjectId, &mut ParagraphProperties),
+    ) -> Result<(), ModelError> {
+        self.0.change_properties(change);
+        Ok(())
+    }
+
     /// See [`Model::change_formats`].
     pub fn change_formats(
         &mut self,

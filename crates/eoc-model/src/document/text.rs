@@ -104,6 +104,11 @@ impl TextAnchor {
     }
 }
 
+/// The characters of a text as its reader counts them, with the place of each.
+pub fn clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.grapheme_indices(true)
+}
+
 pub(crate) fn boundaries(text: &str) -> impl Iterator<Item = usize> + '_ {
     text.grapheme_indices(true)
         .map(|(i, _)| i)
@@ -385,16 +390,21 @@ impl Transaction<'_> {
             .ok_or(ModelError::MissingObject(id))?;
         if let Object::Paragraph(old) = &*entry.object {
             entry.runs.rebase(edits, old);
+            if let Some(divided) = &mut entry.divided {
+                Arc::make_mut(divided).rebase(edits, old);
+            }
         }
         if let Some(old) = diagnostics::text(&entry.object) {
-            crate::formatting::rebase(&mut entry.formats, edits, old);
+            let properties = entry.properties.as_ref();
+            let plain = properties.map(|p| crate::reference::plain(p, edits));
+            crate::formatting::rebase(&mut entry.formats, edits, old, &plain.unwrap_or_default());
             crate::slide::rebase_box(&mut entry.box_design, edits, old);
         }
         entry.properties = properties;
-        let tracked = revisions.is_some();
-        entry.revisions = revisions;
+        let before = std::mem::replace(&mut entry.revisions, revisions);
         entry.object = Arc::new(object);
-        if tracked {
+        if let Some(before) = before {
+            self.0.leave_moved(&before, id)?;
             self.0.relink_changes(id)?;
         }
         if text_changed && let EditTarget::Cell(at) = target {

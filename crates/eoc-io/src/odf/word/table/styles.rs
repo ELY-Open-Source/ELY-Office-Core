@@ -6,6 +6,8 @@ use eoc_model::{
     VerticalAlign,
 };
 
+use roxmltree::Attribute;
+
 use super::super::{
     flow::{self, twips},
     properties::alignment,
@@ -19,6 +21,8 @@ pub(super) struct Catalog<'a, 'i> {
     automatic: Index<'a, 'i>,
     common: Index<'a, 'i>,
     modern: bool,
+    /// Leaves out settings that are not known instead of the whole table. It cannot be edited then.
+    tolerant: bool,
 }
 
 #[derive(Default)]
@@ -26,6 +30,7 @@ pub(super) struct Values {
     pub width: Option<u32>,
     pub align: Option<Alignment>,
     pub indent: Option<i32>,
+    pub right_to_left: bool,
     pub optimal: Option<bool>,
     pub row: RowLayout,
     pub cell: CellLayout,
@@ -37,6 +42,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
             automatic: Index::new(),
             common: Index::new(),
             modern: version(root)?,
+            tolerant: false,
         };
         for (doc, container, records) in [
             (Some(root), "automatic-styles", &mut result.automatic),
@@ -74,17 +80,25 @@ impl<'a, 'i> Catalog<'a, 'i> {
         Ok(result)
     }
 
+    pub(super) fn tolerant(mut self) -> Self {
+        self.tolerant = true;
+        self
+    }
+
+    /// What was read, or nothing where a tolerant reader leaves out a setting.
+    pub(super) fn known<T>(&self, value: Result<T>) -> Result<Option<T>> {
+        match value {
+            Err(Error::Unsupported) if self.tolerant => Ok(None),
+            value => value.map(Some),
+        }
+    }
+
     pub(super) fn values(&self, family: &str, name: Option<&str>) -> Result<Values> {
         let mut result = Values::default();
         if family != "paragraph"
             && let Some(default) = self.common.get(&(family, ""))
         {
-            apply(
-                default.ok_or(Error::InvalidPackage)?,
-                family,
-                self.modern,
-                &mut result,
-            )?;
+            self.apply(default.ok_or(Error::InvalidPackage)?, family, &mut result)?;
         }
         let mut chain = Vec::new();
         let mut next = name;
@@ -98,9 +112,10 @@ impl<'a, 'i> Catalog<'a, 'i> {
             } else {
                 common
             };
-            let node = record
-                .ok_or(Error::Unsupported)?
-                .ok_or(Error::InvalidPackage)?;
+            let Some(record) = self.known(record.ok_or(Error::Unsupported))? else {
+                break;
+            };
+            let node = record.ok_or(Error::InvalidPackage)?;
             if chain.contains(&node) {
                 return Err(Error::InvalidPackage);
             }
@@ -111,9 +126,123 @@ impl<'a, 'i> Catalog<'a, 'i> {
             next = node.attribute((STYLE, "parent-style-name"));
         }
         for item in chain.into_iter().rev() {
-            apply(item, family, self.modern, &mut result)?;
+            self.apply(item, family, &mut result)?;
         }
         Ok(result)
+    }
+
+    fn apply(&self, style: Node<'_, '_>, family: &str, result: &mut Values) -> Result<()> {
+        let plain = style.attributes().all(|a| {
+            a.namespace() == Some(STYLE)
+                && (matches!(
+                    a.name(),
+                    "name" | "display-name" | "parent-style-name" | "family"
+                ) || (family, a.name()) == ("table", "master-page-name"))
+        });
+        self.known(plain.then_some(()).ok_or(Error::Unsupported))?;
+        let mut seen = None;
+        let mut paragraph = false;
+        for props in style.children().filter(Node::is_element) {
+            let simple = props.tag_name().namespace() == Some(STYLE)
+                && props.first_element_child().is_none();
+            self.known(simple.then_some(()).ok_or(Error::Unsupported))?;
+            let key = props.tag_name().name();
+            if key == "paragraph-properties" && matches!(family, "paragraph" | "table-cell") {
+                let plain = !paragraph
+                    && props.attributes().all(|a| {
+                        matches!(
+                            (a.namespace(), a.name()),
+                            (Some(FO), "text-align" | "line-height")
+                                | (Some(STYLE), "line-height-at-least")
+                        )
+                    });
+                self.known(plain.then_some(()).ok_or(Error::Unsupported))?;
+                paragraph = true;
+                if props.has_attribute((FO, "text-align")) {
+                    let align = self.known(alignment(props).ok_or(Error::Unsupported))?;
+                    result.cell.horizontal = align.or(result.cell.horizontal);
+                }
+                let line = self.known(flow::line(props))?.flatten();
+                result.cell.line = line.or(result.cell.line);
+                continue;
+            }
+            let single = seen.replace(key).is_none();
+            self.known(single.then_some(()).ok_or(Error::Unsupported))?;
+            match (family, key) {
+                ("table", "table-properties") => {
+                    for attr in props.attributes() {
+                        self.known(table_setting(attr, result))?;
+                    }
+                }
+                ("table-column", "table-column-properties") => {
+                    for attr in props.attributes() {
+                        self.known(column_setting(attr, result))?;
+                    }
+                }
+                ("table-row", "table-row-properties") => self.row(props, &mut result.row)?,
+                ("table-cell", "table-cell-properties") => self.cell(props, &mut result.cell)?,
+                _ => {
+                    self.known::<()>(Err(Error::Unsupported))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cell(&self, props: Node<'_, '_>, cell: &mut CellLayout) -> Result<()> {
+        if let Some(line) = props.attribute((FO, "border")) {
+            cell.borders = [self.known(border(line.trim_ascii()))?.flatten(); 4];
+        }
+        if let Some(padding) = props.attribute((FO, "padding"))
+            && let Some(padding) = self.known(distance(padding))?
+        {
+            cell.margins = [Some(padding); 4];
+        }
+        for attr in props.attributes() {
+            self.known(cell_setting(attr, self.modern, cell))?;
+        }
+        Ok(())
+    }
+
+    fn row(&self, props: Node<'_, '_>, row: &mut RowLayout) -> Result<()> {
+        let mut height = None;
+        let mut optimal = None;
+        for attr in props.attributes() {
+            let v = attr.value().trim_ascii();
+            let read = match (attr.namespace(), attr.name()) {
+                (Some(FO), "keep-together") => match v {
+                    "always" => {
+                        row.keep_together = true;
+                        Ok(())
+                    }
+                    "auto" => {
+                        row.keep_together = false;
+                        Ok(())
+                    }
+                    _ => Err(Error::Unsupported),
+                },
+                (Some(STYLE), key @ ("row-height" | "min-row-height")) => {
+                    length(v).and_then(|value| match height {
+                        Some(_) => Err(Error::Unsupported),
+                        None => {
+                            height = Some((value, key == "row-height"));
+                            Ok(())
+                        }
+                    })
+                }
+                (Some(STYLE), "use-optimal-row-height") => flag(v).map(|v| optimal = Some(v)),
+                _ => Err(Error::Unsupported),
+            };
+            self.known(read)?;
+        }
+        if let Some((value, exact)) = height {
+            row.height = Some(value);
+            row.exact = exact;
+        }
+        if optimal.is_some_and(|auto| auto == row.exact) {
+            self.known::<()>(Err(Error::Unsupported))?;
+        }
+        Ok(())
     }
 }
 
@@ -183,164 +312,74 @@ fn border(raw: &str) -> Result<Option<CellBorder>> {
     }))
 }
 
-fn cell_props(props: Node<'_, '_>, modern: bool, cell: &mut CellLayout) -> Result<()> {
-    if let Some(line) = props.attribute((FO, "border")) {
-        cell.borders = [border(line.trim_ascii())?; 4];
-    }
-    if let Some(padding) = props.attribute((FO, "padding")) {
-        cell.margins = [Some(distance(padding)?); 4];
-    }
-    for attr in props.attributes() {
-        let v = attr.value().trim_ascii();
-        match (attr.namespace(), attr.name()) {
-            (Some(FO), "border" | "padding") => {}
-            (Some(FO), "background-color") => {
-                cell.fill = match v {
-                    "transparent" => None,
-                    _ => Some(rgb(v)?),
-                }
+fn cell_setting(attr: Attribute<'_, '_>, modern: bool, cell: &mut CellLayout) -> Result<()> {
+    let v = attr.value().trim_ascii();
+    match (attr.namespace(), attr.name()) {
+        (Some(FO), "border" | "padding") => {}
+        (Some(FO), "background-color") => {
+            cell.fill = match v {
+                "transparent" => None,
+                _ => Some(rgb(v)?),
             }
-            (Some(FO), key) => {
-                if let Some(side) = PADDING.iter().position(|&s| key == s) {
-                    cell.margins[side] = Some(distance(v)?);
-                } else {
-                    let side = SIDES
-                        .iter()
-                        .position(|&s| key == s)
-                        .ok_or(Error::Unsupported)?;
-                    cell.borders[side] = border(v)?;
-                }
-            }
-            (Some(STYLE), "vertical-align") => {
-                cell.vertical = match v {
-                    "top" => VerticalAlign::Top,
-                    "middle" => VerticalAlign::Center,
-                    "bottom" => VerticalAlign::Bottom,
-                    _ => return Err(Error::Unsupported),
-                }
-            }
-            (Some(STYLE), "writing-mode") => {
-                cell.direction = match v {
-                    "lr-tb" | "lr" => CellDirection::LeftToRight,
-                    "rl-tb" | "rl" => CellDirection::RightToLeft,
-                    "tb-rl" | "tb" => CellDirection::TopToBottom,
-                    "sideways-lr" if modern => CellDirection::BottomToTop,
-                    _ => return Err(Error::Unsupported),
-                }
-            }
-            _ => return Err(Error::Unsupported),
         }
+        (Some(FO), key) => {
+            if let Some(side) = PADDING.iter().position(|&s| key == s) {
+                cell.margins[side] = Some(distance(v)?);
+            } else {
+                let side = SIDES
+                    .iter()
+                    .position(|&s| key == s)
+                    .ok_or(Error::Unsupported)?;
+                cell.borders[side] = border(v)?;
+            }
+        }
+        (Some(STYLE), "vertical-align") => {
+            cell.vertical = match v {
+                "top" => VerticalAlign::Top,
+                "middle" => VerticalAlign::Center,
+                "bottom" => VerticalAlign::Bottom,
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        (Some(STYLE), "writing-mode") => {
+            cell.direction = match v {
+                "lr-tb" | "lr" => CellDirection::LeftToRight,
+                "rl-tb" | "rl" => CellDirection::RightToLeft,
+                "tb-rl" | "tb" => CellDirection::TopToBottom,
+                "sideways-lr" if modern => CellDirection::BottomToTop,
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        _ => return Err(Error::Unsupported),
     }
     Ok(())
 }
 
-fn row_props(props: Node<'_, '_>, row: &mut RowLayout) -> Result<()> {
-    let mut height = None;
-    let mut optimal = None;
-    for attr in props.attributes() {
-        let v = attr.value().trim_ascii();
-        match (attr.namespace(), attr.name()) {
-            (Some(FO), "keep-together") => {
-                row.keep_together = match v {
-                    "always" => true,
-                    "auto" => false,
-                    _ => return Err(Error::Unsupported),
-                }
-            }
-            (Some(STYLE), key @ ("row-height" | "min-row-height")) => {
-                if height.replace((length(v)?, key == "row-height")).is_some() {
-                    return Err(Error::Unsupported);
-                }
-            }
-            (Some(STYLE), "use-optimal-row-height") => optimal = Some(flag(v)?),
-            _ => return Err(Error::Unsupported),
+fn table_setting(attr: Attribute<'_, '_>, result: &mut Values) -> Result<()> {
+    match (attr.namespace(), attr.name(), attr.value()) {
+        (Some(TABLE), "border-model", "collapsing")
+        | (Some(STYLE), "may-break-between-rows", "true" | "1")
+        | (Some(TABLE), "align", "left")
+        | (Some(STYLE), "writing-mode", "lr-tb" | "lr") => {}
+        (Some(STYLE), "writing-mode", "rl-tb" | "rl") => result.right_to_left = true,
+        (Some(TABLE), "align", "center") => result.align = Some(Alignment::Center),
+        (Some(TABLE), "align", "right") => result.align = Some(Alignment::End),
+        (Some(FO), "margin-left", v) if twips(v)? != 0 => {
+            result.indent = Some(i32::try_from(twips(v)?).map_err(|_| Error::Limit)?);
         }
-    }
-    if let Some((value, exact)) = height {
-        row.height = Some(value);
-        row.exact = exact;
-    }
-    if optimal.is_some_and(|auto| auto == row.exact) {
-        return Err(Error::Unsupported);
+        (Some(FO), name, v) if (name == "margin" || MARGINS.contains(&name)) && twips(v)? == 0 => {}
+        (Some(STYLE), "width", v) => result.width = Some(length(v)?),
+        _ => return Err(Error::Unsupported),
     }
     Ok(())
 }
 
-fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -> Result<()> {
-    if style.attributes().any(|a| {
-        a.namespace() != Some(STYLE)
-            || !matches!(
-                a.name(),
-                "name" | "display-name" | "parent-style-name" | "family"
-            )
-    }) {
-        return Err(Error::Unsupported);
-    }
-    let mut seen = None;
-    let mut paragraph = false;
-    for props in style.children().filter(Node::is_element) {
-        if props.tag_name().namespace() != Some(STYLE) || props.first_element_child().is_some() {
-            return Err(Error::Unsupported);
-        }
-        let key = props.tag_name().name();
-        if key == "paragraph-properties" && matches!(family, "paragraph" | "table-cell") {
-            if paragraph
-                || props.attributes().any(|a| {
-                    !matches!(
-                        (a.namespace(), a.name()),
-                        (Some(FO), "text-align" | "line-height")
-                            | (Some(STYLE), "line-height-at-least")
-                    )
-                })
-            {
-                return Err(Error::Unsupported);
-            }
-            paragraph = true;
-            if props.has_attribute((FO, "text-align")) {
-                result.cell.horizontal = Some(alignment(props).ok_or(Error::Unsupported)?);
-            }
-            result.cell.line = flow::line(props)?.or(result.cell.line);
-            continue;
-        }
-        if seen.replace(key).is_some() {
-            return Err(Error::Unsupported);
-        }
-        match (family, key) {
-            ("table", "table-properties") => {
-                for attr in props.attributes() {
-                    match (attr.namespace(), attr.name(), attr.value()) {
-                        (Some(TABLE), "border-model", "collapsing")
-                        | (Some(STYLE), "may-break-between-rows", "true" | "1")
-                        | (Some(TABLE), "align", "left") => {}
-                        (Some(TABLE), "align", "center") => result.align = Some(Alignment::Center),
-                        (Some(TABLE), "align", "right") => result.align = Some(Alignment::End),
-                        (Some(FO), "margin-left", v) if twips(v)? != 0 => {
-                            let indent = i32::try_from(twips(v)?).map_err(|_| Error::Limit)?;
-                            result.indent = Some(indent);
-                        }
-                        (Some(FO), name, v)
-                            if (name == "margin" || MARGINS.contains(&name)) && twips(v)? == 0 => {}
-                        (Some(STYLE), "width", v) => result.width = Some(length(v)?),
-                        _ => return Err(Error::Unsupported),
-                    }
-                }
-            }
-            ("table-column", "table-column-properties") => {
-                for attr in props.attributes() {
-                    let v = attr.value().trim_ascii();
-                    match (attr.namespace(), attr.name()) {
-                        (Some(STYLE), "column-width") => result.width = Some(length(v)?),
-                        (Some(STYLE), "use-optimal-column-width") => {
-                            result.optimal = Some(flag(v)?)
-                        }
-                        _ => return Err(Error::Unsupported),
-                    }
-                }
-            }
-            ("table-row", "table-row-properties") => row_props(props, &mut result.row)?,
-            ("table-cell", "table-cell-properties") => cell_props(props, modern, &mut result.cell)?,
-            _ => return Err(Error::Unsupported),
-        }
+fn column_setting(attr: Attribute<'_, '_>, result: &mut Values) -> Result<()> {
+    let v = attr.value().trim_ascii();
+    match (attr.namespace(), attr.name()) {
+        (Some(STYLE), "column-width") => result.width = Some(length(v)?),
+        (Some(STYLE), "use-optimal-column-width") => result.optimal = Some(flag(v)?),
+        _ => return Err(Error::Unsupported),
     }
     Ok(())
 }

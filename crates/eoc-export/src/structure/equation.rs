@@ -22,7 +22,7 @@ pub(super) fn linear(
         return Err(TreeError::Cancelled);
     }
     match eq {
-        Equation::Atom(value) => literal(value, alt)?,
+        Equation::Atom(value) | Equation::Styled { text: value, .. } => literal(value, alt)?,
         Equation::Row(items) => {
             for child in items {
                 linear(child, alt, cancelled)?;

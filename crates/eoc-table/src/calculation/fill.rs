@@ -406,7 +406,7 @@ impl Round<'_> {
                 updates: &self.updates,
                 cancel: self.cancel,
                 precise: self.base.model().calculation_settings().full_precision,
-                culture: eval::culture(self.base.model(), self.context, engine.locale),
+                culture: eval::culture(self.base.model(), self.context, engine.region),
             };
             // Other tasks get the slot between batches, so a long layer is cut into short ones.
             let batch = match engine.block_size {

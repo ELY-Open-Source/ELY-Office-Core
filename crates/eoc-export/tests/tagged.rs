@@ -2,6 +2,10 @@
 mod cells;
 #[path = "tagged/embedding.rs"]
 mod embedding;
+#[path = "support/places.rs"]
+mod places;
+#[path = "support/plain.rs"]
+mod plain;
 #[path = "tagged/reader.rs"]
 mod reader;
 #[path = "tagged/sheets.rs"]
@@ -88,8 +92,8 @@ pub fn numbering(instance: &str, level: u8) -> Numbering {
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent,
-        first_line: -360,
+        indent: Some(indent),
+        first_line: Some(-360),
     };
     Numbering {
         instance: instance.into(),
@@ -227,14 +231,30 @@ fn matches_preview(file: &File, index: usize, page: &OutputPage) {
         .lines
         .iter()
         .filter(|line| !line.repeated)
-        .flat_map(|line| line.line.clusters.iter().map(move |c| (line, c)))
+        .flat_map(|line| {
+            let clusters = line.line.clusters.iter();
+            let starts = places::starts(
+                page.width,
+                clusters.clone().map(|c| {
+                    let look = (c.font, c.x_size_emu, c.size_emu);
+                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                }),
+            );
+            clusters.zip(starts).map(move |(c, start)| (line, c, start))
+        })
         .collect();
     let glyphs = &file.pages[index].glyphs;
     assert_eq!(glyphs.len(), expected.len());
-    for (glyph, (line, cluster)) in glyphs.iter().zip(expected) {
+    for (glyph, (line, cluster, start)) in glyphs.iter().zip(expected) {
         assert_eq!(glyph.text, line.text[cluster.bytes.clone()]);
-        let x = (line.x + cluster.start) as f64 / EMU_PER_PT as f64;
-        let y = (page.height - line.baseline) as f64 / EMU_PER_PT as f64;
+        let x = start as f64 / EMU_PER_PT as f64;
+        let down = places::baseline(
+            line.baseline,
+            line.line.ascent,
+            line.line.thickness,
+            page.height,
+        );
+        let y = (page.height - down) as f64 / EMU_PER_PT as f64;
         assert!((glyph.origin[0] - x).abs() < 1e-3 && (glyph.origin[1] - y).abs() < 1e-3);
     }
 }
@@ -335,6 +355,7 @@ fn properties_come_from_the_caller_and_invalid_values_are_refused() {
             ..PdfProperties::default()
         },
         language: Some("fr".into()),
+        ..PdfOptions::default()
     };
     let result = job.pdf_with(&options, &mut || false).unwrap();
     assert!(!result.report.missing_title);

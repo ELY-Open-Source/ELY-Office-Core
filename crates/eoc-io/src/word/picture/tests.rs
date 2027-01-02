@@ -6,7 +6,7 @@ use eoc_render::picture_data;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{DocumentApp, FileFormat, Package, Parts};
+use crate::{FileFormat, Package, Parts};
 
 const MAIN: &str = "word/document.xml";
 const RELS: &str = "word/_rels/document.xml.rels";
@@ -50,7 +50,7 @@ fn assert_objects(left: &Model, right: &Model) -> Result<()> {
 }
 
 fn fixture(class: Conformance, body: &str) -> Result<Parts> {
-    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     let (w, wp, a, pic, r) = (
         class.word(),
         class.word_drawing(),

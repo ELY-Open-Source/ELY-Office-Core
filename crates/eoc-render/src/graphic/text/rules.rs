@@ -1,43 +1,43 @@
 //! Underlines and strikes, in one place for screens, pictures and PDF.
+mod word;
+
 use eoc_model::{Format, Strike, TextFormat, Underline};
 use eoc_text::{Cluster, Fonts, LayoutError, LineBox};
 use ttf_parser::{Face, Tag};
 
 use super::Result;
 
-/// How an application draws the lines of its text. The default is that of Word.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LineRules {
-    /// `Underline::Words` runs under blanks too.
-    pub blanks: bool,
-    /// The underline of raised or lowered text keeps the size and place of plain text.
-    pub plain_underline: bool,
-    /// The strike position of the font is the middle of the line, not its upper edge.
-    pub centred_strike: bool,
-    /// Two lines share the space below the baseline, from the metrics of Windows.
-    pub fitted_double: bool,
-    /// Where an accounting underline runs, in EMU from the start of the line. An empty space has
-    /// none. Without a space the line runs under the text.
-    pub cell: Option<[i64; 2]>,
+/// How an application draws the lines of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineRules {
+    /// Word 16.0.20625.
+    Word {
+        /// Spaces that end a line carry its underline.
+        trailing_spaces: bool,
+    },
+    /// PowerPoint 16.0.20625.
+    Slide,
+    /// Excel 16.0.20625. The underline of raised or lowered text keeps the size and place of plain
+    /// text, the strike position of the font is the middle of the line, and two lines share the
+    /// space below the baseline, from the metrics of Windows.
+    Sheet {
+        /// Where an accounting underline runs, in EMU from the start of the line. An empty space
+        /// has none. Without a space the line runs under the text.
+        cell: Option<[i64; 2]>,
+    },
+}
+
+impl Default for LineRules {
+    fn default() -> Self {
+        Self::Word {
+            trailing_spaces: false,
+        }
+    }
 }
 
 impl LineRules {
-    /// PowerPoint 16.0.20625.
-    pub const SLIDE: Self = Self {
-        blanks: true,
-        plain_underline: false,
-        centred_strike: false,
-        fitted_double: false,
-        cell: None,
-    };
-    /// Excel 16.0.20625.
-    pub const SHEET: Self = Self {
-        blanks: true,
-        plain_underline: true,
-        centred_strike: true,
-        fitted_double: true,
-        cell: None,
-    };
+    pub const SLIDE: Self = Self::Slide;
+    pub const SHEET: Self = Self::Sheet { cell: None };
 }
 
 /// A filled piece of an underline or strike.
@@ -236,6 +236,13 @@ pub fn text_rules(
         let inked = |id| face.glyph_bounding_box(ttf_parser::GlyphId(id)).is_some();
         blank.push(!cluster.glyphs.iter().any(|glyph| inked(glyph.id)));
     }
+    let (sheet, cell) = match rules {
+        LineRules::Word { trailing_spaces } => {
+            return word::rules(fonts, &clusters, &blank, format, trailing_spaces);
+        }
+        LineRules::Slide => (false, None),
+        LineRules::Sheet { cell } => (true, cell),
+    };
     // Blanks at the end of a wrapped line hang past the text and carry no line.
     if formats
         .last()
@@ -251,14 +258,12 @@ pub fn text_rules(
     for struck in [false, true] {
         let mut open: Option<(Span, &Cluster, (Underline, Strike))> = None;
         let mut spans = Vec::new();
-        for (cluster, blank) in clusters.iter().zip(&blank) {
+        for cluster in &clusters {
             let style = format(cluster);
             let under = style.and_then(|f| f.underline).unwrap_or_default();
             let strike = style.and_then(|f| f.strike).unwrap_or_default();
             let kind = if struck {
                 (Underline::None, strike)
-            } else if under == Underline::Words && *blank && !rules.blanks {
-                Default::default()
             } else {
                 (under, Strike::None)
             };
@@ -293,14 +298,14 @@ pub fn text_rules(
                 first.size_emu as f64
             };
             if under != Underline::None {
-                let (size, rise) = if rules.plain_underline {
+                let (size, rise) = if sheet {
                     (first.plain_size_emu as f64, 0.)
                 } else {
                     (raised, first.rise_emu as f64)
                 };
                 let accounting =
                     matches!(under, Underline::Accounting | Underline::DoubleAccounting);
-                let space = rules.cell.filter(|_| accounting);
+                let space = cell.filter(|_| accounting);
                 let whole = Span {
                     from: space.map_or(span.from, |[from, _]| from as f64),
                     to: space.map_or(span.to, |[_, to]| to as f64),
@@ -311,14 +316,12 @@ pub fn text_rules(
                     let [top, thick] = line_top.map(|v| v * size);
                     let line = [rise + top, thick];
                     let descent = descent * size - rise;
-                    let fitted = rules.fitted_double;
-                    result.extend(underline(&whole, under, line, descent, fitted));
+                    result.extend(underline(&whole, under, line, descent, sheet));
                 }
                 spanned |= space.is_some();
             }
             let [at, thick] = strike_at.map(|v| v * raised);
-            let middle =
-                first.rise_emu as f64 + at - if rules.centred_strike { 0. } else { thick / 2. };
+            let middle = first.rise_emu as f64 + at - if sheet { 0. } else { thick / 2. };
             let whole = [span.from, span.to];
             match strike {
                 Strike::None => {}

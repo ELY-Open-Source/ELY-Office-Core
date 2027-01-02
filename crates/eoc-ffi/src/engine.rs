@@ -22,7 +22,10 @@ const EVENTS: u32 = EOC_EVENT_TASK_PROGRESS
     | EOC_EVENT_TASK_FINISHED
     | EOC_EVENT_DOCUMENT_CHANGED
     | EOC_EVENT_DOCUMENT_CLOSED
-    | EOC_EVENT_WORKER_EXITED;
+    | EOC_EVENT_WORKER_EXITED
+    | EOC_EVENT_WORKER_POINT
+    | EOC_EVENT_WORKER_SAVED
+    | EOC_EVENT_WORKER_UNPROTECTED;
 
 thread_local! {
     static CALLBACK: Cell<bool> = const { Cell::new(false) };
@@ -167,6 +170,7 @@ impl State {
             EOC_EVENT_DOCUMENT_CHANGED => self.events.iter().rposition(|e| {
                 e.kind == event.kind
                     && e.subject == event.subject
+                    && e.document == event.document
                     && same_revision(e.current, event.previous)
             }),
             _ => None,

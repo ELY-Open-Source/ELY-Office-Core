@@ -2,13 +2,14 @@
 //! out. tests/excel/look/rows.tsv and baselines.tsv hold its answers.
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
+use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
     CellDirection, CellVertical, Format, GridTracks, Model, Object, Table, Underline, WorksheetGrid,
 };
-use eoc_render::text_style;
+use eoc_render::{EMU_PER_PT, text_style};
 use eoc_text::{Fonts, PixelMetrics, TextStyle};
 
 use super::{RenderError, Result};
@@ -36,6 +37,62 @@ struct FontRow {
 
 fn apart(metrics: &PixelMetrics) -> u32 {
     metrics.ascent.saturating_sub(metrics.em)
+}
+
+/// How far a font with leading reaches above its size once half of the leading lies there, doubled. Yu
+/// Gothic is such a font. Others keep all of their leading above the letters.
+fn reach(font: &PixelMetrics) -> Option<u32> {
+    let reach = (2 * font.ascent + font.leading).checked_sub(2 * font.em)?;
+    (font.reduced && font.leading > 0 && reach > 0).then_some(reach)
+}
+
+/// What lies above and below the baseline of a line on paper, without the space beside the text box.
+fn paper_parts(font: &PixelMetrics) -> [u32; 2] {
+    match reach(font) {
+        Some(reach) => [font.em + reach / 2, font.descent + reach / 2],
+        None => [font.ascent + font.leading, font.descent + apart(font)],
+    }
+}
+
+/// The metrics on paper. Letters that fill the size of the font exactly, without any leading, get two units
+/// of it, as those of MS Gothic. bench/office/excel_missing_normal.ps1 showed it at eight sizes.
+fn on_paper(mut font: PixelMetrics) -> PixelMetrics {
+    if font.leading == 0 && font.ascent + font.descent == font.em {
+        font.leading = 2;
+    }
+    font
+}
+
+/// Units of one line of this font on paper, which are also those of a row in it.
+fn paper_line(font: &PixelMetrics) -> u32 {
+    if reach(font).is_some() {
+        return paper_parts(font).iter().sum::<u32>() + PAPER_GAP;
+    }
+    let gap = PAPER_GAP.max(font.leading.div_ceil(2));
+    font.ascent + font.descent + font.leading + apart(font) + gap
+}
+
+/// A printed line of headings, in units of the page.
+pub(crate) struct HeadingLine {
+    pub height: u32,
+    /// From the upper edge down to the baseline.
+    pub top: u32,
+    pub leading: u32,
+}
+
+pub(crate) fn heading_line(
+    fonts: &Fonts,
+    style: &TextStyle,
+    percent: NonZeroU16,
+) -> Result<HeadingLine> {
+    let size = (style.size_emu * 100 / EMU_PER_PT) as u32;
+    let resolution = PAPER * u32::from(percent.get()) / 100;
+    let font = on_paper(fonts.pixel_metrics(&style.families, style.style, size, resolution)?);
+    Ok(HeadingLine {
+        height: paper_line(&font),
+        top: paper_parts(&font)[0] + PAPER_GAP,
+        leading: font.leading,
+    })
 }
 
 impl FontRow {
@@ -104,7 +161,11 @@ impl RowMetrics {
             let size = size.map_or(USUAL_SIZE, NonZeroU32::get);
             let at =
                 |resolution| fonts.pixel_metrics(&shown.families, shown.style, size, resolution);
-            Ok(FontRow::new(&at(screen)?, at(resolution)?, *line))
+            let mut output = at(resolution)?;
+            if resolution == PAPER {
+                output = on_paper(output);
+            }
+            Ok(FontRow::new(&at(screen)?, output, *line))
         };
         let plain = measure(&key(default, default.bold.unwrap_or_default()))?;
         let mut known = BTreeMap::new();
@@ -152,12 +213,7 @@ impl RowMetrics {
         if self.resolution != PAPER {
             return u64::from(pixels) * EMU_PER_INCH / u64::from(self.resolution);
         }
-        let font = &self.plain.output;
-        let page = font.ascent
-            + font.descent
-            + font.leading
-            + apart(font)
-            + PAPER_GAP.max(font.leading.div_ceil(2));
+        let page = paper_line(&self.plain.output);
         // Excel rounds up from seven eighths of a unit.
         let standard = u64::from(self.standard());
         let units = (8 * u64::from(pixels) * u64::from(page) + standard) / (8 * standard);
@@ -167,7 +223,8 @@ impl RowMetrics {
     /// The distance of the baseline from the lower edge of the row.
     fn below(&self, pixels: u32) -> i64 {
         let units = if self.resolution == PAPER {
-            let page = u64::from(self.plain.output.descent + PAPER_GAP);
+            let plain = &self.plain.output;
+            let page = u64::from(paper_parts(plain)[1] + PAPER_GAP);
             let steps = u64::from(self.plain.below + 1);
             (2 * u64::from(pixels) * page + steps) / (2 * steps)
         } else {
@@ -223,9 +280,18 @@ impl RowMetrics {
             }
             parts.retain(|_, part| *part != [self.plain.above, self.plain.below]);
         }
+        let mut room = table
+            .grid()
+            .map(WorksheetGrid::line_room)
+            .unwrap_or_default();
+        room.retain_mut(|(rows, _)| {
+            rows.end = rows.end.min(table.rows());
+            rows.start < rows.end
+        });
         Ok(RowLines {
             metrics: Arc::clone(self),
             parts,
+            room,
         })
     }
 }
@@ -285,21 +351,44 @@ pub(crate) struct RowLines {
     metrics: Arc<RowMetrics>,
     /// Pixels above and below the baseline where they differ from those of the default font.
     parts: BTreeMap<u32, [u32; 2]>,
+    /// Pixels for the lines at the edges of rows.
+    room: Vec<(Range<u32>, u32)>,
 }
 
 impl RowLines {
     /// Heights for the rows that have none of their own.
     pub(crate) fn tracks(&self, stored: &GridTracks) -> Result<GridTracks> {
         let mut tracks = stored.clone();
+        let mut fit = |rows: Range<u32>, pixels: u32| {
+            let screen = self.metrics.screen;
+            let pixels = u64::from(pixels.min(screen * HIGHEST / 7200));
+            let size = pixels * EMU_PER_INCH / u64::from(screen);
+            tracks
+                .set_size(rows, Some(size))
+                .map_err(|_| RenderError::ResourceLimit)
+        };
+        let own: Vec<_> = stored.sizes().map(|(rows, _)| rows).collect();
+        for (rows, more) in &self.room {
+            let pixels = self.metrics.standard() + more;
+            let mut at = rows.start;
+            let first = own.partition_point(|sized| sized.end <= rows.start);
+            for sized in own[first..].iter().take_while(|s| s.start < rows.end) {
+                if at < sized.start {
+                    fit(at..sized.start, pixels)?;
+                }
+                at = sized.end;
+            }
+            if at < rows.end {
+                fit(at..rows.end, pixels)?;
+            }
+        }
         for (&row, [above, below]) in &self.parts {
             if stored.own_size(row).is_none() {
-                let screen = self.metrics.screen;
-                let pixels = above.saturating_add(*below).min(screen * HIGHEST / 7200);
-                let pixels = u64::from(pixels);
-                let size = pixels * EMU_PER_INCH / u64::from(self.metrics.screen);
-                tracks
-                    .set_size(row..row + 1, Some(size))
-                    .map_err(|_| RenderError::ResourceLimit)?;
+                let index = self.room.partition_point(|(rows, _)| rows.end <= row);
+                let room = self.room.get(index).filter(|(rows, _)| rows.contains(&row));
+                let more = room.map_or(0, |(_, more)| *more);
+                let pixels = above.saturating_add(*below).saturating_add(more);
+                fit(row..row + 1, pixels)?;
             }
         }
         Ok(tracks)
@@ -325,19 +414,38 @@ impl RowLines {
             .get(&last)
             .map_or(metrics.plain.below, |part| part[1]);
         let [ascent, descent] = [font.output.ascent, font.output.descent].map(f64::from);
+        // On paper the external leading lies above the letters, or half of it.
+        let over = if paper {
+            f64::from(paper_parts(&font.output)[0])
+        } else {
+            ascent
+        };
         let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
+        let mut bottom = metrics.below(below);
+        let wraps = table
+            .grid()
+            .is_some_and(|grid| grid.is_wrapped(row, column));
+        // Excel 16.0.20625 prints a cell that wraps, even with a single line, higher than others by what
+        // the row has below its letters. See bench/office/excel_wrap_place.ps1.
+        if paper && wraps {
+            bottom = 2 * bottom - metrics.length(descent);
+        }
         LinePlace {
-            bottom: metrics.below(below),
-            top: metrics.length(ascent + above),
-            middle: metrics.length((ascent - descent) / 2. + around),
-            pitch: metrics.height(font.above + font.below) as i64,
+            bottom,
+            top: metrics.length(over + above),
+            middle: metrics.length((over - descent) / 2. + around),
+            pitch: if paper {
+                metrics.length(f64::from(paper_line(&font.output)))
+            } else {
+                metrics.height(font.above + font.below) as i64
+            },
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use eoc_model::{Cell, WorksheetGrid};
+    use eoc_model::{BorderLine, Cell, CellBorders, LineStyle, WorksheetGrid};
 
     use super::*;
 
@@ -455,6 +563,50 @@ mod tests {
     }
 
     #[test]
+    fn thick_lines_make_the_rows_beside_them_higher_as_in_excel() {
+        const ROOM: &str = include_str!("../../../../tests/excel/look/line_heights.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in ROOM.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let border = Some(BorderLine {
+                width_emu: number::<u32>(f[1]) * 9525,
+                style: LineStyle::Solid,
+                rgb: [0; 3],
+            });
+            for (at_top, wanted) in [(true, f[2]), (false, f[3])] {
+                let (metrics, mut table) = row(&known, SCREEN, &[("Arial", "", 10)]);
+                let borders = CellBorders {
+                    top: border.filter(|_| at_top),
+                    bottom: border.filter(|_| !at_top),
+                    ..CellBorders::default()
+                };
+                let grid = table.grid_mut();
+                grid.update_look(1..2, 2..3, |look| look.borders = borders)
+                    .unwrap();
+                let heights = |table: &Table| -> Vec<u64> {
+                    let typed = &mut |t: &Table, r, c| Ok(typed_lines(t, r, c));
+                    let lines = metrics.rows(table, typed).unwrap();
+                    let tracks = lines.tracks(&table.grid().unwrap().rows).unwrap();
+                    let size = |row| tracks.own_size(row).map(|size| lines.height(size));
+                    let heights = (0..3).map(|row| size(row).unwrap_or(lines.standard()));
+                    heights.collect()
+                };
+                let plain = metrics.height(metrics.standard());
+                let wanted = wanted.split(' ').map(|n| plain + number::<u64>(n) * 6350);
+                let wanted: Vec<_> = wanted.collect();
+                assert_eq!(heights(&table), wanted, "{line}");
+                // A height by hand counts alone.
+                let grid = table.grid_mut();
+                grid.rows.set_size(1..2, Some(381_000)).unwrap();
+                assert_eq!(heights(&table), [wanted[0], 381_000, wanted[2]], "{line}");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 26);
+    }
+
+    #[test]
     fn rows_grow_with_the_lines_of_their_cells_as_in_excel() {
         const LINES: &str = include_str!("../../../../tests/excel/look/lines.tsv");
         let known = known();
@@ -491,6 +643,102 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 130);
+    }
+
+    /// Segoe UI with 9 points is higher above the baseline than its size. The distance is the one that
+    /// bench/office/excel_headings.ps1 shows.
+    #[test]
+    fn what_a_font_has_above_its_size_lies_below_the_printed_baseline_too() {
+        let metrics = |em, ascent, descent| PixelMetrics {
+            em,
+            ascent,
+            descent,
+            ..PixelMetrics::default()
+        };
+        let plain = FontRow::new(&metrics(18, 20, 5), metrics(75, 81, 19), Underline::None);
+        let rows = RowMetrics {
+            screen: SCREEN,
+            resolution: PAPER,
+            plain,
+            fonts: BTreeMap::new(),
+        };
+        assert_eq!(rows.below(plain.below), 29 * 1524);
+        assert_eq!(paper_line(&plain.output), 114);
+    }
+
+    /// Type size in units, ascent, descent and leading of a font, then the height of its rows and the place
+    /// of the baseline below their upper edge in Excel.
+    const GOTHIC: [[u32; 6]; 21] = [
+        [50, 49, 15, 16, 87, 65],
+        [67, 66, 20, 21, 113, 84],
+        [75, 74, 23, 24, 128, 94],
+        [83, 82, 25, 26, 140, 103],
+        [92, 91, 28, 29, 154, 113],
+        [100, 98, 30, 31, 164, 121],
+        [117, 115, 35, 37, 192, 141],
+        [133, 131, 40, 42, 219, 160],
+        [150, 148, 45, 47, 245, 179],
+        [167, 164, 50, 53, 271, 198],
+        [200, 197, 60, 63, 324, 236],
+        [233, 229, 70, 73, 375, 273],
+        [300, 295, 91, 94, 483, 350],
+        [67, 58, 9, 0, 77, 68],
+        [75, 64, 11, 0, 85, 74],
+        [83, 71, 12, 0, 93, 81],
+        [92, 79, 13, 0, 102, 89],
+        [100, 86, 14, 0, 110, 96],
+        [117, 101, 16, 0, 127, 111],
+        [150, 129, 21, 0, 160, 139],
+        [200, 172, 28, 0, 210, 182],
+    ];
+
+    #[test]
+    fn rows_of_yu_gothic_and_ms_gothic_are_as_high_as_in_excel() {
+        for (index, [em, ascent, descent, leading, height, top]) in GOTHIC.into_iter().enumerate() {
+            let font = on_paper(PixelMetrics {
+                em,
+                ascent,
+                descent,
+                leading,
+                reduced: index < 13,
+                ..PixelMetrics::default()
+            });
+            assert_eq!(paper_line(&font), height, "{font:?}");
+            assert_eq!(paper_parts(&font)[0] + PAPER_GAP, top, "{font:?}");
+        }
+    }
+
+    #[test]
+    fn wrapped_cells_are_printed_where_excel_places_them() {
+        const PLACES: &str = include_str!("../../../../tests/excel/look/wrap_places.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in PLACES.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let fonts = [("Arial", "", 10), (f[0], "", number(f[1]))];
+            let (metrics, mut table) = row(&known, PAPER, &fonts);
+            let grid = table.grid_mut();
+            grid.rows.set_size(0..1, Some(80 * 12_700)).unwrap();
+            grid.set_wrap(0..1, 0..1, f[3] == "1").unwrap();
+            let lines = metrics.rows(&table, &mut |_, _, _| Ok(1)).unwrap();
+            let found = height(&lines, &table);
+            assert_eq!(found, 659 * 1524);
+            let alignment = match f[2] {
+                "top" => CellVertical::Top,
+                "center" => CellVertical::Center,
+                _ => CellVertical::Bottom,
+            };
+            let count: usize = number(f[4]);
+            let place = lines.place(&table, [0, 0], 0);
+            for (index, expected) in [(0, f[5]), (count - 1, f[6])] {
+                let baseline = place.baseline(alignment, found as i64, index, count);
+                let off = baseline.unwrap() as f64 / 1524. - number::<f64>(expected);
+                // Excel's pages stretch by up to one unit from top to bottom.
+                assert!((-1.0..=0.6).contains(&off), "{line} {off}");
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 135);
     }
 
     #[test]

@@ -374,7 +374,7 @@ pub(crate) fn write(
         let spilled = !layout.ranges.is_empty() || !layout.clear.is_empty();
         let own;
         let source = if spilled || !changes.is_empty() || !marks.is_empty() {
-            own = super::group_write::unmarked(original, ns, layout.sheet)?;
+            own = super::group_write::unmarked(original, ns, &layout.sheet)?;
             own.as_ref()
         } else {
             original
@@ -420,6 +420,9 @@ pub(crate) fn write(
     }
     if !std::ptr::eq(before, snapshot.model()) {
         crate::opc::chain::discard(&book, &mut out)?;
+        let stage = out.clone();
+        let book = Opc::open(&stage)?;
+        crate::opc::chain::discard_volatile(&book, &mut out, before, snapshot.model())?;
     }
     out.entries().try_fold(MAX_PACKAGE_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)

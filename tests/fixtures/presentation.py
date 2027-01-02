@@ -162,7 +162,9 @@ def presentation(video: bytes, overlays: bytes) -> bytes:
         "ppt/notesMasters/notesMaster1.xml": (
             f'<p:notesMaster {NS}>{_canvas(_note(""))}{COLOR_MAP}</p:notesMaster>'
         ),
-        "ppt/notesMasters/_rels/notesMaster1.xml.rels": relationships(THEME_LINK),
+        # PowerPoint refuses a deck whose slide and notes masters share one theme.
+        "ppt/theme/theme2.xml": _theme(),
+        "ppt/notesMasters/_rels/notesMaster1.xml.rels": relationships(("rId2", "theme", "../theme/theme2.xml")),
         "ppt/notesSlides/notesSlide1.xml": (
             f'<p:notes {NS}>{_canvas(_note(LABELS["show_note"]))}</p:notes>'
         ),
@@ -192,6 +194,7 @@ def presentation(video: bytes, overlays: bytes) -> bytes:
     }
     types = {part: f"{base}presentationml.{kind}+xml" for part, kind in kinds.items()}
     types["ppt/theme/theme1.xml"] = base + "theme+xml"
+    types["ppt/theme/theme2.xml"] = base + "theme+xml"
     types["ppt/media/clip.mp4"] = "video/mp4"
     types["ppt/media/poster.png"] = "image/png"
     return package(parts, types, comment=overlays)

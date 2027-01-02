@@ -189,6 +189,7 @@ impl<'a> Book<'a> {
         Ok(PivotTable {
             layout,
             output,
+            body_columns: output.column_count,
             cache: Arc::new(cache),
         })
     }

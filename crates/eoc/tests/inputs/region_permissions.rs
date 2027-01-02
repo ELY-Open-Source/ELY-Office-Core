@@ -88,10 +88,30 @@ fn roundtrip(format: FileFormat, bytes: &[u8], path: &str) -> Result<()> {
             Docx(_) | Xlsx(_) | Pptx(_) => app.odf(OdfVersion::V1_4),
             _ => app.ooxml(Strict),
         };
-        assert_eq!(
-            session.plan_conversion(&edited, target).err(),
-            Some(Error::ReadOnly)
-        );
+        if matches!(format, Xlsx(_)) {
+            // Excel saves a worksheet that is protected without a password as ODS too, and it stays protected.
+            let bytes = session
+                .plan_conversion(&edited, target)?
+                .encode_confirmed()?;
+            let (package, converted) = Package::open(&bytes)?;
+            assert_eq!(package.input(), Input::Document(target));
+            permissions(&converted.snapshot()?, app)?;
+        } else {
+            let refused = session.plan_conversion(&edited, target).err();
+            let named = if app == Table {
+                matches!(
+                    refused,
+                    Some(Error::Model(ModelError::Restricted {
+                        object: Some(_),
+                        reason: DiagnosticKind::ProtectedRegion,
+                        ..
+                    }))
+                )
+            } else {
+                refused == Some(denied(other).into())
+            };
+            assert!(named, "{format:?} {refused:?}");
+        }
         for target in [SaveTarget::Original, SaveTarget::NewFile] {
             let SavePlan::Write(saved) = session.prepare_save(&edited, target)? else {
                 return Err(Error::InvalidPackage);

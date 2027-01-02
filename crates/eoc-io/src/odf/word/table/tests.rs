@@ -448,7 +448,11 @@ fn cell_padding_and_the_place_of_a_table_are_kept_and_other_places_are_refused()
             [Some(0), Some(0), Some(0), Some(108)]
         );
         table.set(0, 0, plain("2"))?;
+        let mut layout = table.document_layout().cloned().unwrap();
+        layout.right_to_left = true;
+        table.set_document_layout(layout)?;
         let saved = save(&xml, &table)?;
+        assert!(saved.contains(r#"style:writing-mode="rl-tb""#));
         assert!(saved.contains(r#"fo:padding-left="5.40pt""#));
         assert!(saved.contains(r#"table:align="left""#));
         assert_eq!(load(&saved)?, table);

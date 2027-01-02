@@ -66,6 +66,27 @@ pub(super) fn fields(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
     fields
 }
 
+/// The places where complex fields open and close, each with the number of fields open behind it.
+pub(super) fn depths(body: Node<'_, '_>, w: &str) -> Vec<(usize, usize)> {
+    let mut depths = Vec::new();
+    if !body.document().input_text().contains("fldChar") {
+        return depths;
+    }
+    let mut depth = 0usize;
+    for node in body
+        .descendants()
+        .filter(|n| n.has_tag_name((w, "fldChar")) && xml::selected(*n))
+    {
+        match node.attribute((w, "fldCharType")) {
+            Some("begin") => depth += 1,
+            Some("end") => depth = depth.saturating_sub(1),
+            _ => continue,
+        }
+        depths.push((node.range().start, depth));
+    }
+    depths
+}
+
 /// The codes of complex fields, from the start of each field to its result or its end.
 pub(super) fn codes(body: Node<'_, '_>, w: &str) -> Vec<Range<usize>> {
     let mut codes = Vec::new();
@@ -251,7 +272,15 @@ pub(super) fn write(
         {
             return Err(Error::Unrepresentable);
         }
-        if let Some(first) = previous
+        // Letters that stayed on either side show that no edit went over the border of two runs.
+        // Text that only went away leaves nothing that could stand on the wrong side.
+        let apart = |(old, new): (&str, &str)| {
+            old.chars().next_back() == new.chars().next_back()
+                || before.chars().next() == after.chars().next()
+                || old.starts_with(new) && before.ends_with(after)
+        };
+        if let Some((first, last)) = previous
+            && !apart(last)
             && segments[first..=i]
                 .windows(2)
                 .any(|pair| !adjacent(pair[0].node, pair[1].node, w))
@@ -259,7 +288,7 @@ pub(super) fn write(
             return Err(Error::Unrepresentable);
         }
         replace(segment.node, w, before, after, edits)?;
-        previous = Some(i);
+        previous = Some((i, (before, after)));
     }
     if cursor != new.len() || ranges.next().is_some() {
         return Err(Error::Unrepresentable);

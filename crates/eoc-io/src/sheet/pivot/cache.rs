@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use eoc_model::{CellRange, Model, PivotCache, PivotItem};
+use eoc_model::{CellRange, Model, PivotCache, PivotFormula, PivotItem, PivotLost};
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{Error, Result, xml};
 
-pub(super) fn items(
+pub(in crate::sheet) fn items(
     list: Node<'_, '_>,
     system: DateSystem,
     budget: &mut usize,
@@ -61,12 +61,36 @@ pub(super) fn items(
     Ok(result)
 }
 
-/// The cells a cache was made from, and the table or name that stands for them.
-pub(super) fn place(
-    reader: &Reader<'_, '_>,
-    model: &Model,
-    def: Node<'_, '_>,
-) -> Result<(CellRange, Option<String>)> {
+/// Where a cache was made from.
+pub(super) struct Place {
+    pub source: CellRange,
+    /// The table or defined name that stands for these cells.
+    pub name: Option<String>,
+    /// Set when the workbook does not have them any more. The worksheet in `source` means nothing then.
+    pub lost: Option<PivotLost>,
+}
+
+/// Whether a name cannot stand for cells again, because it is unknown or its cells were deleted.
+fn gone(model: &Model, name: &str) -> bool {
+    model.structured_table(name).is_none()
+        && model
+            .defined_name(None, name)
+            .is_none_or(|entry| entry.formula.contains("#REF!"))
+}
+
+/// The size of a source that only its cache still tells.
+fn remembered(model: &Model, def: Node<'_, '_>, width: u32) -> Result<CellRange> {
+    let rows = def.attribute("recordCount").map(number).transpose()?;
+    Ok(CellRange {
+        table: *model.order().first().ok_or(Error::InvalidPackage)?,
+        first_row: 0,
+        first_column: 0,
+        row_count: rows.unwrap_or(0).saturating_add(1).max(2),
+        column_count: width,
+    })
+}
+
+pub(super) fn place(reader: &Reader<'_, '_>, model: &Model, def: Node<'_, '_>) -> Result<Place> {
     let input = child(def, "cacheSource")?.ok_or(Error::InvalidXml)?;
     if attr(input, "type")? != "worksheet" {
         return Err(Error::Unsupported);
@@ -77,27 +101,65 @@ pub(super) fn place(
     if let Some(name) = sheet.attribute("name") {
         known(sheet, &["name"], &[])?;
         let name = decode_name(name)?;
-        let mut source =
-            eoc_table::pivot::named_source(model, &name).ok_or(if reader.complete {
-                Error::Unsupported
-            } else {
-                Error::Incomplete
-            })?;
         // The table may have got further columns since the report was refreshed.
         let mut width = 0;
         for field in children(list, "cacheField") {
             width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
         }
+        let Some(mut source) = eoc_table::pivot::named_source(model, &name) else {
+            if !reader.complete {
+                return Err(Error::Incomplete);
+            }
+            if !gone(model, &name) || width == 0 {
+                return Err(Error::Unsupported);
+            }
+            return Ok(Place {
+                source: remembered(model, def, width)?,
+                name: Some(name),
+                lost: Some(PivotLost {
+                    sheet: None,
+                    linked: false,
+                    formats: Vec::new(),
+                }),
+            });
+        };
         if width > source.column_count {
             return Err(Error::Unsupported);
         }
         source.column_count = width;
-        Ok((source, Some(name)))
+        Ok(Place {
+            source,
+            name: Some(name),
+            lost: None,
+        })
     } else {
-        known(sheet, &["sheet", "ref"], &[])?;
+        // When the worksheet is deleted, Excel adds a link to the workbook as it was last saved.
+        let link = (reader.book.class.rel(), "id");
+        let linked = sheet.has_attribute(link);
+        let strange = sheet.attributes().any(|attribute| {
+            let own =
+                attribute.namespace().is_none() && matches!(attribute.name(), "sheet" | "ref");
+            let linking = attribute.namespace() == Some(link.0) && attribute.name() == link.1;
+            !own && !linking
+        });
+        if strange || sheet.has_children() {
+            return Err(Error::Unsupported);
+        }
         let owner = decode_name(attr(sheet, "sheet")?)?;
-        let id = model.sheet_by_name(&owner).ok_or(Error::Incomplete)?;
-        Ok((range(id, sheet)?, None))
+        let id = model.sheet_by_name(&owner).filter(|_| !linked);
+        if id.is_none() && !linked && !reader.complete {
+            return Err(Error::Incomplete);
+        }
+        let any = *model.order().first().ok_or(Error::InvalidPackage)?;
+        Ok(Place {
+            source: range(id.unwrap_or(any), sheet)?,
+            name: None,
+            lost: id.is_none().then_some(PivotLost {
+                sheet: Some(owner),
+                linked,
+                formats: Vec::new(),
+            }),
+        })
     }
 }
 
@@ -138,7 +200,11 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     if let Some(list) = child(def, "extLst")? {
         extension::check(list)?;
     }
-    let (source, source_name) = place(reader, model, def)?;
+    let Place {
+        source,
+        name: source_name,
+        mut lost,
+    } = place(reader, model, def)?;
     let budget = &mut *reader.remaining;
     let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
     known(list, &["count"], &["cacheField"])?;
@@ -148,7 +214,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     for (i, node) in children(list, "cacheField").enumerate() {
         known(
             node,
-            &["name", "databaseField", "numFmtId"],
+            &["name", "databaseField", "numFmtId", "formula"],
             &["sharedItems", "fieldGroup"],
         )?;
         let is_base = i < width;
@@ -158,7 +224,21 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
         spend(budget, size_of::<Field>() + attr(node, "name")?.len())?;
         if is_base {
             names.push(decode_name(attr(node, "name")?)?);
+            if let Some(lost) = &mut lost {
+                let format = node.attribute("numFmtId").map(number).transpose()?;
+                lost.formats.push(reader.formats.code(format.unwrap_or(0))?);
+            }
         }
+        let formula = node.attribute("formula").map(decode_name).transpose()?;
+        if is_base && formula.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let formula = formula
+            .map(|formula| {
+                let name = decode_name(attr(node, "name")?)?;
+                Ok::<_, Error>(PivotFormula { name, formula })
+            })
+            .transpose()?;
         let raw = child(node, "sharedItems")?
             .map(|n| items(n, system, budget))
             .transpose()?
@@ -166,6 +246,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
         fields.push(Field {
             source: i as u32,
             raw,
+            formula,
             ..Field::default()
         });
     }
@@ -180,7 +261,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
                 .then(|| decode_name(attr(node, "name")?))
                 .transpose()?;
             fields::group(&mut fields, i, (width, name), group, system, budget)?;
-        } else if i >= width {
+        } else if i >= width && fields[i].formula.is_none() {
             return Err(Error::Unsupported);
         }
     }
@@ -201,6 +282,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     Ok(Bound {
         source,
         source_name,
+        lost,
         cache: Arc::new(cache),
         fields,
     })

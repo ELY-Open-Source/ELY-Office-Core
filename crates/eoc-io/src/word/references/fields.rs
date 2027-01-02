@@ -90,16 +90,17 @@ fn instruction<'a, 'i: 'a>(
 pub(super) fn patch(
     p: Node<'_, '_>,
     w: &str,
-    old: &[TextReference],
-    new: &[TextReference],
+    sources: &[Range<usize>],
+    (old, new): (&[TextReference], &[TextReference]),
     edits: &mut Edits,
 ) -> Result<()> {
     let mut nodes = p
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(w) && xml::selected(*n));
-    for (left, right) in old.iter().zip(new).filter(|(r, _)| control(r)) {
+    let pairs = old.iter().zip(new).zip(sources);
+    for ((left, right), source) in pairs.filter(|((r, _), _)| control(r)) {
         let start = nodes
-            .find(|n| opening(*n, w))
+            .find(|n| opening(*n, w) && n.range().start == source.start)
             .ok_or(Error::Unrepresentable)?;
         let (ReferenceKind::Field(before), ReferenceKind::Field(after)) = (&left.kind, &right.kind)
         else {

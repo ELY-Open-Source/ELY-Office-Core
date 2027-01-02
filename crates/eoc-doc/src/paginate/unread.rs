@@ -167,7 +167,8 @@ impl Pager<'_> {
             };
             let pages = if current.different_first && text.in_section == 1 {
                 RunningPages::First
-            } else if current.different_even && page.physical.is_multiple_of(2) {
+            } else if current.different_even && self.ordinal(owner, page.physical).is_multiple_of(2)
+            {
                 RunningPages::Even
             } else {
                 RunningPages::Odd

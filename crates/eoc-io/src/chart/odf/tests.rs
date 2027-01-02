@@ -1,9 +1,11 @@
 use eoc_model::{
-    Axis, Cell, CellAddress, DataLabels, Document, LegendPosition, Model, ModelError, Object,
-    ObjectId, Series, Table,
+    Axis, BarShape, Cell, CellAddress, DataLabels, DataTable, Document, ErrorAmount, ErrorBars,
+    ErrorSides, ErrorSource, LegendPosition, Model, ModelError, Object, ObjectId, Scalar, Series,
+    Stacking, Table,
 };
 
 use super::*;
+use crate::chart::Notes;
 use crate::odf::{OFFICE, STYLE, TABLE, TEXT, XLINK};
 use crate::sheet::region;
 use crate::xml::parse;
@@ -505,5 +507,282 @@ fn conflicting_plot_directions_and_categories_fail_before_serialization() -> Res
     );
     chart.series[1].secondary = true;
     five_rounds(&model, sheet, &chart, V1_4)?;
+    Ok(())
+}
+
+fn bare(id: ObjectId, kind: ChartKind) -> Chart {
+    let mut series = item(id, kind);
+    series.labels = DataLabels::default();
+    Chart::new("Depth".into(), vec![series.clone(), series])
+}
+
+#[test]
+fn bars_with_depth_keep_their_bodies_and_the_names_of_their_rows() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    for version in VERSIONS {
+        for (kind, stacking, rows, body, name) in [
+            (
+                ChartKind::Column,
+                Stacking::None,
+                false,
+                BarShape::Box,
+                "cuboid",
+            ),
+            (
+                ChartKind::Column,
+                Stacking::None,
+                true,
+                BarShape::Cylinder,
+                "cylinder",
+            ),
+            (
+                ChartKind::Column,
+                Stacking::Stacked,
+                false,
+                BarShape::Cone,
+                "cone",
+            ),
+            (
+                ChartKind::Bar,
+                Stacking::Percent,
+                false,
+                BarShape::Pyramid,
+                "pyramid",
+            ),
+        ] {
+            let mut chart = bare(sheet, kind);
+            for series in &mut chart.series {
+                series.stacking = stacking;
+                series.look.solid = Some(body);
+            }
+            chart.look.view = Some(usual_view(rows));
+            chart.look.rows_axis = rows.then(|| Axis {
+                title: "Rows".into(),
+                ..Axis::default()
+            });
+            let xml = five_rounds(&doc, sheet, &chart, version)?;
+            assert!(xml.contains(r#"chart:three-dimensional="true""#));
+            assert!(xml.contains(r#"chart:right-angled-axes="true""#));
+            assert!(xml.contains(&format!(r#"chart:deep="{rows}""#)));
+            assert_eq!(
+                xml.matches(&format!(r#"chart:solid-type="{name}""#))
+                    .count(),
+                2
+            );
+            assert_eq!(xml.contains(r#"chart:dimension="z""#), rows);
+            // A turned scene is not drawn, so its chart stays as it is in its file.
+            let turned = xml.replace(
+                r#"chart:right-angled-axes="true""#,
+                r#"chart:right-angled-axes="false""#,
+            );
+            assert_eq!(
+                read_odf(&turned, &[(sheet, SHEET)]),
+                Err(Error::Unsupported)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pie_with_depth_keeps_the_angle_of_its_first_slice() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    for rotation in [0, 45, 300] {
+        let mut chart = bare(sheet, ChartKind::Pie);
+        // ODF holds one series of a pie.
+        chart.series.truncate(1);
+        chart.look.view = Some(usual_disc(rotation));
+        let xml = five_rounds(&doc, sheet, &chart, V1_4)?;
+        assert!(xml.contains(r#"chart:three-dimensional="true""#));
+        assert_eq!(xml.contains("chart:angle-offset"), rotation != 0);
+        // The other angles have no place in the file.
+        chart.look.view = chart.look.view.map(|view| eoc_model::View3d {
+            elevation: 60,
+            height: Some(200),
+            ..view
+        });
+        let read = read_odf(&serialize(&doc, sheet, &chart, V1_4)?, &[(sheet, SHEET)])?;
+        assert_eq!(read.look.view, Some(usual_disc(rotation)));
+        assert_eq!(read.look.first_angle, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn lights_and_a_camera_of_another_program_are_noted_as_missing() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let mut chart = bare(sheet, ChartKind::Column);
+    for series in &mut chart.series {
+        series.look.solid = Some(BarShape::Box);
+    }
+    chart.look.view = Some(usual_view(false));
+    let xml = serialize(&doc, sheet, &chart, V1_3)?;
+    let sheets = [(sheet, SHEET)];
+    let quiet = Notes::default();
+    assert_eq!(read_noted(&xml, &sheets, &quiet)?, chart);
+    assert!(quiet.visible().is_empty());
+    let scene = xml.replace(
+        r#"<chart:plot-area chart:style-name="P">"#,
+        r#"<chart:plot-area xmlns:dr3d="urn:oasis:names:tc:opendocument:xmlns:dr3d:1.0" chart:style-name="P" dr3d:projection="parallel"><dr3d:light dr3d:direction="(0 0 1)"/>"#,
+    );
+    assert_ne!(scene, xml);
+    let notes = Notes::default();
+    assert_eq!(read_noted(&scene, &sheets, &notes)?, chart);
+    assert!(!notes.visible().is_empty());
+    Ok(())
+}
+
+fn bars(across: bool, sides: ErrorSides, amount: ErrorAmount) -> ErrorBars {
+    ErrorBars {
+        across,
+        sides,
+        amount,
+        capped: true,
+        line: None,
+    }
+}
+
+#[test]
+fn error_bars_of_every_kind_round_trip_as_indicators() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let number = |value| Scalar::new(value).unwrap();
+    for version in VERSIONS {
+        for (kind, errors, words) in [
+            (
+                ChartKind::Column,
+                vec![bars(
+                    false,
+                    ErrorSides::Both,
+                    ErrorAmount::Fixed(number(2.5)),
+                )],
+                r#"chart:error-category="constant""#,
+            ),
+            (
+                ChartKind::Bar,
+                vec![bars(
+                    false,
+                    ErrorSides::Plus,
+                    ErrorAmount::Percent(number(10.)),
+                )],
+                r#"chart:error-category="percentage""#,
+            ),
+            (
+                ChartKind::Line,
+                vec![bars(false, ErrorSides::Minus, ErrorAmount::Standard)],
+                r#"chart:error-category="standard-error""#,
+            ),
+            (
+                ChartKind::Scatter,
+                vec![
+                    bars(true, ErrorSides::Both, ErrorAmount::Deviations(number(1.))),
+                    bars(false, ErrorSides::Both, ErrorAmount::Fixed(number(1.))),
+                ],
+                r#"chart:error-category="standard-deviation""#,
+            ),
+        ] {
+            let mut chart = bare(sheet, kind);
+            chart.series[0].look.errors = errors;
+            let xml = five_rounds(&doc, sheet, &chart, version)?;
+            assert!(xml.contains(words), "{words}");
+            // Amounts in cells that the file does not name are missing, and it says so.
+            let cells = xml.replace(words, r#"chart:error-category="cell-range""#);
+            let notes = Notes::default();
+            let mut rest = chart.clone();
+            rest.series[0].look.errors.remove(0);
+            assert_eq!(read_noted(&cells, &[(sheet, SHEET)], &notes)?, rest);
+            assert!(!notes.visible().is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn error_bars_keep_the_cells_of_their_amounts() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let from = |column: u32| Some(ErrorSource::Cells(region(sheet, 1..4, column..column + 1)));
+    for version in VERSIONS {
+        for (sides, plus, minus) in [
+            (ErrorSides::Both, from(1), from(2)),
+            (ErrorSides::Plus, from(2), None),
+            (ErrorSides::Minus, None, from(1)),
+        ] {
+            let names = [("upper", plus.is_some()), ("lower", minus.is_some())];
+            let mut chart = bare(sheet, ChartKind::Column);
+            let amount = ErrorAmount::Own { plus, minus };
+            chart.series[0].look.errors = vec![bars(false, sides, amount)];
+            let xml = five_rounds(&doc, sheet, &chart, version)?;
+            for (name, shown) in names {
+                assert_eq!(xml.contains(&format!("chart:error-{name}-range=")), shown);
+            }
+            let lost = xml.replace("-range=\"$&apos;A", "-range=\"$&apos;B");
+            assert_ne!(lost, xml);
+            let notes = Notes::default();
+            chart.series[0].look.errors.clear();
+            assert_eq!(read_noted(&lost, &[(sheet, SHEET)], &notes)?, chart);
+            assert!(!notes.visible().is_empty());
+        }
+    }
+    // The standard has no words for a list, and an empty side is not shown.
+    let list = Some(ErrorSource::List(vec![Some(Scalar::new(2.)?)]));
+    let mut chart = bare(sheet, ChartKind::Column);
+    let own = |plus, minus| bars(false, ErrorSides::Both, ErrorAmount::Own { plus, minus });
+    chart.series[0].look.errors = vec![own(from(1), list)];
+    chart.series[1].look.errors = vec![own(from(1), None)];
+    let read = read_odf(&serialize(&doc, sheet, &chart, V1_4)?, &[(sheet, SHEET)])?;
+    assert!(read.series[0].look.errors.is_empty());
+    let amount = ErrorAmount::Own {
+        plus: from(1),
+        minus: None,
+    };
+    assert_eq!(
+        read.series[1].look.errors,
+        [bars(false, ErrorSides::Plus, amount)]
+    );
+    Ok(())
+}
+
+#[test]
+fn what_the_standard_has_no_words_for_is_left_out_and_the_rest_is_written() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let number = |value| Scalar::new(value).unwrap();
+    let mut chart = bare(sheet, ChartKind::Column);
+    chart.look.table = Some(DataTable::default());
+    chart.series[0].look.errors = vec![ErrorBars {
+        capped: false,
+        ..bars(false, ErrorSides::Both, ErrorAmount::Standard)
+    }];
+    chart.series[1].look.errors = vec![bars(
+        false,
+        ErrorSides::Both,
+        ErrorAmount::Deviations(number(2.)),
+    )];
+    let read = read_odf(&serialize(&doc, sheet, &chart, V1_4)?, &[(sheet, SHEET)])?;
+    assert_eq!(read, plain(&chart, None));
+    assert_eq!(read.look.table, None);
+    assert!(read.series[0].look.errors[0].capped);
+    assert!(read.series[1].look.errors.is_empty());
+    let mut deep = bare(sheet, ChartKind::Column);
+    for (series, body) in deep
+        .series
+        .iter_mut()
+        .zip([BarShape::ConeToMax, BarShape::PyramidToMax])
+    {
+        series.look.solid = Some(body);
+    }
+    deep.look.view = Some(eoc_model::View3d {
+        elevation: 40,
+        depth: 300,
+        ..usual_view(false)
+    });
+    let read = read_odf(&serialize(&doc, sheet, &deep, V1_4)?, &[(sheet, SHEET)])?;
+    assert_eq!(read.look.view, Some(usual_view(false)));
+    let bodies = read.series.iter().map(|series| series.look.solid);
+    assert!(bodies.eq([Some(BarShape::Cone), Some(BarShape::Pyramid)]));
     Ok(())
 }

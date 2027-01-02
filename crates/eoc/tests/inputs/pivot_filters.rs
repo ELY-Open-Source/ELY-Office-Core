@@ -1,9 +1,11 @@
 //! Filters without a cell in the report, as slicers and timelines set them. Totals are those of Excel 16.0.20625.
 use super::*;
 use eoc::model::{
-    CalculatedValue, CellAddress as Address, CellHorizontal, CellRange, CellValue, DiagnosticKind,
-    PivotAxis, PivotDates, PivotField, PivotFunction, PivotItem, PivotLayout, PivotMeasure,
+    CalculatedValue, CellAddress as Address, CellHorizontal, CellPoint, CellRange, CellValue,
+    DiagnosticKind, PivotAxis, PivotDates, PivotField, PivotFunction, PivotItem, PivotLayout,
+    PivotMeasure,
 };
+use eoc::table::slicers::insert_for_pivot;
 use eoc::table::{edit, pivot, workbook};
 
 const FILE: &[u8] = include_bytes!("../../../../tests/fixtures/objects/pivot_slicer.xlsx");
@@ -61,6 +63,10 @@ fn a_report_with_a_slicer_and_a_timeline_loads_changes_and_saves_as_a_pivot() ->
     assert_eq!(layout.filters[1].include, None);
     let both = lines(&[("Ink", 80.), ("Pen", 30.), ("Grand Total", 110.)]);
     assert_eq!(shown(&start)?, both);
+    // West has sales only outside the half year. Excel looks for that at a refresh and dims it once.
+    let start = pivot::refresh(document, &start, at).unwrap();
+    assert_eq!(shown(&start)?, both);
+    assert_eq!(pivot::get(&start, at).unwrap().layout, layout);
     let same = pivot::refresh(document, &start, at).unwrap();
     assert_eq!(same.version(), start.version());
 
@@ -202,7 +208,15 @@ fn a_new_report_keeps_both_filters_and_a_moved_field_its_selection() -> Result<(
     let created = pivot::create(document, &filled, layout.clone()).unwrap();
     let sheet = workbook::table(created.model(), at.table)?;
     assert_eq!(sheet.value(3, 0), CellValue::Number(6.));
-    let saved = session.encode(&created, SaveTarget::NewFile)?;
+    // Off the axes Excel applies a selection only while a slicer holds the field.
+    let corner = |row, column| CellPoint {
+        row,
+        column,
+        offset: [0, 0],
+    };
+    let corners = [corner(2, 5), corner(14, 8)];
+    let held = insert_for_pivot(document, &created, (at.table, corners), at, "Region")?;
+    let saved = session.encode(&held, SaveTarget::NewFile)?;
     let mut other = Session::default();
     let id = other.open_bytes(&saved)?;
     let reopened = other.document(id)?.snapshot()?;
@@ -214,10 +228,9 @@ fn a_new_report_keeps_both_filters_and_a_moved_field_its_selection() -> Result<(
     );
     layout.filters.reverse();
     let read = &pivot::get(&reopened, anchor(&reopened)).unwrap().layout;
-    assert_eq!(
-        (&read.filters, &read.dates),
-        (&layout.filters, &layout.dates)
-    );
+    assert_eq!(read.filters, layout.filters);
+    // No timeline can hold a column with a text in it, so the days do not count any more.
+    assert_eq!(read.dates, []);
 
     let include = layout.filters[0].include.clone();
     layout.place(0, PivotAxis::Rows, 0).unwrap();

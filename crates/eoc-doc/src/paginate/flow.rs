@@ -15,7 +15,7 @@ use super::{
     emu,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, line_pitch, natural, set_height},
+    spacing::{Previous, height, line_pitch, natural, set_height, sizes},
 };
 use crate::wrap::place_frame;
 use crate::{ListLabel, PlacedPicture, WrapContext, text_intervals};
@@ -195,7 +195,7 @@ impl Pager<'_> {
     ) -> Result<Continuation> {
         let id = content.object;
         self.charge(content.text.len())?;
-        if self.y > self.vertical().start || self.column != 0 {
+        if !self.in_header() && (self.y != self.vertical().start || self.column != 0) {
             if flow.page_break_before == Some(true) {
                 self.new_page()?;
                 self.region.begins = Begins::OwnBreak;
@@ -206,7 +206,7 @@ impl Pager<'_> {
         }
         self.prepare_notes(&mut content)?;
         content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
-        content.rtl = flow.bidi;
+        content.rtl = self.direction(flow);
         content.hyphenate(self.model, self.options, flow);
         self.character_grid(&mut content, &self.section)?;
         let shift = self.number_offset(&content, label, flow)?;
@@ -215,6 +215,15 @@ impl Pager<'_> {
             .or_else(|| label.map(|l| l.first_line))
             .unwrap_or(0))
             - shift;
+        let column = self.horizontal();
+        let start = emu(flow.start.or_else(|| label.map(|l| l.indent)).unwrap_or(0));
+        let room = column.end - column.start - start - first.max(0) - emu(flow.end.unwrap_or(0));
+        for (id, item) in &mut content.inline {
+            // Word gives a wide equation a line of its own and lets it run over the edge.
+            if matches!(self.model.object(*id)?, Object::Equation(_)) {
+                item.advance = item.advance.min(room.max(1));
+            }
+        }
         let style = self.model.object_style(id)?;
         let mark = content
             .mark_style
@@ -222,7 +231,7 @@ impl Pager<'_> {
             .unwrap_or(&self.options.default_style);
         let marker = self.mark_metrics(mark)?;
         content.marker = Some(marker);
-        let estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
+        let estimate = height(self.model, (marker.0, marker.0), flow.line, grid, false)?.0;
         let anchors = Anchors::new(&content, pictures);
         let postpone = match content.breaks.get(&0) {
             Some(Break::Page) => true,
@@ -358,6 +367,8 @@ impl Pager<'_> {
                 continue;
             };
             let free = band.clone();
+            // Line numbers stand beside the column and not beside an indent.
+            let beside_text = [free.start - left, free.end + right];
             let inward = inward.min(band.end - band.start - 1);
             if flow.bidi == Some(true) {
                 band.end -= inward;
@@ -408,7 +419,7 @@ impl Pager<'_> {
                 state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
-                    let dimensions = height(self.model, line.metrics, flow.line, grid, false)?;
+                    let dimensions = height(self.model, sizes(line), flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }
                 state.prior = Some((width, origin));
@@ -419,14 +430,13 @@ impl Pager<'_> {
                 .ok_or(PaginationError::InvalidGeometry)?
                 .line;
             let at_top = self.y == body.start && self.column == 0;
-            let dimensions = height(self.model, line.metrics, flow.line, grid, at_top)?;
+            let dimensions = height(self.model, sizes(line), flow.line, grid, at_top)?;
             let h = dimensions.0;
             let single = natural(line.metrics)?;
             let look = content.decoration;
             let first = state.byte == 0 && !state.boxed;
             let lead = look.filter(|_| first).map_or(0, |look| look.above());
             let foot = look.map_or(0, |look| look.below());
-            let last = if state.lines.len() == 1 { foot } else { 0 };
             // Automatic spacing counts from the text above, so the first text of a document has none.
             let automatic = word && flow.before_auto == Some(true) && self.y == self.region.top;
             let space = if state.use_before && !automatic && !self.drops_space_before() {
@@ -442,27 +452,38 @@ impl Pager<'_> {
             {
                 return Err(PaginationError::Overflow(id));
             }
-            let mut advance = gap > room - h - last;
             let balancing = self.column_bottom() < emu(self.layout.body_y.end);
+            let edge = self.foot((content, line), flow, (after, foot), grid, balancing);
+            let count = state.lines.len();
+            let tail = edge.below(h, single, count == 1);
+            let mut advance = gap > room - h - tail;
             if (self.y > body.start || balancing) && content.breaks.is_empty() && !advance {
+                let below = |line: &eoc_text::LineBox, last| -> Result<i64> {
+                    Ok(edge.below(line.thickness, natural(line.metrics)?, last))
+                };
                 if (state.force_keep || balancing)
                     && flow.keep_lines == Some(true)
                     && state.byte == 0
                 {
+                    let last = match state.lines.back() {
+                        Some(last) => below(&last.line, true)?,
+                        None => 0,
+                    };
                     let together = state
                         .lines
                         .iter()
-                        .fold(gap + foot, |n, l| n.saturating_add(l.line.thickness));
+                        .fold(gap + last, |n, l| n.saturating_add(l.line.thickness));
                     advance = together > room && (self.y > body.start || together <= capacity);
                 }
                 if flow.widow_control.unwrap_or(self.model.has_word_settings())
                     && (state.byte == 0 || state.lines.len() == 2)
                     && let Some(next) = state.lines.get(1)
                 {
-                    let end = if state.lines.len() == 2 { foot } else { 0 };
-                    let pair = h.saturating_add(next.line.thickness) + end;
-                    let legal = if state.byte == 0 && state.lines.len() == 3 {
-                        let three = pair.saturating_add(state.lines[2].line.thickness) + foot;
+                    let two = h.saturating_add(next.line.thickness);
+                    let pair = two + below(&next.line, count == 2)?;
+                    let legal = if state.byte == 0 && count == 3 {
+                        let third = &state.lines[2].line;
+                        let three = two.saturating_add(third.thickness) + below(third, true)?;
                         if three <= capacity { three } else { pair }
                     } else {
                         pair
@@ -580,7 +601,8 @@ impl Pager<'_> {
                 }
                 continue;
             }
-            if !self.reserve_notes(content, line, self.y + gap + h)? {
+            let bottom = self.y + gap + h + if word { tail } else { 0 };
+            if !self.reserve_notes(content, line, bottom)? {
                 state.anchors.retry(self);
                 self.next_column()?;
                 state.prior = None;
@@ -610,6 +632,14 @@ impl Pager<'_> {
                 self.decorate(&look, &row)?;
                 state.boxed = true;
             }
+            // Word 16 draws an equation that stands alone lower by the space before its paragraph once
+            // more, without room for it, but not at the top of a column. Measured in 35 files.
+            let above = self.previous.map_or(0, |previous| previous.after);
+            let twice = if word && self.y > body.start && self.only_equations(&content.inline)? {
+                space - above.min(space)
+            } else {
+                0
+            };
             self.y += gap;
             state.anchors.accept(self);
             self.previous = None;
@@ -636,7 +666,21 @@ impl Pager<'_> {
             let ascent = measured.line.ascent;
             let drop = state.row.map_or(0, |(_, row)| (row - ascent).max(0));
             let at = self.y + drop;
+            let drawn = self.page().equations.len();
             self.emit(self.pages.len() - 1, content, measured, band, at, align)?;
+            if self.section.line_numbers.is_some()
+                && state.row.is_none()
+                && flow.frame.is_none()
+                && flow.suppress_line_numbers != Some(true)
+                && self.region.active
+                && let Some(line) = self.page().flow.last_mut()
+            {
+                line.counted = Some(beside_text);
+            }
+            for equation in &mut self.page().equations[drawn..] {
+                equation.y += twice;
+                equation.baseline += twice;
+            }
             let row = state.row.map_or(h, |(height, _)| height.max(h + drop));
             if next.is_none() && !state.lines.is_empty() && state.part + 1 < bands.len() {
                 state.row = Some((row, state.row.map_or(ascent, |(_, before)| before)));
@@ -684,30 +728,56 @@ impl Pager<'_> {
         Ok(())
     }
 
-    /// The formula with its color, and the line it needs.
+    /// The formula with its color, the line it needs, and the height of text in that line.
     pub(super) fn math(
         &mut self,
         object: ObjectId,
         equation: &Equation,
-    ) -> Result<(Formula, eoc_text::LineMetrics, Option<eoc_text::FontId>)> {
-        let inherited = self
-            .model
-            .object_style(object)?
-            .map(|s| self.model.resolve_style(s))
-            .transpose()?;
+    ) -> Result<(
+        Formula,
+        (eoc_text::LineMetrics, eoc_text::LineMetrics),
+        Option<eoc_text::FontId>,
+    )> {
+        let style = self.model.object_style(object)?;
+        let inherited = match (style, self.model.picture_anchor(object)?) {
+            (Some(style), _) => Some(self.model.resolve_style(style)?),
+            // In the text of a paragraph it has the size and the color that its style gives to text.
+            (None, Some((paragraph, _))) => Some(self.model.block_format(paragraph)?),
+            (None, None) => None,
+        };
         let format = inherited.as_ref().unwrap_or(self.model.default_format());
         let mut style = eoc_render::text_style(&self.options.default_style, format);
         super::typography::word_features(self.model, &mut style);
-        let layout = eoc_render::math::layout(equation, self.fonts, &style)
+        let alone = self.model.equation_stands_alone(object)?;
+        let sizes = self.model.equation_sizes(object)?;
+        // Word sets every equation in this font, whatever the font of the paragraph is.
+        let mut letters = style.clone();
+        if self.model.has_word_settings() {
+            letters.families.insert(0, "Cambria Math".into());
+        }
+        let layout = eoc_render::math::sized(equation, sizes, self.fonts, &letters, alone)
             .map_err(|reason| PaginationError::Render { object, reason })?;
-        let (mut metrics, fallback) = self.mark_metrics(&style)?;
+        if let Some(size) = equation.first_size(sizes) {
+            style.size_emu = i64::from(size.get()) * (eoc_model::EMU_PER_PT / 100);
+        }
+        let line = if alone {
+            self.equation_line(&style)
+        } else {
+            style
+        };
+        let (text, fallback) = self.mark_metrics(&line)?;
+        let mut metrics = text;
         metrics.include(eoc_text::LineMetrics {
-            ascent: layout.baseline_emu(),
+            ascent: if self.model.has_word_settings() {
+                layout.line_ascent_emu().max(layout.baseline_emu())
+            } else {
+                layout.baseline_emu()
+            },
             descent: layout.height_emu() - layout.baseline_emu(),
             line_gap: 0,
         });
         let color = format.color_rgb.unwrap_or([0; 3]);
-        Ok(((Arc::new(layout), color), metrics, fallback))
+        Ok(((Arc::new(layout), color), (metrics, text), fallback))
     }
 
     pub(super) fn print_math(
@@ -736,13 +806,21 @@ impl Pager<'_> {
         self.flush_gap();
         let (formula, metrics, fallback) = self.math(object, equation)?;
         let width = formula.0.width_emu();
-        let (h, ascent) = height(self.model, metrics, None, line_pitch(&self.section), false)?;
+        let defaults = &self.model.word_settings().default_flow;
+        let (h, ascent) = height(
+            self.model,
+            metrics,
+            defaults.line,
+            line_pitch(&self.section),
+            false,
+        )?;
         let mut scans = 0;
         let band = loop {
             self.fit(object, h)?;
             let column = self.horizontal();
+            // Word lets a wide equation run over the edge of its column.
             if width > column.end - column.start {
-                return Err(PaginationError::Overflow(object));
+                break column;
             }
             if let Some(area) = self.band(object, 0, 0, self.y..self.y + h)?
                 && area.end - area.start >= width
@@ -756,7 +834,8 @@ impl Pager<'_> {
             self.y += h;
         };
         self.marker_fallback(self.pages.len() - 1, object, fallback)?;
-        self.print_math(object, formula, band.start, self.y + ascent)?;
+        let x = band.start + (band.end - band.start - width).max(0) / 2;
+        self.print_math(object, formula, x, self.y + ascent)?;
         self.y += h;
         Ok(())
     }
@@ -791,8 +870,13 @@ impl Pager<'_> {
                 );
                 self.mark_metrics(&style)?
             };
-            let (height, ascent) =
-                height(self.model, metrics, None, line_pitch(&self.section), false)?;
+            let (height, ascent) = height(
+                self.model,
+                (metrics, metrics),
+                None,
+                line_pitch(&self.section),
+                false,
+            )?;
             self.fit(object, height)?;
             self.marker_fallback(self.pages.len() - 1, object, fallback)?;
             (self.y..self.y + height, self.y + ascent)

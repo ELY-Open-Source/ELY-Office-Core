@@ -62,11 +62,11 @@ fn scale(range: CellRange, priority: u32) -> SheetRule {
             condition: Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    rgb: [0, 0, 0],
+                    color: [0, 0, 0].into(),
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    rgb: [255, 255, 255],
+                    color: [255, 255, 255].into(),
                 },
             ]),
             style: ConditionalStyle::default(),
@@ -107,15 +107,15 @@ fn repeated_rows_and_columns_can_split_and_rejoin_with_mixed_references() -> Res
 #[test]
 fn only_open_formula_allows_a_normalized_sheet_qualifier() -> Result<()> {
     let (a, b) = sheets()?;
-    let before = [validation(area(a, 0..4, 1..3), "=Sheet1!A1")];
+    let before = [validation(area(a, 0..4, 1..3), "='Sheet1'!A1")];
     let after = [
-        validation(area(b, 0..2, 1..3), "='Sheet1'!A1"),
-        validation(area(b, 2..4, 1..3), "='Sheet1'!A3"),
+        validation(area(b, 0..2, 1..3), "=Sheet1!A1"),
+        validation(area(b, 2..4, 1..3), "=Sheet1!A3"),
     ];
     assert_eq!(verify(&before, &after, true), Ok(()));
     assert_eq!(verify(&before, &after, false), Err(Error::Unrepresentable));
     let mut wrong = after;
-    wrong[1].formulas[0] = "='Sheet2'!A3".into();
+    wrong[1].formulas[0] = "=Sheet2!A3".into();
     assert_eq!(verify(&before, &wrong, true), Err(Error::Unrepresentable));
     Ok(())
 }

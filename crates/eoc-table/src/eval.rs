@@ -4,7 +4,8 @@ mod array;
 pub(crate) mod block;
 mod call;
 pub(crate) use call::function as function_name;
-pub(crate) use execute::helpers::{callback, named as callable};
+pub(crate) use execute::callees::{built_in, callable};
+pub(crate) use execute::helpers::callback;
 mod date;
 mod engineering;
 mod execute;
@@ -13,6 +14,7 @@ mod information;
 mod lookup;
 mod mathematics;
 mod ordinary;
+mod pages;
 mod patterns;
 mod reference;
 mod repeat;
@@ -29,6 +31,7 @@ mod statistics;
 #[cfg(test)]
 mod tests;
 mod text;
+mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +40,7 @@ use eoc_model::{
     CalculatedValue as Value, CellAddress, CellRange, Model, ModelError, Object, ObjectId, Table,
 };
 
-use crate::format::{Culture, DateSystem, Locale};
+use crate::format::{CodePage, Culture, DateSystem, Locale};
 use crate::formula::{Binary, ExpressionKind as Expr, Formula, Unary};
 use array::{Grid, Operand, Shape};
 pub use reference::volatile;
@@ -109,14 +112,31 @@ pub(crate) fn locale(model: &Model) -> std::result::Result<Locale, ModelError> {
     }
 }
 
-pub(crate) fn culture(model: &Model, context: &Context, locale: Locale) -> Culture {
+/// What the host decides about languages.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Region {
+    pub(crate) locale: Locale,
+    pub(crate) page: CodePage,
+}
+
+impl From<Locale> for Region {
+    fn from(locale: Locale) -> Self {
+        Self {
+            locale,
+            page: CodePage::of(locale),
+        }
+    }
+}
+
+pub(crate) fn culture(model: &Model, context: &Context, region: Region) -> Culture {
     let settings = model.calculation_settings();
     let system = settings.date_system;
     let year = system
         .date(context.now.floor() as i64)
         .map_or(1900, |(year, _, _)| year);
     Culture {
-        locale,
+        locale: region.locale,
+        page: region.page,
         system,
         year,
         characters: settings.whole_characters || matches!(system, DateSystem::Odf { .. }),
@@ -281,7 +301,7 @@ pub fn evaluate(
         formula,
         at,
         (model, None, None, None),
-        (context, locale(model)?),
+        (context, locale(model)?.into()),
         read,
         spill,
         occupied,
@@ -297,7 +317,7 @@ pub(crate) fn evaluate_scanned(
         Option<&mut Scans>,
         Option<&AtomicBool>,
     ),
-    (context, locale): (&Context, Locale),
+    (context, region): (&Context, Region),
     mut read: impl FnMut(CellAddress) -> Result<Value>,
     mut spill: impl FnMut(CellAddress) -> Option<CellRange>,
     mut occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
@@ -310,7 +330,7 @@ pub(crate) fn evaluate_scanned(
     }
     let mut engine = Engine {
         model,
-        culture: culture(model, context, locale),
+        culture: culture(model, context, region),
         snapshot,
         linked: HashMap::new(),
         at,

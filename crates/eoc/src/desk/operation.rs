@@ -4,13 +4,15 @@ use super::{Cause, Site};
 use crate::model::{
     AlignTo, CellAddress, CellRange, CellValue, Comment, CommentId, CommentReply, CommentTarget,
     Crop, CustomShow, Drawing, Format, LayerOrder, MatchSize, Model, ModelError, Object, ObjectId,
-    ParagraphFormat, ParagraphPlace, Picture, Place, Shape, SheetVisibility, ShowAction, ShowSetup,
-    SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize,
-    SlideTransition, Style, StyleId, Table, Transaction, VectorPath,
+    Page, ParagraphFormat, ParagraphPlace, ParagraphProperties, Picture, Place, PreferredWidth,
+    Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect,
+    SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, StoryId, Style, StyleId,
+    Table, TableLayout, Transaction, VectorPath,
 };
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
 use crate::table::{edit, workbook};
+use crate::text::Fonts;
 use crate::{DocumentApp, EditTarget, FileError};
 
 /// Cells one fill may write.
@@ -133,6 +135,8 @@ pub enum Operation {
         figure: Figure,
     },
     InsertComment(Comment),
+    /// Starts a threaded comment on a cell, where `InsertComment` adds a note.
+    InsertThread(Comment),
     ReplyToComment {
         id: CommentId,
         reply: CommentReply,
@@ -201,6 +205,14 @@ pub enum Operation {
     MoveRange {
         source: CellRange,
         to: CellAddress,
+    },
+    /// Cuts cells and inserts them before others, which move down or to the right. On the same
+    /// sheet and in the same columns or rows, the cells between close up.
+    InsertCut {
+        source: CellRange,
+        before: CellAddress,
+        /// Rows moves cells down, columns to the right.
+        axis: edit::Axis,
     },
     SortRows {
         range: CellRange,
@@ -288,18 +300,154 @@ fn insert(
     tx: &mut Transaction<'_>,
     before: Option<ObjectId>,
     object: Object,
-) -> Result<(), ModelError> {
+) -> Result<ObjectId, ModelError> {
     let Some(next) = before else {
-        return tx.insert(object).map(drop);
+        return tx.insert(object);
     };
     match tx.model().place(next)? {
         Place::Body(at) => {
             let id = tx.insert(object)?;
-            tx.move_to(id, at)
+            tx.move_to(id, at)?;
+            Ok(id)
         }
-        Place::Cell { cell, index } => tx.insert_in_cell(cell, index, object).map(drop),
+        Place::Story { story, index } => tx.insert_in_story(story, index, object),
         Place::ChartData(_) => Err(ModelError::InvalidLocation),
     }
+}
+
+/// The width for a new table: the column of its section or the inside of its cell.
+fn room(model: &Model, before: ObjectId) -> Result<Option<u32>, ModelError> {
+    let inside = |page: Page| page.width.checked_sub(page.left + page.right + page.gutter);
+    match model.place(before)? {
+        Place::Body(index) => {
+            let section = model.section_at(index);
+            if let Some(column) = section.and_then(|section| section.columns.first()) {
+                return Ok(Some(column.width));
+            }
+            Ok(inside(
+                section.map_or_else(Page::default, |section| section.page),
+            ))
+        }
+        Place::Story {
+            story: StoryId::Header { section, .. },
+            ..
+        } => {
+            let section = model.paragraph_properties(section)?.section.as_deref();
+            Ok(inside(
+                section.map_or_else(Page::default, |section| section.page),
+            ))
+        }
+        Place::Story {
+            story: StoryId::Cell(cell),
+            ..
+        } => {
+            let Object::Table(table) = model.object(cell.table)? else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let Some(layout) = table.document_layout() else {
+                return Ok(None);
+            };
+            let span = table
+                .cell(cell.row, cell.column)
+                .map_or(1, |cell| cell.column_span);
+            let columns = cell.column as usize..(cell.column + span) as usize;
+            let Some(widths) = layout.widths.get(columns).filter(|w| !w.contains(&0)) else {
+                return Ok(None);
+            };
+            let [_, right, _, left] =
+                layout.word_cell_margins(model.word_settings(), cell.row, cell.column);
+            Ok(widths.iter().sum::<u32>().checked_sub(left + right))
+        }
+        Place::ChartData(_) => Err(ModelError::InvalidLocation),
+    }
+}
+
+/// Word 16 divides the room between the columns of a new table. The paragraphs in its cells take the
+/// style, the list and the properties of the one before which the table goes in, and the look of its
+/// first characters, but neither its indents from the left nor its borders and its fill.
+fn insert_table(
+    tx: &mut Transaction<'_>,
+    before: Option<ObjectId>,
+    mut table: Table,
+) -> Result<(), ModelError> {
+    let model = tx.model();
+    let Some(source) = before else {
+        return insert(tx, None, Object::Table(table)).map(drop);
+    };
+    if !matches!(model.object(source)?, Object::Paragraph(_)) {
+        return insert(tx, before, Object::Table(table)).map(drop);
+    }
+    let (rows, columns) = (table.rows(), table.columns());
+    if let Some(room) = room(model, source)?.filter(|room| *room >= columns) {
+        let edge = |n: u32| (u64::from(room) * u64::from(n) / u64::from(columns)) as u32;
+        let mut layout = TableLayout {
+            fixed: true,
+            right_to_left: model.resolved_paragraph(source)?.1.bidi == Some(true),
+            widths: (0..columns).map(|n| edge(n + 1) - edge(n)).collect(),
+            ..TableLayout::default()
+        };
+        if model.has_word_settings() {
+            for (row, column) in (0..rows).flat_map(|row| (0..columns).map(move |n| (row, n))) {
+                let width = layout.widths[column as usize];
+                layout
+                    .cells
+                    .entry((row, column))
+                    .or_default()
+                    .preferred_width = Some(PreferredWidth::Twips(width));
+            }
+        }
+        table
+            .set_document_layout(layout)
+            .map_err(|_| ModelError::InvalidLocation)?;
+    }
+    let (_, resolved) = model.resolved_paragraph(source)?;
+    let properties = model.paragraph_properties(source)?;
+    let mut flow = properties.flow.clone();
+    flow.start = resolved.start.filter(|n| *n != 0).map(|_| 0);
+    flow.first_line = resolved.first_line.filter(|n| *n != 0).map(|_| 0);
+    flow.borders = None;
+    flow.shading = None;
+    flow.frame = None;
+    if let Some(list) = &mut flow.numbering {
+        list.restart = None;
+    }
+    if resolved.numbering.is_some() {
+        (flow.start, flow.first_line) = (Some(0), Some(0));
+    }
+    let mark = model
+        .text_formats(source)?
+        .first()
+        .filter(|run| run.bytes.start == 0)
+        .map(|run| run.format.clone())
+        .unwrap_or_default();
+    let given = ParagraphProperties {
+        mark,
+        flow,
+        ..ParagraphProperties::default()
+    };
+    let (style, format) = (model.object_style(source)?, model.paragraph_format(source)?);
+    let id = insert(tx, before, Object::Table(table))?;
+    if style.is_none()
+        && format == ParagraphFormat::default()
+        && given == ParagraphProperties::default()
+    {
+        return Ok(());
+    }
+    tx.adopt_cells(id)?;
+    let Object::Table(table) = tx.model().object(id)? else {
+        return Err(ModelError::InvalidLocation);
+    };
+    let blocks: Vec<_> = table
+        .stories()
+        .flat_map(|(_, story)| story)
+        .copied()
+        .collect();
+    for block in blocks {
+        tx.set_style(block, style)?;
+        tx.set_paragraph_format(block, format)?;
+        tx.set_paragraph_properties(block, given.clone())?;
+    }
+    Ok(())
 }
 
 fn owns_blocks(tx: &Transaction<'_>, table: ObjectId) -> Result<bool, ModelError> {
@@ -432,7 +580,7 @@ impl Operation {
             | Self::DefineName { sheet: id, .. }
             | Self::RemoveDefinedName { sheet: id, .. } => Site::Object((*id)?),
             Self::InsertDrawing { slide, .. } => Site::Slide((*slide)?),
-            Self::InsertComment(comment) => (&comment.target).into(),
+            Self::InsertComment(comment) | Self::InsertThread(comment) => (&comment.target).into(),
             Self::ReplyToComment { id, .. }
             | Self::ResolveComment { id, .. }
             | Self::EditComment { id, .. }
@@ -457,6 +605,7 @@ impl Operation {
             | Self::ClearArrayFormula(range)
             | Self::CopyRange { source: range, .. }
             | Self::MoveRange { source: range, .. }
+            | Self::InsertCut { source: range, .. }
             | Self::SortRows { range, .. } => first_cell(*range),
             Self::AddSheet { .. }
             | Self::InsertStyle(_)
@@ -494,10 +643,21 @@ impl Operation {
             .ok_or(ModelError::InvalidLocation)
     }
 
+    /// Rules that this step changes without a word, counted before it.
+    pub(super) fn changed_rules(&self, model: &Model) -> Result<usize, ModelError> {
+        match self {
+            Self::MoveRange { source, to } => remap::changed_rules(model, *source, *to),
+            Self::InsertCut { source, before, .. } if source.table != before.table => {
+                remap::changed_rules(model, *source, *before)
+            }
+            _ => Ok(0),
+        }
+    }
+
     pub(super) fn apply(
         &self,
         tx: &mut Transaction<'_>,
-        app: Option<DocumentApp>,
+        (app, fonts): (Option<DocumentApp>, &Fonts),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Cause> {
         self.check_app(app)?;
@@ -509,12 +669,13 @@ impl Operation {
         {
             return insert_drawing(tx, *slide, *frame, figure);
         }
-        Ok(self.change(tx, cancelled)?)
+        Ok(self.change(tx, fonts, cancelled)?)
     }
 
     fn change(
         &self,
         tx: &mut Transaction<'_>,
+        fonts: &Fonts,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), ModelError> {
         let pick = |tx: &Transaction<'_>, selected: &Selected| {
@@ -530,7 +691,7 @@ impl Operation {
                 object,
                 bytes,
                 format,
-            } => tx.set_text_format(*object, bytes.clone(), format.clone()),
+            } => crate::format_text(tx, fonts, *object, bytes.clone(), format),
             Self::InsertParagraph { before, text } => {
                 let place = before.map_or(ParagraphPlace::End, ParagraphPlace::Before);
                 tx.insert_paragraph(text.clone(), place).map(drop)
@@ -546,11 +707,7 @@ impl Operation {
                 if values.len() as u64 != cells {
                     return Err(ModelError::InvalidRange(*range));
                 }
-                let mut values = values.iter();
-                each_cell(*range, cancelled, |at| {
-                    let value = values.next().ok_or(ModelError::InvalidRange(*range))?;
-                    edit::set_value(tx, at, value.clone())
-                })
+                edit::set_values(tx, *range, values.iter().cloned(), cancelled)
             }
             Self::SetNumberFormat { range, code } => each_cell(*range, cancelled, |at| {
                 edit::set_number_format(tx, at, code.clone())
@@ -577,11 +734,12 @@ impl Operation {
                 columns,
             } => {
                 let table = Table::new(*rows, *columns).map_err(|_| ModelError::InvalidLocation)?;
-                insert(tx, *before, Object::Table(table))
+                insert_table(tx, *before, table)
             }
             // Handled by the caller, because reading a picture has errors of its own.
             Self::InsertDrawing { .. } => Err(ModelError::InternalError),
             Self::InsertComment(comment) => tx.insert_comment(comment.clone()).map(drop),
+            Self::InsertThread(comment) => tx.insert_cell_thread(comment.clone()).map(drop),
             Self::ReplyToComment { id, reply } => tx.reply_to_comment(*id, reply.clone()).map(drop),
             Self::ResolveComment { id, resolved } => tx.set_comment_resolved(*id, *resolved),
             Self::EditComment { id, text } => tx.edit_comment(*id, text.clone()),
@@ -620,6 +778,11 @@ impl Operation {
             Self::ClearArrayFormula(range) => edit::clear_array_formula(tx, *range),
             Self::CopyRange { source, to } => remap::copy_range(tx, *source, *to),
             Self::MoveRange { source, to } => remap::move_range(tx, *source, *to),
+            Self::InsertCut {
+                source,
+                before,
+                axis,
+            } => remap::insert_cut(tx, *source, *before, *axis),
             Self::SortRows { range, keys } => remap::sort_rows(tx, *range, keys),
             Self::InsertSlide { at } => tx.insert_slide(*at).map(drop),
             Self::DuplicateSlide(slide) => tx.duplicate_slide(*slide).map(drop),

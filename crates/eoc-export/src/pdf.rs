@@ -2,6 +2,7 @@
 mod equation;
 mod font;
 mod gradient;
+mod grid;
 mod image;
 mod metadata;
 mod navigation;
@@ -26,7 +27,7 @@ use eoc_render::ImageError;
 use eoc_text::{FontId, Fonts, LayoutError};
 use font::Subsets;
 pub(crate) use font::{FontUses, embeddable, tracked};
-pub use metadata::{PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
+pub use metadata::{PdfFile, PdfOptions, PdfPictures, PdfProperties, PdfReport, PdfTime};
 use navigation::Navigation;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -88,6 +89,15 @@ impl From<std::fmt::Error> for PdfError {
 }
 
 type Result<T> = std::result::Result<T, PdfError>;
+
+/// Cosine and sine of the angle of a line, which PDF counts against the clock.
+fn direction(turn: Turn) -> (i64, i64) {
+    match turn {
+        Turn::None => (1, 0),
+        Turn::Clockwise => (0, -1),
+        Turn::Counterclockwise => (0, 1),
+    }
+}
 
 fn color([r, g, b]: [u8; 3]) -> String {
     let component = |value: u8| real(f64::from(value) / 255.0);
@@ -161,14 +171,8 @@ impl Page {
         }
         self.content.push_str("/Artifact BMC\n");
         self.content.push_str(&color(rect.color));
-        writeln!(
-            self.content,
-            "{} {} {} {} re f\nEMC",
-            pt(rect.x),
-            pt(self.height - rect.y - rect.height),
-            pt(rect.width),
-            pt(rect.height)
-        )?;
+        let [x, y, width, height] = grid::rectangle(rect, [source.width, self.height]).map(pt);
+        writeln!(self.content, "{x} {y} {width} {height} re f\nEMC")?;
         Ok(())
     }
 
@@ -232,6 +236,7 @@ impl Page {
                 return Err(invalid);
             }
         }
+        self.rules(source, item)?;
         let rtl = line.clusters.iter().any(|c| c.rtl);
         let segments = match role {
             LineTags::Repeated => {
@@ -292,6 +297,35 @@ impl Page {
         Ok(())
     }
 
+    /// Underlines and strikes, which are no content of their own.
+    fn rules(&mut self, source: &OutputPage, item: &PrintedLine) -> Result<()> {
+        if item.rules.is_empty() {
+            return Ok(());
+        }
+        self.content.push_str("/Artifact BMC\nq\n");
+        if item.clip {
+            self.clip_line(source, item)?;
+        }
+        let point = EMU_PER_PT as f64;
+        let (cos, sin) = direction(item.turn);
+        let (cos, sin) = (cos as f64, sin as f64);
+        for rule in item.rules.iter() {
+            self.content
+                .push_str(&color(rule.rgb.unwrap_or(item.color)));
+            for (index, [along, rise]) in rule.corners.iter().enumerate() {
+                let (right, up) = (along * cos - rise * sin, along * sin + rise * cos);
+                let x = real((item.x as f64 + right) / point);
+                let y =
+                    real(((self.height - grid::baseline(item, self.height)) as f64 + up) / point);
+                let step = if index == 0 { "m" } else { "l" };
+                writeln!(self.content, "{x} {y} {step}")?;
+            }
+            self.content.push_str("h f\n");
+        }
+        self.content.push_str("Q\nEMC\n");
+        Ok(())
+    }
+
     fn run(
         &mut self,
         out: &mut Writer<'_>,
@@ -309,16 +343,8 @@ impl Page {
             None => line.bytes.start,
         };
         if item.clip {
-            // Clip across the entire line, including overhangs between styled runs.
-            let b = item.bounds();
-            let (x, y, width, height) = if item.turn == Turn::None {
-                let (bottom, _) = self.line_band(item)?;
-                (0, bottom, source.width, line.thickness)
-            } else {
-                (b.left, 0, b.right - b.left, self.height)
-            };
-            let [x, y, width, height] = [x, y, width, height].map(pt);
-            writeln!(self.content, "q\n{x} {y} {width} {height} re W n")?;
+            self.content.push_str("q\n");
+            self.clip_line(source, item)?;
         }
         self.content.push_str(&color(item.color));
         if let Some(value) = actual {
@@ -332,13 +358,13 @@ impl Page {
             self.content.push_str("BT\n");
         }
         let mut current = None;
-        // Cosine and sine of the angle of the line, which PDF counts against the clock.
-        let (cos, sin) = match item.turn {
-            Turn::None => (1, 0),
-            Turn::Clockwise => (0, -1),
-            Turn::Counterclockwise => (0, 1),
-        };
-        for (index, cluster) in line.clusters[clusters].iter().enumerate() {
+        let (cos, sin) = direction(item.turn);
+        let down = grid::baseline(item, self.height) - item.baseline;
+        let starts = grid::starts(item, source.width);
+        let placed = line.clusters[clusters.clone()]
+            .iter()
+            .zip(&starts[clusters]);
+        for (index, (cluster, &start)) in placed.enumerate() {
             if index.is_multiple_of(128) {
                 out.check()?;
             }
@@ -354,9 +380,10 @@ impl Page {
                 return Err(invalid);
             }
             let text = item.text.get(cluster.bytes.clone()).ok_or(invalid)?;
-            let (x, y) = item.on_page(item.x + cluster.start, item.baseline);
-            let (x, y) = (pt(x), pt(self.height - y));
-            let (wide, high) = (cluster.x_size_emu, cluster.size_emu);
+            let (x, y) = item.on_page(start, item.baseline);
+            let (x, y) = (pt(x), pt(self.height - y - down));
+            let [wide, high] =
+                [cluster.x_size_emu, cluster.size_emu].map(|emu| grid::size(item, emu));
             let matrix = [wide * cos, wide * sin, -high * sin, high * cos].map(pt);
             let [a, b, c, d] = matrix;
             cursor = cluster.bytes.end;
@@ -394,6 +421,20 @@ impl Page {
         Ok(())
     }
 
+    /// Clips across the entire line, including overhangs between styled runs.
+    fn clip_line(&mut self, source: &OutputPage, item: &PrintedLine) -> Result<()> {
+        let b = item.bounds();
+        let area = if item.turn == Turn::None {
+            let (bottom, _) = self.line_band(item)?;
+            [0, bottom, source.width, item.line.thickness]
+        } else {
+            [b.left, 0, b.right - b.left, self.height]
+        };
+        let [x, y, width, height] = area.map(pt);
+        writeln!(self.content, "{x} {y} {width} {height} re W n")?;
+        Ok(())
+    }
+
     fn line_band(&self, item: &PrintedLine) -> Result<(i64, i64)> {
         let invalid = PdfError::InvalidText(item.object);
         let top = self
@@ -419,7 +460,7 @@ impl Page {
             write!(parents, " {id} 0 R")?;
         }
         let index = tags.parent(&format!("[{parents} ]"))?;
-        let content = out.stream("", self.content.as_bytes())?;
+        let content = out.text("", self.content.as_bytes())?;
         out.object(
             self.id,
             &format!(
@@ -511,6 +552,7 @@ pub(super) fn encode(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<PdfFile> {
     let mut out = Writer::new(cancelled)?;
+    out.pictures_as = options.pictures;
     if pages.is_empty() {
         return Err(PdfError::InvalidStructure);
     }

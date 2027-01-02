@@ -10,11 +10,44 @@ use std::borrow::Cow;
 use ttf_parser::{Face, GlyphId, Tag};
 use unicode_script::{Script, UnicodeScript};
 
-pub(super) fn style<'a>(style: &'a TextStyle, p: &Paragraph, split: bool) -> Cow<'a, TextStyle> {
-    if !split && style.spacing_emu == 0 && p.justify != Justification::Distribute {
+/// Excel 16.0.20625 prints letters one by one, without kerning and ligatures. Only the scripts whose letters
+/// join keep both.
+const PRINTED: [&[u8; 4]; 3] = [b"kern", b"liga", b"clig"];
+
+fn joins(script: &[u8; 4]) -> bool {
+    matches!(script, b"Arab" | b"Syrc" | b"Nkoo" | b"Mand")
+}
+
+pub(super) fn style<'a>(
+    style: &'a TextStyle,
+    script: &[u8; 4],
+    p: &Paragraph,
+    split: bool,
+) -> Cow<'a, TextStyle> {
+    let spread = split || style.spacing_emu != 0 || p.justify == Justification::Distribute;
+    // Word and PowerPoint 16.0.20625 form optional ligatures in Arabic only.
+    let office = p.word_metrics || p.slide || style.drawing;
+    let optional = |feature: &Feature| matches!(&feature.tag, b"liga" | b"clig" | b"calt");
+    let joined = office && joins(script) && style.features.iter().any(optional);
+    if !spread && p.print_percent.is_none() && !joined {
         return Cow::Borrowed(style);
     }
     let mut result = style.clone();
+    if joined {
+        result
+            .features
+            .retain(|feature| !optional(feature) || feature.value != 0);
+    }
+    if p.print_percent.is_some() && !joins(script) {
+        let off = PRINTED.map(|tag| Feature {
+            tag: *tag,
+            value: 0,
+        });
+        result.features.extend(off);
+    }
+    if !spread {
+        return Cow::Owned(result);
+    }
     // Keep required shaping intact when independent letter positions are requested.
     for tag in [*b"liga", *b"clig", *b"dlig"] {
         if !result.features.iter().any(|feature| feature.tag == tag) {
@@ -84,11 +117,24 @@ pub(super) fn printer(
     fonts: &Fonts,
     c: &mut Cluster,
     metrics: &mut LineMetrics,
+    style: &TextStyle,
+    size_emu: i64,
     p: &Paragraph,
 ) -> Result<(), LayoutError> {
+    if p.vertical && !c.sideways {
+        // Stacked letters keep their step.
+    } else if let Some(percent) = p.print_percent {
+        fonts.print_widths(c, percent.get())?;
+    } else {
+        let wider = fonts.stroke_advance(c, style.drawing)?;
+        for glyph in c.glyphs.iter_mut().filter(|glyph| glyph.x_advance > 0) {
+            glyph.x_advance += wider;
+            c.advance += wider;
+        }
+    }
     // Stacked text has not been measured in Word.
     if p.word_metrics && !p.vertical {
-        fonts.info(c.font)?.word_metrics(metrics, c.size_emu)?;
+        fonts.info(c.font)?.word_metrics(metrics, size_emu)?;
     }
     if let Some(printer) = &p.printer {
         printer.apply(c, metrics)?;
@@ -131,16 +177,27 @@ pub(super) fn snap(fonts: &Fonts, c: &mut Cluster, p: &Paragraph) -> Result<(), 
         c.advance = scale_metric(above + below, c.size_emu, units)? + sixth;
         return Ok(());
     }
-    let plain = if p.vertical && !c.sideways {
-        c.advance
+    // The plain advance in EMU, and the same as a fraction: many widths lie halfway between steps.
+    let (plain, exact, parts) = if p.vertical && !c.sideways {
+        (c.advance, i128::from(c.advance), 1)
     } else {
-        let sum = c.glyphs.iter().map(|glyph| wide(glyph.id)).sum();
-        scale_metric(sum, c.x_size_emu, units)?
+        let sum: i32 = c.glyphs.iter().map(|glyph| wide(glyph.id)).sum();
+        let bold = c.synthesis.bold;
+        let strokes = (c.glyphs.iter())
+            .filter(|glyph| bold && glyph.x_advance > 0)
+            .count() as i64;
+        let stroke = fonts.info(c.font)?.unit(c.x_size_emu)?;
+        (
+            scale_metric(sum, c.x_size_emu, units)? + strokes * stroke,
+            (i128::from(sum) + i128::from(strokes)) * i128::from(c.x_size_emu),
+            i128::from(units),
+        )
     };
-    const INCH: i64 = 914_400;
-    const GRID: i64 = 576;
-    let steps = (plain * GRID + INCH / 2).div_euclid(INCH);
-    c.advance = (c.advance - plain + (steps * INCH + GRID / 2) / GRID).max(0);
+    const INCH: i128 = 914_400;
+    const GRID: i128 = 576;
+    let steps = (2 * exact * GRID + INCH * parts).div_euclid(2 * INCH * parts);
+    let snapped = i64::try_from((steps * INCH + GRID / 2) / GRID);
+    c.advance = (c.advance - plain + snapped.map_err(|_| LayoutError::InvalidMetric)?).max(0);
     Ok(())
 }
 
@@ -164,6 +221,9 @@ pub(super) fn apply(
         em,
         grid: style.grid_emu,
         language: EastAsian::language(&style.language),
+        // Word leaves the marks of a Korean font as they are.
+        kerned: style.pair_kerning && !c.rtl && !fonts.info(c.font)?.is_korean_only(),
+        full: c.advance * 10 >= em * 9,
         ..Hints::default()
     };
     if p.compress_kana
@@ -189,6 +249,59 @@ pub(super) fn apply(
         hint.kana[0] = hint.kana[0].min(c.advance - hint.kana[1]);
     }
     Ok(hint)
+}
+
+/// The marks that Word closes up, and whether they open a group.
+fn pair_mark(ch: char) -> Option<bool> {
+    match ch {
+        '（' | '《' | '「' | '『' | '【' | '〔' | '“' | '‘' => Some(true),
+        '）' | '》' | '」' | '』' | '】' | '〕' | '”' | '’' | '、' | '，' | '。' | '．' | '：'
+        | '；' | '！' | '·' => Some(false),
+        _ => None,
+    }
+}
+
+/// Measured in Word for 784 pairs in seven fonts: the first of two marks gives up half of its width,
+/// except an opening mark before one that closes. Dashes, ellipses and question marks take no part.
+pub(super) fn close_pairs(
+    text: &str,
+    clusters: &mut [Cluster],
+    hints: &mut [Hints],
+    p: &Paragraph,
+) {
+    if !p.close_pairs || p.vertical {
+        return;
+    }
+    let mark = |c: &Cluster, hint: &Hints| {
+        let mut chars = text[c.bytes.clone()].chars();
+        let ch = chars.next().filter(|_| chars.next().is_none())?;
+        // Marks that a font draws narrow have no empty half. Only the middle dot still takes part.
+        (hint.kerned && hint.grid.is_none() && (hint.full || ch == '·'))
+            .then(|| pair_mark(ch))
+            .flatten()
+    };
+    for at in 1..clusters.len().min(hints.len()) {
+        let (Some(opens), Some(next)) = (
+            mark(&clusters[at - 1], &hints[at - 1]),
+            mark(&clusters[at], &hints[at]),
+        ) else {
+            continue;
+        };
+        let narrow = !hints[at - 1].full;
+        if clusters[at - 1].bytes.end != clusters[at].bytes.start
+            || opens && !next
+            || narrow && !hints[at].full
+        {
+            continue;
+        }
+        let first = &mut clusters[at - 1];
+        first.advance -= if narrow {
+            first.advance
+        } else {
+            first.advance / 2
+        };
+        hints[at - 1].closed = true;
+    }
 }
 
 // ST_DocGrid snapToChars centers a Latin sequence across whole cells.

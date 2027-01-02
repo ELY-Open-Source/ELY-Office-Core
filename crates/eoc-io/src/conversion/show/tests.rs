@@ -1,6 +1,6 @@
 use eoc_model::{
-    AnimationEffect, CustomShow, Document, Drawing, Shape, ShowSetup, SlideTransition, Snapshot,
-    Transaction,
+    AnimationEffect, CustomShow, Document, Drawing, Impact, Shape, ShowSetup, SlideTransition,
+    Snapshot, Transaction,
 };
 
 use super::*;
@@ -395,12 +395,18 @@ fn conversion_conflicts_name_each_page_and_object_and_clear_once_fixed() -> Resu
             (found[6].slide, found[6].object),
             (Some(pages[0]), Some(ids[1]))
         );
+        let plan = package.plan_conversion(&mixed, odp)?;
+        assert_eq!(shown(&plan), found);
+        let (_, doc) = Package::open(&plan.encode_confirmed()?)?;
+        let saved = doc.snapshot()?;
+        let setup = ShowSetup {
+            repeat: true,
+            ..Default::default()
+        };
+        assert!(saved.model().show_setup().equivalent(&setup, 3));
         assert_eq!(
-            package
-                .plan_conversion(&mixed, odp)?
-                .encode_confirmed()
-                .err(),
-            Some(Error::Unrepresentable)
+            actions(saved.model())?,
+            [Some(ShowAction::LastViewed), None]
         );
         let bytes = package.plan_conversion(&clean, odp)?.encode_confirmed()?;
         let (package, doc) = Package::open(&bytes)?;
@@ -421,7 +427,7 @@ fn conversion_conflicts_name_each_page_and_object_and_clear_once_fixed() -> Resu
 }
 
 #[test]
-fn an_unknown_effect_blocks_conversion_and_reports_its_source_range() -> Result<()> {
+fn an_unknown_effect_is_left_out_of_a_conversion_and_reports_its_source_range() -> Result<()> {
     let class = Conformance::Transitional;
     let mut parts = opc::blank(DocumentApp::Show, class)?;
     let path = "ppt/slides/slide1.xml";
@@ -441,10 +447,14 @@ fn an_unknown_effect_blocks_conversion_and_reports_its_source_range() -> Result<
         panic!()
     };
     assert!(parts.text(part)?[bytes.clone()].starts_with("<p:transition"));
-    assert_eq!(
-        package.plan_conversion(&state, target).err(),
-        Some(Error::ReadOnly)
-    );
+    let plan = package.plan_conversion(&state, target)?;
+    assert_eq!(shown(&plan), found[..1]);
+    assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+    let (_, doc) = Package::open(&plan.encode_confirmed()?)?;
+    let saved = doc.snapshot()?;
+    let page = saved.model().slides()[0];
+    let transition = saved.model().slide_transition(page)?;
+    assert_eq!(transition.effect, TransitionEffect::None);
     let own = package.show_conflicts(&state, FileFormat::Pptx(class))?;
     assert_eq!(own, []);
     Ok(())
@@ -498,11 +508,12 @@ fn a_fill_that_is_not_drawn_is_listed_and_does_not_block_conversion() -> Result<
 }
 
 #[test]
-fn gradients_and_patterns_reach_opendocument_as_listed_plain_colors() -> Result<()> {
+fn gradients_patterns_and_outlines_reach_opendocument_plain_and_listed() -> Result<()> {
     use crate::{SlideOmission, SlidePasteTarget, SlideRangeOptions};
     use eoc_model::{
-        ColorStop, DrawingStyle, Fill, FormatProperty::MixedFill, SlideLossKind, SlidePaint,
-        SlideThemeMode,
+        ColorStop, DrawingStyle, Fill, Form, FormPath, FormStep,
+        FormatProperty::{MixedFill, Outline},
+        SlideLossKind, SlidePaint, SlideThemeMode,
     };
     let pptx = FileFormat::Pptx(Conformance::Transitional);
     let odp = FileFormat::Odp(OdfVersion::V1_4);
@@ -520,10 +531,22 @@ fn gradients_and_patterns_reach_opendocument_as_listed_plain_colors() -> Result<
         background: [0, 0, 100, 255],
         unit_emu: 9_525,
     };
+    let mut form = Form::default();
+    let [l, t, r, b] = ["l", "t", "r", "b"].map(|name| form.operand(name).unwrap());
+    form.paths = vec![FormPath {
+        steps: vec![
+            FormStep::Move([l, t]),
+            FormStep::Line([r, t]),
+            FormStep::Line([r, b]),
+            FormStep::Close,
+        ],
+        ..Default::default()
+    }];
     let state = doc.edit(state.version(), |tx| {
         for (&id, fill) in ids.iter().zip([&gradient, &pattern]) {
             let style = DrawingStyle {
                 fill: Some(fill.clone()),
+                form: (id == ids[1]).then(|| form.clone().into()),
                 ..Default::default()
             };
             tx.set_drawing_style(id, style)?;
@@ -537,7 +560,7 @@ fn gradients_and_patterns_reach_opendocument_as_listed_plain_colors() -> Result<
         assert_eq!(objects.len(), 2);
         for &id in objects {
             let style = model.drawing_style(id)?.unwrap();
-            assert_eq!(style.fill, plain);
+            assert_eq!((&style.fill, &style.form), (&plain, &None));
         }
         assert_eq!(model.slide_background(page)?, plain);
         Ok(())
@@ -545,15 +568,20 @@ fn gradients_and_patterns_reach_opendocument_as_listed_plain_colors() -> Result<
     let first = |bytes: &[u8]| -> Result<Snapshot> { Ok(Package::open(bytes)?.1.snapshot()?) };
 
     let plan = package.plan_conversion(&state, odp)?;
-    for object in [None, Some(ids[0]), Some(ids[1])] {
+    for (object, property) in [
+        (None, MixedFill),
+        (Some(ids[0]), MixedFill),
+        (Some(ids[1]), MixedFill),
+        (Some(ids[1]), Outline),
+    ] {
         let wanted = ConversionDifference {
-            subject: ConversionSubject::TextProperty {
-                object,
-                property: MixedFill,
-            },
+            subject: ConversionSubject::TextProperty { object, property },
             effect: ConversionEffect::Flatten,
         };
-        assert!(plan.differences().contains(&wanted), "{object:?}");
+        assert!(
+            plan.differences().contains(&wanted),
+            "{object:?} {property:?}"
+        );
     }
     let saved = first(&plan.encode_confirmed()?)?;
     let model = saved.model();
@@ -640,7 +668,7 @@ fn a_page_range_reports_custom_show_links_and_drops_show_options() -> Result<()>
 }
 
 #[test]
-fn each_animation_and_media_limit_is_listed_exactly_when_its_writer_refuses() -> Result<()> {
+fn each_animation_and_media_limit_is_listed_and_left_out_of_a_conversion() -> Result<()> {
     use eoc_model::{MediaBookmark, MediaKind, SlideMedia};
     let pptx = FileFormat::Pptx(Conformance::Transitional);
     let odp = FileFormat::Odp(OdfVersion::V1_4);
@@ -674,13 +702,17 @@ fn each_animation_and_media_limit_is_listed_exactly_when_its_writer_refuses() ->
         })?;
         assert_eq!(package.show_conflicts(&state, pptx)?, []);
         let found = package.show_conflicts(&state, odp)?;
-        let saved = package.plan_conversion(&state, odp)?.encode_confirmed();
+        let plan = package.plan_conversion(&state, odp)?;
+        assert_eq!(shown(&plan), found);
+        let (_, doc) = Package::open(&plan.encode_confirmed()?)?;
+        let saved = doc.snapshot()?;
+        let page = saved.model().slides()[0];
+        let count = saved.model().slide_animations(page)?.len();
         if allowed {
-            assert_eq!(found, []);
-            saved?;
+            assert_eq!((found.len(), count), (0, 1));
         } else {
             assert_eq!(kinds(&found), [ShowConflictKind::Animation(0)]);
-            assert_eq!(saved.err(), Some(Error::Unrepresentable));
+            assert_eq!(count, 0);
         }
     }
 
@@ -723,14 +755,20 @@ fn each_animation_and_media_limit_is_listed_exactly_when_its_writer_refuses() ->
     let found = package.show_conflicts(&state, odp)?;
     assert_eq!(kinds(&found), [ShowConflictKind::MediaSource]);
     assert_eq!(found[0].object, Some(object));
-    assert_eq!(
-        package
-            .plan_conversion(&state, odp)?
-            .encode_confirmed()
-            .err(),
-        Some(Error::Unrepresentable)
-    );
+    let plan = package.plan_conversion(&state, odp)?;
+    assert_eq!(shown(&plan), found);
+    plan.encode_confirmed()?;
     Ok(())
+}
+
+/// The conflicts that a conversion names.
+fn shown(plan: &crate::Conversion<'_>) -> Vec<ShowConflict> {
+    let all = plan.differences().iter();
+    all.filter_map(|change| match &change.subject {
+        crate::ConversionSubject::Show(conflict) => Some(conflict.clone()),
+        _ => None,
+    })
+    .collect()
 }
 
 #[test]
@@ -755,5 +793,84 @@ fn show_options_are_read_with_the_last_batch_and_not_for_the_first_slide() -> Re
     }
     assert!(read(&package));
     assert_eq!(doc.snapshot()?.model().show_setup(), &setup);
+    Ok(())
+}
+
+#[test]
+fn opendocument_keeps_place_and_color_of_a_shadow_and_the_rest_is_named() -> Result<()> {
+    let pptx = FileFormat::Pptx(Conformance::Transitional);
+    let odp = FileFormat::Odp(OdfVersion::V1_4);
+    let (package, doc) = Package::create(pptx)?;
+    let first = doc.snapshot()?;
+    let page = first.model().slides()[0];
+    let soft = Shadow {
+        offset_emu: [25_400, 12_700],
+        blur_emu: 50_800,
+        rgba: [1, 2, 3, 102],
+        turns: false,
+        ..Shadow::default()
+    };
+    let sharp = Shadow {
+        offset_emu: soft.offset_emu,
+        rgba: soft.rgba,
+        ..Shadow::default()
+    };
+    let state = doc.edit(first.version(), |tx| {
+        for (id, shadow) in shapes(tx, page, 4)?.into_iter().zip([soft, sharp]) {
+            let style = eoc_model::DrawingStyle {
+                fill: Some(eoc_model::Fill::Solid([9, 9, 9, 255])),
+                shadow: Some(shadow),
+                ..Default::default()
+            };
+            tx.set_drawing_style(id, style)?;
+        }
+        Ok(())
+    })?;
+    let plan = package.plan_conversion(&state, odp)?;
+    let found = shown(&plan);
+    assert_eq!(kinds(&found), [ShowConflictKind::Shadow]);
+    assert_eq!(found[0].object, Some(state.model().order()[0]));
+    let (_, copy) = Package::open(&plan.encode_confirmed()?)?;
+    let copy = copy.snapshot()?;
+    let model = copy.model();
+    for &id in &model.order()[..2] {
+        let shadow = model.drawing_style(id)?.and_then(|style| style.shadow);
+        let shadow = shadow.ok_or(Error::InvalidPackage)?;
+        assert_eq!((shadow.blur_emu, shadow.rgba), (0, sharp.rgba));
+        for axis in 0..2 {
+            let moved = shadow.offset_emu[axis].abs_diff(sharp.offset_emu[axis]);
+            assert!(moved < 360, "{shadow:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn opendocument_names_glow_and_other_effects_and_keeps_the_rest_of_the_shape() -> Result<()> {
+    let pptx = FileFormat::Pptx(Conformance::Transitional);
+    let (package, doc) = Package::create(pptx)?;
+    let first = doc.snapshot()?;
+    let page = first.model().slides()[0];
+    let fill = Some(eoc_model::Fill::Solid([9, 9, 9, 255]));
+    let state = doc.edit(first.version(), |tx| {
+        let id = shapes(tx, page, 1)?[0];
+        let style = eoc_model::DrawingStyle {
+            fill: fill.clone(),
+            effects: eoc_model::Effects {
+                soft_edge_emu: 12_700,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        tx.set_drawing_style(id, style)
+    })?;
+    let plan = package.plan_conversion(&state, FileFormat::Odp(OdfVersion::V1_4))?;
+    let found = shown(&plan);
+    assert_eq!(kinds(&found), [ShowConflictKind::Effects]);
+    assert_eq!(found[0].object, Some(state.model().order()[0]));
+    let (_, copy) = Package::open(&plan.encode_confirmed()?)?;
+    let copy = copy.snapshot()?;
+    let style = copy.model().drawing_style(copy.model().order()[0])?;
+    assert_eq!(style.and_then(|style| style.fill.clone()), fill);
     Ok(())
 }

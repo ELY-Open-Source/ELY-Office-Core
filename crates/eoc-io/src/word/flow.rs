@@ -20,7 +20,7 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
-pub(super) use decoration::drawn;
+pub(super) use decoration::{drawn, page_border_block, page_borders};
 pub(super) use paragraph::{read_style, repeatable, write_style};
 pub(super) use style_numbers::same_style;
 

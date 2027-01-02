@@ -1,11 +1,13 @@
 //! ISO/IEC 29500-1 §18.10. Each worksheet owns its reports, the workbook owns their caches.
 mod cache;
+pub(super) use cache::items;
 mod extension;
 mod fields;
 mod filters;
 mod harvest;
 mod layout;
 mod limits;
+mod look;
 mod painted;
 mod records;
 mod show;
@@ -16,7 +18,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     CellAddress, CellRange, DiagnosticKind, KeptPivot, Location, Model, Object, ObjectId,
-    PivotCache, PivotGroup, PivotItem, PivotTable, PivotTexts,
+    PivotCache, PivotFormula, PivotGroup, PivotItem, PivotLost, PivotTable, PivotTexts,
 };
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
@@ -24,11 +26,13 @@ use roxmltree::Node;
 use super::{area, child, children, constraints::flag, decode_name, number, region, root};
 use crate::opc::{Opc, pivot::PartsRef};
 use crate::{Error, Result, xml};
-pub(super) use write::{convert, write};
+pub(super) use write::{convert, detached, write};
 
 struct Bound {
     source: CellRange,
     source_name: Option<String>,
+    /// Set when this workbook has no worksheet for the source.
+    lost: Option<PivotLost>,
     cache: Arc<PivotCache>,
     fields: Vec<Field>,
 }
@@ -41,9 +45,15 @@ struct Field {
     group: Option<PivotGroup>,
     texts: Option<PivotTexts>,
     members: Vec<Vec<PivotItem>>,
+    formula: Option<PivotFormula>,
 }
 
 impl Field {
+    /// Nothing but a formula. It has no items.
+    fn made(&self) -> bool {
+        self.formula.is_some()
+    }
+
     fn items(&self) -> &[PivotItem] {
         if self.group.is_some() {
             &self.labels
@@ -51,6 +61,26 @@ impl Field {
             &self.raw
         }
     }
+}
+
+/// The cache part of the report with this anchor on a worksheet of the file.
+pub(super) fn definition_at(
+    book: &Opc<'_>,
+    path: &str,
+    anchor: CellAddress,
+) -> Result<Option<String>> {
+    for parts in crate::opc::pivot::list(book, path)? {
+        let doc = xml::parse(book.xml(&parts.table)?)?;
+        if origin(output(anchor.table, doc.root_element())?) == anchor {
+            return Ok(Some(parts.definition));
+        }
+    }
+    Ok(None)
+}
+
+/// The code of a number format in the styles of the workbook.
+pub(super) fn format_code(book: &Opc<'_>, system: DateSystem, id: u32) -> Result<Option<String>> {
+    show::Formats::read(book, system)?.code(id)
 }
 
 fn attr<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str> {
@@ -100,11 +130,11 @@ pub(super) fn revision(attribute: roxmltree::Attribute<'_, '_>) -> bool {
         Some("http://schemas.openxmlformats.org/markup-compatibility/2006") => {
             attribute.name() == "Ignorable"
         }
-        Some(
-            "http://schemas.microsoft.com/office/spreadsheetml/2014/revision"
-            | "http://schemas.microsoft.com/office/spreadsheetml/2016/revision3",
-        ) => attribute.name() == "uid",
-        _ => false,
+        Some(ns) => {
+            let own = ns.strip_prefix("http://schemas.microsoft.com/office/spreadsheetml/");
+            own.is_some_and(|ns| ns.contains("/revision")) && attribute.name() == "uid"
+        }
+        None => false,
     }
 }
 
@@ -133,6 +163,13 @@ fn excel(node: Node<'_, '_>) -> bool {
     node.has_attribute("createdVersion")
 }
 
+/// The columns of the table without its filters.
+fn table_width(node: Node<'_, '_>) -> Result<u32> {
+    let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
+    let (_, columns) = area(attr(location, "ref")?)?;
+    Ok(columns.end - columns.start)
+}
+
 fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     let mut output = range(table, location)?;
@@ -146,6 +183,11 @@ fn output(table: ObjectId, node: Node<'_, '_>) -> Result<CellRange> {
     if filters <= output.first_row {
         output.first_row -= filters;
         output.row_count += filters;
+    }
+    if excel(node) {
+        let columns = location.attribute("colPageCount").map(number).transpose()?;
+        let width = columns.unwrap_or(0).saturating_mul(3).saturating_sub(1);
+        output.column_count = output.column_count.max(width);
     }
     Ok(output)
 }
@@ -166,6 +208,32 @@ struct Reader<'a, 's> {
     complete: bool,
     formats: show::Formats,
     caches: BTreeMap<String, Bound>,
+    /// The records of reports that an earlier part of the load has read, by their cache part.
+    loaded: BTreeMap<String, Arc<PivotCache>>,
+}
+
+fn loaded(
+    book: &Opc<'_>,
+    model: &Model,
+    paths: &[String],
+) -> Result<BTreeMap<String, Arc<PivotCache>>> {
+    let mut found = BTreeMap::new();
+    for (&id, path) in model.order().iter().zip(paths) {
+        let Object::Table(sheet) = model.object(id)? else {
+            continue;
+        };
+        if sheet.pivots().is_empty() {
+            continue;
+        }
+        for parts in crate::opc::pivot::list(book, path)? {
+            let doc = xml::parse(book.xml(&parts.table)?)?;
+            let area = output(id, doc.root_element())?;
+            if let Some(pivot) = sheet.pivots().iter().find(|pivot| pivot.output == area) {
+                found.insert(parts.definition, Arc::clone(&pivot.cache));
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl Reader<'_, '_> {
@@ -176,12 +244,17 @@ impl Reader<'_, '_> {
         node: Node<'_, '_>,
         output: CellRange,
     ) -> Result<PivotTable> {
-        let lacks = |part: &String| self.book.parts.absent(part);
-        if lacks(&parts.definition) || parts.records.as_ref().is_some_and(lacks) {
+        if self.book.parts.absent(&parts.definition) {
             return Err(Error::Unsupported);
         }
         if !self.caches.contains_key(&parts.definition) {
-            let bound = cache::read(self, model, parts)?;
+            let mut bound = cache::read(self, model, parts)?;
+            // Reports on one part share their records, whichever sheet was loaded first.
+            if let Some(known) = self.loaded.get(&parts.definition)
+                && **known == *bound.cache
+            {
+                bound.cache = Arc::clone(known);
+            }
             self.caches.insert(parts.definition.clone(), bound);
         }
         let bound = &self.caches[&parts.definition];
@@ -192,6 +265,7 @@ impl Reader<'_, '_> {
         Ok(PivotTable {
             layout,
             output,
+            body_columns: table_width(node)?,
             cache: Arc::clone(&bound.cache),
         })
     }
@@ -199,18 +273,23 @@ impl Reader<'_, '_> {
     /// What is known of a report that is only kept. None when its source is not in this workbook.
     fn kept(&self, model: &Model, parts: &PartsRef, output: CellRange) -> Option<KeptPivot> {
         let part = parts.definition.as_str();
-        let (source, source_name, cache) = if let Some(bound) = self.caches.get(part) {
+        let (mut source, source_name, lost, cache) = if let Some(bound) = self.caches.get(part) {
             let cache = bound.cache.available().then(|| Arc::clone(&bound.cache));
-            (bound.source, bound.source_name.clone(), cache)
+            let lost = bound.lost.is_some();
+            (bound.source, bound.source_name.clone(), lost, cache)
         } else {
             let doc = xml::parse(self.book.xml(part).ok()?).ok()?;
-            let (source, name) = cache::place(self, model, doc.root_element()).ok()?;
-            (source, name, None)
+            let place = cache::place(self, model, doc.root_element()).ok()?;
+            (place.source, place.name, place.lost.is_some(), None)
         };
+        if lost {
+            source.table = output.table;
+        }
         Some(KeptPivot {
             output,
             source,
             source_name,
+            lost,
             part: part.into(),
             cache,
         })
@@ -220,9 +299,8 @@ impl Reader<'_, '_> {
 pub(super) fn read(
     book: &Opc<'_>,
     model: &mut Model,
-    loaded: &[ObjectId],
+    sheets: &[(ObjectId, &String)],
     paths: &[String],
-    start: usize,
     remaining: &mut usize,
 ) -> Result<()> {
     let mut reader = Reader {
@@ -232,9 +310,11 @@ pub(super) fn read(
         complete: paths.len() == model.order().len(),
         formats: show::Formats::default(),
         caches: BTreeMap::new(),
+        loaded: BTreeMap::new(),
     };
     let mut formatted = false;
-    for (&id, path) in loaded.iter().zip(paths.iter().skip(start)) {
+    let mut held = super::slicers::Held::new();
+    for &(id, path) in sheets {
         let entries = crate::opc::pivot::list(book, path)?;
         if entries.is_empty() {
             continue;
@@ -242,14 +322,24 @@ pub(super) fn read(
         if !formatted {
             formatted = true;
             reader.formats = show::Formats::read(book, reader.system)?;
+            reader.loaded = loaded(book, model, paths)?;
+            held = super::slicers::held(book)?;
         }
         let mut reports = Vec::new();
+        let mut looks = Vec::new();
         for parts in entries {
             let xml = xml::parse(book.xml(&parts.table)?)?;
             let node = root(&xml, book.class.sheet(), "pivotTableDefinition")?;
             let area = output(id, node)?;
+            looks.extend(look::read(node, reader.remaining)?);
             match reader.open(model, &parts, node, area) {
-                Ok(pivot) => reports.push(pivot),
+                Ok(mut pivot) => {
+                    filters::rest(&mut pivot, |name, field, timed| {
+                        let [name, field] = [name, field].map(str::to_lowercase);
+                        held.contains(&(path.clone(), name, field, timed))
+                    });
+                    reports.push(pivot);
+                }
                 Err(Error::Unsupported) => {
                     model.report(DiagnosticKind::UnsupportedObject, Location::Cells(area))?;
                     if let Some(pivot) = reader.kept(model, &parts, area) {
@@ -264,12 +354,13 @@ pub(super) fn read(
                 Err(e) => return Err(e),
             }
         }
-        if !reports.is_empty() {
+        if !reports.is_empty() || !looks.is_empty() {
             let Object::Table(sheet) = model.object(id)? else {
                 return Err(Error::InvalidRange);
             };
             let mut next = sheet.clone();
             next.set_pivots(reports)?;
+            next.set_pivot_looks(looks)?;
             model.replace(id, Object::Table(next))?;
         }
     }

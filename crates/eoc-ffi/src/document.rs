@@ -196,7 +196,7 @@ impl DocumentCell {
         work(fonts.get_or_insert_default())
     }
 
-    fn track(&self, task: &Arc<Task>) -> Result<(), Failure> {
+    pub(crate) fn track(&self, task: &Arc<Task>) -> Result<(), Failure> {
         let mut tasks = self.tasks.lock().map_err(Failure::poisoned)?;
         tasks.retain(|task| task.strong_count() > 0);
         tasks.push(Arc::downgrade(task));
@@ -439,7 +439,7 @@ fn odf(variant: u32) -> Option<OdfVersion> {
     }
 }
 
-fn file_format(format: u32, variant: u32) -> Option<FileFormat> {
+pub(crate) fn file_format(format: u32, variant: u32) -> Option<FileFormat> {
     let app = match format {
         EOC_FORMAT_DOCX | EOC_FORMAT_ODT => DocumentApp::Doc,
         EOC_FORMAT_XLSX | EOC_FORMAT_ODS => DocumentApp::Table,
@@ -476,7 +476,7 @@ fn describe_format(format: FileFormat) -> (u32, u32) {
 }
 
 /// Application, input kind, format and variant.
-fn describe_input(input: Input) -> [u32; 4] {
+pub(crate) fn describe_input(input: Input) -> [u32; 4] {
     let app = match input.app() {
         DocumentApp::Doc => EOC_APP_DOC,
         DocumentApp::Table => EOC_APP_TABLE,
@@ -510,7 +510,10 @@ fn describe_input(input: Input) -> [u32; 4] {
 }
 
 pub(crate) fn target(model: &Model, target: eoc_target) -> Result<EditTarget, ModelError> {
-    let object = model.object_id(target.object)?;
+    place(model.object_id(target.object)?, target)
+}
+
+pub(crate) fn place(object: ObjectId, target: eoc_target) -> Result<EditTarget, ModelError> {
     Ok(match target.kind {
         EOC_TARGET_OBJECT if (target.row, target.column, target.reserved) == (0, 0, 0) => {
             EditTarget::Object(object)
@@ -524,7 +527,7 @@ pub(crate) fn target(model: &Model, target: eoc_target) -> Result<EditTarget, Mo
     })
 }
 
-fn cell_value(edit: &eoc_edit, text: &str) -> Result<CellValue, ModelError> {
+pub(crate) fn cell_value(edit: &eoc_edit, text: &str) -> Result<CellValue, ModelError> {
     if !text.is_empty() && matches!(edit.value_kind, EOC_VALUE_NUMBER | EOC_VALUE_BOOLEAN) {
         return Err(ModelError::InvalidLocation);
     }
@@ -541,11 +544,11 @@ fn cell_value(edit: &eoc_edit, text: &str) -> Result<CellValue, ModelError> {
     })
 }
 
-fn position(offset: u64) -> Result<usize, ModelError> {
+pub(crate) fn position(offset: u64) -> Result<usize, ModelError> {
     usize::try_from(offset).map_err(|_| ModelError::InvalidLocation)
 }
 
-fn none(target: &eoc_target) -> bool {
+pub(crate) fn none(target: &eoc_target) -> bool {
     (
         target.object,
         target.row,
@@ -556,7 +559,7 @@ fn none(target: &eoc_target) -> bool {
 }
 
 /// Whether the fields this kind of edit does not use are zero.
-fn unused_fields_are_zero(edit: &eoc_edit) -> bool {
+pub(crate) fn unused_fields_are_zero(edit: &eoc_edit) -> bool {
     let text = edit.text_length == 0;
     let value = edit.value_kind == 0 && edit.number.to_bits() == 0;
     match edit.kind {
@@ -608,7 +611,7 @@ fn apply(
     Ok(target.object())
 }
 
-fn chart_word(word: u32) -> Result<ChartWord, Failure> {
+pub(crate) fn chart_word(word: u32) -> Result<ChartWord, Failure> {
     match word {
         EOC_CHART_WORD_TITLE => Ok(ChartWord::Title),
         EOC_CHART_WORD_AXIS_TITLE => Ok(ChartWord::AxisTitle),
@@ -955,7 +958,7 @@ pub unsafe extern "C" fn eoc_document_recalculate_async(
                 )?;
                 Ok((report.snapshot.version(), report.failures.len() as u64))
             })?;
-            Ok(Outcome::Revision(version, failed))
+            Ok(Outcome::Revision(revision(version), failed))
         };
         let (started, task) = Task::start(
             cell.engine(),
@@ -1051,7 +1054,7 @@ pub unsafe extern "C" fn eoc_document_snapshot(
         let output = unsafe { Place::new(snapshot)? };
         let cell = registry::get::<DocumentCell>(document)?;
         let snapshot = cell.read(|session| Ok(session.document(cell.id)?.snapshot()?))?;
-        let shared = Arc::new(SnapshotCell(snapshot));
+        let shared = Arc::new(SnapshotCell::new(snapshot));
         output.write(registry::insert(cell.engine().handle(), 0, shared)?);
         Ok(())
     })

@@ -117,6 +117,13 @@ fn an_encrypted_document_is_recovered_with_its_credential_and_never_without() {
         let key = host.recover_branch(branch, Some(password(PASSWORD)), 0);
         let key = key.unwrap().unwrap();
         assert_eq!(marked(&mut host, key, DOC), "third", "{name}");
+        // Giving up a second copy would take the only point of the first one away.
+        let locked = host.recover_branch(branch, None, 0);
+        refused(locked, ErrorCode::PasswordRequired);
+        let given = Credential::new(PASSWORD.as_bytes().to_vec());
+        let again = host.recover_branch(branch, Some(given), 0);
+        assert_eq!(again.unwrap(), Some(key));
+        assert!(host.recover_lost(0).unwrap().is_empty());
         host.discard(key).unwrap();
         assert!(room.custody().store.branches().unwrap().is_empty());
         host.shutdown().unwrap();

@@ -1,10 +1,12 @@
 use super::*;
+use eoc::ClipNotes;
 use eoc::model::{
     CalculatedValue, Condition, ConditionKind, ConditionalRule, ConditionalStyle, Format,
     RuleOperator, RulePrompt, RuleSettings, ScaleStop, ScaleValue, SheetRule, ValidationKind,
     ValidationRule, ValidationSeverity,
 };
-use eoc::model::{CellAddress, CellRange, CellValue, DiagnosticKind, RuleKind};
+use eoc::model::{CellAddress, CellRange, CellValue, Clip, ClipContent, DiagnosticKind, RuleKind};
+use eoc::table::organize::{Arriving, CopiedCells, PasteLimits, paste_cells};
 use eoc::table::{
     edit::{self, Axis, Resize},
     eval::Context,
@@ -153,7 +155,7 @@ fn sparkline_source_on_a_later_sheet_is_rewritten_even_if_only_the_tab_name_chan
         let before = doc.snapshot()?;
         let a = before.model().order()[0];
         let b = before.model().order()[1];
-        let line = workbook::table(before.model(), a)?.annotations().sparklines[0];
+        let line = &workbook::table(before.model(), a)?.annotations().sparklines[0];
         assert_eq!(line.source, area(b, 1, 0, 1, 3));
         let renamed = doc.edit(before.version(), |tx| {
             workbook::rename_sheet(tx, b, "O'Brien")
@@ -178,7 +180,7 @@ fn sparkline_source_on_a_later_sheet_is_rewritten_even_if_only_the_tab_name_chan
         let output = session.encode(&moved, SaveTarget::NewFile)?;
         let reopened = open(&output)?;
         let sheet = reopened.model().order()[1];
-        let item = workbook::table(reopened.model(), sheet)?
+        let item = &workbook::table(reopened.model(), sheet)?
             .annotations()
             .sparklines[0];
         assert_eq!(item.anchor, at(sheet, 1, 5));
@@ -292,11 +294,17 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
         let annotations = workbook::table(before.model(), key)?.annotations();
         assert_eq!(
             annotations.rules[0].settings,
-            RuleSettings::Preserved(ConditionKind::CellIs)
+            RuleSettings::Preserved {
+                kind: ConditionKind::CellIs,
+                priority: Some(1),
+            }
         );
         assert_eq!(
             annotations.rules[1].settings,
-            RuleSettings::Preserved(ConditionKind::Expression)
+            RuleSettings::Preserved {
+                kind: ConditionKind::Expression,
+                priority: Some(2),
+            }
         );
         let edited = doc.edit(before.version(), |tx| {
             rules::insert(
@@ -329,7 +337,10 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
         assert_eq!(result, style());
         assert_eq!(
             workbook::table(saved.model(), owner)?.annotations().rules[0].settings,
-            RuleSettings::Preserved(ConditionKind::CellIs)
+            RuleSettings::Preserved {
+                kind: ConditionKind::CellIs,
+                priority: Some(1),
+            }
         );
     }
     Ok(())
@@ -476,8 +487,7 @@ fn changing_one_area_requires_distinct_priority_and_must_not_duplicate_extension
 }
 
 #[test]
-fn new_conditional_rules_copy_as_multiple_ranges_with_shared_priorities_and_thresholds()
--> Result<()> {
+fn copies_of_new_conditional_rules_have_places_and_thresholds_of_their_own() -> Result<()> {
     for class in [Strict, Transitional] {
         let mut session = Session::default();
         let file = session.create(Xlsx(class))?;
@@ -518,11 +528,11 @@ fn new_conditional_rules_copy_as_multiple_ranges_with_shared_priorities_and_thre
                         condition: Condition::ColorScale(vec![
                             ScaleStop {
                                 value: ScaleValue::Minimum,
-                                rgb: [0, 0, 0],
+                                color: [0, 0, 0].into(),
                             },
                             ScaleStop {
                                 value: ScaleValue::Maximum,
-                                rgb: [100, 0, 0],
+                                color: [100, 0, 0].into(),
                             },
                         ]),
                         style: ConditionalStyle::default(),
@@ -530,26 +540,38 @@ fn new_conditional_rules_copy_as_multiple_ranges_with_shared_priorities_and_thre
                     vec![],
                 ),
             )?;
-            remap::copy_range(tx, area(sheet, 1, 2, 1, 1), at(sheet, 3, 5))?;
+            remap::copy_range(tx, area(sheet, 1, 2, 2, 1), at(sheet, 3, 5))?;
             edit::set_value(tx, at(sheet, 3, 4), CellValue::Number(1.))?;
             edit::set_value(tx, at(sheet, 3, 5), CellValue::Number(20.))
         })?;
         let encoded = session.encode(&current, SaveTarget::NewFile)?;
         let xml = part(&encoded, PATH)?;
-        assert_eq!(xml.matches(r#"sqref="C1:C3 F4""#).count(), 2);
-        assert_eq!(xml.matches("<cfRule ").count(), 2);
+        for cells in [r#"sqref="C1:C3""#, r#"sqref="F4:F5""#] {
+            assert_eq!(xml.matches(cells).count(), 2);
+        }
+        assert_eq!(xml.matches("<cfRule ").count(), 4);
         let after = open(&encoded)?;
         for snapshot in [&current, &after] {
             let key = snapshot.model().order()[0];
             let source = rules::style(snapshot, at(key, 1, 2), &CONTEXT).unwrap();
-            assert_eq!(source.fill_rgb, Some([25, 0, 0]));
+            assert_eq!(source.fill_rgb, Some([50, 0, 0]));
             assert_eq!(source.font.italic, None);
             let target = rules::style(snapshot, at(key, 3, 5), &CONTEXT).unwrap();
             assert_eq!(target.fill_rgb, Some([100, 0, 0]));
             assert_eq!(target.font.italic, Some(true));
             assert_eq!(
-                workbook::table(snapshot.model(), key)?.annotations().rules[1].formulas,
-                ["=E4>0"]
+                placed(snapshot, 0)?,
+                [
+                    (1, "3,5 2x1", "=E4>0"),
+                    (2, "3,5 2x1", ""),
+                    (3, "0,2 3x1", "=B1>0"),
+                    (4, "0,2 3x1", ""),
+                ]
+                .map(|(place, cells, formula)| (
+                    place,
+                    cells.to_owned(),
+                    formula.to_owned()
+                ))
             );
         }
     }
@@ -573,13 +595,19 @@ fn x14_scopes_move_and_copy_with_relative_rebasing_and_empty_collections_are_rem
         })?;
         let output = session.encode(&copied, SaveTarget::NewFile)?;
         let xml = part(&output, PATH)?;
-        assert!(xml.contains("<xm:sqref>C2:C4 C7:C9</xm:sqref>"));
+        assert!(xml.contains("<xm:sqref>C2:C4</xm:sqref>"));
         assert!(xml.contains("<xm:sqref>D2:D4 D7:D9</xm:sqref>"));
         let read = open(&output)?;
+        assert_eq!(
+            placed(&read, 0)?,
+            [
+                (1, "6,2 3x1".to_owned(), "=$A7>0".to_owned()),
+                (2, "1,2 3x1".to_owned(), "=$A2>0".to_owned()),
+            ]
+        );
         let rules = &workbook::table(read.model(), read.model().order()[0])?
             .annotations()
             .rules;
-        assert_eq!(rules[1].formulas, ["=$A7>0"]);
         assert_eq!(rules[3].formulas, ["=A7>0"]);
         let deleted = doc.edit(copied.version(), |tx| {
             edit::resize(tx, sheet, Axis::Rows, 1, 8, Resize::Delete)
@@ -594,6 +622,106 @@ fn x14_scopes_move_and_copy_with_relative_rebasing_and_empty_collections_are_rem
                 .annotations()
                 .is_empty()
         );
+    }
+    Ok(())
+}
+
+/// The extension list of a sheet holds one half of each bar, far from the other half.
+#[test]
+fn data_bars_and_icons_on_the_same_cells_follow_rows_columns_and_moves() -> Result<()> {
+    let id = |n: u32| format!("{{0A0B0C0D-0000-4000-8000-00000000000{n}}}");
+    let bar = |n: u32, rgb: &str| {
+        format!(
+            r#"<cfRule type="dataBar" priority="{n}"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF{rgb}"/></dataBar><extLst><ext xmlns:x14="{X14}" uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}"><x14:id>{}</x14:id></ext></extLst></cfRule>"#,
+            id(n)
+        )
+    };
+    let more = |n: u32, rgb: &str| {
+        format!(
+            r#"<x14:conditionalFormatting><x14:cfRule type="dataBar" id="{}"><x14:dataBar minLength="0" maxLength="100"><x14:cfvo type="autoMin"/><x14:cfvo type="autoMax"/><x14:negativeFillColor rgb="FF{rgb}"/><x14:axisColor rgb="FF000000"/></x14:dataBar></x14:cfRule><xm:sqref>B2:B6</xm:sqref></x14:conditionalFormatting>"#,
+            id(n)
+        )
+    };
+    let icons = r#"<cfRule type="iconSet" priority="2"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>"#;
+    let rules = format!(
+        r#"<conditionalFormatting sqref="B2:B6">{}{icons}{}</conditionalFormatting>"#,
+        bar(3, "638EC6"),
+        bar(1, "00B050")
+    );
+    let extensions = format!(
+        r#"<ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}"><x14:conditionalFormattings>{}{}</x14:conditionalFormattings></ext>"#,
+        more(1, "C00000"),
+        more(3, "FF0000")
+    );
+    type Change =
+        fn(&mut eoc::model::Transaction<'_>, ObjectId) -> std::result::Result<(), ModelError>;
+    let changes: [(Change, &str); 5] = [
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 0, 2, Resize::Insert),
+            "B4:B8",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Insert),
+            "B2:B7",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Delete),
+            "B2:B5",
+        ),
+        (
+            |tx, sheet| edit::resize(tx, sheet, Axis::Columns, 0, 1, Resize::Insert),
+            "C2:C6",
+        ),
+        (
+            |tx, sheet| remap::move_range(tx, area(sheet, 1, 1, 5, 1), at(sheet, 9, 4)).map(drop),
+            "E10:E14",
+        ),
+    ];
+    for class in [Strict, Transitional] {
+        let bytes = input(class, &rules, &extensions, false)?;
+        // By priority, each with the color of its negative bars, which only the extension says.
+        let bars = |state: &Snapshot| -> Result<Vec<(u32, String)>> {
+            let table = workbook::table(state.model(), state.model().order()[0])?;
+            let rules = table.annotations().rules.iter();
+            let rules = rules.filter(|rule| !rule.settings.is_extension());
+            let mut all: Vec<_> = rules
+                .map(|rule| {
+                    (
+                        rule.settings.priority().unwrap(),
+                        format!("{:?}", rule.settings),
+                    )
+                })
+                .collect();
+            all.sort();
+            Ok(all)
+        };
+        for (change, range) in changes {
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let sheet = before.model().order()[0];
+            let known = bars(&before)?;
+            assert_eq!(known.len(), 3);
+            assert!(
+                known[0].1.contains("negative: Some(Rgb([192, 0, 0]))"),
+                "{known:?}"
+            );
+            let next = doc.edit(before.version(), |tx| change(tx, sheet))?;
+            let saved = session.encode(&next, SaveTarget::NewFile)?;
+            let xml = part(&saved, PATH)?;
+            assert_eq!(
+                xml.matches(&format!(r#"sqref="{range}""#)).count(),
+                1,
+                "{xml}"
+            );
+            assert_eq!(
+                xml.matches(&format!("<xm:sqref>{range}<")).count(),
+                2,
+                "{xml}"
+            );
+            assert_eq!(bars(&open(&saved)?)?, known);
+        }
     }
     Ok(())
 }
@@ -736,14 +864,8 @@ fn cross_sheet_transfer_borrows_only_the_selected_reference_fragments() -> Resul
             assert_eq!(result.rules[0].range, area(second, 5, 2, 3, 1));
             assert_eq!(result.rules[0].formulas, ["=B6>0"]);
             assert_eq!(result.rules[1].formulas, ["=D6>0"]);
-            assert_eq!(
-                result.rules[2].formulas,
-                [if copy { "=$A$1" } else { "='Sheet1'!$A$1" }]
-            );
-            assert_eq!(
-                result.rules[4].formulas,
-                ["=$A6", if copy { "=$A$4" } else { "=$A$8" }]
-            );
+            assert_eq!(result.rules[2].formulas, ["=$A$1"]);
+            assert_eq!(result.rules[4].formulas, ["=$A6", "=$A$4"]);
             assert_eq!(result.sparklines[0].source, area(second, 5, 0, 1, 3));
             assert_eq!(result.sparklines[0].anchor, at(second, 5, 5));
         }
@@ -752,8 +874,7 @@ fn cross_sheet_transfer_borrows_only_the_selected_reference_fragments() -> Resul
 }
 
 #[test]
-fn a_foreign_rule_with_the_same_priority_cannot_displace_existing_conditional_formatting()
--> Result<()> {
+fn rules_copied_to_a_sheet_come_before_its_own_as_in_excel() -> Result<()> {
     let path = "xl/worksheets/sheet2.xml";
     let source = input(Strict, RULES, "", true)?;
     let other = r#"<conditionalFormatting sqref="J1"><cfRule type="expression" priority="1"><formula>B2&gt;0</formula></cfRule></conditionalFormatting>"#;
@@ -768,12 +889,148 @@ fn a_foreign_rule_with_the_same_priority_cannot_displace_existing_conditional_fo
     let changed = doc.edit(before.version(), |tx| {
         remap::copy_range(tx, area(a, 1, 2, 3, 3), at(b, 1, 2))
     })?;
+    let found = placed(&open(&session.encode(&changed, SaveTarget::NewFile)?)?, 1)?;
     assert_eq!(
-        session.encode(&changed, SaveTarget::NewFile),
-        Err(Error::Unrepresentable)
+        found,
+        [
+            (1, "1,2 3x1".into(), "=B2>0".into()),
+            (1, "1,4 3x1".into(), "=D2>0".into()),
+            (2, "1,2 3x1".into(), "=$A$1".into()),
+            (2, "1,4 3x1".into(), "=$A$1".into()),
+            (3, "0,9 1x1".into(), "=B2>0".into()),
+        ]
     );
     let restored = doc.undo(changed.version())?;
     assert_eq!(session.encode(&restored, SaveTarget::NewFile)?, bytes);
+    Ok(())
+}
+
+/// The conditional formats of a sheet: their place, their cells and their first formula.
+fn placed(state: &Snapshot, sheet: usize) -> Result<Vec<(u32, String, String)>> {
+    let table = workbook::table(state.model(), state.model().order()[sheet])?;
+    let rules = table.annotations().rules.iter();
+    let rules = rules.filter(|rule| rule.kind == RuleKind::ConditionalFormat);
+    let mut found: Vec<_> = rules
+        .map(|rule| {
+            let at = rule.range;
+            (
+                rule.settings.priority().unwrap(),
+                format!(
+                    "{},{} {}x{}",
+                    at.first_row, at.first_column, at.row_count, at.column_count
+                ),
+                rule.formulas.first().cloned().unwrap_or_default(),
+            )
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+#[test]
+fn copied_and_filled_rules_reopen_beside_one_that_is_only_preserved() -> Result<()> {
+    let source = r#"<conditionalFormatting sqref="B2:B6"><cfRule type="novel" priority="1" rank="2"/><cfRule type="expression" priority="2"><formula>B2&gt;$B$1</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="D2:D6"><cfRule type="cellIs" priority="5" operator="equal"><formula>1</formula></cfRule></conditionalFormatting>"#;
+    let wanted = |rows: &[(u32, &str, &str)]| -> Vec<(u32, String, String)> {
+        let rows = rows.iter();
+        rows.map(|&(place, cells, formula)| (place, cells.into(), formula.into()))
+            .collect()
+    };
+    for class in [Strict, Transitional] {
+        let bytes = input(class, source, PRESERVE, true)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let before = doc.snapshot()?;
+        let [a, b] = *before.model().order() else {
+            unreachable!()
+        };
+        let changed = doc.edit(before.version(), |tx| {
+            remap::copy_range(tx, area(a, 1, 1, 3, 1), at(a, 1, 5))?;
+            edit::fill(tx, area(a, 5, 3, 1, 1), area(a, 5, 3, 4, 1), 4)
+        })?;
+        let first = wanted(&[
+            (1, "1,5 3x1", "=F2>$B$1"),
+            (2, "1,1 5x1", ""),
+            (2, "1,5 3x1", ""),
+            (3, "1,1 5x1", "=B2>$B$1"),
+            (5, "1,3 8x1", "=1"),
+        ]);
+        let saved = session.encode(&changed, SaveTarget::NewFile)?;
+        let xml = part(&saved, PATH)?;
+        assert_eq!(xml.matches(r#"rank="2""#).count(), 1);
+        assert!(xml.contains(PRESERVE));
+        assert_eq!(placed(&open(&saved)?, 0)?, first);
+
+        // All of it on another sheet, and more of it a second time.
+        let both = doc.edit(changed.version(), |tx| {
+            remap::copy_range(tx, area(a, 0, 0, 9, 8), at(b, 0, 0))?;
+            remap::copy_range(tx, area(a, 1, 1, 2, 1), at(b, 20, 1))
+        })?;
+        let saved = open(&session.encode(&both, SaveTarget::NewFile)?)?;
+        assert_eq!(placed(&saved, 0)?, first);
+        assert_eq!(
+            placed(&saved, 1)?,
+            wanted(&[
+                (1, "20,1 2x1", "=B21>$B$1"),
+                (2, "1,5 3x1", "=F2>$B$1"),
+                (3, "1,1 5x1", ""),
+                (3, "1,5 3x1", ""),
+                (3, "20,1 2x1", ""),
+                (4, "1,1 5x1", "=B2>$B$1"),
+                (5, "1,3 8x1", "=1"),
+            ])
+        );
+        let moved = doc.edit(both.version(), |tx| {
+            remap::move_range(tx, area(a, 1, 1, 5, 1), at(a, 1, 8))
+        })?;
+        let saved = open(&session.encode(&moved, SaveTarget::NewFile)?)?;
+        assert_eq!(
+            placed(&saved, 0)?,
+            wanted(&[
+                (1, "1,5 3x1", "=F2>$B$1"),
+                (2, "1,5 3x1", ""),
+                (2, "1,8 5x1", ""),
+                (3, "1,8 5x1", "=I2>$B$1"),
+                (5, "1,3 8x1", "=1"),
+            ])
+        );
+
+        // A rule that is only preserved cannot leave its workbook, and the clip says so.
+        let range = area(a, 0, 0, 9, 8);
+        let clip = Clip::new(changed.clone(), ClipContent::Cells(range))?;
+        let data = session.pack_clip(&clip, ClipNotes::default())?;
+        let held = Session::unpack_clip(&data)?;
+        assert_eq!(held.notes.lost_rules, 1);
+        for (clip, left_out) in [(&clip, 1), (&held.clip, 0)] {
+            let other = workbook::new_workbook()?;
+            let start = other.snapshot()?;
+            let sheet = start.model().order()[0];
+            let ClipContent::Cells(range) = *clip.content() else {
+                unreachable!()
+            };
+            let copied = CopiedCells {
+                source: clip.source(),
+                range,
+                address: None,
+                above: Arriving::default(),
+            };
+            let limits = PasteLimits {
+                cells: 1000,
+                excel: false,
+            };
+            let place = area(sheet, 2, 0, 1, 1);
+            let pasted = paste_cells(&other, start.version(), copied, place, limits)?;
+            assert_eq!(pasted.left_out, left_out);
+            assert_eq!(
+                placed(&pasted.snapshot, 0)?,
+                wanted(&[
+                    (1, "3,5 3x1", "=F4>$B$1"),
+                    (2, "3,1 5x1", "=B4>$B$1"),
+                    (3, "3,3 8x1", "=1"),
+                ])
+            );
+        }
+    }
     Ok(())
 }
 
@@ -860,15 +1117,15 @@ fn created(class: Conformance) -> Result<Vec<u8>> {
         let stops = vec![
             ScaleStop {
                 value: ScaleValue::Minimum,
-                rgb: [0, 0, 0],
+                color: [0, 0, 0].into(),
             },
             ScaleStop {
                 value: ScaleValue::Formula,
-                rgb: [100, 0, 0],
+                color: [100, 0, 0].into(),
             },
             ScaleStop {
                 value: ScaleValue::Maximum,
-                rgb: [100, 100, 100],
+                color: [100, 100, 100].into(),
             },
         ];
         rules::insert(
@@ -1024,7 +1281,10 @@ fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attribut
         let rows = &workbook::table(before.model(), owner)?.annotations().rules;
         assert_eq!(
             rows[0].settings,
-            RuleSettings::Preserved(ConditionKind::Unknown)
+            RuleSettings::Preserved {
+                kind: ConditionKind::Unknown,
+                priority: Some(1),
+            }
         );
         assert_eq!(
             rules::style(&before, at(owner, 0, 3), &CONTEXT),

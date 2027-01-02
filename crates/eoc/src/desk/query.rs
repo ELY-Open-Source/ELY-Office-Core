@@ -1,6 +1,6 @@
 use super::{
-    Availability, Basis, Cause, Clipboard, Desk, Geometry, Hit, Refused, Result, SearchFor,
-    ViewReport, actions, describe,
+    Availability, Basis, Cause, ClipHtml, ClipRtf, Clipboard, Desk, Geometry, Hit, Refused, Result,
+    SearchFor, ViewReport, actions, describe,
 };
 use crate::model::{
     CellAddress, CellRange, ChangeSet, DocumentId, Model, ModelError, Object, ObjectId, Shape,
@@ -43,7 +43,7 @@ pub enum Query {
         id: CompositionId,
     },
     /// A clip as bytes for the session of another process, up to `MAX_CLIP_BYTES`.
-    /// A clip does not change, so these three hold for every document version.
+    /// A clip does not change, so these hold for every document version.
     ClipPackage(u64),
     /// The plain text of a clip, with tabs between cells.
     ClipText(u64),
@@ -52,6 +52,9 @@ pub enum Query {
         clip: u64,
         index: usize,
     },
+    /// A clip for other programs, in the two formats that keep its look.
+    ClipHtml(u64),
+    ClipRtf(u64),
     /// Carets and selections of a view in its window.
     Geometry(u64),
     /// Lays out pages up to `through` and counts them. Short steps let typing go on in between.
@@ -80,6 +83,8 @@ pub struct Info {
     pub saved_revision: u64,
     pub modified: bool,
     pub read_only: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     /// Units read from the file and units it has, when the document came from one.
     pub loaded: Option<(usize, usize)>,
     pub objects: usize,
@@ -148,6 +153,8 @@ pub enum Answer {
     Hit(Option<Hit>),
     Picture(Vec<u8>),
     ClipPackage(Vec<u8>),
+    ClipHtml(ClipHtml),
+    ClipRtf(ClipRtf),
     Pages(PageCount),
     ReviewItems(Vec<ReviewItem>),
 }
@@ -190,7 +197,11 @@ impl Desk {
         let document = session.document(id)?;
         let current = document.snapshot()?.version();
         let expected = match question.query {
-            Query::ClipPackage(_) | Query::ClipText(_) | Query::ClipPicture { .. } => current,
+            Query::ClipPackage(_)
+            | Query::ClipText(_)
+            | Query::ClipPicture { .. }
+            | Query::ClipHtml(_)
+            | Query::ClipRtf(_) => current,
             _ => question.basis.version(current),
         };
         let snapshot = document.checked_snapshot(expected)?;
@@ -204,6 +215,8 @@ impl Desk {
                     saved_revision: info.saved_revision,
                     modified: info.modified,
                     read_only: document.is_read_only(),
+                    can_undo: document.can_undo(expected)?,
+                    can_redo: document.can_redo(expected)?,
                     loaded: info
                         .loading
                         .map(|progress| (progress.body.loaded, progress.body.total)),
@@ -229,7 +242,9 @@ impl Desk {
                         .collect::<std::result::Result<_, _>>()?,
                 )
             }
-            Query::Text(target) => Answer::Text(target.text(model)?.to_owned()),
+            Query::Text(target) => {
+                Answer::Text(crate::model::halves::visible(target.text(model)?).into_owned())
+            }
             Query::Slides => {
                 let slides = model.slides().iter().map(|&id| {
                     Ok(SlideInfo {
@@ -269,6 +284,8 @@ impl Desk {
                 Answer::Pages(self.count_pages(session, *view, *through, snapshot, cancelled)?)
             }
             Query::ClipPackage(clip) => Answer::ClipPackage(clipboard.package(session, *clip)?),
+            Query::ClipHtml(clip) => Answer::ClipHtml(clipboard.html(*clip)?),
+            Query::ClipRtf(clip) => Answer::ClipRtf(clipboard.rtf(*clip)?),
             Query::ClipText(clip) => Answer::Text(session.clip_text(clipboard.clip(*clip)?)?),
             Query::ClipPicture { clip, index } => {
                 let pictures = session.clip_pictures(clipboard.clip(*clip)?)?;

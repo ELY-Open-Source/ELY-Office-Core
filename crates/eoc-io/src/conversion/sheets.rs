@@ -49,9 +49,10 @@ fn planned(before: &Model, model: &Model, limit: usize) -> Result<Vec<Sheet>> {
 }
 
 pub(crate) fn xlsx(parts: &Parts) -> Result<Vec<Sheet>> {
-    let (workbook, _) = sheet::worksheets(&opc::Opc::open(parts)?)?;
-    let list = sheet::child(workbook.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
-    sheet::children(list, "sheet").map(xlsx_sheet).collect()
+    let book = opc::Opc::open(parts)?;
+    let (workbook, _) = sheet::worksheets(&book)?;
+    let tabs = sheet::Tabs::read(&book, workbook.root_element())?;
+    tabs.worksheets().map(xlsx_sheet).collect()
 }
 
 pub(crate) fn xlsx_sheet(node: Node<'_, '_>) -> Result<Sheet> {

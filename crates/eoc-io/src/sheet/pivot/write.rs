@@ -91,8 +91,7 @@ fn grouped<'j, 'a>(jobs: &'j [Job<'a>]) -> Vec<Vec<&'j Job<'a>>> {
         let joins = |other: &&Job<'_>| {
             let (a, b) = (job.report, other.report);
             Arc::ptr_eq(&a.cache, &b.cache)
-                && a.layout.source == b.layout.source
-                && a.layout.source_name == b.layout.source_name
+                && a.layout.same_source(&b.layout)
                 && dictionary::compatible(a, b)
         };
         match groups.iter_mut().find(|group| group.iter().all(joins)) {
@@ -160,6 +159,51 @@ fn place<'a>(
     Ok(written)
 }
 
+/// Writes the records of a report for objects that go on without it, and returns the part.
+pub(in crate::sheet) fn detached(
+    book: &Opc<'_>,
+    after: &Model,
+    report: &PivotTable,
+    out: &mut Parts,
+) -> Result<String> {
+    let system = date_system(&Opc::open(out)?)?;
+    let links = pivot::cache(book, out)?;
+    let maps = dictionary::build(&[report], system, None)?;
+    let formats = Formats::read(&Opc::open(out)?, system)?;
+    filed(
+        (book, after, system),
+        (report, &maps[0], &links),
+        &formats,
+        None,
+        out,
+    )?;
+    Ok(links.definition)
+}
+
+/// Writes the definition and the records of a cache.
+fn filed(
+    (book, after, system): (&Opc<'_>, &Model, DateSystem),
+    (first, maps, links): (&PivotTable, &dictionary::Fields<'_>, &PartsRef),
+    formats: &Formats,
+    stored: Option<&Notes<'_, '_>>,
+    out: &mut Parts,
+) -> Result<()> {
+    let source = match &first.layout.lost {
+        // Without the name of a worksheet the source has one of its own.
+        Some(lost) => lost.sheet.as_deref().unwrap_or_default(),
+        None => {
+            let sheet = after.sheet(first.layout.source.table);
+            sheet.ok_or(Error::Unrepresentable)?.name.as_str()
+        }
+    };
+    let record = links.records.as_deref().ok_or(Error::InvalidPackage)?;
+    let rid = links.records_rel.as_deref().ok_or(Error::InvalidPackage)?;
+    out.set(record, parts::records(book.class, first, maps)?)?;
+    let formats = (system, formats);
+    let text = parts::definition(book.class, first, maps, source, rid, formats, stored)?;
+    out.set(&links.definition, text)
+}
+
 /// Writes one cache part and the parts of all reports on it.
 fn store(
     book: &Opc<'_>,
@@ -170,9 +214,6 @@ fn store(
     out: &mut Parts,
 ) -> Result<()> {
     let first = jobs[0].report;
-    let source = after
-        .sheet(first.layout.source.table)
-        .ok_or(Error::Unrepresentable)?;
     let mut trees = Vec::new();
     for job in jobs {
         let old = job.old.as_ref();
@@ -198,27 +239,10 @@ fn store(
     let stored = notes.iter().flatten().next();
     let reports: Vec<_> = jobs.iter().map(|job| job.report).collect();
     let maps = dictionary::build(&reports, system, stored)?;
-    let record = links[0].records.as_deref().ok_or(Error::InvalidPackage)?;
-    let rid = links[0]
-        .records_rel
-        .as_deref()
-        .ok_or(Error::InvalidPackage)?;
-    out.set(record, parts::records(book.class, first, &maps[0])?)?;
-    out.set(
-        &links[0].definition,
-        parts::definition(
-            book.class,
-            first,
-            &maps[0],
-            &source.name,
-            rid,
-            system,
-            stored,
-        )?,
-    )?;
     let format = |job: &&Job<'_>| {
         let layout = &job.report.layout;
-        layout.values.iter().any(|v| v.format.is_some())
+        layout.lost.is_some()
+            || layout.values.iter().any(|v| v.format.is_some())
             || layout.placed().any(|f| f.format.is_some())
     };
     let formats = if jobs.iter().any(format) {
@@ -226,6 +250,13 @@ fn store(
     } else {
         Formats::default()
     };
+    filed(
+        (book, after, system),
+        (first, &maps[0], &links[0]),
+        &formats,
+        stored,
+        out,
+    )?;
     for (((report, links), maps), notes) in reports.into_iter().zip(links).zip(&maps).zip(&notes) {
         let data =
             eoc_table::pivot::summarize(&report.layout, &report.cache).map_err(
@@ -276,6 +307,17 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
         return saved == *report;
     };
     let layout = &mut saved.layout;
+    // The place of the values is not stored when there is only one.
+    if layout.stack == report.layout.stack() {
+        layout.stack = report.layout.stack;
+    }
+    // The file holds the formats as far as its styles have them, and one name of a source.
+    if let (Some(saved), Some(lost)) = (&mut layout.lost, &report.layout.lost)
+        && saved.linked == lost.linked
+        && (saved.sheet == lost.sheet || layout.source_name.is_some())
+    {
+        saved.clone_from(lost);
+    }
     // A table may have grown since the last refresh. The file has only its name.
     if layout.source_name.is_some() && layout.source_name == report.layout.source_name {
         layout.source = report.layout.source;
@@ -309,6 +351,14 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
             let items = matches!(expected.group, Some(PivotGroup::Items(_)));
             if items && expected.texts.is_none() {
                 saved.texts = None;
+            }
+            // An item without records leaves the file. Its caption waits for it in the report.
+            if saved
+                .captions
+                .iter()
+                .all(|own| expected.captions.contains(own))
+            {
+                saved.captions.clone_from(&expected.captions);
             }
             let closed = |field: &PivotField| field.closed.iter().cloned().collect::<BTreeSet<_>>();
             if closed(saved) == closed(expected) {
@@ -344,6 +394,7 @@ fn verify(
         complete: true,
         formats: Formats::read(&staged, system)?,
         caches: BTreeMap::new(),
+        loaded: BTreeMap::new(),
     };
     for (sheet, links, report) in written {
         if !paths.contains_key(sheet) {
@@ -366,7 +417,7 @@ fn verify(
 fn follow(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
     let ns = book.class.sheet();
     let mut done = BTreeSet::new();
-    for pivot in after.kept_pivots() {
+    for pivot in after.kept_pivots().iter().filter(|pivot| !pivot.lost) {
         let title = |model: &Model| {
             model
                 .sheet(pivot.source.table)

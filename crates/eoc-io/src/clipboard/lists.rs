@@ -498,8 +498,8 @@ impl Lists {
                             alignment: None,
                             tab: None,
                             format: eoc_model::Format::default(),
-                            indent: 720 * (depth as i32 + 1),
-                            first_line: -360,
+                            indent: Some(720 * (depth as i32 + 1)),
+                            first_line: Some(-360),
                         }
                     })
                     .collect()

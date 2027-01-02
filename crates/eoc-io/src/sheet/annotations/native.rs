@@ -1,6 +1,6 @@
 mod drawn;
 mod encode;
-pub(super) use encode::{add, duplicable, update};
+pub(super) use encode::{add, completed, duplicable, update};
 
 use super::*;
 use crate::sheet::{constraints::flag, strings};
@@ -174,13 +174,10 @@ fn scale(node: Node<'_, '_>) -> Result<Condition> {
         if stops.len() >= 3 {
             return Err(Error::Unsupported);
         }
-        let rgb = colors
-            .next()
-            .and_then(differential::rgb)
-            .ok_or(Error::Unsupported)?;
+        let color = spark::stated(colors.next().ok_or(Error::Unsupported)?)?;
         stops.push(ScaleStop {
             value: stop(cfvo)?,
-            rgb,
+            color,
         });
     }
     if colors.next().is_some()
@@ -280,6 +277,20 @@ fn condition_kind(node: Node<'_, '_>, kind: RuleKind) -> ConditionKind {
     }
 }
 
+pub(super) fn preserved(
+    condition: ConditionKind,
+    node: Node<'_, '_>,
+    kind: RuleKind,
+) -> RuleSettings {
+    let place = node
+        .attribute("priority")
+        .filter(|_| kind == RuleKind::ConditionalFormat);
+    RuleSettings::Preserved {
+        kind: condition,
+        priority: place.and_then(|text| text.parse().ok()),
+    }
+}
+
 pub(super) fn settings(
     node: Node<'_, '_>,
     kind: RuleKind,
@@ -292,7 +303,7 @@ pub(super) fn settings(
             _ => conditional(node, styles),
         },
     } {
-        Err(Error::Unsupported) => Ok(RuleSettings::Preserved(condition_kind(node, kind))),
+        Err(Error::Unsupported) => Ok(preserved(condition_kind(node, kind), node, kind)),
         result => result,
     }
 }

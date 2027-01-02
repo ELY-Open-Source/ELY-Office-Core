@@ -62,6 +62,8 @@ pub(super) enum Begins {
 pub(super) struct Region {
     pub top: i64,
     pub used: i64,
+    /// Where the columns end with the spacing after their last paragraphs.
+    pub spaced: i64,
     separated_to: i64,
     start: Cursor,
     pub(super) active: bool,
@@ -168,6 +170,7 @@ impl Pager<'_> {
         self.region = Region {
             top,
             used: top,
+            spaced: top,
             separated_to: top,
             start: Cursor::at(self.page()),
             active: true,
@@ -178,15 +181,15 @@ impl Pager<'_> {
         self.previous = None;
     }
 
-    /// Word drops the space before a paragraph at the top of a page or column. It stays where a section
-    /// begins and, before mode 15, after a break of the paragraph itself.
+    /// Word drops the space before a paragraph at the top of a page and of a column that begins there.
+    /// It stays where a section begins and, before mode 15, after a break of the paragraph itself.
     pub(super) fn drops_space_before(&self) -> bool {
         self.model.has_word_settings()
             && self.y == self.region.top
             && match self.region.begins {
                 Begins::Section => false,
                 Begins::OwnBreak => self.model.word_settings().mode() == 15,
-                Begins::Flow => true,
+                Begins::Flow => self.region.top == emu(self.layout.body_y.start),
             }
     }
 
@@ -195,20 +198,35 @@ impl Pager<'_> {
             return Ok(());
         }
         self.close_box(false)?;
-        let spare = self.vertical().end - self.y;
-        if self.section.vertical_alignment != PageAlignment::Top && spare > 0 {
+        // Word keeps the spacing after the last paragraph when it centers or stretches a page.
+        let after = self
+            .previous
+            .filter(|_| self.model.has_word_settings())
+            .map_or(0, |previous| previous.after);
+        let used = self.y + after;
+        let spare = self.vertical().end - used;
+        let alignment = match self.section.vertical_alignment {
+            PageAlignment::Center | PageAlignment::Bottom
+                if self.model.has_word_settings() && self.notes.holds_text() =>
+            {
+                PageAlignment::Top
+            }
+            stated => stated,
+        };
+        if alignment != PageAlignment::Top && spare > 0 {
             let end = Cursor::at(self.page());
             self.charge(size_of::<ClosedColumn>())?;
             self.closed.push(ClosedColumn {
                 page: self.pages.len() - 1,
                 start: self.region.start,
                 end,
-                alignment: self.section.vertical_alignment,
+                alignment,
                 spare,
-                used: self.y,
+                used,
             });
         }
         self.region.used = self.region.used.max(self.y);
+        self.region.spaced = self.region.spaced.max(used);
         if self.section.separator {
             self.region.separated_to = self.region.used;
         }

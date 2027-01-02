@@ -21,7 +21,7 @@ const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 const MANIFEST: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const MIME: &str = "application/vnd.oasis.opendocument.text";
-const SHARED: &str = r##"<s:style s:name="T" s:family="text" s:parent-style-name="K"><s:text-properties f:font-weight="normal" f:background-color="#FFFF00" s:text-position="super" s:text-underline-style="solid"/></s:style>"##;
+const SHARED: &str = r##"<s:style s:name="T" s:family="text" s:parent-style-name="K"><s:text-properties f:font-weight="normal" f:background-color="#FFFF00" s:text-position="super" s:text-blinking="true"/></s:style>"##;
 const UNTOUCHED: &str = r#"<t:p t:style-name='P'><t:span t:style-name='T'>&#67;</t:span></t:p>"#;
 
 fn sample(version: OdfVersion) -> Result<Vec<u8>> {
@@ -389,7 +389,7 @@ fn partial_override_clear_undo_and_reopen_keep_named_parents_entities_and_shared
         );
         assert_eq!(
             tree.descendants()
-                .filter(|n| n.attribute((STYLE, "text-underline-style")) == Some("solid"))
+                .filter(|n| n.attribute((STYLE, "text-blinking")) == Some("true"))
                 .count(),
             2
         );

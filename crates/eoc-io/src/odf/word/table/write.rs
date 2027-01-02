@@ -15,7 +15,14 @@ pub(in crate::odf) struct Writer {
     next: usize,
     pub(in crate::odf) additions: String,
     budget: usize,
+    /// Cells with blocks are left open for them.
+    open: bool,
+    /// The page style that the next table begins.
+    master: Option<String>,
 }
+
+/// Marks the place of the blocks of a cell. XML cannot hold this character.
+const OPENING: char = '\u{1}';
 
 fn push(target: &mut String, fragment: &str) -> Result<()> {
     if fragment.len() > MAX_EXPANDED_BYTES - target.len() {
@@ -28,9 +35,9 @@ fn push(target: &mut String, fragment: &str) -> Result<()> {
     Ok(())
 }
 
-fn style_xml(family: &str, name: &str, properties: &str) -> String {
+fn style_xml(family: &str, name: &str, master: &str, properties: &str) -> String {
     format!(
-        r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"><style:{family}-properties {properties}/></style:style>"#
+        r#"<style:style xmlns:style="{STYLE}" xmlns:fo="{FO}" xmlns:table="{TABLE}" style:family="{family}" style:name="{name}"{master}><style:{family}-properties {properties}/></style:style>"#
     )
 }
 
@@ -158,6 +165,8 @@ impl Writer {
             next: 0,
             additions: String::new(),
             budget: MAX_EXPANDED_BYTES,
+            open: false,
+            master: None,
         })
     }
 
@@ -166,7 +175,16 @@ impl Writer {
         if properties.is_empty() {
             return Ok(String::new());
         }
-        let template = style_xml(family, "", properties);
+        let master = match &self.master {
+            Some(name) if family == "table" => {
+                format!(r#" style:master-page-name="{}""#, escape(name)?)
+            }
+            _ => String::new(),
+        };
+        if family == "table" {
+            self.master = None;
+        }
+        let template = style_xml(family, "", &master, properties);
         let name = match self.styles.entry(template) {
             Entry::Occupied(existing) => existing.into_mut(),
             Entry::Vacant(slot) => {
@@ -177,7 +195,10 @@ impl Writer {
                         break current;
                     }
                 };
-                push(&mut self.additions, &style_xml(family, &name, properties))?;
+                push(
+                    &mut self.additions,
+                    &style_xml(family, &name, &master, properties),
+                )?;
                 slot.insert(name)
             }
         };
@@ -218,7 +239,8 @@ impl Writer {
         xml: &mut String,
         depth: usize,
     ) -> Result<()> {
-        if cell.style.is_some() || cell.text.contains('\r') || !format.story.is_empty() {
+        let blocks = !format.story.is_empty();
+        if cell.style.is_some() || cell.text.contains('\r') || blocks && !self.open {
             return Err(Error::Unrepresentable);
         }
         charge(&mut self.budget, cell.text.len(), 1)?;
@@ -231,6 +253,13 @@ impl Writer {
             if span > 1 {
                 style.push_str(&format!(r#" table:{key}="{span}""#));
             }
+        }
+        if blocks {
+            if format.horizontal.is_some() || format.line.is_some() || format.flow.is_some() {
+                return Err(Error::Unrepresentable);
+            }
+            let cell = format!("<table:table-cell{style}>{OPENING}</table:table-cell>");
+            return push(xml, &cell);
         }
         if cell.text.is_empty()
             && format.nested.is_empty()
@@ -332,6 +361,9 @@ impl Writer {
         if let Some(align) = align {
             props.push_str(&format!(r#" table:align="{align}""#));
         }
+        if layout.right_to_left {
+            props.push_str(r#" style:writing-mode="rl-tb""#);
+        }
         if let Some(indent) = layout.indent.filter(|&n| n != 0) {
             props.push_str(&format!(r#" fo:margin-left="{}""#, points(indent)));
         }
@@ -400,6 +432,18 @@ impl Writer {
             }
         }
         push(xml, "</table:table>")
+    }
+
+    /// The markup of a table around the blocks of its cells, one piece more than cells with blocks.
+    pub(super) fn pieces(&mut self, table: &Table, master: Option<String>) -> Result<Vec<String>> {
+        self.master = master;
+        let mut xml = String::new();
+        charge(&mut self.budget, size_of::<Object>(), 1)?;
+        self.open = true;
+        let written = self.table(table, None, &mut xml, LEVELS);
+        self.open = false;
+        written?;
+        Ok(xml.split(OPENING).map(str::to_owned).collect())
     }
 
     pub(in crate::odf) fn write(

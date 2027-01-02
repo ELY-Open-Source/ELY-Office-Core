@@ -5,12 +5,16 @@ use eoc_model::{EMU_PER_TWIP, LineSpacing, ParagraphFlow, TabAlignment, TabLeade
 use roxmltree::Node;
 
 use super::properties::attributes;
-use crate::odf::{STYLE, slides::scaled_emu, text::FO};
+use crate::odf::{OFFICE, STYLE, slides::scaled_emu, text::FO};
 use crate::xml::Edits;
-use crate::{Error, Result};
+use crate::{Error, OdfVersion, Result};
 
 pub(in crate::odf) mod levels;
 pub(in crate::odf) mod lists;
+
+/// Distances in twips.
+const AUTOMATIC: u32 = 280;
+const LINE: u32 = 240;
 
 pub(super) fn twips(value: &str) -> Result<i64> {
     let emu = scaled_emu(value.trim_ascii(), 1).map_err(|e| match e {
@@ -166,6 +170,13 @@ pub(in crate::odf) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
         Some("auto") => (Some(false), None),
         Some("page") => (Some(true), None),
         Some("column") => (None, Some(true)),
+        // The section that begins here takes the side of the page.
+        Some("odd-page" | "even-page") => {
+            let master = props
+                .parent_element()
+                .and_then(|style| style.attribute((STYLE, "master-page-name")));
+            (master.is_none_or(str::is_empty).then_some(true), None)
+        }
         _ => return Err(Error::Unsupported),
     };
     let widow_control = match (attr("widows"), attr("orphans")) {
@@ -191,6 +202,123 @@ pub(in crate::odf) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
     };
     result.validate().map_err(|_| Error::Unsupported)?;
     Ok(result)
+}
+
+/// Settings of East Asian and right-to-left text, which slides do not have.
+const SWITCHES: [(&str, [&str; 2]); 5] = [
+    ("snap-to-layout-grid", ["false", "true"]),
+    ("line-break", ["normal", "strict"]),
+    ("punctuation-wrap", ["simple", "hanging"]),
+    ("text-autospace", ["none", "ideograph-alpha"]),
+    ("contextual-spacing", ["false", "true"]),
+];
+
+fn switches(flow: &mut ParagraphFlow) -> [&mut Option<bool>; 5] {
+    [
+        &mut flow.snap_to_grid,
+        &mut flow.kinsoku,
+        &mut flow.overflow_punct,
+        &mut flow.auto_space_de,
+        &mut flow.contextual_spacing,
+    ]
+}
+
+/// Like `read`, with the settings that only text documents have. An unknown value stays in the file.
+pub(super) fn read_text(props: Node<'_, '_>) -> Result<ParagraphFlow> {
+    let mut flow = read(props)?;
+    for ((name, values), field) in SWITCHES.into_iter().zip(switches(&mut flow)) {
+        let value = props.attribute((STYLE, name));
+        *field = value.and_then(|value| values.iter().position(|v| *v == value).map(|n| n == 1));
+    }
+    flow.auto_space_dn = flow.auto_space_de;
+    flow.bidi = match props.attribute((STYLE, "writing-mode")) {
+        Some("rl-tb" | "rl") => Some(true),
+        Some("lr-tb" | "lr") => Some(false),
+        _ => None,
+    };
+    Ok(flow)
+}
+
+/// Refuses contextual spacing in a file of a version without it, unless the file has it already.
+pub(super) fn check_version(
+    root: Node<'_, '_>,
+    old: &ParagraphFlow,
+    new: &ParagraphFlow,
+) -> Result<()> {
+    let added =
+        new.contextual_spacing.is_some() && new.contextual_spacing != old.contextual_spacing;
+    if added && root.attribute((OFFICE, "version")) == Some("1.2") {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(())
+}
+
+/// Leaves what ODT holds and returns the names of the other settings. Word measures automatic
+/// spacing as 14 points and counts lines of 12 points where the paragraph states no distance.
+pub(crate) fn hold(flow: &mut ParagraphFlow, version: OdfVersion) -> Vec<&'static str> {
+    let mut lost = Vec::new();
+    for (automatic, lines, distance, names) in [
+        (
+            flow.before_auto.take(),
+            flow.before_lines.take(),
+            &mut flow.before,
+            ["automatic-spacing", "line-spacing-unit"],
+        ),
+        (
+            flow.after_auto.take(),
+            flow.after_lines.take(),
+            &mut flow.after,
+            ["automatic-spacing", "line-spacing-unit"],
+        ),
+    ] {
+        if automatic == Some(true) {
+            *distance = Some(AUTOMATIC);
+            lost.push(names[0]);
+        } else if let Some(count) = lines.filter(|n| *n != 0) {
+            let height = i64::from(count.max(0)) * i64::from(LINE) / 100;
+            *distance = distance.or(u32::try_from(height).ok());
+            lost.push(names[1]);
+        }
+    }
+    // Each with the value that ODT means when it says nothing.
+    for (field, plain, name) in [
+        (&mut flow.word_wrap, true, "word-wrap"),
+        (&mut flow.top_line_punct, false, "compressed-punctuation"),
+        (&mut flow.adjust_right_indent, true, "document-grid"),
+        (&mut flow.suppress_auto_hyphens, false, "hyphenation"),
+        (&mut flow.suppress_line_numbers, false, "line-numbers"),
+    ] {
+        if field.take().is_some_and(|value| value != plain) {
+            lost.push(name);
+        }
+    }
+    if version == OdfVersion::V1_2 && flow.contextual_spacing.take() == Some(true) {
+        lost.push("contextual-spacing");
+    }
+    if flow.auto_space_de != flow.auto_space_dn {
+        // ODF has one switch for letters and digits.
+        flow.auto_space_dn = flow.auto_space_de.or(flow.auto_space_dn);
+        flow.auto_space_de = flow.auto_space_dn;
+        lost.push("east-asian-spacing");
+    }
+    if flow.column_break_before == Some(true) {
+        flow.page_break_before = None;
+    } else {
+        flow.column_break_before = None;
+    }
+    let count = flow.tabs.len();
+    flow.tabs.retain(|stop| stop.alignment != TabAlignment::Bar);
+    if flow.tabs.len() < count {
+        lost.push("tab-kind");
+    }
+    let count = flow.tabs.len();
+    flow.tabs
+        .retain(|stop| stop.alignment != TabAlignment::Clear);
+    if flow.tabs.is_empty() && count > 0 {
+        // A list without stops would show the stops of the parent again.
+        lost.push("tab-kind");
+    }
+    lost
 }
 
 fn tab_xml(stops: &[TabStop]) -> Result<String> {
@@ -238,6 +366,27 @@ pub(in crate::odf) struct Value {
 }
 
 impl Value {
+    /// Like `new`, with the settings that only text documents have.
+    pub(in crate::odf) fn text(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
+        let mut rest = flow.clone();
+        if rest.auto_space_de != rest.auto_space_dn.take() {
+            return Err(Error::Unrepresentable);
+        }
+        let mut attrs = BTreeMap::new();
+        for ((name, values), field) in SWITCHES.into_iter().zip(switches(&mut rest)) {
+            if let Some(on) = field.take() {
+                attrs.insert((STYLE, name), values[usize::from(on)].to_owned());
+            }
+        }
+        if let Some(right) = rest.bidi.take() {
+            let mode = if right { "rl-tb" } else { "lr-tb" };
+            attrs.insert((STYLE, "writing-mode"), mode.to_owned());
+        }
+        let mut value = Self::new(&rest, alignment)?;
+        value.attrs.extend(attrs);
+        Ok(value)
+    }
+
     pub(in crate::odf) fn new(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
         if flow.suppress_numbering
             || flow.before_lines.is_some()
@@ -255,6 +404,7 @@ impl Value {
             || flow.bidi.is_some()
             || flow.adjust_right_indent.is_some()
             || flow.suppress_auto_hyphens.is_some()
+            || flow.suppress_line_numbers.is_some()
             || flow.borders.is_some()
             || flow.shading.is_some()
             || flow.frame.is_some()

@@ -319,7 +319,7 @@ fn portable(snapshot: &Snapshot, fonts: &Fonts, content: Content, job: &Job) -> 
         fonts: fonts.fork(),
         content,
         selection: PageSelection::default(),
-        target: Target::Pdf,
+        target: Target::Pdf(Default::default()),
     });
     let mut shelf = Shelf::default();
     let load = |_| item.take().ok_or("loaded twice");
@@ -586,9 +586,14 @@ impl Host {
             Operation::ExportPdf => {
                 let bytes = fs::read(&job.output).map_err(code)?;
                 const PAGE: &[u8] = b"/Type /Page ";
-                let pages = bytes.windows(PAGE.len()).filter(|&w| w == PAGE).count();
                 let valid = bytes.starts_with(b"%PDF-");
-                found.insert("pdf_pages".into(), json!(if valid { pages } else { 0 }));
+                let text = if valid {
+                    crate::plain::plain(&bytes)
+                } else {
+                    Vec::new()
+                };
+                let pages = text.windows(PAGE.len()).filter(|&w| w == PAGE).count();
+                found.insert("pdf_pages".into(), json!(pages));
             }
             Operation::BatchSave => {
                 for index in 0..job.inputs.len() {

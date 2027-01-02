@@ -9,8 +9,8 @@ use crate::{
 
 fn names(book: &Opc<'_>) -> Result<Vec<String>> {
     let (workbook, _) = sheet::worksheets(book)?;
-    let sheets = sheet::child(workbook.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
-    sheet::children(sheets, "sheet")
+    sheet::Tabs::read(book, workbook.root_element())?
+        .worksheets()
         .map(|node| sheet::decode_name(node.attribute("name").ok_or(Error::InvalidXml)?))
         .collect()
 }

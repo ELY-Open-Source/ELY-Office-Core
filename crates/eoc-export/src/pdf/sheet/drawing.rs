@@ -1,5 +1,6 @@
 //! Charts and shapes stay vectors with real text, and bitmaps keep their own pixels.
 use super::*;
+use crate::pdf::shaped::Shaped;
 use crate::pdf::vector::path;
 use crate::sheet::PlacedDrawing;
 use eoc_model::{DrawingStyle, ObjectId, Picture, Stroke, VectorPath};
@@ -112,6 +113,58 @@ impl Painter<'_, '_> {
                     writeln!(page.content, "q {scale} 0 0 {scale} {x} {y} cm")?;
                     self.outline(page, &path, fill, stroke)?;
                     page.content.push_str("Q\nEMC\n");
+                }
+                Piece::Text {
+                    text,
+                    line,
+                    origin,
+                    zoom,
+                    rgba: [r, g, b, a],
+                    clip,
+                } => {
+                    let shaped = Shaped {
+                        text,
+                        line,
+                        x: 0,
+                        baseline: 0,
+                        color: [r, g, b],
+                        formats: &[],
+                        issues: &[],
+                        rules: eoc_render::LineRules::SHEET,
+                    };
+                    if line.clusters.is_empty() {
+                        continue;
+                    }
+                    let Some(value) = shaped.value()? else {
+                        continue;
+                    };
+                    let node = figure
+                        .map(|figure| {
+                            let key = (index + 1, 0);
+                            self.tags.tree.add(figure, Role::Paragraph, key)
+                        })
+                        .transpose()?;
+                    let [x, y, w, h] = [
+                        clip.left,
+                        clip.top,
+                        clip.right - clip.left,
+                        clip.bottom - clip.top,
+                    ]
+                    .map(points);
+                    writeln!(page.content, "q {x} {y} {w} {h} re W n")?;
+                    let [x, y] = origin.map(points);
+                    let [across, down] = zoom.map(real);
+                    writeln!(page.content, "{across} 0 0 {down} {x} {y} cm")?;
+                    self.paints.opacity(page, a)?;
+                    self.brush().open(page, node, (0, 0))?;
+                    shaped.paint(
+                        &mut self.out,
+                        &mut self.subsets,
+                        page,
+                        value,
+                        self.base.as_ref(),
+                    )?;
+                    page.content.push_str("EMC\nQ\n");
                 }
             }
         }

@@ -4,6 +4,7 @@ use crate::odf::{self, STYLES, slides::anchors};
 use eoc_model::{Drawing, Equation, Shape};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod place;
 #[cfg(test)]
 mod tests;
 

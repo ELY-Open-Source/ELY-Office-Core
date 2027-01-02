@@ -79,6 +79,7 @@ fn to_ods(look: &mut CellLook) {
         value => value,
     };
     alignment.stacked = false;
+    look.check_box = false;
     look.font.underline = look.font.underline.map(|line| match line {
         Underline::Accounting => Underline::Single,
         Underline::DoubleAccounting => Underline::Double,
@@ -267,6 +268,14 @@ pub(super) fn plan(
                 ..table.annotations().clone()
             })?;
         }
+        // The new file has a theme of its own or none.
+        let mut notes = output.annotations().clone();
+        for rule in &mut notes.rules {
+            rule.settings.fix_colors(source.model());
+        }
+        if notes != *output.annotations() {
+            output.set_annotations(notes)?;
+        }
         if output != *table {
             next.push((id, output));
         }
@@ -274,7 +283,7 @@ pub(super) fn plan(
     if next.is_empty() {
         return Ok(materialized);
     }
-    let projected = base.preview_edit(|tx| {
+    let projected = base.project(|tx| {
         for (id, table) in next {
             tx.replace(id, Object::Table(table))?;
         }

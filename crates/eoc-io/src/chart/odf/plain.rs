@@ -2,10 +2,12 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    AxisLook, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartShape, ChartText,
-    ColorChange, ColorSource, Crossing, DataLabels, LabelLook, LineDash, PointLook, Theme,
+    AxisLook, BarShape, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartShape, ChartText,
+    ColorChange, ColorSource, Crossing, DataLabels, ErrorAmount, ErrorBars, ErrorSides,
+    ErrorSource, LabelLook, LineDash, PointLook, Theme,
 };
 
+use super::kept_view;
 use super::look::upright;
 
 /// Slices beyond this number keep the colors of the application.
@@ -162,12 +164,33 @@ fn paint(chart: &mut Chart) {
     chart.look.style = None;
 }
 
+/// Error bars that ODF has no words for.
+pub(crate) fn listed_or_several(bars: &ErrorBars) -> bool {
+    let shown = match bars.sides {
+        ErrorSides::Both => [true, true],
+        ErrorSides::Plus => [true, false],
+        ErrorSides::Minus => [false, true],
+    };
+    match &bars.amount {
+        ErrorAmount::Deviations(count) => count.get() != 1.,
+        ErrorAmount::Own { .. } => {
+            let sources = bars.sources().into_iter().zip(shown);
+            let mut sources = sources.filter_map(|(source, shown)| source.filter(|_| shown));
+            let first = sources.next();
+            let listed = |source: &ErrorSource| matches!(source, ErrorSource::List(_));
+            first.is_none_or(listed) || sources.any(listed)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
     let mut chart = chart.clone();
     let to = Plain(theme);
     if theme.is_some() {
         paint(&mut chart);
     }
+    let view = kept_view(&chart);
     let look = &mut *chart.look;
     // The texts of ODF charts take their language from the document defaults.
     look.language = None;
@@ -195,6 +218,16 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
         to.text(text);
     }
     look.rounded &= look.area.line.is_some();
+    look.table = None;
+    look.view = view;
+    look.rows_axis = look
+        .rows_axis
+        .take()
+        .filter(|_| look.view.is_some_and(|view| view.rows));
+    if let Some(axis) = &mut look.rows_axis {
+        axis.look.crossing = Crossing::Automatic;
+        to.axis(&mut axis.look, !axis.title.is_empty(), false, false);
+    }
     let scatter = chart.series.iter().any(|s| s.kind == ChartKind::Scatter);
     let sideways = chart.series.iter().any(|s| s.kind == ChartKind::Bar);
     for (axes, secondary) in [(&mut chart.primary, false), (&mut chart.secondary, true)] {
@@ -213,6 +246,27 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
         to.label(&mut look.labels);
         to.line(&mut look.trend_line);
         look.explosion = look.explosion.filter(|&distance| distance != 0);
+        look.solid = look.solid.map(|body| match body {
+            BarShape::ConeToMax => BarShape::Cone,
+            BarShape::PyramidToMax => BarShape::Pyramid,
+            body => body,
+        });
+        // An indicator shows one standard deviation or amounts from cells, and closes its ends.
+        look.errors.retain(|bars| !listed_or_several(bars));
+        for bars in &mut look.errors {
+            bars.capped = true;
+            if let ErrorAmount::Own { plus, minus } = &mut bars.amount {
+                if bars.sides == ErrorSides::Minus || plus.is_none() {
+                    *plus = None;
+                    bars.sides = ErrorSides::Minus;
+                }
+                if bars.sides == ErrorSides::Plus || minus.is_none() {
+                    *minus = None;
+                    bars.sides = ErrorSides::Plus;
+                }
+            }
+            to.line(&mut bars.line);
+        }
         if !marked {
             look.marker = Default::default();
         }

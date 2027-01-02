@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use eoc::delimited::Dialect;
 use eoc::export::batch;
 use eoc::export::sheet::{FormulaOutput, PrefixPolicy, TextOptions, export_text};
+use eoc::export::{PdfOptions, PdfPictures};
 use eoc::model::{Location, ObjectId, Snapshot};
 use eoc::{
     Conformance, ConversionDifference, ConversionSubject, DocumentApp, FileFormat, Input,
@@ -110,16 +111,28 @@ fn difference(places: &Places<'_>, change: &ConversionDifference) -> Value {
             value["bytes"] = json!([byte, byte]);
             value
         }
-        SheetVisibility(id) | PreferredWidths(id) => places.object(*id),
-        PivotCache(at) | Sparkline(at) | Note(at) => places.cell(*at),
+        SheetVisibility(id) | SheetPermissions(id) | PreferredWidths(id) => places.object(*id),
+        PivotCache(at) | Sparkline(at) | Note(at) | HalfCharacter(at) => places.cell(*at),
         CellLook(range) => places.location(&Location::Cells(*range)),
-        SheetBanners(id) | AutomaticTitle(id) => places.object(*id),
+        SheetBanners(id) | AutomaticTitle(id) | HiddenSeries(id) | SeriesNames(id)
+        | ChartWorkbook(id) | GroupFrame(id) => places.object(*id),
+        ChartDetail { chart, detail } => {
+            let mut value = places.object(*chart);
+            value["detail"] = json!(format!("{detail:?}"));
+            value
+        }
         Transition(slide) => json!({ "slide": places.slide(*slide) }),
         TextProperty { object, property } => {
             let mut value = object.map_or_else(|| json!({}), |id| places.object(id));
             value["property"] = json!(format!("{property:?}"));
             value
         }
+        Layout { object, setting } => {
+            let mut value = object.map_or_else(|| json!({}), |id| places.object(id));
+            value["setting"] = json!(setting);
+            value
+        }
+        Show(found) => conflict(places, found),
         CalculationSetting(name) => json!({ "name": name }),
     };
     json!({
@@ -163,7 +176,7 @@ fn confirm_plain(args: &Args, opened: &Opened, source: &Source, target: Target) 
     confirm(args, source, target, &[loss])
 }
 
-/// Playback that the target cannot store at all, so no confirmation helps.
+/// Playback that the target cannot store.
 fn conflict(places: &Places<'_>, found: &ShowConflict) -> Value {
     json!({
         "kind": variant(&found.kind),
@@ -277,15 +290,6 @@ fn encode(
                 let bytes = save_copy(opened, &snapshot, settings, key, cancel)?;
                 return Ok((bytes, json!({ "differences": [] })));
             }
-            if input.app() == DocumentApp::Show && format.app() == DocumentApp::Show {
-                let conflicts = opened.session.show_conflicts(&snapshot, format)?;
-                if !conflicts.is_empty() {
-                    let found: Vec<_> = conflicts.iter().map(|c| conflict(&places, c)).collect();
-                    return Err(Failure::new(Code::Unsupported, "ShowConflicts")
-                        .with("count", found.len())
-                        .with("conflicts", found));
-                }
-            }
             let plan = opened.session.plan_conversion(&snapshot, format)?;
             let differences: Vec<_> = plan
                 .differences()
@@ -367,12 +371,22 @@ fn documents(
 ) -> Result<Vec<Result<Value>>> {
     let target = Target::Pdf;
     let ranges = args.read("--pages", ranges)?.unwrap_or_default();
+    let options = PdfOptions {
+        pictures: args
+            .read("--pictures", |mode| match mode {
+                "lossless" => Some(PdfPictures::Lossless),
+                "reduced" => Some(PdfPictures::Reduced),
+                _ => None,
+            })?
+            .unwrap_or_default(),
+        ..PdfOptions::default()
+    };
     let load = |index: usize| {
         let source = Source::read(&args.inputs[index], args, cancel)?;
         let opened = Opened::new(&source, key)?;
         let job = job(args, &source, &opened, target)?;
         confirm_plain(args, &opened, &source, target)?;
-        let kind = batch::Target::Pdf;
+        let kind = batch::Target::Pdf(options.clone());
         pages::prepare(args, &opened, settings, &ranges, kind, job, cancel)
             .map_err(|failure| opened.locate(failure))
     };

@@ -1,10 +1,14 @@
 //! Worksheet-owned PivotTable layouts and typed source records.
 mod cache;
 mod form;
+mod formula;
 mod kept;
 mod limit;
+mod lost;
+mod pages;
 mod painted;
 mod show;
+mod stack;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,10 +17,13 @@ use super::{Table, TableError};
 use crate::{CellAddress, CellRange, Model, ModelError, Object, ObjectId};
 pub use cache::{PivotCache, PivotItem};
 pub use form::{PivotForm, PivotReport, PivotSort};
+pub use formula::PivotFormula;
 pub use kept::KeptPivot;
 pub use limit::{PivotLimit, PivotRule, PivotSortKey, PivotTest, PivotTop};
+pub use lost::PivotLost;
 pub use painted::{PivotPaint, PivotRegion};
 pub use show::{PivotBase, PivotFieldKey, PivotMeasure, PivotShow};
+pub use stack::PivotStack;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PivotFunction {
@@ -31,6 +38,23 @@ pub enum PivotFunction {
     StdDevP,
     Variance,
     VarianceP,
+}
+
+impl PivotFunction {
+    /// The order in which a report lists chosen subtotals.
+    pub const SUBTOTALS: [Self; 11] = [
+        Self::Sum,
+        Self::Count,
+        Self::Average,
+        Self::Max,
+        Self::Min,
+        Self::Product,
+        Self::CountNumbers,
+        Self::StdDev,
+        Self::StdDevP,
+        Self::Variance,
+        Self::VarianceP,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +147,10 @@ pub struct PivotField {
     /// Zero-based index in the source, independent of the worksheet column.
     pub field: u32,
     pub subtotal: bool,
+    /// Functions that the subtotal uses for every value, in the order of `PivotFunction::SUBTOTALS`.
+    /// Empty for those of the values themselves.
+    /// Needs a layout with a `report`.
+    pub totals: Vec<PivotFunction>,
     pub group: Option<PivotGroup>,
     /// With these the keys of the group are its labels as texts.
     pub texts: Option<PivotTexts>,
@@ -137,6 +165,12 @@ pub struct PivotField {
     pub order: Vec<PivotItem>,
     /// Applies to row fields of a layout with a `report`.
     pub form: PivotForm,
+    /// Labels given to items in this report alone, by the key they stand for.
+    pub captions: Vec<(PivotItem, String)>,
+    /// What this report calls the field instead of its own name.
+    pub heading: Option<String>,
+    /// The label of its subtotals, with a question mark in place of the item.
+    pub subtotal_caption: Option<String>,
     /// The number format of the labels. None leaves the cells as they are. Applies with a `report`.
     pub format: Option<String>,
     /// Every line shows the labels of this field. Without effect in the compact form.
@@ -150,6 +184,7 @@ impl PivotField {
         Self {
             field,
             subtotal: false,
+            totals: Vec::new(),
             group: None,
             texts: None,
             include: None,
@@ -157,6 +192,9 @@ impl PivotField {
             sort: PivotSort::default(),
             by: None,
             order: Vec::new(),
+            captions: Vec::new(),
+            heading: None,
+            subtotal_caption: None,
             form: PivotForm::default(),
             format: None,
             repeat: false,
@@ -171,7 +209,26 @@ impl PivotField {
 
     /// What headings call this field.
     pub fn title<'a>(&'a self, names: &'a [String]) -> &'a str {
-        self.name().unwrap_or(&names[self.field as usize])
+        let own = self.heading.as_deref().or(self.name());
+        own.unwrap_or(&names[self.field as usize])
+    }
+
+    /// The label that this report gives an item instead of its own.
+    pub fn caption(&self, item: &PivotItem) -> Option<&str> {
+        let mut all = self.captions.iter();
+        all.find(|(own, _)| own == item)
+            .map(|(_, text)| text.as_str())
+    }
+
+    fn captions_fit(&self, excel: bool) -> bool {
+        let (mut items, mut texts) = (HashSet::new(), HashSet::new());
+        let named = [&self.heading, &self.subtotal_caption];
+        let plain = self.captions.is_empty() && named.iter().all(|text| text.is_none());
+        (plain || excel)
+            && named.into_iter().flatten().all(|text| valid_label(text))
+            && self.captions.iter().all(|(item, text)| {
+                valid_label(text) && items.insert(item) && texts.insert(text.to_lowercase())
+            })
     }
 
     /// Whether the keys are the labels of a group of numbers or dates, in the order of their limits.
@@ -209,11 +266,19 @@ pub struct PivotLayout {
     pub source: CellRange,
     /// The table or defined name that a refresh takes the source from. `source` is the range it had last.
     pub source_name: Option<String>,
+    /// Set when the worksheet of the source is gone. `source` then only tells the size of the
+    /// range and where it was, and names the worksheet of the report instead.
+    pub lost: Option<PivotLost>,
     pub anchor: CellAddress,
     pub rows: Vec<PivotField>,
     pub columns: Vec<PivotField>,
     pub pages: Vec<PivotField>,
-    /// Fields on no axis. Their selection leaves records out without a cell in the report.
+    /// How many filters stand in a column, or in a row, before the next one begins. 0 is no limit.
+    pub page_wrap: u32,
+    /// Filters fill rows instead of columns. Needs a layout with a `report`.
+    pub pages_across: bool,
+    /// Fields on no axis. Their selection leaves records out without a cell in the report. In a file it
+    /// only counts while a slicer holds the field, as in Excel.
     pub filters: Vec<PivotField>,
     /// Each field is also on an axis or in `filters`.
     pub dates: Vec<PivotDates>,
@@ -222,6 +287,10 @@ pub struct PivotLayout {
     /// Looks given by hand, in the order of the file.
     pub painted: Vec<PivotPaint>,
     pub values: Vec<PivotMeasure>,
+    /// Fields made by formulas. Needs a layout with a `report`.
+    pub calculated: Vec<PivotFormula>,
+    /// The place of several values on an axis. None puts them behind the column fields.
+    pub stack: Option<PivotStack>,
     pub row_grand_totals: bool,
     pub column_grand_totals: bool,
     pub grand_total_caption: Option<String>,
@@ -239,20 +308,57 @@ impl PivotLayout {
             name: name.into(),
             source,
             source_name: None,
+            lost: None,
             anchor,
             rows: Vec::new(),
             columns: Vec::new(),
             pages: Vec::new(),
+            page_wrap: 0,
+            pages_across: false,
             filters: Vec::new(),
             dates: Vec::new(),
             limits: Vec::new(),
             painted: Vec::new(),
             values: Vec::new(),
+            calculated: Vec::new(),
+            stack: None,
             row_grand_totals: true,
             column_grand_totals: true,
             grand_total_caption: None,
             report: None,
         }
+    }
+
+    /// What a report shows for some combinations with chosen subtotals is not measured.
+    fn totals_fit(&self) -> bool {
+        let chosen = |fields: &[PivotField]| fields.iter().any(|field| !field.totals.is_empty());
+        let valid = self.placed().all(|field| {
+            let place = |own| PivotFunction::SUBTOTALS.iter().position(|f| f == own);
+            (field.totals.is_empty() || field.subtotal && self.report.is_some())
+                && field.totals.is_sorted_by(|a, b| place(a) < place(b))
+        });
+        // The innermost field shows its subtotals once, over all items outside it.
+        let inner = |fields: &[PivotField]| {
+            let last = fields.last().filter(|_| fields.len() > 1);
+            last.is_some_and(|field| !field.totals.is_empty())
+        };
+        let stacked = |axis: PivotAxis, fields: &[PivotField]| {
+            self.stack()
+                .is_some_and(|stack| stack.axis == axis && (stack.position as usize) < fields.len())
+        };
+        let shares = self.values.iter().filter_map(|value| value.show.as_ref());
+        let shares: Vec<_> = shares.collect();
+        let (rows, columns) = (chosen(&self.rows), chosen(&self.columns));
+        valid
+            && !(inner(&self.rows) && stacked(PivotAxis::Rows, &self.rows))
+            && !(inner(&self.columns) && stacked(PivotAxis::Columns, &self.columns))
+            && !((inner(&self.rows) || inner(&self.columns)) && !self.limits.is_empty())
+            && !(columns && self.values.len() > 1)
+            && !(columns && !shares.is_empty())
+            && !(rows
+                && shares.iter().any(|show| {
+                    !matches!(show, PivotShow::PercentOfColumn | PivotShow::PercentOfTotal)
+                }))
     }
 
     /// Every field that is on an axis or filters without one.
@@ -349,6 +455,9 @@ impl PivotLayout {
                 .is_some_and(|s| !valid_label(s))
             || (self.rows.is_empty() && self.columns.is_empty() && self.values.is_empty())
             || self.report.as_ref().is_some_and(|r| !r.valid(self))
+            || !self.stack_fits()
+            || !self.totals_fit()
+            || self.page_size().1 > 1 && self.report.is_none()
         {
             return Err(TableError::InvalidLayout);
         }
@@ -365,6 +474,7 @@ impl PivotLayout {
                 || !entries.insert((field.field, name.map(str::to_lowercase)))
                 || name.is_some_and(|name| !valid_label(name))
                 || field.texts.is_some() && field.group.is_none()
+                || !field.captions_fit(self.report.is_some())
                 || self.report.is_none() && !field.closed.is_empty()
                 || field.include.as_ref().is_some_and(|values| {
                     let mut unique = HashSet::new();
@@ -403,6 +513,17 @@ impl PivotLayout {
                 return Err(TableError::InvalidLayout);
             }
         }
+        let mut made = HashSet::new();
+        for own in &self.calculated {
+            if self.report.is_none()
+                || !valid_label(&own.name)
+                || own.formula.trim().is_empty()
+                || own.formula.len() > 32_767
+                || !made.insert(own.name.to_lowercase())
+            {
+                return Err(TableError::InvalidLayout);
+            }
+        }
         for limit in &self.limits {
             if self.report.is_none() || !keyed(&limit.field) || !limit.rule.valid(self.values.len())
             {
@@ -416,7 +537,7 @@ impl PivotLayout {
             {
                 return Err(TableError::InvalidLayout);
             }
-            if value.field >= source.column_count
+            if value.field as usize >= source.column_count as usize + self.calculated.len()
                 || !valid_label(&value.caption)
                 || self.report.is_none() && value.show.is_some()
                 || !names.insert(value.caption.to_lowercase())
@@ -433,6 +554,8 @@ pub struct PivotTable {
     pub layout: PivotLayout,
     /// Complete materialized rectangle, including any report filters.
     pub output: CellRange,
+    /// The columns of the table itself. Filters in several columns can be wider.
+    pub body_columns: u32,
     pub cache: Arc<PivotCache>,
 }
 
@@ -490,13 +613,24 @@ impl Table {
                 || output.table != layout.anchor.table
                 || output.first_row != layout.anchor.row
                 || output.first_column != layout.anchor.column
+                || pivot.body_columns == 0
+                || pivot.body_columns > output.column_count
                 || !names.insert(layout.name.to_lowercase())
                 || layout.source.column_count as usize != pivot.cache.fields().len()
-                || (layout.source.table == output.table && !layout.source.fits(self))
-                || intersects(layout.source, output)
-                || !self.pivot_space(output)
+                || layout.lost.is_none()
+                    && (layout.source.table == output.table && !layout.source.fits(self)
+                        || pivot
+                            .areas()
+                            .iter()
+                            .any(|area| intersects(layout.source, *area)))
+                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
                 || value[..i].iter().any(|other| {
-                    other.output.table != output.table || intersects(other.output, output)
+                    let areas = other.areas();
+                    other.output.table != output.table
+                        || pivot
+                            .areas()
+                            .iter()
+                            .any(|own| areas.iter().any(|area| intersects(*area, *own)))
                 })
             {
                 return Err(TableError::InvalidLayout);
@@ -513,19 +647,20 @@ impl Table {
     ) -> Result<(), ModelError> {
         for pivot in self.pivots() {
             let source = pivot.layout.source;
-            let sheet = if Some(source.table) == owner {
+            let here = pivot.layout.lost.is_some();
+            let sheet = if here || Some(source.table) == owner {
                 self
             } else if let Object::Table(sheet) = model.object(source.table)? {
                 sheet
             } else {
                 return Err(ModelError::InvalidRange(source));
             };
-            if !source.fits(sheet) {
+            if !here && !source.fits(sheet) {
                 return Err(ModelError::InvalidRange(source));
             }
             if Some(pivot.output.table) != owner
                 || !pivot.output.fits(self)
-                || !self.pivot_space(pivot.output)
+                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
             {
                 return Err(ModelError::InvalidRange(pivot.output));
             }

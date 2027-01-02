@@ -147,6 +147,12 @@ fn cross_sheet_formulas_and_scoped_names_follow_copies_and_a_renamed_target() ->
         );
         let undone = doc.undo(edited.version())?;
         let restored = reopen(&loaded, &undone, format)?;
+        // Excel files keep a formula as it was typed, OpenDocument files write it in their own notation.
+        let sheet = if matches!(format, FileFormat::Xlsx(_)) {
+            "'Sheet1'"
+        } else {
+            "Sheet1"
+        };
         let model = restored.model();
         assert_eq!(
             model.sheet(model.order()[0]).unwrap().visibility,
@@ -154,11 +160,11 @@ fn cross_sheet_formulas_and_scoped_names_follow_copies_and_a_renamed_target() ->
         );
         assert_eq!(
             model.defined_name(None, "ABC").unwrap().formula,
-            "='Sheet1'!$A$1"
+            format!("={sheet}!$A$1")
         );
         assert_eq!(
             workbook::table(model, model.order()[2])?.formula(1, 0),
-            Some("='Sheet1'!$A$1+ABC")
+            Some(format!("={sheet}!$A$1+ABC").as_str())
         );
     }
     Ok(())
@@ -382,7 +388,7 @@ fn a_protected_sheet_keeps_hidden_formulas_from_every_reader() -> Result<()> {
             };
             let limits = organize::PasteLimits {
                 cells: 100,
-                links: false,
+                excel: false,
             };
             let selected = CellRange {
                 table,
@@ -410,7 +416,7 @@ fn a_protected_sheet_keeps_hidden_formulas_from_every_reader() -> Result<()> {
             Ok(doc.publish_calculation(round, results)?)
         };
         let paste = |base: &Snapshot| -> Result<Vec<_>> {
-            let (next, _) = place(base, other, 0)?;
+            let next = place(base, other, 0)?.snapshot;
             let table = workbook::table(next.model(), other)?;
             Ok((1..3).map(|row| table.value(row, 0)).collect())
         };
@@ -603,6 +609,47 @@ fn removing_plain_protection_releases_cells_and_undo_reinstates_it() -> Result<(
             workbook::table(restored.model(), t)?.value(0, 0),
             CellValue::Number(1.)
         );
+    }
+    Ok(())
+}
+
+// Measured in Excel 16.0.20625 on a screen at 150 %: without a view a row of 40 points opens with 26.7.
+#[test]
+fn every_new_worksheet_has_the_view_that_excel_needs_for_its_row_heights() -> Result<()> {
+    let view = r#"<sheetView workbookViewId="0""#;
+    for format in [Xlsx(Strict), Xlsx(Transitional), Ods(OdfVersion::V1_4)] {
+        let mut session = Session::default();
+        let file = session.create(format)?;
+        let doc = session.document(file)?;
+        let blank = doc.snapshot()?;
+        let state = doc.edit(blank.version(), |tx| {
+            let added = workbook::add_sheet(tx, "B")?;
+            edit::set_value(
+                tx,
+                CellAddress {
+                    table: added,
+                    row: 0,
+                    column: 0,
+                },
+                CellValue::Number(1.),
+            )
+        })?;
+        let mut files = Vec::new();
+        if matches!(format, Xlsx(_)) {
+            files.push(session.encode(&state, SaveTarget::NewFile)?);
+        }
+        for target in [Xlsx(Strict), Xlsx(Transitional)] {
+            if target != format {
+                let plan = session.plan_conversion(&state, target)?;
+                files.push(plan.encode_confirmed()?);
+            }
+        }
+        for bytes in files {
+            for sheet in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+                let text = part(&bytes, sheet)?;
+                assert_eq!(text.matches(view).count(), 1, "{format:?} {sheet}: {text}");
+            }
+        }
     }
     Ok(())
 }

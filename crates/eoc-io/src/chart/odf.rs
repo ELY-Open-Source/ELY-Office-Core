@@ -9,12 +9,12 @@ mod styles;
 mod tests;
 mod write;
 
-pub(crate) use plain::plain;
+pub(crate) use plain::{listed_or_several, plain};
 pub(crate) use read::read_noted;
 pub use read::read_odf;
 pub use write::write_odf;
 
-use eoc_model::{Axes, CellRange, Chart, ChartKind, Trendline};
+use eoc_model::{Axes, CellRange, Chart, ChartKind, Trendline, View3d};
 use roxmltree::Node;
 
 use crate::{Error, OdfVersion, Result};
@@ -32,6 +32,37 @@ fn single<'a, 'i>(parent: Node<'a, 'i>, ns: &str, name: &str) -> Result<Option<N
 
 fn required<'a, 'i>(parent: Node<'a, 'i>, ns: &str, name: &str) -> Result<Node<'a, 'i>> {
     single(parent, ns, name)?.ok_or(Error::InvalidXml)
+}
+
+/// ODF says that a chart has depth, and holds no angles. This is Excel's view of a new chart.
+fn usual_view(rows: bool) -> View3d {
+    View3d {
+        elevation: 15,
+        rotation: 20,
+        right_angled: true,
+        rows,
+        ..View3d::default()
+    }
+}
+
+/// The same for a pie, whose first slice starts at the rotation.
+fn usual_disc(rotation: u16) -> View3d {
+    View3d {
+        elevation: 30,
+        rotation: rotation % 360,
+        ..View3d::default()
+    }
+}
+
+/// What ODF keeps of a view.
+fn kept_view(chart: &Chart) -> Option<View3d> {
+    let view = chart.look.view?;
+    let disc = chart.series.iter().all(|s| s.kind == ChartKind::Pie);
+    Some(if disc {
+        usual_disc(view.rotation)
+    } else {
+        usual_view(view.rows)
+    })
 }
 
 struct Plot {

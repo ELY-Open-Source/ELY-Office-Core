@@ -10,7 +10,10 @@ mod screen;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
+
+use eoc_io::clipboard::{read_html, read_rtf};
 
 use crate::doc::{Pagination, PrintOptions, ReviewView};
 use crate::model::tasks::Watch;
@@ -22,6 +25,7 @@ use crate::recovery::{Rebuilt, RecordedSelection};
 use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport};
 use crate::table::calculation::{self, Calculator};
 use crate::table::eval::Context;
+use crate::table::format::{Culture, Locale};
 use crate::text::{ChartWord, Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
@@ -29,7 +33,7 @@ use crate::{
     SelectMode, Session, TextRange, View,
 };
 
-pub use clipboard::{Clipboard, CopyReport};
+pub use clipboard::{ClipHtml, ClipRtf, Clipboard, CopyReport};
 pub use operation::{Figure, Operation, Selected};
 pub use row::Quad;
 pub use screen::{Geometry, Hit, PAGE_GAP_EMU};
@@ -251,6 +255,18 @@ pub enum Command {
     AbandonCut(u64),
     /// Holds a clip from another process as the clip of this session. See [`Query::ClipPackage`].
     HoldClip(Vec<u8>),
+    /// Holds what another program put on the system clipboard. If it shows nothing, the update
+    /// names no clip and the clip before it stays.
+    HoldHtml {
+        text: String,
+        /// The bytes of the text that hold the content, if the program named them.
+        fragment: Option<Range<usize>>,
+        /// How numbers and dates are written where the program gives only what it shows.
+        locale: Locale,
+        /// The year of a date without one.
+        year: i32,
+    },
+    HoldRtf(Vec<u8>),
     /// The address by which other workbooks can link to this one, as an encoded URI. It is not
     /// stored and goes along with copied cells whose formulas read other sheets.
     SetAddress(Option<String>),
@@ -334,6 +350,8 @@ impl Command {
                 | Self::SetDate(_)
                 | Self::AbandonCut(_)
                 | Self::HoldClip(_)
+                | Self::HoldHtml { .. }
+                | Self::HoldRtf(_)
                 | Self::SetAddress(_)
                 | Self::SetWords(_)
                 | Self::CancelComposition(_)
@@ -410,10 +428,13 @@ pub struct Update {
     pub replaced: u64,
     /// The clip of a copy or a cut.
     pub copied: Option<CopyReport>,
-    /// Pictures of a paste that the format of this document cannot store.
+    /// Pictures, conditional formats and validations of a paste that this document cannot keep.
     pub left_out: usize,
     /// Tracked changes of the copied text that a paste did not bring along.
     pub lost_changes: u32,
+    /// Conditional formats and validations that a move changed without a word, as Excel does: they
+    /// read other cells on their new sheet, or ended under the validation of their new place.
+    pub changed_rules: usize,
     pub calculated: Option<CalculationReport>,
 }
 
@@ -421,6 +442,12 @@ pub struct Update {
 pub struct Words {
     /// The title of a chart that has none of its own.
     pub chart_title: String,
+    /// The same for the title of an axis.
+    pub axis_title: String,
+    /// The legend of a waterfall chart.
+    pub increase: String,
+    pub decrease: String,
+    pub total: String,
     /// The name of a picture, before its number.
     pub picture: String,
 }
@@ -556,9 +583,10 @@ fn listed(changes: &ChangeSet) -> usize {
 
 /// Runs operations as one edit and names the one that stopped it.
 fn transact(
-    session: &Session<'_>,
+    (session, fonts): (&Session<'_>, &Fonts),
     expected: Version,
     operations: &[Operation],
+    changed_rules: &Cell<usize>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Snapshot> {
     if operations.is_empty() {
@@ -571,7 +599,11 @@ fn transact(
             let applied = if cancelled() {
                 Err(ModelError::Cancelled.into())
             } else {
-                operation.apply(tx, app, cancelled)
+                let count = operation.changed_rules(tx.model());
+                operation.apply(tx, (app, fonts), cancelled).and_then(|()| {
+                    changed_rules.set(changed_rules.get() + count?);
+                    Ok(())
+                })
             };
             if let Err(cause) = applied {
                 failed.set(Some(Refused {
@@ -698,7 +730,7 @@ impl Desk {
             self.view(number)?;
         }
         let (mut copied, mut calculated, mut left_out) = (None, None, 0);
-        let mut lost_changes = 0;
+        let (mut lost_changes, changed_rules) = (0, Cell::new(0));
         let (snapshot, replaced) = match request.command {
             Command::Copy | Command::Cut => {
                 let number = request.view.ok_or(Cause::MissingView)?;
@@ -728,9 +760,34 @@ impl Desk {
                 copied = Some(clipboard.receive(session, data)?);
                 (None, 0)
             }
+            Command::HoldHtml {
+                ref text,
+                ref fragment,
+                locale,
+                year,
+            } => {
+                let culture = Culture {
+                    locale,
+                    year,
+                    ..Culture::default()
+                };
+                copied = clipboard.import(session, read_html(text, fragment.clone(), culture)?)?;
+                (None, 0)
+            }
+            Command::HoldRtf(ref data) => {
+                copied = clipboard.import(session, read_rtf(data)?)?;
+                (None, 0)
+            }
             Command::SetWords(ref words) => {
-                let title = ChartWord::Title;
-                self.fonts.set_chart_word(title, &words.chart_title);
+                for (word, text) in [
+                    (ChartWord::Title, &words.chart_title),
+                    (ChartWord::AxisTitle, &words.axis_title),
+                    (ChartWord::Increase, &words.increase),
+                    (ChartWord::Decrease, &words.decrease),
+                    (ChartWord::Total, &words.total),
+                ] {
+                    self.fonts.set_chart_word(word, text);
+                }
                 self.words.clone_from(words);
                 self.forget();
                 (None, 0)
@@ -759,8 +816,9 @@ impl Desk {
                     slide,
                     (&mut self.fonts, &self.words.picture, cancelled),
                 )?;
-                left_out = pasted.left_out;
-                lost_changes = clipboard.lost_changes(number)?;
+                let notes = clipboard.notes(number)?;
+                left_out = pasted.left_out + notes.lost_rules as usize;
+                lost_changes = notes.lost_changes;
                 (Some(pasted.snapshot), 0)
             }
             Command::Calculate { scope, now, seed } => {
@@ -779,7 +837,7 @@ impl Desk {
                 let next = report.snapshot;
                 ((next.version() != current).then_some(next), 0)
             }
-            _ => self.run(session, id, expected, request, cancelled)?,
+            _ => self.run(session, id, expected, request, (&changed_rules, cancelled))?,
         };
         self.recent = request.view.or(self.recent);
         let version = snapshot.as_ref().map_or(current, Snapshot::version);
@@ -788,6 +846,7 @@ impl Desk {
             calculated,
             left_out,
             lost_changes,
+            changed_rules: changed_rules.get(),
             ..self.update(session, request.view, version, snapshot.as_ref(), replaced)
         })
     }
@@ -819,7 +878,7 @@ impl Desk {
         id: DocumentId,
         expected: Version,
         request: &Request,
-        cancelled: &dyn Fn() -> bool,
+        (changed_rules, cancelled): (&Cell<usize>, &dyn Fn() -> bool),
     ) -> Result<Done> {
         let document = session.document(id)?;
         let committed = match &request.command {
@@ -844,7 +903,13 @@ impl Desk {
                 }
                 document.edit_batch_until(expected, &batch, cancelled)?
             }
-            Command::Transaction(operations) => transact(session, expected, operations, cancelled)?,
+            Command::Transaction(operations) => transact(
+                (session, &self.fonts),
+                expected,
+                operations,
+                changed_rules,
+                cancelled,
+            )?,
             Command::Review {
                 revisions,
                 decision,
@@ -1003,6 +1068,7 @@ impl Desk {
             copied: None,
             left_out: 0,
             lost_changes: 0,
+            changed_rules: 0,
             calculated: None,
         };
         let Some((number, view)) =
@@ -1154,6 +1220,8 @@ fn change_view(
         | Command::FinishCut(_)
         | Command::AbandonCut(_)
         | Command::HoldClip(_)
+        | Command::HoldHtml { .. }
+        | Command::HoldRtf(_)
         | Command::SetAddress(_)
         | Command::SetWords(_)
         | Command::PasteClip(_)

@@ -3,6 +3,7 @@ mod anchors;
 mod body;
 mod columns;
 mod decoration;
+mod edging;
 mod finish;
 mod flow;
 mod frames;
@@ -15,6 +16,7 @@ pub use position::TextPosition;
 mod output;
 mod paper;
 mod review;
+mod running;
 mod runs;
 mod shapes;
 pub(crate) use runs::Content;
@@ -102,6 +104,8 @@ pub struct PrintedLine {
     pub baseline: i64,
     pub turn: Turn,
     pub color: [u8; 3],
+    /// Underlines and strikes, from `x` and the baseline.
+    pub rules: Arc<[eoc_render::TextRule]>,
 }
 
 /// The way a line runs on the page.
@@ -239,6 +243,28 @@ pub struct BodyOverflow {
     pub cause: OverflowCause,
 }
 
+/// Whose doing it is that text cannot be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutBy {
+    /// The document states a size or a place that hides the text, and its application hides it too.
+    Source,
+    /// Our layout leaves out what the source application shows.
+    Layout,
+}
+
+impl BodyOverflow {
+    pub fn cut_by(&self) -> CutBy {
+        match self.cause {
+            OverflowCause::FixedRow
+            | OverflowCause::UnsplitRow
+            | OverflowCause::TextBox
+            | OverflowCause::ExactLine
+            | OverflowCause::BesidePage => CutBy::Source,
+            OverflowCause::UndrawnTable => CutBy::Layout,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PrintedBalloon {
     pub comment: eoc_model::CommentId,
@@ -260,6 +286,8 @@ pub struct FlowLine {
     pub bytes: Range<usize>,
     pub runs: Range<usize>,
     pub note: Option<usize>,
+    /// The left and right end of the line, if it counts for the line numbers of its section.
+    pub counted: Option<[i64; 2]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -412,6 +440,9 @@ struct Pager<'a> {
     previous: Option<spacing::Previous>,
     open_box: Option<decoration::OpenBox>,
     unread: unread::Index,
+    /// Measured in Word: pairs of marks close up only where the document defaults name an East Asian font.
+    close_pairs: bool,
+    running: running::Running<'a>,
     /// Absent when a layout starts from nothing and is not kept.
     shapes: Option<shapes::Shapes>,
     budget: usize,
@@ -451,7 +482,8 @@ impl Pager<'_> {
     }
 
     fn vertical(&self) -> Range<i64> {
-        self.region.top..self.column_bottom() - self.notes.reserved()
+        let notes = emu(self.layout.body_y.end) - self.notes.reserved();
+        self.region.top..self.column_bottom().min(notes)
     }
 }
 
@@ -509,6 +541,9 @@ impl<'a> Pager<'a> {
         }
         let comments = review::comments_visible(model, options)?;
         review::reserve(&mut section, comments, options.review_view())?;
+        let close_pairs = model.has_word_settings()
+            && (model.word_settings().default_asian_font.as_deref())
+                .is_some_and(|family| fonts.east_asian_family(family));
         let mut pager = Pager {
             model,
             fonts,
@@ -524,6 +559,7 @@ impl<'a> Pager<'a> {
             balance: None,
             first_line: (0, 0),
             starts: BTreeMap::new(),
+            running: running::Running::new(model)?,
             column: 0,
             y: 0,
             pictures: Vec::new(),
@@ -532,6 +568,7 @@ impl<'a> Pager<'a> {
             previous: None,
             open_box: None,
             unread: unread::index(model),
+            close_pairs,
             shapes: None,
             budget: LAYOUT_BYTES,
         };

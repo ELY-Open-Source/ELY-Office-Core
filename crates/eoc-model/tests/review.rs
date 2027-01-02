@@ -126,6 +126,7 @@ fn input_rejects_invalid_ranges_metadata_and_relative_runs_without_installing_an
 fn loaded_move_endpoints_must_agree_across_paragraphs_and_complete_only_once() -> Result<()> {
     let key = RevisionId::new()?;
     let target = mark(key, 0..1, RevisionKind::MoveTo);
+    // Text that arrived can be edited, so it may be another one than the text that left.
     for (value, endpoint, extra) in [
         ("B", target.clone(), false),
         (
@@ -163,7 +164,7 @@ fn loaded_move_endpoints_must_agree_across_paragraphs_and_complete_only_once() -
             )],
         )?;
         assert_eq!(model.validate_revisions(), Err(ModelError::InvalidLocation));
-        let valid = value == "A" && endpoint == target && !extra;
+        let valid = endpoint == target && !extra;
         model.record_revisions(destination, vec![endpoint])?;
         if extra {
             let duplicate = paragraph(&mut model, value)?;
@@ -472,8 +473,7 @@ fn ordinary_edits_divide_marks_and_reject_structural_loss_and_broken_graphemes()
 }
 
 #[test]
-fn failed_bulk_rejection_keeps_both_paragraphs_and_comments_in_the_previous_snapshot() -> Result<()>
-{
+fn rejected_text_takes_its_comment_along_and_undo_brings_both_back() -> Result<()> {
     let mut model = Model::default();
     let a = paragraph(&mut model, "A")?;
     let b = paragraph(&mut model, "XB")?;
@@ -497,13 +497,11 @@ fn failed_bulk_rejection_keeps_both_paragraphs_and_comments_in_the_previous_snap
     )?;
     let doc = Document::new(model)?;
     let old = doc.snapshot()?;
-    assert_eq!(
-        doc.review(old.version(), None, ReviewDecision::Reject)
-            .err(),
-        Some(ModelError::CommentInUse(note))
-    );
-    let now = doc.snapshot()?;
-    assert_eq!(now.version(), old.version());
+    let rejected = doc.review(old.version(), None, ReviewDecision::Reject)?;
+    assert_eq!(text(&rejected, a)?, "");
+    assert_eq!(text(&rejected, b)?, "B");
+    assert_eq!(rejected.model().comments().count(), 0);
+    let now = doc.undo(rejected.version())?;
     assert_eq!(text(&now, a)?, "A");
     assert_eq!(now.model().revisions(a)?.len(), 1);
     assert_eq!(now.model().comment(note)?, old.model().comment(note)?);

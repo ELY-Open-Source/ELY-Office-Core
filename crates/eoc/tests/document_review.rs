@@ -5,7 +5,7 @@ use eoc::model::{
     RevisionKind,
 };
 use eoc::{Conformance, FileFormat, OdfVersion};
-use eoc_io::{Error, Package, Result};
+use eoc_io::{ConversionSubject, Error, Package, Result};
 
 const STRICT: FileFormat = FileFormat::Docx(Conformance::Strict);
 const TRANSITIONAL: FileFormat = FileFormat::Docx(Conformance::Transitional);
@@ -279,7 +279,7 @@ fn destination_before_source_keeps_movement_identity_private_to_each_open_docume
 }
 
 #[test]
-fn an_unsupported_review_export_keeps_the_original_decision_available() -> Result<()> {
+fn a_change_of_format_is_named_as_lost_and_stays_open_in_the_original() -> Result<()> {
     for format in [STRICT, TRANSITIONAL] {
         let (file, doc) = Package::create(format)?;
         let base = doc.snapshot()?;
@@ -299,7 +299,23 @@ fn an_unsupported_review_export_keeps_the_original_decision_available() -> Resul
             Some(TIME),
         )?;
         let plan = file.plan_conversion(&marked, EXTENDED)?;
-        assert_eq!(plan.encode_confirmed().err(), Some(Error::Unrepresentable));
+        let lost = plan.differences().iter().any(|change| {
+            change.subject
+                == ConversionSubject::Layout {
+                    object: Some(p),
+                    setting: "tracked-format",
+                }
+        });
+        assert!(lost);
+        assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+        let (_, copy) = Package::open(&plan.encode_confirmed()?)?;
+        let taken = copy.snapshot()?;
+        let only = taken.model().order()[0];
+        assert!(taken.model().revisions(only)?.is_empty());
+        assert_eq!(
+            taken.model().text_formats(only)?,
+            marked.model().text_formats(p)?
+        );
         assert_eq!(doc.snapshot()?.content_id(), marked.content_id());
         let unchanged = doc.review(marked.version(), None, Reject)?;
         assert_eq!(unchanged.model().text_formats(p)?, []);

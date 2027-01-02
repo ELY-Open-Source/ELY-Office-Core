@@ -213,6 +213,65 @@ const MERGES: [(&str, &str, &str, &str, &str); 21] = [
     ),
 ];
 
+/// A copied range, the selection and the cells that Excel 16.0.20625 fills, as rows and columns.
+const SIZES: [[(u32, u32); 3]; 22] = [
+    [(2, 3), (4, 1), (4, 3)],
+    [(2, 3), (4, 2), (2, 3)],
+    [(2, 3), (4, 3), (4, 3)],
+    [(2, 3), (4, 4), (2, 3)],
+    [(2, 3), (4, 5), (2, 3)],
+    [(2, 3), (3, 1), (2, 3)],
+    [(2, 3), (1, 6), (2, 6)],
+    [(2, 3), (1, 4), (2, 3)],
+    [(2, 3), (6, 6), (6, 6)],
+    [(2, 3), (3, 6), (2, 3)],
+    [(2, 3), (3, 3), (2, 3)],
+    [(1, 3), (4, 1), (4, 3)],
+    [(1, 3), (4, 2), (1, 3)],
+    [(3, 1), (1, 4), (3, 4)],
+    [(3, 1), (2, 4), (3, 1)],
+    [(3, 2), (2, 4), (3, 2)],
+    [(3, 2), (1, 4), (3, 4)],
+    [(3, 2), (4, 4), (3, 2)],
+    [(3, 2), (4, 1), (3, 2)],
+    [(2, 2), (3, 3), (2, 2)],
+    [(2, 2), (1, 3), (2, 2)],
+    [(2, 2), (4, 3), (2, 2)],
+];
+
+#[test]
+fn a_selection_takes_a_copied_range_as_often_as_in_excel() {
+    for [(rows, columns), selected, filled] in SIZES {
+        let (doc, ids) = sheets(&["Data"]);
+        let source = edit(&doc, |tx| {
+            set_value(tx, at(ids[0], "A1"), CellValue::Number(1.))
+        });
+        let range = |first, (row_count, column_count)| CellRange {
+            table: ids[0],
+            first_row: first,
+            first_column: first,
+            row_count,
+            column_count,
+        };
+        let copied = CopiedCells {
+            source: &source,
+            range: range(0, (rows, columns)),
+            address: None,
+            above: Arriving::default(),
+        };
+        let limits = PasteLimits {
+            cells: 100,
+            excel: false,
+        };
+        let pasted = paste_cells(&doc, source.version(), copied, range(9, selected), limits);
+        assert_eq!(
+            pasted.ok().unwrap().area,
+            range(9, filled),
+            "{rows}x{columns} on {selected:?}"
+        );
+    }
+}
+
 #[test]
 fn merged_targets_and_larger_selections_take_cells_as_in_excel() {
     let (from, ids) = sheets(&["Data", "Guarded"]);
@@ -265,7 +324,7 @@ fn merged_targets_and_larger_selections_take_cells_as_in_excel() {
         };
         let limits = PasteLimits {
             cells: 100,
-            links: false,
+            excel: false,
         };
         let case = format!("{copied} on {selected} over {merged}");
         let pasted = paste_cells(
@@ -284,7 +343,8 @@ fn merged_targets_and_larger_selections_take_cells_as_in_excel() {
             assert_eq!(to.snapshot().unwrap().version(), before.version());
             continue;
         }
-        let (next, filled) = pasted.unwrap();
+        let pasted = pasted.ok().unwrap();
+        let (next, filled) = (pasted.snapshot, pasted.area);
         let window = if selected.starts_with('F') {
             "F12:G13"
         } else {
@@ -298,14 +358,14 @@ fn merged_targets_and_larger_selections_take_cells_as_in_excel() {
 }
 
 /// A formula in F12 of the source, the cell of the paste, and what Excel writes there. The source
-/// workbook is the link 1, and sheet names are always quoted.
+/// workbook is the link 1.
 const FOREIGN: [(&str, &str, &str); 23] = [
     ("=A1*2", "F12", "=A1*2"),
     ("=A1*2", "E14", "=#REF!*2"),
     ("=$A$1*2", "E14", "=$A$1*2"),
     ("='Other Sheet'!B3", "F12", "='[1]Other Sheet'!B3"),
     ("='Other Sheet'!B3", "E14", "='[1]Other Sheet'!A5"),
-    ("=Data!A1", "F12", "='[1]Data'!A1"),
+    ("=Data!A1", "F12", "=[1]Data!A1"),
     (
         "=SUM(A1:B2)+'Other Sheet'!$B$3",
         "F12",
@@ -322,8 +382,8 @@ const FOREIGN: [(&str, &str, &str); 23] = [
     ("=SUM(A:A)", "F12", "=SUM(A:A)"),
     ("=SUM(A:A)", "E14", "=SUM(#REF!)"),
     ("=INDIRECT(\"A1\")", "E14", "=INDIRECT(\"A1\")"),
-    ("=SUM(Data!$A$1:$A$2)", "G12", "=SUM('[1]Data'!$A$1:$A$2)"),
-    ("=Data!1:1", "G12", "='[1]Data'!1:1"),
+    ("=SUM(Data!$A$1:$A$2)", "G12", "=SUM([1]Data!$A$1:$A$2)"),
+    ("=Data!1:1", "G12", "=[1]Data!1:1"),
     ("=Nm", "G12", "=Nm"),
     ("=Far", "G12", "=Far"),
     ("=Num", "G12", "=Num"),
@@ -372,10 +432,10 @@ fn foreign_formulas_keep_their_cells_and_link_to_other_sheets_as_in_excel() {
         };
         let limits = PasteLimits {
             cells: 1,
-            links: true,
+            excel: true,
         };
-        let (next, _) =
-            paste_cells(&to, before.version(), copied, area(sheet, place), limits).unwrap();
+        let pasted = paste_cells(&to, before.version(), copied, area(sheet, place), limits);
+        let next = pasted.ok().unwrap().snapshot;
         let model = next.model();
         let content = table(model, sheet).unwrap();
         let cell = at(sheet, place);
@@ -396,11 +456,11 @@ fn foreign_formulas_keep_their_cells_and_link_to_other_sheets_as_in_excel() {
         let mut names: Vec<_> = names.filter(|name| name != "Has =99").collect();
         names.sort();
         let wanted: &[&str] = match formula {
-            "=Nm" => &["Nm ='Sheet9'!$A$1"],
+            "=Nm" => &["Nm =Sheet9!$A$1"],
             "=Far" => &["Far ='[1]Other Sheet'!$B$3"],
             "=Num" => &["Num =5"],
-            "=Chain" => &["Chain =Nm+Num", "Nm ='Sheet9'!$A$1", "Num =5"],
-            "=Loc" => &["Sheet9!Loc ='Sheet9'!$A$2"],
+            "=Chain" => &["Chain =Nm+Num", "Nm =Sheet9!$A$1", "Num =5"],
+            "=Loc" => &["Sheet9!Loc =Sheet9!$A$2"],
             _ => &[],
         };
         assert_eq!(names, wanted, "{formula}");
@@ -455,12 +515,13 @@ fn a_link_keeps_the_cells_that_pasted_formulas_read() {
         };
         let limits = PasteLimits {
             cells: 9,
-            links: true,
+            excel: true,
         };
         let version = to.snapshot().unwrap().version();
         paste_cells(&to, version, copied, area(sheet, place), limits)
+            .ok()
             .unwrap()
-            .0
+            .snapshot
     };
     let next = paste(&source, area(data, "F21:F23"), "G21");
     let cells = next.model().linked_cells("1").unwrap();

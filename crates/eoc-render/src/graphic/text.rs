@@ -6,13 +6,15 @@ use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::memory::{Category, Charge, reserve};
 use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
 use eoc_text::{
-    Baseline, Caps, Fonts, LayoutError, LineBox, Paragraph, Shift, StyledRange, TextStyle,
+    Baseline, Caps, Fonts, Ink, LayoutError, LineBox, Paragraph, Shift, StyledRange, TextStyle,
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
+mod color;
 mod rules;
 mod slide;
+pub use color::{ColorGlyph, color_glyph};
 pub use rules::{LineRules, TextRule, text_rules};
 pub(super) use slide::paint as paint_slide;
 pub use slide::{PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text};
@@ -50,6 +52,9 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
         (false, true) => Caps::Small,
         (false, false) => Caps::Plain,
     };
+    if let Some(rtl) = format.rtl {
+        style.rtl = Some(rtl);
+    }
     if let Some(bold) = format.bold {
         style.style.weight = if bold { 700 } else { 400 };
         style.axes.retain(|axis| axis.tag != *b"wght");
@@ -76,6 +81,7 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
             tag: *b"kern",
             value: u32::from(enabled),
         });
+        style.pair_kerning = enabled;
     }
     style
 }
@@ -347,6 +353,30 @@ impl GlyphCanvas {
         )
     }
 
+    /// Draws lines that `text_rules` placed for a line of text, with the values that `line` takes.
+    pub fn rules(
+        &mut self,
+        rules: &[TextRule],
+        origin: DevicePoint,
+        scale: f64,
+        angle: i32,
+        base: [u8; 4],
+    ) -> Result<()> {
+        if !origin.x.is_finite() || !origin.y.is_finite() || !scale.is_finite() || scale <= 0. {
+            return Err(RenderError::InvalidGeometry);
+        }
+        let brush = LinePaint {
+            origin,
+            scale: (scale, scale),
+            rotation: Rotation::new(angle),
+            formats: &[],
+            base,
+            window: self.2,
+            rules: self.3,
+        };
+        draw_rules(&mut self.0, rules, &brush)
+    }
+
     pub fn premultiplied_rgba(&self) -> &[u8] {
         self.0.data()
     }
@@ -391,11 +421,42 @@ fn draw_line(
             .and_then(|range| range.format.color_rgb)
             .map_or(brush.base, |[r, g, b]| [r, g, b, 255]);
         let paint = color(rgba);
+        let colors = fonts.emoji_colors();
         let mut x = cluster.start as f64;
         let mut y = 0.;
         for glyph in &cluster.glyphs {
             let mut path = Outline::default();
-            if face.outline_glyph(GlyphId(glyph.id), &mut path).is_some() {
+            let id = GlyphId(glyph.id);
+            let em = (cluster.size_emu as f64 * sy.abs()) as f32;
+            let ink = [rgba[0], rgba[1], rgba[2]];
+            if let Some(picture) = color_glyph(&face, id, em, ink, colors) {
+                let dx = (x + glyph.x_offset as f64) * sx;
+                let dy = -(y + glyph.y_offset as f64) * sy;
+                let [left, top] = brush.window.map_or([0.; 2], |at| at.map(|v| v as f64));
+                // The picture counts in parts of the height of the type, which may be stretched.
+                let wide = cluster.x_size_emu as f64 * sx / f64::from(em);
+                let turn = [ux * wide, uy * wide, vx, vy].map(|n| n as f32);
+                let at = [
+                    brush.origin.x + ux * dx + vx * dy - left,
+                    brush.origin.y + uy * dx + vy * dy - top,
+                ]
+                .map(|n| n as f32);
+                let [a, c, b, d] = turn;
+                let place = Transform::from_row(a, c, b, d, at[0], at[1])
+                    .pre_translate(picture.left as f32, -picture.top as f32);
+                let smooth = PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                };
+                canvas.draw_pixmap(0, 0, picture.pixmap.as_ref(), &smooth, place, None);
+                x += glyph.x_advance as f64;
+                y += glyph.y_advance as f64;
+                continue;
+            }
+            let ink = cluster.synthesis.draw(&face, id, &mut path);
+            if ink != Ink::Blank
+                && let Some(outline) = path.0.finish()
+            {
                 let dx = (x + glyph.x_offset as f64) * sx;
                 let dy = -(y + glyph.y_offset as f64) * sy;
                 let turn = [
@@ -409,10 +470,6 @@ fn draw_line(
                     brush.origin.x + ux * dx + vx * dy,
                     brush.origin.y + uy * dx + vy * dy,
                 ];
-                let outline = path
-                    .0
-                    .finish()
-                    .ok_or(RenderError::UnsupportedGlyph(glyph.id))?;
                 if let Some(window) = brush.window {
                     whole_glyph(canvas, outline, turn, at, window, &paint)?;
                 } else {
@@ -420,13 +477,22 @@ fn draw_line(
                     let transform = Transform::from_row(a, c, b, d, x, y);
                     canvas.fill_path(&outline, &paint, FillRule::Winding, transform, None);
                 }
-            } else if colored(&face, GlyphId(glyph.id)) {
-                return Err(RenderError::UnsupportedGlyph(glyph.id));
             }
             x += glyph.x_advance as f64;
             y += glyph.y_advance as f64;
         }
     }
+    draw_rules(
+        canvas,
+        &text_rules(fonts, line, formats, brush.rules)?,
+        brush,
+    )
+}
+
+fn draw_rules(canvas: &mut Pixmap, rules: &[TextRule], brush: &LinePaint<'_>) -> Result<()> {
+    let (ux, uy) = brush.rotation.apply(1., 0., 0., 0.);
+    let (vx, vy) = brush.rotation.apply(0., 1., 0., 0.);
+    let (sx, sy) = brush.scale;
     let [left, top] = brush.window.map_or([0.; 2], |at| at.map(|v| v as f64));
     let transform = Transform::from_row(
         ux as f32,
@@ -436,7 +502,7 @@ fn draw_line(
         (brush.origin.x - left) as f32,
         (brush.origin.y - top) as f32,
     );
-    for rule in text_rules(fonts, line, formats, brush.rules)? {
+    for rule in rules {
         let mut path = PathBuilder::new();
         for (index, [x, y]) in rule.corners.iter().enumerate() {
             let (x, y) = ((x * sx) as f32, (-y * sy) as f32);
@@ -452,18 +518,6 @@ fn draw_line(
         canvas.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
     Ok(())
-}
-
-/// A glyph whose ink is a picture. A font with outlines may also hold black and white bitmaps of
-/// them for small sizes. There a glyph without an outline, such as the space, has no ink.
-fn colored(face: &Face<'_>, glyph: GlyphId) -> bool {
-    use ttf_parser::RasterImageFormat::{BitmapPremulBgra32, PNG};
-    face.glyph_svg_image(glyph).is_some()
-        || face
-            .glyph_raster_image(glyph, u16::MAX)
-            .is_some_and(|image| {
-                matches!(image.format, PNG | BitmapPremulBgra32) || face.tables().glyf.is_none()
-            })
 }
 
 /// Rasterises a glyph uncut at its place on the page and copies the part the canvas shows.

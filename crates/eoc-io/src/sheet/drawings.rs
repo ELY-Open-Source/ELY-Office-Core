@@ -9,6 +9,7 @@ use eoc_model::{
 use roxmltree::Node;
 
 use super::constraints::flag;
+use super::slicers::{self, Shown};
 use super::{COLUMNS, ROWS, child, number, root};
 use crate::opc::{Opc, picture};
 use crate::slides::design::colors::read_fonts;
@@ -20,9 +21,11 @@ mod insert;
 mod links;
 mod write;
 pub(crate) use carry::{Carried, carried, carry, verify};
-pub(super) use insert::insert;
+pub(super) use insert::{insert, split};
 pub(crate) use write::charts;
-pub(super) use write::write;
+pub(super) use write::{edit_as, exchanged, write};
+
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
 pub(crate) fn namespace(class: Conformance) -> &'static str {
     match class {
@@ -54,7 +57,7 @@ fn size(node: Node<'_, '_>) -> Result<[u64; 2]> {
     ])
 }
 
-fn point(node: Node<'_, '_>, ns: &str) -> Result<CellPoint> {
+pub(super) fn point(node: Node<'_, '_>, ns: &str) -> Result<CellPoint> {
     let text = |name| {
         get(node, ns, name)
             .and_then(|n| n.text())
@@ -566,7 +569,7 @@ fn chart_part(book: &Opc<'_>, path: &str, frame: Node<'_, '_>) -> Result<Option<
 }
 
 /// The drawing part of a worksheet.
-fn part(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Option<String>> {
+pub(super) fn part(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Option<String>> {
     child(sheet, "drawing")?
         .map(|link| {
             let id = link
@@ -577,7 +580,40 @@ fn part(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Option<String
         .transpose()
 }
 
+/// The frame of a slicer or timeline. Its fallback is a box that tells older programs about it.
+fn slicer_frame<'a, 'i>(anchor: Node<'a, 'i>, x: &str) -> Option<Node<'a, 'i>> {
+    let inner = |node: Node<'a, 'i>, ns: &str, name: &str| {
+        node.children().find(|n| n.has_tag_name((ns, name)))
+    };
+    let content = inner(anchor, MC, "AlternateContent")?;
+    let frame = inner(inner(content, MC, "Choice")?, x, "graphicFrame")?;
+    slicers::shown(frame).map(|_| frame)
+}
+
 type Placed<'a, 'i> = (Node<'a, 'i>, DrawingAnchor, Node<'a, 'i>);
+
+/// The corners of the boxes of notes by their numbers.
+pub(super) fn note_boxes(book: &Opc<'_>, part: &str) -> Result<BTreeMap<String, [CellPoint; 2]>> {
+    let doc = xml::parse(book.xml(part)?)?;
+    let x = namespace(book.class);
+    let mut found = BTreeMap::new();
+    for entry in doc.root_element().children().filter(|n| is_note_box(*n)) {
+        let named = |n: &Node<'_, '_>| n.has_tag_name((x, "cNvPr"));
+        let number = entry
+            .descendants()
+            .find(named)
+            .and_then(|n| n.attribute("id"));
+        let place = entry
+            .descendants()
+            .find(|n| n.has_tag_name((x, "twoCellAnchor")));
+        if let (Some(number), Some(place)) = (number, place)
+            && let Some(DrawingAnchor::Cells(corners)) = anchor(place, x)?
+        {
+            found.insert(number.to_owned(), corners);
+        }
+    }
+    Ok(found)
+}
 
 /// The box of a note, which a strict workbook of Excel repeats for readers without VML.
 fn is_note_box(node: Node<'_, '_>) -> bool {
@@ -605,12 +641,14 @@ fn placed<'a, 'i>(root: Node<'a, 'i>, x: &str) -> Result<Vec<Placed<'a, 'i>>> {
         if choice.is_some_and(is_note_box) {
             continue;
         }
-        let object = elements(node).find(|n| {
-            n.tag_name().namespace() == Some(x)
-                && !matches!(
-                    n.tag_name().name(),
-                    "from" | "to" | "pos" | "ext" | "clientData"
-                )
+        let object = slicer_frame(node, x).or_else(|| {
+            elements(node).find(|n| {
+                n.tag_name().namespace() == Some(x)
+                    && !matches!(
+                        n.tag_name().name(),
+                        "from" | "to" | "pos" | "ext" | "clientData"
+                    )
+            })
         });
         if let Some(anchor) = anchor(node, x)?
             && let Some(object) = object
@@ -817,6 +855,15 @@ pub(super) fn read(
         let named = !named.iter().any(|name| name.trim().is_empty());
         named.then(|| Arc::new(ChartTheme { theme, scripts }))
     });
+    let slicers = slicers::read(book, path, sheets)?;
+    let own_looks = if slicers.is_empty() {
+        BTreeMap::new()
+    } else {
+        let styles = book.styles()?;
+        let root = styles.as_ref().map(roxmltree::Document::root_element);
+        slicers::looks(root, &super::styles::Colors::read(book, root)?)?
+    };
+    let timelines = slicers::timelines(book, path, sheets)?;
     let names = book
         .xml(&part)?
         .contains(chart::CHARTEX)
@@ -859,11 +906,28 @@ pub(super) fn read(
             partial = missing;
             graphic
         } else if object.has_tag_name((x, "graphicFrame")) {
-            let framed = chart(book, &part, object, sheets, remaining)?;
-            partial = framed.partial;
-            references = framed.references;
-            untracked = framed.untracked;
-            framed.graphic
+            if let Some(shown) = slicers::shown(object) {
+                let found = match shown {
+                    Shown::Slicer(name) => slicers.get(name).map(|slicer| {
+                        let drawn = eoc_table::slicers::draws_style(&slicer.style)
+                            || own_looks.contains_key(&slicer.style);
+                        (SheetGraphic::Slicer(slicer.clone().into()), drawn)
+                    }),
+                    Shown::Timeline(name) => timelines.get(name).map(|timeline| {
+                        let drawn = eoc_table::timelines::draws_style(&timeline.style);
+                        (SheetGraphic::Timeline(timeline.clone().into()), drawn)
+                    }),
+                };
+                let (graphic, drawn) = found.unwrap_or((SheetGraphic::Unsupported, false));
+                partial = !drawn;
+                graphic
+            } else {
+                let framed = chart(book, &part, object, sheets, remaining)?;
+                partial = framed.partial;
+                references = framed.references;
+                untracked = framed.untracked;
+                framed.graphic
+            }
         } else {
             let mut reader = Reader {
                 book,
@@ -918,9 +982,10 @@ pub(super) fn read(
             name,
             alt_text,
             anchor,
-            theme: chart_theme
-                .clone()
-                .filter(|_| matches!(graphic, SheetGraphic::Chart(_) | SheetGraphic::Extended(_))),
+            theme: chart_theme.clone().filter(|_| {
+                matches!(graphic, SheetGraphic::Chart(_) | SheetGraphic::Extended(_))
+                    || graphic.cached().is_some()
+            }),
             references,
             untracked,
             follow,

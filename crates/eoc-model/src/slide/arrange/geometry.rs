@@ -130,6 +130,24 @@ impl SlideRect {
         result
     }
 
+    fn grown(self, by: f64) -> Result<Self> {
+        let [l, r] = self.edges(SlideAxis::Horizontal).map(|v| v as f64);
+        let [t, b] = self.edges(SlideAxis::Vertical).map(|v| v as f64);
+        Self::around(&[[l - by, t - by], [r + by, b + by]])
+    }
+
+    /// Adds the mirror picture of this area below the lower edge of `body`.
+    fn reflected(self, effect: Reflection, body: Self) -> Result<Self> {
+        let [l, r] = self.edges(SlideAxis::Horizontal).map(|v| v as f64);
+        let [t, b] = self.edges(SlideAxis::Vertical).map(|v| v as f64);
+        let low = body.edges(SlideAxis::Vertical)[1] as f64;
+        let start = low + effect.distance_emu as f64;
+        let [near, far] =
+            [b, t].map(|y| (low + start - y).clamp(start, start + body.height_emu as f64));
+        let picture = Self::around(&[[l, near], [r, far]])?;
+        Ok(self.union(picture.grown(effect.blur_emu as f64)?))
+    }
+
     pub(super) fn around(points: &[Point]) -> Result<Self> {
         let extent = |axis: usize| -> Result<(i64, u64)> {
             let (mut min, mut max) = (LIMIT, -LIMIT);
@@ -211,15 +229,38 @@ impl Frame {
         })
     }
 
+    // PowerPoint 16.0.20625, measured at 24 angles and in nested groups: nothing is ever skewed. A
+    // member takes the two factors of its group along its own axes, or along swapped ones when it is
+    // turned by 45 to under 135 or 225 to under 315 degrees.
     fn inside(self, space: SlideRect, outer: Self) -> Self {
         let center = space.center();
         let x = outer.x.map(|v| v / space.width_emu as f64);
         let y = outer.y.map(|v| v / space.height_emu as f64);
         let offset = [self.center[0] - center[0], self.center[1] - center[1]];
+        let angle = self.x[1].atan2(self.x[0]).to_degrees() * 60_000.;
+        let angle = (angle.round() as i64).rem_euclid(180 * 60_000);
+        let mut factors = [x, y].map(|v| v[0].hypot(v[1]));
+        let directions = [x, y].map(|v| {
+            let length = v[0].hypot(v[1]);
+            v.map(|part| part / length)
+        });
+        if (45 * 60_000..135 * 60_000).contains(&angle) {
+            factors.swap(0, 1);
+        }
+        let axis = |own: Point, factor: f64| {
+            apply([0., 0.], directions[0], directions[1], own).map(|v| v * factor)
+        };
+        // Equal factors need no second rounding.
+        let even = (factors[0] - factors[1]).abs() <= 1e-12 * factors[0].max(factors[1]);
+        let [along, across] = if even {
+            [self.x, self.y].map(|own| apply([0., 0.], x, y, own))
+        } else {
+            [axis(self.x, factors[0]), axis(self.y, factors[1])]
+        };
         Self {
             center: apply(outer.center, x, y, offset),
-            x: apply([0., 0.], x, y, self.x),
-            y: apply([0., 0.], x, y, self.y),
+            x: along,
+            y: across,
         }
     }
 
@@ -331,7 +372,7 @@ impl Model {
     }
 
     pub(super) fn world_frame(&self, id: ObjectId) -> Result<(Frame, bool, [bool; 2])> {
-        let mut frame = self.local_frame(id)?;
+        let mut owners = Vec::new();
         let mut current = id;
         let mut visible = true;
         let mut flips = [false; 2];
@@ -347,8 +388,15 @@ impl Model {
             let Some(owner) = self.group_parent(current)? else {
                 break;
             };
-            frame = frame.inside(self.group_space(owner)?, self.local_frame(owner)?);
+            owners.push(owner);
             current = owner;
+        }
+        // The factors of an inner group are those it has on the slide.
+        let mut frame = self.local_frame(current)?;
+        while let Some(owner) = owners.pop() {
+            let member = owners.last().copied().unwrap_or(id);
+            let space = self.group_space(owner)?;
+            frame = self.local_frame(member)?.inside(space, frame);
         }
         Ok((frame, visible, flips))
     }
@@ -376,24 +424,48 @@ impl Model {
             _ => None,
         };
         let style = self.drawing_style(id)?;
+        let effects = style
+            .filter(|_| visible)
+            .map_or(Effects::default(), |s| s.effects);
+        let glow = (effects.glow).map_or(0., |glow| glow.radius_emu as f64);
         let shadow_bounds = style
             .and_then(|s| s.shadow)
             .filter(|s| visible && s.rgba[3] > 0)
             .map(|s| {
+                let turn = outline::SlideTransform::new(frame, rect);
+                let zoom = turn.zoom();
                 let [l, t, r, b] =
-                    outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect);
-                let [x, y] = s.offset_emu.map(|v| v as f64);
-                let blur = s.blur_emu as f64;
-                frame.cover(
-                    rect,
-                    [l + x - blur, t + y - blur, r + x + blur, b + y + blur],
-                )
+                    outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect, zoom);
+                let [wide, high] = zoom.map(|zoom| glow / zoom);
+                let [l, t, r, b] = [l - wide, t - high, r + wide, b + high];
+                let corners = [[l, t], [r, t], [r, b], [l, b]];
+                let [xx, xy, yx, yy, x, y] = s
+                    .place(&corners, turn.axes())
+                    .ok_or(ModelError::InvalidLocation)?;
+                let cast = corners.map(|[u, v]| [xx * u + xy * v + x, yx * u + yy * v + y]);
+                let reach = |axis: usize| {
+                    let (low, high) = cast.iter().fold((f64::MAX, f64::MIN), |(low, high), at| {
+                        (low.min(at[axis]), high.max(at[axis]))
+                    });
+                    let blur = s.blur_emu as f64 / zoom[axis];
+                    [low - blur, high + blur]
+                };
+                let [[l, r], [t, b]] = [reach(0), reach(1)];
+                frame.cover(rect, [l, t, r, b])
             })
             .transpose()?;
-        let visible_bounds = self
-            .ink_bounds(id)?
-            .map(|ink| shadow_bounds.map_or(ink, |shadow| shadow.union(ink)));
         let corners_emu = frame.corners();
+        let bounds = SlideRect::around(&corners_emu)?;
+        let visible_bounds = (self.ink_bounds(id)?)
+            .map(|ink| {
+                let ink = ink.grown(glow)?;
+                let ink = shadow_bounds.map_or(ink, |shadow| shadow.union(ink));
+                match effects.reflection {
+                    Some(reflection) => ink.reflected(reflection, bounds),
+                    None => Ok(ink),
+                }
+            })
+            .transpose()?;
         Ok(SlideGeometry {
             corners_emu,
             text_corners_emu: matches!(shape, Some(Shape::TextBox(_)))
@@ -402,7 +474,7 @@ impl Model {
                 Some(Shape::Picture(picture)) => Some(frame.uncropped(picture.crop)),
                 _ => None,
             },
-            bounds: SlideRect::around(&corners_emu)?,
+            bounds,
             visible_bounds,
             shadow_bounds,
         })
@@ -491,6 +563,23 @@ impl Model {
         self.project_frame(id, frame, flips)
     }
 
+    /// A member as its group shows it, in a level space that begins at the corner of the group and
+    /// is as large as the group is on the slide.
+    pub fn member_drawing(&self, id: ObjectId) -> Result<(Drawing, DrawingStyle)> {
+        let owner = self.group_parent(id)?.ok_or(ModelError::InvalidLocation)?;
+        let (outer, ..) = self.world_frame(owner)?;
+        let [width, height] = [outer.x, outer.y].map(|v| v[0].hypot(v[1]));
+        let level = Frame {
+            center: [width / 2., height / 2.],
+            x: [width, 0.],
+            y: [0., height],
+        };
+        let frame = self
+            .local_frame(id)?
+            .inside(self.group_space(owner)?, level);
+        self.project_frame(id, frame, [false; 2])
+    }
+
     fn project_frame(
         &self,
         child: ObjectId,
@@ -501,7 +590,6 @@ impl Model {
         let mut style = self.drawing_style(child)?.cloned().unwrap_or_default();
         let width = frame.x[0].hypot(frame.x[1]);
         let height = frame.y[0].hypot(frame.y[1]);
-        // A single DrawingStyle cannot represent shear from anisotropic scaling after rotation.
         let dot = frame.x[0] * frame.y[0] + frame.x[1] * frame.y[1];
         if dot.abs() > width * height * 1e-12 || width.round() < 1. || height.round() < 1. {
             return Err(ModelError::InvalidLocation);
@@ -520,7 +608,13 @@ impl Model {
         drawing.left_emu = emu(frame.center[0] - drawing.width_emu as f64 * 0.5)?;
         drawing.top_emu = emu(frame.center[1] - drawing.height_emu as f64 * 0.5)?;
         SlideRect::from(&drawing).validate()?;
-        scale_local(&mut drawing, &mut style, old, true)?;
+        // A group leaves the width of lines and the place of shadows as they are.
+        scale_local(&mut drawing, &mut style, old, false)?;
+        let size = [
+            drawing.width_emu as f64 / old.width_emu as f64,
+            drawing.height_emu as f64 / old.height_emu as f64,
+        ];
+        scale_fill(&mut style, size)?;
         Ok((drawing, style))
     }
 }
@@ -544,7 +638,7 @@ pub(in crate::slide) fn scale_local_by(
     sy: f64,
     effects: bool,
 ) -> Result<()> {
-    use crate::{Fill, Segment, VectorPath};
+    use crate::{Segment, VectorPath};
 
     if sx == 1. && sy == 1. {
         return Ok(());
@@ -596,15 +690,35 @@ pub(in crate::slide) fn scale_local_by(
         point(&mut shadow.offset_emu)?;
         shadow.blur_emu = scale(shadow.blur_emu)?;
     }
+    let effects = &mut style.effects;
+    effects.soft_edge_emu = scale(effects.soft_edge_emu)?;
+    if let Some(glow) = &mut effects.glow {
+        glow.radius_emu = scale(glow.radius_emu)?;
+    }
+    if let Some(inner) = &mut effects.inner_shadow {
+        point(&mut inner.offset_emu)?;
+        inner.blur_emu = scale(inner.blur_emu)?;
+    }
+    if let Some(reflection) = &mut effects.reflection {
+        reflection.distance_emu = scale(reflection.distance_emu)?;
+        reflection.blur_emu = scale(reflection.blur_emu)?;
+    }
     if let Some(stroke) = &mut style.stroke {
         stroke.width_emu = scale(stroke.width_emu)?;
     }
+    scale_fill(style, [sx, sy])
+}
+
+fn scale_fill(style: &mut DrawingStyle, [sx, sy]: [f64; 2]) -> Result<()> {
+    use crate::Fill;
+
     match &mut style.fill {
         Some(Fill::Radial {
             center, radius_emu, ..
         }) => {
-            point(center)?;
-            *radius_emu = scale(*radius_emu)?;
+            *center = [emu(center[0] as f64 * sx)?, emu(center[1] as f64 * sy)?];
+            // A circle stays one. Its size under unequal factors was not measured.
+            *radius_emu = (emu(*radius_emu as f64 * (sx * sy).sqrt())? as u64).max(1);
         }
         Some(Fill::Linear { angle, .. }) if sx != sy => {
             let (y, x) = turn(*angle);

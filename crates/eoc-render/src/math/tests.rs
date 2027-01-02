@@ -344,3 +344,127 @@ fn invalid_tree_bad_style_and_large_allocations_are_rejected() {
     );
     assert_eq!(ink(&f.paint(128, 128, [0; 4]).unwrap(), 0, 128, 0, 128), 0);
 }
+
+#[test]
+fn signs_have_the_room_that_word_gives_them() {
+    use super::letters::{Class, shown, space, tokens};
+    let em = 1800;
+    let line = |value: &str, level| {
+        let mut last = Class::Start;
+        let mut out = String::new();
+        for (index, token) in tokens(value, last).into_iter().enumerate() {
+            if index > 0 {
+                out.push_str(&format!("[{}]", space(last, token.class, em, level) / 100));
+            }
+            last = token.class;
+            out.push_str(&value[token.bytes]);
+        }
+        out
+    };
+    for (value, expected) in [
+        ("a+b-c", "a[4]+[4]b[4]-[4]c"),
+        ("a=b", "a[5]=[5]b"),
+        ("-a=-b", "-[0]a[5]=[5]-[0]b"),
+        ("(-a)+b", "([0]-[0]a[0])[4]+[4]b"),
+        ("x,y;z", "x[0],[3]y[0];[3]z"),
+        ("h/i", "h[0]/[0]i"),
+        ("12a3.5b", "12[0]a[0]3.5[0]b"),
+    ] {
+        assert_eq!(line(value, 0), expected);
+    }
+    assert_eq!(line("b+c=d", 1), "b[0]+[0]c[0]=[0]d");
+    use eoc_model::MathStyle::{Bold, BoldItalic, Upright};
+    for (style, expected) in [
+        (None, "\u{1d44e}\u{210e}\u{1d434}\u{1d6fc}1\u{2212}\u{2217}"),
+        (Some(Upright), "ahA\u{3b1}1\u{2212}\u{2217}"),
+        (
+            Some(Bold),
+            "\u{1d41a}\u{1d421}\u{1d400}\u{1d6c2}\u{1d7cf}\u{2212}\u{2217}",
+        ),
+        (
+            Some(BoldItalic),
+            "\u{1d482}\u{1d489}\u{1d468}\u{1d736}\u{1d7cf}\u{2212}\u{2217}",
+        ),
+    ] {
+        assert_eq!(shown("ahA\u{3b1}1-*", style), expected);
+    }
+}
+
+#[test]
+fn a_fraction_is_a_block_with_room_to_its_neighbours() {
+    use super::letters::{Class, ends, space};
+    let (em, text) = (1800, atom("a"));
+    let between = |left: &Equation, right: &Equation, level| {
+        let end = ends(left, Class::Start).1;
+        space(end, ends(right, end).0, em, level)
+    };
+    let bracket = |body: Equation| Equation::Delimiter {
+        open: "(".into(),
+        close: ")".into(),
+        body: body.into(),
+    };
+    assert_eq!(between(&text, &text, 0), 0);
+    assert_eq!(between(&fraction(), &fraction(), 0), 300);
+    assert_eq!(between(&text, &fraction(), 0), 300);
+    assert_eq!(between(&bracket(fraction()), &text, 0), 300);
+    assert_eq!(between(&bracket(atom("x")), &text, 0), 0);
+    assert_eq!(between(&fraction(), &atom("+"), 0), 400);
+    assert_eq!(between(&fraction(), &fraction(), 1), 0);
+}
+
+#[test]
+fn a_script_stands_at_one_height_on_every_letter_but_follows_a_tall_base() {
+    let power = |base: Equation| Equation::Power {
+        base: base.into(),
+        exponent: atom("2").into(),
+    };
+    let rise = |base: Equation| {
+        let eq = power(base);
+        let found = formula(&eq);
+        found.baseline_emu() - found.bounds(&[1]).unwrap().baseline_emu
+    };
+    let low = rise(atom("x"));
+    assert!(low > 0);
+    assert_eq!(rise(atom("b")), low);
+    assert!(rise(fraction()) > low);
+}
+
+#[test]
+fn parts_keep_the_sizes_that_they_state_and_the_first_one_sets_the_room_around_signs() {
+    let points = |n: u32| std::num::NonZeroU32::new(n * 100);
+    let style = TextStyle {
+        size_emu: 12 * EMU_PER_PT,
+        ..TextStyle::default()
+    };
+    let set = |eq: &Equation, sizes: &EquationSizes| {
+        sized(eq, sizes, &mut fonts(), &style, true).unwrap()
+    };
+    let large = TextStyle {
+        size_emu: 20 * EMU_PER_PT,
+        ..style.clone()
+    };
+    let whole = |eq: &Equation| display(eq, &mut fonts(), &large).unwrap();
+    let eq = fraction();
+    // One size for all is the same as an equation in that size.
+    let all = set(&eq, &[points(20); 3]);
+    assert!(all.root == whole(&eq).root);
+    // Only the letters grow, or only the bar and its distances.
+    let runs = set(&eq, &[None, points(20), points(20)]);
+    assert_eq!(runs.width_emu(), all.width_emu());
+    assert!(runs.height_emu() < all.height_emu());
+    let bar = set(&eq, &[points(20), None, None]);
+    assert!(bar.width_emu() < all.width_emu());
+    assert!(bar.height_emu() > display(&eq, &mut fonts(), &style).unwrap().height_emu());
+
+    let row = Equation::Row(vec![atom("W"), atom("+W")]);
+    let first = set(&row, &[None, points(20), None]);
+    let last = set(&row, &[None, None, points(20)]);
+    let gaps =
+        |f: &MathLayout| f.bounds(&[1]).unwrap().left_emu - f.bounds(&[0]).unwrap().width_emu;
+    assert_eq!(gaps(&first), gaps(&whole(&row)));
+    assert_eq!(
+        gaps(&last),
+        gaps(&display(&row, &mut fonts(), &style).unwrap())
+    );
+    assert!(gaps(&first) > gaps(&last));
+}

@@ -8,6 +8,7 @@ use crate::{
 };
 use eoc_model::{ChartShape, DataLabels, LegendPosition, MarkerSymbol, SeriesData};
 use eoc_text::{ChartWord, FontIssue, LineBox, Paragraph};
+use std::borrow::Cow;
 use std::mem::{size_of, size_of_val};
 use tiny_skia::{Pixmap, Transform};
 
@@ -81,9 +82,18 @@ pub(super) struct Parts<'a> {
     pub percent: Option<String>,
 }
 
+/// Excel 16.0.20625 shows whole percent when no format is stated.
 pub(super) fn percent(fraction: f64) -> String {
-    let text = format!("{:.2}", fraction * 100.);
-    format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
+    format!("{}%", (fraction * 100.).round())
+}
+
+/// Excel calls a point without a name by its number.
+pub(super) fn name_or_number(name: &str, index: usize) -> Cow<'_, str> {
+    if name.is_empty() {
+        (index + 1).to_string().into()
+    } else {
+        name.into()
+    }
 }
 
 pub(super) fn data_text(options: DataLabels, from: Parts<'_>, separator: &str) -> String {
@@ -103,10 +113,10 @@ pub(super) fn data_text(options: DataLabels, from: Parts<'_>, separator: &str) -
     parts.join(separator)
 }
 
-struct Entry {
-    hit: ChartHit,
-    name: String,
-    trend: bool,
+pub(super) struct Entry {
+    pub hit: ChartHit,
+    pub name: String,
+    pub trend: bool,
 }
 
 impl Builder<'_> {
@@ -152,7 +162,13 @@ impl Builder<'_> {
                 &mut self.remaining,
             )?;
             let line_height = (line.ascent + line.descent) as f64;
-            let step = (line_height + size * 0.12).max(size);
+            let step = if matches!(kind, LabelKind::Data(_)) {
+                // As in a paragraph, and as the lines are measured.
+                let metrics = &shaped_line.metrics;
+                (metrics.ascent + metrics.descent + metrics.line_gap) as f64
+            } else {
+                (line_height + size * 0.12).max(size)
+            };
             let baseline = height + line.ascent as f64 + (step - line_height) * 0.5;
             width = (line.width as f64).max(width);
             height += step;
@@ -296,7 +312,7 @@ impl Builder<'_> {
         Ok(line * text.lines().count().max(1) as f64 + 3. * self.pt())
     }
 
-    fn entries(&self, round: bool) -> Vec<Entry> {
+    fn entries(&self, round: bool, column: bool) -> Vec<Entry> {
         let chart = self.chart;
         let single = chart.series.len() == 1 && chart.look.vary_colors == Some(true);
         let mut entries: Vec<Entry> = if round || single {
@@ -334,6 +350,13 @@ impl Builder<'_> {
             index += 1;
             !chart.look.legend.hidden.contains(&(index - 1))
         });
+        let order = self.listed(column);
+        // Points keep their order, and trend lines follow all series.
+        entries.sort_by_key(|entry| match (entry.trend, entry.hit.point) {
+            (false, None) => order.iter().position(|&i| i == entry.hit.series),
+            (false, Some(_)) => None,
+            (true, _) => Some(usize::MAX),
+        });
         entries
     }
 
@@ -345,7 +368,11 @@ impl Builder<'_> {
             return Ok(());
         };
         let look = &chart.look.legend;
-        let entries = self.entries(round);
+        let vertical = matches!(
+            position,
+            LegendPosition::Left | LegendPosition::Right | LegendPosition::TopRight
+        );
+        let entries = self.entries(round, vertical);
         let count = entries.len();
         if count == 0 {
             return Ok(());
@@ -353,10 +380,6 @@ impl Builder<'_> {
         let mut font = self.font(&look.text, em * 0.85);
         font.angle = None;
         let pt = self.pt();
-        let vertical = matches!(
-            position,
-            LegendPosition::Left | LegendPosition::Right | LegendPosition::TopRight
-        );
         // Sizes in Excel and PowerPoint 16.0.20625. A line is longer than the mark of a fill.
         let lines = |kind| matches!(kind, ChartKind::Line | ChartKind::Scatter);
         let long = chart.series.iter().any(|series| lines(series.kind));
@@ -457,7 +480,7 @@ impl Builder<'_> {
     }
 
     /// The sample of a series next to its name.
-    fn key(&mut self, entry: &Entry, area: Rect) -> Result<()> {
+    pub(super) fn key(&mut self, entry: &Entry, area: Rect) -> Result<()> {
         let source = &self.chart.series[entry.hit.series];
         let look = &source.look;
         let hit = Some(entry.hit);

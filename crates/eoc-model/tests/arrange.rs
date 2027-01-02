@@ -2,7 +2,7 @@ use eoc_model::{
     AlignTo, Crop, DiagnosticKind, Document, Drawing, DrawingStyle, LayerOrder, Location,
     MatchSize, Model, ModelError, Object, ObjectId, Picture, PictureData, Shadow, Shape,
     SlideAlign, SlideAxis, SlideGuide, SlideId, SlideObjectSettings, SlideRect, SlideSize,
-    SlideSnap,
+    SlideSnap, Stroke,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -275,6 +275,7 @@ fn nested_child_spaces_rotate_and_reflect_real_corners_and_the_shadow() -> Resul
                 offset_emu: [3, 4],
                 blur_emu: 1,
                 rgba: [0, 0, 0, 255],
+                ..Shadow::default()
             }),
             ..Default::default()
         },
@@ -317,13 +318,15 @@ fn nested_child_spaces_rotate_and_reflect_real_corners_and_the_shadow() -> Resul
     );
     assert_eq!(original.local_fraction([150., 0.])?, [0.75, 0.25]);
     assert_eq!(original.bounds, rect(120, -60, 40, 80));
-    assert_eq!(original.shadow_bounds, Some(rect(100, -52, 48, 88)));
-    assert_eq!(original.visible_bounds, Some(rect(100, -60, 60, 96)));
+    // The member is turned, so 3 to its right are 3 downwards here, and 4 below it are 4 to the left.
+    assert_eq!(original.shadow_bounds, Some(rect(115, -58, 42, 82)));
+    assert_eq!(original.visible_bounds, Some(rect(115, -60, 45, 84)));
     let projected = model.project_drawing(a)?;
     assert_eq!(SlideRect::from(&projected.0), rect(100, -40, 80, 40));
     assert!(projected.1.flip_x && projected.1.flip_y);
     let shadow = projected.1.shadow.unwrap();
-    assert_eq!((shadow.offset_emu, shadow.blur_emu), ([12, 16], 4));
+    // PowerPoint keeps the place of a shadow when a group is stretched.
+    assert_eq!((shadow.offset_emu, shadow.blur_emu), ([3, 4], 1));
     let selection = model.select_objects(slide, &[outer])?;
     let doc = Document::new(model)?;
     let released = doc.edit(doc.snapshot()?.version(), |tx| {
@@ -340,7 +343,8 @@ fn nested_child_spaces_rotate_and_reflect_real_corners_and_the_shadow() -> Resul
 }
 
 #[test]
-fn a_sheared_child_cannot_be_flattened_and_does_not_partially_remove_another_group() -> Result<()> {
+fn a_child_without_a_size_cannot_be_flattened_and_does_not_partially_remove_another_group()
+-> Result<()> {
     let (mut model, slide, [a, b, c]) = page()?;
     let plain = model.insert(shape(rect(0, 0, 90, 100), Shape::Group(vec![a, b])))?;
     model.set_drawing_style(
@@ -350,15 +354,15 @@ fn a_sheared_child_cannot_be_flattened_and_does_not_partially_remove_another_gro
             ..Default::default()
         },
     )?;
-    let shear = model.insert(shape(rect(0, 0, 200, 100), Shape::Group(vec![c])))?;
+    let tiny = model.insert(shape(rect(0, 0, 200, 1), Shape::Group(vec![c])))?;
     model.set_slide_object_settings(
-        shear,
+        tiny,
         SlideObjectSettings {
             child_space: Some(rect(140, 130, 100, 100)),
             ..Default::default()
         },
     )?;
-    let selected = model.select_objects(slide, &[plain, shear])?;
+    let selected = model.select_objects(slide, &[plain, tiny])?;
     assert_eq!(model.project_drawing(c), Err(ModelError::InvalidLocation));
     let doc = Document::new(model)?;
     let before = doc.snapshot()?;
@@ -370,6 +374,138 @@ fn a_sheared_child_cannot_be_flattened_and_does_not_partially_remove_another_gro
     })?;
     assert_eq!(same.content_id(), before.content_id());
     assert!(same.changes().is_empty());
+    Ok(())
+}
+
+/// Centre, sides and angle that PowerPoint 16.0.20625 printed for a member of 600,000 by 400,000 EMU
+/// in a group stretched by 1.5 along its width, in points. No case is skewed.
+#[test]
+fn members_of_a_stretched_group_lie_where_powerpoint_places_them() -> Result<()> {
+    // Turn of the member, turn of the group, then the sides and the angle on the slide.
+    for (own, outer, sides, angle) in [
+        (0, 0, [70.9, 31.5], 0),
+        (30, 0, [70.9, 31.5], 30),
+        (44, 0, [70.9, 31.5], 44),
+        (45, 0, [47.2, 47.2], 45),
+        (46, 0, [47.2, 47.2], 46),
+        (90, 0, [47.2, 47.2], 90),
+        (134, 0, [47.2, 47.2], 134),
+        (135, 0, [70.9, 31.5], 135),
+        (200, 0, [70.9, 31.5], 200),
+        (224, 0, [70.9, 31.5], 224),
+        (225, 0, [47.2, 47.2], 225),
+        (270, 0, [47.2, 47.2], 270),
+        (315, 0, [70.9, 31.5], 315),
+        (30, 20, [70.9, 31.5], 50),
+        (90, 20, [47.2, 47.2], 110),
+    ] {
+        let mut model = Model::default();
+        let slide = model.begin_slide()?;
+        let turned = |degrees: i32| DrawingStyle {
+            angle: degrees * 60_000,
+            stroke: Some(Stroke {
+                width_emu: 38_100,
+                rgba: [255, 0, 0, 255],
+            }),
+            ..Default::default()
+        };
+        let frame = rect(700_000, 400_000, 600_000, 400_000);
+        let member = model.insert(shape(frame, Shape::Rectangle))?;
+        model.set_drawing_style(member, turned(own))?;
+        let frame = rect(100_000, 100_000, 3_000_000, 1_200_000);
+        let group = model.insert(shape(frame, Shape::Group(vec![member])))?;
+        model.set_slide_object_settings(
+            group,
+            SlideObjectSettings {
+                child_space: Some(rect(0, 0, 2_000_000, 1_200_000)),
+                ..Default::default()
+            },
+        )?;
+        model.set_drawing_style(
+            group,
+            DrawingStyle {
+                angle: outer * 60_000,
+                ..Default::default()
+            },
+        )?;
+        let case = format!("{own} {outer}");
+        let (drawing, style) = model.project_drawing(member)?;
+        let points = |emu: f64| emu / eoc_model::EMU_PER_PT as f64;
+        let found = [drawing.width_emu, drawing.height_emu].map(|v| points(v as f64));
+        for (own, printed) in found.iter().zip(sides) {
+            assert!((own - printed).abs() < 0.1, "{case}: {own} {printed}");
+        }
+        assert_eq!(
+            style.angle.rem_euclid(360 * 60_000),
+            angle * 60_000,
+            "{case}"
+        );
+        assert_eq!(style.stroke.unwrap().width_emu, 38_100, "{case}");
+        let centre = [
+            points(drawing.left_emu as f64 + drawing.width_emu as f64 / 2.),
+            points(drawing.top_emu as f64 + drawing.height_emu as f64 / 2.),
+        ];
+        // The middle of the member is the middle of its group.
+        assert!((centre[0] - 126.).abs() < 0.1 && (centre[1] - 55.1).abs() < 0.1);
+        let all = model.select_objects(slide, &[group])?;
+        let doc = Document::new(model)?;
+        let split = doc.edit(doc.snapshot()?.version(), |tx| {
+            tx.split_groups(&all).map(drop)
+        })?;
+        let (after, _) = split.model().project_drawing(member)?;
+        assert_eq!(SlideRect::from(&after), SlideRect::from(&drawing), "{case}");
+    }
+    Ok(())
+}
+
+/// The same for a group in a stretched group, as PowerPoint 16.0.20625 printed it: the inner group
+/// takes the factors first, and its member those that the inner group then has.
+#[test]
+fn members_of_nested_groups_lie_where_powerpoint_places_them() -> Result<()> {
+    let turned = |degrees: i32| DrawingStyle {
+        angle: degrees * 60_000,
+        ..Default::default()
+    };
+    for (left, own, middle, centre, angle) in [
+        (100_000, 30, 30, [92.7, 421.5], 60),
+        (3_200_000, 90, 0, [340.5, 419.3], 90),
+    ] {
+        let mut model = Model::default();
+        model.begin_slide()?;
+        let frame = rect(300_000, 200_000, 500_000, 300_000);
+        let member = model.insert(shape(frame, Shape::Rectangle))?;
+        model.set_drawing_style(member, turned(own))?;
+        let frame = rect(200_000, 200_000, 1_000_000, 900_000);
+        let inner = model.insert(shape(frame, Shape::Group(vec![member])))?;
+        model.set_drawing_style(inner, turned(middle))?;
+        let frame = rect(left, 4_600_000, 3_000_000, 1_200_000);
+        let outer = model.insert(shape(frame, Shape::Group(vec![inner])))?;
+        for (id, space) in [
+            (inner, rect(0, 0, 1_000_000, 600_000)),
+            (outer, rect(0, 0, 2_000_000, 1_200_000)),
+        ] {
+            model.set_slide_object_settings(
+                id,
+                SlideObjectSettings {
+                    child_space: Some(space),
+                    ..Default::default()
+                },
+            )?;
+        }
+        let (drawing, style) = model.project_drawing(member)?;
+        let points = |emu: f64| emu / eoc_model::EMU_PER_PT as f64;
+        let size = [drawing.width_emu as f64, drawing.height_emu as f64];
+        let found = [
+            points(size[0]),
+            points(size[1]),
+            points(drawing.left_emu as f64 + size[0] / 2.),
+            points(drawing.top_emu as f64 + size[1] / 2.),
+        ];
+        for (own, printed) in found.iter().zip([59.1, 35.4, centre[0], centre[1]]) {
+            assert!((own - printed).abs() < 0.1, "{left}: {own} {printed}");
+        }
+        assert_eq!(style.angle, angle * 60_000);
+    }
     Ok(())
 }
 

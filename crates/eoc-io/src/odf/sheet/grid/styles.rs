@@ -4,6 +4,7 @@ use crate::odf::slides::{cm, scaled_emu};
 use crate::odf::text::FO;
 use crate::xml::escape;
 use eoc_model::CellLook;
+use eoc_table::grid::DEFAULT_ROW_HEIGHT;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 
@@ -46,7 +47,7 @@ pub(super) struct CellStyle {
     pub concealed: bool,
     pub wrap: bool,
     pub bold: bool,
-    pub direction: CellDirection,
+    pub direction: Option<CellDirection>,
     /// One-based record of the catalog, or zero for a plain cell.
     pub look: u32,
 }
@@ -307,6 +308,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
         Ok((size > 0).then_some(size as u64))
     }
 
+    pub(super) fn fitted(&self, style: &str) -> Result<bool> {
+        let (_, optimal) = dimensions(ROW);
+        let value = self.property(ROW, Some(style), STYLE, optimal)?;
+        Ok(value.is_some_and(|v| v.trim() == "true"))
+    }
+
     // ODF 1.4 Part 3 §20.253 hides the cached value only for hidden-and-protected.
     pub(in crate::odf::sheet) fn hidden(&self, name: Option<&str>) -> Result<bool> {
         match self
@@ -354,14 +361,15 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let unlocked = matches!(protect, Some("none" | "formula-hidden"));
         let concealed = protect.is_some_and(|value| value.contains("hidden"));
         let direction = if self.property(CELL, name, STYLE, "direction")? == Some("ttb") {
-            CellDirection::TopToBottom
+            Some(CellDirection::TopToBottom)
         } else {
+            let turned = look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?);
             match self.property(CELL, name, STYLE, "writing-mode")? {
-                Some("rl" | "rl-tb") => CellDirection::RightToLeft,
-                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => CellDirection::TopToBottom,
-                Some("sideways-lr") => CellDirection::BottomToTop,
-                _ => look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?)
-                    .unwrap_or_default(),
+                Some("rl" | "rl-tb") => Some(CellDirection::RightToLeft),
+                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => Some(CellDirection::TopToBottom),
+                Some("sideways-lr") => Some(CellDirection::BottomToTop),
+                Some("lr" | "lr-tb") => turned.or(Some(CellDirection::LeftToRight)),
+                _ => turned,
             }
         };
         let weight = self.lookup(CELL, name, |style| {
@@ -392,6 +400,15 @@ fn dimensions(family: &str) -> (&'static str, &'static str) {
     } else {
         ("column-width", "use-optimal-column-width")
     }
+}
+
+/// Excel hides a row whose style has no height, and fits an optimal one whatever height is written.
+fn unsized_row() -> [Change; 2] {
+    let (height, optimal) = dimensions(ROW);
+    [
+        (STYLE, height, Some(cm(DEFAULT_ROW_HEIGHT.into()))),
+        (STYLE, optimal, Some("true".into())),
+    ]
 }
 
 fn tag(family: &str) -> &'static str {
@@ -549,11 +566,17 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         family: &'static str,
         base: Option<&str>,
         size: Option<u64>,
-        default_run: bool,
+        fitted: bool,
+        standard: bool,
     ) -> Result<String> {
         let (key, optimal) = dimensions(family);
+        if family == ROW && size.is_none() {
+            return self.create(family, base, unsized_row().into(), true, None, None);
+        }
         let mut changes = vec![(STYLE, key, size.map(|v| cm(i128::from(v))))];
-        if self
+        if fitted {
+            changes.push((STYLE, optimal, Some("true".into())));
+        } else if self
             .catalog
             .property(family, base, STYLE, optimal)?
             .is_some()
@@ -568,6 +591,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         {
             return Err(Error::Unrepresentable);
         }
+        let default_run = standard && size.is_some();
         self.create(family, base, changes, default_run, None, None)
     }
 
@@ -589,8 +613,13 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         if reset_after {
             changes.push((FO, "break-after", Some("auto".to_owned())));
         }
+        let (height, _) = dimensions(ROW);
+        let bare = family == ROW && self.catalog.property(ROW, base, STYLE, height)?.is_none();
+        if bare {
+            changes.extend(unsized_row());
+        }
         let inherited = base.is_some_and(|name| name.starts_with(DEFAULT_RUN));
-        self.create(family, base, changes, inherited, None, None)
+        self.create(family, base, changes, bare || inherited, None, None)
     }
 
     pub(super) fn print_master(&mut self, base: Option<&str>, name: String) -> Result<String> {
@@ -653,11 +682,12 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 changes.push((STYLE, "direction", Some("ltr".into())));
             }
             let value = match new.direction {
-                CellDirection::LeftToRight => "lr-tb",
-                CellDirection::RightToLeft => "rl-tb",
-                CellDirection::TopToBottom => "tb-rl",
-                CellDirection::BottomToTop if self.catalog.modern => "sideways-lr",
-                CellDirection::BottomToTop => return Err(Error::Unrepresentable),
+                None => "page",
+                Some(CellDirection::LeftToRight) => "lr-tb",
+                Some(CellDirection::RightToLeft) => "rl-tb",
+                Some(CellDirection::TopToBottom) => "tb-rl",
+                Some(CellDirection::BottomToTop) if self.catalog.modern => "sideways-lr",
+                Some(CellDirection::BottomToTop) => return Err(Error::Unrepresentable),
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
             let angle = self.catalog.property(CELL, base, STYLE, "rotation-angle")?;

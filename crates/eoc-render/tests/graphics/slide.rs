@@ -92,8 +92,8 @@ fn numbering_does_not_shift_utf8_ranges_or_repeat_on_wrapped_lines() {
                 color_rgb: Some([0, 255, 0]),
                 ..Default::default()
             },
-            indent: 180,
-            first_line: -180,
+            indent: Some(180),
+            first_line: Some(-180),
         }]
         .into(),
         level: 0,
@@ -221,4 +221,89 @@ fn connector_uses_the_moved_group_world_edges_for_pixels_and_hits() -> Result<()
     let list = frame(&undone, viewport, &[layer(edge)]);
     assert_eq!(pixel(&full(&list), 20, 10), GREEN);
     Ok(())
+}
+
+/// A group that is stretched in one direction shows its members as they are after it is dissolved:
+/// not skewed, and with lines and shadows that keep their size. The PDF places them like this too.
+#[test]
+fn members_of_a_stretched_group_look_as_they_do_without_it() {
+    use eoc_model::{SlideObjectSettings, SlideRect};
+    for turn in [0, 90] {
+        let mut model = Model::default();
+        let page = model.begin_slide().unwrap();
+        let style = |angle: i32, color| DrawingStyle {
+            angle: angle * 60_000,
+            stroke: Some(Stroke {
+                width_emu: 3 * PX as u64,
+                rgba: RED,
+            }),
+            shadow: Some(Shadow {
+                offset_emu: xy(5, 5),
+                blur_emu: 0,
+                rgba: [0, 0, 0, 255],
+                ..Shadow::default()
+            }),
+            ..filled(Fill::Solid(color))
+        };
+        let members = [
+            insert(
+                &mut model,
+                Shape::Rectangle,
+                [10, 12, 20, 14],
+                style(30, BLUE),
+            ),
+            insert(
+                &mut model,
+                Shape::Ellipse,
+                [40, 10, 24, 14],
+                style(80, GREEN),
+            ),
+        ];
+        let group = insert(
+            &mut model,
+            Shape::Group(members.to_vec()),
+            [40, 70, 160, 40],
+            DrawingStyle {
+                angle: turn * 60_000,
+                ..DrawingStyle::default()
+            },
+        );
+        let space = SlideRect {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 80 * PX as u64,
+            height_emu: 40 * PX as u64,
+        };
+        let settings = SlideObjectSettings {
+            child_space: Some(space),
+            ..Default::default()
+        };
+        model.set_slide_object_settings(group, settings).unwrap();
+        let whole = model.select_objects(page, &[group]).unwrap();
+        let document = Document::new(model).unwrap();
+        let before = document.snapshot().unwrap();
+        let after = document
+            .edit(before.version(), |tx| tx.split_groups(&whole).map(drop))
+            .unwrap();
+        let viewport = Viewport::new(240, 180, 1., 1.).unwrap();
+        let show = |state: &Snapshot, draws: &[Draw]| full(&frame(state, viewport, draws));
+        // A member drawn on its own, as while it is animated.
+        for id in members {
+            let (own, free) = (show(&before, &[layer(id)]), show(&after, &[layer(id)]));
+            assert!(own.pixels() == free.pixels(), "{turn}");
+        }
+        let (own, free) = (
+            show(&before, &[layer(group)]),
+            show(&after, &members.map(layer)),
+        );
+        let pairs = own.pixels().chunks(4).zip(free.pixels().chunks(4));
+        let inked = pairs.clone().filter(|(_, b)| b[3] != 0).count();
+        // Edges may fall on other parts of a pixel, because a group is drawn as one picture.
+        let far = pairs.filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 96));
+        let far = far.count();
+        assert!(
+            inked > 1_500 && far * 50 < inked,
+            "{turn}: {far} of {inked}"
+        );
+    }
 }

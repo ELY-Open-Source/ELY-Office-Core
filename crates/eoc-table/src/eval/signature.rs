@@ -3,7 +3,7 @@ use super::lookup::places;
 use super::{
     Engine, Operand, Result, date, engineering,
     execute::{helpers, tables},
-    financial, information, mathematics, patterns, shapes, statistics, text,
+    financial, information, mathematics, patterns, shapes, statistics, text, web,
 };
 use crate::formula::Parameter;
 
@@ -14,6 +14,8 @@ pub(crate) struct Signature {
     most: usize,
     /// How many of the last parameters repeat.
     step: usize,
+    /// The last group may be incomplete. The function itself answers that.
+    partial: bool,
     lifted: u32,
     pub volatile: bool,
     pub array: bool,
@@ -31,6 +33,7 @@ impl Signature {
             required,
             most: parameters.len(),
             step: 0,
+            partial: false,
             lifted: 0,
             volatile: false,
             array: false,
@@ -41,6 +44,11 @@ impl Signature {
     pub const fn repeating(mut self, step: usize, most: usize) -> Self {
         self.step = step;
         self.most = most;
+        self
+    }
+
+    pub const fn partial(mut self) -> Self {
+        self.partial = true;
         self
     }
 
@@ -62,7 +70,7 @@ impl Signature {
 
     pub fn accepts(&self, count: usize) -> bool {
         (self.required..=self.most).contains(&count)
-            && (self.step == 0 || (count - self.required).is_multiple_of(self.step))
+            && (self.step == 0 || self.partial || (count - self.required).is_multiple_of(self.step))
     }
 
     pub fn lifts(&self, index: usize) -> bool {
@@ -95,7 +103,7 @@ impl Signature {
 type Evaluate = fn(&mut Engine<'_>, &str, Vec<Operand>, u64) -> Result<Operand>;
 
 /// Each table is sorted by name.
-const CATEGORIES: [(&[Signature], Evaluate); 12] = [
+const CATEGORIES: [(&[Signature], Evaluate); 13] = [
     (date::SIGNATURES, date::evaluate),
     (engineering::SIGNATURES, engineering::evaluate),
     (financial::SIGNATURES, financial::evaluate),
@@ -108,6 +116,7 @@ const CATEGORIES: [(&[Signature], Evaluate); 12] = [
     (statistics::SIGNATURES, statistics::evaluate),
     (tables::SIGNATURES, helpers::evaluate),
     (text::SIGNATURES, text::evaluate),
+    (web::SIGNATURES, web::evaluate),
 ];
 
 fn entry(name: &str) -> Option<(&'static Signature, Evaluate)> {

@@ -88,7 +88,7 @@ impl Painter<'_, '_> {
     // Shadings and patterns live in a form, which brings its own resources.
     fn form(&mut self, page: &mut Page, rect: &Rect, resources: &str, content: &str) -> Result<()> {
         let [l, t, r, b] = [rect.left, rect.top, rect.right, rect.bottom].map(points);
-        let id = self.out.stream(
+        let id = self.out.text(
             &format!(
                 " /Type /XObject /Subtype /Form /BBox [{l} {t} {r} {b}] /Resources << {resources} >>"
             ),
@@ -251,7 +251,7 @@ impl Painter<'_, '_> {
         content.push_str("f\n");
         let scale = points(unit.pixel);
         let [x, y] = unit.origin.map(points);
-        let id = self.out.stream(
+        let id = self.out.text(
             &format!(
                 " /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 4] /XStep 8 /YStep 4 /Resources << >> /Matrix [{scale} 0 0 {scale} {x} {y}]"
             ),

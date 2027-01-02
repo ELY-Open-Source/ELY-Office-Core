@@ -12,6 +12,8 @@ struct Discussion<'a> {
     paragraph: usize,
     start: usize,
     end: usize,
+    /// Its edges among removed text, and whether a removal holds its reference.
+    spot: Option<([usize; 2], bool)>,
     author: &'a str,
     created: i64,
     body: &'a str,
@@ -40,6 +42,7 @@ fn discussions(
             paragraph: *order.get(paragraph).ok_or(Error::Unrepresentable)?,
             start: bytes.start,
             end: bytes.end,
+            spot: model.comment_spot(id).map(|spot| (spot.hidden, spot.held)),
             author: &comment.author,
             created: comment.created_unix_ms,
             body: &comment.text,
@@ -75,6 +78,8 @@ struct Stretch {
     text: String,
     format: Format,
     inserted: Option<Who>,
+    /// The move whose text this was inserted into.
+    within: Option<Who>,
     removed: Option<Who>,
     changed: Option<(Who, Format)>,
 }
@@ -128,6 +133,7 @@ fn stretches(model: &Model, id: ObjectId) -> Result<(Vec<Stretch>, Pairs)> {
             let front = std::mem::replace(&mut part, rest);
             let mut next = Stretch {
                 inserted: who(&front.inserted),
+                within: who(&front.within),
                 removed: who(&front.removed),
                 changed: old.and_then(|(who, format)| Some((who?, format))),
                 text: front.text,

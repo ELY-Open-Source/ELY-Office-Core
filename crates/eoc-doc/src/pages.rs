@@ -68,6 +68,8 @@ pub struct PageContext<'a> {
 pub struct PageText {
     pub physical: u32,
     pub in_section: u32,
+    /// The number of the page before its format is applied.
+    pub ordinal: u32,
     pub displayed: String,
     pub header: String,
     pub footer: String,
@@ -131,7 +133,8 @@ fn resolve(
 ) -> Result<String, FieldError> {
     let (_, current) = sections.last().ok_or(ModelError::InvalidLocation)?;
     let first = page.in_section == 1 && current.different_first;
-    let even = page.physical.is_multiple_of(2) && current.different_even;
+    // Word and ODF go by the printed number, not by the sheet.
+    let even = ordinal.is_multiple_of(2) && current.different_even;
     let mut result = String::new();
     for &(owner, section) in sections.iter().rev() {
         let source = part(section);
@@ -310,6 +313,7 @@ pub(super) fn page_details(
     let mut page = PageText {
         physical,
         in_section: physical - physical_start + 1,
+        ordinal,
         displayed: number(section.number_format, ordinal)?,
         header: String::new(),
         footer: String::new(),

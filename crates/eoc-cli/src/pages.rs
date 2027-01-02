@@ -1,9 +1,9 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Write};
 
 use eoc::DocumentApp;
-use eoc::doc::PrintOptions;
+use eoc::doc::{CutBy, PrintOptions};
 use eoc::export::batch::{
     self, Cause, Content, Item, Notice, Outcome, Part, Receipt, Signal, Sink,
 };
@@ -298,7 +298,7 @@ impl Names {
         let places = Places::new(&self.snapshot);
         let index = bookmarks(self.snapshot.model())?;
         let mut metrics = "document";
-        let mut fonts: Vec<Value> = Vec::new();
+        let (mut fonts, mut seen) = (Vec::new(), HashSet::new());
         let (mut links, mut truncated, mut omitted) = (Vec::new(), Vec::new(), Vec::new());
         let (mut unfinished, mut overflowing) = (Vec::new(), Vec::new());
         let (mut uncalculated, mut clipped) = (Vec::new(), Vec::new());
@@ -331,6 +331,10 @@ impl Names {
                         "at": place,
                         "bytes": bytes(&text.bytes),
                         "cause": format!("{:?}", text.cause),
+                        "cut_by": match text.cut_by() {
+                            CutBy::Source => "source",
+                            CutBy::Layout => "eoc",
+                        },
                     }));
                     continue;
                 }
@@ -410,7 +414,7 @@ impl Names {
                     value
                 }
             };
-            if !fonts.contains(&font) {
+            if seen.insert(font.clone()) {
                 fonts.push(font);
             }
         }
@@ -625,7 +629,15 @@ pub fn pdf(
     settings: &Settings,
     cancel: &Cancel,
 ) -> Result<(Vec<u8>, Value)> {
-    let prepared = prepare(args, opened, settings, &[], batch::Target::Pdf, (), cancel)?;
+    let prepared = prepare(
+        args,
+        opened,
+        settings,
+        &[],
+        batch::Target::Pdf(Default::default()),
+        (),
+        cancel,
+    )?;
     single(prepared, cancel)
 }
 

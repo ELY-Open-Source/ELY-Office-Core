@@ -71,7 +71,8 @@ impl WordLists {
         }
         out.push_str("mso-level-text:\"");
         pattern(&rule.pattern, out);
-        let (indent, first) = (points(rule.indent.into()), points(rule.first_line.into()));
+        let [indent, first] =
+            [rule.indent, rule.first_line].map(|value| points(value.unwrap_or_default().into()));
         let _ = writeln!(out, "\";margin-left:{indent};text-indent:{first};}}");
     }
 

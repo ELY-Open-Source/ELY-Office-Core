@@ -204,6 +204,14 @@ fn invalid_metadata_and_read_only_input_never_publish_a_comment() -> Result<(), 
             ..valid.clone()
         },
         Comment {
+            author: String::new(),
+            ..valid.clone()
+        },
+        Comment {
+            text: String::new(),
+            ..valid.clone()
+        },
+        Comment {
             text: "\n\t".into(),
             ..valid.clone()
         },

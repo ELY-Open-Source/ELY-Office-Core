@@ -1,4 +1,4 @@
-use super::{Axis, PrintArea, PrintPage, Range, RenderError, SheetPrintSettings};
+use super::{Axis, Heads, PrintArea, PrintPage, Range, RenderError, SheetPrintSettings};
 use eoc_model::{PrintOrder, PrintScale};
 
 type Result<T> = std::result::Result<T, RenderError>;
@@ -10,11 +10,12 @@ struct Band {
     title: Option<Range<u32>>,
 }
 
+#[derive(Clone)]
 struct Tracks<'a> {
-    axis: &'a Axis,
+    axis: Axis,
     title: Option<Range<u32>>,
     breaks: &'a [u32],
-    /// Unscaled extent of the headings on every page.
+    /// Extent of the headings on every page, before the scale.
     head: u64,
     available: u64,
 }
@@ -40,7 +41,7 @@ impl Tracks<'_> {
                 if t.start >= area.end || t.end <= start {
                     Some(t.clone())
                 } else {
-                    visible(self.axis, &(t.start..start))
+                    visible(&self.axis, &(t.start..start))
                 }
             });
             let reserved = title
@@ -100,13 +101,29 @@ impl Tracks<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Layout<'a> {
+    heads: &'a dyn Fn(u16) -> Heads,
     rows: Tracks<'a>,
     columns: Tracks<'a>,
     areas: &'a [PrintArea],
+    /// Tracks take whole units of the printer at every scale.
+    exact: bool,
 }
 
 impl Layout<'_> {
+    fn at(&self, percent: u16) -> Self {
+        let mut next = self.clone();
+        let [width, height] = (self.heads)(percent).size;
+        (next.columns.head, next.rows.head) = (width, height);
+        if self.exact {
+            for tracks in [&mut next.rows, &mut next.columns] {
+                tracks.axis = tracks.axis.printed(percent);
+            }
+        }
+        next
+    }
+
     fn visible(&self, area: &PrintArea) -> bool {
         self.rows.axis.before(area.rows.start) != self.rows.axis.before(area.rows.end)
             && self.columns.axis.before(area.columns.start)
@@ -161,7 +178,7 @@ impl Layout<'_> {
         let mut high = 101;
         while low + 1 < high {
             let candidate = low + (high - low) / 2;
-            if self.fits(scale, candidate, &mut budget)? {
+            if self.at(candidate).fits(scale, candidate, &mut budget)? {
                 low = candidate;
             } else {
                 high = candidate;
@@ -173,38 +190,42 @@ impl Layout<'_> {
     }
 }
 
+/// The pages with their rows and columns, which fit the scale of the pages.
 pub(super) fn pages(
-    rows: &Axis,
-    columns: &Axis,
+    [rows, columns]: [&Axis; 2],
     settings: &SheetPrintSettings,
     areas: &[PrintArea],
-    heads: [u64; 2],
+    heads: &dyn Fn(u16) -> Heads,
     limit: usize,
-) -> Result<Vec<PrintPage>> {
+    exact: bool,
+) -> Result<(Vec<PrintPage>, [Axis; 2])> {
     let (width, height) = settings.page_size();
     let [top, right, bottom, left] = settings.margins;
     let manual = matches!(settings.scale, PrintScale::Percent(_));
     let layout = Layout {
+        heads,
         rows: Tracks {
-            axis: rows,
+            axis: rows.clone(),
             title: settings.repeat_rows.as_ref().and_then(|r| visible(rows, r)),
             breaks: if manual { &settings.row_breaks } else { &[] },
-            head: heads[1],
+            head: 0,
             available: height - top - bottom,
         },
         columns: Tracks {
-            axis: columns,
+            axis: columns.clone(),
             title: settings
                 .repeat_columns
                 .as_ref()
                 .and_then(|r| visible(columns, r)),
             breaks: if manual { &settings.column_breaks } else { &[] },
-            head: heads[0],
+            head: 0,
             available: width - left - right,
         },
         areas,
+        exact,
     };
     let percent = layout.percent(settings.scale)?;
+    let layout = layout.at(percent);
     let mut output = Vec::new();
     for (index, area) in areas.iter().enumerate() {
         if !layout.visible(area) {
@@ -236,5 +257,5 @@ pub(super) fn pages(
             });
         }
     }
-    Ok(output)
+    Ok((output, [layout.rows.axis, layout.columns.axis]))
 }

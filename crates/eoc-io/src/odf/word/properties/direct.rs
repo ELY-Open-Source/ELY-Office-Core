@@ -14,7 +14,7 @@ pub(in crate::odf::word) struct Direct<'a, 'i> {
     pub(in crate::odf::word) fonts: text::Fonts<'a, 'i>,
 }
 
-fn color(value: &str) -> Option<[u8; 3]> {
+pub(super) fn color(value: &str) -> Option<[u8; 3]> {
     let value = value.strip_prefix('#')?;
     if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -40,10 +40,12 @@ fn read_value(props: Node<'_, '_>, named_scripts: bool) -> Result<Local> {
         alt_language: second,
         ..Format::default()
     };
+    let lines = lines::read(props, &mut format);
     let mut removable = true;
     for attr in props.attributes() {
         let value = attr.value().trim_ascii();
         let known = match (attr.namespace(), attr.name()) {
+            (Some(FO | STYLE), name) if lines.contains(&name) => true,
             (Some(FO), "language" | "country" | "script") | (Some(STYLE), "rfc-language-tag") => {
                 true
             }
@@ -139,6 +141,11 @@ fn inherit(target: &mut Format, other: &Format, language: bool) {
     target.color_rgb = target.color_rgb.or(other.color_rgb);
     target.highlight_rgb = target.highlight_rgb.or(other.highlight_rgb);
     target.script = target.script.or(other.script);
+    target.underline = target.underline.or(other.underline);
+    target.underline_rgb = target.underline_rgb.or(other.underline_rgb);
+    target.strike = target.strike.or(other.strike);
+    target.caps = target.caps.or(other.caps);
+    target.small_caps = target.small_caps.or(other.small_caps);
     target.font_size_hundredths_pt = target
         .font_size_hundredths_pt
         .or(other.font_size_hundredths_pt);
@@ -160,6 +167,11 @@ fn drops(old: &Format, new: &Format) -> bool {
         || (old.color_rgb.is_some() && new.color_rgb.is_none())
         || (old.highlight_rgb.is_some() && new.highlight_rgb.is_none())
         || (old.script.is_some() && new.script.is_none())
+        || (old.underline.is_some() && new.underline.is_none())
+        || (old.underline_rgb.is_some() && new.underline_rgb.is_none())
+        || (old.strike.is_some() && new.strike.is_none())
+        || (old.caps.is_some() && new.caps.is_none())
+        || (old.small_caps.is_some() && new.small_caps.is_none())
 }
 
 // A cloned automatic style keeps its named parent and all unrelated properties.

@@ -256,6 +256,7 @@ impl<'m> Pager<'m> {
                     });
                 }
                 line.line.clusters = Shared::default();
+                line.rules = Arc::default();
                 line.line.bytes.end = line.line.bytes.start;
                 line.baseline = line.baseline.clamp(0, page.height);
             }

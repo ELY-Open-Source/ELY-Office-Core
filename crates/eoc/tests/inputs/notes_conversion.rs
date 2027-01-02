@@ -1,12 +1,14 @@
 use super::*;
-use eoc::model::{CalculatedValue, CellAddress, CellValue, Comment, CommentId, CommentTarget};
+use eoc::model::{
+    CalculatedValue, CellAddress, CellRange, CellValue, Comment, CommentId, CommentTarget,
+};
 use eoc::table::{
     calculation::{Calculator, Command},
     edit,
     eval::Context,
     workbook,
 };
-use eoc_io::{ConversionEffect, ConversionSubject};
+use eoc_io::{ConversionEffect, ConversionSubject, SheetRangeOptions};
 
 fn sheets() -> impl Iterator<Item = FileFormat> {
     formats().filter(|f| f.app() == Table)
@@ -146,30 +148,67 @@ fn every_sheet_profile_keeps_notes_on_reordered_sheets_even_at_identical_address
 }
 
 #[test]
-fn a_strict_copy_names_every_note_that_excel_does_not_show() -> Result<()> {
+fn a_strict_copy_names_every_shown_note_that_excel_hides() -> Result<()> {
     for format in sheets() {
         let bytes = source(format)?;
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
         let state = session.document(file)?.snapshot()?;
-        let [a, b] = [state.model().order()[0], state.model().order()[1]];
+        let a = state.model().order()[0];
         for target in sheets().filter(|&other| other != format) {
             let plan = session.plan_conversion(&state, target)?;
             let named = plan.differences().iter().filter_map(|diff| {
                 let ConversionSubject::Note(cell) = diff.subject else {
                     return None;
                 };
-                assert_eq!(diff.effect, ConversionEffect::Discard);
+                assert_eq!(diff.effect, ConversionEffect::Flatten);
                 Some(cell)
             });
-            let mut named: Vec<_> = named.collect();
-            named.sort_by_key(|cell| (cell.table != a, cell.row));
+            let named: Vec<_> = named.collect();
             if target == Xlsx(Strict) {
-                assert_eq!(named, [at(a, 2, 1), at(b, 0, 0), at(b, 2, 1)], "{format:?}");
+                assert_eq!(named, [at(a, 2, 1)], "{format:?}");
                 assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
             } else {
                 assert_eq!(named, [], "{format:?} {target:?}");
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_part_of_a_workbook_keeps_its_notes_in_both_classes() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let (package, document) = Package::open(&source(Xlsx(Transitional))?)?;
+        let state = document.snapshot()?;
+        let [a, b] = [state.model().order()[0], state.model().order()[1]];
+        for (table, shown) in [(a, true), (b, false)] {
+            let range = CellRange {
+                table,
+                first_row: 0,
+                first_column: 0,
+                row_count: 5,
+                column_count: 5,
+            };
+            let options = SheetRangeOptions {
+                comments: true,
+                ..Default::default()
+            };
+            let plan = package.plan_sheet_range(&state, &[range], Xlsx(class), options)?;
+            let named = plan
+                .differences()
+                .iter()
+                .filter_map(|diff| match diff.subject {
+                    ConversionSubject::Note(cell) => Some(cell),
+                    _ => None,
+                });
+            let expected = (shown && class == Strict).then(|| at(a, 2, 1));
+            assert!(named.eq(expected), "{class:?}");
+            let bytes = plan.encode()?;
+            let copy = reopened(&bytes, Xlsx(class))?;
+            assert_eq!(copy.model().comments().count(), if shown { 1 } else { 2 });
+            let comments = part(&bytes, "xl/comments1.xml")?;
+            assert_eq!(comments.contains(r#"shapeId="1025""#), class == Strict);
         }
     }
     Ok(())
@@ -353,5 +392,51 @@ fn unparsed_or_repeated_annotations_are_not_lost_by_confirming_a_copy() -> Resul
         let input = notes_ods::fixture(Ods(OdfVersion::V1_4), rows)?;
         rejects_copy(&input, &["content.xml"], None)?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_note_box_keeps_its_place_and_size_in_both_classes() -> Result<()> {
+    const ANCHOR: &str = "<x:Anchor>2, 128, 0, 5, 5, 64, 6, 13</x:Anchor>";
+    let drawing = "xl/vmlDrawing1.vml";
+    let plain = source(Xlsx(Transitional))?;
+    let shapes = part(&plain, drawing)?;
+    let moved = shapes.replace("<x:Anchor>2, 0, 1, 0, 4, 0, 5, 0</x:Anchor>", ANCHOR);
+    assert_ne!(moved, shapes);
+    let bytes = with_parts(&plain, &[(drawing, moved.as_bytes())])?;
+    let corners = |state: &Snapshot| {
+        let model = state.model();
+        let table = model.sheet_by_name("S2").map(|_| model.order()[0]).unwrap();
+        let (cell, id) = model.cell_comments(table).next().unwrap();
+        let place = model.cell_note_box(id).unwrap().unwrap();
+        place.at((cell.row, cell.column)).map(|corner| {
+            let [x, y] = corner.offset.map(|n| n / 9525);
+            (corner.row, corner.column, x, y)
+        })
+    };
+    let expected = [(0, 2, 128, 5), (6, 5, 64, 13)];
+    let (package, document) = Package::open(&bytes)?;
+    let state = document.snapshot()?;
+    assert_eq!(corners(&state), expected);
+
+    let strict = package
+        .plan_conversion(&state, Xlsx(Strict))?
+        .encode_confirmed()?;
+    let (package, document) = Package::open(&strict)?;
+    let state = document.snapshot()?;
+    assert_eq!(corners(&state), expected);
+    let back = package
+        .plan_conversion(&state, Xlsx(Transitional))?
+        .encode_confirmed()?;
+    assert!(part(&back, drawing)?.contains(ANCHOR));
+
+    let down = document.edit(state.version(), |tx| {
+        let sheet = tx.model().order()[0];
+        edit::resize(tx, sheet, edit::Axis::Rows, 0, 3, edit::Resize::Insert)
+    })?;
+    let expected = [(3, 2, 128, 5), (9, 5, 64, 13)];
+    assert_eq!(corners(&down), expected);
+    let saved = package.encode(&down)?;
+    assert_eq!(corners(&reopened(&saved, Xlsx(Strict))?), expected);
     Ok(())
 }

@@ -4,6 +4,7 @@ mod look;
 mod numbers;
 pub(crate) use font::Face;
 use font::FontList;
+pub(in crate::sheet) use font::of_new_workbook;
 pub(super) use look::{Colors, INDENT, Looks};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
@@ -76,6 +77,7 @@ fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Ad
     differences(actual.unlocked().chain(wanted.unlocked()), &mut keys)?;
     differences(actual.concealed().chain(wanted.concealed()), &mut keys)?;
     for direction in [
+        CellDirection::LeftToRight,
         CellDirection::RightToLeft,
         CellDirection::TopToBottom,
         CellDirection::BottomToTop,
@@ -123,20 +125,23 @@ struct Records {
     font: Option<u32>,
     fill: Option<u32>,
     borders: Option<u32>,
+    /// The feature complement to set, or `None` inside to remove it.
+    complement: Option<Option<u32>>,
 }
 
-fn direction(value: CellDirection) -> (u8, u8) {
+fn direction(value: Option<CellDirection>) -> (u8, u8) {
     match value {
-        CellDirection::LeftToRight => (0, 0),
-        CellDirection::RightToLeft => (2, 0),
-        CellDirection::BottomToTop => (0, 90),
-        CellDirection::TopToBottom => (0, 180),
+        None => (0, 0),
+        Some(CellDirection::LeftToRight) => (1, 0),
+        Some(CellDirection::RightToLeft) => (2, 0),
+        Some(CellDirection::BottomToTop) => (0, 90),
+        Some(CellDirection::TopToBottom) => (0, 180),
     }
 }
 
 impl Format {
     fn for_cell(index: u32, grid: &WorksheetGrid, r: u32, c: u32) -> Self {
-        let (reading, rotation) = direction(grid.direction(r, c));
+        let (reading, rotation) = direction(grid.stated_direction(r, c));
         Self {
             index,
             number: 0,
@@ -151,8 +156,7 @@ impl Format {
     }
 
     fn existing(index: u32, formats: &Formats<'_>) -> Self {
-        let (reading, rotation) =
-            direction(formats.directions.get(&index).copied().unwrap_or_default());
+        let (reading, rotation) = direction(formats.directions.get(&index).copied());
         Self {
             index,
             number: formats.numbers.id(index),
@@ -258,6 +262,9 @@ impl Format {
                 ));
             }
         }
+        if let Some(value) = records.complement {
+            extra.push_str(&look::set_complement(xf, ns, value, &mut edits)?);
+        }
         if !extra.is_empty() {
             if let Some(ext) = child(xf, "extLst")? {
                 let pos = ext.range().start;
@@ -279,6 +286,7 @@ struct StyleList<'a, 'i> {
     numbers: numbers::Added,
     fonts: FontList<'a, 'i>,
     lists: look::Lists<'a, 'i>,
+    features: look::Features,
     ns: &'a str,
 }
 
@@ -325,6 +333,10 @@ impl StyleList<'_, '_> {
         if old != new {
             let source = looks.border(format.index);
             records.borders = Some(self.lists.borders(looks, source, &old, &new, self.ns)?);
+        }
+        let boxed = |format: &Format| format.look.as_ref().is_some_and(|look| look.check_box);
+        if boxed(&base) != boxed(&format) {
+            records.complement = Some(boxed(&format).then(|| self.features.check_box()));
         }
         let data = format.encode(*xf, &base, self.ns, records)?;
         if data.len() > MAX_EXPANDED_BYTES - self.extra.len() {
@@ -554,10 +566,11 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         numbers: numbers::Added::default(),
         fonts: FontList::read(root)?,
         lists: look::Lists::read(root, ns, book.class == Conformance::Strict)?,
+        features: look::Features::read(&book)?,
         ns,
     };
     let colors = Colors::read(&book, Some(root))?;
-    styles.formats.set_colors(colors.clone())?;
+    styles.formats.set_colors(colors)?;
     let mut modified = Vec::new();
     for (&id, file) in after.order().iter().zip(paths) {
         let Object::Table(t) = after.object(id)? else {
@@ -604,10 +617,13 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
             )?;
         }
     }
+    styles.features.write(&book, out)?;
     if !modified.is_empty() {
         let check = Opc::open(out)?;
         let tree = check.styles()?;
         let mut formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
+        // Read again, since a new check box adds its own record.
+        let colors = Colors::read(&check, tree.as_ref().map(roxmltree::Document::root_element))?;
         formats.set_colors(colors)?;
         let empty = WorksheetGrid::default();
         for (file, table) in modified {

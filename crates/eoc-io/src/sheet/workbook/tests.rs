@@ -12,8 +12,14 @@ const FIRST: &str = "xl/worksheets/sheet1.xml";
 fn new_tab_owns_its_data_and_hidden_copies_keep_distinct_links() -> Result<()> {
     for class in [Conformance::Strict, Conformance::Transitional] {
         let mut input = opc::blank(DocumentApp::Table, class)?;
-        input.set(FIRST,input.text(FIRST)?.replace("<sheetData/>",
-            r#"<sheetViews><sheetView workbookViewId="0" tabSelected="1"/></sheetViews><sheetData><row><c><v>17</v></c></row></sheetData>"#))?;
+        let blank = input.text(FIRST)?;
+        let selected = blank.replace(
+            r#"workbookViewId="0""#,
+            r#"workbookViewId="0" tabSelected="1""#,
+        );
+        assert_ne!(selected, blank);
+        let filled = "<sheetData><row><c><v>17</v></c></row></sheetData>";
+        input.set(FIRST, selected.replace("<sheetData/>", filled))?;
         let (package, doc) = Package::open(&input.encode()?)?;
         let start = doc.snapshot()?;
         let first = start.model().order()[0];
@@ -118,7 +124,7 @@ fn stale_defined_names_cannot_be_captured_by_a_fresh_sheet() -> Result<()> {
 }
 
 #[test]
-fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() -> Result<()> {
+fn a_copied_sheet_keeps_extensions_and_links_and_a_protected_one_is_not_copied() -> Result<()> {
     for suffix in [
         r#"<sheetProtection sheet="1" password="FFFF"/>"#,
         r#"<extLst><ext uri="urn:test"/></extLst>"#,
@@ -131,21 +137,20 @@ fn copied_sheet_does_not_silently_drop_protection_or_extension_dependencies() ->
                 .text(FIRST)?
                 .replace("</worksheet>", &format!("{suffix}</worksheet>")),
         )?;
-        let (_, doc) = Package::open(&input.encode()?)?;
-        let snapshot = doc.snapshot()?;
-        let model = snapshot.model();
-        assert_eq!(
-            check_sheet(
-                &Opc::open(&input)?,
-                FIRST,
-                &input,
-                false,
-                false,
-                model,
-                model.order()[0]
-            ),
-            Err(Error::Unrepresentable)
-        );
+        let (package, doc) = Package::open(&input.encode()?)?;
+        let start = doc.snapshot()?;
+        let first = start.model().order()[0];
+        let copied = doc.edit(start.version(), |tx| {
+            copy_sheet(tx, first, "Copy").map(drop)
+        });
+        if suffix.contains("Protection") {
+            assert!(matches!(copied, Err(ModelError::Restricted { .. })));
+            continue;
+        }
+        let output = Parts::read(&package.encode(&copied?)?)?;
+        for path in [FIRST, "xl/worksheets/sheet2.xml"] {
+            assert!(output.text(path)?.contains(suffix), "{path}");
+        }
     }
     Ok(())
 }

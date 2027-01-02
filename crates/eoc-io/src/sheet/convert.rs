@@ -164,6 +164,11 @@ fn write_worksheet(
     if table.rows() > ROWS || table.columns() > COLUMNS {
         return Err(Error::Unrepresentable);
     }
+    let lowered = match source {
+        Some((model, id)) => super::signs::lowered(model, id, table)?,
+        None => std::borrow::Cow::Borrowed(table),
+    };
+    let table = lowered.as_ref();
     let mut sheet = String::new();
     let mut append = |chunk: &str| -> Result<()> {
         *remaining = remaining.checked_sub(chunk.len()).ok_or(Error::Limit)?;
@@ -171,7 +176,7 @@ fn write_worksheet(
         sheet.push_str(chunk);
         Ok(())
     };
-    append(&format!(r#"<worksheet xmlns="{ns}"><sheetData>"#))?;
+    append(&format!("{}<sheetData>", super::start(ns)))?;
     let mut row = None;
     let mut merges = 0usize;
     for ((r, c), cell) in table.cells() {
@@ -216,6 +221,8 @@ fn write_worksheet(
     if table.grid().is_some() || protection != SheetProtection::None {
         let empty = Table::new(ROWS, COLUMNS)?;
         let updated = tracks::write(&empty, table, SheetProtection::None, protection, ns, &sheet)?;
+        let permissions = source.map(|(model, id)| model.sheet_permissions(id));
+        let updated = tracks::permit(updated, ns, protection, permissions.unwrap_or_default())?;
         *remaining = remaining
             .checked_sub(updated.len().saturating_sub(sheet.len()))
             .ok_or(Error::Limit)?;
@@ -254,8 +261,9 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
         if sheet.formula_regions().is_empty() && !marked.contains_key(&id) {
             continue;
         }
+        let sheet = super::signs::lowered(model, id, sheet)?;
         let mut layout = super::group_write::Layout {
-            sheet,
+            sheet: sheet.clone(),
             system: model.calculation_settings().date_system,
             ranges: Default::default(),
             followers: Default::default(),
@@ -294,7 +302,13 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
     Ok(())
 }
 
-/// `carried` says that the caller adds the sparklines, which the model holds without their look.
+/// In a strict workbook the boxes of the notes join the drawings of their worksheets.
+pub(crate) fn add_notes(model: &Model, parts: &mut Parts) -> Result<()> {
+    super::notes::write(None, &Model::default(), model, parts)
+}
+
+/// `carried` says that the caller adds the sparklines, which the model holds without their look,
+/// then the drawings, and the notes last.
 pub(crate) fn build(
     model: &Model,
     class: Conformance,
@@ -329,7 +343,8 @@ pub(crate) fn build(
             let content = write_worksheet(table, class.sheet(), &mut remaining, Some((model, id)))?;
             let size = content.len();
             let content = annotations::convert(model, id, content, &dxfs)?;
-            let content = filters::save(None, table, class.sheet(), content)?;
+            let system = model.calculation_settings().date_system;
+            let content = filters::save(None, table, class.sheet(), content, system)?;
             let content = super::print::write(
                 None,
                 table,
@@ -355,7 +370,9 @@ pub(crate) fn build(
     }
     crate::conversion::write_settings(model, &mut parts, crate::FileFormat::Xlsx(class))?;
     super::pivot::convert(model, &mut parts)?;
-    super::notes::write(&empty, model, &mut parts)?;
+    if !carried {
+        add_notes(model, &mut parts)?;
+    }
     write_groups(model, class, &mut parts)?;
     parts.entries().try_fold(MAX_EXPANDED_BYTES, |left, part| {
         left.checked_sub(part.size).ok_or(Error::Limit)

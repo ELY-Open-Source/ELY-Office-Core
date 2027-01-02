@@ -92,6 +92,12 @@ fn native_parts_anchor_sort_resize_hide_and_remove_with_history() -> Result<()> 
         } else {
             assert!(!part(&bytes, SHEET)?.contains("legacyDrawing"));
             assert!(notes.contains(r#"en:visible="1""#));
+            // Excel finds the notes by the numbers of these boxes.
+            let boxes = part(&bytes, "xl/drawings/drawing1.xml")?;
+            for number in ["1025", "1026"] {
+                assert!(notes.contains(&format!(r#"shapeId="{number}""#)));
+                assert!(boxes.contains(&format!(r#"<xdr:cNvPr id="{number}""#)));
+            }
         }
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
@@ -197,6 +203,11 @@ fn copied_notes_keep_independent_parts_across_reorder_and_rename() -> Result<()>
         if class == Transitional {
             assert_eq!(part(&data, DRAWING)?, part(&bytes, DRAWING)?);
             assert!(exists(&bytes, "xl/vmlDrawing2.vml")?);
+        } else {
+            // Excel finds the notes of each sheet by the boxes in its own drawing.
+            for drawing in ["xl/drawings/drawing1.xml", "xl/drawings/drawing2.xml"] {
+                assert_eq!(part(&bytes, drawing)?.matches("<mc:Choice").count(), 2);
+            }
         }
         let loaded = reopen(&bytes, class)?;
         let order = loaded.model().order();
@@ -341,8 +352,7 @@ fn assert_thread(s: &Snapshot, anchor: CellAddress) -> Result<CommentId> {
 }
 
 #[test]
-fn read_only_thread_keeps_people_reply_order_precision_and_legacy_placeholder_on_move() -> Result<()>
-{
+fn thread_keeps_people_reply_order_precision_and_legacy_placeholder_on_move() -> Result<()> {
     for class in [Strict, Transitional] {
         let bytes = threaded(class)?;
         let mut session = Session::default();
@@ -354,25 +364,12 @@ fn read_only_thread_keeps_people_reply_order_precision_and_legacy_placeholder_on
         let key = assert_thread(&start, at(sheet, 0, 0))?;
         let ordinary = start.model().cell_comment(at(sheet, 1, 0)).unwrap();
         assert_eq!(start.model().cell_note_visible(ordinary)?, Some(false));
-        for operation in 0..5 {
+        for operation in 0..2 {
             let result = doc.edit(start.version(), |tx| {
                 edit::set_value(tx, at(sheet, 7, 0), CellValue::Number(9.0))?;
                 match operation {
                     0 => tx.edit_note(key, REVISED.into()),
-                    1 => tx.set_note_visible(key, true),
-                    2 => tx.remove_comment(key).map(|_| ()),
-                    3 => tx.set_comment_resolved(key, false),
-                    _ => tx
-                        .reply_to_comment(
-                            key,
-                            CommentReply {
-                                author: "A".into(),
-                                created_unix_ms: 0,
-                                text: "3".into(),
-                                parent: None,
-                            },
-                        )
-                        .map(|_| ()),
+                    _ => tx.set_note_visible(key, true),
                 }
             });
             assert!(matches!(result, Err(ModelError::ReadOnly)));
@@ -485,12 +482,10 @@ fn strict_visibility_avoids_local_prefix_conflicts_and_updates_only_the_edited_r
         .unwrap();
     assert_eq!(saved.model().cell_note_visible(id)?, Some(true));
     assert_eq!(saved.model().comment(id)?.text, format!("EOC{REVISED}"));
-    let ambiguous = doc.edit(edited.version(), |tx| tx.edit_note(key, "1".into()))?;
-    assert!(matches!(
-        session.encode(&ambiguous, SaveTarget::NewFile),
-        Err(Error::Unrepresentable)
-    ));
-    let back = doc.undo(ambiguous.version())?;
+    let across = doc.edit(edited.version(), |tx| tx.edit_note(key, "1".into()))?;
+    let merged = session.encode(&across, SaveTarget::NewFile)?;
+    assert!(part(&merged, COMMENTS)?.contains("<text><r><rPr><b/></rPr><t>1</t></r></text>"));
+    let back = doc.undo(across.version())?;
     assert_eq!(session.encode(&back, SaveTarget::NewFile)?, output);
     Ok(())
 }
@@ -576,6 +571,41 @@ fn value_transfer_to_a_new_sheet_carries_only_the_moved_note_and_undo_restores_i
         let undo = doc.undo(moved.version())?;
         assert_eq!(undo.model().order(), &[sheet]);
         assert_note(&undo, at(sheet, 0, 0), ORIGINAL, true)?;
+    }
+    Ok(())
+}
+
+/// Excel finds the notes of a strict workbook by the numbers of these boxes.
+#[test]
+fn a_note_that_moves_to_another_strict_sheet_leaves_its_old_box_and_gets_one_there() -> Result<()> {
+    let bytes = create(Strict)?;
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let start = doc.snapshot()?;
+    let source = CellRange {
+        table: start.model().order()[0],
+        first_row: 0,
+        first_column: 0,
+        row_count: 1,
+        column_count: 1,
+    };
+    let moved = doc.edit(start.version(), |tx| {
+        let other = workbook::add_sheet(tx, "A")?;
+        remap::move_range(tx, source, at(other, 7, 3))
+    })?;
+    let out = session.encode(&moved, SaveTarget::NewFile)?;
+    for number in [1, 2] {
+        let notes = part(&out, &format!("xl/comments{number}.xml"))?;
+        let boxes = part(&out, &format!("xl/drawings/drawing{number}.xml"))?;
+        assert_eq!(notes.matches("<comment ").count(), 1, "{notes}");
+        assert_eq!(boxes.matches("<xdr:cNvPr ").count(), 1, "{boxes}");
+        let (_, rest) = notes.split_once(r#"shapeId=""#).unwrap();
+        let (shape, _) = rest.split_once('"').unwrap();
+        assert!(
+            boxes.contains(&format!(r#"<xdr:cNvPr id="{shape}""#)),
+            "{boxes}"
+        );
     }
     Ok(())
 }

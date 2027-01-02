@@ -16,6 +16,10 @@ pub(super) fn may_go_between(node: Node<'_, '_>, w: &str) -> bool {
                 | "permStart"
                 | "permEnd"
                 | "proofErr"
+                | "moveFromRangeStart"
+                | "moveFromRangeEnd"
+                | "moveToRangeStart"
+                | "moveToRangeEnd"
         )
 }
 
@@ -52,23 +56,39 @@ fn between<'a>(first: Node<'a, '_>, next: Node<'a, '_>, w: &str) -> Result<&'a s
     Ok(&first.document().input_text()[first.range().end..next.range().start])
 }
 
-/// The source and its model with the paragraphs joined that decisions have joined since then.
+/// The source and its model without the paragraph ends and the rows that decisions took away.
 pub(crate) fn join_source(
     parts: &Parts,
     before: &Model,
     after: &Model,
 ) -> Result<Option<(Parts, Model)>> {
-    let Some(model) = before.with_joins_of(after)? else {
-        return Ok(None);
+    let left = rows::without_cells(parts, before, after)?;
+    let (parts, before) = match &left {
+        Some((parts, before)) => (parts, before),
+        None => (parts, before),
     };
+    let mut gone = before.rows_gone_in(after)?;
+    let settled = rows::settled(before, after)?;
+    let moves = rows::settled_moves(before, after)?;
+    if gone.is_empty()
+        && settled.is_empty()
+        && moves.is_empty()
+        && before.with_joins_of(after)?.is_none()
+    {
+        return Ok(left);
+    }
     let book = Opc::open(parts)?;
     let w = book.class.word();
-    let source = parts.text(book.main)?;
+    let source = &rows::without_marks(&book, parts.text(book.main)?, &moves)?;
     let doc = xml::parse(source)?;
     let body = crate::word::body(doc.root_element(), book.class)?;
     let places = crate::word::paragraph_places(body, book.class, before)?;
     let places: BTreeMap<_, _> = places.into_iter().map(|(p, id)| (id, p)).collect();
     let mut edits = Edits::default();
+    gone.retain(|(table, rows)| rows::take_out(before, *table, rows, (&places, w), &mut edits));
+    let rest = before.without_rows(&gone)?;
+    let model = rest.with_joins_of(after)?;
+    rows::settle(settled, (&places, w), &mut edits)?;
     for id in after.walk() {
         if !matches!(after.object(id)?, Object::Paragraph(_)) || before.object(id).is_err() {
             continue;
@@ -106,5 +126,9 @@ pub(crate) fn join_source(
     let text = edits.apply(source)?;
     let mut out = parts.clone();
     out.set(book.main, text)?;
-    Ok(Some((out, model)))
+    if !gone.is_empty() {
+        let root = doc.root_element();
+        comments::Writer::drop_gone(&book, root, before, &mut out)?;
+    }
+    Ok(Some((out, model.unwrap_or(rest))))
 }

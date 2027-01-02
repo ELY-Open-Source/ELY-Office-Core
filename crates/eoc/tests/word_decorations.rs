@@ -1,10 +1,14 @@
 //! Borders, shading and frames of paragraphs in DOCX files.
 use std::io::{Cursor, Read, Write};
 
+use eoc::doc::{PrintOptions, paginate};
+use eoc::export::screen::{self, Window};
 use eoc::model::{
-    AnchorAlign, DropCap, FrameHeight, FrameWrap, HorizontalOrigin, ParagraphBorder, ParagraphFlow,
-    RuleStyle, ShadePattern, Shading, Snapshot, TextFrame, VerticalOrigin,
+    AnchorAlign, BorderPages, DiagnosticKind, DropCap, FrameHeight, FrameWrap, HorizontalOrigin,
+    LineNumbers, LineRestart, PageBorders, ParagraphBorder, ParagraphFlow, RuleStyle, Section,
+    ShadePattern, Shading, Snapshot, TextFrame, VerticalOrigin,
 };
+use eoc::text::Fonts;
 use eoc::{FileError, FileFormat, OdfVersion, SaveTarget, Session};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -216,6 +220,233 @@ fn a_conversion_to_odt_lists_the_paragraph_that_loses_its_look() -> Result<()> {
     let plan = session.plan_conversion(&snapshot, FileFormat::Odt(OdfVersion::V1_4))?;
     let lost = eoc::ConversionSubject::Diagnostic(eoc::model::Location::Object(first));
     assert!(plan.differences().iter().any(|d| d.subject == lost));
+    plan.encode_confirmed()?;
+    Ok(())
+}
+
+/// Three ways to leave a color automatic, for the ground and for a border.
+const AUTOMATIC: [(&str, &str); 3] = [
+    (
+        r#"<d:shd d:val="clear" d:color="auto" d:fill="auto"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1" d:color="auto"/>"#,
+    ),
+    (
+        r#"<d:shd d:val="clear"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1"/>"#,
+    ),
+    (
+        r#"<d:shd d:val="clear" d:themeFill="accent2"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1" d:themeColor="accent2"/>"#,
+    ),
+];
+
+#[test]
+fn automatic_colors_stay_automatic_after_saving() -> Result<()> {
+    for (shade, top) in AUTOMATIC {
+        let bytes = docx(&format!(
+            "<d:p><d:pPr><d:pBdr>{top}</d:pBdr>{shade}</d:pPr><d:r><d:t>A</d:t></d:r></d:p>"
+        ));
+        let saved = edit(&bytes, 0, |flow| {
+            assert_eq!(flow.borders.as_ref().unwrap().top.unwrap().color, None);
+            flow.before = Some(40);
+        })?;
+        let text = main_part(&saved);
+        assert!(text.contains(shade) && text.contains(top), "{text}");
+        // A new side is written beside the old one, which keeps its markup.
+        let saved = edit(&bytes, 0, |flow| {
+            let mut borders = **flow.borders.as_ref().unwrap();
+            borders.bottom = borders.top;
+            flow.borders = Some(borders.into());
+        })?;
+        let text = main_part(&saved);
+        assert!(text.contains(shade) && text.contains(top), "{text}");
+        assert!(!text.contains("000000"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automatic_ground_is_not_painted() -> Result<()> {
+    let yellow = r#"<d:shd d:val="clear" d:color="auto" d:fill="FFFF00"/>"#;
+    let grounds = AUTOMATIC.map(|(shade, _)| (shade, [255; 3]));
+    for (shade, expected) in grounds.into_iter().chain([(yellow, [255, 255, 0])]) {
+        let body = format!("<d:p><d:pPr>{shade}</d:pPr><d:r><d:t>A</d:t></d:r></d:p>");
+        let mut session = Session::default();
+        let id = session.open_bytes(&docx(&body))?;
+        let snapshot = session.document(id)?.snapshot()?;
+        let mut fonts = Fonts::default();
+        let font = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+        fonts.add_embedded(font.as_slice().into()).unwrap();
+        let mut options = PrintOptions::default();
+        options.default_style.families = vec!["EOC-Latn".into()];
+        let pages = paginate(&snapshot, &mut fonts, &options).unwrap();
+        let scale = 96. / 914_400.;
+        let window = Window {
+            origin: [0, 0],
+            width: 800,
+            height: 300,
+            scale,
+        };
+        let page = screen::page(&snapshot, &fonts, &pages[0], &window, [255; 4], &mut || {
+            false
+        });
+        let image = page.unwrap();
+        // In the line, to the right of its only letter.
+        let line = &pages[0].lines[0];
+        let x = ((line.x + line.line.advance) as f64 * scale) as usize + 20;
+        let y = (line.baseline as f64 * scale) as usize - 3;
+        let at = (y * 800 + x) * 4;
+        assert_eq!(image.rgba[at..at + 3], expected, "{shade}");
+    }
+    Ok(())
+}
+
+const PAGE_TOP: &str =
+    r#"<d:top d:val="double" d:sz="4" d:space="24" d:color="auto" d:themeColor="accent2"/>"#;
+
+fn section_sample(borders: &str) -> Vec<u8> {
+    docx(&format!(
+        r#"<d:p><d:pPr><d:suppressLineNumbers/></d:pPr><d:r><d:t>A</d:t></d:r></d:p><d:p><d:r><d:t>B</d:t></d:r></d:p><d:sectPr><d:pgSz d:w="12240" d:h="15840"/>{borders}<d:lnNumType d:countBy="5" d:start="2" d:distance="240" d:restart="continuous"/><d:cols d:space="720"/></d:sectPr>"#
+    ))
+}
+
+fn paper(snapshot: &Snapshot) -> Section {
+    let model = snapshot.model();
+    let first = model.paragraph_properties(model.order()[0]).unwrap();
+    first.section.as_deref().unwrap().clone()
+}
+
+fn edit_section(bytes: &[u8], change: impl FnOnce(&mut Section)) -> Result<String> {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes)?;
+    let document = session.document(id)?;
+    let before = document.snapshot()?;
+    let first = before.model().order()[0];
+    let mut properties = before.model().paragraph_properties(first)?.clone();
+    change(properties.section.as_mut().unwrap());
+    let wanted = properties.section.clone().unwrap();
+    let after = document.edit(before.version(), |tx| {
+        tx.set_paragraph_properties(first, properties)
+    })?;
+    let saved = session.encode(&after, SaveTarget::NewFile)?;
+    let mut reader = Session::default();
+    let id = reader.open_bytes(&saved)?;
+    assert_eq!(paper(&reader.document(id)?.snapshot()?), *wanted);
+    Ok(main_part(&saved))
+}
+
+#[test]
+fn page_borders_and_line_numbers_are_read_and_written() -> Result<()> {
+    let left = r#"<d:left d:val="single" d:sz="12" d:space="4" d:color="FF0000" d:shadow="1"/>"#;
+    let borders = format!(
+        r#"<d:pgBorders d:zOrder="back" d:display="notFirstPage" d:offsetFrom="page">{PAGE_TOP}{left}</d:pgBorders>"#
+    );
+    let bytes = section_sample(&borders);
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let snapshot = session.document(id)?.snapshot()?;
+    let section = paper(&snapshot);
+    let found = section.borders.unwrap();
+    assert_eq!(
+        (
+            found.from_text,
+            found.pages,
+            found.behind_text,
+            found.mirrored
+        ),
+        (false, BorderPages::NotFirst, true, false)
+    );
+    assert_eq!(found.lines.top.unwrap().style, RuleStyle::Double);
+    assert_eq!(
+        found.lines.left,
+        Some(ParagraphBorder {
+            style: RuleStyle::Single,
+            width_eighth_pt: 12,
+            space_pt: 4,
+            color: Some([255, 0, 0]),
+            shadow: true,
+        })
+    );
+    assert_eq!((found.lines.bottom, found.lines.right), (None, None));
+    assert_eq!(
+        section.line_numbers,
+        Some(LineNumbers {
+            every: 5,
+            start: 2,
+            distance: Some(240),
+            restart: LineRestart::Never,
+        })
+    );
+    assert_eq!(flow(&snapshot, 0).suppress_line_numbers, Some(true));
+    let unknown = |snapshot: &Snapshot| {
+        let all = snapshot.model().diagnostics();
+        all.filter(|issue| issue.kind == DiagnosticKind::UnknownLayoutOption)
+            .count()
+    };
+    assert_eq!(unknown(&snapshot), 0);
+
+    // Another setting of the section leaves the markup as it is.
+    let text = edit_section(&bytes, |section| section.page.top = 1000)?;
+    assert!(text.contains(&borders), "{text}");
+    // One changed side leaves the others with their theme colors.
+    let text = edit_section(&bytes, |section| {
+        let borders = section.borders.as_mut().unwrap();
+        borders.lines.right = borders.lines.left;
+        borders.pages = BorderPages::First;
+    })?;
+    assert!(text.contains(PAGE_TOP) && text.contains(left), "{text}");
+    let text = edit_section(&bytes, |section| {
+        section.line_numbers.as_mut().unwrap().every = 1;
+    })?;
+    assert!(text.contains(r#"d:countBy="1" d:start="2""#), "{text}");
+    let text = edit_section(&bytes, |section| {
+        section.borders = None;
+        section.line_numbers = None;
+    })?;
+    assert!(!text.contains("pgBorders") && !text.contains("lnNumType"));
+    let text = edit_section(&section_sample(""), |section| {
+        section.borders = Some(PageBorders {
+            lines: found.lines,
+            from_text: true,
+            mirrored: true,
+            ..PageBorders::default()
+        });
+    })?;
+    // The order of the schema, or Word calls the file damaged.
+    assert!(text.find("pgSz") < text.find("pgBorders"), "{text}");
+    assert!(text.find("pgBorders") < text.find("lnNumType"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_border_of_pictures_is_named_and_the_other_sides_stay() -> Result<()> {
+    let bytes = section_sample(&format!(
+        r#"<d:pgBorders>{PAGE_TOP}<d:left d:val="apples" d:sz="20" d:space="4"/></d:pgBorders>"#
+    ));
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let snapshot = session.document(id)?.snapshot()?;
+    let borders = paper(&snapshot).borders.unwrap();
+    assert!(borders.lines.top.is_some() && borders.lines.left.is_none());
+    // Without a word about it the distance counts from the text.
+    assert!(borders.from_text);
+    let named = snapshot.model().diagnostics();
+    let named = named.filter(|issue| issue.kind == DiagnosticKind::UnknownLayoutOption);
+    assert_eq!(named.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_conversion_to_odt_names_page_borders_and_line_numbers() -> Result<()> {
+    let mut session = Session::default();
+    let borders = format!("<d:pgBorders>{PAGE_TOP}</d:pgBorders>");
+    let id = session.open_bytes(&section_sample(&borders))?;
+    let snapshot = session.document(id)?.snapshot()?;
+    let plan = session.plan_conversion(&snapshot, FileFormat::Odt(OdfVersion::V1_4))?;
+    let all = format!("{:?}", plan.differences());
+    for name in ["page-borders", "line-numbers"] {
+        assert!(all.contains(name), "{name} {all}");
+    }
     plan.encode_confirmed()?;
     Ok(())
 }

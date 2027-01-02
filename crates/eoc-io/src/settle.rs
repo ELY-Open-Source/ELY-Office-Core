@@ -60,6 +60,7 @@ impl Waiting {
         Ok(Settlement {
             tables,
             drawings: Vec::new(),
+            tabs: Vec::new(),
             kept: model.kept_pivots().to_vec(),
             issues: issues(model)
                 .filter(|issue| !self.issues.contains(issue))
@@ -83,5 +84,6 @@ pub(crate) fn workbook(
     let book = opc::Opc::open(parts)?;
     let mut settlement = sheet::settle(&book, model, remaining)?;
     settlement.drawings = sheet::late_drawings(&book, model, remaining)?;
+    settlement.tabs = sheet::tab_drawings(&book, model, remaining)?;
     Ok(settlement)
 }

@@ -34,6 +34,28 @@ fn outer<'a, 'i>(root: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     })
 }
 
+/// Alternatives around controls, embedded objects, slicers and timelines of a worksheet. Only one
+/// branch tells their place and state, and their own writer keeps it, so there is no copy to follow.
+fn controls(wrapper: Node<'_, '_>) -> bool {
+    if !wrapper.has_tag_name(WRAPPER) {
+        return false;
+    }
+    let classes = [Conformance::Transitional, Conformance::Strict];
+    let holds = |name: &str, space: fn(Conformance) -> &'static str| {
+        let named = |n: Node<'_, '_>| classes.iter().any(|c| n.has_tag_name((space(*c), name)));
+        wrapper.descendants().any(named)
+    };
+    let sheet = |class: Conformance| class.sheet();
+    let filled = wrapper
+        .children()
+        .filter(|branch| branch.children().any(|n| n.is_element()))
+        .count();
+    holds("control", sheet)
+        || holds("oleObject", sheet)
+        || filled == 1 && holds("twoCellAnchor", crate::sheet::drawings::namespace)
+        || crate::sheet::shows_slicer(wrapper)
+}
+
 fn check_anchor(mut old: Node<'_, '_>, mut new: Node<'_, '_>, budget: &mut usize) -> Result<()> {
     while let Some(parent) = old.parent_element() {
         let other = new.parent_element().ok_or(Error::Unrepresentable)?;
@@ -58,11 +80,12 @@ fn check_anchor(mut old: Node<'_, '_>, mut new: Node<'_, '_>, budget: &mut usize
             let mut count = 0;
             for sibling in node.prev_siblings() {
                 charge(budget, 1)?;
-                count += usize::from(if loose {
+                let counts = if loose {
                     sibling.has_tag_name(WRAPPER)
                 } else {
                     sibling.is_element()
-                });
+                };
+                count += usize::from(counts && !controls(sibling));
             }
             Ok(count)
         };
@@ -284,8 +307,8 @@ fn sync_tree(original: &str, updated: &str) -> Result<Option<String>> {
     })?;
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;
-    let mut wrappers = outer(after.root());
-    for old in outer(before.root()) {
+    let mut wrappers = outer(after.root()).filter(|node| !controls(*node));
+    for old in outer(before.root()).filter(|node| !controls(*node)) {
         let new = wrappers.next().ok_or(Error::Unrepresentable)?;
         check_anchor(old, new, &mut budget)?;
         if raw(old) == raw(new) {

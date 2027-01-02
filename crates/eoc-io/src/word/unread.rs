@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    EMU_PER_PT, EMU_PER_TWIP, Model, ObjectId, ReferenceKind, RunningPages, UnreadContent,
+    EMU_PER_PT, EMU_PER_TWIP, Model, ObjectId, ReferenceKind, RunningPages, StoryId, UnreadContent,
     UnreadKind, UnreadPlace,
 };
 use roxmltree::Node;
@@ -18,6 +18,18 @@ pub(super) struct Found {
     pub bytes: Range<usize>,
     size: [i64; 2],
     flows: bool,
+}
+
+impl Found {
+    /// Something that the text makes no room for.
+    pub(super) fn unplaced(kind: UnreadKind, bytes: Range<usize>) -> Self {
+        Self {
+            kind,
+            bytes,
+            size: [0; 2],
+            flows: false,
+        }
+    }
 }
 
 fn shape(node: Node<'_, '_>) -> UnreadKind {
@@ -282,6 +294,8 @@ pub(super) fn line_height(model: &Model) -> i64 {
 
 pub(super) struct Recorder<'a, 'i> {
     part: Arc<str>,
+    /// Where blocks of a header or footer are named. Those of the body are named behind the block before them.
+    at: Option<UnreadPlace>,
     /// Branches without a known one between the blocks of the body.
     gaps: Peekable<std::vec::IntoIter<(Node<'a, 'i>, Node<'a, 'i>)>>,
 }
@@ -290,8 +304,33 @@ impl<'a, 'i> Recorder<'a, 'i> {
     pub(super) fn new(part: &str) -> Self {
         Self {
             part: part.into(),
+            at: None,
             gaps: Vec::new().into_iter().peekable(),
         }
+    }
+
+    pub(super) fn story(part: &str, story: StoryId) -> Self {
+        let at = match story {
+            StoryId::Header {
+                section,
+                footer,
+                pages,
+            } => Some(UnreadPlace::Running {
+                section,
+                footer,
+                pages,
+            }),
+            StoryId::Cell(_) => None,
+        };
+        Self {
+            at,
+            ..Self::new(part)
+        }
+    }
+
+    fn place(&self, model: &Model) -> UnreadPlace {
+        let after = || UnreadPlace::After(model.block_before(model.order().len()));
+        self.at.unwrap_or_else(after)
     }
 
     pub(super) fn body(part: &str, body: Node<'a, 'i>, w: &str) -> Self {
@@ -340,7 +379,7 @@ impl<'a, 'i> Recorder<'a, 'i> {
                 flows: item.flows || !drawn,
                 ..item
             };
-            let place = UnreadPlace::After(model.block_before(model.order().len()));
+            let place = self.place(model);
             self.add(model, place, item)?;
         }
         Ok(())
@@ -349,7 +388,8 @@ impl<'a, 'i> Recorder<'a, 'i> {
     pub(super) fn add(&self, model: &mut Model, place: UnreadPlace, item: Found) -> Result<()> {
         Ok(model.record_unread(UnreadContent {
             kind: item.kind,
-            place,
+            // All that a header lacks is named at the header, whichever block it stands in.
+            place: self.at.unwrap_or(place),
             part: Arc::clone(&self.part),
             bytes: item.bytes,
             size: item.size,
@@ -358,7 +398,7 @@ impl<'a, 'i> Recorder<'a, 'i> {
     }
 
     pub(super) fn table(&self, model: &mut Model, node: Node<'_, '_>, w: &str) -> Result<()> {
-        let place = UnreadPlace::After(model.block_before(model.order().len()));
+        let place = self.place(model);
         let item = table(node, w, line_height(model));
         self.add(model, place, item)
     }
@@ -378,7 +418,7 @@ impl<'a, 'i> Recorder<'a, 'i> {
             .descendants()
             .filter(|n| n.has_tag_name((w, "p")) && xml::selected(*n))
             .count();
-        let place = UnreadPlace::After(model.block_before(model.order().len()));
+        let place = self.place(model);
         let height = line_height(model) * lines.max(1) as i64;
         let item = Found {
             kind: UnreadKind::Block,

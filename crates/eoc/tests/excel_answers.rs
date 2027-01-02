@@ -213,7 +213,8 @@ fn agrees(expected: &str, actual: Option<&Value>) -> bool {
         }
         ("b:", Some(Value::Boolean(b))) => (text == "TRUE") == *b,
         ("e:", Some(Value::Error(e))) => &**e == text,
-        ("t:", Some(Value::Text(t))) => *unescape(text) == **t,
+        // The answers were recorded as UTF-8, where half a character is U+FFFD.
+        ("t:", Some(Value::Text(t))) => *unescape(text) == *eoc::model::halves::visible(t),
         _ => false,
     }
 }
@@ -537,13 +538,17 @@ fn examine(
             column: *column,
         };
         let found = report.snapshot.confirmed_result(at);
-        let label = table(model, at.table).unwrap().cell(*row, *column);
-        let label = label.is_some_and(|cell| value.strip_prefix("t:") == Some(&cell.text));
+        let entered = table(model, at.table).unwrap().value(*row, *column);
+        let label = found.is_none()
+            && matches!(value.get(..2), Some("t:" | "b:"))
+            && entered == input(value);
         match report.failures.get(&at) {
             Some(Failure::Unsupported(function)) if PENDING.contains(&&**function) => {
                 println!("pending\t{name}\t{function}");
             }
             None if label || agrees(value, found) => {}
+            // Excel stores this error as another one with a mark.
+            None if value == "e:#VALUE!" && found == Some(&Value::Error("#SPILL!".into())) => {}
             failed => {
                 println!("value\t{name}\t{row}\t{column}\t{value}\t=>\t{found:?}\t{failed:?}");
                 wrong += 1;

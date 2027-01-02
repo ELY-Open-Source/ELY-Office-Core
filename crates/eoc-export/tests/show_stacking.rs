@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use std::fmt::Write;
 
 use eoc_export::{
@@ -6,9 +8,9 @@ use eoc_export::{
 };
 use eoc_model::{
     BorderStyle, Cell, CellAddress, CellBorder, CellLayout, CellRange, CellValue, Chart, ChartKind,
-    Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model, Object, ObjectId,
-    Series, Shape, SlideId, SlideObjectSettings, SlideRect, SlideSize, Snapshot, Stroke, Table,
-    TableLayout, VerticalAlign,
+    Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Effects, Fill, Glow, Model, Object,
+    ObjectId, Series, Shadow, Shape, SlideId, SlideObjectSettings, SlideRect, SlideSize, Snapshot,
+    Stroke, Table, TableLayout, VerticalAlign,
 };
 use eoc_render::{ImagePage, SlideHitMap, chart, chart::LabelKind};
 use eoc_text::{Fonts, TextStyle};
@@ -96,7 +98,7 @@ fn image(snapshot: &Snapshot, slide: SlideId) -> ImagePage {
 fn pdf(snapshot: &Snapshot, slide: SlideId) -> String {
     let mut fonts = fonts();
     let output = Output::new(snapshot, &[slide], &mut fonts, &Options::default()).unwrap();
-    String::from_utf8_lossy(&output.pdf(&mut || false).unwrap()).into_owned()
+    String::from_utf8_lossy(&plain::plain(&output.pdf(&mut || false).unwrap())).into_owned()
 }
 
 fn pixel(image: &ImagePage, x: u32, y: u32) -> [u8; 4] {
@@ -500,5 +502,101 @@ fn a_missing_character_in_a_chart_label_is_printed_and_reported() {
         .collect();
     assert_eq!(found, [(id, "AB形", "形")]);
     let pdf = output.pdf(&mut || false).unwrap();
-    assert!(String::from_utf8_lossy(&pdf).contains(&unicode("AB形")));
+    assert!(String::from_utf8_lossy(&plain::plain(&pdf)).contains(&unicode("AB形")));
+}
+
+#[test]
+fn a_shadow_is_one_picture_below_its_object_and_a_group_casts_a_joint_one() {
+    let (mut model, slide) = deck();
+    let cast = |x: i64, y: i64| {
+        Some(Shadow {
+            offset_emu: [x * PX, y * PX],
+            rgba: RED,
+            ..Shadow::default()
+        })
+    };
+    let style = DrawingStyle {
+        shadow: cast(10, 5),
+        ..solid(BLUE)
+    };
+    let alone = rect(100, 100, 40, 20);
+    add(&mut model, slide, alone, Shape::Rectangle, style);
+    let members = [(300, 100), (350, 110)].map(|(x, y)| {
+        let style = DrawingStyle {
+            shadow: (x == 300).then(|| cast(0, -20)).flatten(),
+            ..solid(GREEN)
+        };
+        add(
+            &mut model,
+            slide,
+            rect(x, y, 60, 40),
+            Shape::Rectangle,
+            style,
+        )
+    });
+    let style = DrawingStyle {
+        shadow: cast(0, 80),
+        ..DrawingStyle::default()
+    };
+    let group = Shape::Group(members.to_vec());
+    add(&mut model, slide, rect(300, 100, 110, 50), group, style);
+    let state = snapshot(model);
+
+    let text = pdf(&state, slide);
+    // Two pixels for each logical one: 40 by 20, the member with 60 by 40, and the group
+    // with 110 by 50 and 20 more where that member casts its own shadow.
+    for size in [
+        "/Width 80 /Height 40",
+        "/Width 220 /Height 140",
+        "/Width 120 /Height 80",
+    ] {
+        assert_eq!(text.matches(size).count(), 1, "{size}");
+    }
+    let shadow = text.find("30 0 0 -15 82.5 93.75 cm").unwrap();
+    let body = text
+        .find("0.0549 0.3255 0.8471 rg")
+        .or_else(|| text.find(" rg\n"));
+    assert!(shadow < body.unwrap());
+
+    let image = image(&state, slide);
+    assert_eq!(pixel(&image, 145, 115), RED);
+    assert_eq!(pixel(&image, 120, 110), BLUE);
+    // The member casts upwards, and the group adds nothing for that.
+    assert_eq!(pixel(&image, 320, 90), RED);
+    assert_eq!(pixel(&image, 320, 170), [0; 4]);
+    assert_eq!(pixel(&image, 320, 185), RED);
+    assert_eq!(pixel(&image, 400, 225), RED);
+}
+
+#[test]
+fn a_glowing_box_is_one_picture_with_its_text_on_top_as_text() {
+    let (mut model, slide) = deck();
+    let style = DrawingStyle {
+        effects: Effects {
+            glow: Some(Glow {
+                radius_emu: 10 * PX as u64,
+                rgba: RED,
+            }),
+            ..Effects::default()
+        },
+        ..solid(BLUE)
+    };
+    let text = Shape::TextBox("AB".into());
+    add(&mut model, slide, rect(100, 100, 80, 40), text, style);
+    let state = snapshot(model);
+    let page = pdf(&state, slide);
+    // Two pixels for each logical one, with the glow on every side.
+    assert!(page.contains("/Width 200 /Height 120"));
+    let picture = page.find(" Do\n").unwrap();
+    let words = page.find(&unicode("AB")).unwrap();
+    let shown = page.find("BT\n").unwrap();
+    assert!(picture < shown && words > 0);
+
+    let image = image(&state, slide);
+    // PowerPoint has 229 at a quarter of the radius, where one pixel more or less changes 27.
+    let [r, g, b, alpha] = pixel(&image, 97, 120);
+    assert_eq!([r, g, b], RED[..3]);
+    assert!((216..=242).contains(&alpha), "{alpha}");
+    assert_eq!(pixel(&image, 88, 120), [0; 4]);
+    assert_eq!(pixel(&image, 170, 130), BLUE);
 }

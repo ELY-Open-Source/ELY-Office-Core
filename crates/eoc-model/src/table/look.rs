@@ -105,6 +105,21 @@ pub struct CellBorders {
     pub up: Option<BorderLine>,
 }
 
+impl CellBorders {
+    /// The lines that both cells have.
+    pub(super) fn shared(&self, other: &Self) -> Self {
+        let both = |a: Option<BorderLine>, b: Option<BorderLine>| a.filter(|_| a == b);
+        Self {
+            left: both(self.left, other.left),
+            top: both(self.top, other.top),
+            right: both(self.right, other.right),
+            bottom: both(self.bottom, other.bottom),
+            down: both(self.down, other.down),
+            up: both(self.up, other.up),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum CellHorizontal {
     /// Follows the type of the value.
@@ -148,6 +163,8 @@ pub struct CellLook {
     pub fill: Option<CellFill>,
     pub borders: CellBorders,
     pub alignment: CellAlignment,
+    /// Shows TRUE and FALSE as a check box. Other values keep their text.
+    pub check_box: bool,
 }
 
 impl CellLook {

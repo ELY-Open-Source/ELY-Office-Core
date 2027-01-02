@@ -71,11 +71,15 @@ pub struct Format {
     pub script: Option<Script>,
     pub highlight_rgb: Option<[u8; 3]>,
     pub underline: Option<Underline>,
+    /// The color of the underline where it is not that of the text.
+    pub underline_rgb: Option<[u8; 3]>,
     pub strike: Option<Strike>,
     /// Show small letters as capitals. The text keeps its letters.
     pub caps: Option<bool>,
     /// Show small letters as smaller capitals, unless `caps` is set.
     pub small_caps: Option<bool>,
+    /// The direction Word orders a run in. Without it a run goes from left to right, whatever its letters are.
+    pub rtl: Option<bool>,
     /// Rise of raised or lowered text in 1/100000 of the type size, as DrawingML states it.
     /// `script` names the positions of Word and Excel instead.
     pub baseline: Option<i32>,
@@ -201,9 +205,11 @@ impl Model {
             resolved.script = resolved.script.or(format.script);
             resolved.highlight_rgb = resolved.highlight_rgb.or(format.highlight_rgb);
             resolved.underline = resolved.underline.or(format.underline);
+            resolved.underline_rgb = resolved.underline_rgb.or(format.underline_rgb);
             resolved.strike = resolved.strike.or(format.strike);
             resolved.caps = resolved.caps.or(format.caps);
             resolved.small_caps = resolved.small_caps.or(format.small_caps);
+            resolved.rtl = resolved.rtl.or(format.rtl);
             resolved.baseline = resolved.baseline.or(format.baseline);
             if resolved.alt_language.is_none() {
                 resolved.alt_language.clone_from(&format.alt_language);

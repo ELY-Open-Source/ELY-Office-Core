@@ -1,11 +1,14 @@
+mod defaults;
 mod direct;
+pub(crate) use defaults::write as write_defaults;
 pub(super) use direct::run as read_format;
 pub(super) mod styles;
-pub(super) use direct::{common_font, record};
+pub(super) use direct::{common_font, font_size, record};
 
-use eoc_model::{CharacterStyle, Script, StyleId, StyleKind};
-use std::collections::BTreeMap;
+use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind};
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
+use std::ops::Range;
 
 use eoc_model::{Alignment, Format, Model, Object, ObjectId, ParagraphFormat, TextFormat};
 use roxmltree::Node;
@@ -95,6 +98,8 @@ fn attr_prefix(parent: Node<'_, '_>, w: &str) -> (String, String) {
 struct Property {
     name: &'static str,
     value: Option<String>,
+    /// One more attribute with a value of its own, such as the color of an underline.
+    second: Option<(&'static str, Option<String>)>,
 }
 
 impl Property {
@@ -102,7 +107,27 @@ impl Property {
         Self {
             name,
             value: Some(value.into()),
+            second: None,
         }
+    }
+
+    /// Whether the element states nothing and can go.
+    fn empty(&self) -> bool {
+        self.value.is_none()
+            && self
+                .second
+                .as_ref()
+                .is_none_or(|(_, value)| value.is_none())
+    }
+
+    /// Attributes with what they have to be.
+    fn pairs(&self) -> Vec<(&'static str, Option<&str>)> {
+        let first = self.keys().iter().map(|&key| (key, self.value.as_deref()));
+        let second = self
+            .second
+            .iter()
+            .map(|(key, value)| (*key, value.as_deref()));
+        first.chain(second).collect()
     }
 
     fn keys(&self) -> &'static [&'static str] {
@@ -122,14 +147,18 @@ impl Property {
                 "cstheme",
                 "csTheme",
             ],
-            "color" => &["themeColor", "themeTint", "themeShade"],
+            "color" | "u" => &["themeColor", "themeTint", "themeShade"],
             _ => &[],
         }
     }
 
     fn same(&self, old: Option<&str>, value: &str) -> bool {
         match self.name {
-            "b" | "bCs" | "i" | "iCs" | "vanish" => match old {
+            "caps" | "smallCaps" | "strike" | "dstrike" => match old {
+                Some("0" | "false" | "off") => value == "0",
+                _ => value == "1",
+            },
+            "b" | "bCs" | "i" | "iCs" | "vanish" | "rtl" => match old {
                 Some("1" | "true" | "on") | None => value == "1",
                 Some("0" | "false" | "off") => value == "0",
                 _ => false,
@@ -142,8 +171,7 @@ impl Property {
         }
     }
 
-    fn escaped(&self) -> Result<String> {
-        let value = self.value.as_deref().ok_or(Error::Unrepresentable)?;
+    fn escaped(&self, value: &str) -> Result<String> {
         if self.name == "lang" && (value.is_empty() || value.contains(char::is_whitespace)) {
             return Err(Error::Unrepresentable);
         }
@@ -154,7 +182,7 @@ impl Property {
         if !node.children().all(whitespace) {
             return Err(Error::Unrepresentable);
         }
-        let Some(value) = &self.value else {
+        if self.empty() {
             if self.name == "lang" && node.attributes().len() > 1 {
                 let val = node
                     .attribute_node((w, "val"))
@@ -164,22 +192,29 @@ impl Property {
             }
             if node.attributes().any(|a| {
                 a.namespace() != Some(w)
-                    || !(self.keys().contains(&a.name())
+                    || !(self.pairs().iter().any(|(key, _)| *key == a.name())
+                        || self.name == "u" && self.conflicts().contains(&a.name())
                         || self.name == "shd" && a.name() == "val" && a.value() == "clear")
             }) {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(node.range(), String::new());
             return Ok(());
-        };
+        }
         let (name, declaration) = attr_prefix(node, w);
         let mut add = String::new();
-        for &key in self.keys() {
+        for (key, value) in self.pairs() {
             let attr = node.attribute_node((w, key));
+            let Some(value) = value else {
+                if let Some(attr) = attr {
+                    edits.replace(attr.range(), String::new());
+                }
+                continue;
+            };
             if self.same(attr.as_ref().map(|a| a.value()), value) {
                 continue;
             }
-            let escaped = self.escaped()?;
+            let escaped = self.escaped(value)?;
             if let Some(attr) = attr {
                 edits.replace(attr.range_value(), escaped);
             } else {
@@ -193,6 +228,13 @@ impl Property {
             let at = node.range().start + end;
             edits.replace(at..at, declaration + &add);
         }
+        // The theme color of a line stays as long as the line keeps its color.
+        let colored = |(key, value): &(&str, Option<&str>)| {
+            *key == "color" && node.attribute((w, "color")) == *value
+        };
+        if self.name == "u" && self.pairs().iter().any(colored) {
+            return Ok(());
+        }
         for &key in self.conflicts() {
             if let Some(attr) = node.attribute_node((w, key)) {
                 edits.replace(attr.range(), String::new());
@@ -202,11 +244,12 @@ impl Property {
     }
 
     fn create(&self, parent: Node<'_, '_>, w: &str) -> Result<String> {
-        let value = self.escaped()?;
         let (name, declaration) = attr_prefix(parent, w);
         let mut result = format!("<{}{}{declaration}", prefix(parent, w)?, self.name);
-        for &key in self.keys() {
-            result.push_str(&format!(r#" {name}:{key}="{value}""#));
+        for (key, value) in self.pairs() {
+            if let Some(value) = value {
+                result.push_str(&format!(r#" {name}:{key}="{}""#, self.escaped(value)?));
+            }
         }
         if self.name == "shd" {
             result.push_str(&format!(r#" {name}:val="clear""#));
@@ -338,7 +381,7 @@ fn render(
                 property.update(child, w, &mut edits)?;
                 continue;
             }
-            if property.value.is_none() {
+            if property.empty() {
                 continue;
             }
             let pos = order
@@ -355,7 +398,7 @@ fn render(
                 continue;
             }
         }
-        if property.value.is_some() {
+        if !property.empty() {
             tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
         }
     }
@@ -417,7 +460,11 @@ fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<P
             }
             .to_owned()
         });
-        changes.push(Property { name: "jc", value });
+        changes.push(Property {
+            name: "jc",
+            value,
+            second: None,
+        });
     }
     if old.heading_level != new.heading_level {
         if new.heading_level.is_some_and(|level| level.get() > 9) {
@@ -426,6 +473,7 @@ fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<P
         changes.push(Property {
             name: "outlineLvl",
             value: new.heading_level.map(|level| (level.get() - 1).to_string()),
+            second: None,
         });
     }
     Ok(changes)
@@ -446,6 +494,7 @@ fn patch_paragraph(
             Property {
                 name: "pStyle",
                 value,
+                second: None,
             },
         );
     }
@@ -533,6 +582,34 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
     }
     if let Some(rgb) = format.highlight_rgb {
         changes.push(direct::highlight(rgb));
+    }
+    for (name, value) in [
+        ("caps", format.caps),
+        ("smallCaps", format.small_caps),
+        ("rtl", format.rtl),
+    ] {
+        if let Some(value) = value {
+            changes.push(Property::set(name, if value { "1" } else { "0" }));
+        }
+    }
+    if let Some(strike) = format.strike {
+        // Word keeps one of the two, and a run states both to turn off what its style has.
+        for (name, kind) in [("strike", Strike::Single), ("dstrike", Strike::Double)] {
+            let on = strike == kind;
+            changes.push(Property::set(name, if on { "1" } else { "0" }));
+        }
+    }
+    if format.underline.is_some() || format.underline_rgb.is_some() {
+        let value = format.underline.map(direct::underline_name);
+        let value = value
+            .map(|name| name.ok_or(Error::Unrepresentable))
+            .transpose()?;
+        let hex = |[r, g, b]: [u8; 3]| format!("{r:02X}{g:02X}{b:02X}");
+        changes.push(Property {
+            name: "u",
+            value: value.map(str::to_owned),
+            second: Some(("color", format.underline_rgb.map(hex))),
+        });
     }
     if let Some(script) = format.script {
         changes.push(Property::set(
@@ -688,13 +765,6 @@ fn patch_run(
     edits: &mut Edits,
 ) -> Result<()> {
     let pr = unique(run, w, "rPr")?;
-    if pr.is_some() && pr != run.first_element_child()
-        || !run
-            .children()
-            .all(|n| Some(n) == pr || n.has_tag_name((w, "t")) || super::simple_content(n, w))
-    {
-        return Err(Error::Unrepresentable);
-    }
     let start = segments[0].bytes.start;
     let end = segments[segments.len() - 1].bytes.end;
     let original = pr.map_or("", raw);
@@ -751,16 +821,7 @@ fn patch_run(
         if &current == target && style == current_style {
             transition(at, original)?;
         } else {
-            let mut changes = direct::changes(&current, target)?;
-            if current_style != style {
-                changes.insert(
-                    0,
-                    Property {
-                        name: "rStyle",
-                        value: style.map(|id| named(source.model, id)).transpose()?,
-                    },
-                );
-            }
+            let changes = look_changes(pr, w, source.model, (Some(target), style))?;
             let text = render(run, pr, w, "rPr", &changes, None)?;
             transition(at, &text)?;
         }
@@ -769,11 +830,13 @@ fn patch_run(
     if splits.is_empty() {
         return Ok(());
     }
-    let parent = run.parent_element().ok_or(Error::InvalidXml)?;
-    if !(parent == p
-        || super::controls::editable(parent, p, w)?
-        || parent.has_tag_name((w, "hyperlink")) && parent.parent_element() == Some(p))
-    {
+    if pr.is_some() && pr != run.first_element_child() || !reachable(p, run, w)? {
+        return Err(Error::Unrepresentable);
+    }
+    let whole = splits.len() == 1 && splits[0].at == start;
+    let simple =
+        |n: Node<'_, '_>| Some(n) == pr || n.has_tag_name((w, "t")) || super::simple_content(n, w);
+    if !whole && !run.children().all(simple) {
         return Err(Error::Unrepresentable);
     }
     let mut splits = splits.as_slice();
@@ -787,6 +850,154 @@ fn patch_run(
         splits = &splits[1..];
     }
     split_run(run, w, segments, splits, budget, edits)
+}
+
+/// Whether a run can change its look where it stands in the paragraph.
+fn reachable(p: Node<'_, '_>, run: Node<'_, '_>, w: &str) -> Result<bool> {
+    for node in run.ancestors().skip(1).take_while(|n| *n != p) {
+        let name = node.tag_name().name();
+        if node.tag_name().namespace() != Some(w)
+            || !matches!(
+                name,
+                "hyperlink" | "fldSimple" | "sdt" | "sdtContent" | "smartTag"
+            )
+            || name == "sdt" && super::controls::content_locked(node, w)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A complex field that begins and ends in one paragraph.
+struct Field<'a, 'i> {
+    /// Runs with its marks and its instruction, but without visible text.
+    marks: Vec<Node<'a, 'i>>,
+    result: Range<usize>,
+}
+
+fn whole_fields<'a, 'i>(
+    p: Node<'a, 'i>,
+    w: &str,
+    segments: &[Segment<'_, '_>],
+) -> Vec<Field<'a, 'i>> {
+    let run = |n: Node<'a, 'i>| n.parent_element().filter(|r| r.has_tag_name((w, "r")));
+    let shown = |r: &Node<'_, '_>| segments.iter().any(|s| s.node.parent_element() == Some(*r));
+    let mut open = Vec::new();
+    let mut found = Vec::new();
+    for mark in (p.descendants()).filter(|n| n.has_tag_name((w, "fldChar")) && xml::selected(*n)) {
+        match mark.attribute((w, "fldCharType")) {
+            Some("begin") => open.push((mark, None)),
+            Some("separate") => {
+                if let Some((_, middle)) = open.last_mut() {
+                    *middle = Some(mark);
+                }
+            }
+            Some("end") => {
+                let Some((begin, Some(middle))) = open.pop() else {
+                    continue;
+                };
+                let (Some(first), Some(last), Some(end)) = (run(begin), run(middle), run(mark))
+                else {
+                    continue;
+                };
+                let code = first.range().start..last.range().end;
+                let inside = |r: &Node<'_, '_>| {
+                    r.has_tag_name((w, "r"))
+                        && code.start <= r.range().start
+                        && r.range().end <= code.end
+                };
+                let marks = p.descendants().filter(inside).chain([end]);
+                let marks = marks.filter(|r| !shown(r)).collect();
+                let mut text = segments.iter().filter(|s| {
+                    let at = s.node.range().start;
+                    middle.range().end <= at && at < mark.range().start && !s.bytes.is_empty()
+                });
+                if let Some(first) = text.next() {
+                    let end = text.next_back().unwrap_or(first).bytes.end;
+                    let result = first.bytes.start..end;
+                    found.push(Field { marks, result });
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The one look that all text of this range has, or none when it has several.
+fn uniform<'s>(
+    source: &SpanSource<'s>,
+    bytes: &Range<usize>,
+) -> Option<(Option<&'s Format>, Option<StyleId>)> {
+    let whole = |r: &Range<usize>| r.start <= bytes.start && bytes.end <= r.end;
+    let touches = |r: &Range<usize>| r.start < bytes.end && bytes.start < r.end;
+    let format = source.formats.iter().find(|f| touches(&f.bytes));
+    let style = source.characters.iter().find(|c| touches(&c.bytes));
+    (format.is_none_or(|f| whole(&f.bytes)) && style.is_none_or(|c| whole(&c.bytes)))
+        .then(|| (format.map(|f| &f.format), style.map(|c| c.style)))
+}
+
+/// The marks of a field take the change that its whole result gets, because Word gives a new result
+/// the look of its instruction.
+fn patch_marks(
+    p: Node<'_, '_>,
+    w: &str,
+    segments: &[Segment<'_, '_>],
+    source: &SpanSource<'_>,
+    edits: &mut Edits,
+) -> Result<()> {
+    let mut done = BTreeSet::new();
+    for field in whole_fields(p, w, segments) {
+        let Some((format, style)) = uniform(source, &field.result) else {
+            continue;
+        };
+        let text =
+            (segments.iter()).find(|s| !s.bytes.is_empty() && s.bytes.start >= field.result.start);
+        let run = text.and_then(|s| s.node.parent_element());
+        let pr = run.map(|run| unique(run, w, "rPr")).transpose()?.flatten();
+        let changes = look_changes(pr, w, source.model, (format, style))?;
+        if changes.is_empty() {
+            continue;
+        }
+        for mark in field.marks {
+            if !done.insert(mark.range().start) {
+                continue;
+            }
+            let pr = unique(mark, w, "rPr")?;
+            let first = mark.first_element_child();
+            if pr.is_some() && pr != first || !reachable(p, mark, w)? {
+                return Err(Error::Unrepresentable);
+            }
+            let at = first.ok_or(Error::Unrepresentable)?.range().start;
+            let text = render(mark, pr, w, "rPr", &changes, None)?;
+            edits.replace(pr.map_or(at..at, |n| n.range()), text);
+        }
+    }
+    Ok(())
+}
+
+/// What has to change in the properties of a run to give it this look.
+fn look_changes(
+    pr: Option<Node<'_, '_>>,
+    w: &str,
+    model: &Model,
+    (format, style): (Option<&Format>, Option<StyleId>),
+) -> Result<Vec<Property>> {
+    let current = pr.map(|pr| direct::run(pr, w)).transpose()?;
+    let old = pr.map(|pr| direct::style(model, pr, w, StyleKind::Character));
+    let empty = Format::default();
+    let mut changes = direct::changes(&current.unwrap_or_default(), format.unwrap_or(&empty))?;
+    if old.transpose()?.flatten() != style {
+        let value = style.map(|id| named(model, id)).transpose()?;
+        let property = Property {
+            name: "rStyle",
+            value,
+            second: None,
+        };
+        changes.insert(0, property);
+    }
+    Ok(changes)
 }
 
 pub(super) fn split_run(
@@ -870,7 +1081,7 @@ fn patch_text(
         }
         patch_run(p, run, w, group, source, budget, edits)?;
     }
-    Ok(())
+    patch_marks(p, w, &paragraph.segments, source, edits)
 }
 
 pub(super) struct Difference {
@@ -950,7 +1161,6 @@ pub(super) fn write_changed(
     let body = super::body(document.root_element(), class)?;
     let w = class.word();
     let mut paragraphs = super::paragraphs(body, w);
-    let fields = runs::fields(body, w);
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;
     for &id in units {
@@ -964,21 +1174,11 @@ pub(super) fn write_changed(
         let Some(diff) = changes.get(&id) else {
             continue;
         };
-        let index = fields.partition_point(|range| range.end <= p.range().start);
-        // Changes that are open do not stand in the way of another format of the paragraph.
-        if fields
-            .get(index)
-            .is_some_and(|range| range.start < p.range().end)
-            || p.ancestors().any(wrapper)
-            || p.descendants().any(|n| {
-                wrapper(n)
-                    || n.tag_name().namespace() == Some(w)
-                        && matches!(
-                            n.tag_name().name(),
-                            "fldSimple" | "fldChar" | "instrText" | "delInstrText"
-                        )
-                    || diff.text && super::review::tracked(n, w)
-            })
+        // Fields and open changes do not stand in the way of another format of the paragraph.
+        if p.ancestors().any(wrapper)
+            || diff.text
+                && p.descendants()
+                    .any(|n| wrapper(n) || super::review::tracked(n, w))
         {
             return Err(Error::Unrepresentable);
         }

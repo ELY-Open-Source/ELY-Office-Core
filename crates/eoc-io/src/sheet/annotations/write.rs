@@ -46,6 +46,14 @@ pub(super) fn pair(range: CellRange) -> String {
     format!("{a}:{b}")
 }
 
+/// Whether formulas are the same in the form of the file.
+fn same(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a == b || stored_formula(a).is_ok_and(|a| stored_formula(b).is_ok_and(|b| a == b))
+        })
+}
+
 fn apply_rule(
     rows: &[&SheetRule],
     key: &Rule<'_, '_>,
@@ -56,10 +64,9 @@ fn apply_rule(
     let first = rows.first().ok_or(Error::Unrepresentable)?;
     if native::update(key, first, edits, styles)? {
         for (slot, formula) in key.formulas.iter().zip(&first.formulas) {
-            slot.replace(
-                edits,
-                formula.strip_prefix('=').ok_or(Error::Unrepresentable)?,
-            )?;
+            if formula.strip_prefix('=') != Some(slot.raw.as_str()) {
+                slot.replace(edits, &stored_formula(formula)?)?;
+            }
         }
     }
     for row in rows {
@@ -189,7 +196,10 @@ fn scope(
     let Some((_, primary, _)) = parts
         .iter()
         .filter(|(_, rows, copy)| !copy && !rows.is_empty())
-        .min_by_key(|(_, rows, _)| !original_ranges(source, rows))
+        .min_by_key(|(rule, rows, _)| {
+            // Only a rule that the model knows can leave the others.
+            (!rule.settings.is_fixed(), !original_ranges(source, rows))
+        })
     else {
         return Ok(false);
     };
@@ -333,23 +343,26 @@ fn remove(mut nodes: Vec<Node<'_, '_>>, edits: &mut Edits) -> Result<()> {
     Ok(())
 }
 
+// The model keeps a bar next to its extension, a file has all extensions behind the other rules.
 fn ordered(data: &SheetAnnotations) -> Vec<&SheetRule> {
-    let mut rules: Vec<_> = data.rules.iter().collect();
-    rules.sort_by_key(|r| {
-        let priority = if let RuleSettings::Conditional(options) = &r.settings {
-            options.priority
-        } else {
-            0
-        };
+    fn place(rule: &SheetRule) -> (bool, bool, u32, [u32; 4], &[String]) {
+        let priority = rule.settings.priority().unwrap_or(0);
+        let range = rule.range;
         (
-            r.kind == RuleKind::Validation,
+            rule.kind == RuleKind::Validation,
+            rule.settings.is_extension(),
             priority,
-            r.range.first_row,
-            r.range.first_column,
-            r.range.row_count,
-            r.range.column_count,
+            [
+                range.first_row,
+                range.first_column,
+                range.row_count,
+                range.column_count,
+            ],
+            &rule.formulas,
         )
-    });
+    }
+    let mut rules: Vec<_> = data.rules.iter().collect();
+    rules.sort_by(|a, b| place(a).cmp(&place(b)));
     rules
 }
 
@@ -385,7 +398,7 @@ pub(super) fn verify(
             .any(|(a, b)| {
                 a.kind != b.kind
                     || a.range != b.range
-                    || a.formulas != b.formulas
+                    || !same(&a.formulas, &b.formulas)
                     || a.settings != b.settings
             })
         || value
@@ -467,6 +480,6 @@ pub(super) fn patch<'a>(
         return Err(Error::Unrepresentable);
     }
     output = native::add(output, target, styles)?;
-    verify(model, id, &output, target, styles)?;
+    verify(model, id, &output, &native::completed(target), styles)?;
     Ok(output)
 }

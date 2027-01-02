@@ -6,8 +6,8 @@ use eoc::export::sheet::SheetError;
 use eoc::export::{OutputError, PdfError, show};
 use eoc::model::memory::MemoryError;
 use eoc::model::{
-    Capability, CellAddress, Location, ModelError, ObjectId, SlideOverflowTarget, TableError,
-    UnreadContent, UnreadPlace,
+    Capability, CellAddress, DiagnosticKind, Location, ModelError, ObjectId, SlideOverflowTarget,
+    TableError, UnreadContent, UnreadPlace,
 };
 use eoc::render::{ImageError, RenderError};
 use eoc::show::preflight::VisibilityError;
@@ -256,6 +256,16 @@ impl From<ModelError> for Failure {
                 let failure = failure
                     .with("level", format!("{level:?}"))
                     .with("restriction", format!("{reason:?}"));
+                let protected = matches!(
+                    reason,
+                    DiagnosticKind::ProtectedRegion | DiagnosticKind::ProtectedStructure
+                );
+                // Another file does not help here, and nothing lifts such a protection yet.
+                let failure = if protected {
+                    failure.with("choices", json!([]))
+                } else {
+                    failure
+                };
                 match object {
                     Some(id) => failure.at(Site::Object(id)),
                     None => failure,
@@ -352,6 +362,7 @@ impl From<FileError> for Failure {
             | Unrepresentable
             | UnsupportedTransition(_)
             | UnsupportedAnimation(_)
+            | UnsupportedPermission { .. }
             | Incomplete
             | InvalidTextCell { .. } => Code::Unsupported,
         };
@@ -359,6 +370,7 @@ impl From<FileError> for Failure {
         match error {
             Io(kind) => Self::new(code, variant(&kind)),
             InvalidTextCell { row, column } => failure.with("row", row).with("column", column),
+            UnsupportedPermission { option, .. } => failure.with("option", option),
             _ => failure,
         }
     }
@@ -507,9 +519,16 @@ impl From<OutputError> for Failure {
     fn from(error: OutputError) -> Self {
         match error {
             OutputError::Pagination(source) => source.into(),
-            OutputError::BodyOverflow { physical, first } => {
+            OutputError::BodyOverflow {
+                physical,
+                first,
+                by_source,
+            } => {
+                let every = if by_source { "source" } else { "eoc" };
                 Self::new(Code::LossySave, "BodyOverflow")
                     .with("page", physical)
+                    .with("cause", format!("{:?}", first.cause))
+                    .with("cut_by", every)
                     .with("bytes", json!([first.bytes.start, first.bytes.end]))
                     .at(Site::Object(first.object))
             }
@@ -548,7 +567,7 @@ impl From<show::Error> for Failure {
             EmptyRange | InvalidRange | InvalidLayout | InvalidResolution => {
                 failure(Code::InvalidArgument)
             }
-            MissingSize | UnsupportedSlide(_) | MissingGlyph => failure(Code::Unsupported),
+            MissingSize | UnsupportedSlide(_) => failure(Code::Unsupported),
         }
     }
 }
@@ -698,6 +717,24 @@ mod tests {
     use eoc::model::memory::{Category, Exceeded, Quota};
 
     use super::*;
+
+    #[test]
+    fn a_protected_part_is_named_without_a_choice_that_does_not_help() {
+        let error = |reason| {
+            let restricted = ModelError::Restricted {
+                object: None,
+                level: Capability::ReadOnly,
+                reason,
+            };
+            Failure::from(FileError::Model(restricted)).json()
+        };
+        let named = error(DiagnosticKind::ProtectedRegion);
+        assert_eq!(named["code"], "ReadOnly");
+        assert_eq!(named["restriction"], "ProtectedRegion");
+        assert_eq!(named["choices"], json!([]));
+        let other = error(DiagnosticKind::SignedDocument);
+        assert_eq!(other["choices"], json!(["choose_new_file"]));
+    }
 
     #[test]
     fn a_memory_limit_keeps_its_code_and_numbers_through_every_layer() {

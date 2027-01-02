@@ -12,7 +12,7 @@ use crate::opc::{self, Opc};
 use crate::xml::{self, Edits};
 use crate::{Error, Parts, Result};
 
-fn source<'a>(book: &Opc<'a>) -> Result<Option<(String, Document<'a>)>> {
+pub(in crate::word) fn source<'a>(book: &Opc<'a>) -> Result<Option<(String, Document<'a>)>> {
     let Some(path) = book.single_related(book.main, "settings")? else {
         return Ok(None);
     };
@@ -81,6 +81,10 @@ pub(in crate::word) fn read_settings(
             .map(|n| on(n.attribute((w, "val")), true))
             .transpose()?,
         hyphenation_zone: distance("hyphenationZone")?,
+        borders_leave_out: [
+            flag(root, w, "bordersDoNotSurroundHeader")?,
+            flag(root, w, "bordersDoNotSurroundFooter")?,
+        ],
         ..WordSettings::default()
     };
     if let Some(node) = one(root, w, "characterSpacingControl")? {

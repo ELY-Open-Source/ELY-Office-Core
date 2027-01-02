@@ -65,6 +65,7 @@ impl Header {
         data.extend(VERSION.to_le_bytes());
         data.extend([self.kind, u8::from(self.notes.confidential)]);
         data.extend(self.notes.lost_changes.to_le_bytes());
+        data.extend(self.notes.lost_rules.to_le_bytes());
         data.extend((self.items.len() as u32).to_le_bytes());
         data.extend((document.len() as u64).to_le_bytes());
         for item in &self.items {
@@ -89,6 +90,7 @@ impl Header {
         }
         let ([kind, flags], rest) = rest.split_first_chunk().ok_or(damaged)?;
         let (changes, rest) = rest.split_first_chunk().ok_or(damaged)?;
+        let (rules, rest) = rest.split_first_chunk().ok_or(damaged)?;
         let (count, rest) = rest.split_first_chunk().ok_or(damaged)?;
         let (length, rest) = rest.split_first_chunk().ok_or(damaged)?;
         let count = u32::from_le_bytes(*count) as usize;
@@ -105,6 +107,7 @@ impl Header {
             notes: ClipNotes {
                 confidential: *flags == 1,
                 lost_changes: u32::from_le_bytes(*changes),
+                lost_rules: u32::from_le_bytes(*rules),
             },
             items: items.map(|item| u32::from_le_bytes(*item)).collect(),
         };
@@ -119,6 +122,8 @@ pub struct ClipNotes {
     pub confidential: bool,
     /// Tracked changes of the source that the clip has no longer.
     pub lost_changes: u32,
+    /// Conditional formats and validations that stayed in their workbook.
+    pub lost_rules: u32,
 }
 
 /// A clip from another process, with what its sender knew about it.
@@ -183,7 +188,12 @@ fn unpack_body(source: Snapshot, items: &[u32]) -> Result<Clip> {
 
 /// Puts the cells at their old addresses, so that their formulas still read the same places. What
 /// they read on other sheets becomes a link, as in any other workbook.
-fn pack_cells(document: &Document, clip: &Clip, range: CellRange) -> Result<Vec<u32>> {
+fn pack_cells(
+    document: &Document,
+    clip: &Clip,
+    range: CellRange,
+    lost: &mut u32,
+) -> Result<Vec<u32>> {
     let source = clip.source();
     let start = document.snapshot()?;
     let table = *start
@@ -199,10 +209,12 @@ fn pack_cells(document: &Document, clip: &Clip, range: CellRange) -> Result<Vec<
     };
     let limits = PasteLimits {
         cells: MAX_CELLS,
-        links: true,
+        excel: true,
     };
     let place = CellRange { table, ..range };
-    let (next, _) = organize::paste_cells(document, start.version(), copied, place, limits)?;
+    let pasted = organize::paste_cells(document, start.version(), copied, place, limits)?;
+    *lost = lost.saturating_add(index(pasted.left_out)?);
+    let next = pasted.snapshot;
     // A hidden formula has arrived as a value and needs no result.
     let Object::Table(cells) = next.model().object(table)? else {
         return Err(ModelError::InvalidRange(range).into());
@@ -307,7 +319,7 @@ impl Session<'_> {
     }
 
     /// Writes a clip with nothing else of its source.
-    pub fn pack_clip(&self, clip: &Clip, notes: ClipNotes) -> Result<Vec<u8>> {
+    pub fn pack_clip(&self, clip: &Clip, mut notes: ClipNotes) -> Result<Vec<u8>> {
         let kind = match clip.content() {
             ClipContent::Body(_) => BODY,
             ClipContent::Cells(_) => CELLS,
@@ -319,7 +331,7 @@ impl Session<'_> {
         let document = room.document(id)?;
         let items = match clip.content() {
             ClipContent::Body(parts) => pack_body(document, clip, parts)?,
-            ClipContent::Cells(range) => pack_cells(document, clip, *range)?,
+            ClipContent::Cells(range) => pack_cells(document, clip, *range, &mut notes.lost_rules)?,
             ClipContent::Objects { .. } | ClipContent::Slides(_) => {
                 self.pack_slides(&room, document, clip)?
             }

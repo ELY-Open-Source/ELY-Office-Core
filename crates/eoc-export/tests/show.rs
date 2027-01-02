@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use eoc_export::show::{Error, Master, Mode, Options, Order, Output};
 use eoc_model::{
     Comment, CommentReply, CommentTarget, CommentThread, Crop, Document, Drawing, DrawingStyle,
@@ -69,7 +71,7 @@ fn snapshot(model: Model) -> Snapshot {
 }
 
 fn pdf(output: &Output<'_>) -> String {
-    let bytes = output.pdf(&mut || false).unwrap();
+    let bytes = plain::plain(&output.pdf(&mut || false).unwrap());
     assert!(bytes.starts_with(b"%PDF-1.7"));
     let pdf = String::from_utf8_lossy(&bytes).into_owned();
     assert!(pdf.contains(&format!("/Count {} >>", output.pages().len())));
@@ -404,7 +406,7 @@ fn video_keeps_only_pixels_in_the_visible_poster_crop_and_never_opens_its_source
     assert_eq!(sample(&image, 0, 0), [0; 4]);
     assert_eq!(sample(&image, 102, 55), BLUE);
     assert_eq!(sample(&image, 285, 141), BLUE);
-    let pdf = out.pdf(&mut || false).unwrap();
+    let pdf = plain::plain(&out.pdf(&mut || false).unwrap());
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/Subtype /Image /Width 4 /Height 4"));
     assert!(pdf.windows(6).any(|v| v == [14, 83, 216, 14, 83, 216]));
@@ -634,12 +636,130 @@ fn a_pattern_starts_at_the_corner_of_the_slide_and_does_not_turn_with_its_shape(
 }
 
 #[test]
-fn partially_clipped_group_members_and_unsupported_selected_objects_fail_closed() {
+fn gradients_from_the_inside_reach_the_picture_and_the_pdf() {
+    use eoc_model::{CenterForm, ColorStop};
+    for (form, kind, shadings) in [
+        (CenterForm::Circle, 3, 1),
+        (CenterForm::Ellipse, 3, 1),
+        (CenterForm::Rectangle, 2, 4),
+    ] {
+        let (mut model, [page]) = deck();
+        let fill = Fill::Center {
+            form,
+            focus: [50_000; 4],
+            area: [0; 4],
+            // Three different colors mix evenly.
+            stops: [
+                (0, [0, 0, 0, 255]),
+                (50_000, [100, 0, 50, 255]),
+                (100_000, [200, 0, 100, 255]),
+            ]
+            .map(|(offset, rgba)| ColorStop { offset, rgba })
+            .into(),
+        };
+        solid(
+            &mut model,
+            page,
+            drawing(Shape::Rectangle, 1, 1, 4, 2),
+            BLUE,
+        );
+        let id = model.page_objects().unwrap()[&page][0];
+        let style = DrawingStyle {
+            fill: Some(fill),
+            ..Default::default()
+        };
+        model.set_drawing_style(id, style).unwrap();
+        let snap = snapshot(model);
+        let mut fonts = fonts();
+        let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+        let image = output.image(0, 40, [255; 4], &mut || false).unwrap();
+        let red = |x: u32, y: u32| sample(&image, 40 + x, 40 + y)[0];
+        assert!(red(80, 40) < 6, "{form:?}");
+        // Halfway to the right edge: half of the way, or a share of half the diagonal.
+        let half = if form == CenterForm::Circle { 89 } else { 100 };
+        assert!(red(120, 40).abs_diff(half) < 4, "{form:?} {}", red(120, 40));
+        let pdf = pdf(&output);
+        let count = pdf.matches(&format!("/ShadingType {kind}")).count();
+        assert_eq!(count, shadings, "{form:?}");
+    }
+}
+
+#[test]
+fn a_text_box_is_painted_in_its_outline_and_its_text_keeps_to_the_area_for_text() {
+    use eoc_model::{Form, FormPath, FormShade, FormStep, Object, Operand};
+    let (mut model, [page]) = deck();
+    let id = label(&mut model, page, "EOC");
+    let mut form = Form::default();
+    let [l, t, r, b, hc, vc] =
+        ["l", "t", "r", "b", "hc", "vc"].map(|name| form.operand(name).unwrap());
+    let corners = |points: [[Operand; 2]; 3]| {
+        let [first, rest @ ..] = points;
+        let lines = rest.into_iter().map(FormStep::Line);
+        std::iter::once(FormStep::Move(first))
+            .chain(lines)
+            .chain([FormStep::Close])
+            .collect()
+    };
+    // The lower left half, with a darker triangle in the corner.
+    form.paths = vec![
+        FormPath {
+            steps: corners([[l, t], [r, b], [l, b]]),
+            ..Default::default()
+        },
+        FormPath {
+            shade: FormShade::Darken,
+            steps: corners([[l, vc], [hc, b], [l, b]]),
+            ..Default::default()
+        },
+    ];
+    let inset = |form: &Form, model: &mut Model| {
+        let style = DrawingStyle {
+            fill: Some(Fill::Solid(BLUE)),
+            form: Some(std::sync::Arc::new(form.clone())),
+            ..Default::default()
+        };
+        model.set_drawing_style(id, style).unwrap();
+        let mut fonts = fonts();
+        let content = model.presented_box(id).unwrap();
+        let layout = eoc_render::layout_slide_text(&mut fonts, &content).unwrap();
+        layout.lines[0].x
+    };
+    let whole = inset(&form, &mut model);
+    form.text = Some([hc, t, r, b]);
+    let half = inset(&form, &mut model);
+    let Object::Drawing(frame) = model.object(id).unwrap().clone() else {
+        panic!()
+    };
+    assert_eq!(half - whole, frame.width_emu as i64 / 2);
+    let snap = snapshot(model);
+    let mut fonts = fonts();
+    let mut output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+    let image = output.image(0, 40, [255; 4], &mut || false).unwrap();
+    let pixel = |x: f64, y: f64| {
+        let at = |start: i64, size: u64, part: f64| {
+            ((start as f64 + size as f64 * part) / INCH as f64 * 40.) as u32
+        };
+        sample(
+            &image,
+            at(frame.left_emu, frame.width_emu, x),
+            at(frame.top_emu, frame.height_emu, y),
+        )
+    };
+    assert_eq!(pixel(0.9, 0.1), [255; 4]);
+    assert_eq!(pixel(0.1, 0.4), BLUE);
+    assert_eq!(pixel(0.05, 0.9), [8, 50, 130, 255]);
+    let pdf = pdf(&output);
+    // The letters are filled outlines too, but only shapes are marked as decoration.
+    assert_eq!(pdf.matches("h\nf\nQ\nEMC\n").count(), 2);
+}
+
+#[test]
+fn group_members_print_outside_their_group_and_unsupported_selected_objects_fail_closed() {
     use eoc_model::{DiagnosticKind, Location, SlideRect};
-    let (mut model, [clipped, unknown, good]) = deck();
-    let text = label(&mut model, clipped, "形势");
+    let (mut model, [reaching, unknown, good]) = deck();
+    let text = label(&mut model, reaching, "形势");
     let group = model
-        .insert_on_slide(clipped, drawing(Shape::Group(vec![text]), 0, 0, 4, 2))
+        .insert_on_slide(reaching, drawing(Shape::Group(vec![text]), 0, 0, 4, 2))
         .unwrap();
     model
         .set_slide_object_settings(
@@ -668,10 +788,9 @@ fn partially_clipped_group_members_and_unsupported_selected_objects_fail_closed(
         .unwrap();
     let snap = snapshot(model);
     let mut fonts = fonts();
-    assert!(
-        matches!(Output::new(&snap,&[clipped],&mut fonts,&Options::default()),
-        Err(Error::UnsupportedObject(value)) if value==text)
-    );
+    // PowerPoint shows all of a member that reaches beyond the frame of its group.
+    let out = Output::new(&snap, &[reaching], &mut fonts, &Options::default()).unwrap();
+    assert!(pdf(&out).contains(&unicode("形势")));
     assert!(
         matches!(Output::new(&snap,&[unknown],&mut fonts,&Options::default()),
         Err(Error::UnsupportedSlide(value)) if value==unknown)

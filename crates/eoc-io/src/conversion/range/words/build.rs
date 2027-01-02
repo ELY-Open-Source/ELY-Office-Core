@@ -479,7 +479,7 @@ impl<'a> Draft<'a> {
         let plain = |flow: &mut ParagraphFlow| {
             flow.numbering = None;
             flow.suppress_numbering = true;
-            flow.start = Some(resolved.start.unwrap_or(level.indent));
+            flow.start = Some(resolved.start.or(level.indent).unwrap_or_default());
         };
         if continued {
             plain(flow);
@@ -511,7 +511,7 @@ impl<'a> Draft<'a> {
         }
         if self.drop_link(Some(id), ListNumber)? {
             plain(flow);
-            flow.first_line = Some(resolved.first_line.unwrap_or(level.first_line));
+            flow.first_line = Some(resolved.first_line.or(level.first_line).unwrap_or_default());
             prefix.push_str(&label);
             prefix.push('\t');
         }
@@ -571,6 +571,9 @@ impl<'a> Draft<'a> {
                     }
                     _ => !self.drop_link(Some(id), Kind::Field(item.bytes.clone()))?,
                 },
+                ReferenceKind::Kept(_) => {
+                    !self.drop_link(Some(id), Kind::Field(item.bytes.clone()))?
+                }
             };
             if keep {
                 if let ReferenceKind::Footnote(note) | ReferenceKind::Endnote(note) = &item.kind {
@@ -809,7 +812,16 @@ impl<'a> Draft<'a> {
         let model = self.model;
         let Some(image) = picture(model, id)? else {
             if matches!(model.object(id)?, Object::Equation(_)) {
-                self.insert(model.object(id)?.clone())?;
+                let new = self.insert(model.object(id)?.clone())?;
+                if let Some((owner, at)) = model.picture_anchor(id)?
+                    && let Some((target, cut)) = self
+                        .placed
+                        .get(&owner)
+                        .and_then(|copies| copies.iter().find(|(_, cut)| cut.holds(&(at..at))))
+                {
+                    let (target, at) = (*target, cut.map(at));
+                    self.out.set_picture_anchor(new, target, at)?;
+                }
             } else {
                 self.drop_link(Some(id), Unsupported)?;
             }

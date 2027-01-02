@@ -9,8 +9,16 @@ const PROJECT: &str = "application/vnd.ms-office.vbaProject";
 const VBA: &str = "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature";
 
+/// A file without links between its parts where the format allows that.
+fn plain(app: DocumentApp) -> Result<Parts> {
+    match app {
+        DocumentApp::Doc => crate::opc::unstyled(Transitional),
+        _ => blank(app, Transitional),
+    }
+}
+
 fn with_macros(app: DocumentApp) -> Result<Parts> {
-    let mut parts = blank(app, Transitional)?;
+    let mut parts = plain(app)?;
     let (_, native, _, enabled) = CONTENT_TYPES[app as usize];
     parts.set(TYPES, parts.text(TYPES)?.replace(native, enabled))?;
     Ok(parts)
@@ -71,7 +79,7 @@ fn convert_only_the_main_type_and_reopen_each_app() -> Result<()> {
         let mut parts = with_macros(app)?;
         assert_eq!(Opc::open(&parts)?.input, Input::MacroEnabled(app));
         clean(&mut parts)?;
-        same(&blank(app, Transitional)?, &parts)?;
+        same(&plain(app)?, &parts)?;
         let mut reopened = Parts::read(&parts.encode()?)?;
         assert_eq!(
             Opc::open(&reopened)?.input,
@@ -436,7 +444,7 @@ fn external_targets_are_checked_by_scheme_without_rewriting_normal_links() -> Re
         let link = external(target);
         links(&mut parts, MAIN, &link)?;
         clean(&mut parts)?;
-        let mut expected = blank(DocumentApp::Doc, Transitional)?;
+        let mut expected = crate::opc::unstyled(Transitional)?;
         links(&mut expected, MAIN, &link)?;
         same(&expected, &parts)?;
     }

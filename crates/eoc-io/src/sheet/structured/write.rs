@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::{child, children, filters, id, root};
-use crate::sheet::{encode_name, reference};
+use crate::sheet::{encode_name, reference, typed::formula_xml};
 use crate::{
     Error, MAX_EXPANDED_BYTES, Parts, Result,
     opc::{self, Opc},
@@ -15,6 +15,7 @@ use eoc_model::{
 use roxmltree::Node;
 
 mod patch;
+mod query;
 
 fn name(value: &str) -> Result<String> {
     Ok(encode_name(value)?
@@ -50,12 +51,8 @@ fn custom(column: &StructuredColumn) -> Option<&str> {
     }
 }
 
-fn body(source: &str) -> Result<String> {
-    escape(source.strip_prefix('=').ok_or(Error::Unrepresentable)?)
-}
-
 fn formula(key: &str, source: &str, array: bool, ns: &str) -> Result<String> {
-    let text = body(source)?;
+    let text = formula_xml(source)?;
     let array = if array { r#" array="1""# } else { "" };
     let space = xml::space(&text);
     Ok(format!(
@@ -63,9 +60,10 @@ fn formula(key: &str, source: &str, array: bool, ns: &str) -> Result<String> {
     ))
 }
 
-fn column(c: &StructuredColumn, ns: &str) -> Result<String> {
+/// `link` holds the attributes of a column in a table that is bound to a query or an XML map.
+fn column(c: &StructuredColumn, link: &str, ns: &str) -> Result<String> {
     let mut xml = format!(
-        r#"<tableColumn xmlns="{ns}" id="{}" name="{}""#,
+        r#"<tableColumn xmlns="{ns}" id="{}" name="{}"{link}"#,
         c.id,
         name(&c.name)?
     );
@@ -149,7 +147,7 @@ fn fresh(sheet: &Table, t: &StructuredTable, ns: &str) -> Result<String> {
     xml.push_str(&filter(sheet, t, ns)?);
     write!(xml, r#"<tableColumns count="{}">"#, t.columns.len()).map_err(|_| Error::Limit)?;
     for c in &t.columns {
-        xml.push_str(&column(c, ns)?);
+        xml.push_str(&column(c, "", ns)?);
         if xml.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
@@ -211,8 +209,16 @@ pub(in crate::sheet) fn write(
                 if let Some(next) = after.get(&key) {
                     let changed_filter = old.and_then(|b| criteria(b, key)) != criteria(new, key);
                     if prev != next || changed_filter {
-                        let updated = patch::update(node, prev, next, new, changed_filter, ns)?;
+                        let sheets = [old.ok_or(Error::Unrepresentable)?, new];
+                        let tables: [&StructuredTable; 2] = [prev, next];
+                        let query = query::follow(book, &part, tables, ns)?;
+                        let fields = query.as_ref().map(|query| &query.fields);
+                        let updated =
+                            patch::update(node, tables, sheets, changed_filter, fields, ns)?;
                         out.set(&part, updated)?;
+                        if let Some(query) = query {
+                            out.set(&query.part, query.text)?;
+                        }
                     }
                 } else {
                     if !patch::removable(node)

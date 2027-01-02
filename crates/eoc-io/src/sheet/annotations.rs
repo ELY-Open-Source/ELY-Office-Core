@@ -3,30 +3,33 @@ mod copy;
 mod differential;
 mod native;
 mod read;
+mod spark;
 mod write;
 
 use crate::{Error, Result, xml};
 pub(super) use differential::Differentials;
 use eoc_model::{
     AnnotationOrigin, CellAddress, CellRange, DiagnosticKind, Location, Model, Object, ObjectId,
-    RuleKind, RuleSettings, SheetAnnotations, SheetRule, Sparkline, Table,
+    RuleDrawing, RuleKind, RuleSettings, SheetAnnotations, SheetRule, Sparkline, Table,
 };
 use eoc_table::formula;
 use roxmltree::Node;
 use std::ops::Range;
 
+use super::typed::{formula_xml, stored_formula};
 use super::{area, child, children, reference, region};
 
 const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
 // MS-XLSX 2.2.4.12 identifies the payload of each worksheet extension.
+// Excel passes over an identifier in other letters, so these are written as it writes them.
 const EXTENSIONS: [(&str, &str); 3] = [
     (
-        "{78C0D931-6437-407D-A8EE-F0AAD7539E65}",
+        "{78C0D931-6437-407d-A8EE-F0AAD7539E65}",
         "conditionalFormattings",
     ),
-    ("{CCE6A557-97BC-4B89-ADB6-D9C93CAAB3DF}", "dataValidations"),
-    ("{05C60535-1F16-4FD2-B633-F4F36F0B64E0}", "sparklineGroups"),
+    ("{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}", "dataValidations"),
+    ("{05C60535-1F16-4fd2-B633-F4F36F0B64E0}", "sparklineGroups"),
 ];
 
 struct Slot {
@@ -180,17 +183,6 @@ fn verified<'a, 'i>(
     Ok(source)
 }
 
-pub(super) fn sections(
-    model: &Model,
-    id: ObjectId,
-    sheet: Node<'_, '_>,
-) -> Result<Vec<Range<usize>>> {
-    if !present(sheet) {
-        return Ok(Vec::new());
-    }
-    Ok(verified(model, id, sheet, None)?.sections)
-}
-
 pub(super) fn renamed(before: &Model, after: &Model, table: &Table) -> bool {
     table.annotations().sparklines.iter().any(|line| {
         let id = line.source.table;
@@ -278,8 +270,15 @@ pub(super) fn convert(
     if target.is_empty() {
         return Ok(xml);
     }
+    // A data bar is written anew with the part that completes it.
+    let bars: Vec<_> = target.rules.iter().filter(|rule| {
+        matches!(&rule.settings, RuleSettings::Drawn(drawn) if matches!(drawn.drawing, RuleDrawing::Bar(_)))
+    }).map(|rule| rule.range).collect();
+    target
+        .rules
+        .retain(|rule| !(rule.settings.is_extension() && bars.contains(&rule.range)));
     for rule in &mut target.rules {
-        if rule.settings.is_fixed() {
+        if matches!(rule.settings, RuleSettings::Preserved { .. }) || rule.settings.is_extension() {
             return Err(Error::Unrepresentable);
         }
         sheet_names(rule, |name| {
@@ -292,7 +291,7 @@ pub(super) fn convert(
         rule.origin = None;
     }
     let xml = native::add(xml, &target, styles)?;
-    write::verify(model, id, &xml, &target, styles)?;
+    write::verify(model, id, &xml, &native::completed(&target), styles)?;
     Ok(xml)
 }
 

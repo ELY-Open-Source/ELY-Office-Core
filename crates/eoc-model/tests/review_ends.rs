@@ -223,6 +223,16 @@ fn prior(start: i32) -> RevisionKind {
     }
 }
 
+fn changed_mark() -> RevisionKind {
+    RevisionKind::Formatting {
+        previous: Vec::new(),
+        mark: Some(Format {
+            italic: Some(true),
+            ..Format::default()
+        }),
+    }
+}
+
 fn prepared(name: &str) -> Result<(Document, [ObjectId; 2])> {
     let mut model = Model::default();
     let mut add = |text: &str, start: i32, revisions: Vec<Revision>| -> Result<ObjectId> {
@@ -241,6 +251,15 @@ fn prepared(name: &str) -> Result<(Document, [ObjectId; 2])> {
         "format" => vec![change(0..0, false, prior(900))?],
         "inserted" => vec![change(0..4, false, RevisionKind::Insertion)?],
         "removed" => vec![change(2..2, false, removed("xx"))?],
+        "removed-first" => vec![change(0..0, false, removed("xx"))?],
+        "removed-last" => vec![change(4..4, false, removed("xx"))?],
+        "removed-all" => vec![change(0..0, true, removed("xxxx"))?],
+        "format-empty" => vec![change(0..0, false, prior(900))?],
+        "format-removed-first" => vec![
+            change(0..0, false, prior(900))?,
+            change(0..0, false, removed("xx"))?,
+        ],
+        "mark-format" => vec![change(4..4, false, changed_mark())?],
         "end-inserted" => vec![change(4..4, true, RevisionKind::Insertion)?],
         "end-removed" => vec![change(4..4, true, removed(""))?],
         _ => Vec::new(),
@@ -250,7 +269,11 @@ fn prepared(name: &str) -> Result<(Document, [ObjectId; 2])> {
         _ => Vec::new(),
     };
     let start = if name == "same-format" { 300 } else { 600 };
-    let ids = [add("AABB", 300, first)?, add("CCDD", start, second)?];
+    let text = match name {
+        "removed-all" | "format-empty" => "",
+        _ => "AABB",
+    };
+    let ids = [add(text, 300, first)?, add("CCDD", start, second)?];
     add("EE", 0, Vec::new())?;
     Ok((Document::new(model)?, ids))
 }
@@ -269,8 +292,11 @@ fn shown(model: &Model) -> Result<(String, BTreeSet<String>)> {
         };
         for part in review_parts(text, model.text_formats(id)?, revisions) {
             let next = at + part.text.len();
-            for (mark, kind) in [(&part.inserted, 1), (&part.removed, 2)] {
+            let moved = part.arrived();
+            let inserted = part.inserted.as_ref().filter(|mark| !mark.moved);
+            for (mark, kind) in [(moved, 15), (inserted, 1), (part.removed.as_ref(), 2)] {
                 if let Some(mark) = mark {
+                    let kind = if mark.moved && kind == 2 { 14 } else { kind };
                     cover(mark.id, kind, &mark.author, at, next);
                 }
             }
@@ -285,8 +311,14 @@ fn shown(model: &Model) -> Result<(String, BTreeSet<String>)> {
         }
         at += 1;
         for revision in revisions {
-            if matches!(revision.kind, RevisionKind::Paragraph { .. }) {
-                cover(revision.id, 10, &revision.author, start, at);
+            match revision.kind {
+                RevisionKind::Paragraph { .. } => {
+                    cover(revision.id, 10, &revision.author, start, at);
+                }
+                RevisionKind::Formatting { mark: Some(_), .. } => {
+                    cover(revision.id, 3, &revision.author, at - 1, at);
+                }
+                _ => {}
             }
         }
         let indent = model.paragraph_properties(id)?.flow.start.unwrap_or(0);
@@ -450,8 +482,8 @@ fn a_divided_paragraph_starts_its_list_once_and_marks_the_front_end_like_its_tex
             alignment: None,
             tab: None,
             format: Format::default(),
-            indent: 0,
-            first_line: 0,
+            indent: Some(0),
+            first_line: Some(0),
         }]
         .into(),
         level: 0,
@@ -533,5 +565,150 @@ fn enter_behind_a_removed_end_leaves_the_removal_of_the_next_text_on_its_own() -
     split.model().validate_revisions()?;
     let list = ["2 4-5 First", "1 5-6 me", "2 6-8 First"].map(str::to_owned);
     assert_eq!(shown(split.model())?.1, BTreeSet::from(list));
+    Ok(())
+}
+
+/// What Word 16.0.20625 shows after Enter with tracking off: source, byte, paragraphs with their
+/// indents, list of changes, and the paragraphs after all changes were accepted and rejected.
+#[rustfmt::skip]
+const PLAIN_ENTER: &[(&str, usize, &str, &str, &str, &str)] = &[
+    ("removed", 0, " 300 | AAxxBB 300 | CCDD 600", "2 3-5 First", " 300 | AABB 300 | CCDD 600", " 300 | AAxxBB 300 | CCDD 600"),
+    ("removed", 2, "AAxx 300 | BB 300 | CCDD 600", "2 2-4 First", "AA 300 | BB 300 | CCDD 600", "AAxx 300 | BB 300 | CCDD 600"),
+    ("removed", 4, "AAxxBB 300 |  300 | CCDD 600", "2 2-4 First", "AABB 300 |  300 | CCDD 600", "AAxxBB 300 |  300 | CCDD 600"),
+    ("removed-first", 0, " 300 | xxAABB 300 | CCDD 600", "2 1-3 First", " 300 | AABB 300 | CCDD 600", " 300 | xxAABB 300 | CCDD 600"),
+    ("removed-first", 2, "xxAA 300 | BB 300 | CCDD 600", "2 0-2 First", "AA 300 | BB 300 | CCDD 600", "xxAA 300 | BB 300 | CCDD 600"),
+    ("removed-last", 2, "AA 300 | BBxx 300 | CCDD 600", "2 5-7 First", "AA 300 | BB 300 | CCDD 600", "AA 300 | BBxx 300 | CCDD 600"),
+    ("removed-last", 4, "AABBxx 300 |  300 | CCDD 600", "2 4-6 First", "AABB 300 |  300 | CCDD 600", "AABBxx 300 |  300 | CCDD 600"),
+    ("removed-all", 0, " 300 | xxxx 300 | CCDD 600", "2 1-6 First", " 300 | CCDD 600", " 300 | xxxx 300 | CCDD 600"),
+    ("inserted", 0, " 300 | AABB 300 | CCDD 600", "1 1-5 First", " 300 | AABB 300 | CCDD 600", " 300 |  300 | CCDD 600"),
+    ("inserted", 2, "AA 300 | BB 300 | CCDD 600", "1 0-2 First | 1 3-5 First", "AA 300 | BB 300 | CCDD 600", " 300 |  300 | CCDD 600"),
+    ("inserted", 4, "AABB 300 |  300 | CCDD 600", "1 0-4 First", "AABB 300 |  300 | CCDD 600", " 300 |  300 | CCDD 600"),
+    ("format", 0, " 300 | AABB 300 | CCDD 600", "10 1-6 First", " 300 | AABB 300 | CCDD 600", " 300 | AABB 900 | CCDD 600"),
+    ("format", 2, "AA 300 | BB 300 | CCDD 600", "", "AA 300 | BB 300 | CCDD 600", "AA 300 | BB 300 | CCDD 600"),
+    ("format", 4, "AABB 300 |  300 | CCDD 600", "", "AABB 300 |  300 | CCDD 600", "AABB 300 |  300 | CCDD 600"),
+    ("format-empty", 0, " 300 |  300 | CCDD 600", "10 1-2 First", " 300 |  300 | CCDD 600", " 300 |  900 | CCDD 600"),
+    ("format-removed-first", 0, " 300 | xxAABB 300 | CCDD 600", "10 1-8 First | 2 1-3 First", " 300 | AABB 300 | CCDD 600", " 300 | xxAABB 900 | CCDD 600"),
+    ("format-removed-first", 2, "xxAA 300 | BB 300 | CCDD 600", "2 0-2 First", "AA 300 | BB 300 | CCDD 600", "xxAA 300 | BB 300 | CCDD 600"),
+    ("mark-format", 0, " 300 | AABB 300 | CCDD 600", "3 5-6 First", " 300 | AABB 300 | CCDD 600", " 300 | AABB 300 | CCDD 600"),
+    ("mark-format", 2, "AA 300 | BB 300 | CCDD 600", "3 5-6 First", "AA 300 | BB 300 | CCDD 600", "AA 300 | BB 300 | CCDD 600"),
+    ("mark-format", 4, "AABB 300 |  300 | CCDD 600", "3 5-6 First", "AABB 300 |  300 | CCDD 600", "AABB 300 |  300 | CCDD 600"),
+    ("end-inserted", 2, "AA 300 | BB 300 | CCDD 600", "1 5-6 First", "AA 300 | BB 300 | CCDD 600", "AA 300 | BBCCDD 600"),
+];
+
+#[test]
+fn enter_without_tracking_divides_open_changes_as_word_does() -> Result<()> {
+    for (name, at, now, list, accepted, rejected) in PLAIN_ENTER {
+        let (doc, [first, _]) = prepared(name)?;
+        let start = doc.snapshot()?;
+        let before = shown(start.model())?;
+        let split = doc.edit(start.version(), |tx| {
+            tx.split_paragraph(first, *at).map(drop)
+        });
+        let split = split.unwrap_or_else(|error| panic!("{name} {at}: {error:?}"));
+        split.model().validate_revisions()?;
+        let list = list.split(" | ").filter(|entry| !entry.is_empty());
+        let list: BTreeSet<_> = list.map(str::to_owned).collect();
+        let open = !list.is_empty();
+        assert_eq!(
+            shown(split.model())?,
+            (now.to_string(), list),
+            "{name} {at}"
+        );
+        for (decision, expected) in [
+            (ReviewDecision::Accept, accepted),
+            (ReviewDecision::Reject, rejected),
+        ] {
+            if open {
+                let now = doc.snapshot()?;
+                let decided = doc.review(now.version(), None, decision)?;
+                assert_eq!(
+                    shown(decided.model())?.0,
+                    *expected,
+                    "{name} {at} {decision:?}"
+                );
+                doc.undo(decided.version())?;
+            }
+        }
+        let edited = doc.snapshot()?;
+        let undone = doc.undo(edited.version())?;
+        assert_eq!(shown(undone.model())?, before, "{name} {at}");
+    }
+    Ok(())
+}
+
+/// Bytes of the final text of the second paragraph, where the moved text stands at 5..12.
+enum Typed {
+    Plain(std::ops::Range<usize>, &'static str),
+    Tracked(std::ops::Range<usize>, &'static str),
+}
+use Typed::{Plain, Tracked};
+
+type State = (&'static str, &'static str);
+
+/// What Word 16.0.20625 shows after an edit at the destination of moved text: all text with its list
+/// of changes, then both after everything was accepted and rejected, and after only the move was.
+#[rustfmt::skip]
+const IN_MOVED: &[(Typed, &str, &str, State, State, State, State)] = &[
+    (Plain(8..8, "x"), "One twotwo three | Four twoxtwo five", "14 4-11 First | 15 22-30 First", ("One three | Four twoxtwo five", ""), ("One twoxtwo three | Four five", ""), ("One three | Four twoxtwo five", ""), ("One twoxtwo three | Four five", "")),
+    (Plain(6..8, ""), "One twotwo three | Four ttwo five", "14 4-11 First | 15 22-27 First", ("One three | Four ttwo five", ""), ("One ttwo three | Four five", ""), ("One three | Four ttwo five", ""), ("One ttwo three | Four five", "")),
+    (Plain(5..12, ""), "One twotwo three | Four five", "2 4-11 First", ("One three | Four five", ""), ("One twotwo three | Four five", ""), ("", ""), ("", "")),
+    (Plain(5..5, "x"), "One twotwo three | Four xtwotwo five", "14 4-11 First | 15 23-30 First", ("One three | Four xtwotwo five", ""), ("One twotwo three | Four xfive", ""), ("One three | Four xtwotwo five", ""), ("One twotwo three | Four xfive", "")),
+    (Plain(12..12, "x"), "One twotwo three | Four twotwo xfive", "14 4-11 First | 15 22-29 First", ("One three | Four twotwo xfive", ""), ("One twotwo three | Four xfive", ""), ("One three | Four twotwo xfive", ""), ("One twotwo three | Four xfive", "")),
+    (Tracked(8..8, "x"), "One twotwo three | Four twoxtwo five", "1 25-26 me | 14 4-11 First | 15 22-30 First", ("One three | Four twoxtwo five", ""), ("One twotwo three | Four five", ""), ("One three | Four twoxtwo five", "1 18-19 me"), ("One twoxtwo three | Four five", "1 7-8 me")),
+    (Tracked(6..8, ""), "One twotwo three | Four twotwo five", "14 4-11 First | 15 22-29 First | 2 23-25 me", ("One three | Four ttwo five", ""), ("One twotwo three | Four five", ""), ("One three | Four twotwo five", "2 16-18 me"), ("One twotwo three | Four five", "2 5-7 me")),
+    (Tracked(2..14, ""), "One twotwo three | Four twotwo five", "14 4-11 First | 15 22-29 First | 2 19-31 me", ("One three | Fove", ""), ("One twotwo three | Four five", ""), ("One three | Four twotwo five", "2 12-24 me"), ("One twotwo three | Four five", "2 19-24 me | 2 4-11 me")),
+];
+
+#[test]
+fn moved_text_is_edited_and_goes_back_as_it_is_now() -> Result<()> {
+    let plain = |state: &Snapshot| -> Result<(String, String)> {
+        let (text, list) = shown(state.model())?;
+        let text: Vec<_> = text
+            .split(" | ")
+            .map(|line| line.trim_end_matches(" 0"))
+            .collect();
+        let list: Vec<_> = list.into_iter().collect();
+        Ok((text.join(" | "), list.join(" | ")))
+    };
+    let owned = |(text, list): State| (text.to_owned(), list.to_owned());
+    for (edit, text, list, accepted, rejected, arrived, returned) in IN_MOVED {
+        let mut model = Model::default();
+        let first = model.insert(Object::Paragraph("One twotwo three".into()))?;
+        let second = model.insert(Object::Paragraph("Four five".into()))?;
+        model.insert(Object::Paragraph("EE".into()))?;
+        let doc = Document::new(model)?;
+        let start = doc.snapshot()?;
+        let moved = doc.track_move(start.version(), first, 4..11, (second, 5), "First", None)?;
+        let before = plain(&moved)?;
+        let key = moved.model().revisions(second)?[0].id;
+        let target = EditTarget::Object(second);
+        let edited = doc.edit(moved.version(), |tx| match edit {
+            Plain(bytes, text) => tx.replace_utf8(target, &[(bytes.clone(), text)]),
+            Tracked(bytes, text) => tx
+                .track_text(second, bytes.clone(), text, "me", None)
+                .map(drop),
+        });
+        let edited = edited.unwrap_or_else(|error| panic!("{text}: {error:?}"));
+        edited.model().validate_revisions()?;
+        assert_eq!(plain(&edited)?, owned((text, list)));
+        for (chosen, decision, expected) in [
+            (None, ReviewDecision::Accept, accepted),
+            (None, ReviewDecision::Reject, rejected),
+            (Some(key), ReviewDecision::Accept, arrived),
+            (Some(key), ReviewDecision::Reject, returned),
+        ] {
+            if expected.0.is_empty() {
+                // Nothing is left at the destination, so the move is not in the list any more.
+                continue;
+            }
+            let now = doc.snapshot()?;
+            let decided = doc.review(now.version(), chosen, decision);
+            let decided = decided.unwrap_or_else(|error| panic!("{text} {decision:?}: {error:?}"));
+            assert_eq!(plain(&decided)?, owned(*expected), "{text} {decision:?}");
+            doc.undo(decided.version())?;
+        }
+        let now = doc.snapshot()?;
+        assert_eq!(plain(&doc.undo(now.version())?)?, before);
+    }
     Ok(())
 }

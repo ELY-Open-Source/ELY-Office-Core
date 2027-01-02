@@ -1,6 +1,7 @@
 mod arrays;
 mod matrix;
 pub(super) mod places;
+mod report;
 mod search;
 pub(super) use search::Indexes;
 

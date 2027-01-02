@@ -267,10 +267,12 @@ fn projected_line_keeps_its_center_and_stroke_when_the_group_is_scaled_turned_an
             })
         );
         let line_style = model.drawing_style(line)?.unwrap();
+        // PowerPoint 16.0.20625 printed a line of 3 pt in groups enlarged by 2, by 0.5 and by 1.5 in one
+        // direction: it was 3 pt wide in all of them.
         assert_eq!(
             line_style.stroke,
             Some(Stroke {
-                width_emu: 19_050,
+                width_emu: 9_525,
                 rgba: [29, 31, 33, 255]
             })
         );
@@ -281,7 +283,7 @@ fn projected_line_keeps_its_center_and_stroke_when_the_group_is_scaled_turned_an
         assert_eq!(
             style.stroke,
             Some(Stroke {
-                width_emu: 25_400,
+                width_emu: 12_700,
                 rgba: [5, 10, 15, 255]
             })
         );
@@ -322,6 +324,7 @@ fn graphic_properties_are_local_to_a_locked_hidden_object_and_remain_editable_af
                 offset_emu: [-8_341, 21_345],
                 blur_emu: 0,
                 rgba: [12, 20, 40, 201],
+                ..Shadow::default()
             }),
             angle: 31 * 60_000,
             flip_x: true,
@@ -477,7 +480,8 @@ fn linked_images_survive_page_copy_media_replacement_and_removal_of_the_source()
 }
 
 #[test]
-fn non_orthogonal_member_projection_and_unmapped_paint_are_not_silently_flattened() -> Result<()> {
+fn turned_members_of_a_stretched_group_are_exact_and_unmapped_paint_is_not_silently_flattened()
+-> Result<()> {
     let (package, doc) = Package::create(FileFormat::Odp(OdfVersion::V1_4))?;
     let original = doc.snapshot()?;
     let page = original.model().slides()[0];
@@ -494,7 +498,46 @@ fn non_orthogonal_member_projection_and_unmapped_paint_are_not_silently_flattene
         shape.width_emu *= 2;
         tx.replace(group, Object::Drawing(shape))
     })?;
-    assert_eq!(package.encode(&state), Err(Error::Unrepresentable));
+    // ODP has no scale of a group. Every member is written with the size, place and angle that
+    // PowerPoint gives it, so the file shows the same without any loss.
+    let (_, copy) = Package::open(&package.encode(&state)?)?;
+    let saved = copy.snapshot()?;
+    let (old, new) = (state.model(), saved.model());
+    let [shown, read] = [old, new].map(|model| layers(model, model.slides()[0]));
+    let (shown, read) = (shown?, read?);
+    assert_eq!((shown.len(), read.len()), (3, 3));
+    // The frame of a group is never drawn. In ODP it is just as large as the members.
+    let edges = |id| {
+        let r = new.slide_geometry(id)?.bounds;
+        let (right, bottom) = (r.width_emu as i64, r.height_emu as i64);
+        Ok::<_, Error>([
+            r.left_emu,
+            r.top_emu,
+            r.left_emu + right,
+            r.top_emu + bottom,
+        ])
+    };
+    let [frame, a, b] = [edges(read[0])?, edges(read[1])?, edges(read[2])?];
+    let outer = [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ];
+    assert_eq!(frame, outer);
+    for (&own, &other) in shown.iter().zip(&read).skip(1) {
+        same_geometry((old, own), (new, other))?;
+        let ((a, placed), (b, kept)) = (old.project_drawing(own)?, new.project_drawing(other)?);
+        assert_eq!((a.width_emu, a.height_emu), (b.width_emu, b.height_emu));
+        assert_eq!(placed.angle, kept.angle);
+    }
+    // The member turned by 45 degrees takes the factor along its height, the level one its width.
+    let size = |id| {
+        let (drawing, _) = new.project_drawing(id)?;
+        Ok::<_, Error>((drawing.width_emu, drawing.height_emu))
+    };
+    assert_eq!(size(read[1])?, (360_000, 360_000));
+    assert_eq!(size(read[2])?, (720_000, 180_000));
     let reverted = doc.undo(state.version())?;
     let styled = doc.edit(reverted.version(), |tx| {
         let id = tx.insert_on_slide(page, object(180_000, 0, Shape::Rectangle))?;
@@ -505,6 +548,7 @@ fn non_orthogonal_member_projection_and_unmapped_paint_are_not_silently_flattene
                     offset_emu: [1, 2],
                     blur_emu: 125,
                     rgba: [3, 4, 5, 255],
+                    ..Shadow::default()
                 }),
                 ..Default::default()
             },

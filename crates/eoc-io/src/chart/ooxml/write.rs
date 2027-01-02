@@ -1,7 +1,8 @@
 use eoc_model::{
-    Axis, Blanks, CellRange, Chart, ChartKind, ChartMarker, Crossing, DataLabels, LabelLook,
-    LabelPosition, LegendPosition, MarkerSymbol, Object, ObjectId, PointLook, Series, SeriesData,
-    Snapshot, Stacking, TickLabels, TickMark, TimeUnit, TitleLook, Trendline,
+    Axis, BarShape, Blanks, CellRange, Chart, ChartKind, ChartMarker, Crossing, DataLabels,
+    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LabelPosition, LegendPosition,
+    MarkerSymbol, Object, ObjectId, PointLook, Series, SeriesData, Snapshot, Stacking, TickLabels,
+    TickMark, TimeUnit, TitleLook, Trendline, View3d,
 };
 
 use super::super::reference;
@@ -32,8 +33,10 @@ pub fn write_ooxml(
         return Err(Error::Unrepresentable);
     }
     chart.validate()?;
-    // Only the part that Excel wrote holds the link to the pivot table.
-    if chart.series.iter().any(|series| series.pivot.is_some()) {
+    // Only the part that Excel wrote holds the link to the pivot table. Series behind each other
+    // need the axis that names them.
+    let rows = chart.look.view.is_some_and(|view| view.rows) && chart.look.rows_axis.is_none();
+    if rows || chart.series.iter().any(|series| series.pivot.is_some()) {
         return Err(Error::Unrepresentable);
     }
     planes(chart, Error::Unrepresentable)?;
@@ -82,6 +85,9 @@ pub(super) fn canonical(
     let titled = !chart.title.is_empty() || look.title.automatic;
     xml.title(&chart.title, &look.title)?;
     xml.flag("autoTitleDeleted", !titled)?;
+    if let Some(view) = &look.view {
+        xml.view(view)?;
+    }
     xml.add("<c:plotArea>")?;
     xml.plots(chart, data, sheets, ids)?;
     for (slot, axes) in [&chart.primary, &chart.secondary].into_iter().enumerate() {
@@ -91,6 +97,24 @@ pub(super) fn canonical(
             xml.axis(&axes.x, x, [first, second], ["b", "t"][slot])?;
             xml.axis(&axes.y, y, [second, first], ["l", "r"][slot])?;
         }
+    }
+    if let Some(axis) = &look.rows_axis {
+        let value = ids[0][usize::from(planes[0] != Some(Plane::Horizontal))];
+        xml.axis(axis, "serAx", [rows_id(ids), value], "b")?;
+    }
+    if let Some(table) = &look.table {
+        xml.add("<c:dTable>")?;
+        for (name, shown) in [
+            ("showHorzBorder", table.horizontal),
+            ("showVertBorder", table.vertical),
+            ("showOutline", table.outline),
+            ("showKeys", table.keys),
+        ] {
+            xml.flag(name, shown)?;
+        }
+        xml.shape(&table.shape)?;
+        xml.text(&table.text)?;
+        xml.add("</c:dTable>")?;
     }
     xml.shape(&look.plot)?;
     xml.add("</c:plotArea>")?;
@@ -370,6 +394,21 @@ impl Xml {
         self.add(&format!("</c:{tag}>"))
     }
 
+    fn view(&mut self, view: &View3d) -> Result<()> {
+        self.add("<c:view3D>")?;
+        self.value("rotX", view.elevation)?;
+        if let Some(height) = view.height {
+            self.value("hPercent", height)?;
+        }
+        self.value("rotY", view.rotation)?;
+        self.value("depthPercent", view.depth)?;
+        self.flag("rAngAx", view.right_angled)?;
+        if !view.right_angled {
+            self.value("perspective", view.perspective)?;
+        }
+        self.add("</c:view3D>")
+    }
+
     fn plots(
         &mut self,
         chart: &Chart,
@@ -384,6 +423,7 @@ impl Xml {
                 groups.push(key);
             }
         }
+        let rows = rows_id(ids);
         let colors = chart.color_indices();
         for (kind, secondary) in groups {
             let slot = usize::from(secondary);
@@ -391,7 +431,15 @@ impl Xml {
                 .filter(|&i| (chart.series[i].kind, chart.series[i].secondary) == (kind, secondary))
                 .collect();
             let first = &chart.series[members[0]];
-            let tag = group_tag(kind);
+            let solid = first.look.solid;
+            let disc = kind == ChartKind::Pie && chart.look.view.is_some();
+            let tag = if solid.is_some() {
+                "bar3DChart"
+            } else if disc {
+                "pie3DChart"
+            } else {
+                group_tag(kind)
+            };
             self.add(&format!("<c:{tag}>"))?;
             let grouping = |plain| match first.stacking {
                 Stacking::None => plain,
@@ -401,7 +449,11 @@ impl Xml {
             match kind {
                 ChartKind::Bar | ChartKind::Column => {
                     self.value("barDir", if kind == ChartKind::Bar { "bar" } else { "col" })?;
-                    self.value("grouping", grouping("clustered"))?;
+                    let rows = chart.look.view.is_some_and(|view| view.rows);
+                    self.value(
+                        "grouping",
+                        grouping(if rows { "standard" } else { "clustered" }),
+                    )?;
                 }
                 ChartKind::Line | ChartKind::Area => {
                     self.value("grouping", grouping("standard"))?
@@ -432,11 +484,18 @@ impl Xml {
                     } else {
                         Some(100)
                     };
-                    if let Some(overlap) = chart.look.overlap[slot].or(usual) {
+                    if let (Some(shape), Some(view)) = (solid, &chart.look.view) {
+                        if let Some(gap) = view.gap_depth {
+                            self.value("gapDepth", gap)?;
+                        }
+                        self.value("shape", bar_shape(shape))?;
+                    } else if let Some(overlap) = chart.look.overlap[slot].or(usual) {
                         self.value("overlap", overlap)?;
                     }
                 }
                 ChartKind::Line => self.flag("marker", true)?,
+                // The first slice of a disc starts at the rotation of its view.
+                ChartKind::Pie if disc => {}
                 ChartKind::Pie | ChartKind::Doughnut => {
                     self.value("firstSliceAng", chart.look.first_angle)?;
                     if kind == ChartKind::Doughnut
@@ -454,6 +513,9 @@ impl Xml {
                 }
                 for id in ids {
                     self.value("axId", id)?;
+                }
+                if solid.is_some() && chart.look.rows_axis.is_some() {
+                    self.value("axId", rows)?;
                 }
             }
             self.add(&format!("</c:{tag}>"))?;
@@ -498,6 +560,10 @@ impl Xml {
         if let Some(trend) = series.trendline {
             self.trendline(trend, series)?;
         }
+        for (place, bars) in look.errors.iter().enumerate() {
+            let amounts = data.errors.get(place).ok_or(Error::Unrepresentable)?;
+            self.error_bars(bars, series.kind == ChartKind::Scatter, amounts, sheets)?;
+        }
         let scatter = series.kind == ChartKind::Scatter;
         if let Some(range) = series.categories
             && !data.outer.is_empty()
@@ -507,7 +573,6 @@ impl Xml {
             let format = data.category_format.as_deref();
             let points = match (&data.category_numbers, &data.categories) {
                 (Some(numbers), _) => Points::Numbers(numbers),
-                (None, Some(_)) if scatter => return Err(Error::Unrepresentable),
                 (None, Some(text)) => Points::Text(text),
                 (None, None) => return Err(Error::Unrepresentable),
             };
@@ -519,6 +584,9 @@ impl Xml {
         self.source(tag, series.values, values, &shown, sheets)?;
         if matches!(series.kind, ChartKind::Line | ChartKind::Scatter) {
             self.flag("smooth", look.smooth)?;
+        }
+        if let Some(shape) = look.solid {
+            self.value("shape", bar_shape(shape))?;
         }
         self.add("</c:ser>")
     }
@@ -630,6 +698,66 @@ impl Xml {
         self.add("</c:trendline>")
     }
 
+    fn error_bars(
+        &mut self,
+        bars: &ErrorBars,
+        directed: bool,
+        amounts: &[Vec<Option<f64>>; 2],
+        sheets: &[(ObjectId, &str)],
+    ) -> Result<()> {
+        self.add("<c:errBars>")?;
+        if directed {
+            self.value("errDir", if bars.across { "x" } else { "y" })?;
+        }
+        let sides = match bars.sides {
+            ErrorSides::Both => "both",
+            ErrorSides::Plus => "plus",
+            ErrorSides::Minus => "minus",
+        };
+        self.value("errBarType", sides)?;
+        let (kind, value) = match &bars.amount {
+            ErrorAmount::Fixed(value) => ("fixedVal", Some(value)),
+            ErrorAmount::Percent(value) => ("percentage", Some(value)),
+            ErrorAmount::Deviations(value) => ("stdDev", Some(value)),
+            ErrorAmount::Standard => ("stdErr", None),
+            ErrorAmount::Own { .. } => ("cust", None),
+        };
+        self.value("errValType", kind)?;
+        self.flag("noEndCap", !bars.capped)?;
+        for ((tag, source), values) in ["plus", "minus"]
+            .into_iter()
+            .zip(bars.sources())
+            .zip(amounts)
+        {
+            let (open, close) = match source {
+                None => continue,
+                Some(ErrorSource::Cells(range)) => {
+                    let formula = escape(&reference(*range, sheets, false)?)?;
+                    (
+                        format!("<c:numRef><c:f>{formula}</c:f><c:numCache>"),
+                        "</c:numCache></c:numRef>",
+                    )
+                }
+                Some(ErrorSource::List(_)) => ("<c:numLit>".to_owned(), "</c:numLit>"),
+            };
+            self.add(&format!(
+                "<c:{tag}>{open}<c:formatCode>General</c:formatCode>"
+            ))?;
+            self.value("ptCount", values.len())?;
+            for (place, value) in values.iter().enumerate() {
+                if let Some(value) = value {
+                    self.add(&format!(r#"<c:pt idx="{place}"><c:v>{value}</c:v></c:pt>"#))?;
+                }
+            }
+            self.add(&format!("{close}</c:{tag}>"))?;
+        }
+        if let Some(value) = value {
+            self.value("val", value.get())?;
+        }
+        self.line_only(bars.line.as_ref())?;
+        self.add("</c:errBars>")
+    }
+
     fn levels(
         &mut self,
         range: CellRange,
@@ -691,6 +819,27 @@ impl Xml {
             }
         }
         self.add(&format!("</c:{kind}Cache></c:{kind}Ref></c:{tag}>"))
+    }
+}
+
+/// An identifier that no other axis has.
+fn rows_id(ids: [[u32; 2]; 2]) -> u32 {
+    let used = ids.as_flattened();
+    let last = used.iter().copied().max().unwrap_or(0);
+    (0..=last.saturating_add(1))
+        .rev()
+        .find(|id| !used.contains(id))
+        .unwrap_or(0)
+}
+
+fn bar_shape(shape: BarShape) -> &'static str {
+    match shape {
+        BarShape::Box => "box",
+        BarShape::Cylinder => "cylinder",
+        BarShape::Cone => "cone",
+        BarShape::Pyramid => "pyramid",
+        BarShape::ConeToMax => "coneToMax",
+        BarShape::PyramidToMax => "pyramidToMax",
     }
 }
 

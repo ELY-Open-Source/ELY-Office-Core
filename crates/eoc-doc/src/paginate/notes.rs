@@ -68,6 +68,10 @@ impl Notes {
         self.area.as_ref().map_or(0, |area| area.reserved)
     }
 
+    pub(super) fn holds_text(&self) -> bool {
+        self.area.as_ref().is_some_and(Area::holds_text)
+    }
+
     pub(super) fn has_footnotes(&self) -> bool {
         self.has_footnotes
     }
@@ -88,7 +92,26 @@ fn note(model: &Model, object: ObjectId, index: usize) -> Result<(&Note, bool)> 
 
 impl Pager<'_> {
     fn note_settings(&self) -> NoteSettings {
-        self.section.notes.inherit(self.model.word_settings().notes)
+        let document = self.model.word_settings().notes;
+        if self.model.has_word_settings() {
+            self.section.notes.in_word(document)
+        } else {
+            self.section.notes.inherit(document)
+        }
+    }
+
+    /// Whether a line refers to a note that stands on its page.
+    pub(super) fn cites_footnote(&self, content: &Content, line: &LineBox) -> bool {
+        let position = self.note_settings().footnote_position;
+        let here = matches!(
+            position.unwrap_or_default(),
+            FootnotePosition::PageBottom | FootnotePosition::BeneathText
+        );
+        let mut marks = content.note_marks.iter();
+        here && marks.any(|mark| {
+            line.bytes.contains(&mark.display.start)
+                && note(self.model, content.object, mark.index).is_ok_and(|(_, foot)| foot)
+        })
     }
 
     pub(super) fn reserve_notes(

@@ -91,11 +91,11 @@ fn scale(range: CellRange) -> SheetRule {
             condition: Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    rgb: [0, 0, 0],
+                    color: [0, 0, 0].into(),
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    rgb: [100, 100, 100],
+                    color: [100, 100, 100].into(),
                 },
             ]),
         },
@@ -133,7 +133,7 @@ fn color(s: &Snapshot, address: CellAddress, rgb: [u8; 3]) -> Result<(), RuleErr
 }
 
 #[test]
-fn full_copy_then_move_rebinds_each_row_list_and_shares_the_scale_across_areas()
+fn full_copy_then_move_rebinds_each_row_list_and_gives_the_copied_scale_its_own_ends()
 -> Result<(), RuleError> {
     let doc = new_workbook()?;
     let empty = doc.snapshot()?;
@@ -172,7 +172,7 @@ fn full_copy_then_move_rebinds_each_row_list_and_shares_the_scale_across_areas()
     dropdown(&copied, at(id, 5, 6), &[V::Number(5.), V::Number(3.)])?;
     dropdown(&copied, at(id, 2, 1), &[V::Number(2.), V::Number(3.)])?;
     color(&start, at(id, 2, 1), [50; 3])?;
-    color(&copied, at(id, 2, 1), [25; 3])?;
+    color(&copied, at(id, 2, 1), [50; 3])?;
     color(&copied, at(id, 5, 6), [1, 2, 3])?;
     let moved = doc.edit(copied.version(), |tx| {
         move_range(tx, area(id, 4, 6, 3, 3), at(id, 7, 10))
@@ -186,7 +186,7 @@ fn full_copy_then_move_rebinds_each_row_list_and_shares_the_scale_across_areas()
     );
     dropdown(&moved, at(id, 8, 10), &[V::Number(5.), V::Number(3.)])?;
     color(&moved, at(id, 8, 10), [1, 2, 3])?;
-    color(&moved, at(id, 2, 1), [25; 3])?;
+    color(&moved, at(id, 2, 1), [50; 3])?;
     let restored = doc.undo(moved.version())?;
     assert_eq!(table(restored.model(), id)?, table(copied.model(), id)?);
     Ok(())
@@ -333,13 +333,20 @@ fn special_paste_keeps_destination_validation_and_only_transfers_requested_forma
     let values = put(&start, Paste::Values)?;
     let formats = put(&values, Paste::Formats)?;
     let numbers = put(&doc.undo(formats.version())?, Paste::ValuesAndNumberFormats)?;
+    let before = table(start.model(), id)?.annotations();
     for (snapshot, code, wrap) in [
         (&values, "0.00", false),
         (&formats, "0.0%", true),
         (&numbers, "0.0%", false),
     ] {
         let data = table(snapshot.model(), id)?;
-        assert_eq!(data.annotations(), table(start.model(), id)?.annotations());
+        // The copied cell has no conditional format, and that is a format too.
+        let rules = if wrap {
+            &before.rules[..2]
+        } else {
+            &before.rules
+        };
+        assert_eq!(data.annotations().rules, rules);
         assert_eq!(data.number_format(1, 1), Some(code));
         assert_eq!(data.value(1, 1), Data::Number(3.));
         assert_eq!(data.grid().unwrap().is_wrapped(1, 1), wrap);
@@ -348,7 +355,8 @@ fn special_paste_keeps_destination_validation_and_only_transfers_requested_forma
             target,
             &[V::Text("1".into()), V::Text("3".into())],
         )?;
-        color(snapshot, target, [1, 2, 3])?;
+        let current = rules::style(snapshot, target, &CONTEXT)?;
+        assert_eq!(current.fill_rgb, (!wrap).then_some([1, 2, 3]));
     }
     Ok(())
 }

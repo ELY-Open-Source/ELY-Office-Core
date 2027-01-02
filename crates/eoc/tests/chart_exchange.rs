@@ -151,6 +151,7 @@ fn expected() -> Vec<SeriesData> {
             value_format: None,
             category_format: None,
             hidden: Vec::new(),
+            errors: Vec::new(),
         },
         SeriesData {
             name: LINE.into(),
@@ -161,6 +162,7 @@ fn expected() -> Vec<SeriesData> {
             value_format: None,
             category_format: None,
             hidden: Vec::new(),
+            errors: Vec::new(),
         },
         SeriesData {
             name: "E1".into(),
@@ -176,6 +178,7 @@ fn expected() -> Vec<SeriesData> {
             value_format: None,
             category_format: None,
             hidden: Vec::new(),
+            errors: Vec::new(),
         },
     ]
 }

@@ -78,17 +78,23 @@ pub(crate) fn list(book: &Opc<'_>, sheet: &str) -> Result<Vec<PartsRef>> {
             .as_deref()
             .map(|r| book.related(&definition, r, RECORDS))
             .transpose()?;
-        if !book.parts.absent(&definition) && book.single_related(&definition, RECORDS)? != records
+        let lost = records
+            .as_ref()
+            .is_some_and(|records| book.parts.absent(records));
+        if !lost
+            && !book.parts.absent(&definition)
+            && book.single_related(&definition, RECORDS)? != records
         {
             return Err(Error::InvalidPackage);
         }
-        if let Some(records) = &records {
+        if let Some(records) = records.as_ref().filter(|_| !lost) {
             table::declared(book, records, RECORDS)?;
         }
         output.push(PartsRef {
             table: path,
             definition,
-            records,
+            // Excel opens a report whose records are gone, and so does a definition that names none.
+            records: records.filter(|_| !lost),
             cache_id,
             records_rel,
         });
@@ -162,10 +168,22 @@ pub(crate) fn attach(book: &Opc<'_>, out: &mut Parts, sheet: &str) -> Result<Par
     {
         return Err(Error::InvalidPackage);
     }
+    let cache = cache(book, out)?;
+    join(book, out, sheet, &cache)
+}
+
+/// Adds the empty parts of a cache that no report uses yet.
+pub(crate) fn cache(book: &Opc<'_>, out: &mut Parts) -> Result<PartsRef> {
+    let ns = book.class.sheet();
     let current = Opc::open(out)?;
-    let ids = caches(&current)?;
+    // Caches without a report stand in extensions of the workbook.
+    let main = parse(current.xml(current.main)?)?;
+    let all = main
+        .descendants()
+        .filter(|n| n.has_tag_name((ns, "pivotCache")));
+    let ids = all.map(cache_id).collect::<Result<BTreeSet<_>>>()?;
     let cache_id = (1..=u32::from(u16::MAX))
-        .find(|key| !ids.contains_key(key))
+        .find(|key| !ids.contains(key))
         .ok_or(Error::Limit)?;
     let (rid, definition) = allocate(
         book,
@@ -182,14 +200,13 @@ pub(crate) fn attach(book: &Opc<'_>, out: &mut Parts, sheet: &str) -> Result<Par
         format!(r#"<pivotCacheRecords xmlns="{ns}"/>"#),
     )?;
     index_cache(book, out, &rid, cache_id)?;
-    let cache = PartsRef {
+    Ok(PartsRef {
         table: String::new(),
         definition,
         cache_id,
         records: Some(records),
         records_rel: Some(records_rel),
-    };
-    join(book, out, sheet, &cache)
+    })
 }
 
 /// Adds the part of a further report to a cache that is in the package.

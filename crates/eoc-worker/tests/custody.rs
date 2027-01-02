@@ -1,11 +1,15 @@
 //! Saving, autosave and recovery of documents that live in a worker, with real process losses.
 
+#[path = "custody/blame.rs"]
+mod blame;
 mod common;
 #[cfg(target_os = "linux")]
 #[path = "custody/disks.rs"]
 mod disks;
 #[path = "custody/dying.rs"]
 mod dying;
+#[path = "custody/requests.rs"]
+mod requests;
 #[path = "custody/resume.rs"]
 mod resume;
 #[allow(dead_code)]
@@ -1336,10 +1340,22 @@ fn two_losses_during_a_recovery_isolate_only_the_offending_document() {
     host.finish_recovery().unwrap();
     assert_eq!(host.begin_recovery().unwrap(), Some(fault));
     kill(&host);
-    let lost = host.take_affected().unwrap();
-    assert_eq!(lost.len(), 3);
-    let isolated = lost.iter().filter(|report| report.isolated);
-    let isolated: Vec<_> = isolated.map(|report| report.session).collect();
+    assert_eq!(host.take_affected().unwrap().len(), 3);
+    // Nothing of this document ran yet, so it is not at fault although it was next.
+    assert!(!host.is_isolated(fault).unwrap());
+    let mut isolated = Vec::new();
+    for tries in 0..300 {
+        blame::lose_recovery(&mut host, fault, Duration::from_micros(100 * (tries % 30)));
+        let lost = host.take_affected().unwrap();
+        isolated.extend(
+            lost.iter()
+                .filter(|report| report.isolated)
+                .map(|report| report.session),
+        );
+        if !isolated.is_empty() {
+            break;
+        }
+    }
     assert_eq!(isolated, [fault]);
     assert!(host.is_isolated(fault).unwrap());
 

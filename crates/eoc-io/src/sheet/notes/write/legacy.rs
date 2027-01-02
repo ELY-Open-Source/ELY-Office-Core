@@ -1,6 +1,8 @@
 use super::*;
 use crate::sheet::update::insert_attr;
+use crate::spread::spread;
 
+const REVISION: &str = "http://schemas.microsoft.com/office/spreadsheetml/2014/revision";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 pub(super) fn sole_content(input: &Legacy<'_, '_>) -> bool {
@@ -28,15 +30,30 @@ pub(super) fn sole_content(input: &Legacy<'_, '_>) -> bool {
         })
 }
 
-fn new_note(note: Item<'_>, author: usize, class: Conformance) -> Result<String> {
+fn new_note(
+    note: Item<'_>,
+    author: usize,
+    class: Conformance,
+    thread: Option<&str>,
+    shape: Option<&u32>,
+) -> Result<String> {
     let ns = class.sheet();
     let key = reference(note.cell.0, note.cell.1);
+    let shape = shape.copied().unwrap_or(0);
+    if let Some(id) = thread {
+        let text = strings::encode(&messages::placeholder(&note))?;
+        return Ok(format!(
+            r#"<comment xmlns="{ns}" xmlns:mc="{MC}" xmlns:xr="{REVISION}" mc:Ignorable="xr" ref="{key}" authorId="{author}" shapeId="{shape}" xr:uid="{id}"><text><t xml:space="preserve">{text}</t></text></comment>"#
+        ));
+    }
     let text = strings::encode(&note.data.text)?;
     let shown = class == Conformance::Strict && note.visible == Some(true);
     let time = note.data.created_unix_ms;
     let mut extra = String::new();
     if shown || time != 0 {
-        extra = format!(r#" xmlns:mc="{MC}" xmlns:en="{EXTRA}" mc:Ignorable="en""#);
+        extra.push_str(&format!(
+            r#" xmlns:mc="{MC}" xmlns:en="{EXTRA}" mc:Ignorable="en""#
+        ));
         if shown {
             extra.push_str(r#" en:visible="1""#);
         }
@@ -48,7 +65,7 @@ fn new_note(note: Item<'_>, author: usize, class: Conformance) -> Result<String>
         }
     }
     Ok(format!(
-        r#"<comment xmlns="{ns}" ref="{key}" authorId="{author}"{extra}><text><t xml:space="preserve">{text}</t></text></comment>"#
+        r#"<comment xmlns="{ns}" ref="{key}" authorId="{author}" shapeId="{shape}"{extra}><text><t xml:space="preserve">{text}</t></text></comment>"#
     ))
 }
 
@@ -87,7 +104,7 @@ fn visible(node: Node<'_, '_>, shown: bool, edits: &mut Edits) -> Result<()> {
     insert_attr(edits, node, declaration)
 }
 
-fn replace_value(node: Node<'_, '_>, value: &str, edits: &mut Edits) -> Result<()> {
+pub(super) fn replace_value(node: Node<'_, '_>, value: &str, edits: &mut Edits) -> Result<()> {
     if node.children().any(|n| !n.is_text()) {
         return Err(Error::Unrepresentable);
     }
@@ -117,36 +134,33 @@ fn replace_text(node: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> 
     if let Some(t) = child(text, "t")? {
         return replace_value(t, new, edits);
     }
-    // Only replace characters owned by one run, keeping the other runs and their formatting.
-    let prefix: usize = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum();
-    let suffix: usize = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum();
+    let runs = children(text, "r").collect::<Vec<_>>();
+    let mut nodes = Vec::with_capacity(runs.len());
+    let mut ranges = Vec::with_capacity(runs.len());
     let mut offset = 0;
-    for run in children(text, "r") {
+    for &run in &runs {
         let t = one(run, "t")?;
-        let end = offset + strings::value(t)?.len();
-        if offset <= prefix && old.len() - suffix <= end {
-            let after = new.len() - (old.len() - end);
-            if t.parent() != Some(run) {
-                return Err(Error::Unrepresentable);
-            }
-            return replace_value(
-                t,
-                new.get(offset..after).ok_or(Error::Unrepresentable)?,
-                edits,
-            );
+        if t.parent() != Some(run) || run.parent() != Some(text) {
+            return Err(Error::Unrepresentable);
         }
+        let end = offset + strings::value(t)?.len();
+        nodes.push(t);
+        ranges.push(offset..end);
         offset = end;
+    }
+    if !runs.is_empty() {
+        let mut left = runs.len();
+        let changes = spread(old, new, &ranges);
+        for ((run, t), value) in runs.iter().zip(nodes).zip(changes) {
+            let Some(value) = value else { continue };
+            if value.is_empty() && left > 1 {
+                edits.replace(run.range(), String::new());
+                left -= 1;
+            } else {
+                replace_value(t, &value, edits)?;
+            }
+        }
+        return Ok(());
     }
     if old.is_empty() {
         let value = strings::encode(new)?;
@@ -158,21 +172,78 @@ fn replace_text(node: Node<'_, '_>, old: &str, new: &str, edits: &mut Edits) -> 
     Err(Error::Unrepresentable)
 }
 
-fn simple_transfer(node: Node<'_, '_>) -> Result<bool> {
-    let text = one(node, "text")?;
-    Ok(node.attributes().all(|a| match a.namespace() {
-        None => matches!(a.name(), "ref" | "authorId"),
-        Some(EXTRA) => matches!(a.name(), "visible" | "created"),
-        Some(MC) => a.name() == "Ignorable",
-        _ => false,
-    }) && node.children().filter(Node::is_element).eq([text])
-        && text.attributes().len() == 0
-        && child(text, "t")?.is_some_and(|t| {
-            strings::plain_value(t) && text.children().filter(Node::is_element).eq([t])
-        }))
+/// Moves the place of the box that the comment itself may hold besides the shape.
+pub(super) fn move_anchor(
+    node: Node<'_, '_>,
+    from: Cell,
+    to: Cell,
+    edits: &mut Edits,
+) -> Result<()> {
+    for anchor in node
+        .descendants()
+        .filter(|n| matches!(n.tag_name().name(), "anchor" | "twoCellAnchor"))
+    {
+        for (name, limit, from, to) in [("row", ROWS, from.0, to.0), ("col", COLUMNS, from.1, to.1)]
+        {
+            let places = anchor
+                .descendants()
+                .filter(|n| n.tag_name().name() == name)
+                .map(|n| Ok((n, number(n.text().unwrap_or_default().trim())?)))
+                .collect::<Result<Vec<_>>>()?;
+            let first = places.iter().map(|p| p.1).min().unwrap_or(0);
+            let last = places.iter().map(|p| p.1).max().unwrap_or(0);
+            let delta = (i64::from(to) - i64::from(from))
+                .clamp(-i64::from(first), i64::from(limit.saturating_sub(last + 1)));
+            for (node, value) in places {
+                edits.set_inner(node, (i64::from(value) + delta).to_string())?;
+            }
+        }
+    }
+    Ok(())
 }
 
-pub(super) fn apply(input: &Legacy<'_, '_>, plan: &Plan<'_>, class: Conformance) -> Result<String> {
+fn set_box(node: Node<'_, '_>, shape: Option<&u32>, edits: &mut Edits) -> Result<()> {
+    shape.map_or(Ok(()), |shape| {
+        set_attribute(node, "shapeId", &shape.to_string(), edits)
+    })
+}
+
+fn carry(
+    carried: &Carried<'_>,
+    note: Item<'_>,
+    author: usize,
+    class: Conformance,
+    shape: Option<&u32>,
+) -> Result<String> {
+    let doc = xml::parse(&carried.comment)?;
+    let node = doc.root_element();
+    let previous = carried.previous;
+    let mut edits = Edits::default();
+    let key = reference(note.cell.0, note.cell.1);
+    set_attribute(node, "ref", &key, &mut edits)?;
+    set_attribute(node, "authorId", &author.to_string(), &mut edits)?;
+    set_box(node, shape, &mut edits)?;
+    move_anchor(node, previous.cell, note.cell, &mut edits)?;
+    if previous.data.text != note.data.text {
+        replace_text(node, &previous.data.text, &note.data.text, &mut edits)?;
+    }
+    if previous.visible != note.visible
+        && (class == Conformance::Strict || node.has_attribute((EXTRA, "visible")))
+    {
+        let shown = note.visible.ok_or(Error::Unrepresentable)?;
+        visible(node, shown, &mut edits)?;
+    }
+    edits.apply(&carried.comment)
+}
+
+/// `threads` names the new threads, for which a note stands in older versions.
+pub(super) fn apply(
+    input: &Legacy<'_, '_>,
+    plan: &Plan<'_>,
+    class: Conformance,
+    threads: &BTreeMap<Cell, String>,
+    numbers: &BTreeMap<Cell, u32>,
+) -> Result<String> {
     let authors = input.authors;
     let list = input.list;
     let parent = list.document().root_element();
@@ -181,26 +252,20 @@ pub(super) fn apply(input: &Legacy<'_, '_>, plan: &Plan<'_>, class: Conformance)
     }
     let mut edits = Edits::default();
     for (&at, &node) in &input.entries {
-        if plan.copy && node.attributes().any(|a| a.name() == "uid") {
-            return Err(Error::Unrepresentable);
-        }
         let Some(change) = plan.changes.get(&at) else {
+            set_box(node, numbers.get(&at), &mut edits)?;
             continue;
         };
         if node.parent() != Some(list) {
             return Err(Error::Unrepresentable);
         }
         let Some(next) = change.next else {
-            if change.transfer && !simple_transfer(node)? {
-                return Err(Error::Unrepresentable);
-            }
             edits.replace(node.range(), String::new());
             continue;
         };
+        set_box(node, numbers.get(&next.cell), &mut edits)?;
         if at != next.cell {
-            if child(node, "commentPr")?.is_some() {
-                return Err(Error::Unrepresentable);
-            }
+            move_anchor(node, at, next.cell, &mut edits)?;
             set_attribute(
                 node,
                 "ref",
@@ -209,7 +274,16 @@ pub(super) fn apply(input: &Legacy<'_, '_>, plan: &Plan<'_>, class: Conformance)
             )?;
         }
         let previous = change.previous;
-        if previous.data.text != next.data.text {
+        if next.visible.is_none() {
+            let text = messages::placeholder(&next);
+            if messages::placeholder(&previous) != text {
+                let (ns, text) = (class.sheet(), strings::encode(&text)?);
+                edits.set_inner(
+                    one(node, "text")?,
+                    format!(r#"<t xmlns="{ns}" xml:space="preserve">{text}</t>"#),
+                )?;
+            }
+        } else if previous.data.text != next.data.text {
             replace_text(node, &previous.data.text, &next.data.text, &mut edits)?;
         }
         if previous.visible != next.visible
@@ -225,22 +299,26 @@ pub(super) fn apply(input: &Legacy<'_, '_>, plan: &Plan<'_>, class: Conformance)
     let ns = class.sheet();
     let mut new_authors = String::new();
     let mut new_comments = String::new();
-    let mut ids: BTreeMap<_, _> = input
+    let mut ids: BTreeMap<String, _> = input
         .names
         .iter()
         .enumerate()
-        .map(|(i, s)| (s.as_str(), i))
+        .map(|(i, s)| (s.clone(), i))
         .collect();
     let mut count = input.names.len();
     for &note in plan.added.values() {
-        let author = note.data.author.as_str();
-        if threads::marker(author)?.is_some() {
-            return Err(Error::Unrepresentable);
-        }
-        let index = if let Some(&i) = ids.get(author) {
+        let thread = threads.get(&note.cell).map(String::as_str);
+        let author = match thread {
+            Some(id) => format!("tc={id}"),
+            None if super::threads::marker(&note.data.author)?.is_some() => {
+                return Err(Error::Unrepresentable);
+            }
+            None => note.data.author.clone(),
+        };
+        let index = if let Some(&i) = ids.get(&author) {
             i
         } else {
-            let encoded = strings::encode(author)?;
+            let encoded = strings::encode(&author)?;
             push(
                 &mut new_authors,
                 &format!(r#"<author xmlns="{ns}">{encoded}</author>"#),
@@ -249,7 +327,13 @@ pub(super) fn apply(input: &Legacy<'_, '_>, plan: &Plan<'_>, class: Conformance)
             count += 1;
             count - 1
         };
-        push(&mut new_comments, &new_note(note, index, class)?)?;
+        push(
+            &mut new_comments,
+            &match plan.carried.get(&note.cell) {
+                Some(carried) => carry(carried, note, index, class, numbers.get(&note.cell))?,
+                None => new_note(note, index, class, thread, numbers.get(&note.cell))?,
+            },
+        )?;
     }
     if !new_authors.is_empty() {
         edits.append(authors, new_authors)?;

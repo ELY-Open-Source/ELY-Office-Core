@@ -3,6 +3,7 @@ mod geometry;
 mod grid;
 mod look;
 mod properties;
+mod rows;
 mod styles;
 #[cfg(test)]
 mod tests;
@@ -18,10 +19,11 @@ use roxmltree::Node;
 
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
+pub(super) use grid::regrid;
 use properties::{Defaults, Merge, Piece};
 pub(super) use properties::{theme_rgb, themed};
 pub(super) use styles::Styles;
-pub(super) use update::{bound, same_grid, update};
+pub(super) use update::{Content, bound, same_grid, update};
 pub(super) use write::encode as write;
 
 const MAX_DEPTH: u8 = 16;
@@ -202,6 +204,10 @@ impl Reader<'_, '_, '_> {
                 indent: defaults.rules.indent,
                 lines: defaults.lines(),
                 fixed: defaults.fixed,
+                right_to_left: pr
+                    .map(|n| properties::flag(n, w, "bidiVisual"))
+                    .transpose()?
+                    .unwrap_or_default(),
                 preferred_width: pr
                     .map(|n| geometry::width(n, w, "tblW"))
                     .transpose()?

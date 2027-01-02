@@ -80,8 +80,10 @@ pub enum Impact {
     NotOnSlide,
     /// Notes or comments of the slide are not read in full. The slide itself is complete.
     NotesIncomplete,
-    /// A fill or line is not drawn. Place, size and text of the object are exact.
+    /// The outline, a fill or a line is not drawn as stated. Place, size and text are complete.
     PaintIncomplete,
+    /// A setting of text is not drawn. The text is read in full and can be edited.
+    TextIncomplete,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +103,8 @@ pub struct Diagnostic {
     /// The preset that the file states for an animation effect, such as an ODF preset-id or
     /// the class and number of PresentationML.
     pub effect: Option<Arc<str>>,
+    /// The setting of text that is not drawn, as in the markup, for example `w:em` or `kumimoji`.
+    pub setting: Option<&'static str>,
     pub impact: Impact,
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
@@ -154,12 +158,21 @@ impl Diagnostic {
             location,
             source_slide: None,
             effect: None,
+            setting: None,
             level,
             impact,
             actions,
             output: None,
             blocks_save,
         }
+    }
+
+    /// Only the look misses something. Nothing is refused or locked because of it.
+    pub fn is_look(&self) -> bool {
+        matches!(
+            self.impact,
+            Impact::PaintIncomplete | Impact::TextIncomplete
+        )
     }
 }
 
@@ -184,11 +197,59 @@ impl Model {
         self.add_issue(issue, None)
     }
 
-    /// Records a fill or line that is kept in the source but not drawn.
+    /// Names markup in the text of a paragraph that is only kept. The text beside it can be edited.
+    pub fn report_kept_markup(&mut self, location: Location) -> Result<(), ModelError> {
+        let object = location.object().ok_or(ModelError::InvalidLocation)?;
+        self.paragraph_properties(object)?;
+        let mut issue = Diagnostic::new(DiagnosticKind::UnsupportedObject, location);
+        issue.level = Capability::Editable;
+        self.add_issue(issue, None)
+    }
+
+    /// Records an outline, fill or line that is kept in the source but not drawn as stated.
     pub fn report_paint(&mut self, location: Location) -> Result<(), ModelError> {
         location.object().ok_or(ModelError::InvalidLocation)?;
         let mut issue = Diagnostic::new(DiagnosticKind::UnknownLayoutOption, location);
         issue.impact = Impact::PaintIncomplete;
+        self.add_issue(issue, None)
+    }
+
+    /// Goes back to the issues before a header was read. Only names of settings that are not drawn stay, without
+    /// an object, because nothing in a header may lock the body.
+    pub fn settle_header_issues(&mut self, before: &Self) -> Result<(), ModelError> {
+        let mut named = Vec::new();
+        for (key, rows) in &self.issues {
+            let known = before.issues.get(key).map_or(0, |rows| rows.len());
+            named.extend(
+                rows.iter()
+                    .skip(known)
+                    .filter(|issue| issue.kind == DiagnosticKind::UnknownLayoutOption)
+                    .cloned(),
+            );
+        }
+        self.issues = before.issues.clone();
+        for mut issue in named {
+            if let Location::Source { object, .. } = &mut issue.location {
+                *object = None;
+                self.add_issue(issue, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Names a setting of text that is kept in the source but not drawn. The location has no object
+    /// for text outside the body, such as a header or a note.
+    pub fn report_text_setting(
+        &mut self,
+        name: &'static str,
+        location: Location,
+    ) -> Result<(), ModelError> {
+        if !matches!(location, Location::Source { .. }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let mut issue = Diagnostic::new(DiagnosticKind::UnknownLayoutOption, location);
+        issue.impact = Impact::TextIncomplete;
+        issue.setting = Some(name);
         self.add_issue(issue, None)
     }
 
@@ -198,6 +259,25 @@ impl Model {
         self.paragraph_properties(id)?;
         let kind = DiagnosticKind::ProtectedRegion;
         self.record_issue(kind, location, Some(Output::Generated))
+    }
+
+    /// Forgets what the source file can only keep. Protection by the author stays.
+    pub(crate) fn release(&mut self) {
+        for (id, rows) in self.issues.clone().iter() {
+            let rest: Vector<_> = rows
+                .iter()
+                .filter(|d| {
+                    d.kind != DiagnosticKind::UnsupportedObject
+                        && d.output != Some(Output::Generated)
+                })
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                self.issues.remove(id);
+            } else {
+                self.issues.insert(*id, rest);
+            }
+        }
     }
 
     fn is_generated(&self, id: ObjectId) -> bool {
@@ -445,10 +525,13 @@ impl Model {
     }
 
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.issues
-            .values()
-            .flat_map(|rows| rows.iter())
+        self.reported()
             .chain(self.workbook.locked.values().flatten())
+    }
+
+    /// The same without the locks of worksheets that are protected without a secret.
+    pub fn reported(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.issues.values().flat_map(|rows| rows.iter())
     }
 
     pub(super) fn copy_diagnostics(&mut self, id: ObjectId, copy: ObjectId) {
@@ -497,7 +580,12 @@ impl Model {
             if let Some(rows) = model.issues.get(&None) {
                 for issue in rows {
                     if issue.kind != DiagnosticKind::Loading
-                        && seen.insert((issue.kind, &issue.location, issue.source_slide))
+                        && seen.insert((
+                            issue.kind,
+                            &issue.location,
+                            issue.source_slide,
+                            issue.setting,
+                        ))
                     {
                         combined.push_back(issue.clone());
                     }
@@ -542,6 +630,12 @@ pub struct WordFonts {
 }
 
 impl WordFonts {
+    /// The family of a number in a run from right to left.
+    fn number<'a>(&'a self, theme: Option<&'a Theme>) -> Option<&'a str> {
+        let bound = self.theme_slots[0].and_then(|slot| theme.map(|theme| theme.font(slot)));
+        bound.or(self.ascii.as_deref())
+    }
+
     /// The declared family for one character by ISO/IEC 29500-1 §17.3.2.26. A paragraph mark is U+000D.
     pub fn family<'a>(&'a self, c: char, theme: Option<&'a Theme>) -> Option<&'a str> {
         let face = |at: usize, raw: &'a Option<Arc<str>>| {
@@ -553,7 +647,9 @@ impl WordFonts {
         let ansi = face(1, &self.ansi);
         let asian = face(2, &self.asian);
         if self.cs || self.rtl {
-            return face(3, &self.complex);
+            // Word 16.0.20625 takes this font where neither the run nor the theme names one.
+            let unnamed = (!self.inherit_missing).then_some("Times New Roman");
+            return face(3, &self.complex).or(unnamed);
         }
         if asian == Some("Times New Roman") && ascii.is_some() && ascii == ansi {
             return ascii;
@@ -745,6 +841,7 @@ impl Model {
         let styled = self.styled_formats(id, direct)?;
         let runs = self.font_runs((id, None), value);
         let mut resolve = run_at(
+            value,
             self.theme(),
             inherited.font_family.as_deref(),
             runs.as_deref(),
@@ -1029,15 +1126,57 @@ fn check_font(
     }
 }
 
+/// Finds the numbers of right-to-left runs, which Word 16.0.20625 sets in the normal font: digits with
+/// the points and commas between them, but not behind Latin letters.
+#[derive(Default)]
+struct Numbers {
+    run: Option<usize>,
+    latin: bool,
+}
+
+impl Numbers {
+    /// Visits ascending offsets of `text`.
+    fn holds(&mut self, text: &str, run: &Range<usize>, at: usize, c: char) -> bool {
+        if self.run.replace(run.start) != Some(run.start) {
+            self.latin = false;
+        }
+        if c.is_alphabetic() {
+            self.latin = !matches!(
+                c as u32,
+                0x590..=0x8ff
+                    | 0xfb1d..=0xfdff
+                    | 0xfe70..=0xfeff
+                    | 0x10800..=0x10fff
+                    | 0x1e800..=0x1efff
+            );
+        }
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let between = |before: &str, after: &str| {
+            digit(before.chars().next_back()) && digit(after.chars().nth(1))
+        };
+        let joined = matches!(c, '.' | ',')
+            && text
+                .get(run.start..at)
+                .zip(text.get(at..run.end.min(text.len())))
+                .is_some_and(|(before, after)| between(before, after));
+        !self.latin && (c.is_ascii_digit() || joined)
+    }
+}
+
+/// The family of a character, its direct format, and whether Word sets it upright in spite of it.
+type Resolved<'a> = (Option<&'a str>, Option<&'a Format>, bool);
+
 // Both callers visit ascending byte offsets. Diagnostics visit scalars and layout visits graphemes.
 fn run_at<'a>(
+    text: &'a str,
     theme: Option<&'a Theme>,
     inherited: Option<&'a str>,
     runs: Option<&'a FontRuns>,
     formats: &'a [TextFormat],
     explicit: &'a [TextFormat],
     fallback: Option<&'a WordFonts>,
-) -> impl FnMut(usize, char) -> (Option<&'a str>, Option<&'a Format>) + 'a {
+) -> impl FnMut(usize, char) -> Resolved<'a> + 'a {
+    let mut numbers = Numbers::default();
     let mut overrides = formats.iter().peekable();
     let mut source = runs
         .into_iter()
@@ -1055,6 +1194,13 @@ fn run_at<'a>(
             .map(|s| &s.format);
         let raw = source.peek().copied().filter(|s| s.bytes.start <= at);
         let styled = direct.and_then(|f| f.font_family.as_deref());
+        let word = raw.and_then(|run| match &run.source {
+            FontSource::Word(faces) if faces.rtl => Some((run, faces)),
+            _ => None,
+        });
+        let number = word.is_some_and(|(run, _)| numbers.holds(text, &run.bytes, at, ch));
+        // Word slants the letters of such a run only if it is one of a complex script as well.
+        let upright = word.is_some_and(|(_, faces)| !faces.cs && !number);
         let family = if let Some(run) = raw {
             while direct_fonts.next_if(|s| s.bytes.end <= at).is_some() {}
             direct_fonts
@@ -1063,6 +1209,9 @@ fn run_at<'a>(
                 .filter(|s| s.bytes.start <= at)
                 .and_then(|s| s.format.font_family.as_deref())
                 .or_else(|| match &run.source {
+                    FontSource::Word(faces) if number => {
+                        faces.number(theme).or(styled).or(inherited)
+                    }
                     FontSource::Single(name) => Some(name.as_ref()),
                     FontSource::Word(faces) if faces.inherit_missing => {
                         faces.family(ch, theme).or(styled).or(inherited)
@@ -1075,7 +1224,7 @@ fn run_at<'a>(
                 .or(inherited)
                 .or_else(|| fallback.and_then(|faces| faces.family(ch, theme)))
         };
-        (family, direct)
+        (family, direct, upright)
     }
 }
 
@@ -1126,7 +1275,7 @@ impl Model {
                 .or(format.font_family.as_deref());
             format = effective(&format, &explicit, family);
         }
-        if !table.structured_tables().is_empty() {
+        if !table.structured_tables().is_empty() || !table.pivot_looks().is_empty() {
             format.overlay(&self.table_looks(table).format(cell.row, cell.column));
         }
         if let Some(grid) = table.grid() {
@@ -1177,6 +1326,7 @@ impl Model {
             return Ok(result);
         }
         let mut resolve = run_at(
+            value,
             self.theme(),
             inherited.font_family.as_deref(),
             runs.as_deref(),
@@ -1184,7 +1334,7 @@ impl Model {
             direct,
             fallback,
         );
-        let mut active: Option<(Option<&str>, Option<&Format>)> = None;
+        let mut active: Option<Resolved<'_>> = None;
         let mut start = 0;
         let points = value
             .grapheme_indices(true)
@@ -1193,8 +1343,11 @@ impl Model {
             if active == next {
                 continue;
             }
-            if let Some((family, direct)) = active {
-                let format = effective(&inherited, direct.unwrap_or(&blank), family);
+            if let Some((family, direct, upright)) = active {
+                let mut format = effective(&inherited, direct.unwrap_or(&blank), family);
+                if upright && format.italic == Some(true) {
+                    format.italic = Some(false);
+                }
                 if format != blank {
                     if let Some(last) = result.last_mut()
                         && last.bytes.end == start
@@ -1222,7 +1375,7 @@ impl Model {
 fn check_runs<'a>(
     issues: &mut Vec<Diagnostic>,
     fonts: &BTreeMap<String, BTreeSet<char>>,
-    text: &str,
+    text: &'a str,
     (inherited, theme, fallback): (Option<&'a str>, Option<&'a Theme>, Option<&'a WordFonts>),
     runs: Option<&'a FontRuns>,
     (formats, explicit): (&'a [TextFormat], &'a [TextFormat]),
@@ -1246,7 +1399,7 @@ fn check_runs<'a>(
     {
         switch(0, inherited);
     } else {
-        let mut resolve = run_at(theme, inherited, runs, formats, explicit, fallback);
+        let mut resolve = run_at(text, theme, inherited, runs, formats, explicit, fallback);
         for (at, ch) in text.char_indices().filter(|(_, ch)| !ch.is_control()) {
             switch(at, resolve(at, ch).0);
         }

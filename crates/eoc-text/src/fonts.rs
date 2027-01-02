@@ -3,11 +3,11 @@ mod office;
 mod scan;
 mod system;
 
-pub use office::{DeclaredFont, FontKind, OfficeApp, OfficeFonts};
+pub use office::{DeclaredFont, EmojiColors, FontKind, OfficeApp, OfficeFonts};
 
 use crate::face::name_key;
 use crate::memory::{FontData, Store, held, hold};
-use crate::{FaceInfo, FontStyle, LayoutError};
+use crate::{Cluster, FaceInfo, FontStyle, LayoutError};
 use eoc_model::memory::{Category, Charge, Scope};
 use sha2::{Digest, Sha256};
 use std::cmp::Reverse;
@@ -511,6 +511,26 @@ impl Fonts {
         })
     }
 
+    /// How much wider each letter of a bold becomes that its face lacks: one font unit in Word and
+    /// PowerPoint. Excel is measured on paper only, see `Paragraph::print_percent`.
+    pub(crate) fn stroke_advance(&self, c: &Cluster, drawing: bool) -> Result<i64, LayoutError> {
+        if !c.synthesis.bold {
+            return Ok(0);
+        }
+        match self.office(drawing) {
+            Some(office) if office.measures_on_printer() => Ok(0),
+            _ => self.info(c.font)?.unit(c.x_size_emu),
+        }
+    }
+
+    /// Smaller is better. Office prefers a bold face that it has to slant to an italic one that it
+    /// has to stroke.
+    fn order(&self, info: &FaceInfo, style: FontStyle) -> ([u32; 2], bool, [u32; 6]) {
+        let rank = info.rank(style);
+        let light = self.office.is_some() && info.lacks(style).bold;
+        ([rank[0], rank[1]], light, rank)
+    }
+
     /// What stands in for a family, and whether it does so although the family is installed.
     fn stand_in(&self, key: &str, drawing: bool) -> Option<(String, bool)> {
         let office = self.office(drawing)?;
@@ -528,6 +548,46 @@ impl Fonts {
         }
     }
 
+    /// The family that labels the rows and columns of a printed sheet where this one, its Normal font, is
+    /// missing. None where the font is there.
+    pub fn heading_family(&self, family: &str) -> Option<String> {
+        let mut key = name_key(family);
+        while let Some(other) = self.aliases.get(&key) {
+            key = other.to_owned();
+        }
+        let (other, _) = self.stand_in(&key, false)?;
+        let office = self.office(false)?;
+        // A substitute that Windows names itself does not depend on what the file says.
+        Some(if other == name_key(office.stand_in(&key)) {
+            name_key(office.heading_stand_in(&key))
+        } else {
+            other
+        })
+    }
+
+    /// Whether Word takes a family for an East Asian one. An installed font says so by its code pages.
+    /// For a missing one the font counts that stands in for it, and names that Word knows.
+    pub fn east_asian_family(&self, family: &str) -> bool {
+        let mut key = name_key(family);
+        while let Some(other) = self.aliases.get(&key) {
+            key = other.to_owned();
+        }
+        let installed = |key: &str| {
+            let mut named = self.records.values().filter(|r| r.names.contains(key));
+            named.next().map(|r| r.info.is_east_asian())
+        };
+        if let Some(known) = installed(&key) {
+            return known;
+        }
+        if office::east_asian_name(&key) {
+            return true;
+        }
+        let Some((other, _)) = self.stand_in(&key, false) else {
+            return false;
+        };
+        installed(&other).unwrap_or_else(|| office::east_asian_name(&other))
+    }
+
     /// The faces that Office takes when the face of a text lacks characters of a script.
     pub(crate) fn helpers(
         &self,
@@ -539,7 +599,7 @@ impl Fonts {
         let (Some(office), Some(record)) = (self.office(drawing), self.records.get(&font)) else {
             return Vec::new();
         };
-        let families = office.helpers(script, &record.names, record.info.panose);
+        let families = office.helpers(script, &record.names, &record.info);
         let best = |family: &&str| {
             let key = name_key(family);
             let named = self.records.iter().filter(|(_, r)| r.names.contains(&key));
@@ -547,7 +607,7 @@ impl Fonts {
                 .min_by_key(|(id, r)| {
                     (
                         !id.embedded,
-                        r.info.rank(style),
+                        self.order(&r.info, style),
                         Reverse(r.info.revision),
                         **id,
                     )
@@ -557,8 +617,14 @@ impl Fonts {
         families.iter().filter_map(best).collect()
     }
 
+    /// The colours of emoji in the program that the document follows.
+    pub fn emoji_colors(&self) -> EmojiColors {
+        let office = self.office.as_deref();
+        office.map_or(EmojiColors::Shaded, OfficeFonts::emoji)
+    }
+
     /// Whether missing fonts and characters are replaced as an Office program does.
-    pub(crate) fn follows_office(&self) -> bool {
+    pub fn follows_office(&self) -> bool {
         self.office.is_some()
     }
 
@@ -612,7 +678,7 @@ impl Fonts {
                     .filter(|_| !id.embedded)
                     .map(|_| Reverse(record.info.revision));
                 (!record.symbol || family.is_some())
-                    .then(|| (id, family, (record.info.rank(style), age)))
+                    .then(|| (id, family, (self.order(&record.info, style), age)))
             })
             .collect();
         matches.sort_by_key(|(id, family, rank)| {

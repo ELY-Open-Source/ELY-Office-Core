@@ -547,6 +547,9 @@ impl Model {
                 {
                     return Err(ModelError::InvalidLocation);
                 }
+                if properties.frameless && !properties.fits_frameless(drawing) {
+                    return Err(ModelError::InvalidLocation);
+                }
             }
         }
         Ok(())
@@ -555,7 +558,10 @@ impl Model {
     pub fn effective_box(&self, id: ObjectId) -> Result<ResolvedBox> {
         let entry = self.entry(id)?;
         let page = entry.slide.ok_or(ModelError::InvalidLocation)?;
-        self.resolve_slide_box(page, Some(id), &entry.object, entry.box_design.as_deref())
+        let mut found =
+            self.resolve_slide_box(page, Some(id), &entry.object, entry.box_design.as_deref())?;
+        found.report = super::fit::Report::new(self, id, entry);
+        Ok(found)
     }
 
     pub fn slide_object_visible(&self, id: ObjectId) -> Result<bool> {
@@ -565,7 +571,7 @@ impl Model {
         let Some(design) = self.box_design(id)? else {
             return Ok(true);
         };
-        if design.edit_prompt {
+        if design.edit_prompt || design.frameless {
             return Ok(false);
         }
         let Some(key) = design.placeholder else {
@@ -615,6 +621,8 @@ impl Model {
         if let Some(run) = first.formats.first().filter(|run| run.bytes.start == 0) {
             first.format.overlay(&run.format);
         }
+        // The value of a field is not the text of the file.
+        content.report.forget();
         content.paragraphs.clear();
         let mut start = 0;
         for line in value.split('\n') {
@@ -749,6 +757,19 @@ impl Model {
         source: &std::sync::Arc<Object>,
         design: Option<&BoxDesign>,
     ) -> Result<ResolvedBox> {
+        let formats = id.map(|id| self.text_formats(id)).transpose()?;
+        self.resolve_slide_text(page, id, source, design, formats.unwrap_or_default())
+    }
+
+    /// `formats` are the runs that the text states itself.
+    pub(super) fn resolve_slide_text(
+        &self,
+        page: SlideId,
+        id: Option<ObjectId>,
+        source: &std::sync::Arc<Object>,
+        design: Option<&BoxDesign>,
+        formats: &[crate::TextFormat],
+    ) -> Result<ResolvedBox> {
         let Object::Drawing(drawing) = source.as_ref() else {
             return Err(ModelError::InvalidLocation);
         };
@@ -787,6 +808,7 @@ impl Model {
             rtl_columns: false,
             rotation: 0,
             fit: Default::default(),
+            report: Default::default(),
             wrap: true,
             vertical_overflow: Default::default(),
             clip_horizontal: false,
@@ -838,9 +860,7 @@ impl Model {
         let scripts = chain.scripts().unwrap_or(&blank);
         properties.paragraphs = super::paragraphs::resolve(
             text,
-            id.map(|id| self.text_formats(id))
-                .transpose()?
-                .unwrap_or_default(),
+            formats,
             &layers,
             design,
             (theme.as_deref(), scripts, role),

@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
 
 use eoc_model::{
-    EMU_PER_PT, Model, Object, ObjectId, PictureLayout, Shape, SlideRect, VerticalOrigin, WrapMode,
+    Alignment, EMU_PER_PT, Model, Object, ObjectId, ParagraphFlow, ParagraphFormat, PictureLayout,
+    Shape, SlideRect, VerticalOrigin, WrapMode,
 };
 use eoc_text::LineBox;
 
@@ -202,6 +203,75 @@ impl Pager<'_> {
         })
     }
 
+    /// Word 16 centres equations without text beside them between the indents of their paragraph,
+    /// whatever its alignment and the indent of its first line are.
+    pub(super) fn center_equations(
+        &self,
+        objects: Option<&Vec<(usize, ObjectId)>>,
+        format: &mut ParagraphFormat,
+        flow: &mut ParagraphFlow,
+    ) -> Result<()> {
+        for &(_, id) in objects.into_iter().flatten() {
+            if !matches!(self.model.object(id)?, Object::Equation(_))
+                || !self.model.equation_stands_alone(id)?
+            {
+                return Ok(());
+            }
+        }
+        if objects.is_some_and(|objects| !objects.is_empty()) {
+            format.alignment = Some(Alignment::Center);
+            flow.first_line = Some(0);
+        }
+        Ok(())
+    }
+
+    /// Whether nothing but equations stands in this paragraph.
+    pub(super) fn only_equations(
+        &self,
+        inline: &[(ObjectId, eoc_text::InlineBox)],
+    ) -> Result<bool> {
+        for (id, _) in inline {
+            if !matches!(self.model.object(*id)?, Object::Equation(_))
+                || !self.model.equation_stands_alone(*id)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(!inline.is_empty())
+    }
+
+    /// The line of an equation that stands alone has the height of its own font in Word, not that of
+    /// the paragraph mark. Word takes the plain face, whose lines are not as high as those of the
+    /// one for mathematics.
+    pub(super) fn equation_line(&self, style: &eoc_text::TextStyle) -> eoc_text::TextStyle {
+        let mut style = style.clone();
+        if self.model.has_word_settings() {
+            style.families.insert(0, "Cambria".into());
+        }
+        style
+    }
+
+    /// The room in a line for an object that stands in the text.
+    fn inline_box(&mut self, id: ObjectId, byte: usize) -> Result<eoc_text::InlineBox> {
+        if let Object::Equation(equation) = self.model.object(id)? {
+            let (formula, (line, _), _) = self.math(id, equation)?;
+            let (height, baseline) = (formula.0.height_emu(), formula.0.baseline_emu());
+            let word = self.model.has_word_settings();
+            return Ok(eoc_text::InlineBox {
+                byte,
+                advance: formula.0.width_emu(),
+                ascent: if word { line.ascent } else { baseline },
+                descent: if word {
+                    line.descent
+                } else {
+                    height - baseline
+                },
+            });
+        }
+        let (frame, layout) = framed(self.model, id)?;
+        self.inline_metrics(id, frame, &layout, byte)
+    }
+
     pub(super) fn prepare_inline(
         &mut self,
         content: &mut Content,
@@ -213,7 +283,6 @@ impl Pager<'_> {
         let mut inline = Vec::with_capacity(ids.len());
         let mut previous = 0;
         for (index, (at, id)) in anchors.display.into_iter().enumerate() {
-            let (frame, layout) = framed(self.model, id)?;
             self.charge(size_of::<eoc_text::InlineBox>() + size_of::<super::runs::Piece>())?;
             text.push_str(
                 content
@@ -222,7 +291,7 @@ impl Pager<'_> {
                     .ok_or(PaginationError::InvalidGeometry)?,
             );
             let byte = text.len();
-            let metrics = self.inline_metrics(id, frame, &layout, byte)?;
+            let metrics = self.inline_box(id, byte)?;
             text.push('\u{fffc}');
             inline.push((id, metrics));
             marks.push(super::notes::Anchor {
@@ -235,6 +304,11 @@ impl Pager<'_> {
         }
         text.push_str(&content.text[previous..]);
         super::notes::marks::insert(content, &marks, None);
+        if self.only_equations(&inline)? {
+            let mark = content.mark_style.as_ref();
+            content.mark_style =
+                Some(self.equation_line(mark.unwrap_or(&self.options.default_style)));
+        }
         content.inline = inline;
         content.text = text.into();
         Ok(())

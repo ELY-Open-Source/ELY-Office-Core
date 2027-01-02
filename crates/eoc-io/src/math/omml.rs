@@ -1,5 +1,5 @@
 //! ECMA-376 Part 1 §22.1 and Annex A.6.1, Part 4 shared-math.xsd.
-use eoc_model::{Equation, MathOperator, ModelError};
+use eoc_model::{Equation, MathOperator, MathStyle, ModelError};
 use roxmltree::Node;
 
 use crate::xml::{escape, parse};
@@ -40,7 +40,7 @@ pub fn read_omml(xml: &str) -> Result<Equation> {
         Some(TRANSITIONAL) => Conformance::Transitional,
         _ => return Err(Error::Unsupported),
     };
-    let (equation, look) = read_omml_node(root, class)?;
+    let (equation, _, look) = read_omml_node(root, class)?;
     supported(look.is_none())?;
     Ok(equation)
 }
@@ -52,11 +52,34 @@ fn is_look(node: Node<'_, '_>) -> bool {
     tag.name() == "rPr" && tag.namespace().is_some_and(|ns| word.contains(&ns))
 }
 
-/// An equation and its first font setting that we do not show.
+/// The font size that a run or the signs of a structure state.
+fn stated<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    let owner = if node.tag_name().name() == "r" {
+        node
+    } else {
+        let settings = node.first_element_child()?;
+        let name = settings.tag_name().name().strip_suffix("Pr")?;
+        if name != node.tag_name().name() {
+            return None;
+        }
+        settings
+            .children()
+            .find(|n| n.tag_name().name() == "ctrlPr")?
+    };
+    let look = owner.children().find(|n| is_look(*n))?;
+    let word = look.tag_name().namespace()?;
+    let size = look.children().find(|n| n.has_tag_name((word, "sz")))?;
+    size.attribute((word, "val"))
+}
+
+/// What the parts of an equation state as their font size, in the order of `EquationSizes`.
+pub(crate) type StatedSizes<'a> = Vec<Option<&'a str>>;
+
+/// An equation, its font sizes, and its first font setting.
 pub(crate) fn read_omml_node<'a, 'i>(
     root: Node<'a, 'i>,
     class: Conformance,
-) -> Result<(Equation, Option<Node<'a, 'i>>)> {
+) -> Result<(Equation, StatedSizes<'a>, Option<Node<'a, 'i>>)> {
     let ns = omml_namespace(class);
     let mut look = None;
     for n in root.descendants() {
@@ -93,11 +116,12 @@ pub(crate) fn read_omml_node<'a, 'i>(
     };
     let mut reader = Reader {
         remaining: 65_536,
+        sizes: Vec::new(),
         look,
     };
     let eq = reader.content(math, 1, false)?;
     validate(&eq, Error::InvalidXml)?;
-    Ok((eq, reader.look))
+    Ok((eq, reader.sizes, reader.look))
 }
 
 fn after_look<'a, 'i>(mut node: Option<Node<'a, 'i>>) -> Option<Node<'a, 'i>> {
@@ -188,15 +212,25 @@ impl<'a, 'i> Fields<'a, 'i> {
     }
 }
 
-/// Whether a run has only the script and style that every run has without settings.
-fn usual(settings: Node<'_, '_>) -> Result<bool> {
+/// The style of a run, and whether that is all its settings say.
+fn style(settings: Node<'_, '_>) -> Result<(Option<MathStyle>, bool)> {
     let mut props = Fields::new(settings)?;
-    let usual = props.value("scr", None)?.is_none_or(|v| v == "roman")
-        & props.value("sty", None)?.is_none_or(|v| v == "i");
-    Ok(usual && props.0.is_none())
+    // Plain text inside of an equation has a font of its own, which we do not show.
+    if props.flag("nor", false)? {
+        return Ok((Some(MathStyle::Upright), false));
+    }
+    let roman = props.value("scr", None)?.is_none_or(|v| v == "roman");
+    let (style, known) = match props.value("sty", None)? {
+        None | Some("i") => (None, true),
+        Some("p") => (Some(MathStyle::Upright), true),
+        Some("b") => (Some(MathStyle::Bold), true),
+        Some("bi") => (Some(MathStyle::BoldItalic), true),
+        Some(_) => (None, false),
+    };
+    Ok((style, roman && known && props.0.is_none()))
 }
 
-fn run(mut fields: Fields<'_, '_>) -> Result<Equation> {
+fn run(mut fields: Fields<'_, '_>, style: Option<MathStyle>) -> Result<Equation> {
     let mut value = String::new();
     while let Some(t) = fields.take("t") {
         supported(t.first_element_child().is_none())?;
@@ -213,7 +247,10 @@ fn run(mut fields: Fields<'_, '_>) -> Result<Equation> {
         }
     }
     fields.end()?;
-    Ok(Equation::Atom(value))
+    Ok(match style {
+        Some(style) => Equation::Styled { style, text: value },
+        None => Equation::Atom(value),
+    })
 }
 
 fn matrix_columns(mut props: Fields<'_, '_>) -> Result<Option<usize>> {
@@ -254,6 +291,7 @@ fn matrix_columns(mut props: Fields<'_, '_>) -> Result<Option<usize>> {
 
 struct Reader<'a, 'i> {
     remaining: usize,
+    sizes: StatedSizes<'a>,
     look: Option<Node<'a, 'i>>,
 }
 
@@ -284,6 +322,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             return self.item(first, depth);
         }
         self.enter(depth)?;
+        self.sizes.push(None);
         let mut row = Vec::new();
         while let Some(next) = fields.pop() {
             if argument && next.tag_name().name() == "ctrlPr" {
@@ -374,14 +413,18 @@ impl<'a, 'i> Reader<'a, 'i> {
             return self.content(body, depth, true);
         }
         self.enter(depth)?;
+        self.sizes.push(stated(node));
         let eq = match name {
             "r" => {
-                if let Some(settings) = fields.take("rPr")
-                    && !usual(settings)?
-                {
-                    self.look = self.look.or(Some(settings));
+                let mut kind = None;
+                if let Some(settings) = fields.take("rPr") {
+                    let (style, known) = style(settings)?;
+                    kind = style;
+                    if !known {
+                        self.look = self.look.or(Some(settings));
+                    }
                 }
-                return run(fields);
+                return run(fields, kind);
             }
             "f" => {
                 let mut props = fields.optional("fPr")?;
@@ -499,12 +542,21 @@ fn delimiter(value: &str) -> Result<String> {
 
 fn write_item(out: &mut String, eq: &Equation) -> Result<()> {
     match eq {
-        Equation::Atom(text) => {
+        Equation::Atom(text) | Equation::Styled { text, .. } => {
             let escaped = escape(text)?;
+            out.push_str("<m:r>");
+            if let Equation::Styled { style, .. } = eq {
+                let value = match style {
+                    MathStyle::Upright => "p",
+                    MathStyle::Bold => "b",
+                    MathStyle::BoldItalic => "bi",
+                };
+                out.push_str(&format!(r#"<m:rPr><m:sty m:val="{value}"/></m:rPr>"#));
+            }
             if text.trim_ascii() != text {
-                out.push_str(r#"<m:r><m:t xml:space="preserve">"#);
+                out.push_str(r#"<m:t xml:space="preserve">"#);
             } else {
-                out.push_str("<m:r><m:t>");
+                out.push_str("<m:t>");
             }
             if escaped.len() > MAX_EXPANDED_BYTES.saturating_sub(out.len()) {
                 return Err(Error::Limit);

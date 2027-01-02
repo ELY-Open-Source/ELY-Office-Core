@@ -209,7 +209,7 @@ impl Replay<'_> {
         if matches!(work, Work::ExportPdf) {
             let (args, cancel, settings) = (self.args, self.cancel, self.settings);
             let (opened, _) = self.opened()?;
-            let kind = batch::Target::Pdf;
+            let kind = batch::Target::Pdf(Default::default());
             self.export = Some(pages::prepare(
                 args,
                 opened,
@@ -239,9 +239,11 @@ impl Replay<'_> {
                 Ok(value)
             }
             Work::Edit(actions) => {
+                let args = self.args;
                 let (opened, _) = self.opened()?;
                 let revision = opened.snapshot()?.version().revision;
-                Ok(Self::revision(&commit(opened, revision, actions, cancel)?))
+                let next = commit(args, opened, revision, actions, cancel)?;
+                Ok(Self::revision(&next))
             }
             Work::Undo => self.travel(false),
             Work::Redo => self.travel(true),

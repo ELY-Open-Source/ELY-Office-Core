@@ -87,6 +87,7 @@ pub enum Shape {
 pub enum Relation {
     Series { index: usize, values: CellRange },
     Categories { index: usize, values: CellRange },
+    ErrorAmounts { index: usize, values: CellRange },
     SeriesName { index: usize, values: CellRange },
     ConnectorStart(ObjectId),
     ConnectorEnd(ObjectId),
@@ -98,6 +99,7 @@ impl Relation {
         match self {
             Self::Series { values, .. }
             | Self::Categories { values, .. }
+            | Self::ErrorAmounts { values, .. }
             | Self::SeriesName { values, .. } => values.table,
             Self::ConnectorStart(id) | Self::ConnectorEnd(id) | Self::Member(id) => id,
         }
@@ -107,6 +109,7 @@ impl Relation {
         match self {
             Self::Series { values, .. }
             | Self::Categories { values, .. }
+            | Self::ErrorAmounts { values, .. }
             | Self::SeriesName { values, .. } => Some(values),
             _ => None,
         }
@@ -117,6 +120,7 @@ impl Relation {
             (
                 Self::Series { values, .. }
                 | Self::Categories { values, .. }
+                | Self::ErrorAmounts { values, .. }
                 | Self::SeriesName { values, .. },
                 Object::Table(table),
             ) => {
@@ -175,6 +179,11 @@ impl Object {
                 ]
                 .into_iter()
                 .flatten()
+                .chain(
+                    series
+                        .error_ranges()
+                        .map(move |values| Relation::ErrorAmounts { index, values }),
+                )
             })
             .chain(ends.into_iter().flatten())
             .chain(members.iter().copied().map(Relation::Member))

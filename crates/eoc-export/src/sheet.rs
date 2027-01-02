@@ -20,6 +20,7 @@ use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat
 use eoc_table::grid::general;
 use eoc_table::print::{PrintPage, PrintPlan, PrintRect, Ruler, paginate, paginate_measured};
 use eoc_table::rules::{Evaluator, RuleError, SkippedRule};
+use eoc_table::sparks::Sparks;
 use eoc_table::workbook::{last_value, table};
 
 use crate::{OutputError, PageSelection};
@@ -99,6 +100,14 @@ pub(crate) fn format(
     system: DateSystem,
 ) -> Result<Formatted> {
     let code = data.number_format(at.row, at.column).unwrap_or("General");
+    let outside;
+    let value = match value {
+        CalculatedValue::Text(text) if eoc_model::halves::has_halves(text) => {
+            outside = CalculatedValue::Text(eoc_model::halves::visible(text).into_owned());
+            &outside
+        }
+        other => other,
+    };
     NumberFormat::parse(code)
         .and_then(|f| f.render(value, locale, system))
         .map_err(|error| SheetError::Format(at, error))
@@ -182,6 +191,7 @@ pub struct SheetOutput {
     unformatted: Vec<CellAddress>,
     /// Formula cells without a confirmed result, and whether they show their last value.
     waiting: BTreeMap<CellAddress, bool>,
+    sparks: Sparks,
 }
 
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
@@ -235,6 +245,12 @@ impl SheetOutput {
         let sheet = layout.sheet();
         let data = table(snapshot.model(), sheet)?;
         let system = snapshot.model().calculation_settings().date_system;
+        let pages = layout.pages();
+        let sparks = Sparks::new(snapshot, data, |row, column| {
+            let mut regions = pages.iter().flat_map(PrintPage::regions);
+            regions.any(|area| area.rows.contains(&row) && area.columns.contains(&column))
+        })
+        .map_err(SheetError::Geometry)?;
         let mut arrays = Vec::new();
         if data.print_settings().areas.is_empty()
             && data.print_settings().print
@@ -362,6 +378,7 @@ impl SheetOutput {
             skipped: evaluator.skipped().cloned().collect(),
             unformatted,
             waiting,
+            sparks,
         })
     }
 

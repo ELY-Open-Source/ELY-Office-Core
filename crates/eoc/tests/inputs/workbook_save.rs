@@ -300,13 +300,18 @@ fn failed_automatic_calculation_never_yields_original_bytes_or_uses_a_historical
             );
             assert!(doc.is_modified()?);
             let copy = session.encode(&failed, SaveTarget::NewFile)?;
+            let (round, saved) = plan(&session, &failed, &mut calc, SaveTarget::NewFile).unwrap();
+            assert_eq!(round.failures, failures);
+            assert_eq!(output(saved), copy);
+            let failed = round.snapshot.clone();
             let (_, loaded) = Package::open(&copy)?;
             let opened = loaded.snapshot()?;
             let ref_bad = at(&opened, 1);
             assert_eq!(opened.calculation_state(ref_bad), State::Stale);
             assert_eq!(
                 table(opened.model(), ref_bad.table)?.formula(0, 1),
-                Some("=X_UNKNOWN(A1)")
+                // Excel 16.0.20625 shows =@MYUNKNOWN(A1) for such a function of a file.
+                Some("=@X_UNKNOWN(A1)")
             );
             let fixed = doc.edit(failed.version(), |tx| {
                 set_value(tx, bad, CellValue::Formula("=A1/0".into()))

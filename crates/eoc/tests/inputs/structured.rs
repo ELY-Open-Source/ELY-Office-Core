@@ -9,6 +9,7 @@ use eoc::table::{
     eval::Context,
     structured as tables, workbook,
 };
+use std::collections::BTreeMap;
 
 const TABLE_PART: &str = "xl/tables/table1.xml";
 const SHEET_PART: &str = "xl/worksheets/sheet1.xml";
@@ -778,18 +779,168 @@ fn tables_loaded_from_outside_open_calculate_and_keep_their_source() -> Result<(
             Ok::<_, Error>(table.structured_tables()[0].rows.clone())
         };
         assert_eq!(rows(&reopened, first)?.end, rows(&start, sheet)?.end + 1);
+    }
+    Ok(())
+}
 
-        // The source lists the columns too, so a table that lost one cannot be saved.
-        let doc = session.document(id)?;
-        let narrower = doc.edit(doc.snapshot()?.version(), |tx| {
-            edit::resize(tx, sheet, Axis::Columns, 0, 1, Resize::Delete)
-        })?;
+/// What the parts of a table and its query say about the columns: the fields with a dash for each that does
+/// not come from the query, the fields that were deleted, the next number and the unbound columns at both ends.
+fn query_columns(bytes: &[u8]) -> Result<String> {
+    let (table, query) = (
+        part(bytes, TABLE_PART)?,
+        part(bytes, "xl/queryTables/queryTable1.xml")?,
+    );
+    let (table, query) = (xml(&table), xml(&query));
+    let named = |doc: &roxmltree::Document<'_>, name: &str| -> Vec<BTreeMap<String, String>> {
+        let nodes = doc.descendants().filter(|n| n.tag_name().name() == name);
+        let all = nodes.map(|n| {
+            n.attributes()
+                .map(|a| (a.name().into(), a.value().into()))
+                .collect()
+        });
+        all.collect()
+    };
+    let (columns, fields) = (
+        named(&table, "tableColumn"),
+        named(&query, "queryTableField"),
+    );
+    assert_eq!(columns.len(), fields.len());
+    for (column, field) in columns.iter().zip(&fields) {
         assert_eq!(
-            session
-                .encode(&recalculate(doc, &narrower), SaveTarget::NewFile)
-                .unwrap_err(),
-            Error::Unrepresentable
+            (&column["id"], &column["queryTableFieldId"]),
+            (&field["tableColumnId"], &field["id"])
         );
+    }
+    for (doc, list, count) in [
+        (&table, "tableColumns", columns.len()),
+        (&query, "queryTableFields", fields.len()),
+    ] {
+        assert_eq!(named(doc, list)[0]["count"], count.to_string());
+    }
+    let fields = fields.iter().map(|field| match field.get("dataBound") {
+        Some(_) => "-",
+        None => field["name"].as_str(),
+    });
+    let fields = fields.collect::<Vec<_>>().join(",");
+    let gone = named(&query, "deletedField");
+    let gone: Vec<_> = gone.iter().map(|field| field["name"].as_str()).collect();
+    let refresh = &named(&query, "queryTableRefresh")[0];
+    let end = |key: &str| refresh.get(key).map_or("0", String::as_str);
+    Ok(format!(
+        "{fields} gone {} next {} left {} right {}",
+        gone.join(","),
+        refresh["nextId"],
+        end("unboundColumnsLeft"),
+        end("unboundColumnsRight")
+    ))
+}
+
+fn xml(text: &str) -> roxmltree::Document<'_> {
+    roxmltree::Document::parse(text).unwrap()
+}
+
+/// The expected answers come from Excel 16.0.20625, which made the same edits in the same files.
+#[test]
+fn columns_come_and_go_in_tables_of_a_query_or_an_xml_map() -> Result<()> {
+    use Resize::{Delete, Insert};
+    let folder =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/objects");
+    type Case<'a> = (&'a str, &'a [(u32, Resize)], &'a str);
+    let cases: [Case<'_>; 10] = [
+        (
+            "table_query",
+            &[(1, Insert)],
+            "Item,-,Units gone  next 4 left 0 right 0",
+        ),
+        (
+            "table_query",
+            &[(0, Delete)],
+            "Units gone Item next 3 left 0 right 0",
+        ),
+        (
+            "table_query",
+            &[(1, Delete)],
+            "Item gone Units next 3 left 0 right 0",
+        ),
+        (
+            "table_query",
+            &[(1, Insert), (0, Delete)],
+            "-,Units gone Item next 4 left 1 right 0",
+        ),
+        (
+            "table_query_column",
+            &[(1, Insert)],
+            "Item,-,Units,- gone  next 5 left 0 right 1",
+        ),
+        (
+            "table_query_column",
+            &[(0, Delete)],
+            "Units,- gone Item next 4 left 0 right 1",
+        ),
+        (
+            "table_query_column",
+            &[(1, Delete)],
+            "Item,- gone Units next 4 left 0 right 1",
+        ),
+        (
+            "table_query_column",
+            &[(2, Delete)],
+            "Item,Units gone  next 4 left 0 right 0",
+        ),
+        ("table_xml", &[(1, Insert)], "item,-,units"),
+        ("table_xml", &[(0, Delete)], "units"),
+    ];
+    for (name, edits, expected) in cases {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let mut state = doc.snapshot()?;
+        let sheet = state.model().order()[0];
+        // In one save and in one for each edit the file says the same.
+        let mut steps = bytes.clone();
+        for &(column, how) in edits {
+            state = doc.edit(state.version(), |tx| {
+                edit::resize(tx, sheet, Axis::Columns, column, 1, how)
+            })?;
+            let mut other = Session::default();
+            let id = other.open_bytes(&steps)?;
+            let doc = other.document(id)?;
+            let start = doc.snapshot()?;
+            let sheet = start.model().order()[0];
+            let next = doc.edit(start.version(), |tx| {
+                edit::resize(tx, sheet, Axis::Columns, column, 1, how)
+            })?;
+            steps = other.encode(&next, SaveTarget::NewFile)?;
+        }
+        let once = session.encode(&state, SaveTarget::NewFile)?;
+        for saved in [once, steps] {
+            let found = if name == "table_xml" {
+                let table = part(&saved, TABLE_PART)?;
+                let doc = xml(&table);
+                let columns = doc
+                    .descendants()
+                    .filter(|n| n.tag_name().name() == "tableColumn");
+                let mapped = columns.map(|column| {
+                    let map = column
+                        .children()
+                        .any(|n| n.tag_name().name() == "xmlColumnPr");
+                    let unique = column.attribute("uniqueName").unwrap();
+                    assert!(map || Some(unique) == column.attribute("id"));
+                    if map {
+                        column.attribute("name").unwrap()
+                    } else {
+                        "-"
+                    }
+                });
+                mapped.collect::<Vec<_>>().join(",")
+            } else {
+                query_columns(&saved)?
+            };
+            assert_eq!(found, expected, "{name} {column:?}", column = edits[0].0);
+            let (_, opened) = Package::open(&saved)?;
+            assert_eq!(opened.snapshot()?.model().order().len(), 1);
+        }
     }
     Ok(())
 }

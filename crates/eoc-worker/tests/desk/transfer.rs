@@ -3,6 +3,7 @@
 use eoc::MAX_CLIP_BYTES;
 use eoc::desk::TrackedEdit;
 use eoc::model::CalculatedValue;
+use eoc::table::format::Locale;
 
 use super::*;
 
@@ -505,7 +506,7 @@ fn a_formula_that_reads_another_sheet_stays_linked_to_its_workbook() {
             target.run(Command::PasteClip(clip))?;
             let linked = address.is_some() && to == XLSX;
             let expected = if linked {
-                CellValue::Formula("='[1]Prices'!$B$3*2".to_owned())
+                CellValue::Formula("=[1]Prices!$B$3*2".to_owned())
             } else {
                 CellValue::Number(14.)
             };
@@ -538,4 +539,191 @@ fn a_formula_that_reads_another_sheet_stays_linked_to_its_workbook() {
             Ok(())
         });
     }
+}
+
+fn html(text: &str, fragment: Option<std::ops::Range<usize>>, locale: Locale) -> Command {
+    Command::HoldHtml {
+        text: text.to_owned(),
+        fragment,
+        locale,
+        year: 2027,
+    }
+}
+
+fn values(trace: &mut Trace, rows: u32, columns: u32) -> Result<Vec<CellValue>> {
+    let sheet = trace.objects()?[0].id;
+    let Answer::Region(seen) = trace.ask(Query::Region(range(sheet, rows, columns)))? else {
+        panic!("not a region");
+    };
+    Ok(seen.cells.into_iter().map(|cell| cell.value).collect())
+}
+
+#[test]
+fn text_leaves_and_arrives_as_html_and_rtf() {
+    apart(|mut source, mut target| {
+        start(&mut source, DOCX)?;
+        source.edit(paragraphs(&["a loud word", "after"]))?;
+        let objects = source.objects()?;
+        let first = objects[objects.len() - 2].id;
+        source.edit(Command::Transaction(vec![Operation::FormatText {
+            object: first,
+            bytes: 2..6,
+            format: Format {
+                bold: Some(true),
+                ..Format::default()
+            },
+        }]))?;
+        source.run(Command::SelectTargets(vec![first.into_target()]))?;
+        let clip = source.run(Command::Copy)?.copied.unwrap().clip;
+        let Answer::ClipHtml(html_of_clip) = source.ask(Query::ClipHtml(clip))? else {
+            panic!("not HTML");
+        };
+        let Answer::ClipRtf(rtf) = source.ask(Query::ClipRtf(clip))? else {
+            panic!("not RTF");
+        };
+        assert_eq!((html_of_clip.left_out, rtf.left_out), (0, 0));
+        let fragment = &html_of_clip.text[html_of_clip.fragment.clone()];
+        assert!(fragment.contains("loud") && !fragment.contains("after"));
+        assert!(rtf.data.starts_with(b"{\\rtf1"));
+
+        start(&mut target, DOCX)?;
+        for command in [
+            html(
+                &html_of_clip.text,
+                Some(html_of_clip.fragment),
+                Locale::EnUs,
+            ),
+            Command::HoldRtf(rtf.data),
+        ] {
+            let held = target.run(command)?.copied.unwrap();
+            assert_eq!((held.confidential, held.lost_changes), (false, 0));
+            let end = target.objects()?.last().unwrap().id.into_target();
+            target.run(caret(end, 0))?;
+            let before = target.objects()?.len();
+            target.run(Command::PasteClip(held.clip))?;
+            let objects = target.objects()?;
+            assert!(objects.len() >= before);
+            let mut found = None;
+            for object in objects.iter().rev() {
+                if target
+                    .text(object.id.into_target())?
+                    .contains("a loud word")
+                {
+                    found = Some(object.id);
+                    break;
+                }
+            }
+            // The bold word is still bold when it is copied once more.
+            target.run(Command::SelectTargets(vec![found.unwrap().into_target()]))?;
+            let clip = target.run(Command::Copy)?.copied.unwrap().clip;
+            let parts = content(&target.host.take_clip(target.document, clip)?);
+            let find = |text: &str| parts.windows(text.len()).position(|w| w == text.as_bytes());
+            assert!(find("<w:b/>").or_else(|| find("<w:b ")) < find("loud"));
+            target.run(Command::Undo)?;
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn cells_of_a_web_spreadsheet_arrive_with_the_numbers_of_their_language() {
+    apart(|mut target, _| {
+        start(&mut target, XLSX)?;
+        let sheet = target.objects()?[0].id;
+        let table = "<table><tr><td>1234,5</td><td>x</td></tr></table>";
+        let head = "<google-sheets-html-origin></google-sheets-html-origin><p>menu</p>";
+        let page = format!("{head}{table}<p>foot</p>");
+        let inside = Some(head.len()..head.len() + table.len());
+        let n = CellValue::Number;
+        let text = |text: &str| CellValue::Text(text.to_owned());
+        // A number that the sheet will write in another way than the page did is named.
+        for (locale, expected, left_out) in [
+            (Locale::DeDe, n(1234.5), 1),
+            (Locale::EnUs, text("1234,5"), 0),
+        ] {
+            let held = target
+                .run(html(&page, inside.clone(), locale))?
+                .copied
+                .unwrap();
+            assert_eq!(held.left_out, left_out);
+            target.run(Command::SelectTargets(vec![EditTarget::Cell(cell(
+                sheet, 0, 0,
+            ))]))?;
+            target.run(Command::PasteClip(held.clip))?;
+            assert_eq!(values(&mut target, 1, 2)?, [expected, text("x")]);
+            target.run(Command::Undo)?;
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_empty_or_damaged_fragment_leaves_the_clip_before_it() {
+    apart(|mut target, _| {
+        start(&mut target, DOCX)?;
+        let held = target.run(html("<b>kept</b>", None, Locale::EnUs))?.copied;
+        let held = held.unwrap().clip;
+        for command in [
+            html("<p></p><script>alert(1)</script>", None, Locale::EnUs),
+            Command::HoldRtf(b"{\\rtf1 }".to_vec()),
+        ] {
+            assert_eq!(target.run(command)?.copied, None);
+        }
+        let damaged = Command::HoldRtf(b"PK\x03\x04".to_vec());
+        assert!(target.run(damaged).is_err());
+        assert_eq!(
+            target.ask(Query::ClipText(held))?,
+            Answer::Text("kept".to_owned())
+        );
+        assert_eq!(
+            target.ask(Query::ClipHtml(held + 1)).unwrap_err().code,
+            ErrorCode::InvalidHandle
+        );
+        // Bytes outside the text name no content, so all of it counts.
+        let held = target.run(html("<b>x</b>", Some(2..400), Locale::EnUs))?;
+        let held = held.copied.unwrap().clip;
+        let shown = Answer::Text("x".to_owned());
+        assert_eq!(target.ask(Query::ClipText(held))?, shown);
+        Ok(())
+    });
+}
+
+/// A slide draws Chinese letters in the East Asian font of a run, so the chosen one has to be stored there too.
+#[test]
+fn a_chinese_font_chosen_on_a_slide_is_stored_for_chinese_letters() {
+    apart(|mut source, _| {
+        start(&mut source, PPTX)?;
+        let slide = source.slides()?[0].id;
+        source.edit(Command::Transaction(vec![Operation::InsertDrawing {
+            slide: Some(slide),
+            frame: frame(100_000, 100_000),
+            figure: Figure::TextBox("A中b文".to_owned()),
+        }]))?;
+        let object = on_slide(&mut source)?.last().unwrap().id;
+        let choose = |bytes, family: &str| Operation::FormatText {
+            object,
+            bytes,
+            format: Format {
+                font_family: Some(family.to_owned()),
+                ..Format::default()
+            },
+        };
+        source.edit(Command::Transaction(vec![
+            choose(0..4, "KaiTi"),
+            choose(4..5, "Georgia"),
+        ]))?;
+        source.run(Command::SelectTargets(vec![object.into_target()]))?;
+        let report = source.run(Command::Copy)?.copied.unwrap();
+        let file = content(&source.host.take_clip(source.document, report.clip)?);
+        let file = String::from_utf8_lossy(&file);
+        for (font, expected) in [
+            (r#"<a:latin typeface="KaiTi""#, true),
+            (r#"<a:ea typeface="KaiTi""#, true),
+            (r#"<a:latin typeface="Georgia""#, true),
+            (r#"<a:ea typeface="Georgia""#, false),
+        ] {
+            assert_eq!(file.contains(font), expected, "{font}");
+        }
+        Ok(())
+    });
 }

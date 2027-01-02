@@ -254,7 +254,9 @@ fn field(
             CalculatedValue::Number(n) => n
                 .to_string()
                 .replace('.', &options.locale.decimal().to_string()),
-            CalculatedValue::Text(s) | CalculatedValue::Error(s) => return Ok((s, true)),
+            CalculatedValue::Text(s) | CalculatedValue::Error(s) => {
+                return Ok((eoc_model::halves::visible(&s).into_owned(), true));
+            }
         }
     };
     let numeric = matches!(value, CalculatedValue::Number(_))

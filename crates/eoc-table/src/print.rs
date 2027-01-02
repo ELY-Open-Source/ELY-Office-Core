@@ -1,25 +1,30 @@
 //! Print geometry is shared by preview and export, in EMUs from the oriented page's top left.
 mod bands;
+mod headings;
 mod overhang;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    BorderLine, CalculatedValue, CellAddress, CellKind, CellRange, DrawingAnchor, EditTarget,
-    LineStyle, ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings,
-    SheetVisibility, Snapshot, Table, Transaction, Version, WorksheetGrid,
+    CalculatedValue, CellAddress, CellKind, CellRange, DrawingAnchor, EditTarget, LineStyle,
+    ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings, SheetVisibility,
+    Snapshot, Table, Transaction, Version, WorksheetGrid,
 };
-use eoc_render::{
-    CellLine, CellScene, EMU_PER_LOGICAL_PX, LineRun, MAX_EMU, MergeIndex, Rect, RenderError,
-};
+use eoc_render::{CellScene, EMU_PER_LOGICAL_PX, MAX_EMU, MergeIndex, Rect, RenderError};
 
 use crate::drawings;
 use crate::format::Locale;
-use crate::grid::{Axis, ColumnMetrics, DEFAULT_ROW_HEIGHT, LinePlace, RowLines, typed_lines};
+use crate::grid::{
+    Axis, CheckBoxes, ColumnMetrics, DEFAULT_ROW_HEIGHT, LinePlace, PRINTED_SHIFT, RowLines,
+    printed_units, typed_lines,
+};
 use crate::surface::{self, CellOverlay, Track, Tracks};
 use crate::workbook::table;
+use headings::{FRAME_LINE, GRID_LINE, Heads};
+pub use headings::{HeadingLabel, label_format as heading_format};
 use overhang::Reach;
 pub use overhang::{Overhang, Passing, Ruler};
 
@@ -68,8 +73,7 @@ pub struct PrintPlan {
     sheet: ObjectId,
     rtl: bool,
     margins: [u64; 4],
-    /// Unscaled width of the row numbers and height of the column letters.
-    heads: [u64; 2],
+    heads: Heads,
     centered: [bool; 2],
     rows: Axis,
     columns: Axis,
@@ -80,39 +84,62 @@ pub struct PrintPlan {
 }
 
 /// Excel 16.0.20625 prints fills and lines 4/600 inch to the right of and below the edges that text
-/// keeps to, and lines 8/600 inch thick for each pixel. Hairlines have the thinnest line of the page.
-fn settle(scene: &mut CellScene, scale: f64) {
+/// keeps to, at every scale of the page. Lines are 8/600 inch thick for each pixel, in whole units after
+/// the scale, and hairlines always one unit. On a scaled page of a sheet from right to left they lie three
+/// units to the left, except for gridlines and the lines of headings. See bench/office/excel_scale_lines.ps1 and excel_align_place.ps1.
+fn settle(scene: &mut CellScene, percent: u16, rtl: bool) {
     const UNIT: u32 = 914_400 / 600;
-    let by = f64::from(4 * UNIT) * scale;
-    let shift = |rect: &mut Rect| {
-        for edge in [
-            &mut rect.left,
-            &mut rect.top,
-            &mut rect.right,
-            &mut rect.bottom,
-        ] {
-            *edge += by;
-        }
+    let down = f64::from(4 * UNIT);
+    let along = if rtl && percent != 100 {
+        -f64::from(3 * UNIT)
+    } else {
+        down
+    };
+    let percent = u64::from(percent.max(1));
+    // Widths are drawn at the scale of the page.
+    let full = |units: u64| ((units * u64::from(UNIT) * 100 + percent / 2) / percent) as u32;
+    let shift = |rect: &mut Rect, along: f64| {
+        rect.left += along;
+        rect.right += along;
+        rect.top += down;
+        rect.bottom += down;
     };
     let pixel = EMU_PER_LOGICAL_PX as u32;
-    let thick = |emu: u32| (u64::from(emu) * u64::from(8 * UNIT) / u64::from(pixel)) as u32;
-    scene.origin = scene.origin.map(|v| v + by);
+    let thick = |emu: u32| {
+        let pixels = 100 * u64::from(pixel);
+        let units = (u64::from(emu) * 8 * percent + pixels / 2) / pixels;
+        full(if emu == 0 { 0 } else { units.max(1) })
+    };
+    let moved = |[x, y]: [f64; 2]| [x + along, y + down];
+    scene.origin = moved(scene.origin);
     for area in &mut scene.areas {
-        shift(&mut area.rect);
-        shift(&mut area.frame);
+        shift(&mut area.rect, along);
+        shift(&mut area.frame, along);
     }
     for shape in &mut scene.shapes {
-        shift(&mut shape.clip);
+        shift(&mut shape.clip, along);
         for corner in &mut shape.corners {
-            *corner = corner.map(|v| v + by);
+            *corner = moved(*corner);
         }
     }
     for line in &mut scene.lines {
-        shift(&mut line.frame);
-        shift(&mut line.clip);
+        let of_page = [GRID_LINE, FRAME_LINE].contains(&line.line);
+        let along = if of_page { down } else { along };
+        shift(&mut line.frame, along);
+        shift(&mut line.clip, along);
+        if line.line == FRAME_LINE {
+            line.line.width_emu = full(8);
+            line.joins = [full(8); 2];
+            continue;
+        }
+        if line.line == GRID_LINE {
+            line.line.width_emu = full(1);
+            line.joins = line.joins.map(thick);
+            continue;
+        }
         line.joins = line.joins.map(thick);
         line.line.width_emu = if line.line.style == LineStyle::Hair {
-            UNIT
+            full(1)
         } else {
             thick(line.line.width_emu)
         };
@@ -129,11 +156,29 @@ impl PrintPlan {
     }
 
     /// Where the baseline of a cell lies, when the fonts of its row decide it.
-    pub fn line(&self, table: &Table, row: u32, column: u32) -> Option<LinePlace> {
+    pub fn line(&self, table: &Table, page: usize, row: u32, column: u32) -> Option<LinePlace> {
         let region = self.merges.region(row, column);
         let last = region.map_or(row, |(rows, _)| rows.end - 1);
         let lines = self.lines.as_ref()?;
-        Some(lines.place(table, [row, last], column))
+        let place = lines.place(table, [row, last], column);
+        // Distances at full size hold the shift of the text, which does not follow the scale.
+        let shift = self.printed(page).map_or(0, |percent| {
+            let full = NonZeroU16::new(100).unwrap_or(percent);
+            printed_units(PRINTED_SHIFT, percent) - printed_units(PRINTED_SHIFT, full)
+        });
+        let grid = table.grid();
+        let wraps = grid.is_some_and(|grid| grid.is_wrapped(row, column));
+        let pitch = self.printed(page).map_or(place.pitch, |percent| {
+            let scale = 100 * printed_units(1, NonZeroU16::new(100).unwrap_or(percent));
+            let units = (place.pitch * i64::from(percent.get()) + scale / 2) / scale;
+            printed_units(units, percent)
+        });
+        Some(LinePlace {
+            bottom: place.bottom - shift,
+            top: place.top + shift,
+            middle: place.middle + if wraps { shift } else { shift / 2 },
+            pitch,
+        })
     }
 
     pub fn rtl(&self) -> bool {
@@ -168,10 +213,15 @@ impl PrintPlan {
                 &self.columns,
                 &page.columns,
                 &page.repeat_columns,
-                self.heads[0],
+                self.heads.size[0],
             )
         } else {
-            (&self.rows, &page.rows, &page.repeat_rows, self.heads[1])
+            (
+                &self.rows,
+                &page.rows,
+                &page.repeat_rows,
+                self.heads.size[1],
+            )
         };
         span(axis, body, title.as_ref(), selected, page.percent, head)
     }
@@ -185,19 +235,29 @@ impl PrintPlan {
                     &self.columns,
                     &page.columns,
                     &page.repeat_columns,
-                    self.heads[0],
+                    self.heads.size[0],
                 )
             } else {
-                (&self.rows, &page.rows, &page.repeat_rows, self.heads[1])
+                (
+                    &self.rows,
+                    &page.rows,
+                    &page.repeat_rows,
+                    self.heads.size[1],
+                )
             };
             let size = |range: &Range<u32>| axis.edge(range.end) - axis.edge(range.start);
             let whole = head + size(body) + title.as_ref().map_or(0, size);
             let used = (whole * u64::from(page.percent)).div_ceil(100);
-            if self.centered[usize::from(!level)] {
-                (paper - margins).saturating_sub(used) / 2
-            } else {
-                0
+            if !self.centered[usize::from(!level)] {
+                return 0;
             }
+            let middle = (paper - margins).saturating_sub(used) / 2;
+            if self.lines.is_none() {
+                return middle;
+            }
+            // Excel puts it eight units before the middle. See bench/office/excel_centered.ps1.
+            let units = (middle + headings::UNIT / 2) / headings::UNIT;
+            units.saturating_sub(8) * headings::UNIT
         };
         let x = shift(true, page.width, left + right);
         let y = shift(false, page.height, top + bottom);
@@ -246,6 +306,7 @@ impl PrintPlan {
             shown,
             around: [None; 2],
             inside,
+            settled: self.lines.is_some(),
         }
     }
 
@@ -254,6 +315,7 @@ impl PrintPlan {
         &self,
         snapshot: &Snapshot,
         page: usize,
+        boxes: &CheckBoxes,
         conditional: impl FnMut(u32, u32) -> Option<CellOverlay>,
     ) -> Result<CellScene, RenderError> {
         if snapshot.version() != self.version {
@@ -264,38 +326,17 @@ impl PrintPlan {
         let settings = data.print_settings();
         let rows = self.tracks(page, &self.rows, false);
         let columns = self.tracks(page, &self.columns, true);
-        let line = settings.gridlines.then_some(PRINT_LINE);
+        let line = settings.gridlines.then_some(GRID_LINE);
         let tables = snapshot.model().table_looks(data);
+        let ink = (boxes, [0; 3]);
+        let tracks = [&rows, &columns];
         let merges = &self.merges;
-        let mut scene = surface::scene(data, &tables, merges, &rows, &columns, line, conditional)?;
-        for (rect, _) in self.headings(page) {
-            let [left, top] = [rect.x, rect.y].map(|v| v as f64);
-            let (right, bottom) = (left + rect.width as f64, top + rect.height as f64);
-            for (run, [x0, y0, x1, y1]) in [
-                (LineRun::Horizontal, [left, top, right, top]),
-                (LineRun::Horizontal, [left, bottom, right, bottom]),
-                (LineRun::Vertical, [left, top, left, bottom]),
-                (LineRun::Vertical, [right, top, right, bottom]),
-            ] {
-                let frame = Rect {
-                    left: x0,
-                    top: y0,
-                    right: x1,
-                    bottom: y1,
-                };
-                scene.lines.push(CellLine {
-                    run,
-                    frame,
-                    clip: frame,
-                    line: PRINT_LINE,
-                    joins: [0; 2],
-                    inside: x0 == 0. && run == LineRun::Vertical
-                        || y0 == 0. && run == LineRun::Horizontal,
-                });
-            }
+        let mut scene = surface::scene(data, &tables, merges, tracks, line, ink, conditional)?;
+        if settings.gridlines || settings.headings {
+            scene.lines.extend(self.frame_lines(page));
         }
         if self.lines.is_some() {
-            settle(&mut scene, f64::from(page.percent) / 100.);
+            settle(&mut scene, page.percent, self.rtl);
         }
         Ok(scene)
     }
@@ -365,37 +406,6 @@ impl PrintPlan {
         }
         found
     }
-
-    /// Column letters above and row numbers before the printed cells of a page.
-    pub fn headings(&self, page: &PrintPage) -> Vec<(PrintRect, String)> {
-        let mut labels = Vec::new();
-        if self.heads == [0; 2] {
-            return labels;
-        }
-        let scaled = |v: u64| (v * u64::from(page.percent) + 50) / 100;
-        let [left, top] = self.origin(page);
-        let [width, height] = self.heads.map(scaled);
-        for track in self.tracks(page, &self.columns, true).shown {
-            let (from, to) = (track.lead.min(track.trail), track.lead.max(track.trail));
-            let rect = PrintRect {
-                x: from as u64,
-                y: top,
-                width: (to - from) as u64,
-                height,
-            };
-            labels.push((rect, letters(track.index)));
-        }
-        for track in self.tracks(page, &self.rows, false).shown {
-            let rect = PrintRect {
-                x: if self.rtl { left - width } else { left },
-                y: track.lead as u64,
-                width,
-                height: (track.trail - track.lead) as u64,
-            };
-            labels.push((rect, (track.index + 1).to_string()));
-        }
-        labels
-    }
 }
 
 // The range without hidden tracks at its start, which have no place on the page.
@@ -408,13 +418,8 @@ fn trimmed(axis: &Axis, range: &Range<u32>) -> Range<u32> {
     }
 }
 
-const PRINT_LINE: BorderLine = BorderLine {
-    width_emu: 9525,
-    style: LineStyle::Solid,
-    rgb: [128; 3],
-};
-
-fn letters(column: u32) -> String {
+/// The letters of a column, counted from 0.
+pub(crate) fn letters(column: u32) -> String {
     let mut rest = column + 1;
     let mut name = Vec::new();
     while rest > 0 {
@@ -595,7 +600,7 @@ fn plan(
         sheet,
         rtl: grid.rtl,
         margins: settings.margins,
-        heads: [0; 2],
+        heads: Heads::default(),
         centered: settings.centered,
         rows: Axis::default(),
         columns: Axis::default(),
@@ -615,13 +620,13 @@ fn plan(
         return Err(RenderError::InvalidGeometry);
     }
     plan.columns = Axis::columns(model, data, &grid.columns, metrics.standard(), metrics)?;
-    let columns = plan.columns.clone();
     let mut reach = texts.map(|(locale, ruler)| Reach {
         snapshot,
         data,
         sheet,
         locale,
-        columns: &columns,
+        columns: plan.columns.clone(),
+        printed: metrics.rows.as_ref().and(NonZeroU16::new(100)),
         ruler,
         beyond: BTreeMap::new(),
     });
@@ -648,22 +653,29 @@ fn plan(
     } else {
         settings.areas.as_slice()
     };
+    let mut heads = BTreeMap::new();
     if settings.headings {
-        // Seven logical pixels per digit of the last row number, with space around it.
         let last = areas.iter().map(|area| area.rows.end).max().unwrap_or(1);
-        let digits = u64::from(last.ilog10() + 1).max(2);
-        let pixel = EMU_PER_LOGICAL_PX as u64;
-        plan.heads = [(digits * 7 + 10) * pixel, DEFAULT_ROW_HEIGHT];
+        let ruler = reach.as_mut().filter(|_| plan.lines.is_some());
+        let ruler = ruler.map(|reach| &mut *reach.ruler);
+        heads = headings::sizes(model, settings.scale, last, ruler)?;
     }
-    plan.pages = bands::pages(
-        &plan.rows,
-        &plan.columns,
-        settings,
-        areas,
-        plan.heads,
-        page_limit,
-    )?;
+    let heads = |percent: u16| heads.get(&percent).copied().unwrap_or_default();
+    let tracks = [&plan.rows, &plan.columns];
+    let exact = plan.lines.is_some();
+    (plan.pages, [plan.rows, plan.columns]) =
+        bands::pages(tracks, settings, areas, &heads, page_limit, exact)?;
+    plan.heads = plan
+        .pages
+        .first()
+        .map_or(Heads::default(), |page| heads(page.percent));
     if let Some(reach) = &mut reach {
+        if exact && let Some(page) = plan.pages.first() {
+            // Widths change a little with the scale, and with them what fits into a cell.
+            reach.printed = NonZeroU16::new(page.percent);
+            reach.columns = plan.columns.clone();
+            reach.beyond.clear();
+        }
         for (index, area) in areas.iter().enumerate() {
             let found = reach.across(index, area, (&plan.pages, &plan.rows))?;
             plan.overhangs.extend(found);
@@ -671,4 +683,66 @@ fn plan(
         plan.overhangs.sort_unstable_by_key(Overhang::key);
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eoc_model::{BorderLine, LineStyle};
+    use eoc_render::{CellLine, LineRun};
+
+    /// Units of hair, thin, medium and thick lines that Excel 16.0.20625 printed at each percentage.
+    const LINES: [(u16, [u64; 4]); 7] = [
+        (100, [1, 8, 16, 24]),
+        (110, [1, 9, 18, 26]),
+        (130, [1, 10, 21, 31]),
+        (90, [1, 7, 14, 22]),
+        (75, [1, 6, 12, 18]),
+        (63, [1, 5, 10, 15]),
+        (50, [1, 4, 8, 12]),
+    ];
+
+    #[test]
+    fn lines_and_offsets_of_a_scaled_page_are_those_of_excel() {
+        const UNIT: u64 = 914_400 / 600;
+        for (percent, widths) in LINES {
+            let rect = Rect {
+                left: 0.,
+                top: 0.,
+                right: 100.,
+                bottom: 100.,
+            };
+            let weights = [
+                (1, LineStyle::Hair),
+                (1, LineStyle::Solid),
+                (2, LineStyle::Solid),
+                (3, LineStyle::Solid),
+            ];
+            let lines = weights.map(|(pixels, style)| CellLine {
+                run: LineRun::Horizontal,
+                frame: rect,
+                clip: rect,
+                line: BorderLine {
+                    width_emu: pixels * EMU_PER_LOGICAL_PX as u32,
+                    style,
+                    rgb: [0; 3],
+                },
+                joins: [0; 2],
+                inside: false,
+            });
+            let mut scene = CellScene {
+                lines: lines.into(),
+                ..CellScene::default()
+            };
+            settle(&mut scene, percent, false);
+            for (line, units) in scene.lines.iter().zip(widths) {
+                let drawn = u64::from(line.line.width_emu) * u64::from(percent);
+                assert!(
+                    drawn.abs_diff(units * UNIT * 100) <= 100,
+                    "{percent} {units}"
+                );
+                assert_eq!(line.frame.left, (4 * UNIT) as f64);
+            }
+        }
+    }
 }

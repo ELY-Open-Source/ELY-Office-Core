@@ -1,14 +1,17 @@
 //! What becomes of references when their cells move or turn, answered by Excel.
 use eoc_model::{
-    CellAddress, CellRange, CellValue, DefinedName, Document, ModelError, ObjectId, Transaction,
+    CellAddress, CellRange, CellValue, DefinedName, Document, ModelError, ObjectId, Snapshot,
+    Transaction,
 };
-use eoc_table::edit::set_value;
+use eoc_table::edit::{Axis, merge, set_value};
 use eoc_table::formula::transpose;
 use eoc_table::organize::{Paste, PasteOptions, paste_special};
-use eoc_table::remap::move_range;
+use eoc_table::remap::{insert_cut, move_range};
 use eoc_table::workbook::{add_sheet, new_workbook, rename_sheet, table};
 
 const MOVES: &str = include_str!("excel/moves.tsv");
+const INSERTED: &str = include_str!("excel/inserted.tsv");
+const MERGED: &str = include_str!("excel/merged.tsv");
 const TRANSPOSED: &str = include_str!("excel/transposed.tsv");
 
 fn rows<const N: usize>(text: &str) -> impl Iterator<Item = [&str; N]> {
@@ -204,4 +207,228 @@ fn transposed_formulas_turn_their_relative_references_as_in_excel() {
         cells.formula(row, column).unwrap()
     });
     assert_eq!(found, ["=A17", "=J20*2", "=J20+1", "=SUM(J20:J21)"]);
+}
+
+/// Cells as the answers show them, with the merged range of each.
+fn shown(snapshot: &Snapshot, sheet: ObjectId, name: &str) -> String {
+    let cells = table(snapshot.model(), sheet).unwrap();
+    let range = area(sheet, name);
+    let label = |row: u32, column: u32| format!("{}{}", char::from(b'A' + column as u8), row + 1);
+    let one = |row: u32, column: u32| {
+        let text = match cells.value(row, column) {
+            CellValue::Blank => String::new(),
+            CellValue::Formula(text) | CellValue::Text(text) => text,
+            CellValue::Number(n) => n.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let merge = cells.merged_cells().find(|((r, c), cell)| {
+            (*r..r + cell.row_span).contains(&row) && (*c..c + cell.column_span).contains(&column)
+        });
+        let merge = merge.map(|((r, c), cell)| {
+            let last = label(r + cell.row_span - 1, c + cell.column_span - 1);
+            format!("{{{}:{last}}}", label(r, c))
+        });
+        text + &merge.unwrap_or_default()
+    };
+    let lines = (range.first_row..range.first_row + range.row_count).map(|row| {
+        let columns = range.first_column..range.first_column + range.column_count;
+        columns
+            .map(|column| one(row, column))
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    lines.collect::<Vec<_>>().join(" / ")
+}
+
+#[test]
+fn a_move_takes_the_merged_cells_apart_that_it_lands_on_as_in_excel() {
+    let mut count = 0;
+    for [moved, to, left, right, other] in rows(MERGED) {
+        let (doc, [s, o, _]) = book(|tx, [s, o, _]| {
+            let mut put = |sheet, name: &str, text: &str| {
+                let value = match text.starts_with('=') {
+                    true => CellValue::Formula(text.into()),
+                    false => CellValue::Text(text.into()),
+                };
+                set_value(tx, at(sheet, name), value)
+            };
+            for sheet in [s, o] {
+                put(sheet, "B2", "old")?;
+                put(sheet, "E1", "=B2&\"x\"")?;
+                put(sheet, "E2", "=COUNTA(B2:C3)")?;
+            }
+            for (row, line) in ["n1", "n2", "n3"].into_iter().enumerate() {
+                for (column, letter) in ["H", "I", "J"].into_iter().enumerate() {
+                    let name = format!("{letter}{}", row + 1);
+                    put(s, &name, &format!("{line}{}", column + 1))?;
+                }
+            }
+            put(s, "H5", "big")?;
+            merge(tx, area(s, "B2:C3"))?;
+            merge(tx, area(o, "B2:C3"))?;
+            merge(tx, area(s, "H5:I6"))
+        });
+        let (sheet, name) = match to.strip_prefix("O!") {
+            Some(name) => (o, name),
+            None => (s, to),
+        };
+        let start = doc.snapshot().unwrap();
+        let first = name.split(':').next().unwrap();
+        let next = doc.edit(start.version(), |tx| {
+            move_range(tx, area(s, moved), at(sheet, first))
+        });
+        count += 1;
+        if left == "refused" {
+            assert!(
+                matches!(next.err(), Some(ModelError::InvalidRange(_))),
+                "{moved} {to}"
+            );
+            continue;
+        }
+        let next = next.ok().unwrap();
+        assert_eq!(shown(&next, s, "A1:E5"), left, "{moved} {to}");
+        assert_eq!(shown(&next, s, "H1:J7"), right, "{moved} {to}");
+        if sheet == o {
+            assert_eq!(shown(&next, o, "A1:E5"), other, "{moved} {to}");
+        }
+        let undone = doc.undo(next.version()).unwrap();
+        assert_eq!(undone.content_id(), start.content_id());
+    }
+    assert_eq!(count, 27);
+}
+
+/// The range that `COUNTA` reads now, as the answers write it.
+fn read(snapshot: &Snapshot, sheet: ObjectId, row: u32, column: u32) -> String {
+    let cells = table(snapshot.model(), sheet).unwrap();
+    let text = cells.formula(row, column).unwrap().replace('\'', "");
+    let text = text
+        .strip_prefix("=COUNTA(")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    text.strip_prefix("S!").unwrap_or(text).to_owned()
+}
+
+#[test]
+fn cut_cells_are_inserted_as_in_excel() {
+    let (mut count, mut wrong) = (0, Vec::new());
+    for [cut, before, way, cells, others, down, right, name] in rows(INSERTED) {
+        let (doc, [s, o, z]) = book(|tx, [s, o, z]| {
+            for row in 0..12 {
+                for column in 0..12 {
+                    let at = |table| CellAddress { table, row, column };
+                    let text = format!("{}.{}", row + 1, column + 1);
+                    set_value(tx, at(s), CellValue::Number(text.parse().unwrap()))?;
+                    if row < 5 && column < 5 {
+                        set_value(tx, at(o), CellValue::Text(format!("o{text}")))?;
+                    }
+                    if row <= column {
+                        let (first, last) = (row + 1, column + 1);
+                        let text = format!("=COUNTA(S!B{first}:B{last})");
+                        set_value(tx, at(z), CellValue::Formula(text))?;
+                        let letter = |n: u32| char::from(b'A' + n as u8);
+                        let text = format!("=COUNTA(S!{}4:{}4)", letter(row), letter(column));
+                        let below = CellAddress {
+                            row: row + 20,
+                            ..at(z)
+                        };
+                        set_value(tx, below, CellValue::Formula(text))?;
+                    }
+                }
+            }
+            tx.set_defined_name(DefinedName {
+                sheet: None,
+                name: "Whole".into(),
+                formula: "=S!$B$4:$C$5".into(),
+            })
+        });
+        let start = doc.snapshot().unwrap();
+        let sheet = table(start.model(), s).unwrap();
+        let (sheet, before) = (
+            (sheet.rows(), sheet.columns()),
+            before
+                .strip_prefix("O!")
+                .map_or((s, before), |name| (o, name)),
+        );
+        let first = before.1.split(':').next().unwrap();
+        let lines = |text: &str| -> (u32, u32) {
+            let (a, b) = text.split_once(':').unwrap();
+            let number = |text: &str| match text.parse::<u32>() {
+                Ok(row) => row - 1,
+                Err(_) => place(&format!("{text}1")).1,
+            };
+            (number(a), number(b) - number(a) + 1)
+        };
+        let corner = |row, column| CellAddress {
+            table: before.0,
+            row,
+            column,
+        };
+        let (source, target, axis) = match way {
+            "rows" => {
+                let (first_row, row_count) = lines(cut);
+                let source = CellRange {
+                    table: s,
+                    first_row,
+                    first_column: 0,
+                    row_count,
+                    column_count: sheet.1,
+                };
+                (source, corner(lines(before.1).0, 0), Axis::Rows)
+            }
+            "columns" => {
+                let (first_column, column_count) = lines(cut);
+                let source = CellRange {
+                    table: s,
+                    first_row: 0,
+                    first_column,
+                    row_count: sheet.0,
+                    column_count,
+                };
+                (source, corner(0, lines(before.1).0), Axis::Columns)
+            }
+            "down" => (area(s, cut), at(before.0, first), Axis::Rows),
+            _ => (area(s, cut), at(before.0, first), Axis::Columns),
+        };
+        let next = doc.edit(start.version(), |tx| insert_cut(tx, source, target, axis));
+        let case = format!("{cut} {} {way}", before.1);
+        count += 1;
+        if cells == "refused" {
+            assert!(
+                matches!(next.err(), Some(ModelError::InvalidRange(_))),
+                "{case}"
+            );
+            continue;
+        }
+        let next = next.ok().unwrap_or_else(|| panic!("{case}"));
+        let mut compare = |what: &str, got: String, want: &str| {
+            if got != want {
+                wrong.push(format!("{case} {what}\n  got  {got}\n  want {want}"));
+            }
+        };
+        compare("cells", shown(&next, s, "A1:I14"), cells);
+        compare("others", shown(&next, o, "A1:H8"), others);
+        for (offset, what, want) in [(0, "down", down), (20, "right", right)] {
+            let lines = (0..12).map(|row| {
+                let line = (row..12).map(|column| read(&next, z, row + offset, column));
+                line.collect::<Vec<_>>().join(",")
+            });
+            // What a range across the seam reads after an insert into other columns is open.
+            if (cut, before.1, what) == ("B4:C5", "E4", "right") {
+                continue;
+            }
+            for (got, want) in lines.zip(want.split(' ')) {
+                compare(what, got, want);
+            }
+        }
+        let names = next.model().defined_names().next().unwrap();
+        compare("name", names.formula.replace('\'', ""), name);
+        // Nothing moves when the cells go back to where they were.
+        if next.content_id() != start.content_id() {
+            let undone = doc.undo(next.version()).unwrap();
+            assert_eq!(undone.content_id(), start.content_id(), "{case}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    assert_eq!(count, 26);
 }

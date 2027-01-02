@@ -410,15 +410,15 @@ fn sparse_color_scale_distinguishes_percent_and_percentile_and_recomputes_after_
             Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    rgb: [0, 0, 0],
+                    color: [0, 0, 0].into(),
                 },
                 ScaleStop {
                     value: threshold,
-                    rgb: [100, 0, 0],
+                    color: [100, 0, 0].into(),
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    rgb: [100, 100, 100],
+                    color: [100, 100, 100].into(),
                 },
             ]),
             ConditionalStyle::default(),
@@ -517,11 +517,11 @@ fn grid_uses_the_same_conditional_font_and_interpolated_background_as_rule_queri
                 Condition::ColorScale(vec![
                     ScaleStop {
                         value: ScaleValue::Minimum,
-                        rgb: [20, 60, 100],
+                        color: [20, 60, 100].into(),
                     },
                     ScaleStop {
                         value: ScaleValue::Maximum,
-                        rgb: [100, 140, 180],
+                        color: [100, 140, 180].into(),
                     },
                 ]),
                 ConditionalStyle::default(),

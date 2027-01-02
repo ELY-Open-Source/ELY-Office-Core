@@ -2,7 +2,9 @@ mod outline;
 
 use super::{Id, PdfError, Result, Writer, real, unicode};
 use eoc_render::math::MathPath;
-use eoc_text::{Axis, Cluster, FontId, FontIssue, FontIssueKind, Fonts, LayoutError};
+use eoc_text::{
+    Cluster, EmojiColors, FontId, FontIssue, FontIssueKind, Fonts, LayoutError, Synthesis,
+};
 use outline::Bounds;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -47,6 +49,8 @@ struct Character {
 
 struct Subset {
     id: Id,
+    /// Pictures that its coloured characters show.
+    images: Vec<Id>,
     /// ISO 32000-1 Table 122 entries shared by every subset of one face.
     descriptor: String,
     bounds: Bounds,
@@ -77,7 +81,7 @@ impl Subset {
 
     // ISO 32000-1 §§9.6.5 and 9.10.3. The d1 widths and font widths share one value.
     fn write(self, out: &mut Writer<'_>) -> Result<()> {
-        let map = out.stream("", self.cmap()?.as_bytes())?;
+        let map = out.text("", self.cmap()?.as_bytes())?;
         let mut procs = String::new();
         let mut names = String::new();
         let mut widths = String::new();
@@ -102,19 +106,31 @@ impl Subset {
             &format!(
                 "<< /Type /Font /Subtype /Type3 /FontBBox [{}] /FontMatrix [0.001 0 0 0.001 0 0] \
              /CharProcs <<{procs} >> /Encoding << /Type /Encoding /Differences [1{names}] >> \
-             /FirstChar 1 /LastChar {} /Widths [{widths} ] /Resources << >> /ToUnicode {map} 0 R \
+             /FirstChar 1 /LastChar {} /Widths [{widths} ] /Resources <<{} >> /ToUnicode {map} 0 R \
              /Name /{name} /FontDescriptor {descriptor} 0 R >>",
                 self.bounds.array(),
-                self.characters.len()
+                self.characters.len(),
+                resources(&self.images)
             ),
         )
     }
 }
 
+fn resources(images: &[Id]) -> String {
+    let images: String = (images.iter())
+        .map(|id| format!(" /I{id} {id} 0 R"))
+        .collect();
+    if images.is_empty() {
+        images
+    } else {
+        format!(" /XObject <<{images} >>")
+    }
+}
+
 struct Instance<'a> {
     face: Face<'a>,
+    colors: EmojiColors,
     descriptor: String,
-    visible_notdef: bool,
     codes: BTreeMap<Symbol, Code>,
     artifacts: BTreeMap<Symbol, Option<Id>>,
     subsets: Vec<Subset>,
@@ -201,7 +217,8 @@ fn face<'a>(fonts: &'a Fonts, id: FontId, uses: &RefCell<FontUses>) -> Result<Fa
 }
 
 impl<'a> Instance<'a> {
-    fn new(fonts: &'a Fonts, id: FontId, axes: &[Axis], uses: &RefCell<FontUses>) -> Result<Self> {
+    fn new(fonts: &'a Fonts, cluster: &Cluster, uses: &RefCell<FontUses>) -> Result<Self> {
+        let (id, axes, drawn) = (cluster.font, &cluster.axes, cluster.synthesis);
         let invalid = |source| PdfError::Font { font: id, source };
         let mut face = face(fonts, id, uses)?;
         let info = fonts.info(id).map_err(invalid)?;
@@ -223,15 +240,23 @@ impl<'a> Instance<'a> {
             .map_or(String::new(), |name| format!(" /FontFamily <{name}>"));
         let descriptor = format!(
             "{family} /Flags {} /ItalicAngle {} /FontWeight {}",
-            4 | u32::from(face.is_monospaced()) | u32::from(info.style.italic) << 6,
-            real(f64::from(face.italic_angle())),
+            4 | u32::from(face.is_monospaced()) | u32::from(info.style.italic || drawn.italic) << 6,
+            real(f64::from(if drawn.italic {
+                Synthesis::ANGLE
+            } else {
+                face.italic_angle()
+            })),
             // PDF weights are multiples of one hundred.
-            (info.style.weight + 50).clamp(100, 900) / 100 * 100
+            if drawn.bold {
+                700
+            } else {
+                (info.style.weight + 50).clamp(100, 900) / 100 * 100
+            }
         );
         Ok(Self {
             face,
+            colors: fonts.emoji_colors(),
             descriptor,
-            visible_notdef: false,
             codes: BTreeMap::new(),
             artifacts: BTreeMap::new(),
             subsets: Vec::new(),
@@ -247,10 +272,15 @@ impl<'a> Instance<'a> {
         if unicode.len() > 1024 {
             return Err(PdfError::ResourceLimit);
         }
-        let (bounds, width, ink) =
-            outline::character(out, &self.face, cluster, text, self.visible_notdef)?;
-        let program = format!("{width} 0 {} d1\n{ink}", bounds.array());
-        let stream = out.stream("", program.as_bytes())?;
+        let drawn = outline::character(out, &self.face, cluster, self.colors)?;
+        let (bounds, width) = (drawn.bounds, drawn.width);
+        // ISO 32000-1 Table 113. A character with colours of its own must not state its bounds.
+        let program = if drawn.images.is_empty() {
+            format!("{width} 0 {} d1\n{}", bounds.array(), drawn.ink)
+        } else {
+            format!("{width} 0 d0\n{}", drawn.ink)
+        };
+        let stream = out.text("", program.as_bytes())?;
         if self
             .subsets
             .last()
@@ -258,6 +288,7 @@ impl<'a> Instance<'a> {
         {
             self.subsets.push(Subset {
                 id: out.reserve()?,
+                images: Vec::new(),
                 descriptor: self.descriptor.clone(),
                 bounds: Bounds::default(),
                 characters: Vec::new(),
@@ -265,6 +296,7 @@ impl<'a> Instance<'a> {
         }
         let subset = self.subsets.last_mut().ok_or(PdfError::InvalidStructure)?;
         subset.bounds.include(bounds);
+        subset.images.extend(drawn.images);
         subset.characters.push(Character {
             unicode,
             width,
@@ -283,6 +315,7 @@ impl<'a> Instance<'a> {
 struct FontKey {
     id: FontId,
     axes: Vec<([u8; 4], u32)>,
+    synthesis: Synthesis,
 }
 
 pub(super) struct Subsets<'a> {
@@ -323,7 +356,10 @@ impl<'a> Subsets<'a> {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(Box::new(face(self.fonts, id, self.uses)?)),
             };
-            outline::check_glyph(face, id, glyph, false)?;
+            if glyph == 0 {
+                return Err(PdfError::UnsupportedGlyph { font: id, glyph });
+            }
+            outline::check_glyph(face, id, glyph)?;
         }
         outline::formula_path(ink, origin, content)
     }
@@ -337,11 +373,12 @@ impl<'a> Subsets<'a> {
                 .iter()
                 .map(|a| (a.tag, a.value.to_bits()))
                 .collect(),
+            synthesis: cluster.synthesis,
         };
         let instance = match self.instances.entry(key) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let value = Instance::new(self.fonts, cluster.font, &cluster.axes, self.uses)?;
+                let value = Instance::new(self.fonts, cluster, self.uses)?;
                 entry.insert(Box::new(value))
             }
         };
@@ -356,16 +393,8 @@ impl<'a> Subsets<'a> {
                         && i.used == cluster.font
                         && i.bytes.end >= cluster.bytes.end
                 });
-            if declared && !instance.visible_notdef {
-                instance.visible_notdef = self
-                    .fonts
-                    .has_notdef(cluster.font, &cluster.axes)
-                    .map_err(|source| PdfError::Font {
-                        font: cluster.font,
-                        source,
-                    })?;
-            }
-            if !declared || !instance.visible_notdef {
+            // The box of the font is drawn for it, which some fonts leave empty.
+            if !declared {
                 return Err(PdfError::UnsupportedGlyph {
                     font: cluster.font,
                     glyph: 0,
@@ -399,16 +428,16 @@ impl<'a> Subsets<'a> {
             return Ok(*form);
         }
         // ISO 32000-1 §8.10. Use the same thousand-unit outlines without a text operator or CMap.
-        let (bounds, _, ink) =
-            outline::character(out, &instance.face, cluster, text, instance.visible_notdef)?;
-        let form = if ink.is_empty() {
+        let drawn = outline::character(out, &instance.face, cluster, instance.colors)?;
+        let form = if drawn.ink.is_empty() {
             None
         } else {
             let attrs = format!(
-                " /Type /XObject /Subtype /Form /BBox [{}] /Matrix [0.001 0 0 0.001 0 0] /Resources << >>",
-                bounds.array()
+                " /Type /XObject /Subtype /Form /BBox [{}] /Matrix [0.001 0 0 0.001 0 0] /Resources <<{} >>",
+                drawn.bounds.array(),
+                resources(&drawn.images)
             );
-            Some(out.stream(&attrs, ink.as_bytes())?)
+            Some(out.text(&attrs, drawn.ink.as_bytes())?)
         };
         instance.artifacts.insert(key, form);
         Ok(form)

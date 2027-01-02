@@ -9,18 +9,22 @@ use eoc_model::{Fill, Format, Model, ObjectId, Script, Snapshot};
 
 use crate::{FileFormat, Result, odf};
 
-const DOCX: &[FormatProperty] = &[Underline, Strike, Caps, SmallCaps, Baseline, AltLanguage];
-const PPTX: &[FormatProperty] = &[WidthPercent, Position, SnapToGrid, Hidden];
+const DOCX: &[FormatProperty] = &[Baseline, AltLanguage];
+const PPTX: &[FormatProperty] = &[
+    WidthPercent,
+    Position,
+    SnapToGrid,
+    Hidden,
+    UnderlineColor,
+    RightToLeft,
+];
 const ODT: &[FormatProperty] = &[
     Spacing,
     WidthPercent,
     Position,
     Kern,
     SnapToGrid,
-    Underline,
-    Strike,
-    Caps,
-    SmallCaps,
+    RightToLeft,
     Baseline,
     AltLanguage,
 ];
@@ -31,10 +35,7 @@ const ODP: &[FormatProperty] = &[
     Position,
     Kern,
     SnapToGrid,
-    Underline,
-    Strike,
-    Caps,
-    SmallCaps,
+    RightToLeft,
     Baseline,
 ];
 
@@ -190,7 +191,7 @@ pub(crate) fn hold_all(model: &mut Model, target: FileFormat) {
 fn mean(fill: &Fill) -> Option<[u8; 4]> {
     let parts: Vec<(f64, [u8; 4])> = match fill {
         Fill::Solid(_) => return None,
-        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => {
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. } => {
             let place = |i: usize| f64::from(stops[i].offset);
             let last = stops.len().checked_sub(1)?;
             (0..=last)
@@ -250,7 +251,7 @@ fn on_paper([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(Snapshot, Losses)>> {
     let mut losses = Losses::new();
     let mut changed = false;
-    let output = source.preview_edit(|tx| {
+    let output = source.project(|tx| {
         tx.change_formats(holder(target, &mut changed, &mut losses))?;
         if matches!(target, FileFormat::Odp(_)) {
             tx.change_fills(|object, fill| {
@@ -266,6 +267,10 @@ pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(S
                     losses.insert((object, MixedFill));
                 }
             })?;
+            for id in tx.drop_forms() {
+                changed = true;
+                losses.insert((Some(id), Outline));
+            }
         }
         Ok(())
     })?;
@@ -360,7 +365,8 @@ mod tests {
             ..Format::default()
         };
         assert!(refuses(&rich, odp));
-        assert_eq!(hold(&mut rich, odp), [Baseline, Underline]);
+        assert_eq!(hold(&mut rich, odp), [Baseline]);
+        assert_eq!(rich.underline, Some(Line::Wavy));
         assert_eq!(rich.script, Some(Script::Superscript));
         // Stating that text is plain loses nothing.
         let mut plain = Format {

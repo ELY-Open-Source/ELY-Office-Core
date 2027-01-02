@@ -22,6 +22,9 @@ pub(super) fn paint(value: &SlidePaint, class: Conformance) -> Result<String> {
         SlidePaint::Fill(Fill::Linear { angle, stops }) => Ok(
             crate::slides::art::attributes::gradient(class, *angle, stops),
         ),
+        SlidePaint::Fill(fill @ Fill::Center { .. }) => {
+            crate::slides::art::attributes::centered(class, fill)
+        }
         SlidePaint::Fill(fill @ Fill::Pattern { .. }) => {
             crate::slides::art::attributes::patterned(class, fill)
         }
@@ -419,11 +422,24 @@ pub(super) fn body(
     let fallback = BoxDesign::default();
     let design = model.box_design(id)?.unwrap_or(&fallback);
     let text = crate::textbox(model, id)?.1;
-    let mut direct = model.text_formats(id)?;
-    let mut symbolic = design.theme_runs.as_slice();
-    let a = class.drawing();
     let p = class.presentation();
-    let mut out = format!(r#"<p:txBody xmlns:p="{p}" xmlns:a="{a}">"#);
+    let inner = content(class, design, text, model.text_formats(id)?, kept)?;
+    let a = class.drawing();
+    Ok(format!(
+        r#"<p:txBody xmlns:p="{p}" xmlns:a="{a}">{inner}</p:txBody>"#
+    ))
+}
+
+/// What stands inside the body of a text.
+fn content(
+    class: Conformance,
+    design: &BoxDesign,
+    text: &str,
+    mut direct: &[TextFormat],
+    kept: &keep::Kept,
+) -> Result<String> {
+    let mut symbolic = design.theme_runs.as_slice();
+    let mut out = String::new();
     out.push_str(&body_properties(&design.properties, class)?);
     let list = levels(&design.properties, class)?;
     if !list.is_empty() {
@@ -545,6 +561,93 @@ pub(super) fn body(
         }
         cursor = end + 1;
     }
-    out.push_str("</p:txBody>");
     Ok(out)
+}
+
+/// The paragraph, run and end properties of every line in a table cell.
+pub(in crate::slides) fn cell_text(
+    look: &eoc_model::CellLayout,
+    class: Conformance,
+) -> Result<[String; 3]> {
+    let mut flow = look.flow.as_deref().cloned().unwrap_or_default();
+    flow.line = look.line.or(flow.line);
+    let settings = BoxParagraph {
+        alignment: look.horizontal,
+        flow,
+        ..Default::default()
+    };
+    let paragraph = if settings == BoxParagraph::default() {
+        String::new()
+    } else {
+        paragraph("pPr", &settings, class, 0)?
+    };
+    let run = |name| run_properties(name, &look.format, None, None, [None, None], class);
+    Ok([paragraph, run("rPr")?, run("endParaRPr")?])
+}
+
+/// A new body for a cell whose text has parts that differ. What the style of the table gives to the
+/// cell is written into every run.
+pub(in crate::slides) fn cell_body(
+    look: &eoc_model::CellLayout,
+    runs: &eoc_model::CellText,
+    class: Conformance,
+) -> Result<String> {
+    let mut edges = BTreeSet::from([0, runs.text.len()]);
+    let ranges = runs.formats.iter().map(|run| &run.bytes);
+    for bytes in ranges.chain(runs.design.theme_runs.iter().map(|run| &run.bytes)) {
+        edges.extend([bytes.start, bytes.end]);
+    }
+    let edges: Vec<_> = edges.into_iter().collect();
+    let mut formats = Vec::new();
+    for pair in edges.windows(2) {
+        let holds = |bytes: &std::ops::Range<usize>| bytes.contains(&pair[0]);
+        let mut format = look.format.clone();
+        if let Some(run) = runs.design.theme_runs.iter().find(|run| holds(&run.bytes)) {
+            format.color_rgb = format.color_rgb.filter(|_| run.color.is_none());
+            format.font_family = format.font_family.filter(|_| run.font.is_none());
+        }
+        if let Some(run) = runs.formats.iter().find(|run| holds(&run.bytes)) {
+            format.overlay(&run.format);
+        }
+        if format != Format::default() {
+            formats.push(TextFormat {
+                bytes: pair[0]..pair[1],
+                format,
+            });
+        }
+    }
+    let design = BoxDesign {
+        properties: BoxProperties::default(),
+        ..runs.design.clone()
+    };
+    let kept = keep::Kept::default();
+    let inner = content(class, &design, &runs.text, &formats, &kept)?;
+    let a = class.drawing();
+    Ok(format!(r#"<a:txBody xmlns:a="{a}">{inner}</a:txBody>"#))
+}
+
+/// The body of a cell with another text. Every run keeps what the file states for it.
+pub(in crate::slides) fn changed_cell(
+    body: Node<'_, '_>,
+    class: Conformance,
+    value: &str,
+) -> Result<String> {
+    if !super::editable(body, class)? {
+        return Err(Error::Unrepresentable);
+    }
+    let (design, formats) = decode::Decoder::new(class).body(body)?;
+    let old = eoc_model::CellText {
+        text: text(body, class.drawing())?,
+        design,
+        formats,
+    };
+    let new = old.moved(value);
+    let kept = keep::Kept::read(body, class, value)?;
+    let inner = content(class, &new.design, value, &new.formats, &kept)?;
+    let a = class.drawing();
+    kept.fonts(format!(r#"<a:txBody xmlns:a="{a}">{inner}</a:txBody>"#))
+}
+
+pub(in crate::slides) fn fill_markup(fill: &Fill, class: Conformance) -> Result<String> {
+    paint(&SlidePaint::Fill(fill.clone()), class)
 }

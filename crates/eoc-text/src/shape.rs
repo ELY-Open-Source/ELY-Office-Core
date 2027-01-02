@@ -33,6 +33,8 @@ pub(crate) struct Shaped {
     pub size_emu: i64,
     pub x_size_emu: i64,
     pub metrics: LineMetrics,
+    /// As if the text were not raised or lowered. The other ones are cut off at the baseline.
+    pub(crate) level: LineMetrics,
     pub rise_emu: i64,
 }
 
@@ -82,6 +84,16 @@ impl Setup {
             .iter()
             .map(|f| rustybuzz::Feature::new(Tag::from_bytes(&f.tag), f.value, ..))
             .collect();
+        let kern = Tag::from_bytes(b"kern");
+        if self.direction != Direction::TopToBottom
+            && features.iter().any(|f| f.tag == kern && f.value == 0)
+        {
+            // Without any kerning rustybuzz 0.20.1 returns text from right to left in reverse for an old
+            // kern table. Marks between Arabic words that run from left to right are shaped like that too.
+            // A range behind every text keeps its normal way and kerns nothing.
+            let behind = u32::MAX as usize - 1..u32::MAX as usize;
+            features.push(rustybuzz::Feature::new(kern, 1, behind));
+        }
         if self.direction == Direction::TopToBottom {
             let vert = Tag::from_bytes(b"vert");
             let vrt2 = Tag::from_bytes(b"vrt2");
@@ -255,6 +267,11 @@ impl Key {
         let em = if upright { x_size } else { y_size };
         let above = scale_metric(i32::from(ascent), em, units)?;
         let below = scale_metric(-i32::from(descent), em, units)?;
+        let level = LineMetrics {
+            ascent: above.max(0),
+            descent: below.max(0),
+            line_gap: scale_metric(i32::from(gap), em, units)?.max(0),
+        };
         let line = LineMetrics {
             ascent: above
                 .checked_add(shift)
@@ -276,6 +293,7 @@ impl Key {
             x_offset,
             y_offset,
             line,
+            level,
             rise: shift,
         })
     }
@@ -326,6 +344,7 @@ impl Key {
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
                 metrics: metrics.line,
+                level: metrics.level,
                 rise_emu: metrics.rise,
             });
         }
@@ -353,6 +372,7 @@ impl Key {
                 size_emu: metrics.y_size,
                 x_size_emu: metrics.x_size,
                 metrics: metrics.line,
+                level: metrics.level,
                 rise_emu: metrics.rise,
             });
         }
@@ -384,6 +404,7 @@ pub(crate) struct Metrics {
     x_offset: i64,
     y_offset: i64,
     pub(crate) line: LineMetrics,
+    pub(crate) level: LineMetrics,
     pub(crate) rise: i64,
 }
 

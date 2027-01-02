@@ -40,6 +40,10 @@ impl Shown {
         let mut hyphens = BTreeMap::<ObjectId, Vec<usize>>::new();
         for (&id, stops) in &options.hyphens {
             let (id, start) = shown.place(id, 0);
+            if shown.snapshot.model().object(id).is_err() {
+                // The row of this paragraph is hidden.
+                continue;
+            }
             let stops = stops.iter().map(|stop| stop + start);
             hyphens.entry(id).or_default().extend(stops);
         }

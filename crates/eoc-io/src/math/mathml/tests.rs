@@ -303,7 +303,7 @@ fn independent_semantics_foreign_content_and_unrepresented_properties_are_never_
         r#"<semantics><mi>x</mi><annotation encoding="StarMath 5.0"><mi>x</mi></annotation></semantics>"#,
         r#"<mi xmlns="urn:1">x</mi>"#,
         r#"<mi xmlns:x="http://www.w3.org/1999/xlink" x:href="https://example.invalid/1">x</mi>"#,
-        r#"<mi mathvariant="bold">x</mi>"#,
+        r#"<mi mathvariant="script">x</mi>"#,
         r#"<mfrac linethickness="0"><mi>x</mi><mi>y</mi></mfrac>"#,
         r#"<mover accent="true"><mi>x</mi><mo>→</mo></mover>"#,
         r#"<munderover><mo>∏</mo><mi>i</mi><mi>n</mi></munderover><mi>i</mi>"#,
@@ -387,4 +387,48 @@ fn only_a_well_formed_mathml_root_is_accepted() {
         Err(Error::InvalidXml)
     );
     assert_eq!(read("<mi>"), Err(Error::InvalidXml));
+}
+
+#[test]
+fn names_keep_whether_their_letters_slant() -> Result<()> {
+    use eoc_model::MathStyle::{Bold, BoldItalic, Upright};
+    let styled = |style, text: &str| Equation::Styled {
+        style,
+        text: text.into(),
+    };
+    for (source, expected, written) in [
+        ("<mi>x</mi>", atom("x"), "<math:mi>x</math:mi>"),
+        (
+            "<mi>sin</mi>",
+            styled(Upright, "sin"),
+            "<math:mi>sin</math:mi>",
+        ),
+        (
+            r#"<mi mathvariant="italic">ab</mi>"#,
+            atom("ab"),
+            r#"<math:mi mathvariant="italic">ab</math:mi>"#,
+        ),
+        (
+            r#"<mi mathvariant="normal">d</mi>"#,
+            styled(Upright, "d"),
+            r#"<math:mi mathvariant="normal">d</math:mi>"#,
+        ),
+        (
+            r#"<mi mathvariant="bold">v</mi>"#,
+            styled(Bold, "v"),
+            r#"<math:mi mathvariant="bold">v</math:mi>"#,
+        ),
+        (
+            r#"<mi mathvariant="bold-italic">v</mi>"#,
+            styled(BoldItalic, "v"),
+            r#"<math:mi mathvariant="bold-italic">v</math:mi>"#,
+        ),
+    ] {
+        let eq = read(source)?;
+        assert_eq!(eq, expected, "{source}");
+        let xml = write_mathml(&eq)?;
+        assert!(xml.contains(written), "{xml}");
+        assert_eq!(read_mathml(&xml)?, eq, "{source}");
+    }
+    Ok(())
 }

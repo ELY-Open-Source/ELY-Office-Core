@@ -118,7 +118,7 @@ fn style_links_ignore_style_ilvl_and_apply_the_instance_start_once_across_batche
         assert_eq!(rule.format, symbol());
         assert_eq!(rule.alignment, Some(Alignment::End));
         assert_eq!(rule.tab, Some(720));
-        assert_eq!((rule.indent, rule.first_line), (720, -360));
+        assert_eq!((rule.indent, rule.first_line), (Some(720), Some(-360)));
         while let Some(batch) = session.prepare_load(key, 1)? {
             session.publish_load(key, batch)?;
         }
@@ -170,8 +170,8 @@ fn list(level: u8) -> Numbering {
         alignment: Some(Alignment::Center),
         tab: Some(720),
         format: symbol(),
-        indent: 720,
-        first_line: -360,
+        indent: Some(720),
+        first_line: Some(-360),
     };
     let mut second = first.clone();
     second.pattern = "%1.%2.".into();
@@ -179,7 +179,7 @@ fn list(level: u8) -> Numbering {
     second.restart_after = Some(1);
     second.tab = Some(1440);
     second.alignment = Some(Alignment::End);
-    second.indent = 1440;
+    second.indent = Some(1440);
     second.format.snap_to_grid = Some(false);
     second.format.spacing = Some(-4);
     second.format.width_percent = Some(92);
@@ -390,5 +390,176 @@ fn malformed_or_ambiguous_levels_are_not_silently_normalized() -> Result<()> {
         );
         assert_eq!(part(&package.encode(&snapshot)?, LISTS)?, ambiguous);
     }
+    Ok(())
+}
+
+fn lists(styles: &str, lists: &str, body: &str) -> Result<Vec<u8>> {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let types = format!(
+        r#"<Types xmlns="{TYPES}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/{MAIN}" ContentType="{MIME}.document.main+xml"/><Override PartName="/{LISTS}" ContentType="{MIME}.numbering+xml"/><Override PartName="/{STYLES}" ContentType="{MIME}.styles+xml"/></Types>"#
+    );
+    pack(vec![
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", links(rel, &[("a", "officeDocument", MAIN)])),
+        (
+            "entry/_rels/body.xml.rels",
+            links(
+                rel,
+                &[
+                    ("s", "styles", "../x/s.xml"),
+                    ("n", "numbering", "../x/n.xml"),
+                ],
+            ),
+        ),
+        (
+            MAIN,
+            format!(r#"<w:document xmlns:w="{w}"><w:body>{body}</w:body></w:document>"#),
+        ),
+        (
+            STYLES,
+            format!(
+                r#"<w:styles xmlns:w="{w}"><w:docDefaults><w:pPrDefault><w:pPr><w:ind w:left="500" w:firstLine="100"/></w:pPr></w:pPrDefault></w:docDefaults>{styles}</w:styles>"#
+            ),
+        ),
+        (
+            LISTS,
+            format!(r#"<w:numbering xmlns:w="{w}">{lists}</w:numbering>"#),
+        ),
+    ])
+}
+
+/// The start of the label and of the other lines, in twips, or of a paragraph outside of a list.
+fn place(paragraph: &str) -> Result<(i32, i32)> {
+    let style = |name: &str, base: &str, number: u32, indent: &str| {
+        let base = if base.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<w:basedOn w:val="{base}"/>"#)
+        };
+        let number = match number {
+            9 => String::new(),
+            id => format!(r#"<w:numPr><w:numId w:val="{id}"/></w:numPr>"#),
+        };
+        format!(
+            r#"<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/>{base}<w:pPr>{number}{indent}</w:pPr></w:style>"#
+        )
+    };
+    let left = r#"<w:ind w:left="720"/>"#;
+    let styles = [
+        style("Left", "", 9, left),
+        style("Hang", "", 9, r#"<w:ind w:left="720" w:hanging="300"/>"#),
+        style("First", "", 9, r#"<w:ind w:firstLine="500"/>"#),
+        style("Own", "", 1, left),
+        style("OwnPlain", "Own", 9, ""),
+        style("Above", "Left", 1, ""),
+        style("Below", "Above", 9, r#"<w:ind w:left="300"/>"#),
+        style("Off", "Own", 0, ""),
+        style("OffOwn", "Own", 0, r#"<w:ind w:left="300"/>"#),
+    ]
+    .concat();
+    let levels = [
+        (1, r#"<w:pPr><w:ind w:left="840" w:hanging="480"/></w:pPr>"#),
+        (2, ""),
+        (3, r#"<w:pPr><w:ind w:left="1000"/></w:pPr>"#),
+        (4, r#"<w:pPr><w:ind w:firstLine="600"/></w:pPr>"#),
+    ];
+    let definitions: String = levels
+        .iter()
+        .map(|(id, rule)| format!(r#"<w:abstractNum w:abstractNumId="{id}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>{rule}</w:lvl></w:abstractNum>"#))
+        .chain(levels.iter().map(|(id, _)| format!(r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{id}"/></w:num>"#)))
+        .collect();
+    let body = format!("<w:p><w:pPr>{paragraph}</w:pPr><w:r><w:t>1</w:t></w:r></w:p>");
+    let bytes = lists(&styles, &definitions, &body)?;
+    let (_, doc) = Package::open(&bytes)?;
+    let snapshot = doc.snapshot()?;
+    let model = snapshot.model();
+    if let Some(label) = list_labels(model)?.first() {
+        return Ok((label.indent + label.first_line, label.indent));
+    }
+    let (_, flow) = model.resolved_paragraph(model.order()[0])?;
+    let start = flow.start.unwrap_or_default();
+    Ok((start + flow.first_line.unwrap_or_default(), start))
+}
+
+/// Measured in Word 16.0.20625 in compatibility modes 12 and 15.
+#[test]
+fn the_indents_of_a_level_stand_directly_below_what_names_the_list_as_in_word() -> Result<()> {
+    let named = |style: &str, rest: &str| format!(r#"<w:pStyle w:val="{style}"/>{rest}"#);
+    let number =
+        |id: u32| format!(r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{id}"/></w:numPr>"#);
+    let indent = |rest: &str| format!("{}<w:ind {rest}/>", number(1));
+    for (paragraph, expected) in [
+        (number(1), (360, 840)),
+        (number(0), (0, 0)),
+        (number(2), (600, 500)),
+        (named("Left", &number(1)), (360, 840)),
+        (named("Hang", &number(1)), (360, 840)),
+        (named("First", &number(1)), (360, 840)),
+        (named("Hang", &number(2)), (420, 720)),
+        (named("Hang", &number(3)), (700, 1000)),
+        (named("Hang", &number(4)), (1320, 720)),
+        (named("Left", &indent(r#"w:left="100""#)), (-380, 100)),
+        (named("Left", &indent(r#"w:hanging="200""#)), (640, 840)),
+        (named("Left", &indent(r#"w:firstLine="300""#)), (1140, 840)),
+        (
+            named("Left", &indent(r#"w:left="0" w:firstLine="0""#)),
+            (0, 0),
+        ),
+        (named("Own", ""), (240, 720)),
+        (named("OwnPlain", ""), (240, 720)),
+        (named("Own", &number(1)), (360, 840)),
+        (named("Above", ""), (360, 840)),
+        (named("Below", ""), (-180, 300)),
+        (named("Own", &number(0)), (0, 0)),
+        (named("Left", &number(0)), (0, 0)),
+        (named("Off", ""), (0, 0)),
+        (named("OffOwn", ""), (300, 300)),
+    ] {
+        assert_eq!(place(&paragraph)?, expected, "{paragraph}");
+    }
+    Ok(())
+}
+
+/// Measured in Word 16.0.20625, which does not ignore the level of a style as the standard says.
+#[test]
+fn a_style_stands_on_the_level_it_states_unless_a_level_links_to_it() -> Result<()> {
+    let level = |index: u32, link: &str, text: &str| {
+        let link = match link {
+            "" => String::new(),
+            name => format!(r#"<w:pStyle w:val="{name}"/>"#),
+        };
+        format!(
+            r#"<w:lvl w:ilvl="{index}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>{link}<w:lvlText w:val="{text}"/></w:lvl>"#
+        )
+    };
+    let definitions = [
+        (1, level(0, "", "%1.") + &level(1, "", "%1.%2.")),
+        (2, level(0, "C", "%1)") + &level(1, "", "%1)%2)")),
+    ]
+    .map(|(id, levels)| {
+        format!(r#"<w:abstractNum w:abstractNumId="{id}">{levels}</w:abstractNum>"#)
+    })
+    .concat()
+        + r#"<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>"#;
+    let styles = [("A", 1, 0), ("B", 1, 1), ("C", 2, 1), ("D", 1, 7)]
+        .map(|(name, number, level)| {
+            format!(
+                r#"<w:style w:type="paragraph" w:styleId="{name}"><w:name w:val="{name}"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{number}"/></w:numPr></w:pPr></w:style>"#
+            )
+        })
+        .concat();
+    let body = ["A", "B", "B", "A", "B", "C", "D"]
+        .map(|name| {
+            format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="{name}"/></w:pPr><w:r><w:t>{name}</w:t></w:r></w:p>"#
+            )
+        })
+        .concat();
+    let (_, doc) = Package::open(&lists(&styles, &definitions, &body)?)?;
+    assert_eq!(
+        labels(&doc.snapshot()?)?,
+        ["1.", "1.1.", "1.2.", "2.", "2.1.", "1)"]
+    );
     Ok(())
 }

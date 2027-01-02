@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod beside;
 mod blocks;
 pub mod chart;
 mod clean;
@@ -29,6 +30,7 @@ mod settle;
 mod sheet;
 mod signature;
 mod slides;
+mod spread;
 mod stream;
 mod timestamp;
 mod word;
@@ -37,12 +39,12 @@ mod xml;
 
 pub use clean::{CleanAction, CleanChange, MacroFreeCopy, SignatureImpact};
 pub use conversion::{
-    Conversion, ConversionDifference, ConversionEffect, ConversionSubject, DocumentContent,
-    DocumentDependency, DocumentDependencyKind, DocumentOmission, DocumentPart, DocumentRange,
-    DocumentRangeOptions, DocumentSelection, NotePages, SectionPages, SheetDependency,
-    SheetDependencyKind, SheetOmission, SheetRange, SheetRangeOptions, ShowConflict,
-    ShowConflictKind, SlideDependency, SlideDependencyKind, SlideOmission, SlideRange,
-    SlideRangeOptions, SplitCell,
+    ChartDetail, Conversion, ConversionDifference, ConversionEffect, ConversionSubject,
+    DocumentContent, DocumentDependency, DocumentDependencyKind, DocumentOmission, DocumentPart,
+    DocumentRange, DocumentRangeOptions, DocumentSelection, NotePages, SectionPages,
+    SheetDependency, SheetDependencyKind, SheetOmission, SheetRange, SheetRangeOptions,
+    ShowConflict, ShowConflictKind, SlideDependency, SlideDependencyKind, SlideOmission,
+    SlideRange, SlideRangeOptions, SplitCell,
 };
 pub use encryption::Encryption;
 use eoc_model::memory::MemoryError;
@@ -88,6 +90,12 @@ pub enum Error {
     UnsupportedTransition(eoc_model::SlideId),
     /// The target format has no equivalent of an animation target on this slide.
     UnsupportedAnimation(eoc_model::SlideId),
+    /// The format cannot hold this option of a protected worksheet, which was changed. It is named like its field in
+    /// `SheetPermissions`.
+    UnsupportedPermission {
+        sheet: eoc_model::ObjectId,
+        option: &'static str,
+    },
     Limit,
     ReadOnly,
     NeedsNewFile,
@@ -243,7 +251,7 @@ fn same_references(
         })
 }
 
-fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
+fn verify_word_objects(out: &Parts, before: &Model, expected: &Model) -> Result<()> {
     let mut actual = Model::default();
     let mut remaining = MAX_EXPANDED_BYTES;
     let odf = out.contains("mimetype");
@@ -258,7 +266,7 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
     } else {
         opc::Opc::open(out)?.read_range(0..usize::MAX, &mut actual, &mut remaining)?;
     }
-    let pairs = blocks::pairs(expected, &actual)?;
+    let pairs = blocks::pairs((!odf).then_some(before), expected, &actual)?;
     review::verify(expected, &actual, &pairs)?;
     let mut mapped = std::collections::BTreeMap::new();
     for (old, new) in pairs {
@@ -296,6 +304,14 @@ fn verify_word_objects(out: &Parts, expected: &Model) -> Result<()> {
                 || expected.object(old)? != actual.object(new)?
             {
                 eprintln!("stage=word_picture_verify picture={old:?} code=Unrepresentable");
+                return Err(Error::Unrepresentable);
+            }
+        }
+        if !odf && matches!(expected.object(old)?, Object::Equation(_)) {
+            let place = expected.picture_anchor(old)?;
+            let place = place.and_then(|(id, at)| Some((*mapped.get(&id)?, at)));
+            if actual.picture_anchor(new)? != place {
+                eprintln!("stage=word_equation_verify equation={old:?} code=Unrepresentable");
                 return Err(Error::Unrepresentable);
             }
         }
@@ -541,6 +557,27 @@ impl Package {
         Ok(Some(adopted))
     }
 
+    /// PowerPoint draws the scale of the file and looks for no other one. OpenDocument has no place
+    /// for it.
+    fn with_found_fits(&self, snapshot: &Snapshot) -> Result<Option<Snapshot>> {
+        if self.input.app() != DocumentApp::Show || self.parts.contains("mimetype") {
+            return Ok(None);
+        }
+        let fits = snapshot.model().found_fits()?;
+        if fits.is_empty() {
+            return Ok(None);
+        }
+        let stated = snapshot.preview_edit(|tx| {
+            for (id, fit) in fits {
+                let mut design = tx.model().box_design(id)?.cloned().unwrap_or_default();
+                design.properties.fit = Some(fit);
+                tx.set_box_design(id, design)?;
+            }
+            Ok(())
+        })?;
+        Ok(Some(stated))
+    }
+
     fn output_for(&self, snapshot: &Snapshot, target: Option<FileFormat>) -> Result<Parts> {
         self.check_output(snapshot)?;
         if self.imported.is_some() {
@@ -548,6 +585,8 @@ impl Package {
         }
         let adopted = self.with_cell_blocks(snapshot)?;
         let snapshot = adopted.as_ref().unwrap_or(snapshot);
+        let fitted = self.with_found_fits(snapshot)?;
+        let snapshot = fitted.as_ref().unwrap_or(snapshot);
         let before = self.base.model();
         let after = snapshot.model();
         let staged = stream::stage(&self.parts, snapshot)?;
@@ -574,6 +613,18 @@ impl Package {
                     }
                     None => (source, before),
                 };
+                let divided = if self.input.app() == DocumentApp::Doc {
+                    word::divide_source(source, before, after)?
+                } else {
+                    None
+                };
+                let (source, before, after) = match &divided {
+                    Some((parts, before, after)) => {
+                        out = parts.clone();
+                        (parts, before, after)
+                    }
+                    None => (source, before, after),
+                };
                 opc::Opc::open(source)?
                     .write(before, after, &mut out)
                     .inspect_err(|code| eprintln!("stage=opc_write code={code:?}"))?;
@@ -596,7 +647,12 @@ impl Package {
                     sheet::cache::write(&mut out, before, snapshot, after.order())
                         .inspect_err(|code| eprintln!("stage=worksheet_cache code={code:?}"))?;
                     sheet::drawings::charts(source, &self.base, snapshot, &mut out)
-                        .inspect_err(|code| eprintln!("stage=worksheet_charts code={code:?}"))?
+                        .inspect_err(|code| eprintln!("stage=worksheet_charts code={code:?}"))?;
+                    if before.order() != after.order() || sheet::metadata_changed(before, after) {
+                        opc::sheet_refs::dependents(source, &mut out, before, after).inspect_err(
+                            |code| eprintln!("stage=worksheet_dependents code={code:?}"),
+                        )?;
+                    }
                 }
                 Input::Document(format @ FileFormat::Ods(_))
                 | Input::Template(format @ FileFormat::Ods(_))
@@ -620,17 +676,18 @@ impl Package {
                 _ => return Err(Error::Unrepresentable),
             }
         }
-        self.write_links(snapshot, &mut out)?;
+        // The model does not hold the new content of links, so the comparison comes before it.
         if self.input.app() == DocumentApp::Doc
             && (has_word_structures(before)? || has_word_structures(after)?)
         {
-            verify_word_objects(&out, after).inspect_err(|code| {
+            verify_word_objects(&out, before, after).inspect_err(|code| {
                 eprintln!(
                     "stage=word_objects_verify revision={} code={code:?}",
                     snapshot.version().revision
                 )
             })?;
         }
+        self.write_links(snapshot, &mut out)?;
         Ok(out)
     }
 }

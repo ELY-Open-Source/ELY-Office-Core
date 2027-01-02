@@ -42,6 +42,26 @@ fn matches(before: &[Series], after: &[Series]) -> Vec<Option<usize>> {
         }
     }
     if before.len() == after.len() {
+        // Rows and columns that come or go move the cells of a series onto those of its neighbor.
+        let alike = |old: usize, new: usize| {
+            let (a, b) = (&before[old], &after[new]);
+            let moved = Series {
+                name_cell: b.name_cell,
+                values: b.values,
+                categories: b.categories,
+                pivot: b.pivot.clone(),
+                ..a.clone()
+            };
+            moved == *b
+        };
+        let placed = (0..after.len()).filter(|&i| alike(i, i)).count();
+        let pairs = result.iter().enumerate();
+        let found = pairs
+            .filter(|(new, old)| old.is_some_and(|old| alike(old, *new)))
+            .count();
+        if placed > found || placed > 0 && placed == found && result.contains(&None) {
+            return (0..after.len()).map(Some).collect();
+        }
         for (place, slot) in result.iter_mut().enumerate() {
             if slot.is_none() && free[place] {
                 free[place] = false;
@@ -75,16 +95,19 @@ fn axis_ids(
 
 // References are compared on their own, so the old chart needs its formats and no points.
 fn placeholder(series: &Series, known: Option<&SeriesData>) -> SeriesData {
-    let numeric = known.is_some_and(|data| data.category_numbers.is_some());
+    let numeric = known.map_or(series.kind == ChartKind::Scatter, |data| {
+        data.category_numbers.is_some()
+    });
     SeriesData {
         name: series.name.clone(),
         values: Vec::new(),
         categories: Some(Vec::new()),
         outer: vec![Vec::new(); series.level_count().saturating_sub(1)],
-        category_numbers: (numeric || series.kind == ChartKind::Scatter).then(Vec::new),
+        category_numbers: numeric.then(Vec::new),
         value_format: known.and_then(|data| data.value_format.clone()),
         category_format: known.and_then(|data| data.category_format.clone()),
         hidden: Vec::new(),
+        errors: vec![Default::default(); series.look.errors.len()],
     }
 }
 
@@ -211,7 +234,7 @@ fn is_group(name: &str) -> bool {
 }
 
 fn is_reference(name: &str) -> bool {
-    matches!(name, "cat" | "val" | "xVal" | "yVal")
+    matches!(name, "cat" | "val" | "xVal" | "yVal" | "plus" | "minus")
 }
 
 fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {
@@ -268,6 +291,9 @@ impl Merge<'_> {
         }
         if matches!(name, "dPt" | "dLbl" | "legendEntry") {
             return Ok(format!("{name} {}", setting(node, "idx").unwrap_or("")));
+        }
+        if name == "errBars" {
+            return Ok(format!("{name} {}", setting(node, "errDir").unwrap_or("y")));
         }
         let place = node
             .prev_siblings()
@@ -428,7 +454,9 @@ impl Merge<'_> {
                 continue;
             }
             match own {
-                Some(own) if is_reference(name) => self.reference(own, before, wanted)?,
+                Some(own) if parent == "ser" && is_reference(name) => {
+                    self.reference(own, before, wanted)?;
+                }
                 Some(own) if parent == "ser" && name == "tx" => self.name(own, before, wanted)?,
                 Some(_) if same => {}
                 Some(own) if name == "rich" => self.rich(own, before, wanted)?,
@@ -511,6 +539,14 @@ impl Merge<'_> {
             .and_then(|n| elements(n).next())
             .is_some_and(|n| formula(n) == formula(wanted))
             || formula(source) == formula(wanted);
+        let listed = |n: Node<'_, '_>| n.tag_name().name() == "numLit";
+        if listed(source) && listed(wanted) {
+            let ((count, _, own), (most, _, next)) = (points(source)?, points(wanted)?);
+            // A list keeps the format of the file, which the model does not hold.
+            if count == most && own == next {
+                return Ok(());
+            }
+        }
         let numeric = |n: Node<'_, '_>| n.tag_name().name() == "numRef";
         let layered = |n: Node<'_, '_>| n.tag_name().name() == "multiLvlStrRef";
         if kept && layered(source) != layered(wanted) {
@@ -676,6 +712,9 @@ fn points(cache: Node<'_, '_>) -> Result<Cached> {
     }
     if cache.tag_name().name() == "strCache" {
         result.1.clear();
+    } else {
+        // Excel stores this error among numbers, and the model has no point there.
+        result.2.retain(|(.., value)| value != "#N/A");
     }
     Ok(result)
 }

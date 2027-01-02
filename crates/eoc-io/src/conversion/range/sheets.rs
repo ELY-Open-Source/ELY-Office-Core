@@ -6,7 +6,9 @@ use eoc_model::{
     SheetVisibility, Snapshot,
 };
 
-use crate::conversion::{ConversionDifference, cells, inspect, settings, sheets};
+use crate::conversion::{
+    ConversionDifference, ConversionSubject, cells, hidden_notes, inspect, settings, sheets,
+};
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, odf, sheet};
 
 mod build;
@@ -312,7 +314,15 @@ impl SheetRange<'_> {
                 dependencies.push(item);
             }
         }
+        let hidden = if self.options.comments {
+            hidden_notes(scope.model, self.target, |cell| scope.keeps(cell))?
+        } else {
+            Vec::new()
+        };
         drop(scope);
+        self.differences
+            .retain(|change| !matches!(change.subject, ConversionSubject::Note(_)));
+        self.differences.extend(hidden);
         self.dependencies = dependencies;
         self.accepted = accepted;
         self.omitted = omitted;
@@ -381,7 +391,9 @@ impl SheetRange<'_> {
             if !scope.whole(pivot.output)? {
                 add(pivot.output, vec![FormulaRegion]);
             }
-            add(pivot.output, vec![PivotCache(pivot.layout.source)]);
+            let lost = pivot.layout.lost.is_some();
+            let source = (!lost).then_some(PivotCache(pivot.layout.source));
+            add(pivot.output, source.into_iter().collect());
         }
         for rule in &table.annotations().rules {
             for part in areas.iter().filter_map(|&a| common(a, rule.range)) {

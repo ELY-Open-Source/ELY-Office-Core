@@ -356,7 +356,8 @@ pub(super) fn plain_text(clip: &Clip) -> Result<String> {
         });
         cells.collect::<Vec<_>>().join("\t")
     });
-    Ok(rows.collect::<Vec<_>>().join("\n"))
+    let text = rows.collect::<Vec<_>>().join("\n");
+    Ok(crate::model::halves::visible(&text).into_owned())
 }
 
 /// Lines become rows and tabs separate cells.
@@ -473,6 +474,7 @@ fn emphasis(format: &Format) -> Format {
         color_rgb: format.color_rgb,
         highlight_rgb: format.highlight_rgb,
         underline: format.underline,
+        underline_rgb: format.underline_rgb,
         strike: format.strike,
         caps: format.caps,
         small_caps: format.small_caps,
@@ -623,14 +625,19 @@ pub(super) fn body_on_slide(
             let whole = target.text(tx.model())?.to_owned();
             // A combining mark can join the pasted text with the letter beside it.
             let stop = |byte| boundary(&whole, Position::Utf8(byte)).is_some();
+            let mut shown = Vec::new();
             for run in lines.formats {
                 let bytes = run.bytes.start + at..run.bytes.end + at;
                 if stop(bytes.start) && stop(bytes.end) {
-                    tx.set_text_format(id, bytes, run.format)?;
+                    tx.set_text_format(id, bytes.clone(), run.format.clone())?;
+                    shown.push(TextFormat { bytes, ..run });
                 }
             }
+            tx.keep_shown_fonts(id, &shown)?;
             if objects.contains(&id) {
+                let named = tx.model().box_design(id)?;
                 let design = BoxDesign {
+                    theme_runs: named.map_or_else(Vec::new, |design| design.theme_runs.clone()),
                     properties: BoxProperties {
                         fit: Some(BoxFit::ResizeShape),
                         ..BoxProperties::default()

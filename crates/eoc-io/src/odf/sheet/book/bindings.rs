@@ -1,20 +1,9 @@
 use super::*;
 use crate::odf::{STYLE, STYLES};
 use eoc_model::CellKind;
-use eoc_table::formula::ExpressionKind;
 
 fn inspect(raw: &str, mut visit: impl FnMut(&str) -> Result<()>) -> Result<()> {
     let parsed = formula::parse(raw).map_err(|_| Error::Unrepresentable)?;
-    for node in parsed.nodes() {
-        if let ExpressionKind::Call { name, .. } = &node.kind
-            && name
-                .rsplit('.')
-                .next()
-                .is_some_and(|n| n.eq_ignore_ascii_case("INDIRECT"))
-        {
-            return Err(Error::Unrepresentable);
-        }
-    }
     for r in parsed.references() {
         if r.workbook.is_some() {
             continue;

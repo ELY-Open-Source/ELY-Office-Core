@@ -208,7 +208,7 @@ impl Host {
         match &mut self.0 {
             Side::Local(local) => local.add(|session| session.open_bytes(bytes)),
             Side::Remote(remote) => {
-                let handle = remote.worker.open_data(remote.session, bytes)?;
+                let handle = remote.worker.open_data(remote.session, bytes, None)?;
                 Ok(remote.add(handle))
             }
         }

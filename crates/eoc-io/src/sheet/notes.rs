@@ -4,7 +4,10 @@ mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CellAddress, Comment, CommentTarget, Model, ObjectId};
+use eoc_model::{
+    CellAddress, CellPoint, Comment, CommentId, CommentTarget, CommentThread, Model, NoteBox,
+    ObjectId,
+};
 use roxmltree::{Document, Node};
 
 use super::{
@@ -14,17 +17,14 @@ use crate::opc::{self, Opc, relationship};
 use crate::xml::{self, Edits};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
-pub(super) use write::write;
+pub(super) use threads::{fresh_ids, rename_ids};
+pub(super) use write::{discard, link, write};
 
 pub(crate) const COMMENTS: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml";
 const VML: &str = "application/vnd.openxmlformats-officedocument.vmlDrawing";
 const THREADS: &str = "application/vnd.ms-excel.threadedcomments+xml";
 const PERSONS: &str = "application/vnd.ms-excel.person+xml";
-const THREAD_REL: &str =
-    "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment";
-pub(super) const PERSON_REL: &str =
-    "http://schemas.microsoft.com/office/2017/10/relationships/person";
 pub(crate) const EXTRA: &str = "urn:elyoffice:spreadsheet:note:1";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 
@@ -34,7 +34,31 @@ type Cell = (u32, u32);
 struct Item<'a> {
     cell: Cell,
     data: &'a Comment,
+    thread: &'a CommentThread,
+    /// Threads have no box of their own to show.
     visible: Option<bool>,
+    place: Option<NoteBox>,
+    /// The comment itself and the one that it was first copied from.
+    ids: [CommentId; 2],
+}
+
+/// The corners of the box of a note, or of the one that new notes get.
+fn corners(cell: Cell, place: Option<NoteBox>) -> [CellPoint; 2] {
+    if let Some(place) = place {
+        return place.at(cell);
+    }
+    let (row, column) = cell;
+    let from = CellPoint {
+        row: row.saturating_sub(1).min(ROWS - 5),
+        column: (column + 1).min(COLUMNS - 3),
+        offset: [0; 2],
+    };
+    let to = CellPoint {
+        row: from.row + 4,
+        column: from.column + 2,
+        offset: [0; 2],
+    };
+    [from, to]
 }
 
 struct Change<'a> {
@@ -43,11 +67,18 @@ struct Change<'a> {
     transfer: bool,
 }
 
+/// A note as the source file holds it, for its place on another sheet or for a copy.
+struct Carried<'a> {
+    previous: Item<'a>,
+    comment: String,
+    shape: Option<String>,
+}
+
 #[derive(Default)]
 struct Plan<'a> {
     changes: BTreeMap<Cell, Change<'a>>,
     added: BTreeMap<Cell, Item<'a>>,
-    copy: bool,
+    carried: BTreeMap<Cell, Carried<'a>>,
 }
 
 fn push(out: &mut String, text: &str) -> Result<()> {
@@ -57,6 +88,45 @@ fn push(out: &mut String, text: &str) -> Result<()> {
     out.try_reserve(text.len()).map_err(|_| Error::Limit)?;
     out.push_str(text);
     Ok(())
+}
+
+/// The markup of an element with the names that its ancestors declare.
+fn standalone(node: Node<'_, '_>) -> Result<String> {
+    let text = &node.document().input_text()[node.range()];
+    let mut ignorable = None;
+    for outer in node.ancestors() {
+        ignorable = ignorable.or(outer.attribute((MC, "Ignorable")));
+    }
+    let ignorable = ignorable.filter(|_| !node.has_attribute((MC, "Ignorable")));
+    let start = &text[..text.find('>').ok_or(Error::InvalidXml)?];
+    let mut extra = String::new();
+    for ns in node.namespaces() {
+        let (name, used) = match ns.name() {
+            None => ("xmlns".to_owned(), true),
+            Some("xml") => continue,
+            Some(prefix) => (
+                format!("xmlns:{prefix}"),
+                text.contains(&format!("{prefix}:"))
+                    || text.contains(&format!(r#"Requires="{prefix}""#))
+                    || ignorable.is_some() && ns.uri() == MC
+                    || ignorable.is_some_and(|list| {
+                        list.split_ascii_whitespace().any(|name| name == prefix)
+                    }),
+            ),
+        };
+        if used && !start.contains(&format!("{name}=")) {
+            extra.push_str(&format!(r#" {name}="{}""#, xml::escape(ns.uri())?));
+        }
+        if let (Some(list), Some(prefix), true) = (ignorable, ns.name(), ns.uri() == MC)
+            && !extra.contains(":Ignorable=")
+        {
+            extra.push_str(&format!(r#" {prefix}:Ignorable="{}""#, xml::escape(list)?));
+        }
+    }
+    let at = text
+        .find([' ', '\t', '\r', '\n', '>', '/'])
+        .ok_or(Error::InvalidXml)?;
+    Ok(format!("{}{extra}{}", &text[..at], &text[at..]))
 }
 
 fn target(table: ObjectId, (row, column): Cell) -> CommentTarget {
@@ -79,20 +149,26 @@ fn part<'a>(book: &Opc<'a>, path: &str, ty: &str) -> Result<Document<'a>> {
     xml::parse(book.xml(path)?)
 }
 
-fn related(book: &Opc<'_>, from: &str, kind: &str) -> Result<Option<String>> {
-    let mut matches = book
-        .links
-        .get(from)
-        .into_iter()
-        .flat_map(|s| s.values())
-        .filter(|r| r.kind == kind);
-    let Some(link) = matches.next() else {
-        return Ok(None);
+/// The link to the shapes of the notes. Excel keeps it in a branch for VML in strict workbooks.
+fn legacy_drawing<'a, 'i>(sheet: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> {
+    let ns = sheet.tag_name().namespace();
+    let for_vml = |n: Node<'_, '_>| {
+        n.has_tag_name((MC, "Choice"))
+            && n.attribute("Requires").is_some_and(|list| {
+                list.split_ascii_whitespace()
+                    .all(|p| n.lookup_namespace_uri(Some(p)) == Some(vml::V))
+            })
     };
-    if link.external || matches.next().is_some() {
-        return Err(Error::InvalidPackage);
+    let mut found = sheet.descendants().filter(|n| {
+        n.tag_name().name() == "legacyDrawing"
+            && n.tag_name().namespace() == ns
+            && (xml::selected(*n) || n.parent_element().is_some_and(for_vml))
+    });
+    let node = found.next();
+    if found.next().is_some() {
+        return Err(Error::InvalidXml);
     }
-    Ok(Some(relationship::resolve(from, &link.target)?))
+    Ok(node)
 }
 
 struct Sources {
@@ -101,63 +177,50 @@ struct Sources {
     shapes: Option<String>,
 }
 
-pub(super) fn allowed(
-    book: &Opc<'_>,
-    path: &str,
-    sheet: Node<'_, '_>,
-    before: &Model,
-    id: ObjectId,
-) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    if before.cell_comments(id).next().is_none() {
-        return Ok(ids);
-    }
-    let sources = Sources::find(book, path, sheet)?;
-    if let Some(vml) = &sources.shapes
-        && (book.links.contains_key(vml) || !vml::only_notes(&part(book, vml, VML)?)?)
-    {
-        return Err(Error::Unrepresentable);
-    }
-    let drawing =
-        child(sheet, "legacyDrawing")?.and_then(|n| n.attribute((book.class.rel(), "id")));
-    if let Some(links) = book.links.get(path) {
-        for (id, link) in links {
-            if link.matches(book.class, "comments") && sources.comments.is_some()
-                || link.kind == THREAD_REL && sources.threads.is_some()
-                || link.matches(book.class, "vmlDrawing") && drawing == Some(id.as_str())
-            {
-                ids.insert(id.clone());
-            }
-        }
-    }
-    Ok(ids)
+/// Takes the link `name` to a drawing out of a worksheet.
+pub(super) fn detach_drawing(source: String, ns: &str, name: &'static str) -> Result<String> {
+    crate::xml::blocks::in_frame(source, |source| remove_drawing(source, ns, name))
 }
 
-pub(super) fn detach_drawing(source: String, ns: &str) -> Result<String> {
-    crate::xml::blocks::in_frame(source, |source| remove_drawing(source, ns))
-}
-
-fn remove_drawing(source: String, ns: &str) -> Result<String> {
+fn remove_drawing(source: String, ns: &str, name: &'static str) -> Result<String> {
     let doc = xml::parse(&source)?;
-    if let Some(node) = child(root(&doc, ns, "worksheet")?, "legacyDrawing")? {
-        if node.parent() != Some(doc.root_element())
-            || node.has_children()
-            || node.attributes().len() != 1
-        {
+    let sheet = root(&doc, ns, "worksheet")?;
+    let node = match name {
+        "legacyDrawing" => legacy_drawing(sheet)?,
+        _ => child(sheet, name)?,
+    };
+    if let Some(node) = node {
+        if node.has_children() || node.attributes().len() != 1 {
             return Err(Error::Unrepresentable);
         }
+        let only = |n: &Node<'_, '_>| n.children().filter(Node::is_element).count() == 1;
+        let outer = node
+            .ancestors()
+            .skip(1)
+            .take_while(|n| n.tag_name().namespace() == Some(MC) && only(n))
+            .last()
+            .unwrap_or(node);
         let mut edits = Edits::default();
-        edits.replace(node.range(), String::new());
+        edits.replace(outer.range(), String::new());
         return edits.apply(&source);
     }
     Ok(source)
 }
 
 impl Sources {
+    /// True for notes whose shapes were in a part that is missing. Threads are shown by parts of their own.
+    fn shapeless(&self, book: &Opc<'_>) -> bool {
+        self.threads.is_none()
+            && self
+                .shapes
+                .as_ref()
+                .is_some_and(|shapes| book.parts.absent(shapes))
+    }
+
     fn find(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Self> {
         let comments = book.single_related(path, "comments")?;
-        let threads = related(book, path, THREAD_REL)?;
-        let shapes = child(sheet, "legacyDrawing")?
+        let threads = book.single_related(path, "threadedComment")?;
+        let shapes = legacy_drawing(sheet)?
             .map(|node| {
                 let id = node
                     .attribute((book.class.rel(), "id"))
@@ -220,7 +283,8 @@ impl<'a, 'i> Legacy<'a, 'i> {
         &self,
         model: &mut Model,
         id: ObjectId,
-        shapes: &BTreeMap<Cell, bool>,
+        shapes: &BTreeMap<Cell, vml::Shown>,
+        boxes: &BTreeMap<String, [CellPoint; 2]>,
         remaining: &mut usize,
     ) -> Result<()> {
         let threaded: BTreeSet<_> = self.placeholders.values().copied().collect();
@@ -242,15 +306,22 @@ impl<'a, 'i> Legacy<'a, 'i> {
                 Some("0" | "false") | None => false,
                 Some(_) => return Err(Error::InvalidXml),
             };
-            model.record_cell_note(
+            let shape = shapes.get(&at);
+            let note = model.record_cell_note(
                 Comment {
                     target: target(id, at),
                     author: name.clone(),
                     created_unix_ms: created,
                     text,
                 },
-                shapes.get(&at).copied().unwrap_or(visible),
+                shape.map_or(visible, |shape| shape.visible),
             )?;
+            // The drawing of a strict workbook states the box more finely than the older shape.
+            let number = node.attribute("shapeId").unwrap_or_default();
+            let place = boxes.get(number).copied();
+            let place = place.or(shape.and_then(|shape| shape.corners));
+            let place = place.and_then(|corners| NoteBox::new(at, corners));
+            model.record_cell_note_box(note, place)?;
         }
         Ok(())
     }
@@ -295,13 +366,24 @@ impl Reader {
         remaining: &mut usize,
     ) -> Result<()> {
         if book.links.get(path).is_none_or(|links| {
-            !links
-                .values()
-                .any(|link| link.matches(book.class, "comments") || link.kind == THREAD_REL)
+            !links.values().any(|link| {
+                ["comments", "threadedComment"]
+                    .iter()
+                    .any(|kind| link.matches(book.class, kind))
+            })
         }) {
             return Ok(());
         }
         let sources = Sources::find(book, path, sheet)?;
+        // Excel drops the notes of a sheet when the part with their shapes is missing.
+        if sources.shapeless(book) {
+            if let Some(hidden) = &sources.comments
+                && !book.parts.absent(hidden)
+            {
+                book.parts.note_unlinked(hidden, "");
+            }
+            return Ok(());
+        }
         for source in [&sources.comments, &sources.threads, &sources.shapes]
             .into_iter()
             .flatten()
@@ -315,10 +397,15 @@ impl Reader {
             let comments = part(book, name, COMMENTS)?;
             let legacy = Legacy::parse(&comments, book.class.sheet())?;
             let shapes = match &sources.shapes {
-                Some(name) => vml::visibility(&part(book, name, VML)?)?,
+                Some(name) => vml::shown(&part(book, name, VML)?)?,
                 None => BTreeMap::new(),
             };
-            legacy.read(model, id, &shapes, remaining)?;
+            let drawing = super::drawings::part(book, path, sheet)?;
+            let boxes = match drawing.filter(|_| book.class == Conformance::Strict) {
+                Some(drawing) => super::drawings::note_boxes(book, &drawing)?,
+                None => BTreeMap::new(),
+            };
+            legacy.read(model, id, &shapes, &boxes, remaining)?;
             placeholders = legacy.placeholders;
         }
         if let Some(name) = &sources.threads {

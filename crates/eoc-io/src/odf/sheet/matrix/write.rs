@@ -6,10 +6,10 @@ use eoc_model::{
 };
 use roxmltree::Node;
 
-use super::{HEIGHT, WIDTH, kind, present, safe};
+use super::{HEIGHT, WIDTH, fits, kind, present, role, safe, safe_content};
 use crate::odf::sheet::{
     COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, TEXT, append, axis, cache,
-    cells, dates, extend_sheet, extent, more_cells, positive, protected, spans, split, text, typed,
+    cells, dates, extend_sheet, extent, more_cells, positive, spans, split, text, typed,
 };
 use crate::xml::Edits;
 use crate::{Error, Result};
@@ -53,6 +53,8 @@ fn previous<'a>(model: &Model, before: &'a Model, id: ObjectId) -> Option<&'a Ta
 }
 
 fn target(
+    model: &Model,
+    old: Option<&Table>,
     table: &Table,
     id: ObjectId,
     snapshot: &Snapshot,
@@ -66,7 +68,8 @@ fn target(
             areas.insert(at, area.clone());
             continue;
         }
-        if matrix_kind(table, at)? != area.kind {
+        let source = table.formula(at.0, at.1).ok_or(Error::Unrepresentable)?;
+        if !fits(source, &area.kind)? {
             return Err(Error::Unrepresentable);
         }
         let mut next = area.clone();
@@ -117,6 +120,30 @@ fn target(
                 kind: matrix_kind(table, at)?,
             },
         );
+    }
+    // A plain formula picks single values from ranges. Only a matrix calculates with all of them.
+    for at in table.indexed_cells(CellKind::Formula) {
+        let source = table.formula(at.0, at.1).ok_or(Error::Unrepresentable)?;
+        if areas.contains_key(&at) || old.and_then(|old| old.formula(at.0, at.1)) == Some(source) {
+            continue;
+        }
+        let address = CellAddress {
+            table: id,
+            row: at.0,
+            column: at.1,
+        };
+        let parsed = eoc_table::formula::parse(source).map_err(|_| Error::Unrepresentable)?;
+        if parsed.stores_array(model, address) && !super::super::scenario::member(table, at.0, at.1)
+        {
+            areas.insert(
+                at,
+                FormulaRegion {
+                    rows: at.0..at.0 + 1,
+                    columns: at.1..at.1 + 1,
+                    kind: role(source, true)?,
+                },
+            );
+        }
     }
     // A blocked dynamic formula has no spill, but its owner must remain identifiable.
     for (&r, values) in scalar {
@@ -240,7 +267,7 @@ pub(in crate::odf::sheet) fn plans<'a>(
         let old = previous(model, before, id);
         let mut scalar = updates.remove(&id).unwrap_or_default();
         let fresh = spills.remove(&id).unwrap_or_default();
-        let targets = target(table, id, snapshot, &scalar, &fresh)?;
+        let targets = target(model, old, table, id, snapshot, &scalar, &fresh)?;
         let mut changes = Changes::new();
         if let Some(old) = old {
             for area in old.formula_regions() {
@@ -456,7 +483,12 @@ fn set(
     system: DateSystem,
 ) -> Result<()> {
     let anchor = !matches!(change.shape, Shape::Member);
-    if !safe(cell, anchor)? {
+    let fitting = match change.shape {
+        // A merged cell can be a matrix of one cell, and can have been one.
+        Shape::Matrix(1, 1) | Shape::Ordinary => safe_content(cell, anchor)?,
+        _ => safe(cell, anchor)?,
+    };
+    if !fitting {
         return Err(Error::Unrepresentable);
     }
     if let Shape::Trial(at) = change.shape {
@@ -547,9 +579,6 @@ pub(in crate::odf::sheet) fn write_sheet(
     remaining: &mut usize,
     system: DateSystem,
 ) -> Result<()> {
-    if protected(sheet)? {
-        return Err(Error::Unrepresentable);
-    }
     for change in changes.values().flat_map(|row| row.values()) {
         if let Value::Result(CalculatedValue::Text(s) | CalculatedValue::Error(s)) = change.value {
             *remaining = remaining.checked_sub(s.len()).ok_or(Error::Limit)?;
@@ -561,13 +590,14 @@ pub(in crate::odf::sheet) fn write_sheet(
         let mut col = 0;
         for cell in cells(row) {
             let cols = extent(cell, COLUMN_REPEAT, &mut col, COLUMNS)?;
-            if present(cell)
-                && changes
-                    .get(&rows.start)
-                    .and_then(|r| r.get(&cols.start))
-                    .is_some_and(|change| {
-                        matches!(change.shape, Shape::Matrix(..) | Shape::Ordinary)
-                    })
+            if changes
+                .get(&rows.start)
+                .and_then(|r| r.get(&cols.start))
+                .is_some_and(|change| match change.shape {
+                    Shape::Matrix(1, 1) | Shape::Ordinary => true,
+                    Shape::Matrix(..) => present(cell),
+                    _ => false,
+                })
             {
                 continue;
             }

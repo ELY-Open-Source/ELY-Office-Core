@@ -2,7 +2,7 @@
 //! Measured with Microsoft 365 16.0.20625 on Windows 11. The answers are in `tests/office_fonts.tsv`.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::face::name_key;
+use crate::face::{FaceInfo, name_key};
 
 /// The program whose choice of fonts a document follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +10,17 @@ pub enum OfficeApp {
     Word,
     Excel,
     PowerPoint,
+}
+
+/// How a program draws emoji.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmojiColors {
+    /// As black outlines.
+    None,
+    /// In the plain colours of the first version of the COLR table.
+    Flat,
+    /// With the gradients of its second version.
+    Shaded,
 }
 
 /// The kind of letters, as the font table of a file names it.
@@ -40,6 +51,8 @@ const SHIFT_JIS: u8 = 128;
 const HANGUL: u8 = 129;
 const SIMPLIFIED: u8 = 134;
 const TRADITIONAL: u8 = 136;
+/// The code pages of Japanese, Chinese and Korean in an OS/2 table.
+const EAST_ASIAN: u32 = 0x3e_0000;
 
 /// Chinese characters and kana.
 fn cjk(c: char) -> bool {
@@ -48,6 +61,33 @@ fn cjk(c: char) -> bool {
 
 fn hangul(c: char) -> bool {
     matches!(c, '\u{ac00}'..='\u{d7a3}')
+}
+
+/// Names of East Asian fonts for systems that lack them, as `name_key` writes them.
+pub(super) fn east_asian_name(key: &str) -> bool {
+    const LATIN_NAMES: [&str; 20] = [
+        "simsun",
+        "nsimsun",
+        "simhei",
+        "dengxian",
+        "dengxian light",
+        "kaiti",
+        "kaiti_gb2312",
+        "fangsong",
+        "fangsong_gb2312",
+        "microsoft yahei",
+        "microsoft jhenghei",
+        "pmingliu",
+        "mingliu",
+        "ms mincho",
+        "ms gothic",
+        "yu gothic",
+        "yu mincho",
+        "malgun gothic",
+        "batang",
+        "gulim",
+    ];
+    LATIN_NAMES.contains(&key) || key.chars().any(|c| cjk(c) || hangul(c))
 }
 
 impl OfficeFonts {
@@ -62,6 +102,14 @@ impl OfficeFonts {
         Self {
             app,
             declared: fonts,
+        }
+    }
+
+    pub(super) fn emoji(&self) -> EmojiColors {
+        match self.app {
+            OfficeApp::Word => EmojiColors::Flat,
+            OfficeApp::Excel => EmojiColors::None,
+            OfficeApp::PowerPoint => EmojiColors::Shaded,
         }
     }
 
@@ -85,12 +133,16 @@ impl OfficeFonts {
         self.app == OfficeApp::Excel
     }
 
+    /// Whether letters have the widths of a printer, not those of the grid of their font.
+    pub(super) fn measures_on_printer(&self) -> bool {
+        self.app == OfficeApp::Excel
+    }
+
     /// Whether the program finds an installed font by its name. Without a character set in the file
     /// Excel asks Windows for the western one, and Windows then passes over a font of East Asian
     /// pages that does not declare the western page.
     pub(super) fn finds(&self, key: &str, pages: u32) -> bool {
         const WESTERN: u32 = 1;
-        const EAST_ASIAN: u32 = 0x3e_0000;
         let charset = self.declared.get(key).and_then(|font| font.charset);
         self.app != OfficeApp::Excel
             || charset.unwrap_or(0) != 0
@@ -100,8 +152,21 @@ impl OfficeFonts {
 
     /// The family that stands in for a missing one. `key` is the name as `name_key` writes it.
     pub(super) fn stand_in(&self, key: &str) -> &'static str {
+        self.chosen(key, self.declared.get(key).copied())
+    }
+
+    /// The same for the headings of a sheet, for which Excel does not say that the font has serifs or a
+    /// fixed width.
+    pub(super) fn heading_stand_in(&self, key: &str) -> &'static str {
+        let entry = self.declared.get(key).map(|&font| DeclaredFont {
+            kind: font.kind.map(|_| FontKind::Sans),
+            ..font
+        });
+        self.chosen(key, entry)
+    }
+
+    fn chosen(&self, key: &str, entry: Option<DeclaredFont>) -> &'static str {
         use FontKind::{Fixed, Serif};
-        let entry = self.declared.get(key).copied();
         let DeclaredFont { charset, kind } = entry.unwrap_or_default();
         if self.app == OfficeApp::Excel {
             return match (key, charset, kind) {
@@ -182,9 +247,11 @@ impl OfficeFonts {
     }
 
     /// The kind of an installed font, which decides who helps out for a missing character.
-    fn kind(&self, names: &BTreeSet<String>, panose: [u8; 10]) -> FontKind {
-        let [letters, serif, _, proportion, ..] = panose;
-        if letters == 2 && proportion == 9 {
+    fn kind(&self, names: &BTreeSet<String>, info: &FaceInfo) -> FontKind {
+        let [letters, serif, _, proportion, ..] = info.panose;
+        // Word sees a font of one width only in those of East Asia, not in Consolas.
+        let seen = self.app != OfficeApp::Word || info.pages & EAST_ASIAN != 0;
+        if letters == 2 && proportion == 9 && seen {
             return FontKind::Fixed;
         }
         if self.app == OfficeApp::Word {
@@ -218,10 +285,10 @@ impl OfficeFonts {
         &self,
         script: [u8; 4],
         names: &BTreeSet<String>,
-        panose: [u8; 10],
+        info: &FaceInfo,
     ) -> &'static [&'static str] {
         let word = self.app == OfficeApp::Word;
-        let kind = self.kind(names, panose);
+        let kind = self.kind(names, info);
         match &script {
             b"Hani" | b"Hira" | b"Kana" | b"Bopo" => {
                 let chinese = [
@@ -231,6 +298,7 @@ impl OfficeFonts {
                     "kaiti_gb2312",
                     "malgun gothic",
                     "microsoft jhenghei",
+                    "ms gothic",
                 ];
                 if !word {
                     &["Noto Sans SC", "Microsoft YaHei", "SimSun"]
@@ -244,11 +312,16 @@ impl OfficeFonts {
             b"Thai" if self.app == OfficeApp::Excel => &["Tahoma", "Leelawadee UI"],
             b"Thai" => &["Leelawadee UI", "Tahoma"],
             b"Deva" => &["Nirmala UI"],
+            b"Java" => &["Javanese Text", "Leelawadee UI"],
+            b"Zsye" => &["Segoe UI Emoji", "Segoe UI Symbol"],
+            b"Zsym" => &["Segoe UI Symbol"],
+            b"Zmth" => &["Cambria Math", "Segoe UI Symbol"],
             b"Arab" | b"Hebr" => match kind {
                 FontKind::Serif => &["Times New Roman"],
                 FontKind::Fixed => &["Courier New"],
                 FontKind::Sans | FontKind::Other => &["Arial"],
             },
+            b"Cyrl" if kind == FontKind::Fixed => &["Calibri", "Courier New"],
             b"Grek" | b"Cyrl" => match kind {
                 FontKind::Serif => &["Cambria", "Times New Roman"],
                 FontKind::Fixed => &["Courier New"],

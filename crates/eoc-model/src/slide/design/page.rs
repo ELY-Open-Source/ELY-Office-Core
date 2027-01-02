@@ -207,7 +207,9 @@ impl Model {
                 .box_design
                 .as_mut()
                 .ok_or(ModelError::InvalidLocation)?;
-            Arc::make_mut(props).inherit_frame = frame.is_some();
+            let props = Arc::make_mut(props);
+            props.inherit_frame = frame.is_some();
+            props.frameless &= frame.is_none();
         }
         *self = next;
         Ok(())
@@ -255,6 +257,7 @@ impl Model {
             }
             let frame = self.slide_design().frame(&page, slot);
             revised.inherit_frame = frame.is_some();
+            revised.frameless &= frame.is_none();
             if revised != *design || frame.is_some() {
                 changes.push((layer.id, revised, frame));
             }
@@ -278,6 +281,7 @@ impl Model {
         if let Some(current) = self.box_design(id)? {
             clean.placeholder = current.placeholder;
             clean.inherit_frame = current.inherit_frame;
+            clean.frameless = current.frameless;
             clean.edit_prompt = current.edit_prompt;
             clean.soft_breaks.clone_from(&current.soft_breaks);
             for (&index, paragraph) in &current.paragraphs {

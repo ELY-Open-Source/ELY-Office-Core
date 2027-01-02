@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod breaks;
+mod device;
 mod face;
 mod fonts;
 mod ink;
@@ -13,18 +14,21 @@ pub use printer::{PrinterFace, PrinterMetrics};
 pub use rows::PixelMetrics;
 pub mod search;
 mod shape;
+mod synthesis;
 
-pub use breaks::hard as is_hard_break;
+pub use breaks::{PASSED_BREAK, hard as is_hard_break};
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{
-    ChartWord, DeclaredFont, Discovery, FontEnvironment, FontId, FontKind, Fonts, OfficeApp,
-    OfficeFonts, UnlistedFonts,
+    ChartWord, DeclaredFont, Discovery, EmojiColors, FontEnvironment, FontId, FontKind, Fonts,
+    OfficeApp, OfficeFonts, UnlistedFonts,
 };
+pub use itemize::is_leftward_letter;
 pub use layout::{
     Baseline, Caps, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Glyphs, InlineBox,
     Justification, LayoutError, LineBox, LineEnding, LineMetrics, Paragraph, Ruby, RubyBox, Shift,
     StyledRange, TabAlignment, TabLeader, TabStop, TextLayout, TextStyle,
 };
+pub use synthesis::{Ink, Synthesis, is_picture};
 
 use std::cmp::Ordering;
 use std::iter;

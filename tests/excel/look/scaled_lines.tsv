@@ -1,0 +1,505 @@
+scale	font	size	column width	lines
+100	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+100	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+100	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+100	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+100	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+100	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+100	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+100	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+100	Calibri	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+100	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+100	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+100	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning; 1,234.50|and 67.8% follow.
+100	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+100	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+100	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+100	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+100	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+100	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+100	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+100	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+100	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+100	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+100	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+100	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+100	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+100	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+100	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+100	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+100	Arial	11	50	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+100	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+100	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+100	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+100	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+100	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+100	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+100	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+100	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+100	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+100	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+100	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep until|the next morning; 1,234.50 and 67.8%|follow.
+100	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+100	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+100	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+100	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+100	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+100	Times New Roman	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+100	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+100	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+100	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+100	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+100	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+100	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+100	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+100	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+100	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+100	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+110	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+110	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+110	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+110	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+110	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+110	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+110	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+110	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+110	Calibri	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+110	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+110	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+110	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+110	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+110	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50 and|67.8% follow.
+110	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+110	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+110	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+110	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+110	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+110	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+110	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+110	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+110	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+110	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+110	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+110	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+110	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50|and 67.8% follow.
+110	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+110	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+110	Arial	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+110	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+110	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+110	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+110	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+110	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+110	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+110	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+110	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+110	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+110	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+110	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+110	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+110	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+110	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+110	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+110	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+110	Times New Roman	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+110	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+110	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+110	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+110	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+110	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+110	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+110	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+110	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+110	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+110	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+130	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+130	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+130	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+130	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+130	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+130	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+130	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+130	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+130	Calibri	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+130	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+130	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+130	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+130	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+130	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+130	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+130	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+130	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+130	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+130	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+130	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+130	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+130	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+130	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+130	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+130	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+130	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50|and 67.8% follow.
+130	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+130	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+130	Arial	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning; 1,234.50|and 67.8% follow.
+130	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+130	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+130	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+130	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+130	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+130	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+130	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+130	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+130	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+130	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+130	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep until|the next morning; 1,234.50 and 67.8%|follow.
+130	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+130	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+130	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+130	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+130	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+130	Times New Roman	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+130	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+130	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+130	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+130	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+130	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+130	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+130	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+130	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+130	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+130	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+90	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+90	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+90	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+90	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+90	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+90	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+90	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it|runs back home to|sleep until the next|morning; 1,234.50|and 67.8% follow.
+90	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+90	Calibri	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+90	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+90	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+90	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning; 1,234.50|and 67.8% follow.
+90	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home|to sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+90	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50 and|67.8% follow.
+90	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+90	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+90	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+90	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+90	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+90	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+90	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+90	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+90	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+90	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+90	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+90	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+90	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+90	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+90	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+90	Arial	11	50	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+90	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+90	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+90	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+90	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+90	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+90	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+90	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+90	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+90	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+90	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+90	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+90	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+90	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+90	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+90	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+90	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+90	Times New Roman	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+90	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+90	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+90	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+90	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+90	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+90	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+90	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+90	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+90	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+90	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+75	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+75	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+75	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+75	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+75	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+75	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+75	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+75	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+75	Calibri	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+75	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+75	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+75	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+75	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+75	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50 and|67.8% follow.
+75	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+75	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+75	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+75	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+75	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+75	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+75	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+75	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+75	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+75	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+75	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+75	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+75	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50|and 67.8% follow.
+75	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+75	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+75	Arial	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+75	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+75	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+75	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+75	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+75	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+75	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+75	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+75	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+75	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+75	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+75	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+75	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+75	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+75	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+75	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+75	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+75	Times New Roman	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+75	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+75	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+75	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+75	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+75	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+75	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+75	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+75	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+75	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+75	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+63	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50 and|67.8% follow.
+63	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+63	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+63	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+63	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+63	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+63	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+63	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+63	Calibri	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+63	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to|sleep until the next morning; 1,234.50|and 67.8% follow.
+63	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+63	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+63	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+63	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50 and|67.8% follow.
+63	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+63	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+63	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+63	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+63	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+63	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+63	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+63	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+63	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+63	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+63	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+63	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+63	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50|and 67.8% follow.
+63	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+63	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+63	Arial	11	50	The quick brown fox jumps over the lazy dog, and then it|runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+63	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+63	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+63	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+63	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+63	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+63	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+63	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+63	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+63	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+63	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+63	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+63	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+63	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+63	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+63	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+63	Times New Roman	11	26	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+63	Times New Roman	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+63	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+63	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+63	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+63	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+63	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+63	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+63	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+63	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+63	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+63	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Calibri	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Calibri	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50 and|67.8% follow.
+50	Calibri	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+50	Calibri	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+50	Calibri	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+50	Calibri	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+50	Calibri	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Calibri	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+50	Calibri	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Calibri	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+50	Calibri	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+50	Calibri	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+50	Calibri	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+50	Calibri	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Calibri	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+50	Calibri	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Calibri	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+50	Calibri	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Calibri	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Calibri	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+50	Calibri	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+50	Calibri	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+50	Calibri	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+50	Calibri	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Arial	10	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Arial	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+50	Arial	10	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+50	Arial	10	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the|next morning; 1,234.50 and|67.8% follow.
+50	Arial	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+50	Arial	10	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Arial	10	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+50	Arial	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Arial	11	14	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Arial	11	17	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Arial	11	21	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next morning;|1,234.50 and 67.8%|follow.
+50	Arial	11	26	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+50	Arial	11	33	The quick brown fox jumps over the|lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Arial	11	41	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+50	Arial	11	50	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+50	Arial	11	62	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Arial	16	14	The quick|brown fox|jumps|over the|lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and|67.8%|follow.
+50	Arial	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to|sleep until|the next|morning;|1,234.50|and 67.8%|follow.
+50	Arial	16	21	The quick|brown fox|jumps over the|lazy dog, and|then it runs|back home to|sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Arial	16	26	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Arial	16	33	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+50	Arial	16	41	The quick brown fox jumps|over the lazy dog, and then it|runs back home to sleep until|the next morning; 1,234.50 and|67.8% follow.
+50	Arial	16	50	The quick brown fox jumps over the|lazy dog, and then it runs back home|to sleep until the next morning;|1,234.50 and 67.8% follow.
+50	Arial	16	62	The quick brown fox jumps over the lazy dog,|and then it runs back home to sleep until the|next morning; 1,234.50 and 67.8% follow.
+50	Times New Roman	10	14	The quick brown|fox jumps over the|lazy dog, and then|it runs back home|to sleep until the|next morning;|1,234.50 and|67.8% follow.
+50	Times New Roman	10	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50 and|67.8% follow.
+50	Times New Roman	10	21	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+50	Times New Roman	10	26	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+50	Times New Roman	10	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8%|follow.
+50	Times New Roman	10	41	The quick brown fox jumps over the lazy dog, and then|it runs back home to sleep until the next morning;|1,234.50 and 67.8% follow.
+50	Times New Roman	10	50	The quick brown fox jumps over the lazy dog, and then it runs back|home to sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Times New Roman	10	62	The quick brown fox jumps over the lazy dog, and then it runs back home to sleep|until the next morning; 1,234.50 and 67.8% follow.
+50	Times New Roman	11	14	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Times New Roman	11	17	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+50	Times New Roman	11	21	The quick brown fox|jumps over the lazy dog,|and then it runs back|home to sleep until the|next morning; 1,234.50|and 67.8% follow.
+50	Times New Roman	11	26	The quick brown fox jumps over|the lazy dog, and then it runs|back home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+50	Times New Roman	11	33	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+50	Times New Roman	11	41	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.
+50	Times New Roman	11	50	The quick brown fox jumps over the lazy dog, and then it runs|back home to sleep until the next morning; 1,234.50 and|67.8% follow.
+50	Times New Roman	11	62	The quick brown fox jumps over the lazy dog, and then it runs back home to|sleep until the next morning; 1,234.50 and 67.8% follow.
+50	Times New Roman	16	14	The quick|brown fox|jumps over|the lazy|dog, and|then it runs|back home|to sleep|until the|next|morning;|1,234.50|and 67.8%|follow.
+50	Times New Roman	16	17	The quick|brown fox|jumps over|the lazy dog,|and then it|runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Times New Roman	16	21	The quick brown|fox jumps over|the lazy dog, and|then it runs back|home to sleep|until the next|morning;|1,234.50 and|67.8% follow.
+50	Times New Roman	16	26	The quick brown fox|jumps over the lazy|dog, and then it runs|back home to sleep|until the next|morning; 1,234.50|and 67.8% follow.
+50	Times New Roman	16	33	The quick brown fox jumps|over the lazy dog, and then|it runs back home to sleep|until the next morning;|1,234.50 and 67.8% follow.
+50	Times New Roman	16	41	The quick brown fox jumps over|the lazy dog, and then it runs back|home to sleep until the next|morning; 1,234.50 and 67.8%|follow.
+50	Times New Roman	16	50	The quick brown fox jumps over the lazy|dog, and then it runs back home to sleep|until the next morning; 1,234.50 and|67.8% follow.
+50	Times New Roman	16	62	The quick brown fox jumps over the lazy dog, and|then it runs back home to sleep until the next|morning; 1,234.50 and 67.8% follow.

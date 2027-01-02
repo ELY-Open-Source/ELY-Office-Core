@@ -3,7 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use eoc_model::{
     AnimationBuild, AnimationEffect, AnimationStart, BoxDesign, CellRange, CellValue, Chart,
-    ChartKind, Crop, Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Model,
+    ChartKind, Crop, Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Fill, Glow, Model,
     MorphMode, Object, ObjectId, PageDesign, Picture, Segment, Series, Shadow, Shape,
     SlideAnimation, SlideId, SlideLayer, SlideObjectSettings, SlidePaint, SlideRect, SlideSize,
     SlideTransition, Snapshot, Stroke, Table, TransitionEffect, VectorPath,
@@ -451,6 +451,7 @@ fn crop_flip_opacity_outline_and_shadow_are_interpolated() {
             offset_emu: [0, 20 * PX],
             blur_emu: 0,
             rgba: GREEN,
+            ..Shadow::default()
         }),
         ..Default::default()
     };
@@ -750,6 +751,7 @@ fn backgrounds_blend_and_text_shadows_cross_fade_as_finished_objects() {
             offset_emu: [0, 20 * PX],
             blur_emu: 0,
             rgba: GREEN,
+            ..Shadow::default()
         }),
         ..Default::default()
     };
@@ -1072,4 +1074,44 @@ fn a_partly_built_chart_keeps_its_visible_steps_in_a_morph() {
 fn resting(model: &Model, id: ObjectId) -> SlideRect {
     let geometry = model.slide_geometry(id).unwrap();
     geometry.visible_bounds.unwrap_or(geometry.bounds)
+}
+
+#[test]
+fn objects_with_a_glow_cross_fade_as_finished_objects() {
+    let (mut model, pages) = deck();
+    let glow = Glow {
+        radius_emu: 6 * PX as u64,
+        rgba: GREEN,
+    };
+    let ids = [10, 40].map(|x| {
+        let slide = pages[usize::from(x > 10)];
+        let id = solid(
+            &mut model,
+            slide,
+            [x, 10, 20, 20],
+            Shape::Rectangle,
+            "",
+            RED,
+        );
+        let mut style = model.drawing_style(id).unwrap().unwrap().clone();
+        style.effects.glow = Some(glow);
+        model.set_drawing_style(id, style).unwrap();
+        id
+    });
+    let snapshot = snap(model);
+    let mut fonts = fonts();
+    let morph = plan(&snapshot, &mut fonts, pages, MorphMode::Object);
+    for object in ids {
+        assert!(morph.issues().contains(&Issue {
+            object,
+            other: None,
+            reason: Reason::Effect
+        }));
+    }
+    let ends = pages.map(|slide| page(&snapshot, &mut fonts, slide));
+    for (t, x, end) in [(0., 8, &ends[0]), (1., 38, &ends[1])] {
+        let frame = sample(&morph, &mut fonts, t);
+        near(&frame, end, 1);
+        assert!(at(&frame, x, 20)[1] > 200);
+    }
 }

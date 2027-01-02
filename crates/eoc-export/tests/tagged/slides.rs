@@ -124,6 +124,7 @@ fn slides_expose_titles_lists_tables_figures_and_links_below_their_own_section()
             ..PdfProperties::default()
         },
         language: None,
+        ..PdfOptions::default()
     };
     let result = output.pdf_with(&options, &mut || false).unwrap();
     assert!(!result.report.missing_title && !result.report.missing_language);

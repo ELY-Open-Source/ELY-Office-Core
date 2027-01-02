@@ -509,9 +509,19 @@ fn word_table_cells_keep_opposite_visibility_at_the_same_row() -> Result<()> {
                 _ => panic!("{format:?}"),
             };
             assert_eq!(target.text(copy.model())?, column.to_string());
+            // The rest is what a new document states for all its text.
+            let model = copy.model();
+            let family = (model.default_fonts()).and_then(|fonts| fonts.family('0', None));
             assert_eq!(
                 copy.model().layout_formats(target)?,
-                [span(0..1, column == 0)]
+                [TextFormat {
+                    bytes: 0..1,
+                    format: Format {
+                        hidden: Some(column == 0),
+                        font_family: family.map(str::to_owned),
+                        ..copy.model().default_format().clone()
+                    },
+                }]
             );
         }
         assert_eq!(
@@ -524,7 +534,7 @@ fn word_table_cells_keep_opposite_visibility_at_the_same_row() -> Result<()> {
 
 #[test]
 fn odf_condition_and_shared_automatic_styles_survive_a_local_clear() -> Result<()> {
-    let shared = r#"<s:style s:name="T" s:family="text"><s:text-properties t:display="condition" t:condition="none" s:text-underline-style="solid"/></s:style>"#;
+    let shared = r#"<s:style s:name="T" s:family="text"><s:text-properties t:display="condition" t:condition="none" s:text-blinking="true"/></s:style>"#;
     let other = r#"<text:p><text:span text:style-name='T'>&#66;</text:span></text:p>"#;
     let styles = format!(
         r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:t="{TEXT}">{shared}</office:automatic-styles>"#
@@ -550,7 +560,7 @@ fn odf_condition_and_shared_automatic_styles_survive_a_local_clear() -> Result<(
         let (saved, reopened) = Package::open(&file.encode(&cleared)?)?;
         let text = part(&saved, CONTENT)?;
         assert!(text.contains(shared) && text.contains(other));
-        assert_eq!(text.matches(r#"s:text-underline-style="solid""#).count(), 2);
+        assert_eq!(text.matches(r#"s:text-blinking="true""#).count(), 2);
         assert_eq!(text.matches(r#"t:condition="none""#).count(), 1);
         let after = reopened.snapshot()?;
         let &[a, b] = after.model().order() else {
@@ -643,19 +653,19 @@ fn editing_a_native_named_style_preserves_the_sheet_defaults_and_unrelated_attri
             })
             .ok_or(Error::InvalidPackage)?
             .name;
-        let defaults = "<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>";
+        let defaults = r#"<w:vanish/><w:sz w:val="24"/>"#;
         let sheet = part(&seed, path)?;
         let modified = if word {
-            let mut xml = sheet.replace(
-                r#"<w:vanish w:val="1"/>"#,
-                r#"<w:vanish xmlns:x="urn:x" w:val="0" x:k='1'/>"#,
-            );
-            xml.insert_str(xml.find('>').ok_or(Error::InvalidXml)? + 1, defaults);
-            xml
+            sheet
+                .replace(
+                    r#"<w:vanish w:val="1"/>"#,
+                    r#"<w:vanish xmlns:x="urn:x" w:val="0" x:k='1'/>"#,
+                )
+                .replace(r#"<w:sz w:val="24"/>"#, defaults)
         } else {
             sheet.replace(
                 r#"text:display="none""#,
-                r#"text:display="condition" text:condition="none" style:text-underline-style="solid""#,
+                r#"text:display="condition" text:condition="none" style:text-blinking="true""#,
             )
         };
         let (source, editor) = Package::open(&replace_part(&bytes, path, &modified)?)?;
@@ -683,7 +693,7 @@ fn editing_a_native_named_style_preserves_the_sheet_defaults_and_unrelated_attri
         if word {
             assert!(written.contains(defaults) && written.contains("x:k='1'"));
         } else {
-            assert!(written.contains(r#"style:text-underline-style="solid""#));
+            assert!(written.contains(r#"style:text-blinking="true""#));
             assert!(written.contains(r#"text:display="true""#));
             assert!(!written.contains("text:condition="));
         }

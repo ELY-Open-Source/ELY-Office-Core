@@ -1,8 +1,8 @@
 use std::num::NonZeroU32;
 
 use eoc_model::{
-    Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ParagraphFlow,
-    Section,
+    Alignment, CharacterSpacingControl, EMU_PER_PT, GridKind, ListSuffix, Model, ObjectId,
+    ParagraphFlow, ParagraphFormat, Section,
 };
 use eoc_text::{Feature, Justification, Paragraph, StyledRange, TextStyle};
 
@@ -13,14 +13,22 @@ use crate::ListLabel;
 
 /// The size every character grid is measured from, also for text of unrelated styles.
 pub(super) fn normal_size(model: &Model) -> Result<Option<NonZeroU32>> {
-    let Some(style) = model.style_by_key("Normal") else {
+    let named = model
+        .normal_style()
+        .or_else(|| model.style_by_key("Normal"));
+    let Some(style) = named else {
         return Ok(None);
     };
     Ok(model.resolve_style(style)?.font_size_hundredths_pt)
 }
 
 pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
-    if !model.has_word_settings() || !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
+    if !model.has_word_settings() {
+        return;
+    }
+    // Word orders every run by the direction that it states, and by none but that.
+    style.rtl.get_or_insert(false);
+    if !matches!(model.word_settings().mode(), 11 | 12 | 14 | 15) {
         return;
     }
     let settings = model.word_settings();
@@ -36,14 +44,13 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
     if enabled {
         return;
     }
-    // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled.
+    // MS-DOCX §2.3.3 gates optional typography. Required script shaping stays enabled. Word 16.0.20625
+    // kerns without the switch as well, in every mode.
     for f in &mut style.features {
-        if extensions && f.tag == *b"kern"
-            || matches!(
-                &f.tag,
-                b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
-            )
-            || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
+        if matches!(
+            &f.tag,
+            b"dlig" | b"hlig" | b"lnum" | b"onum" | b"tnum" | b"pnum"
+        ) || f.tag.starts_with(b"ss") && f.tag[2..].iter().all(u8::is_ascii_digit)
         {
             f.value = 0;
         }
@@ -58,6 +65,17 @@ pub(super) fn word_features(model: &Model, style: &mut TextStyle) {
 }
 
 impl Pager<'_> {
+    /// The properties of a paragraph, with its indents measured on the grid of its section.
+    pub(super) fn resolved_paragraph(
+        &self,
+        id: ObjectId,
+    ) -> Result<(ParagraphFormat, ParagraphFlow)> {
+        let (format, mut flow) = self.model.resolved_paragraph(id)?;
+        self.model
+            .measure_indents(id, self.section.grid.as_ref(), &mut flow)?;
+        Ok((format, flow))
+    }
+
     /// A mark or blank line takes the ascii font of the document when its style names none.
     pub(super) fn mark_fonts(&self, style: &TextStyle) -> TextStyle {
         let mut style = style.clone();
@@ -155,6 +173,12 @@ impl Pager<'_> {
         }
     }
 
+    /// In Word only the paragraph itself says that it runs from right to left, never its letters.
+    pub(super) fn direction(&self, flow: &ParagraphFlow) -> Option<bool> {
+        let word = self.model.has_word_settings();
+        flow.bidi.or_else(|| word.then_some(false))
+    }
+
     pub(super) fn paragraph(
         &self,
         content: &Content,
@@ -169,9 +193,14 @@ impl Pager<'_> {
         let mut p = Paragraph::new(width, self.options.default_style.size_emu);
         p.printer = self.options.printer.clone();
         p.word_metrics = word;
-        p.rtl = flow.bidi;
+        p.rtl = self.direction(flow);
         p.kinsoku = flow.kinsoku.unwrap_or(true);
-        p.hanging = flow.overflow_punct.unwrap_or(word)
+        // Measured in Word: in mode 15 a mark hangs over the edge of justified and distributed lines only.
+        let hangs = !word
+            || settings.mode() != 15
+            || matches!(align, Alignment::Justify | Alignment::Distribute);
+        p.hanging = hangs
+            && flow.overflow_punct.unwrap_or(word)
             && !(content.char_pitch.is_some() && settings.enabled("doNotWrapTextWithPunct"));
         p.top_line_punct = flow.top_line_punct.unwrap_or(false);
         p.auto_space_latin = flow.auto_space_de.unwrap_or(word);
@@ -185,6 +214,10 @@ impl Pager<'_> {
             Some(CharacterSpacingControl::CompressPunctuationAndJapaneseKana)
         );
         p.squeeze_spaces = word && settings.mode() == 15;
+        p.close_pairs = self.close_pairs;
+        if let Some(label) = label.filter(|label| word && !label.text.is_empty()) {
+            p.label_bytes = label.text.len() + usize::from(label.suffix != ListSuffix::Nothing);
+        }
         p.justify = match align {
             Alignment::Distribute => Justification::Distribute,
             Alignment::Justify => Justification::Justify,
@@ -209,13 +242,13 @@ impl Pager<'_> {
                 .numbering
                 .as_ref()
                 .and_then(|list| list.levels[usize::from(list.level)].tab);
-            let hanging = label.first_line < 0
+            let hanging = flow.first_line.unwrap_or(label.first_line) < 0
                 && !settings.enabled("noTabHangInd")
                 && !self
                     .model
                     .word_settings()
                     .enabled("doNotUseIndentAsNumberingTabStop");
-            number_tab = explicit.or_else(|| hanging.then_some(label.indent));
+            number_tab = explicit.or_else(|| hanging.then(|| flow.start.unwrap_or(label.indent)));
         }
         p.tab_stops = eoc_render::paragraph_tabs(flow, number_tab);
         Ok(p)

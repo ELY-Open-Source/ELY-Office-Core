@@ -1,8 +1,10 @@
 //! ODF 1.2 Part 1 and ODF 1.3/1.4 Part 3 §§6.1–6.3 and 7.3–7.8.
 pub(super) mod contents;
 mod database;
-mod field;
+pub(super) mod field;
+mod place;
 mod read;
+pub(super) mod styles;
 #[cfg(test)]
 mod tests;
 mod write;

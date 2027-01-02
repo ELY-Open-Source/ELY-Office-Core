@@ -1,6 +1,6 @@
 """Which font Office uses for one that is not installed.
 
-font_cases.py write <folder> [0|1|2|3|4|5]   writes cases.json, fonts.docx, fonts.xlsx, fonts.pptx and jobs.json
+font_cases.py write <folder> [0|1|2|3|4|5|6|7]   writes cases.json, fonts.docx, fonts.xlsx, fonts.pptx and jobs.json
 font_cases.py read <folder>    reads the exported PDFs and writes answers.tsv
 font_cases.py freeze <file> <folder>...  writes the answers of several folders for the tests
 Between the two run font_export.ps1 through the Office lock.
@@ -41,8 +41,33 @@ CONTRARY = [(name, "roman") for name in "Aptos|Aptos Narrow|Aptos Display|Aptos 
     (name, "swiss") for name in "Liberation Serif|Courier|华文中宋|STSong|游明朝|굴림".split("|")]
 
 
+# Families that lack styles here, some that have them all, and missing ones, each in four styles.
+STYLED = """SimSun|SimHei|KaiTi|FangSong|DengXian|DengXian Light|Microsoft YaHei|STXihei|MS Gothic|Malgun Gothic|Noto Sans SC|Segoe UI Symbol|Cambria Math|Tahoma|
+Calibri|Calibri Light|Segoe UI Light|Segoe UI Semibold|Garamond|Gabriola|Impact|Lucida Sans Unicode|Aptos|Aptos Display|Eoc Missing""".replace("\n", "").split("|")
+
+
+# Fonts whose bold Office makes itself, in long lines and many sizes, to measure the width of its letters.
+WIDENED = "SimSun|SimHei|KaiTi|DengXian Light|Calibri Light|Segoe UI Symbol|Lucida Sans Unicode|Impact".split("|")
+SIZES = (8, 9, 10.5, 12, 14, 16, 18, 22, 26, 36)
+
+
+def widened():
+    found = []
+    for name in WIDENED:
+        for size in SIZES:
+            texts = ["n" * int(340 / size / 0.62), ("Hamburgefonstiv" * 9)[:int(340 / size / 0.62)]]
+            if name in WIDENED[:4]:
+                texts.append(("\u4e2d\u6587\u5b57" * 20)[:int(340 / size)])
+            found += [dict(name=name, size=size, texts=texts) | (dict(bold=True) if bold else {}) for bold in (0, 1)]
+    return found
+
+
 def chinese(variant):
     """Each name once, because a Word file has one description per name. Office writes all three variants."""
+    if variant == 7:
+        return widened()
+    if variant == 6:
+        return [dict(name=name) | (dict(bold=True) if b else {}) | (dict(italic=True) if i else {}) for name in STYLED for b, i in ((0, 0), (1, 0), (0, 1), (1, 1))]
     if variant == 5:
         return [dict(name=name, charset=0, family=family) for name, family in CONTRARY]
     found = []
@@ -88,7 +113,7 @@ def rels(*targets):
 
 def rows(found):
     """Every text of every case with the mark that finds it again in the PDF."""
-    return [(f"#{i:03}.{j:02}#", case, text) for i, case in enumerate(found) for j, text in enumerate(TEXTS.values())]
+    return [(f"#{i:03}.{j:02}#", case, text) for i, case in enumerate(found) for j, text in enumerate(case.get("texts", TEXTS.values()))]
 
 
 def word(path, found):
@@ -103,17 +128,27 @@ def word(path, found):
     body = ""
     for mark, c, text in rows(found):
         n = quoteattr(c["name"])
+        style = "<w:b/><w:bCs/>" * ("bold" in c) + "<w:i/><w:iCs/>" * ("italic" in c)
+        style += f'<w:sz w:val="{round(c["size"] * 2)}"/>' if "size" in c else ""
         rtl = "<w:rtl/>" if re.search("[\u0590-\u06ff]", text) else ""
+        # The PDF of Word shows the true end of a text only by what follows it.
+        end = '<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>@</w:t></w:r>' if "texts" in c else ""
         cs = "<w:cs/>" if re.search("[\u0900-\u0e7f]", text) else ""
         body += ('<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>'
-                 f'<w:t>{mark}</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii={n} w:hAnsi={n} w:eastAsia={n} w:cs={n}/>{cs}{rtl}</w:rPr><w:t>{escape(text)}</w:t></w:r></w:p>')
+                 f'<w:t>{mark}</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii={n} w:hAnsi={n} w:eastAsia={n} w:cs={n}/>{style}{cs}{rtl}</w:rPr><w:t>{escape(text)}</w:t></w:r>{end}</w:p>')
+    word_body(path, body, fonts)
+
+
+def word_body(path, body, fonts="", switches=""):
+    """A Word file of 10 points with this body, font table and further compatibility switches."""
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     pack(path, {
         "[Content_Types].xml": types(**{"word/document.xml": "wordprocessingml.document.main", "word/fontTable.xml": "wordprocessingml.fontTable",
                                         "word/settings.xml": "wordprocessingml.settings", "word/styles.xml": "wordprocessingml.styles"}),
         "_rels/.rels": rels(("officeDocument", "word/document.xml")),
         "word/_rels/document.xml.rels": rels(("fontTable", "fontTable.xml"), ("settings", "settings.xml"), ("styles", "styles.xml")),
         "word/fontTable.xml": f"<w:fonts {w}>{fonts}</w:fonts>",
-        "word/settings.xml": f'<w:settings {w}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>',
+        "word/settings.xml": f'<w:settings {w}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>{switches}</w:compat></w:settings>',
         "word/styles.xml": f'<w:styles {w}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/><w:lang w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>',
         "word/document.xml": f'<w:document {w}><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>',
     })
@@ -126,7 +161,8 @@ def excel(path, found):
         inner = f'<name val={quoteattr(c["name"])}/>'
         inner += f'<family val="{FAMILIES[c["family"]]}"/>' if "family" in c else ""
         inner += f'<charset val="{c["charset"]}"/>' if "charset" in c else ""
-        fonts += f'<font><sz val="10"/>{inner}</font>'
+        style = "<b/>" * ("bold" in c) + "<i/>" * ("italic" in c)
+        fonts += f'<font>{style}<sz val="{c.get("size", 10)}"/>{inner}</font>'
     xfs = "".join(f'<xf numFmtId="0" fontId="{i}" fillId="0" borderId="0" xfId="0" applyFont="1"/>' for i in range(len(found) + 1))
     data = ""
     for r, (mark, c, text) in enumerate(rows(found), 1):
@@ -139,7 +175,7 @@ def excel(path, found):
         "xl/_rels/workbook.xml.rels": rels(("worksheet", "worksheets/sheet1.xml"), ("styles", "styles.xml")),
         "xl/workbook.xml": f'<workbook {s} xmlns:r="{DOC}"><sheets><sheet name="Fonts" sheetId="1" r:id="rId1"/></sheets></workbook>',
         "xl/styles.xml": f'<styleSheet {s}><fonts count="{len(found) + 1}">{fonts}</fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="{len(found) + 1}">{xfs}</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
-        "xl/worksheets/sheet1.xml": f'<worksheet {s}><cols><col min="1" max="1" width="14" customWidth="1"/><col min="2" max="2" width="50" customWidth="1"/></cols><sheetData>{data}</sheetData></worksheet>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {s}><cols><col min="1" max="1" width="14" customWidth="1"/><col min="2" max="2" width="70" customWidth="1"/></cols><sheetData>{data}</sheetData></worksheet>',
     })
 
 
@@ -153,18 +189,21 @@ def powerpoint(path, found):
     group = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
     marked = rows(found)
     slides = []
-    for i in range(0, len(marked), len(TEXTS)):
+    for case in found:
         body = ""
-        for mark, c, text in marked[i:i + len(TEXTS)]:
+        for mark, c, text in marked:
+            if c is not case:
+                continue
             extra = f' panose="{c["panose"]}"' if "panose" in c else ""
             if "family" in c:
                 extra += f' pitchFamily="{FAMILIES[c["family"]] * 16 + (1 if c.get("pitch") == "fixed" else 2)}"'
             if "charset" in c:
                 value = c["charset"]
                 extra += f' charset="{value - 256 if value > 127 else value}"'
+            style = ' b="1"' * ("bold" in c) + ' i="1"' * ("italic" in c)
             tags = "".join(f'<a:{t} typeface={quoteattr(c["name"])}{extra}/>' for t in ("latin", "ea", "cs"))
             body += ('<a:p><a:r><a:rPr lang="en-US" altLang="zh-CN" sz="1400"><a:latin typeface="Arial"/></a:rPr>'
-                     f'<a:t>{mark}</a:t></a:r><a:r><a:rPr lang="en-US" altLang="zh-CN" sz="1400">{tags}</a:rPr><a:t>{escape(text)}</a:t></a:r></a:p>')
+                     f'<a:t>{mark}</a:t></a:r><a:r><a:rPr lang="en-US" altLang="zh-CN" sz="{round(c.get("size", 14) * 100)}"{style}>{tags}</a:rPr><a:t>{escape(text)}</a:t></a:r></a:p>')
         slides.append(f'<p:sld {ns}><p:cSld><p:spTree>{group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
                       '<p:spPr><a:xfrm><a:off x="360000" y="360000"/><a:ext cx="8400000" cy="6000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
                       f'<p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>{body}</p:txBody></p:sp></p:spTree></p:cSld></p:sld>')

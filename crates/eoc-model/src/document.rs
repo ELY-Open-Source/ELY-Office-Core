@@ -9,7 +9,7 @@ mod save;
 pub(crate) mod text;
 mod typing;
 pub use batch::BatchEdit;
-pub use text::{Affinity, EditTarget, TextAnchor};
+pub use text::{Affinity, EditTarget, TextAnchor, clusters};
 use typing::Input;
 pub use typing::Typing;
 #[cfg(test)]
@@ -123,12 +123,37 @@ impl Snapshot {
         self.preview(Input::Separate, apply)
     }
 
+    /// The content for a new file. What the original file can only keep does not limit its changes,
+    /// and the caller names what the new file leaves out.
+    pub fn for_new_file(&self) -> Result<Self, ModelError> {
+        self.model().check_complete()?;
+        let mut model = self.model().fork();
+        model.release();
+        let mut output = self.clone();
+        output.content.model = Arc::new(model);
+        output.content.id = ContentId {
+            document: DocumentId(allocate(&NEXT_ID)?),
+            generation: 0,
+        };
+        output.content.typing = None;
+        output.content.held = books::Held::default();
+        Ok(output)
+    }
+
     /// Preview what `Document::edit_generated` would publish.
     pub fn preview_generated(
         &self,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<Self, ModelError> {
         self.preview(Input::Generated, apply)
+    }
+
+    /// The same content in the form that another format can hold.
+    pub fn project(
+        &self,
+        apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
+    ) -> Result<Self, ModelError> {
+        self.preview(Input::Projection, apply)
     }
 
     fn preview(
@@ -155,14 +180,8 @@ impl Snapshot {
             model: Arc::new(model),
             held: books::Held::default(),
         };
-        let mut output = Document::prepare_edit(
-            self,
-            0,
-            content,
-            changes,
-            ChangeKind::Edit,
-            input.generated(),
-        )?;
+        let mut output =
+            Document::prepare_edit(self, 0, content, changes, ChangeKind::Edit, &input)?;
         output.version.document = document;
         Ok(output)
     }
@@ -203,6 +222,21 @@ pub struct Document {
 
 // Keep the fork private so a callback cannot take its IDs into another document.
 pub struct Transaction<'a>(pub(crate) &'a mut Model, &'a mut text::Edits);
+
+impl Transaction<'_> {
+    /// Carries out one step, or takes all of it back when it fails.
+    pub(crate) fn attempt<T>(
+        &mut self,
+        step: impl FnOnce(&mut Transaction<'_>) -> Result<T, ModelError>,
+    ) -> Result<T, ModelError> {
+        let (model, edits) = (self.0.fork(), self.1.clone());
+        let result = step(self);
+        if result.is_err() {
+            (*self.0, *self.1) = (model, edits);
+        }
+        result
+    }
+}
 
 impl Model {
     /// Changes a state that belongs to no document.
@@ -246,6 +280,15 @@ impl Transaction<'_> {
         if let Some(entry) = self.0.objects.get_mut(&id) {
             entry.runs = crate::runs::Runs::added();
         }
+    }
+
+    /// See [`Model::replace_revisions`].
+    pub fn replace_revisions(
+        &mut self,
+        id: ObjectId,
+        revisions: Vec<crate::Revision>,
+    ) -> Result<(), ModelError> {
+        self.0.replace_revisions(id, revisions)
     }
 
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
@@ -830,14 +873,8 @@ impl Document {
                 held: base.content.held.next(),
             }
         };
-        let mut next = Self::prepare_edit(
-            &base,
-            revision,
-            content,
-            changes,
-            ChangeKind::Edit,
-            input.generated(),
-        )?;
+        let mut next =
+            Self::prepare_edit(&base, revision, content, changes, ChangeKind::Edit, &input)?;
         let held = &base.content.held;
         let growth = held.grow(
             base.model(),
@@ -909,7 +946,8 @@ impl Document {
                 .held
                 .travel(base.model(), &target.model, &changes);
             // Each step passed its own check, so the history may cross updates of generated text.
-            let next = Self::prepare_edit(&base, revision, target, changes, kind, true)?;
+            let next =
+                Self::prepare_edit(&base, revision, target, changes, kind, &Input::Generated)?;
             let published = crate::tasks::commit(|| {
                 let mut state = self.checked(expected)?;
                 if state.saved_revision != saved_revision {
@@ -942,18 +980,14 @@ impl Document {
         content: Content,
         mut changes: ChangeSet,
         kind: ChangeKind,
-        generated: bool,
+        input: &Input,
     ) -> Result<Snapshot, ModelError> {
         let (from, to) = if kind == ChangeKind::Undo {
             (content.model.as_ref(), base.model())
         } else {
             (base.model(), content.model.as_ref())
         };
-        let checked = if generated {
-            from.check_generated(to, &changes)
-        } else {
-            from.check_changes(to, &changes)
-        };
+        let checked = input.check(from, to, &changes);
         checked.inspect_err(|error| {
             eprintln!(
                 "stage=edit_check kind={kind:?} revision={} code={error:?}",

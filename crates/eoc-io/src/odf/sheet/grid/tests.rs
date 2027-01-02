@@ -95,6 +95,45 @@ fn sparse_geometry_and_cell_formats_survive_native_packages() -> Result<()> {
 }
 
 #[test]
+fn fitted_rows_stay_fitted_and_every_row_style_has_a_height() -> Result<()> {
+    let (package, document) = load(
+        r#"<s:style s:name="fit" s:family="table-row"><s:table-row-properties s:row-height="25pt" s:use-optimal-row-height="true"/></s:style>
+        <s:style s:name="fix" s:family="table-row"><s:table-row-properties s:row-height="40pt" s:use-optimal-row-height="false"/></s:style>
+        <s:style s:name="old" s:family="table-row"><s:table-row-properties s:row-height="30pt"/></s:style>"#,
+        "",
+        r#"<t:table-column/><t:table-row t:style-name="fit" t:number-rows-repeated="4"><t:table-cell/></t:table-row>
+        <t:table-row t:style-name="fix"><t:table-cell/></t:table-row><t:table-row t:style-name="old"><t:table-cell/></t:table-row>"#,
+    )?;
+    let before = document.snapshot()?;
+    let id = before.model().order()[0];
+    let rows = &first(&before)?.grid().unwrap().rows;
+    assert!(rows.fitted().eq(std::iter::once(0..4)));
+    let edited = document.edit(before.version(), |tx| {
+        edit::configure(tx, id, |grid| {
+            grid.rows.refit(1..2)?;
+            grid.rows.set_size(2..3, Some(317_500))?;
+            grid.rows.set_size(4..5, None)?;
+            grid.rows.set_fitted(5..6)?;
+            grid.rows.set_size(8..9, Some(190_500))?;
+            grid.rows.set_fitted(8..9)
+        })
+    })?;
+    let rows = &first(&edited)?.grid().unwrap().rows;
+    assert_eq!((rows.size(1), rows.size(4)), (None, None));
+    let (saved, document) = Package::open(&package.encode(&edited)?)?;
+    let after = document.snapshot()?;
+    assert_eq!(first(&after)?, first(&edited)?);
+    let rows = &first(&after)?.grid().unwrap().rows;
+    assert_eq!(rows.fitted().collect::<Vec<_>>(), [0..1, 3..4, 5..6, 8..9]);
+    let tree = crate::xml::parse(saved.parts.text(CONTENT)?)?;
+    let mut rows = tree
+        .descendants()
+        .filter(|n| n.has_tag_name((STYLE, "table-row-properties")));
+    assert!(rows.all(|n| n.attribute((STYLE, "row-height")).is_some()));
+    Ok(())
+}
+
+#[test]
 fn protected_cells_follow_column_defaults_and_keep_private_styles() -> Result<()> {
     let (package, document) = load(
         r#"<s:style s:name="c1" s:family="table-cell"><s:table-cell-properties s:cell-protect="none" f:wrap-option="wrap" k:id1="9"/></s:style>

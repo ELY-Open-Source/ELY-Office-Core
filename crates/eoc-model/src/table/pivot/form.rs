@@ -1,4 +1,4 @@
-use super::{PivotLayout, valid_label};
+use super::{PivotAxis, PivotFunction, PivotLayout, valid_label};
 
 /// How a row field shares rows and columns with the field below it, ECMA-376 Part 1 §18.10.1.69.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -42,6 +42,10 @@ pub struct PivotReport {
     pub subtotal: Option<[String; 2]>,
     /// The heading of a grand total column for the value with this caption.
     pub totals: Vec<(String, String)>,
+    /// The words for chosen subtotals. A function that is not here has its English one.
+    pub functions: Vec<(PivotFunction, String)>,
+    /// What follows the item in the chosen subtotals of stacked values, by the place of the value.
+    pub stacked: Vec<(PivotFunction, u32, String)>,
 }
 
 impl PivotReport {
@@ -55,10 +59,15 @@ impl PivotReport {
             &self.all,
             &self.several,
         ];
-        !layout.rows.is_empty()
+        let stacked = layout
+            .stack()
+            .is_some_and(|stack| stack.axis == PivotAxis::Rows);
+        (!layout.rows.is_empty() || stacked)
             && !layout.values.is_empty()
             && texts.into_iter().flatten().all(|s| valid_label(s))
             && self.totals.iter().all(|(_, text)| valid_label(text))
+            && self.functions.iter().all(|(_, text)| valid_label(text))
+            && self.stacked.iter().all(|(.., text)| valid_label(text))
             && !self
                 .subtotal
                 .iter()

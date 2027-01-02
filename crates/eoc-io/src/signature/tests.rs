@@ -161,7 +161,7 @@ fn multiple_signatures_shared_certificate_and_relocated_origin_round_trip() -> R
 
 #[test]
 fn word_protection_unrelated_parts_and_nested_signed_package_survive() -> Result<()> {
-    let mut base = opc::blank(Doc, Transitional)?;
+    let mut base = opc::unstyled(Transitional)?;
     let settings = "word/settings.xml";
     let ns = Transitional.word();
     base.add(
@@ -291,7 +291,7 @@ fn detect_dangling_metadata_without_loading_content_or_signatures() -> Result<()
 
 #[test]
 fn reject_unowned_signature_edges_payloads_and_active_packages() -> Result<()> {
-    let base = signed_opc(opc::blank(Doc, Transitional)?, "aux")?;
+    let base = signed_opc(opc::unstyled(Transitional)?, "aux")?;
     for (path, before, after) in [
         (ROOT, r#"Id="o""#, r#"Id="o" TargetMode="External""#),
         ("aux/_rels/origin.sigs.rels", "./s2.xml", "./s1.xml"),

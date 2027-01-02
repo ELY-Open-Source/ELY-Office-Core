@@ -18,15 +18,14 @@ fn verify_rectangles(file: &File<'_>, index: usize, page: &OutputPage) {
             continue;
         };
         let mut values = coords.split_ascii_whitespace();
-        let [x, bottom, width, height] = std::array::from_fn(|_| {
+        let found: [i64; 4] = std::array::from_fn(|_| {
             (values.next().unwrap().parse::<f64>().unwrap() * EMU_PER_PT as f64).round() as i64
         });
         assert!(values.next().is_none());
         let rect = expected.next().unwrap();
-        assert_eq!(
-            (x, page.height - bottom - height, width, height, color),
-            (rect.x, rect.y, rect.width, rect.height, rect.color)
-        );
+        let place = [rect.x, rect.y, rect.width, rect.height];
+        let place = places::rectangle(place, [page.width, page.height]);
+        assert_eq!((found, color), (place, rect.color));
     }
     assert!(expected.next().is_none());
 }
@@ -148,6 +147,7 @@ fn hidden_link_and_deleted_text_follow_the_view_in_glyphs_actual_text_and_naviga
         let page = &output.preview()[0];
         assert!(page.lines.iter().all(|l| l.text.as_ref() == expected));
         let bytes = verify(&output, &PageSelection::default(), &[expected]);
+        let bytes = super::plain::plain(&bytes);
         let source = std::str::from_utf8(&bytes[15..]).unwrap();
         assert!(source.contains("/ActualText <FEFF"));
         for token in [

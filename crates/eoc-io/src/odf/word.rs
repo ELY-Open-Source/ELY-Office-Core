@@ -9,7 +9,20 @@ mod sections;
 mod styles;
 pub(in crate::odf) mod table;
 mod unread;
+pub(crate) use equations::separate as separate_formulas;
+pub(crate) use flow::{hold as hold_flow, levels::hold as hold_levels};
+pub(crate) use pictures::place::{Held, write as write_held};
 pub(crate) use properties::valid_language;
+pub(crate) use references::field::holds as holds_field;
+pub(crate) use references::styles::{NoteStyles, write as write_note_styles};
+pub(crate) use sections::columns::{Columns, write as write_columns};
+pub(crate) use sections::headers::{
+    holds as holds_running_field, write_styles as write_running_styles,
+};
+pub(crate) use styles::fonts::{
+    DocumentFonts, ScriptFonts, read as read_document_fonts, write as write_fonts,
+};
+pub(crate) use table::stories::{assemble as assemble_tables, token as table_token};
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -68,23 +81,38 @@ fn is_index(node: Node<'_, '_>) -> bool {
 }
 
 fn blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
-    body.descendants().skip(1).filter(move |n| {
-        n.is_element()
-            && n.ancestors().skip(1).take_while(|a| *a != body).all(|a| {
-                is_index(a)
-                    || a.tag_name().namespace() == Some(TEXT)
-                        && matches!(
-                            a.tag_name().name(),
-                            "section"
-                                | "list"
-                                | "list-item"
-                                | "list-header"
-                                | "numbered-paragraph"
-                                | "index-body"
-                                | "index-title"
-                        )
-            })
+    held_by(body, holds_blocks)
+}
+
+/// The blocks of the body and of all table cells in it.
+fn deep_blocks<'a, 'i>(body: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    held_by(body, |a| {
+        holds_blocks(a) || a.tag_name().namespace() == Some(TABLE)
     })
+}
+
+fn held_by<'a, 'i>(
+    body: Node<'a, 'i>,
+    holds: impl Fn(Node<'a, 'i>) -> bool,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    body.descendants().skip(1).filter(move |n| {
+        n.is_element() && n.ancestors().skip(1).take_while(|a| *a != body).all(&holds)
+    })
+}
+
+fn holds_blocks(a: Node<'_, '_>) -> bool {
+    is_index(a)
+        || a.tag_name().namespace() == Some(TEXT)
+            && matches!(
+                a.tag_name().name(),
+                "section"
+                    | "list"
+                    | "list-item"
+                    | "list-header"
+                    | "numbered-paragraph"
+                    | "index-body"
+                    | "index-title"
+            )
 }
 
 pub(super) fn is_paragraph(node: Node<'_, '_>) -> bool {
@@ -154,9 +182,17 @@ pub(super) fn read(
     let mut loaded = Vec::new();
     let mut fonts = Vec::new();
     let mut cells = Vec::new();
-    for p in blocks(body) {
+    let mut frames = vec![table::stories::Frame::body(body)];
+    while let Some(frame) = frames.last_mut() {
+        let Some(p) = frame.next(model) else {
+            if let Some(done) = frames.pop() {
+                done.close(model)?;
+            }
+            continue;
+        };
+        let inner = frame.is_cell();
         if p.has_tag_name((TABLE, "table")) {
-            if range.contains(&index) {
+            if inner || range.contains(&index) {
                 let mut budget = *remaining;
                 match table::read_with_fonts(p, styles, Some(&direct.fonts), &mut budget) {
                     Ok((grid, found)) => {
@@ -175,17 +211,32 @@ pub(super) fn read(
                         }
                     }
                     Err(Error::Unsupported) => {
-                        model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
-                        unread::table(model, &part, p)?;
+                        match table::stories::open(p, styles, model, remaining) {
+                            Ok((id, cells)) => {
+                                let kind = DiagnosticKind::UnsupportedObject;
+                                model.report(kind, location(p, Some(id)))?;
+                                if protected(p)? || table::protected(p)? {
+                                    let kind = DiagnosticKind::ProtectedRegion;
+                                    model.report(kind, location(p, Some(id)))?;
+                                }
+                                frames.extend(cells);
+                            }
+                            Err(Error::Unsupported) => {
+                                let kind = DiagnosticKind::UnsupportedObject;
+                                model.report(kind, location(p, None))?;
+                                unread::table(model, &part, p)?;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     Err(error) => return Err(error),
                 }
             }
-            index += 1;
+            index += usize::from(!inner);
             continue;
         }
         if !is_paragraph(p) {
-            if range.contains(&index.saturating_sub(1)) {
+            if inner || range.contains(&index.saturating_sub(1)) {
                 if unsupported(p) {
                     model.report(DiagnosticKind::UnsupportedObject, location(p, None))?;
                 }
@@ -193,8 +244,8 @@ pub(super) fn read(
             }
             continue;
         }
-        index += 1;
-        if !range.contains(&(index - 1)) {
+        index += usize::from(!inner);
+        if !inner && !range.contains(&(index - 1)) {
             continue;
         }
         let blocked = runs::intersects(&restricted, p);

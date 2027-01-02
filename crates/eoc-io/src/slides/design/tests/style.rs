@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{ColorStop, DrawingStyle, Stroke};
+use eoc_model::{ColorStop, DrawingStyle, Effects, Glow, InnerShadow, Reflection, Shadow, Stroke};
 
 const STYLE: &str = r#"<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>"#;
 // Colors of PowerPoint 16.0.20625 for accent 1 of the Office theme and this style.
@@ -373,5 +373,337 @@ fn preset_patterns_are_read_with_their_colors_and_unknown_ones_are_reported() ->
     assert_eq!(unread, [Some(*third)]);
     let saved = Parts::read(&package.encode(&start)?)?;
     assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    Ok(())
+}
+
+#[test]
+fn a_text_box_keeps_the_outline_that_its_file_defines() -> Result<()> {
+    let point = |x: &str, y: &str| format!(r#"<a:pt x="{x}" y="{y}"/>"#);
+    let custom = |operator: &str| {
+        format!(
+            r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst><a:gdLst><a:gd name="x1" fmla="{operator} w adj 100000"/></a:gdLst><a:ahLst/><a:cxnLst><a:cxn ang="0"><a:pos x="x1" y="t"/></a:cxn></a:cxnLst><a:rect l="x1" t="t" r="r" b="b"/><a:pathLst><a:path><a:moveTo>{}</a:moveTo><a:lnTo>{}</a:lnTo><a:arcTo wR="wd2" hR="hd2" stAng="0" swAng="cd4"/><a:close/></a:path><a:path w="2" h="2" fill="none" stroke="0"><a:moveTo>{}</a:moveTo><a:lnTo>{}</a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            point("x1", "t"),
+            point("r", "vc"),
+            point("0", "0"),
+            point("2", "1"),
+        )
+    };
+    let plain = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let shapes = shape(2, "", STYLE, "").replace(plain, &custom("*/"))
+        + &shape(3, "", STYLE, "").replace(plain, &custom("log"));
+    let parts = deck(&shapes)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let [first, second] = model.order() else {
+        panic!()
+    };
+    let form = model.effective_box(*first)?.style.form.unwrap();
+    let layout = form.layout([1_270_000, 635_000]).unwrap();
+    assert_eq!(layout.text, [317_500, 0, 1_270_000, 635_000]);
+    assert_eq!(layout.sites, [[317_500, 0]]);
+    let [body, line] = layout.parts.as_slice() else {
+        panic!()
+    };
+    assert!(body.stroked && !line.stroked && line.shade == eoc_model::FormShade::None);
+    use eoc_model::Segment::{Close, Cubic, Line, Move};
+    let [Move(a), Line(b), Cubic(.., c), Close] = body.path.segments[..] else {
+        panic!("{:?}", body.path)
+    };
+    assert_eq!(
+        [a, b, c],
+        [[317_500, 0], [1_270_000, 317_500], [635_000, 635_000]]
+    );
+    assert_eq!(
+        line.path.segments,
+        [Move([0, 0]), Line([1_270_000, 317_500])]
+    );
+    // An outline with a formula that is not known is reported, and the box keeps its frame.
+    assert_eq!(model.effective_box(*second)?.style.form, None);
+    let unread: Vec<_> = model
+        .diagnostics()
+        .map(|d| (d.kind, d.location.object()))
+        .collect();
+    assert_eq!(unread, [(DiagnosticKind::UnsupportedObject, Some(*second))]);
+    let saved = Parts::read(&package.encode(&start)?)?;
+    assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    Ok(())
+}
+
+#[test]
+fn an_outline_can_be_given_taken_and_is_named_when_its_preset_is_not_drawn() -> Result<()> {
+    let plain = r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#;
+    let own = r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 25000"/></a:avLst><a:gdLst><a:gd name="x1" fmla="*/ w adj 100000"/></a:gdLst><a:ahLst/><a:cxnLst/><a:rect l="x1" t="t" r="r" b="b"/><a:pathLst><a:path w="0" h="9" fill="darkenLess" stroke="0"><a:moveTo><a:pt x="x1" y="0"/></a:moveTo><a:cubicBezTo><a:pt x="1" y="2"/><a:pt x="3" y="4"/><a:pt x="5" y="6"/></a:cubicBezTo><a:quadBezTo><a:pt x="7" y="8"/><a:pt x="r" y="9"/></a:quadBezTo><a:arcTo wR="wd2" hR="4" stAng="cd4" swAng="-5400000"/><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    let preset = |name: &str, adjust: &str| {
+        plain
+            .replace("\"rect\"", &format!("\"{name}\""))
+            .replace("<a:avLst/>", &format!("<a:avLst>{adjust}</a:avLst>"))
+    };
+    let moon = preset("moon", r#"<a:gd name="adj" fmla="val 9"/>"#);
+    let round = preset("roundRect", r#"<a:gd name="adj" fmla="val 9"/>"#);
+    let parts = deck(
+        &(shape(2, "", STYLE, "").replace(plain, own)
+            + &shape(3, "", STYLE, "")
+            + &shape(4, "", STYLE, "").replace(plain, &moon)
+            + &shape(5, "", STYLE, "").replace(plain, &preset("unknownShape", ""))
+            + &shape(6, "", STYLE, "").replace(plain, &round)),
+    )?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let [first, second, third, arrow, round_box] = model.order()[..] else {
+        panic!()
+    };
+    let issues: Vec<_> = model
+        .diagnostics()
+        .map(|d| (d.impact, d.location.object()))
+        .collect();
+    let named = |id| (eoc_model::Impact::PaintIncomplete, Some(id));
+    assert_eq!(issues, [named(third), named(arrow)]);
+    assert!(model.effective_box(third)?.style.form.is_some());
+    assert!(model.effective_box(arrow)?.style.form.is_none());
+    assert!(model.effective_box(round_box)?.style.form.is_some());
+    let form = model.effective_box(first)?.style.form;
+    assert!(form.is_some());
+    let next = doc.edit(start.version(), |tx| {
+        for (id, form) in [(first, None), (second, form.clone())] {
+            let mut style = model.drawing_style(id)?.cloned().unwrap_or_default();
+            style.form = form;
+            tx.set_drawing_style(id, style)?;
+        }
+        Ok(())
+    })?;
+    let saved = package.encode(&next)?;
+    assert!(Parts::read(&saved)?.text(SLIDE)?.contains(&round));
+    let again = Package::open(&saved)?.1.snapshot()?;
+    let model = again.model();
+    assert_eq!(model.effective_box(model.order()[0])?.style.form, None);
+    assert_eq!(model.effective_box(model.order()[1])?.style.form, form);
+    Ok(())
+}
+
+#[test]
+fn gradients_from_the_inside_keep_their_form_focus_and_area() -> Result<()> {
+    use eoc_model::CenterForm::{self, *};
+    let ends = [(0, ACCENT), (100_000, RED)];
+    let path = |kind: &str, focus: &str, rest: &str| {
+        let path = format!(r#"<a:path path="{kind}"><a:fillToRect {focus}/></a:path>{rest}"#);
+        gradient(&ends, &path)
+    };
+    let middle = r#"l="50000" t="50000" r="50000" b="50000""#;
+    let corner = r#"r="100000" b="100000""#;
+    let double = r#"<a:tileRect l="-100000" t="-100000"/>"#;
+    let oval = |text: String| text.replace(r#"prst="rect""#, r#"prst="ellipse""#);
+    let tall = |text: String| text.replace(r#"prst="rect""#, r#"prst="triangle""#);
+    let wide = r#"l="20000" t="30000" r="50000" b="40000""#;
+    let shapes = [
+        shape(2, &path("circle", middle, "<a:tileRect/>"), "", ""),
+        shape(3, &path("rect", corner, double), "", ""),
+        shape(4, &path("shape", middle, ""), "", ""),
+        oval(shape(5, &path("shape", middle, ""), "", "")),
+        // Not measured: an outline of its own, and circles around a wide first color.
+        tall(shape(6, &path("shape", middle, ""), "", "")),
+        shape(7, &path("circle", wide, ""), "", ""),
+    ];
+    let parts = deck(&shapes.concat())?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let stops = [(0, FILL), (100_000, HALF_RED)];
+    let center = |form: CenterForm, focus: [u32; 4], area: [i32; 4]| {
+        let stops = stops
+            .map(|(offset, rgba)| ColorStop { offset, rgba })
+            .into();
+        Some(Fill::Center {
+            form,
+            focus,
+            area,
+            stops,
+        })
+    };
+    let wanted = [
+        center(Circle, [50_000; 4], [0; 4]),
+        center(
+            Rectangle,
+            [0, 0, 100_000, 100_000],
+            [-100_000, -100_000, 0, 0],
+        ),
+        center(Rectangle, [50_000; 4], [0; 4]),
+        center(Ellipse, [50_000; 4], [0; 4]),
+        None,
+        None,
+    ];
+    for (&id, wanted) in model.order().iter().zip(&wanted) {
+        assert_eq!(&model.effective_box(id)?.style.fill, wanted);
+    }
+    let unread: Vec<_> = model.diagnostics().map(|d| d.location.object()).collect();
+    assert_eq!(unread, [Some(model.order()[4]), Some(model.order()[5])]);
+    let saved = Parts::read(&package.encode(&start)?)?;
+    assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    // The first shape takes over the fill of the second.
+    let (first, second) = (model.order()[0], model.order()[1]);
+    let mut style = model.drawing_style(first)?.cloned().unwrap();
+    style.fill = wanted[1].clone();
+    let next = doc.edit(start.version(), |tx| tx.set_drawing_style(first, style))?;
+    let again = Package::open(&package.encode(&next)?)?.1.snapshot()?;
+    let model = again.model();
+    assert_eq!(model.effective_box(model.order()[0])?.style.fill, wanted[1]);
+    assert_eq!(next.model().effective_box(second)?.style.fill, wanted[1]);
+    Ok(())
+}
+
+#[test]
+fn shadows_come_from_the_shape_then_from_the_theme_and_survive_saving() -> Result<()> {
+    let cast = r#"<a:outerShdw blurRad="50800" dist="38100" dir="5400000" sx="102000" sy="-50000" kx="-1200000" algn="tl" rotWithShape="0"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw>"#;
+    let own = format!("<a:effectLst>{cast}</a:effectLst>");
+    let strong = STYLE.replace(r#"effectRef idx="0""#, r#"effectRef idx="3""#);
+    let blur = r#"<a:effectLst><a:blur rad="63500"/></a:effectLst>"#;
+    let mut parts = deck(
+        &[
+            shape(20, &own, &strong, ""),
+            shape(21, "", &strong, ""),
+            shape(22, "<a:effectLst/>", &strong, ""),
+            shape(23, blur, &strong, ""),
+        ]
+        .concat(),
+    )?;
+    let theme = parts.text(THEME)?;
+    let (start, end) = (
+        theme.find("<a:effectStyleLst>").unwrap(),
+        theme.find("</a:effectStyleLst>").unwrap(),
+    );
+    let none = "<a:effectStyle><a:effectLst/></a:effectStyle>";
+    let third = r#"<a:effectStyle><a:effectLst><a:outerShdw blurRad="57150" dist="19050" dir="5400000" algn="ctr" rotWithShape="0"><a:schemeClr val="phClr"><a:alpha val="60000"/></a:schemeClr></a:outerShdw></a:effectLst></a:effectStyle>"#;
+    let listed = format!("<a:effectStyleLst>{none}{none}{third}");
+    let theme = format!("{}{listed}{}", &theme[..start], &theme[end..]);
+    parts.set(THEME, theme)?;
+
+    let stated = Shadow {
+        offset_emu: [0, 38_100],
+        blur_emu: 50_800,
+        rgba: [255, 0, 0, 102],
+        scale: [102_000, -50_000],
+        skew: [-1_200_000, 0],
+        anchor: [0, 0],
+        turns: false,
+    };
+    let themed = Shadow {
+        offset_emu: [0, 19_050],
+        blur_emu: 57_150,
+        rgba: [FILL[0], FILL[1], FILL[2], 153],
+        anchor: [1, 1],
+        turns: false,
+        ..Shadow::default()
+    };
+    let (package, document) = Package::open(&parts.encode()?)?;
+    let state = document.snapshot()?;
+    let shadows = |state: &eoc_model::Snapshot| -> Result<Vec<Option<Shadow>>> {
+        let model = state.model();
+        let styles = model.order().iter().map(|&id| {
+            let style = model.drawing_style(id)?;
+            Ok(style.and_then(|style| style.shadow))
+        });
+        styles.collect()
+    };
+    assert_eq!(shadows(&state)?, [Some(stated), Some(themed), None, None]);
+    // Only the blur is not drawn.
+    let unread = |state: &eoc_model::Snapshot| state.model().diagnostics().count();
+    assert_eq!(unread(&state), 1);
+
+    let ids = state.model().order().to_vec();
+    let moved = Shadow {
+        offset_emu: [25_400, -25_400],
+        ..stated
+    };
+    let edited = document.edit(state.version(), |tx| {
+        for (id, shadow) in [
+            (ids[0], Some(moved)),
+            (ids[1], None),
+            (ids[2], Some(themed)),
+        ] {
+            let mut style = tx.model().drawing_style(id)?.cloned().unwrap_or_default();
+            style.shadow = shadow;
+            tx.set_drawing_style(id, style)?;
+        }
+        Ok(())
+    })?;
+    let (_, again) = Package::open(&package.encode(&edited)?)?;
+    let again = again.snapshot()?;
+    assert_eq!(shadows(&again)?, [Some(moved), None, Some(themed), None]);
+    Ok(())
+}
+
+#[test]
+fn glow_soft_edge_inner_shadow_and_reflection_are_read_and_survive_changes() -> Result<()> {
+    let list = r#"<a:effectLst><a:glow rad="127000"><a:srgbClr val="0000FF"><a:alpha val="40000"/></a:srgbClr></a:glow><a:innerShdw blurRad="63500" dist="50800" dir="5400000"><a:srgbClr val="000000"/></a:innerShdw><a:reflection blurRad="6350" stA="50000" endA="300" endPos="55500" dist="12700" dir="5400000" sy="-100000" algn="bl" rotWithShape="0"/><a:softEdge rad="31750"/></a:effectLst>"#;
+    let tilted =
+        r#"<a:effectLst><a:reflection stA="50000" kx="600000" rotWithShape="0"/></a:effectLst>"#;
+    let parts = deck(&[shape(20, list, "", ""), shape(21, tilted, "", "")].concat())?;
+    let all = Effects {
+        soft_edge_emu: 31_750,
+        glow: Some(Glow {
+            radius_emu: 127_000,
+            rgba: [0, 0, 255, 102],
+        }),
+        inner_shadow: Some(InnerShadow {
+            offset_emu: [0, 50_800],
+            blur_emu: 63_500,
+            rgba: [0, 0, 0, 255],
+        }),
+        reflection: Some(Reflection {
+            distance_emu: 12_700,
+            blur_emu: 6_350,
+            places: [0, 55_500],
+            strengths: [50_000, 300],
+        }),
+    };
+    let (package, document) = Package::open(&parts.encode()?)?;
+    let state = document.snapshot()?;
+    let ids = state.model().order().to_vec();
+    let effects = |state: &eoc_model::Snapshot, id| -> Result<Effects> {
+        let style = state.model().drawing_style(id)?;
+        Ok(style.map_or(Effects::default(), |style| style.effects))
+    };
+    assert_eq!(effects(&state, ids[0])?, all);
+    // A slanted reflection is named instead of drawn upright.
+    assert_eq!(effects(&state, ids[1])?, Effects::default());
+    assert_eq!(state.model().diagnostics().count(), 1);
+
+    let less = Effects {
+        glow: None,
+        soft_edge_emu: 12_700,
+        ..all
+    };
+    let shadow = Shadow {
+        offset_emu: [12_700, 0],
+        rgba: [1, 2, 3, 255],
+        ..Shadow::default()
+    };
+    let edited = document.edit(state.version(), |tx| {
+        let mut style = tx
+            .model()
+            .drawing_style(ids[0])?
+            .cloned()
+            .unwrap_or_default();
+        (style.effects, style.shadow) = (less, Some(shadow));
+        tx.set_drawing_style(ids[0], style)
+    })?;
+    let (package, document) = Package::open(&package.encode(&edited)?)?;
+    let state = document.snapshot()?;
+    let ids = state.model().order().to_vec();
+    assert_eq!(effects(&state, ids[0])?, less);
+    let style = state.model().drawing_style(ids[0])?;
+    assert_eq!(style.and_then(|style| style.shadow), Some(shadow));
+    assert_eq!(state.model().diagnostics().count(), 1);
+
+    let edited = document.edit(state.version(), |tx| {
+        tx.set_drawing_style(ids[0], DrawingStyle::default())
+    })?;
+    let (_, document) = Package::open(&package.encode(&edited)?)?;
+    let state = document.snapshot()?;
+    assert_eq!(
+        effects(&state, state.model().order()[0])?,
+        Effects::default()
+    );
     Ok(())
 }

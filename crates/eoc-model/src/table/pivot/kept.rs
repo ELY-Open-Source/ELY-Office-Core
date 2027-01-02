@@ -10,6 +10,8 @@ pub struct KeptPivot {
     pub source: CellRange,
     /// The table or defined name that the file names instead of `source`.
     pub source_name: Option<String>,
+    /// Whether the worksheet of the source is gone. `source` then names that of the report.
+    pub lost: bool,
     /// The cache part in the file, which names the source.
     pub part: Arc<str>,
     /// The records the report was made from. None when they could not be read.

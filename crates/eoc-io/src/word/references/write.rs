@@ -9,6 +9,24 @@ fn previous(model: &Model, id: ObjectId) -> Result<&[TextReference]> {
     }
 }
 
+/// Whether tracked text was typed at the end of a bookmark. It is placed first and marked then.
+fn behind_bookmark(
+    (before, old): (&Model, ObjectId),
+    (after, new): (&Model, ObjectId),
+) -> Result<bool> {
+    if !before.revisions(old)?.is_empty() {
+        return Ok(false);
+    }
+    let marks = &before.paragraph_properties(old)?.references;
+    let (from, to) = (model_text(before, old)?, model_text(after, new)?);
+    let moved = &after.paragraph_properties(new)?.references;
+    let change = crate::beside::find(from, to, marks, moved).filter(|change| !change.front);
+    Ok(change.is_some_and(|change| {
+        let mut ends = marks.iter().filter(|mark| mark.bytes.end == change.at);
+        ends.any(|mark| matches!(mark.kind, ReferenceKind::Bookmark(_)))
+    }))
+}
+
 fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSet<String>)> {
     let mut changed = BTreeSet::new();
     let mut targets = BTreeSet::new();
@@ -37,6 +55,17 @@ fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSe
                 ) && l.kind == r.kind
             })
             && (!before.revisions(id)?.is_empty() || !after.revisions(id)?.is_empty())
+            && !behind_bookmark((before, id), (after, id))?
+        {
+            continue;
+        }
+        // The text of decided changes is written with them.
+        let kinds =
+            |refs: &[TextReference]| refs.iter().map(|r| r.kind.clone()).collect::<Vec<_>>();
+        if !old.is_empty()
+            && kinds(old) == kinds(new)
+            && !before.revisions(id)?.is_empty()
+            && !after.decided_revisions(id)?.is_empty()
         {
             continue;
         }
@@ -161,8 +190,8 @@ fn local(
     w: &str,
     parsed: &Paragraph<'_, '_>,
     text: &str,
-    old: &[TextReference],
-    new: &[TextReference],
+    sources: &[Range<usize>],
+    (old, new): (&[TextReference], &[TextReference]),
     edits: &mut Edits,
 ) -> Result<bool> {
     let mut edges = BTreeMap::from([(0, 0), (parsed.text.len(), text.len())]);
@@ -207,11 +236,16 @@ fn local(
             let Some(value) = fields::splice(current, span, &range, inserted) else {
                 continue;
             };
-            if s.node.ancestors().skip(1).take_while(|n| *n != p).any(|n| {
-                n.tag_name().namespace() != Some(w)
-                    || !matches!(n.tag_name().name(), "r" | "fldSimple" | "hyperlink")
-            }) {
-                return Ok(false);
+            for n in s.node.ancestors().skip(1).take_while(|n| *n != p) {
+                let passes = n.tag_name().namespace() == Some(w)
+                    && match n.tag_name().name() {
+                        "r" | "fldSimple" | "hyperlink" | "sdt" => true,
+                        "sdtContent" => crate::word::controls::editable(n, p, w)?,
+                        _ => false,
+                    };
+                if !passes {
+                    return Ok(false);
+                }
             }
             changes.push((s, value));
         }
@@ -222,7 +256,7 @@ fn local(
     for (s, value) in changes {
         crate::word::runs::replace(s.node, w, &parsed.text[s.bytes.clone()], &value, edits)?;
     }
-    fields::patch(p, w, old, new, edits)?;
+    fields::patch(p, w, sources, (old, new), edits)?;
     let mut links = p
         .descendants()
         .filter(|n| n.has_tag_name((w, "hyperlink")) && xml::selected(*n));
@@ -264,8 +298,8 @@ fn paragraphs<'a, 'i>(
 fn verify(
     out: &Parts,
     ids: &BTreeMap<usize, ObjectId>,
-    before: &Model,
-    model: &Model,
+    (before, model): (&Model, &Model),
+    late: &BTreeSet<ObjectId>,
 ) -> Result<()> {
     let book = Opc::open(out)?;
     let doc = xml::parse(book.xml(book.main)?)?;
@@ -280,13 +314,15 @@ fn verify(
         let member = |role| matches!(role, Some(Role::Middle | Role::Last));
         if actual.text != model_text(model, id)?
             || member(role) != member(wanted.get(&id).copied())
-            || refs != model.paragraph_properties(id)?.references
+            || refs.references != model.paragraph_properties(id)?.references
         {
             return Err(Error::Unrepresentable);
         }
-        if previous(before, id)?
-            .iter()
-            .any(|r| matches!(r.kind, ReferenceKind::Field(_)))
+        // Formats that are still to be written cannot be there yet.
+        if !late.contains(&id)
+            && previous(before, id)?
+                .iter()
+                .any(|r| matches!(r.kind, ReferenceKind::Field(_)))
         {
             merge::verify(&actual.segments, book.class.word(), model, id)?;
         }
@@ -298,6 +334,7 @@ pub(in crate::word) fn write(
     book: &Opc<'_>,
     before: &Model,
     after: &Model,
+    late: &BTreeSet<ObjectId>,
     out: &mut Parts,
 ) -> Result<()> {
     let (mut changed, targets) = changed(before, after)?;
@@ -359,7 +396,7 @@ pub(in crate::word) fn write(
         let new = &after.paragraph_properties(id)?.references;
         let text = model_text(after, id)?;
         let role = lists.role(p);
-        let current = reader
+        let found = reader
             .scan(book, p, &parsed.segments, role, &mut remaining)
             .map_err(|e| {
                 if e == Error::Unsupported {
@@ -368,6 +405,7 @@ pub(in crate::word) fn write(
                     e
                 }
             })?;
+        let (sources, current) = (found.sources, found.references);
         if old.is_empty() && !current.is_empty() {
             return Err(Error::Unrepresentable);
         }
@@ -376,19 +414,30 @@ pub(in crate::word) fn write(
             marks: names.bind(p, w, new)?,
             notes: notes.bind(book, p, old, new, &mut budget)?,
             comments: match before.object(id) {
-                Ok(_) => crate::word::review::carried(before, after, id, p, w)?,
+                Ok(_) => crate::word::review::carried(book, (before, after), id, p, w)?,
                 Err(_) => Vec::new(),
             },
         };
+        let same = !created.contains(&id) && editable_kinds(&current, new, p, w, &bindings);
+        if same
+            && place::write(
+                p,
+                w,
+                &parsed,
+                text,
+                &sources,
+                (&current, after.paragraph_properties(id)?),
+                &mut edits,
+            )?
+        {
+            continue;
+        }
         if current.iter().any(merge::field)
             && merge::write(p, w, &parsed, &current, after, id, &mut edits)?
         {
             continue;
         }
-        if !created.contains(&id)
-            && editable_kinds(&current, new, p, w, &bindings)
-            && local(p, w, &parsed, text, &current, new, &mut edits)?
-        {
+        if same && local(p, w, &parsed, text, &sources, (&current, new), &mut edits)? {
             continue;
         }
         // Rebuilding drops what it does not know, so such a paragraph is changed in place.
@@ -398,6 +447,10 @@ pub(in crate::word) fn write(
             && insert::write(p, w, &parsed, (&current, new), &bindings, &mut edits)?
         {
             continue;
+        }
+        // Only the file knows what kept markup is, so it cannot be built again.
+        if (current.iter().chain(new)).any(|r| matches!(r.kind, ReferenceKind::Kept(_))) {
+            return Err(Error::Unrepresentable);
         }
         let role = if created.contains(&id) {
             wanted.get(&id).copied()
@@ -432,5 +485,5 @@ pub(in crate::word) fn write(
         out.set(book.main, result)?;
     }
     notes.save(book, out)?;
-    verify(out, &ids, before, after)
+    verify(out, &ids, (before, after), late)
 }

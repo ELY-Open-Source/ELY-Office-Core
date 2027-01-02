@@ -68,7 +68,8 @@ impl Edges {
                 } else {
                     [begin, lo, end, hi]
                 };
-                grid.band(rect, border.color, remaining)
+                let [r, g, b] = border.color;
+                grid.band(rect, [r, g, b, 255], remaining)
             };
             match border.style {
                 BorderStyle::Single => band(a, b, low, high)?,

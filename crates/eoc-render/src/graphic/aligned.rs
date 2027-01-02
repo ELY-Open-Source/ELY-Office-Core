@@ -235,6 +235,7 @@ mod tests {
                     offset_emu: [3 * PX, 2 * PX],
                     blur_emu: 2 * PX as u64,
                     rgba: [0, 0, 0, 120],
+                    ..Shadow::default()
                 }),
                 flip_x: flips[0],
                 flip_y: flips[1],

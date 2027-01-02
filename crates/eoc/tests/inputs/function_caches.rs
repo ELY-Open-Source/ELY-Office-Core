@@ -354,7 +354,8 @@ fn ods_direct_edits_expire_cached_dependents_across_transactions() -> Result<()>
         (1, "=A1+1", 3.),
         (2, "=B1*2", 6.),
         (5, "=SUM(K:K)", 0.),
-        (6, r#"=INDIRECT("L5")+1"#, 1.),
+        // Excel 16.0.20625 shows INDIRECT("A2")+1 of a file as =@INDIRECT("A2")+1.
+        (6, r#"=@INDIRECT("L5")+1"#, 1.),
         (8, "=G1+1", 2.),
         (11, "=M1+5", 5.),
     ];

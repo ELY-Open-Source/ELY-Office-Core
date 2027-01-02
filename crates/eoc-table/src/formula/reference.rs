@@ -9,11 +9,7 @@ use super::{
     COLUMNS, ErrorKind, Formula, Item, ROWS, Result, Structured, error, limit, parse,
     valid_sheet_name,
 };
-pub(super) use read::{Read, read};
-
-pub fn quote_sheet(sheet: &str) -> String {
-    format!("'{}'", sheet.replace('\'', "''"))
-}
+pub(super) use read::{Read, qualified, read};
 
 pub(super) fn name_start(c: char) -> bool {
     c == '_' || c == '\\' || c.is_alphabetic()
@@ -293,17 +289,7 @@ impl Structured {
         use Item::*;
         let data = table.data_rows();
         let current_row = site.map_or(u32::MAX, |p| p.row);
-        // §18.5.1.1 uses the corresponding row of a calculated column for implicit selectors.
-        let calculated = site.is_some_and(|p| {
-            p.table == sheet
-                && data.contains(&p.row)
-                && table.column_range().contains(&p.column)
-                && table.columns[(p.column - table.first_column) as usize]
-                    .calculated
-                    .is_some()
-        });
         let rows = match self.items.as_slice() {
-            [] if calculated && self.first_column.is_some() => current_row..current_row + 1,
             [] | [Data] => data,
             [All] => table.rows.clone(),
             [Headers] if table.header => table.rows.start..data.start,
@@ -446,7 +432,8 @@ fn write_shifted(formula: &Formula, rows: i64, columns: i64, out: &mut String) -
                 b.write(out);
             }
         } else {
-            out.push_str(&source[copied..reference.bytes.start]);
+            // Excel keeps the name of the sheet that a formula names.
+            out.push_str(&source[copied..reference.target_bytes().start]);
             valid = false;
             out.push_str("#REF!");
         }
@@ -482,6 +469,17 @@ impl Formula {
         Some(Self {
             code: self.code.clone(),
             offset: (rows, columns),
+        })
+    }
+
+    /// Whether every reference stays on the sheet when the formula moves down by the given rows.
+    pub(crate) fn fits(&self, rows: i64) -> bool {
+        self.references().iter().all(|reference| {
+            let Target::Cells { first, last } = reference.target else {
+                return true;
+            };
+            let fits = |point: Endpoint| point.shifted(rows, 0).is_some();
+            fits(first) && last.is_none_or(fits)
         })
     }
 

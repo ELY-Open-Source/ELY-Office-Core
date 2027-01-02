@@ -348,10 +348,27 @@ fn cycles_invalid_masks_and_geometry_changes_cannot_silently_detach_a_style() ->
             })
         })?;
         assert_eq!(package.encode(&next), Err(Error::Unrepresentable));
-        let undo = doc.undo(next.version())?;
+        let mut undo = doc.undo(next.version())?;
         let saved = package.encode(&undo)?;
         assert_eq!(part(&saved, MAIN)?, part(&bytes, MAIN)?);
         assert_eq!(part(&saved, STYLES)?, part(&bytes, STYLES)?);
+        // Rows alone come and go. The bands of the style follow their new places.
+        for (at, rows) in [(1, 4), (5, 6)] {
+            let next = doc.edit(undo.version(), |tx| {
+                if rows < 5 {
+                    tx.delete_table_rows(id, at, 1)
+                } else {
+                    tx.insert_table_rows(id, at, 1, at - 1)
+                }
+            })?;
+            let (_, again) = Package::open(&package.encode(&next)?)?;
+            let again = again.snapshot()?;
+            let Object::Table(table) = again.model().object(again.model().order()[0])? else {
+                return Err(Error::InvalidPackage);
+            };
+            assert_eq!(table.rows(), rows);
+            undo = doc.undo(next.version())?;
+        }
     }
     Ok(())
 }

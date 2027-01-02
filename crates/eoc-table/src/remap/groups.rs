@@ -62,6 +62,7 @@ impl Change<'_> {
                     .portions(area)
                     .next()
                     .and_then(|(before, after)| (before == area).then_some(after)),
+                Self::Swap(swap) => swap.whole(area),
                 _ => Some(translated(area, from, to)),
             }
         } else {
@@ -77,6 +78,7 @@ impl Change<'_> {
         let mut anchor = single(first(area));
         match self {
             Self::Rows { order, .. } => anchor.first_row = order.target(anchor.first_row),
+            Self::Swap(swap) => anchor = single(swap.cell(first(anchor))),
             _ => anchor = translated(anchor, from, to),
         }
         Ok(Some(region(anchor, FormulaKind::Dynamic)))
@@ -113,6 +115,34 @@ impl Change<'_> {
     }
 }
 
+/// How far the first copies of a source are cut in a destination that holds it, so that the source
+/// itself stays as it is.
+pub(crate) fn phase(source: CellRange, destination: CellRange) -> (u32, u32) {
+    if intersection(source, destination) != Some(source) {
+        return (0, 0);
+    }
+    (
+        (source.first_row - destination.first_row) % source.row_count,
+        (source.first_column - destination.first_column) % source.column_count,
+    )
+}
+
+/// The copies of a line of cells that reach one part of it: where each begins in the source and in
+/// the destination, and its length.
+pub(crate) fn tiles(
+    size: u32,
+    whole: u32,
+    phase: u32,
+    part: std::ops::Range<u32>,
+) -> impl Iterator<Item = (u32, u32, u32)> + Clone {
+    let cut = (phase > 0).then(|| (size - phase, 0, phase.min(whole)));
+    let full = (phase..whole).step_by(size as usize);
+    let full = full.map(move |at| (0, at, size.min(whole - at)));
+    let reaches =
+        move |&(from, _, count): &(u32, u32, u32)| from < part.end && part.start < from + count;
+    cut.into_iter().chain(full).filter(reaches)
+}
+
 pub(crate) fn fill_groups(
     from: &Table,
     target: &Table,
@@ -130,18 +160,21 @@ pub(crate) fn fill_groups(
         let Some(piece) = intersection(source, group.range(source.table)) else {
             continue;
         };
-        // Start a tile only if it reaches this group, including a clipped final tile.
         let dr = piece.first_row - source.first_row;
         let dc = piece.first_column - source.first_column;
-        if dr >= destination.row_count || dc >= destination.column_count {
-            continue;
-        }
-        for i in (0..destination.row_count - dr).step_by(source.row_count as usize) {
-            for j in (0..destination.column_count - dc).step_by(source.column_count as usize) {
+        let (down, right) = phase(source, destination);
+        let (height, width) = (destination.row_count, destination.column_count);
+        let rows = tiles(source.row_count, height, down, dr..dr + piece.row_count);
+        let columns = dc..dc + piece.column_count;
+        let columns = tiles(source.column_count, width, right, columns);
+        for (row, i, row_count) in rows {
+            for (column, j, column_count) in columns.clone() {
                 let from = CellRange {
-                    row_count: source.row_count.min(destination.row_count - i),
-                    column_count: source.column_count.min(destination.column_count - j),
-                    ..source
+                    table: source.table,
+                    first_row: source.first_row + row,
+                    first_column: source.first_column + column,
+                    row_count,
+                    column_count,
                 };
                 let to = CellRange {
                     table: destination.table,

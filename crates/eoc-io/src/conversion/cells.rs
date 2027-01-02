@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, Object, ObjectId, Table,
-    WorksheetGrid,
+    CalculatedValue, CellAddress, CellKind, CellValue, FormulaKind, Model, NoteBox, Object,
+    ObjectId, Table, WorksheetGrid, halves,
 };
 use eoc_table::formula::{from_open_formula, to_excel_formula, to_open_formula};
 use roxmltree::Node;
@@ -25,7 +25,7 @@ pub(super) fn check_groups(model: &Model, open: bool) -> Result<()> {
                     let read = to_open_formula(source)
                         .and_then(|stored| from_open_formula(&stored))
                         .map_err(|_| Error::Unrepresentable)?;
-                    if odf::sheet::matrix::kind(&read)? != group.kind {
+                    if !odf::sheet::matrix::fits(&read, &group.kind)? {
                         return Err(Error::Unrepresentable);
                     }
                 }
@@ -53,7 +53,10 @@ fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + 
 
 pub(crate) fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
     expected == actual
-        || !open && to_excel_formula(expected).is_ok_and(|stored| stored == actual)
+        || !open
+            && to_excel_formula(expected).is_ok_and(|stored| {
+                stored == actual || to_excel_formula(actual).is_ok_and(|actual| stored == actual)
+            })
         || open
             && to_open_formula(expected)
                 .and_then(|value| from_open_formula(&value))
@@ -107,6 +110,26 @@ fn cache(model: &Model, id: ObjectId, row: u32, column: u32) -> Option<&Calculat
         .filter(|v| !matches!(v, CalculatedValue::Blank))
 }
 
+/// ODS cannot hold halves of characters, and the plan has named each of them.
+fn same_text(expected: &str, actual: &str, open: bool) -> bool {
+    if open {
+        halves::without(expected) == actual
+    } else {
+        expected == actual
+    }
+}
+
+fn same_result(
+    expected: Option<&CalculatedValue>,
+    actual: Option<&CalculatedValue>,
+    open: bool,
+) -> bool {
+    match (expected, actual) {
+        (Some(CalculatedValue::Text(a)), Some(CalculatedValue::Text(b))) => same_text(a, b, open),
+        (a, b) => a == b,
+    }
+}
+
 fn member_caches<'a>(
     model: &'a Model,
     id: ObjectId,
@@ -149,10 +172,36 @@ fn same_groups(
             }
         }
     }
-    written.next().is_none() && member_caches(expected, a, left).eq(member_caches(actual, b, right))
+    let mut results = member_caches(actual, b, right);
+    let same = member_caches(expected, a, left).all(|(row, column, value)| {
+        results.next().is_some_and(|(r, c, result)| {
+            (r, c) == (row, column) && same_result(Some(value), Some(result), open)
+        })
+    });
+    written.next().is_none() && same && results.next().is_none()
 }
 
-pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
+/// Workbooks of the older form round the offsets to whole pixels.
+fn same_box(expected: Option<NoteBox>, actual: Option<NoteBox>) -> bool {
+    const PIXEL_EMU: u64 = 9525;
+    let Some(expected) = expected else {
+        return true;
+    };
+    let ends = |place: NoteBox| {
+        place.at((0, 0)).map(|corner| {
+            let cell = (corner.row, corner.column);
+            (cell, corner.offset)
+        })
+    };
+    actual.is_some_and(|actual| {
+        let mut pairs = ends(expected).into_iter().zip(ends(actual));
+        pairs.all(|((cell, a), (other, b))| {
+            cell == other && (0..2).all(|axis| a[axis].abs_diff(b[axis]) < PIXEL_EMU)
+        })
+    })
+}
+
+pub(super) fn verify_notes(expected: &Model, actual: &Model, boxes: bool) -> Result<()> {
     let count = expected.comments().count();
     if expected.order().len() != actual.order().len() || count != actual.comments().count() {
         return Err(Error::Unrepresentable);
@@ -176,6 +225,7 @@ pub(super) fn verify_notes(expected: &Model, actual: &Model) -> Result<()> {
                 || before.author != after.author
                 || before.created_unix_ms != after.created_unix_ms
                 || before.text != after.text
+                || boxes && !same_box(expected.cell_note_box(id)?, actual.cell_note_box(key)?)
             {
                 return Err(Error::Unrepresentable);
             }
@@ -219,7 +269,7 @@ fn same_cells(
             (CellValue::Formula(v), CellValue::Formula(w)) => {
                 (same_formula(&v, &w, open)
                     || left.formula_kind(r, c) == Some(&FormulaKind::DataTable))
-                    && cache(expected, a, r, c) == cache(actual, b, r, c)
+                    && same_result(cache(expected, a, r, c), cache(actual, b, r, c), open)
                     && (open
                         || expected.stale_formula_cache(CellAddress {
                             table: a,
@@ -231,6 +281,7 @@ fn same_cells(
                             column: c,
                         }))
             }
+            (CellValue::Text(v), CellValue::Text(w)) => same_text(&v, &w, open),
             (v, w) => v == w,
         };
         if !equal {
@@ -262,8 +313,8 @@ fn same_sparklines(before: (&Model, &Table), after: (&Model, &Table)) -> bool {
 type Merges = BTreeSet<(u32, u32, u32, u32)>;
 
 pub(super) fn verify(expected: &Model, actual: &Model, output: &Package) -> Result<()> {
-    verify_notes(expected, actual)?;
     let open = matches!(output.input(), Input::Document(FileFormat::Ods(_)));
+    verify_notes(expected, actual, !open)?;
     names(expected, actual, open)?;
     super::pivots::verify(expected, actual, open)?;
     let mut tables = expected.order().iter().zip(actual.order());
@@ -377,8 +428,7 @@ fn ods(tab: Node<'_, '_>, mut expected: Merges, table: &Table) -> Result<()> {
             if odf::sheet::matrix::present(cell)
                 && (bottom != r + 1
                     || right != c + 1
-                    || height != 1
-                    || width != 1
+                    || (height, width) != (1, 1) && !odf::sheet::matrix::is_one(cell)?
                     || !cell.has_attribute((TABLE, "formula"))
                     || !matrices.remove(&(
                         (r, c),

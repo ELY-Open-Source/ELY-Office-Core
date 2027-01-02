@@ -92,7 +92,8 @@ enum {
     EOC_IO_ERROR = 17,
     EOC_INTERNAL_ERROR = 18,
     EOC_INVALID_ARGUMENT = 19,
-    EOC_PENDING = 20
+    EOC_PENDING = 20,
+    EOC_UNSAVED = 21 /* The document has changes that closing it would lose. Since 1.1. */
 };
 
 /* Whether a failed call changed anything. */
@@ -104,7 +105,11 @@ enum {
     EOC_FEATURE_VIEWS = 2,
     EOC_FEATURE_CPU_TILES = 4,
     EOC_FEATURE_CALCULATION = 8,
-    EOC_FEATURE_WORKERS = 16
+    EOC_FEATURE_WORKERS = 16,
+    EOC_FEATURE_QUOTAS = 32,
+    EOC_FEATURE_FIND = 64,
+    EOC_FEATURE_COMPOSITION = 128,
+    EOC_FEATURE_CLIPBOARD = 256
 };
 
 enum { EOC_BACKEND_CPU = 1 };
@@ -187,7 +192,7 @@ enum { EOC_SAVE_ORIGINAL = 1, EOC_SAVE_NEW_FILE = 2 };
 
 enum { EOC_RECALCULATE_CHANGED = 0, EOC_RECALCULATE_FULL = 1, EOC_RECALCULATE_REBUILD = 2 };
 
-enum { EOC_TASK_OPEN = 1, EOC_TASK_SAVE = 2, EOC_TASK_RECALCULATE = 3 };
+enum { EOC_TASK_OPEN = 1, EOC_TASK_SAVE = 2, EOC_TASK_RECALCULATE = 3, EOC_TASK_FIND = 4, EOC_TASK_REPLACE = 5 };
 
 enum { EOC_TASK_QUEUED = 1, EOC_TASK_RUNNING = 2, EOC_TASK_FINISHED = 3 };
 
@@ -196,7 +201,9 @@ enum {
     EOC_RESULT_DOCUMENT = 1,
     EOC_RESULT_BUFFER = 2,
     EOC_RESULT_UNCHANGED = 3,
-    EOC_RESULT_REVISION = 4
+    EOC_RESULT_REVISION = 4,
+    EOC_RESULT_WORKER_DOCUMENT = 5, /* The number of a document in a worker. Since 1.1. */
+    EOC_RESULT_MATCHES = 6 /* An eoc_matches handle. Since 1.1. */
 };
 
 enum {
@@ -222,7 +229,8 @@ enum {
     EOC_CHART_WORD_TOTAL = 5
 };
 
-enum { EOC_HIT_NONE = 0, EOC_HIT_OBJECT = 1, EOC_HIT_OVERLAY = 2 };
+/* EOC_HIT_TEXT only comes from eoc_worker_view_hit. Since 1.1. */
+enum { EOC_HIT_NONE = 0, EOC_HIT_OBJECT = 1, EOC_HIT_OVERLAY = 2, EOC_HIT_TEXT = 3 };
 
 enum {
     EOC_OVERLAY_CARET = 1,
@@ -246,8 +254,103 @@ enum {
     EOC_EVENT_TASK_FINISHED = 2,
     EOC_EVENT_DOCUMENT_CHANGED = 4,
     EOC_EVENT_DOCUMENT_CLOSED = 8,
-    EOC_EVENT_WORKER_EXITED = 16
+    EOC_EVENT_WORKER_EXITED = 16,
+    EOC_EVENT_WORKER_POINT = 32,      /* A recovery point was written or failed. Since 1.1. */
+    EOC_EVENT_WORKER_SAVED = 64,      /* An automatic save ended. Since 1.1. */
+    EOC_EVENT_WORKER_UNPROTECTED = 128 /* Changes have had no recovery point for too long. Since 1.1. */
 };
+
+/* Where a document of a worker comes from after a loss. Since 1.1. */
+enum {
+    EOC_RECOVERED_NONE = 0,
+    EOC_RECOVERED_FILE = 1, /* Read from its file again. */
+    EOC_RECOVERED_POINT = 2, /* Read from a recovery point, as a copy without a file. */
+    EOC_RECOVERED_BYTES = 3  /* Without a file: read from the bytes it was opened from or last stored as. */
+};
+
+/* What is known about a save whose result was unknown. Since 1.1. */
+enum {
+    EOC_SAVE_COMMITTED = 1,
+    EOC_SAVE_NOT_COMMITTED = 2,
+    EOC_SAVE_IN_PROGRESS = 3,
+    EOC_SAVE_UNKNOWN = 4
+};
+
+/* What memory holds. TEMPORARY_DISK has a quota of its own and is in no memory total. Since 1.1. */
+enum {
+    EOC_MEMORY_PACKAGE = 1,
+    EOC_MEMORY_MODEL = 2,
+    EOC_MEMORY_INDEX = 3,
+    EOC_MEMORY_UNDO = 4,
+    EOC_MEMORY_SNAPSHOT = 5,
+    EOC_MEMORY_SCRATCH = 6,
+    EOC_MEMORY_FONTS = 7,
+    EOC_MEMORY_TILES = 8,
+    EOC_MEMORY_SHARED = 9,
+    EOC_MEMORY_QUEUE = 10,
+    EOC_MEMORY_DECODE = 11,
+    EOC_MEMORY_UPLOAD = 12,
+    EOC_MEMORY_GPU = 13,
+    EOC_MEMORY_TEMPORARY_DISK = 14
+};
+
+/* How far the engine has gone to free memory. A stage includes the ones before it. Since 1.1. */
+enum {
+    EOC_PRESSURE_NONE = 0,
+    EOC_PRESSURE_STOP_PREFETCH = 1,
+    EOC_PRESSURE_IDLE_PROCESSES = 2,
+    EOC_PRESSURE_OFFSCREEN_TEXTURES = 3,
+    EOC_PRESSURE_REBUILDABLE_CACHES = 4,
+    EOC_PRESSURE_SMALLER_BATCHES = 5,
+    EOC_PRESSURE_TEMPORARY_STORAGE = 6
+};
+
+/* Actions that a program offers in its menus. Since 1.1. */
+enum {
+    EOC_ACTION_UNDO = 1,
+    EOC_ACTION_REDO = 2,
+    EOC_ACTION_COPY = 3,
+    EOC_ACTION_CUT = 4,
+    EOC_ACTION_PASTE = 5,
+    EOC_ACTION_DELETE_BACKWARD = 6,
+    EOC_ACTION_DELETE_FORWARD = 7,
+    EOC_ACTION_APPLY_STYLE = 8,
+    EOC_ACTION_BOLD = 9,
+    EOC_ACTION_ITALIC = 10
+};
+
+/* Mixed is available too, and the selected items differ. Since 1.1. */
+enum { EOC_ACTION_AVAILABLE = 1, EOC_ACTION_DISABLED = 2, EOC_ACTION_MIXED = 3, EOC_ACTION_READ_ONLY = 4 };
+
+/* Why an action is disabled. Since 1.1. */
+enum {
+    EOC_REASON_NONE = 0,
+    EOC_REASON_NOTHING_TO_UNDO = 1,
+    EOC_REASON_NOTHING_TO_REDO = 2,
+    EOC_REASON_NO_SELECTION = 3,
+    EOC_REASON_EMPTY_SELECTION = 4,
+    EOC_REASON_AT_BOUNDARY = 5,
+    EOC_REASON_COMPOSING = 6
+};
+
+/* Since 1.1. */
+enum {
+    EOC_MOVE_PREVIOUS = 0,
+    EOC_MOVE_NEXT = 1,
+    EOC_MOVE_PREVIOUS_WORD = 2,
+    EOC_MOVE_NEXT_WORD = 3,
+    EOC_MOVE_START = 4,
+    EOC_MOVE_END = 5
+};
+
+/* Bits of eoc_find_options.flags. Since 1.1. */
+enum { EOC_FIND_REGEX = 1, EOC_FIND_CASE_SENSITIVE = 2, EOC_FIND_WHOLE_WORD = 4, EOC_FIND_BACKWARD = 8 };
+
+/* Where to search. Since 1.1. */
+enum { EOC_FIND_DOCUMENT = 0, EOC_FIND_TARGET = 1, EOC_FIND_RANGE = 2 };
+
+/* Formats of copied content. PACKAGE is for another document of this library, also in another process. Since 1.1. */
+enum { EOC_CLIP_TEXT = 1, EOC_CLIP_HTML = 2, EOC_CLIP_RTF = 3, EOC_CLIP_PICTURE = 4, EOC_CLIP_PACKAGE = 5 };
 
 typedef uint64_t eoc_handle;
 typedef eoc_handle eoc_engine;
@@ -259,6 +362,7 @@ typedef eoc_handle eoc_task;
 typedef eoc_handle eoc_view;
 typedef eoc_handle eoc_frame;
 typedef eoc_handle eoc_worker;
+typedef eoc_handle eoc_matches;
 
 typedef struct eoc_bytes {
     const uint8_t *data;
@@ -350,9 +454,10 @@ typedef struct eoc_engine_info {
 } eoc_engine_info;
 
 /*
- * subject is the task, document or worker the event is about. document is the document handle, or the
+ * subject is the task, document or worker the event is about. Changes in a worker have the worker. document is the document handle, or the
  * number of the affected document inside a worker. DOCUMENT_CHANGED merges consecutive changes: previous
- * and current are the ends of the merged range. status is the outcome of a finished task. After a worker
+ * and current are the ends of the merged range. status is the outcome of a finished task, a recovery point or
+ * an automatic save, whose version is current. After a worker
  * exit, commit tells whether an edit of that document may have been lost.
  */
 typedef struct eoc_event {
@@ -510,6 +615,7 @@ typedef struct eoc_task_info {
     uint64_t written_bytes;
     eoc_revision revision;
     uint64_t failed_cells; /* Since 1.1. Formulas a finished recalculation could not evaluate. */
+    uint64_t replaced;     /* Since 1.1. Matches that a finished replacement changed. */
 } eoc_task_info;
 
 /* anchor and focus are byte offsets in the text of target. */
@@ -600,6 +706,206 @@ typedef struct eoc_worker_state {
     uint64_t object_count;
 } eoc_worker_state;
 
+/* A path is UTF-8. The worker never learns it. credential opens an encrypted file. Since 1.1. */
+typedef struct eoc_worker_file_options {
+    uint32_t size;
+    uint32_t version;
+    const char *path;
+    uint64_t path_length;
+    const uint8_t *credential;
+    uint64_t credential_length;
+} eoc_worker_file_options;
+
+/* recovered is EOC_RECOVERED_*. unsettled is 1 while the result of a save is not known. Since 1.1. */
+typedef struct eoc_worker_document_info {
+    uint32_t size;
+    uint32_t version;
+    uint64_t document;
+    eoc_revision revision;
+    uint64_t saved_revision;
+    uint64_t object_count;
+    uint32_t app;
+    uint32_t input;
+    uint32_t format;
+    uint32_t variant;
+    uint32_t modified;
+    uint32_t read_only;
+    uint32_t can_undo;
+    uint32_t can_redo;
+    uint32_t has_file;
+    uint32_t recovered;
+    uint32_t unsettled;
+    uint32_t reserved;
+} eoc_worker_document_info;
+
+/*
+ * One document of a process that ended without closing it. branch names it. document is its number when it is
+ * open again, and 0 when status tells why it is not. path is a buffer with the UTF-8 path of its file, or 0. Since 1.1.
+ */
+typedef struct eoc_worker_lost {
+    uint32_t size;
+    uint32_t version;
+    uint64_t branch[2];
+    uint64_t document;
+    eoc_buffer path;
+    int32_t status;
+    uint32_t reserved;
+} eoc_worker_lost;
+
+/* kind is EOC_HIT_*. offset is a byte offset in the text of target for EOC_HIT_TEXT. Since 1.1. */
+typedef struct eoc_worker_hit {
+    uint32_t size;
+    uint32_t version;
+    eoc_target target;
+    uint64_t offset;
+    uint32_t kind;
+    uint32_t reserved;
+} eoc_worker_hit;
+
+/*
+ * Where a caret or a piece of a selection is, for a program that draws them over the picture. kind is
+ * EOC_OVERLAY_CARET or EOC_OVERLAY_SELECTION. corners are x and y of four points in device pixels, clockwise from the
+ * start of the text above its line. target is what is selected, and zero for a caret. Since 1.1.
+ */
+typedef struct eoc_worker_mark {
+    uint32_t size;
+    uint32_t version;
+    eoc_target target;
+    double corners[8];
+    uint32_t kind;
+    uint32_t reserved;
+} eoc_worker_mark;
+
+/* targets counts what is selected, ranges only the text selections. composition is 0 when none is active. Since 1.1. */
+typedef struct eoc_view_info {
+    uint32_t size;
+    uint32_t version;
+    eoc_revision revision;
+    uint64_t targets;
+    uint64_t ranges;
+    uint64_t composition;
+    uint32_t focused;
+    uint32_t can_go_back;
+} eoc_view_info;
+
+/*
+ * EOC_FIND_TARGET searches target, and EOC_FIND_RANGE only its bytes start to end. replacement is used by replacing
+ * only. For a regular expression it may name groups as ${1}. Since 1.1.
+ */
+typedef struct eoc_find_options {
+    uint32_t size;
+    uint32_t version;
+    eoc_revision expected;
+    eoc_text pattern;
+    eoc_text replacement;
+    uint32_t flags;
+    uint32_t scope;
+    eoc_target target;
+    uint64_t start;
+    uint64_t end;
+} eoc_find_options;
+
+/*
+ * Copied content. clip names it for the document it was copied in or given to, until the next copy there. left_out counts
+ * what the format it came in had and a clip cannot hold, lost_changes the tracked changes that no paste brings along.
+ * confidential is 1 when the source is encrypted: keep it out of clipboard histories and other devices. Since 1.1.
+ */
+typedef struct eoc_worker_clip {
+    uint32_t size;
+    uint32_t version;
+    uint64_t clip;
+    uint64_t pictures;
+    uint64_t left_out;
+    uint32_t lost_changes;
+    uint32_t confidential;
+} eoc_worker_clip;
+
+/* data is released by the caller. start and end are the bytes of HTML that hold the content itself, else 0. Since 1.1. */
+typedef struct eoc_clip_part {
+    uint32_t size;
+    uint32_t version;
+    eoc_buffer data;
+    uint64_t start;
+    uint64_t end;
+    uint64_t left_out;
+} eoc_clip_part;
+
+/*
+ * Content from the system clipboard as EOC_CLIP_HTML, EOC_CLIP_RTF or EOC_CLIP_PACKAGE. The other fields are for HTML,
+ * and zero for the rest: start and end are its fragment or 0, locale a tag such as de-DE tells how numbers and dates are
+ * written, and year is used for dates without one. Since 1.1.
+ */
+typedef struct eoc_clip_source {
+    uint32_t size;
+    uint32_t version;
+    uint32_t format;
+    int32_t year;
+    const uint8_t *data;
+    uint64_t length;
+    uint64_t start;
+    uint64_t end;
+    const char *locale;
+    uint64_t locale_length;
+} eoc_clip_source;
+
+/*
+ * left_out counts pictures, conditional formats and validations that this document cannot keep, changed_rules those that
+ * changed, lost_changes the tracked changes that did not come along. Since 1.1.
+ */
+typedef struct eoc_worker_pasted {
+    uint32_t size;
+    uint32_t version;
+    eoc_revision revision;
+    uint64_t left_out;
+    uint64_t changed_rules;
+    uint32_t lost_changes;
+    uint32_t reserved;
+} eoc_worker_pasted;
+
+/*
+ * Quotas in bytes. 0 means no limit, except for reserved_memory, which is kept for saves and recovery, and
+ * retained_scratch, which a running task keeps for reuse. Reaching high starts freeing memory and falling below low
+ * ends it. Both are lowered to what the memory quota leaves. reclaim_ms is the time after which no further step to free
+ * memory begins, recovery_ms the shortest time between two steps back. Since 1.1.
+ */
+typedef struct eoc_quotas {
+    uint32_t size;
+    uint32_t version;
+    uint64_t memory;
+    uint64_t document_memory;
+    uint64_t task_memory;
+    uint64_t temporary_disk;
+    uint64_t high;
+    uint64_t low;
+    uint64_t reserved_memory;
+    uint64_t retained_scratch;
+    uint32_t reclaim_ms;
+    uint32_t recovery_ms;
+} eoc_quotas;
+
+/* Bytes count the data itself, without the overhead of the allocator. Since 1.1. */
+typedef struct eoc_engine_usage {
+    uint32_t size;
+    uint32_t version;
+    uint64_t memory;
+    uint64_t peak_memory;
+    uint64_t temporary_disk;
+    uint32_t running_tasks;
+    uint32_t queued_tasks;
+    uint32_t pressure; /* EOC_PRESSURE_*. */
+    uint32_t reserved;
+} eoc_engine_usage;
+
+/* held_bytes includes a result until its buffer is released. Since 1.1. */
+typedef struct eoc_task_usage {
+    uint32_t size;
+    uint32_t version;
+    uint64_t held_bytes;
+    uint64_t peak_bytes;
+    uint32_t cancel_requested;
+    uint32_t reserved;
+} eoc_task_usage;
+
 /* ---- Library ---- */
 
 /* Return the interface version of the library: major << 16 | minor. Never fails. */
@@ -635,6 +941,20 @@ EOC_API eoc_status EOC_CALL eoc_engine_subscribe(eoc_engine engine, const eoc_su
  * the release function runs after a callback of this subscription that is still running.
  */
 EOC_API eoc_status EOC_CALL eoc_unsubscribe(eoc_subscription subscription);
+
+/* Read the quotas of an engine. A new engine has no limits. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_engine_quotas_get(eoc_engine engine, eoc_quotas *quotas);
+/*
+ * Replace all quotas. Read them first to change one. Work that is refused fails with memory.limit and changes nothing.
+ * They hold for what lives in this process. A worker process has limits of its own. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_engine_quotas_set(eoc_engine engine, const eoc_quotas *quotas);
+/* Read what the documents, tasks and results of an engine hold in this process. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_engine_usage_get(eoc_engine engine, eoc_engine_usage *usage);
+/* Read the bytes of one EOC_MEMORY_* category. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_engine_category_usage(eoc_engine engine, uint32_t category, uint64_t *bytes);
+/* Report memory pressure of the system, or its end with active 0. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_engine_memory_pressure(eoc_engine engine, uint32_t active);
 
 /* ---- Buffer: released by eoc_buffer_release, independent of the engine ---- */
 
@@ -693,6 +1013,15 @@ EOC_API eoc_status EOC_CALL eoc_document_mark_saved(eoc_document document, eoc_s
  */
 EOC_API eoc_status EOC_CALL eoc_document_close(eoc_document document);
 
+/* Search on a task thread. The task gives an eoc_matches handle. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_document_find_async(eoc_document document, const eoc_find_options *options, eoc_task *task);
+/* Replace every match as one undo step on a task thread, or none when it is cancelled. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_document_replace_async(eoc_document document, const eoc_find_options *options, eoc_task *task);
+/* Read match number index in search order. count receives how many there are, also when index is past the end. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_matches_get(eoc_matches matches, uint64_t index, eoc_selection *selection, uint64_t *count);
+/* Release the matches of a search. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_matches_release(eoc_matches matches);
+
 /* ---- Snapshot: released by eoc_snapshot_release ---- */
 
 /* Take the current state. It never changes. */
@@ -713,13 +1042,18 @@ EOC_API eoc_status EOC_CALL eoc_snapshot_release(eoc_snapshot snapshot);
 
 /* Read state, progress and times. */
 EOC_API eoc_status EOC_CALL eoc_task_info_get(eoc_task task, eoc_task_info *info);
+/* Read the memory of a task. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_task_usage_get(eoc_task task, eoc_task_usage *usage);
 /* Copy why a finished task failed. status is EOC_OK when it succeeded. EOC_PENDING before it finishes. */
 EOC_API eoc_status EOC_CALL eoc_task_error(eoc_task task, eoc_error *error);
 /* Ask a task to stop, without waiting. A task that already published its result keeps it. */
 EOC_API eoc_status EOC_CALL eoc_task_cancel(eoc_task task);
 /* Wait until a task finishes. EOC_PENDING when milliseconds pass first. EOC_OK does not mean the task succeeded. */
 EOC_API eoc_status EOC_CALL eoc_task_wait(eoc_task task, uint32_t milliseconds);
-/* Take the document or buffer of a finished task, once. The caller releases it. EOC_PENDING before it finishes. */
+/*
+ * Take the document, buffer or matches of a finished task, once. The caller releases it. EOC_PENDING before it finishes. For
+ * EOC_RESULT_WORKER_DOCUMENT it is the number for the functions of that worker.
+ */
 EOC_API eoc_status EOC_CALL eoc_task_take(eoc_task task, eoc_handle *result);
 /* Cancel a task if it still runs and release its handle, without waiting. A result not taken is released. */
 EOC_API eoc_status EOC_CALL eoc_task_release(eoc_task task);
@@ -738,6 +1072,31 @@ EOC_API eoc_status EOC_CALL eoc_view_selection(eoc_view view, uint64_t index, eo
 EOC_API eoc_status EOC_CALL eoc_view_type_text(eoc_view view, const eoc_revision *expected, const char *text, uint64_t length, eoc_revision *result);
 /* Delete the selections, or one character next to every caret. direction is EOC_DELETE_*. */
 EOC_API eoc_status EOC_CALL eoc_view_delete_text(eoc_view view, const eoc_revision *expected, uint32_t direction, eoc_revision *result);
+/* Tell a view whether it has the keyboard focus. Losing it ends a composition. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_set_focus(eoc_view view, uint32_t focused);
+/* Read focus, sizes of the selection and the active composition. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_info_get(eoc_view view, eoc_view_info *info);
+/* Read whether EOC_ACTION_* can run now as EOC_ACTION_AVAILABLE and so on, and why not as EOC_REASON_*. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_action(eoc_view view, const eoc_revision *expected, uint32_t action, uint32_t *state, uint32_t *reason);
+/* Move the caret, or the end of the selection with extend 1. movement is EOC_MOVE_*. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_move_caret(eoc_view view, const eoc_revision *expected, uint32_t movement, uint32_t extend);
+/* Copy the text of selection number index. The library never touches the system clipboard. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_copy_text(eoc_view view, const eoc_revision *expected, uint64_t index, eoc_buffer *text);
+/* Replace the selections as one undo step, with one text for all of them or one for each. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_paste_text(eoc_view view, const eoc_revision *expected, const eoc_text *texts, uint64_t count, eoc_revision *result);
+/*
+ * Start composing text with an input method at the caret or selection of a focused view. The document does not change
+ * before the commit. A lost focus, a new selection and an edit end the composition. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_view_begin_composition(eoc_view view, const eoc_revision *expected, uint64_t *composition);
+/* Replace the text being composed. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_update_composition(eoc_view view, uint64_t composition, const char *text, uint64_t length);
+/* Find where the composed text starts, to place the candidate window. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_composition_anchor(eoc_view view, uint64_t composition, eoc_target *target, uint64_t *offset);
+/* Write the final text as one undo step and end the composition. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_commit_composition(eoc_view view, uint64_t composition, const char *text, uint64_t length, eoc_revision *result);
+/* End the composition and write nothing. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_view_cancel_composition(eoc_view view, uint64_t composition);
 /* Release a view. */
 EOC_API eoc_status EOC_CALL eoc_view_release(eoc_view view);
 
@@ -773,14 +1132,187 @@ EOC_API eoc_status EOC_CALL eoc_worker_execute(eoc_worker worker, uint64_t docum
 /* Write a recovery point of a document now. Since 1.1. */
 EOC_API eoc_status EOC_CALL eoc_worker_write_point(eoc_worker worker, uint64_t document);
 /*
- * Reopen the next affected document from its newest recovery point. document is 0 when none is left. state has the
- * revision to go on from. EOC_CORRUPT when the document has no point. Since 1.1.
+ * Reopen the next affected document from its newest recovery point, or from its file or bytes when they are newer.
+ * document is 0 when none is left. state has the revision to go on from. Changes made after that content are lost.
+ * eoc_worker_document_info_get tells where it came from. Since 1.1.
  */
 EOC_API eoc_status EOC_CALL eoc_worker_recover(eoc_worker worker, eoc_worker_state *state);
-/* Close a document in the worker and give up its changes and recovery points. */
+/*
+ * Open a file. The library keeps the path and saves there. A file that is open already gives the number of that
+ * document. EOC_PASSWORD_REQUIRED and EOC_INVALID_PASSWORD ask for a credential, which is copied. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_open_file(eoc_worker worker, const eoc_worker_file_options *options, uint64_t *document);
+/* Read the state of a document and its file. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_document_info_get(eoc_worker worker, uint64_t document, eoc_worker_document_info *info);
+/*
+ * Save to the document's own file and wait for the disk. Nothing is written when the file is current.
+ * EOC_CONFLICT when another program changed the file, EOC_READ_ONLY when the document has none, and
+ * EOC_COMMIT_UNKNOWN when nobody can tell whether the file was replaced: ask eoc_worker_settle then. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_save(eoc_worker worker, uint64_t document, eoc_worker_document_info *info);
+/*
+ * Save to another path in the same format and keep saving there. An existing file is EOC_CONFLICT unless replace
+ * is 1. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_save_as(eoc_worker worker, uint64_t document, const char *path, uint64_t length, uint32_t replace, eoc_worker_document_info *info);
+/* Save automatically this long after a change, or never with 0. The document needs a file. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_set_autosave(eoc_worker worker, uint64_t document, uint64_t milliseconds);
+/*
+ * Find out how a save ended that returned EOC_COMMIT_UNKNOWN, as EOC_SAVE_*. Nothing is written.
+ * EOC_SAVE_NOT_COMMITTED also when no such save is open. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_settle(eoc_worker worker, uint64_t document, uint32_t *result);
+/*
+ * Take over the next document that an earlier process with the same directory and application lost. Call it after
+ * eoc_worker_start until branch is zero. The first call reads the directory. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_recover_lost(eoc_worker worker, eoc_worker_lost *lost);
+/*
+ * Take over one of them with its credential, after EOC_PASSWORD_REQUIRED. document is 0 when everything was in its
+ * file. One that is taken over already gives the number of that document. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_recover_branch(eoc_worker worker, const uint64_t *branch, const uint8_t *credential, uint64_t credential_length, uint64_t *document);
+/* Create an empty document of a format of the worker's application, as eoc_document_create does. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_create(eoc_worker worker, uint32_t format, uint32_t variant, uint64_t *document);
+/*
+ * Open bytes that belong to no file. Both ranges are copied. eoc_worker_save_as gives the document a file, or
+ * eoc_worker_encode its bytes. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_open_bytes(eoc_worker worker, const uint8_t *data, uint64_t length, const uint8_t *credential, uint64_t credential_length, uint64_t *document);
+/*
+ * The functions below name the revision they start from, as eoc_document_edit does. A worker keeps only the current
+ * one: EOC_STALE_REVISION after a later change.
+ */
+/* Apply count edits as one undoable step, or none of them. See eoc_document_edit. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_edit(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_edit *edits, uint64_t count, uint64_t *objects, eoc_revision *result);
+/* Describe the object at a position in document order. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_object(eoc_worker worker, uint64_t document, const eoc_revision *expected, uint64_t index, eoc_object_info *info);
+/* Copy the text of a paragraph, text box or cell into a buffer. A formula reads as its source. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_text(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_target *target, eoc_buffer *buffer);
+/* Read the value of a cell. Its text belongs to buffer, which the caller releases. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_cell(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_target *target, eoc_cell_result *result, eoc_buffer *buffer);
+/*
+ * Add a font file for the views of a document. data is copied. Give it again after eoc_worker_recover. The library
+ * uses no fonts of the system by itself. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_add_font(eoc_worker worker, uint64_t document, const uint8_t *data, uint64_t length);
+/* Set one of EOC_CHART_WORD_*. Give it again after eoc_worker_recover. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_set_chart_word(eoc_worker worker, uint64_t document, uint32_t word, const char *text, uint64_t length);
+/*
+ * Recalculate a workbook. cell_limit and parallelism must be 0, as the worker has limits of its own. Other calls for
+ * this worker wait until the task finishes. A cancelled task changes nothing. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_recalculate_async(eoc_worker worker, uint64_t document, const eoc_recalculate_options *options, eoc_task *task);
+/*
+ * The functions with _async do on a task thread what those without do, and copy their input before they return. Other
+ * calls for the worker wait until the task finishes. It can be cancelled only until its turn comes.
+ */
+/* eoc_worker_open_file as a task. A document that nobody takes is closed. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_open_file_async(eoc_worker worker, const eoc_worker_file_options *options, eoc_task *task);
+/* eoc_worker_open_bytes as a task. A document that nobody takes is closed. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_open_bytes_async(eoc_worker worker, const uint8_t *data, uint64_t length, const uint8_t *credential, uint64_t credential_length, eoc_task *task);
+/* eoc_worker_save as a task. It tells the saved revision. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_save_async(eoc_worker worker, uint64_t document, eoc_task *task);
+/* eoc_worker_save_as as a task. It tells the saved revision. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_save_as_async(eoc_worker worker, uint64_t document, const char *path, uint64_t length, uint32_t replace, eoc_task *task);
+/* eoc_worker_encode as a task, whose result is a buffer. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_encode_async(eoc_worker worker, uint64_t document, const eoc_revision *expected, eoc_task *task);
+/* Encode the document in its own format. Writes no file. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_encode(eoc_worker worker, uint64_t document, const eoc_revision *expected, eoc_buffer *buffer);
+/*
+ * Record that the caller has durably written the bytes of the last eoc_worker_encode, which had this revision.
+ * Older recovery points are given up, and the library keeps the bytes to reopen the document after a loss.
+ * EOC_INVALID_ARGUMENT when the document has a file, which eoc_worker_save writes. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_mark_saved(eoc_worker worker, uint64_t document, const eoc_revision *saved);
+
+/*
+ * Attach a view with its own selection. Its number is only valid with this document, and only until
+ * eoc_worker_view_release, the end of the document or the end of the process. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_view_attach(eoc_worker worker, uint64_t document, uint64_t content_width, uint64_t content_height, uint64_t *view);
+/* Set the window of a view in device pixels. max_tile_bytes of the engine bounds its picture. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_set_viewport(eoc_worker worker, uint64_t document, uint64_t view, const eoc_viewport *viewport);
+/*
+ * Show sheet or slide number index. count receives how many there are, also when index is past the end.
+ * EOC_UNSUPPORTED for text documents, whose pages follow each other in one view. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_view_show(eoc_worker worker, uint64_t document, uint64_t view, uint64_t index, uint64_t *count);
+/* Select an object or cell. mode is EOC_SELECT_*. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_select(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, const eoc_target *target, uint32_t mode);
+/* Place the caret at a byte offset, or extend or add a text selection. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_select_text(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, const eoc_target *target, uint64_t offset, uint32_t mode);
+/* Read text selection number index. count receives how many there are, also when index is past the end. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_selection(eoc_worker worker, uint64_t document, uint64_t view, uint64_t index, eoc_selection *selection, uint64_t *count);
+/* Type text at every caret. Continuous typing in a view is one undo step. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_type_text(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, const char *text, uint64_t length, eoc_revision *result);
+/* Delete the selections, or one character next to every caret. direction is EOC_DELETE_*. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_delete_text(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint32_t direction, eoc_revision *result);
+/*
+ * Draw the whole window of a view: pages, sheet or slide, without carets and selections, whose places
+ * eoc_worker_view_marks tells. pixels receives a buffer of stride * height bytes. Only what changed since the last picture of this view is drawn anew. EOC_UNSUPPORTED when
+ * no font was added for the text. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_view_paint(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, eoc_buffer *pixels, eoc_tile *tile);
+/* Find the text, cell or object at a position in the window. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_hit(eoc_worker worker, uint64_t document, uint64_t view, double x, double y, eoc_worker_hit *hit);
+/*
+ * Find the carets and selections inside the window, carets first. count receives how many there are, and marks the first
+ * capacity of them. It may be null when capacity is 0. The size of the first mark is the distance between them. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_view_marks(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, eoc_worker_mark *marks, uint64_t capacity, uint64_t *count);
+/* See eoc_view_set_focus. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_set_focus(eoc_worker worker, uint64_t document, uint64_t view, uint32_t focused);
+/* See eoc_view_info_get. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_info_get(eoc_worker worker, uint64_t document, uint64_t view, eoc_view_info *info);
+/* See eoc_view_action. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_action(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint32_t action, uint32_t *state, uint32_t *reason);
+/* See eoc_view_move_caret. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_move_caret(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint32_t movement, uint32_t extend);
+/* See eoc_view_copy_text. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_copy_text(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint64_t index, eoc_buffer *text);
+/* See eoc_view_paste_text. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_paste_text(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, const eoc_text *texts, uint64_t count, eoc_revision *result);
+/* See eoc_view_begin_composition. The picture of the view shows the composed text. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_begin_composition(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint64_t *composition);
+/* See eoc_view_update_composition. caret is the input method's caret in bytes of text. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_update_composition(eoc_worker worker, uint64_t document, uint64_t view, uint64_t composition, const char *text, uint64_t length, uint64_t caret);
+/* See eoc_view_composition_anchor. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_composition_anchor(eoc_worker worker, uint64_t document, uint64_t view, uint64_t composition, eoc_target *target, uint64_t *offset);
+/* See eoc_view_commit_composition. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_commit_composition(eoc_worker worker, uint64_t document, uint64_t view, uint64_t composition, const char *text, uint64_t length, eoc_revision *result);
+/* See eoc_view_cancel_composition. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_cancel_composition(eoc_worker worker, uint64_t document, uint64_t view, uint64_t composition);
+/* See eoc_document_find_async. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_find_async(eoc_worker worker, uint64_t document, const eoc_find_options *options, eoc_task *task);
+/* See eoc_document_replace_async. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_replace_async(eoc_worker worker, uint64_t document, const eoc_find_options *options, eoc_task *task);
+
+/*
+ * Copy the selection of a view with its formats. With cut 1 the content stays until eoc_worker_finish_cut: put it on the
+ * system clipboard first. To paste into another document, give that one the EOC_CLIP_PACKAGE of the clip. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_worker_view_copy(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint32_t cut, eoc_worker_clip *clip);
+/* Remove the cut content as one undo step. expected is the revision it was cut from: a later change keeps it. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_finish_cut(eoc_worker worker, uint64_t document, uint64_t clip, const eoc_revision *expected, eoc_revision *result);
+/* End a cut that the system clipboard did not take. Nothing is removed. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_abandon_cut(eoc_worker worker, uint64_t document, uint64_t clip);
+/* Read a clip as EOC_CLIP_*. index is the number of a picture, whose bytes are those of its file, and else 0. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_clip_get(eoc_worker worker, uint64_t document, uint64_t clip, uint32_t format, uint64_t index, eoc_clip_part *part);
+/* Give a document content from the system clipboard. clip is 0 when it shows nothing. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_hold_clip(eoc_worker worker, uint64_t document, const eoc_clip_source *source, eoc_worker_clip *clip);
+/* Paste a clip of this document at the selection of a view as one undo step. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_paste_clip(eoc_worker worker, uint64_t document, uint64_t view, const eoc_revision *expected, uint64_t clip, eoc_worker_pasted *pasted);
+/* Release a view. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_view_release(eoc_worker worker, uint64_t document, uint64_t view);
+
+/* Close a document and give up its changes and recovery points, as its user decided. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_discard_document(eoc_worker worker, uint64_t document);
+/* Close a document in the worker. EOC_UNSAVED when it has changes, and then it stays open. */
 EOC_API eoc_status EOC_CALL eoc_worker_close_document(eoc_worker worker, uint64_t document);
 /*
- * End the process and release the handle, also when it reports that the process did not end cleanly.
+ * End the process and release the handle, also when it reports that the process did not end cleanly. Changes that
+ * are not saved go into recovery points first, for eoc_worker_recover_lost of the next worker.
  * Inside a callback it does not wait and returns EOC_OK.
  */
 EOC_API eoc_status EOC_CALL eoc_worker_close(eoc_worker worker);

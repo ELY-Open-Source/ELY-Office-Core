@@ -56,7 +56,10 @@ fn damaged_with_comment(files: &Files, comment: &[u8], trailing: &[u8]) -> Resul
     }
     let mut source = zip.finish()?.into_inner();
     source.extend_from_slice(trailing);
-    assert!(Package::open(&source).is_err());
+    // Word and PowerPoint open an OpenDocument file without its mimetype, and so does EOC.
+    if !files.contains_key(MANIFEST) {
+        assert!(Package::open(&source).is_err());
+    }
     let original = source.clone();
     let result = repair_copy(&source);
     assert_eq!(source, original);
@@ -208,6 +211,15 @@ fn append_to_existing_relationships_preserves_xml_binary_and_comment() -> Result
 fn restore_unique_default_main_type_but_never_pick_between_matches() -> Result<()> {
     let mut files = blank(Docx(Transitional))?;
     files.remove(ROOT).unwrap();
+    // The main part is the only XML file here, so that one default type fits it alone.
+    files.remove("word/_rels/document.xml.rels").unwrap();
+    for kind in ["styles", "settings"] {
+        files.remove(format!("word/{kind}.xml").as_str()).unwrap();
+        let declaration = format!(
+            r#"<Override xmlns="http://schemas.openxmlformats.org/package/2006/content-types" PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+        );
+        replace(&mut files, TYPES, &declaration, "");
+    }
     replace(&mut files, TYPES, "<Override ", "<Default ");
     replace(
         &mut files,
@@ -265,7 +277,7 @@ fn reject_conflicting_or_damaged_packages_instead_of_guessing() -> Result<()> {
     replace(&mut files, ROOT, DOC, "2.xml");
     assert_eq!(damage(&files), Err(Error::InvalidPackage));
     replace(&mut files, ROOT, "/officeDocument\"", "/customXml\"");
-    assert_eq!(damage(&files), Err(Error::InvalidPackage));
+    assert_eq!(damage(&files)?.missing, ["2.xml"]);
     files.remove(ROOT).unwrap();
     let mut duplicate = files.clone();
     duplicate.insert("2.xml".into(), files[DOC].clone());
@@ -289,8 +301,12 @@ fn reject_conflicting_or_damaged_packages_instead_of_guessing() -> Result<()> {
     assert_eq!(damage(&files), Err(Error::InvalidXml));
     let mut sheet = blank(Xlsx(Strict))?;
     sheet.remove(ROOT).unwrap();
+    let whole = damage(&sheet)?;
+    assert!(whole.missing.is_empty());
     sheet.remove("xl/worksheets/sheet1.xml").unwrap();
-    assert!(damage(&sheet).is_err());
+    let copy = damage(&sheet)?;
+    assert_eq!(copy.repairs, whole.repairs);
+    assert_eq!(copy.missing, ["xl/worksheets/sheet1.xml"]);
     Ok(())
 }
 

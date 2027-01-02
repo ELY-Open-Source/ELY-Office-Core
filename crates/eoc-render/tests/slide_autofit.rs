@@ -400,9 +400,11 @@ fn theme_and_named_script_faces_follow_language_and_local_level_before_shaping()
         names(0),
         [(0..1, "EOC-Latn"), (1..7, "EOC-Hans"), (7..10, "EOC-Hant")]
     );
+    // PowerPoint 16.0.20625.20254 takes the Hebrew font of the theme only in a run marked as Hebrew. In
+    // Chinese ones it drew Arial, also where the theme named Times New Roman.
     assert_eq!(
         names(1),
-        [(0..3, "EOC-Hant"), (3..7, "EOC-Hebr"), (7..8, "EOC-Latn")]
+        [(0..3, "EOC-Hant"), (3..7, "Arial"), (7..8, "EOC-Latn")]
     );
     let style = text_style(&TextStyle::default(), &body.paragraphs[1].format);
     assert_eq!(style.language, "zh-Hant-TW");
@@ -444,8 +446,8 @@ fn hanging_number_and_explicit_tab_survive_a_manual_break_without_renumbering() 
                 font_size_hundredths_pt: NonZeroU32::new(1800),
                 ..Format::default()
             },
-            indent: 360,
-            first_line: -360,
+            indent: Some(360),
+            first_line: Some(-360),
         }]
         .into(),
         level: 0,
@@ -564,4 +566,25 @@ fn raster_ink_follows_the_same_vertical_slots_for_upright_and_sideways_text() {
     }
     assert!(top.len() > 4 && bottom.len() > 4);
     assert!(top.last().unwrap() <= bottom.first().unwrap());
+}
+
+/// PowerPoint 16.0.20625.20254: a paragraph runs from left to right unless it says otherwise,
+/// whatever its first letter is.
+#[test]
+fn a_first_hebrew_word_does_not_turn_the_paragraph_round() {
+    for bidi in [None, Some(false), Some(true)] {
+        let mut design = BoxDesign::default();
+        design.properties.paragraph.flow.bidi = bidi;
+        let (model, id) = textbox("\u{5d0}\u{5d1} AB", 200, 40, design);
+        let mut fonts = latin();
+        add(&mut fonts, HEBR);
+        let layout = layout_slide_text(&mut fonts, &model.effective_box(id).unwrap()).unwrap();
+        let clusters = &layout.lines[0].payload.line.clusters;
+        let drawn: Vec<_> = clusters.iter().map(|c| c.bytes.start).collect();
+        if bidi == Some(true) {
+            assert_eq!(drawn, [5, 6, 4, 2, 0]);
+        } else {
+            assert_eq!(drawn, [2, 0, 4, 5, 6], "{bidi:?}");
+        }
+    }
 }

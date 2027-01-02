@@ -1,3 +1,11 @@
+#[path = "../../tests/support/places.rs"]
+mod places;
+#[path = "../../tests/support/plain.rs"]
+pub(super) mod plain;
+
+#[path = "../../../eoc-text/tests/support/tables.rs"]
+mod tables;
+
 use super::*;
 
 fn encode(
@@ -17,7 +25,7 @@ fn encode(
         )
     })
     .1
-    .map(|file| file.bytes)
+    .map(|file| plain::plain(&file.bytes))
 }
 
 use eoc_model::{Crop, Document, Drawing, Model, Object, Picture, Shape};
@@ -58,6 +66,7 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         baseline: 22 * PT,
         turn: Turn::None,
         color: [0, 0, 255],
+        rules: Default::default(),
     };
     let page = OutputPage {
         section: Some(object),
@@ -113,6 +122,52 @@ fn first_point(pdf: &[u8]) -> (f64, f64) {
 }
 
 #[test]
+fn underlines_turn_with_their_text() {
+    let (snapshot, fonts, mut page) = sample("AA", FONT);
+    let corners = [(0, -1), (10, -1), (10, -2), (0, -2)];
+    let corners = corners.map(|(x, y)| [(x * PT) as f64, (y * PT) as f64]);
+    page.lines[0].rules = [eoc_render::TextRule {
+        corners: corners.into(),
+        rgb: None,
+    }]
+    .into();
+    let y = height(&page, 0).parse::<f64>().unwrap();
+    for (turn, expected) in [
+        (
+            Turn::None,
+            [(12., y - 1.), (22., y - 1.), (22., y - 2.), (12., y - 2.)],
+        ),
+        (
+            Turn::Clockwise,
+            [(11., 178.), (11., 168.), (10., 168.), (10., 178.)],
+        ),
+        (
+            Turn::Counterclockwise,
+            [(13., 178.), (13., 188.), (14., 188.), (14., 178.)],
+        ),
+    ] {
+        page.lines[0].turn = turn;
+        let pdf = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+        let points: Vec<_> = printable(&pdf)
+            .lines()
+            // The outlines of the letters come before the page.
+            .skip_while(|line| *line != "/Artifact BMC")
+            .filter(|line| line.ends_with(" m") || line.ends_with(" l"))
+            .take(4)
+            .map(|line| {
+                let mut fields = line.split(' ').map(|v| v.parse::<f64>());
+                [(); 2].map(|()| fields.next().unwrap().unwrap())
+            })
+            .collect();
+        assert_eq!(points.len(), 4);
+        for ([x, y], expected) in points.into_iter().zip(expected) {
+            let apart = (x - expected.0).abs().max((y - expected.1).abs());
+            assert!(apart < 1e-6, "{turn:?} {x} {y}");
+        }
+    }
+}
+
+#[test]
 fn repeated_glyphs_with_distinct_advances_keep_two_codes_for_one_unicode_value() {
     let (snapshot, fonts, mut page) = sample("AA", FONT);
     let line = &mut page.lines[0].line;
@@ -151,7 +206,13 @@ fn repeated_glyphs_with_distinct_advances_keep_two_codes_for_one_unicode_value()
         })
         .collect();
     assert_eq!(origins.len(), 2);
-    assert!((origins[1] - origins[0] - widths[0] * 0.012).abs() < 1e-5);
+    let second = &page.lines[0].line.clusters[1];
+    assert!((second.start as f64 / PT as f64 - widths[0] * 0.012).abs() < 1e-5);
+    let exact = [12 * PT, 12 * PT + second.start];
+    let starts = places::starts(page.width, exact.into_iter().map(|x| (x, "A", (), false)));
+    for (origin, start) in origins.into_iter().zip(starts) {
+        assert!((origin - start as f64 / PT as f64).abs() < 1e-6);
+    }
 }
 
 #[test]
@@ -186,6 +247,16 @@ fn a_combining_mark_uses_the_first_advance_and_second_offset_without_an_extra_te
     assert!((mark(&shifted) - mark(&before) - 1000.0 / 6.0).abs() < 1e-5);
 }
 
+/// 100 dots, where a line that starts at 12 pt is written.
+const LEFT: &str = "12";
+
+/// The baseline of a line from the bottom of its page, as the file states it.
+fn height(page: &OutputPage, index: usize) -> String {
+    let (item, line) = (&page.lines[index], &page.lines[index].line);
+    let (baseline, height) = (item.baseline, page.height);
+    pt(height - places::baseline(baseline, line.ascent, line.thickness, height))
+}
+
 #[test]
 fn distinct_horizontal_em_and_glyph_offsets_use_the_printed_baseline_once() {
     let (snapshot, fonts, mut page) = sample("A", FONT);
@@ -196,8 +267,12 @@ fn distinct_horizontal_em_and_glyph_offsets_use_the_printed_baseline_once() {
     glyph.y_offset -= 12 * PT / 5;
     let after = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
     let data = printable(&after);
-    assert!(data.contains("9 0 0 12 12 178 Tm <01> Tj"));
-    assert!(data.contains("1 0 0 rg\n1 189 20 1 re f"));
+    let y = height(&page, 0);
+    assert!(data.contains(&format!("9 0 0 12 {LEFT} {y} Tm <01> Tj")));
+    let rect = &page.rects[0];
+    let place = [rect.x, rect.y, rect.width, rect.height];
+    let [x, y, width, height] = places::rectangle(place, [page.width, page.height]).map(pt);
+    assert!(data.contains(&format!("1 0 0 rg\n{x} {y} {width} {height} re f")));
     let (x, y) = first_point(&before);
     let (moved_x, moved_y) = first_point(&after);
     assert!((moved_x - x - 250.0).abs() < 1e-5);
@@ -412,6 +487,65 @@ fn only_a_visible_notdef_with_a_matching_diagnostic_can_reuse_a_character_progra
     }
 }
 
+/// SimSun and other fonts have an empty box. Office prints a blank for it and goes on.
+#[test]
+fn a_missing_character_whose_box_is_empty_is_blank_and_keeps_its_text() {
+    let mut bytes = FONT.to_vec();
+    let table = |tag: &[u8]| {
+        let count = usize::from(u16::from_be_bytes([FONT[4], FONT[5]]));
+        let directory = FONT[12..12 + count * 16].as_chunks::<16>().0;
+        let entry = directory.iter().find(|entry| &entry[..4] == tag).unwrap();
+        u32::from_be_bytes(entry[8..12].try_into().unwrap()) as usize
+    };
+    let (loca, head) = (table(b"loca"), table(b"head"));
+    let size = if FONT[head + 51] == 0 { 2 } else { 4 };
+    bytes.copy_within(loca + size..loca + 2 * size, loca);
+    let mut fonts = Fonts::default();
+    fonts.add_embedded(bytes.into()).unwrap();
+    let mut model = Model::default();
+    model
+        .insert(Object::Paragraph("A\u{10ffff}".into()))
+        .unwrap();
+    let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+    let page = eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default())
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(page.lines[0].issues.len(), 1);
+    let bytes = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+    let data = printable(&bytes);
+    assert_eq!(data.matches("h\nf\n").count(), 1);
+    assert!(data.contains("<02> <DBFFDFFF>"));
+}
+
+/// Word prints an emoji as a picture, Excel as its black outline.
+#[test]
+fn a_glyph_in_colour_becomes_a_picture_except_in_workbooks() {
+    use eoc_text::{OfficeApp, OfficeFonts};
+    let face = ttf_parser::Face::parse(FONT, 0).unwrap();
+    let glyph = |c| face.glyph_index(c).unwrap().0;
+    let data = tables::colored(FONT, glyph('a'), [glyph('H'), glyph('I')]);
+    for (app, pictures) in [(OfficeApp::Word, 1), (OfficeApp::Excel, 0)] {
+        let mut fonts = Fonts::default();
+        fonts.add_embedded(data.clone().into()).unwrap();
+        fonts.follow_office(OfficeFonts::new(app, None));
+        let mut model = Model::default();
+        model.insert(Object::Paragraph("aHa".into())).unwrap();
+        let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+        let page = eoc_doc::paginate(&snapshot, &mut fonts, &eoc_doc::PrintOptions::default())
+            .unwrap()
+            .pop()
+            .unwrap();
+        let bytes = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        // One picture and its opacity serve both letters.
+        assert_eq!(data.matches("/Subtype /Image").count(), 2 * pictures);
+        assert_eq!(data.matches(" 0 d0\n").count(), pictures);
+        assert_eq!(data.matches(" d1\n").count(), 2 - pictures);
+        assert!(data.contains("<01> <0061>"));
+    }
+}
+
 #[test]
 fn formula_only_pages_check_font_permissions_baseline_and_missing_resources() {
     use eoc_model::Equation;
@@ -505,8 +639,9 @@ fn exact_line_clips_only_its_text_at_the_measured_ascent() {
     let data = printable(&bytes);
     assert_eq!(data.matches(" re W n\n").count(), 1);
     assert!(data.contains("\nq\n0 176 3200 6 re W n\n0 0 1 rg\nBT\n"));
-    assert!(data.contains("12 178 Tm <01> Tj\nET\nQ\nEMC\n/P "));
-    assert!(data.contains("12 172 Tm <01> Tj\nET\nEMC\n"));
+    let [first, second] = [0, 1].map(|index| height(&page, index));
+    assert!(data.contains(&format!("{LEFT} {first} Tm <01> Tj\nET\nQ\nEMC\n/P ")));
+    assert!(data.contains(&format!("{LEFT} {second} Tm <01> Tj\nET\nEMC\n")));
     let object = page.lines[0].object;
     page.lines[0].line.ascent = i64::MAX;
     assert_eq!(
@@ -644,8 +779,12 @@ fn repeated_rtl_ink_keeps_combining_offsets_clipping_and_scale_when_only_copies_
     assert_eq!(source.matches("/Matrix [0.001 0 0 0.001 0 0]").count(), 1);
     assert_eq!(source.matches("\nf\n").count(), 2);
     assert_eq!(source.matches(" Do Q\nQ\nEMC\n").count(), 2);
-    assert!(source.contains("\nq\n0 176 3200 6 re W n\n0 0 1 rg\nq 9 0 0 12 12 178 cm /G"));
-    assert!(source.contains("\nq\n0 170 3200 6 re W n\n0 0 1 rg\nq 9 0 0 12 12 172 cm /G"));
+    for (bottom, page) in [(176, &page), (170, &second)] {
+        let y = height(page, 0);
+        assert!(source.contains(&format!(
+            "\nq\n0 {bottom} 3200 6 re W n\n0 0 1 rg\nq 9 0 0 12 12 {y} cm /G"
+        )));
+    }
     let mut wrong = second.clone();
     wrong.lines[0].line.clusters[0].bytes.start = 1;
     assert_eq!(

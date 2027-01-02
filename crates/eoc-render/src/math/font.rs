@@ -1,5 +1,7 @@
+use super::letters::{self, Class};
 use super::{Builder, Ink, Node, Result};
 use crate::{MAX_EMU, RenderError, graphic::Outline, image};
+use eoc_model::{EMU_PER_PT, MathStyle};
 use eoc_text::{Cluster, Fonts, LayoutError, LineBox, Paragraph, TextStyle};
 use std::mem::{size_of, size_of_val};
 use tiny_skia::{Paint, Path, Pixmap, Transform};
@@ -17,6 +19,8 @@ pub(super) struct Metrics {
     pub numerator_up: i64,
     pub denominator_down: i64,
     pub sup_up: i64,
+    /// The same under a root and in a denominator.
+    pub sup_up_cramped: i64,
     pub sup_bottom: i64,
     pub sub_down: i64,
     pub sub_top: i64,
@@ -28,10 +32,17 @@ pub(super) struct Metrics {
     pub root_gap: i64,
     pub root_rule: i64,
     pub degree_raise: i64,
+    pub upper_rise: i64,
+    pub lower_drop: i64,
+    pub sup_drop: i64,
+    pub sub_drop: i64,
+    pub degree_before: i64,
+    /// Usually negative.
+    pub degree_after: i64,
 }
 
 impl Metrics {
-    fn new(face: &Face<'_>, em: i64) -> Self {
+    fn new(face: &Face<'_>, em: i64, display: bool) -> Self {
         let math = face.tables().math.and_then(|t| t.constants);
         let measure = |value: Option<i16>, fallback: i64| {
             value
@@ -41,6 +52,12 @@ impl Metrics {
                         / i64::from(face.units_per_em())
                 })
                 .max(1)
+        };
+        let signed = |value: Option<i16>| {
+            value.map_or(0, |v| i64::from(v) * em / i64::from(face.units_per_em()))
+        };
+        let either = |large: Option<i16>, usual: Option<i16>, fallback: i64| {
+            measure(if display { large } else { usual }, fallback)
         };
         let x_height = measure(face.x_height(), em / 2);
         let axis = measure(math.map(|m| m.axis_height().value), x_height / 2);
@@ -55,20 +72,28 @@ impl Metrics {
             axis,
             space,
             rule,
-            numerator_gap: measure(math.map(|m| m.fraction_numerator_gap_min().value), rule * 2),
-            denominator_gap: measure(
+            numerator_gap: either(
+                math.map(|m| m.fraction_num_display_style_gap_min().value),
+                math.map(|m| m.fraction_numerator_gap_min().value),
+                rule * 2,
+            ),
+            denominator_gap: either(
+                math.map(|m| m.fraction_denom_display_style_gap_min().value),
                 math.map(|m| m.fraction_denominator_gap_min().value),
                 rule * 2,
             ),
-            numerator_up: measure(
+            numerator_up: either(
+                math.map(|m| m.fraction_numerator_display_style_shift_up().value),
                 math.map(|m| m.fraction_numerator_shift_up().value),
                 em * 2 / 5,
             ),
-            denominator_down: measure(
+            denominator_down: either(
+                math.map(|m| m.fraction_denominator_display_style_shift_down().value),
                 math.map(|m| m.fraction_denominator_shift_down().value),
                 em / 3,
             ),
             sup_up: measure(math.map(|m| m.superscript_shift_up().value), sup),
+            sup_up_cramped: measure(math.map(|m| m.superscript_shift_up_cramped().value), sup),
             sup_bottom: measure(math.map(|m| m.superscript_bottom_min().value), x_height / 4),
             sub_down: measure(math.map(|m| m.subscript_shift_down().value), sub),
             sub_top: measure(math.map(|m| m.subscript_top_max().value), x_height * 4 / 5),
@@ -80,11 +105,25 @@ impl Metrics {
             ),
             upper_gap: measure(math.map(|m| m.upper_limit_gap_min().value), space),
             lower_gap: measure(math.map(|m| m.lower_limit_gap_min().value), space),
-            root_gap: measure(math.map(|m| m.radical_vertical_gap().value), space),
+            root_gap: either(
+                math.map(|m| m.radical_display_style_vertical_gap().value),
+                math.map(|m| m.radical_vertical_gap().value),
+                space,
+            ),
             root_rule: measure(math.map(|m| m.radical_rule_thickness().value), rule),
             degree_raise: math.map_or(60, |m| {
                 i64::from(m.radical_degree_bottom_raise_percent()).clamp(0, 100)
             }),
+            upper_rise: signed(math.map(|m| m.upper_limit_baseline_rise_min().value)),
+            lower_drop: signed(math.map(|m| m.lower_limit_baseline_drop_min().value)),
+            sup_drop: math.map_or(x_height / 2, |m| {
+                signed(Some(m.superscript_baseline_drop_max().value))
+            }),
+            sub_drop: math.map_or(rule, |m| {
+                signed(Some(m.subscript_baseline_drop_min().value))
+            }),
+            degree_before: signed(math.map(|m| m.radical_kern_before_degree().value)),
+            degree_after: signed(math.map(|m| m.radical_kern_after_degree().value)),
         }
     }
 }
@@ -99,10 +138,15 @@ pub(super) fn face<'a>(fonts: &'a Fonts, cluster: &Cluster) -> Result<Face<'a>> 
     Ok(face)
 }
 
-pub(super) fn sizes(
-    fonts: &mut Fonts,
-    style: &TextStyle,
-) -> Result<([TextStyle; 3], [Metrics; 3])> {
+/// One font size in text, scripts and scripts of scripts.
+pub(super) struct Sheet {
+    pub styles: [TextStyle; 3],
+    pub metrics: [Metrics; 3],
+    /// Outside of fractions and scripts of an equation that stands alone.
+    pub large: Metrics,
+}
+
+pub(super) fn sizes(fonts: &mut Fonts, style: &TextStyle) -> Result<Sheet> {
     // Let the text shaper resolve the primary face, variable axes, and style validation.
     let probe = fonts.layout(
         " ",
@@ -125,13 +169,26 @@ pub(super) fn sizes(
         .map(|m| m.script_script_percent_scale_down())
         .filter(|n| (1..=script).contains(n))
         .unwrap_or(50.min(script));
-    let sizes = [100, script, small]
-        .map(|percent| ((style.size_emu * i64::from(percent) + 50) / 100).max(1));
+    // Word rounds the sizes of scripts down to half points.
+    let half = EMU_PER_PT / 2;
+    let sizes = [100, script, small].map(|percent| {
+        let size = ((style.size_emu * i64::from(percent) + 50) / 100).max(1);
+        if percent == 100 || size < half {
+            size
+        } else {
+            size / half * half
+        }
+    });
     let styles = sizes.map(|size_emu| TextStyle {
         size_emu,
         ..style.clone()
     });
-    Ok((styles, sizes.map(|em| Metrics::new(&face, em))))
+    let metrics = sizes.map(|em| Metrics::new(&face, em, false));
+    Ok(Sheet {
+        styles,
+        metrics,
+        large: Metrics::new(&face, sizes[0], true),
+    })
 }
 
 fn shape(face: &Face<'_>, glyph: u16) -> Option<Path> {
@@ -152,7 +209,14 @@ pub(super) fn path_bytes(path: &Path) -> usize {
 }
 
 impl Builder<'_> {
-    pub(super) fn atom(&mut self, node: &mut Node, value: &str, level: usize) -> Result<()> {
+    pub(super) fn atom(
+        &mut self,
+        node: &mut Node,
+        value: &str,
+        style: Option<MathStyle>,
+        level: usize,
+        before: Class,
+    ) -> Result<()> {
         // Bound transient shaping work before itemization can allocate per-character storage.
         if value.len() > image::MAX_PIXEL_BYTES / 1024 {
             return Err(RenderError::ResourceLimit);
@@ -162,12 +226,64 @@ impl Builder<'_> {
         ]) {
             return Err(RenderError::InvalidGeometry);
         }
-        let style = &self.styles[level];
-        let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu);
+        let em = self.spaces[level];
+        let mut last = before;
+        let mut x = 0;
+        for (index, token) in letters::tokens(value, before).into_iter().enumerate() {
+            let plain = &value[token.bytes.clone()];
+            if index > 0 {
+                x += letters::space(last, token.class, em, level);
+            }
+            last = token.class;
+            let shown = letters::shown(plain, style);
+            // A font without the letters of mathematics shows the usual ones.
+            let found = match self.token(&shown, level, shown != plain)? {
+                Some(found) => found,
+                None => self.token(plain, level, false)?.unwrap_or_default(),
+            };
+            let (line, lean) = found;
+            node.ink.extend(line.ink.into_iter().map(|mut ink| {
+                ink.x += x as f64;
+                ink
+            }));
+            node.ascent = node.ascent.max(line.ascent);
+            node.descent = node.descent.max(line.descent);
+            node.lean = if token.letters && style != Some(MathStyle::Upright) {
+                lean
+            } else {
+                0
+            };
+            x += line.width + node.lean;
+            if x.unsigned_abs() > MAX_EMU {
+                return Err(RenderError::ResourceLimit);
+            }
+        }
+        node.width = x;
+        Ok(())
+    }
+
+    /// The glyphs of a text and the italic correction of the last one. Nothing when `exact` is set and
+    /// a glyph is missing.
+    fn token(
+        &mut self,
+        value: &str,
+        level: usize,
+        exact: bool,
+    ) -> Result<Option<(GlyphLine, i64)>> {
+        let style = &self.sheet.styles[level];
+        let size = style.size_emu;
+        let mut paragraph = Paragraph::new(MAX_EMU as i64, size);
         paragraph.compress = false;
         let text = self.fonts.layout(value, style, &[], &paragraph)?;
         if text.lines.len() > 1 {
             return Err(RenderError::ResourceLimit);
+        }
+        let missing = |line: &LineBox| {
+            let mut glyphs = line.clusters.iter().flat_map(|cluster| &cluster.glyphs);
+            glyphs.any(|glyph| glyph.id == 0)
+        };
+        if exact && text.lines.iter().any(missing) {
+            return Ok(None);
         }
         for issue in text.issues {
             self.reserve(
@@ -178,14 +294,25 @@ impl Builder<'_> {
             self.issues.push((self.path.clone(), issue));
         }
         let Some(line) = text.lines.into_iter().next() else {
-            return Ok(());
+            return Ok(Some(Default::default()));
         };
+        let mut lean = 0;
+        if let Some(cluster) = line.clusters.last()
+            && let Some(glyph) = cluster.glyphs.last()
+        {
+            let face = face(self.fonts, cluster)?;
+            let value = face
+                .tables()
+                .math
+                .and_then(|math| math.glyph_info)
+                .and_then(|info| info.italic_corrections)
+                .and_then(|table| table.get(GlyphId(glyph.id)));
+            lean = value.map_or(0, |value| {
+                i64::from(value.value) * size / i64::from(face.units_per_em())
+            });
+        }
         let line = glyph_line(self.fonts, value, line, false, &mut self.remaining)?;
-        node.width = line.width;
-        node.ascent = line.ascent;
-        node.descent = line.descent;
-        node.ink = line.ink;
-        Ok(())
+        Ok(Some((line, lean.max(0))))
     }
 }
 

@@ -190,7 +190,7 @@ pub(super) fn broken_link(node: Node<'_, '_>, targets: &BTreeSet<&str>) -> bool 
 
 pub(crate) const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
 
-pub(super) fn script(c: char) -> Option<usize> {
+pub(crate) fn script(c: char) -> Option<usize> {
     match c as u32 {
         0x21..=0x9f
         | 0xa1..=0x4ff
@@ -305,6 +305,15 @@ impl<'a, 'i> Fonts<'a, 'i> {
 
     pub(super) fn face(&self, name: &str) -> Option<&'a str> {
         self.faces.get(name).copied()
+    }
+
+    /// The font that these properties name for each script.
+    pub(super) fn named(&self, props: Node<'a, '_>) -> [Option<&'a str>; 3] {
+        FAMILIES.map(|(key, raw)| {
+            let face = props.attribute((STYLE, key));
+            face.and_then(|face| self.face(face))
+                .or_else(|| props.attribute(raw).and_then(family))
+        })
     }
 
     pub(super) fn uniform(&self, props: Node<'a, '_>) -> Option<&'a str> {
@@ -508,7 +517,8 @@ pub(super) fn content(value: &str, declare: bool) -> Result<String> {
         String::new()
     };
     let mut xml = String::new();
-    let mut remaining = value;
+    let value = eoc_model::halves::without(value);
+    let mut remaining = &*value;
     while !remaining.is_empty() {
         if let Some(after) = remaining.strip_prefix('\t') {
             xml.push_str(&format!("<text:tab{ns}/>"));

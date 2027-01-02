@@ -1,7 +1,7 @@
 use super::{content::Body, *};
 use crate::pdf::vector::path;
 use crate::show::gradient::Gradient;
-use eoc_model::{Fill, Stroke};
+use eoc_model::{DrawingStyle, Fill, Stroke, VectorPath};
 use eoc_render::{EMU_PER_LOGICAL_PX, Rotation};
 
 fn transform(
@@ -55,7 +55,16 @@ fn ellipse(page: &mut Page, w: u64, h: u64) -> Result<()> {
     Ok(())
 }
 
-fn geometry(page: &mut Page, item: &Item, out: &mut Writer<'_>) -> Result<()> {
+/// `part` is a part of the outline of a text box.
+fn geometry(
+    page: &mut Page,
+    item: &Item,
+    part: Option<&VectorPath>,
+    out: &mut Writer<'_>,
+) -> Result<()> {
+    if let Some(part) = part {
+        return path(page, part, out);
+    }
     let w = item.bounds.width_emu;
     let h = item.bounds.height_emu;
     match &item.ink {
@@ -111,7 +120,13 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
-    fn stroke(&mut self, page: &mut Page, item: &Item, stroke: Stroke) -> Result<()> {
+    fn stroke(
+        &mut self,
+        page: &mut Page,
+        item: &Item,
+        part: Option<&VectorPath>,
+        stroke: Stroke,
+    ) -> Result<()> {
         let [r, g, b, a] = stroke.rgba;
         if a == 0 {
             return Ok(());
@@ -124,17 +139,65 @@ impl Painter<'_, '_> {
             "{r} {g} {b} RG 1 J {} w",
             pt(stroke.width_emu as i64)
         )?;
-        geometry(page, item, &mut self.out)?;
+        geometry(page, item, part, &mut self.out)?;
         page.content.push_str("S\nQ\nEMC\n");
         Ok(())
     }
 
-    pub(super) fn shape(&mut self, page: &mut Page, item: &Item, body: Body) -> Result<()> {
+    fn cover(
+        &mut self,
+        page: &mut Page,
+        item: &Item,
+        part: Option<&VectorPath>,
+        fill: Option<&Fill>,
+    ) -> Result<()> {
+        let Some(fill) = fill.filter(|fill| !matches!(fill, Fill::Solid([_, _, _, 0]))) else {
+            return Ok(());
+        };
         let style = &item.style;
         let invalid = PdfError::Unsupported(item.id);
-        if style.shadow.is_some() {
-            return Err(invalid);
+        let dimensions = [item.bounds.width_emu, item.bounds.height_emu];
+        page.content.push_str("/Artifact BMC\nq\n");
+        let even = matches!(&item.ink,Ink::Path(v) if v.even_odd);
+        if let Fill::Solid([r, g, b, a]) = *fill {
+            self.paints.opacity(page, multiply(a, style.opacity))?;
+            page.content.push_str(&color([r, g, b]));
+            geometry(page, item, part, &mut self.out)?;
+            page.content.push_str(if even { "f*\n" } else { "f\n" });
+        } else if matches!(fill, Fill::Pattern { .. }) {
+            self.paints
+                .pattern(&mut self.out, page, fill, style.opacity, invalid)?;
+            geometry(page, item, part, &mut self.out)?;
+            page.content.push_str(if even { "f*\n" } else { "f\n" });
+        } else {
+            geometry(page, item, part, &mut self.out)?;
+            page.content.push_str(if even { "W* n\n" } else { "W n\n" });
+            self.paints.gradient(
+                &mut self.out,
+                page,
+                Gradient::new(fill, dimensions).ok_or(invalid)?,
+                style.opacity,
+                invalid,
+            )?;
         }
+        page.content.push_str("Q\nEMC\n");
+        Ok(())
+    }
+
+    pub(super) fn shape(&mut self, page: &mut Page, item: &Item, body: Body) -> Result<()> {
+        let invalid = PdfError::Unsupported(item.id);
+        // The body with its effects is on the page already, as a picture.
+        let plain = item.effects.is_some().then(|| DrawingStyle {
+            form: None,
+            fill: None,
+            stroke: None,
+            clip: None,
+            ..item.style.clone()
+        });
+        if plain.is_some() && !matches!(item.ink, Ink::Text { .. }) {
+            return Ok(());
+        }
+        let style = plain.as_ref().unwrap_or(&item.style);
         if matches!(item.ink, Ink::Connector(_)) {
             if style.clip.is_some() || style.angle != 0 || style.flip_x || style.flip_y {
                 return Err(invalid);
@@ -143,7 +206,7 @@ impl Painter<'_, '_> {
                 width_emu: EMU_PER_LOGICAL_PX as u64,
                 rgba: [0, 0, 0, 255],
             });
-            return self.stroke(page, item, stroke);
+            return self.stroke(page, item, None, stroke);
         }
         let b = item.bounds;
         let dimensions = [b.width_emu, b.height_emu];
@@ -169,38 +232,26 @@ impl Painter<'_, '_> {
             None if matches!(item.ink, Ink::Text { .. }) => None,
             None => Some(&BLACK),
         };
-        if let Some(fill) = fill
-            && !matches!(fill, Fill::Solid([_, _, _, 0]))
+        if fill.is_some_and(|fill| !matches!(fill, Fill::Solid([_, _, _, 0])))
+            && style.opacity < 255
+            && (style.stroke.is_some() || matches!(item.ink, Ink::Text { .. }))
         {
-            if style.opacity < 255
-                && (style.stroke.is_some() || matches!(item.ink, Ink::Text { .. }))
-            {
-                return Err(invalid);
+            return Err(invalid);
+        }
+        let form = match (&style.form, &item.ink) {
+            (Some(form), Ink::Text { .. }) => Some(form.layout(dimensions).ok_or(invalid)?),
+            _ => None,
+        };
+        if let Some(form) = &form {
+            for part in &form.parts {
+                let shaded = fill.and_then(|fill| part.shade.apply(fill));
+                self.cover(page, item, Some(&part.path), shaded.as_ref())?;
+                if let Some(stroke) = style.stroke.filter(|_| part.stroked) {
+                    self.stroke(page, item, Some(&part.path), stroke)?;
+                }
             }
-            page.content.push_str("/Artifact BMC\nq\n");
-            let even = matches!(&item.ink,Ink::Path(v) if v.even_odd);
-            if let Fill::Solid([r, g, b, a]) = *fill {
-                self.paints.opacity(page, multiply(a, style.opacity))?;
-                page.content.push_str(&color([r, g, b]));
-                geometry(page, item, &mut self.out)?;
-                page.content.push_str(if even { "f*\n" } else { "f\n" });
-            } else if matches!(fill, Fill::Pattern { .. }) {
-                self.paints
-                    .pattern(&mut self.out, page, fill, style.opacity, invalid)?;
-                geometry(page, item, &mut self.out)?;
-                page.content.push_str(if even { "f*\n" } else { "f\n" });
-            } else {
-                geometry(page, item, &mut self.out)?;
-                page.content.push_str(if even { "W* n\n" } else { "W n\n" });
-                self.paints.gradient(
-                    &mut self.out,
-                    page,
-                    Gradient::new(fill, dimensions).ok_or(invalid)?,
-                    style.opacity,
-                    invalid,
-                )?;
-            }
-            page.content.push_str("Q\nEMC\n");
+        } else {
+            self.cover(page, item, None, fill)?;
         }
         if let Ink::Text { lines } = &item.ink {
             let mirrored = style.flip_x != style.flip_y;
@@ -212,8 +263,8 @@ impl Painter<'_, '_> {
                 page.content.push_str("Q\n");
             }
         }
-        if let Some(stroke) = style.stroke {
-            self.stroke(page, item, stroke)?;
+        if let Some(stroke) = style.stroke.filter(|_| form.is_none()) {
+            self.stroke(page, item, None, stroke)?;
         }
         page.content.push_str("Q\n");
         Ok(())

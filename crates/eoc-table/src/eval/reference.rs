@@ -54,10 +54,17 @@ pub fn volatile(formula: &Formula, at: CellAddress, model: &Model) -> bool {
         };
         nodes = left;
         if tree.nodes().iter().any(|expr| {
-            let Expr::Call { name, .. } = &expr.kind else {
-                return false;
+            let name = match &expr.kind {
+                Expr::Call { name, .. } => super::call::function(name),
+                Expr::Reference(index) => {
+                    match super::execute::callees::stored(tree.as_ref(), *index) {
+                        Some(name) => name,
+                        None => return false,
+                    }
+                }
+                _ => return false,
             };
-            match super::call::function(name).as_str() {
+            match name.as_str() {
                 "NOW" | "TODAY" | "RAND" | "OFFSET" | "INDIRECT" => true,
                 name => super::signature(name).is_some_and(|row| row.volatile),
             }
@@ -407,7 +414,12 @@ impl Engine<'_> {
         let Expr::Reference(id) = reference else {
             return Ok(invalid());
         };
-        let loaded = self.resolve(&tree.references()[*id], owner, true)?;
+        let reference = &tree.references()[*id];
+        // Excel does not reach several sheets through a text.
+        if reference.end_sheet.is_some() {
+            return Ok(invalid());
+        }
+        let loaded = self.resolve(reference, owner, true)?;
         if spill {
             let Load::Done(input) = loaded else {
                 return Ok(invalid());

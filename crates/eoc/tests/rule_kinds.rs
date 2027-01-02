@@ -15,6 +15,9 @@ use zip::ZipArchive;
 
 const BOOK: &[u8] = include_bytes!("../../../tests/excel/look/conditions.xlsx");
 const ANSWERS: &str = include_str!("../../../tests/excel/look/conditions.tsv");
+/// Values over eight color scales with two and three stops.
+const SCALES: &[u8] = include_bytes!("../../../tests/excel/look/color_scales.xlsx");
+const SHADES: &str = include_str!("../../../tests/excel/look/color_scales.tsv");
 const GREEN: [u8; 3] = [0, 255, 0];
 
 fn context() -> Context {
@@ -70,6 +73,30 @@ fn check(state: &Snapshot) {
         compared += 1;
     }
     assert_eq!(compared, 68);
+}
+
+#[test]
+fn color_scales_give_every_value_the_color_of_excel() -> Result<()> {
+    let state = open(SCALES)?;
+    let (table, _) = sheets(&state).next().unwrap();
+    let context = context();
+    let mut evaluator = Evaluator::new(&state, &context);
+    let mut rows = [0; 8];
+    for answer in SHADES.lines().skip(1) {
+        let fields: Vec<_> = answer.split('\t').collect();
+        let column = fields[0].parse::<u32>().unwrap();
+        let row = &mut rows[column as usize];
+        let at = CellAddress {
+            table,
+            row: *row,
+            column,
+        };
+        *row += 1;
+        let [r, g, b] = evaluator.style(at).unwrap().fill_rgb.unwrap();
+        assert_eq!(format!("{r:02X}{g:02X}{b:02X}"), fields[3], "{answer}");
+    }
+    assert_eq!(rows, [300; 8]);
+    Ok(())
 }
 
 #[test]

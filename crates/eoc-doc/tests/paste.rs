@@ -334,8 +334,8 @@ fn list(instance: &str, format: NumberFormat, level: u8, restart: Option<u32>) -
                 start: 1,
                 restart_after: None,
                 suffix: ListSuffix::Tab,
-                indent: 720,
-                first_line: -360,
+                indent: Some(720),
+                first_line: Some(-360),
             },
             ListLevel {
                 tab: None,
@@ -346,8 +346,8 @@ fn list(instance: &str, format: NumberFormat, level: u8, restart: Option<u32>) -
                 start: 1,
                 restart_after: Some(1),
                 suffix: ListSuffix::Space,
-                indent: 1440,
-                first_line: -360,
+                indent: Some(1440),
+                first_line: Some(-360),
             },
         ]),
         level,
@@ -841,12 +841,20 @@ fn a_pasted_table_brings_everything_in_its_cells() -> Result<()> {
     source.adopt_cells(inner)?;
     let thread = CommentThread {
         resolved: true,
-        replies: vec![CommentReply {
-            author: "B".into(),
-            created_unix_ms: 1,
-            text: "2".into(),
-            parent: None,
-        }],
+        replies: vec![
+            CommentReply {
+                author: "B".into(),
+                created_unix_ms: 1,
+                text: "2".into(),
+                parent: None,
+            },
+            CommentReply {
+                author: String::new(),
+                created_unix_ms: 2,
+                text: String::new(),
+                parent: Some(0),
+            },
+        ],
     };
     let comment = Comment {
         target: CommentTarget::Text {

@@ -94,7 +94,7 @@ fn repeated_numbers_and_same_text_type_changes_preserve_siblings() -> Result<()>
         column,
     };
     assert_eq!(table(&before)?.value(0, 3), CellValue::Boolean(true));
-    assert_eq!(table(&before)?.cell(0, 3).unwrap().text, "1");
+    assert_eq!(table(&before)?.cell(0, 3).unwrap().text, "TRUE");
     let denied = doc.edit(before.version(), |tx| {
         edit::set_value(tx, at(5), CellValue::Blank)
     });
@@ -328,6 +328,46 @@ fn ambiguous_matrix_and_incomplete_coverage_keep_formula_cells_protected() -> Re
         assert!(matches!(denied, Err(ModelError::Restricted { .. })));
         assert_eq!(doc.snapshot()?.version(), before.version());
     }
+    Ok(())
+}
+
+/// Other programs write the word of their language, and some write none.
+#[test]
+fn logical_cells_hold_the_words_excel_shows_whatever_the_file_displays() -> Result<()> {
+    let parts = sample(
+        r#"<t:table-row>
+        <t:table-cell o:value-type="boolean" o:boolean-value="true"><p:p>WAHR</p:p></t:table-cell>
+        <t:table-cell o:value-type="boolean" o:boolean-value="false"/>
+        <t:table-cell o:value-type="boolean" o:boolean-value="0"/>
+        <t:table-cell o:value-type="string"><p:p>true</p:p></t:table-cell>
+        </t:table-row>"#,
+    )?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let before = doc.snapshot()?;
+    let text = |snapshot: &eoc_model::Snapshot, column| {
+        Ok::<_, Error>(table(snapshot)?.cell(0, column).unwrap().text.clone())
+    };
+    for (column, expected) in ["TRUE", "FALSE", "FALSE", "true"].into_iter().enumerate() {
+        assert_eq!(text(&before, column as u32)?, expected);
+    }
+    let at = CellAddress {
+        table: before.model().order()[0],
+        row: 0,
+        column: 1,
+    };
+    let after = doc.edit(before.version(), |tx| {
+        edit::set_value(tx, at, CellValue::Boolean(true))
+    })?;
+    let (saved, doc) = Package::open(&package.encode(&after)?)?;
+    let content = saved.parts.text("content.xml")?;
+    assert!(
+        content.contains(r#"o:boolean-value="true"><p:p>WAHR"#),
+        "{content}"
+    );
+    let reopened = doc.snapshot()?;
+    assert_eq!(table(&reopened)?, table(&after)?);
+    assert_eq!(table(&reopened)?.value(0, 1), CellValue::Boolean(true));
+    assert_eq!(text(&reopened, 1)?, "TRUE");
     Ok(())
 }
 

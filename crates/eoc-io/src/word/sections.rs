@@ -12,9 +12,10 @@ use self::settings::Flags;
 use crate::opc::Opc;
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
+pub(crate) use headers::{RunningText, texts as running_texts};
 pub(super) use notes::footnote_columns;
 pub(super) use page::measure;
-pub(super) use settings::read_settings;
+pub(super) use settings::{read_settings, source as settings_source};
 pub(super) use write::{attributes, write};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -25,13 +26,15 @@ enum Site {
 
 struct Source<'a, 'i> {
     paragraphs: Vec<Node<'a, 'i>>,
-    markers: Vec<(Site, Node<'a, 'i>)>,
+    /// The last one has no element when the text ends without section properties.
+    markers: Vec<(Site, Option<Node<'a, 'i>>)>,
 }
 
 impl Source<'_, '_> {
     fn empty_tail(&self) -> bool {
-        matches!(self.markers.as_slice(), [(Site::Body, node)]
-            if node.attributes().len() == 0 && node.children().all(super::whitespace))
+        let empty =
+            |n: Node<'_, '_>| n.attributes().len() == 0 && n.children().all(super::whitespace);
+        matches!(self.markers.as_slice(), [(Site::Body, node)] if node.is_none_or(empty))
     }
 }
 
@@ -77,11 +80,16 @@ fn source<'a, 'i>(body: Node<'a, 'i>, w: &'static str) -> Result<Source<'a, 'i>>
         if let Some(properties) = one(p, w, "pPr")?
             && let Some(section) = one(properties, w, "sectPr")?
         {
-            markers.push((Site::Paragraph(paragraphs.len()), section));
+            markers.push((Site::Paragraph(paragraphs.len()), Some(section)));
         }
         paragraphs.push(p);
     }
-    if let Some(last) = one(body, w, "sectPr")? {
+    let last = one(body, w, "sectPr")?;
+    let ended = match markers.last() {
+        Some(&(Site::Paragraph(index), _)) => index + 1,
+        _ => 0,
+    };
+    if last.is_some() || ended < paragraphs.len() {
         markers.push((Site::Body, last));
     }
     Ok(Source {
@@ -96,8 +104,9 @@ pub(super) fn read(
     w: &str,
     paragraphs: &[(usize, ObjectId)],
     model: &mut Model,
+    shared: &super::Shared<'_, '_, '_>,
 ) -> Result<()> {
-    if paragraphs.is_empty() || !body.document().input_text().contains("sectPr") {
+    if paragraphs.is_empty() {
         return Ok(());
     }
     let source = source(body, book.class.word())?;
@@ -105,9 +114,6 @@ pub(super) fn read(
         return Ok(());
     }
     let flags = Flags::read(book)?;
-    if flags == Flags::default() && source.empty_tail() {
-        return Ok(());
-    }
     let mut headers = headers::Catalog::new(book)?.measured(super::unread::line_height(model));
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut start = 0;
@@ -140,13 +146,20 @@ pub(super) fn read(
         remaining = remaining
             .checked_sub(size_of::<Section>())
             .ok_or(Error::Limit)?;
-        let mut section = page::read(node, w, flags)?;
-        headers.load(book, node, &mut section, &mut remaining)?;
+        let mut section = match node {
+            Some(node) => page::read(node, w, flags, model.theme())?,
+            None => page::implied(flags),
+        };
+        if let Some(node) = node {
+            headers.load(book, node, &mut section, &mut remaining)?;
+        }
         let mut properties = model.paragraph_properties(id)?.clone();
         properties.section = Some(Box::new(section));
         model.set_paragraph_properties(id, properties)?;
-        headers.unread(book, node, id, model)?;
-        super::undrawn::section(model, &book.main.into(), node, w, id)?;
+        if let Some(node) = node {
+            headers.stories(book, node, id, model, shared, &mut remaining)?;
+            super::undrawn::section(model, &book.main.into(), node, w, id)?;
+        }
     }
     Ok(())
 }

@@ -197,8 +197,7 @@ fn overlap_and_cross_sheet_moves_keep_ids_and_reject_destruction_of_an_existing_
 }
 
 #[test]
-fn partial_merge_deletion_preserves_the_thread_but_full_deletion_is_read_only()
--> Result<(), ModelError> {
+fn a_thread_on_a_merged_area_stays_until_its_first_row_or_column_goes() -> Result<(), ModelError> {
     let mut model = Model::default();
     let mut cells = blank();
     cells
@@ -212,8 +211,10 @@ fn partial_merge_deletion_preserves_the_thread_but_full_deletion_is_read_only()
     let doc = Document::new(model)?;
     let start = doc.snapshot()?;
     let state = doc.edit(start.version(), |tx| {
-        edit::resize(tx, id, Axis::Rows, 1, 2, Resize::Delete)?;
-        edit::resize(tx, id, Axis::Columns, 1, 2, Resize::Delete)?;
+        edit::resize(tx, id, Axis::Rows, 1, 1, Resize::Delete)?;
+        edit::resize(tx, id, Axis::Rows, 3, 1, Resize::Delete)?;
+        edit::resize(tx, id, Axis::Columns, 3, 1, Resize::Delete)?;
+        edit::resize(tx, id, Axis::Columns, 1, 1, Resize::Delete)?;
         edit::resize(tx, id, Axis::Rows, 1, 2, Resize::Insert)?;
         edit::resize(tx, id, Axis::Columns, 0, 1, Resize::Insert)
     })?;
@@ -227,19 +228,61 @@ fn partial_merge_deletion_preserves_the_thread_but_full_deletion_is_read_only()
     let anchor = table(state.model(), id)?.cell(3, 2).unwrap();
     assert_eq!((anchor.row_span, anchor.column_span), (2, 1));
     assert_eq!(anchor.text, "ABC");
-    assert_eq!(
-        doc.edit(state.version(), |tx| {
-            edit::resize(tx, id, Axis::Rows, 2, 3, Resize::Delete)
-        })
-        .err(),
-        Some(ModelError::ReadOnly)
-    );
+    for (at, count) in [(2, 3), (3, 1)] {
+        assert_eq!(
+            doc.edit(state.version(), |tx| {
+                edit::resize(tx, id, Axis::Rows, at, count, Resize::Delete)
+            })
+            .err(),
+            Some(ModelError::ReadOnly)
+        );
+    }
     assert_eq!(doc.snapshot()?.version(), state.version());
     let undo = doc.undo(state.version())?;
     verify(&undo, deleted, at(id, 1, 0), "A", Some(true))?;
     verify(&undo, thread, at(id, 2, 2), "ABC", None)?;
     verify(&undo, moved, at(id, 6, 5), "B", Some(false))?;
     assert_eq!(undo.model().comment_thread(thread)?, &discussion());
+    Ok(())
+}
+
+// Excel 16.0.20625 keeps such an area merged and empty, and its note or thread is gone.
+#[test]
+fn the_first_row_or_column_of_a_merged_area_takes_its_comment_along() -> Result<(), ModelError> {
+    for axis in [Axis::Rows, Axis::Columns] {
+        let mut model = Model::default();
+        model.allow_cell_threads();
+        let mut cells = blank();
+        for column in [2, 6] {
+            cells.set_value(2, column, CellValue::Number(1.0)).unwrap();
+            cells.merge(2, column, 3, 2).unwrap();
+        }
+        let id = sheet(&mut model, "Sheet1", cells)?;
+        let note = model.record_cell_note(root(at(id, 2, 2), "A"), false)?;
+        let thread = model.record_cell_thread(root(at(id, 2, 6), "B"), discussion())?;
+        let doc = Document::new(model)?;
+        let start = doc.snapshot()?;
+        let state = doc.edit(start.version(), |tx| {
+            edit::resize(tx, id, axis, 2, 1, Resize::Delete)
+        })?;
+        let (gone, span): (&[CommentId], _) = match axis {
+            Axis::Rows => (&[note, thread], (2, 2)),
+            Axis::Columns => (&[note], (3, 1)),
+        };
+        for &comment in gone {
+            assert_eq!(
+                state.model().comment(comment),
+                Err(ModelError::MissingComment(comment))
+            );
+        }
+        if axis == Axis::Columns {
+            verify(&state, thread, at(id, 2, 5), "B", None)?;
+        }
+        let table = table(state.model(), id)?;
+        let anchor = table.cell(2, 2).unwrap();
+        assert_eq!((anchor.row_span, anchor.column_span), span);
+        assert_eq!(table.value(2, 2), CellValue::Blank);
+    }
     Ok(())
 }
 

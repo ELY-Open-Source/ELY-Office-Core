@@ -161,6 +161,18 @@ pub(super) fn read(settings: &mut WordSettings, node: Node<'_, '_>, w: &str) -> 
                     return Err(Error::InvalidPackage);
                 }
             }
+            // Word 16.0.20625 lays out mode 15 in the same way if these are missing. Only the other value changes it.
+            Some(
+                key @ ("overrideTableStyleFontSizeAndJustification"
+                | "doNotFlipMirrorIndents"
+                | "differentiateMultirowTableHeaders"),
+            ) => {
+                let value = on(node.attribute((w, "val")), false)?;
+                settings.compatibility.insert(key.to_owned(), value);
+                if !value || settings.mode() != 15 {
+                    return Ok(false);
+                }
+            }
             _ => return Ok(false),
         }
         &["uri", "name", "val"]

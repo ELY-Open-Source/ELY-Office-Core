@@ -2,7 +2,8 @@
 use std::collections::{HashMap, HashSet};
 
 use eoc_model::{
-    PivotField, PivotForm, PivotItem, PivotRegion, PivotReport, PivotSort, PivotTable,
+    CalculatedValue, PivotAxis, PivotField, PivotForm, PivotItem, PivotMeasure, PivotRegion,
+    PivotReport, PivotSort, PivotTable,
 };
 use eoc_table::pivot::{AxisItem, Frame, ItemKind, Report, arrange_keys, repeated};
 
@@ -56,6 +57,31 @@ impl Writer<'_> {
                 self.put(key, "0");
             }
         }
+        if spec.page_wrap > 0 {
+            self.put("pageWrap", &spec.page_wrap.to_string());
+        }
+        if spec.pages_across {
+            self.put("pageOverThenDown", "1");
+        }
+        let stack = spec.stack();
+        if let Some(stack) = stack {
+            let (fields, rows) = match stack.axis {
+                PivotAxis::Rows => (spec.rows.len(), true),
+                _ => (spec.columns.len(), false),
+            };
+            if rows {
+                self.put("dataOnRows", "1");
+            }
+            if (stack.position as usize) < fields {
+                self.put("dataPosition", &stack.position.to_string());
+            }
+            if stack.form != PivotForm::Compact {
+                self.put("compactData", "0");
+            }
+            if stack.form != PivotForm::Tabular {
+                self.put("outlineData", "1");
+            }
+        }
         if let Some(text) = &spec.grand_total_caption {
             self.put("grandTotalCaption", &name(text)?);
         }
@@ -70,7 +96,7 @@ impl Writer<'_> {
             }
         }
         if let Some(notes) = self.notes {
-            let written = [
+            let mut written = vec![
                 "name",
                 "cacheId",
                 "rowGrandTotals",
@@ -78,7 +104,14 @@ impl Writer<'_> {
                 "grandTotalCaption",
                 "rowHeaderCaption",
                 "colHeaderCaption",
+                "dataOnRows",
+                "dataPosition",
+                "pageWrap",
+                "pageOverThenDown",
             ];
+            if stack.is_some() {
+                written.extend(["compactData", "outlineData"]);
+            }
             carry(&mut self.xml, notes.table, &written);
         } else {
             let caption = texts.values.as_ref().unwrap_or(&spec.values[0].caption);
@@ -93,11 +126,15 @@ impl Writer<'_> {
             }
             if spec.rows.iter().all(|f| f.form != PivotForm::Compact) {
                 self.put("compact", "0");
-                self.put("compactData", "0");
+                if stack.is_none() {
+                    self.put("compactData", "0");
+                }
             }
             if spec.rows.iter().any(|f| f.form != PivotForm::Tabular) {
                 self.put("outline", "1");
-                self.put("outlineData", "1");
+                if stack.is_none() {
+                    self.put("outlineData", "1");
+                }
             }
         }
         self.xml.push('>');
@@ -108,12 +145,14 @@ impl Writer<'_> {
         let spec = &self.pivot.layout;
         let frame = Frame::new(spec, texts);
         let mut body = self.pivot.output;
+        body.column_count = self.pivot.body_columns;
         body.first_row += frame.top;
         body.row_count = body
             .row_count
             .checked_sub(frame.top)
             .ok_or(Error::Unrepresentable)?;
-        let bare = spec.columns.is_empty() && spec.values.len() > 1 && !texts.values_row;
+        let beside = spec.values.len() > 1 && spec.stack().is_none();
+        let bare = spec.columns.is_empty() && beside && !texts.values_row;
         self.xml.push_str(&format!(
             r#"<location ref="{}" firstHeaderRow="{}" firstDataRow="{}" firstDataCol="{}""#,
             pair(body),
@@ -122,8 +161,9 @@ impl Writer<'_> {
             frame.first_data_column()
         ));
         if !spec.pages.is_empty() {
-            self.put("rowPageCount", &spec.pages.len().to_string());
-            self.put("colPageCount", "1");
+            let (rows, columns) = spec.page_size();
+            self.put("rowPageCount", &rows.to_string());
+            self.put("colPageCount", &columns.to_string());
         }
         self.xml.push_str("/>");
         Ok(())
@@ -150,18 +190,38 @@ impl Writer<'_> {
                 if !column.axis.is_empty() {
                     self.put("axis", column.axis);
                 }
+                if let Some(heading) = &field.heading {
+                    self.put("name", &name(heading)?);
+                }
+                if let Some(caption) = &field.subtotal_caption {
+                    self.put("subtotalCaption", &name(caption)?);
+                }
                 self.placement(field);
             }
-            if own && spec.values.iter().any(|v| v.field as usize == source) {
+            let added = |v: &PivotMeasure| maps.value(v.field).is_ok_and(|value| value == slot);
+            if spec.values.iter().any(added) {
                 self.put("dataField", "1");
             }
             let mut written = vec!["axis", "dataField"];
             if shown.is_some() {
                 written.extend([
+                    "name",
+                    "subtotalCaption",
                     "defaultSubtotal",
                     "compact",
                     "outline",
                     "subtotalTop",
+                    "sumSubtotal",
+                    "countASubtotal",
+                    "avgSubtotal",
+                    "maxSubtotal",
+                    "minSubtotal",
+                    "productSubtotal",
+                    "countSubtotal",
+                    "stdDevSubtotal",
+                    "stdDevPSubtotal",
+                    "varSubtotal",
+                    "varPSubtotal",
                     "sortType",
                     "showAll",
                     "multipleItemSelectionAllowed",
@@ -172,6 +232,17 @@ impl Writer<'_> {
             }
             match old {
                 Some(old) => carry(&mut self.xml, old, &written),
+                None if column.made.is_some() => {
+                    for key in [
+                        "dragToRow",
+                        "dragToCol",
+                        "dragToPage",
+                        "showAll",
+                        "defaultSubtotal",
+                    ] {
+                        self.put(key, "0");
+                    }
+                }
                 None if shown.is_none() => self.put("showAll", "0"),
                 None => {}
             }
@@ -204,7 +275,11 @@ impl Writer<'_> {
             }
             let closed: HashSet<_> = field.closed.iter().collect();
             let shut = |on: bool| if on { r#" sd="0""# } else { "" };
-            let count = order.len() + usize::from(field.subtotal);
+            let totals = match field.totals.len() {
+                0 => usize::from(field.subtotal),
+                chosen => chosen,
+            };
+            let count = order.len() + totals;
             self.xml.push_str(&format!(r#"><items count="{count}">"#));
             for index in order {
                 let hidden = if column.hidden.contains(&index) && !single {
@@ -213,13 +288,22 @@ impl Writer<'_> {
                     ""
                 };
                 let shut = shut(closed.contains(&keys[index]));
+                let caption = match field.caption(&keys[index]) {
+                    Some(caption) => format!(r#" n="{}""#, name(caption)?),
+                    None => String::new(),
+                };
                 self.xml
-                    .push_str(&format!(r#"<item{hidden}{shut} x="{index}"/>"#));
+                    .push_str(&format!(r#"<item{caption}{hidden}{shut} x="{index}"/>"#));
             }
             if field.subtotal {
                 // Excel marks the subtotal too when the whole field is closed.
                 let shut = shut(!keys.is_empty() && keys.iter().all(|key| closed.contains(key)));
-                self.xml.push_str(&format!(r#"<item t="default"{shut}/>"#));
+                if field.totals.is_empty() {
+                    self.xml.push_str(&format!(r#"<item t="default"{shut}/>"#));
+                }
+                for (_, _, kind) in chosen(field) {
+                    self.xml.push_str(&format!(r#"<item t="{kind}"{shut}/>"#));
+                }
             }
             self.xml.push_str("</items>");
             if let Some(by) = &field.by {
@@ -256,6 +340,9 @@ impl Writer<'_> {
                 self.put(key, "0");
             }
         }
+        for (_, name, _) in chosen(field) {
+            self.put(name, "1");
+        }
         match field.sort {
             PivotSort::Manual => {}
             PivotSort::Ascending => self.put("sortType", "ascending"),
@@ -264,19 +351,32 @@ impl Writer<'_> {
     }
 
     fn axis(&mut self, axis: &str, fields: &[PivotField], items: &[AxisItem]) -> Result<()> {
-        let measures = if axis == "col" {
-            self.pivot.layout.values.len()
+        let spec = &self.pivot.layout;
+        let stack = spec.stack();
+        let measures = if axis == "col" && stack.is_none() {
+            spec.values.len()
         } else {
             1
         };
         let several = measures > 1;
+        // None stands for the values.
+        let mut fields: Vec<_> = fields.iter().map(Some).collect();
+        if let Some(stack) = stack.filter(|own| (own.axis == PivotAxis::Rows) == (axis == "row")) {
+            fields.insert(stack.position as usize, None);
+        }
+        let fields = &fields[..];
         let count = fields.len() + usize::from(several);
         if count > 0 {
             self.xml
                 .push_str(&format!(r#"<{axis}Fields count="{count}">"#));
             for field in fields {
-                let slot = self.maps.find(field)?;
-                self.xml.push_str(&format!(r#"<field x="{slot}"/>"#));
+                match field {
+                    Some(field) => {
+                        let slot = self.maps.find(field)?;
+                        self.xml.push_str(&format!(r#"<field x="{slot}"/>"#));
+                    }
+                    None => self.xml.push_str(r#"<field x="-2"/>"#),
+                }
             }
             if several {
                 self.xml.push_str(r#"<field x="-2"/>"#);
@@ -288,7 +388,12 @@ impl Writer<'_> {
             items.len() * measures
         ));
         for (index, item) in items.iter().enumerate() {
-            let shared = repeated(items, index);
+            let before = index.checked_sub(1).map(|before| items[before].kind);
+            let shared = match (item.kind, before) {
+                (ItemKind::Across, Some(ItemKind::Across)) => fields.len() - 1,
+                (ItemKind::Across, _) => 0,
+                _ => repeated(items, index),
+            };
             for measure in 0..measures {
                 self.line(fields, item, shared, several.then_some(measure))?;
             }
@@ -300,11 +405,22 @@ impl Writer<'_> {
 
     fn line(
         &mut self,
-        fields: &[PivotField],
+        fields: &[Option<&PivotField>],
         item: &AxisItem,
         shared: usize,
         measure: Option<usize>,
     ) -> Result<()> {
+        let values = &self.pivot.layout.values;
+        let caption = |key: &PivotItem| {
+            let mut all = values.iter();
+            all.position(|value| key.value() == CalculatedValue::Text(value.caption.clone()))
+        };
+        let place = fields.iter().position(Option::is_none);
+        let stacked = match (item.value, place.and_then(|place| item.path.get(place))) {
+            (Some(value), _) => Some(value as usize),
+            (None, Some(key)) => Some(caption(key).ok_or(Error::Unrepresentable)?),
+            (None, None) => None,
+        };
         let data = matches!(item.kind, ItemKind::Detail | ItemKind::Heading);
         let first = measure.is_none_or(|n| n == 0);
         let shared = if data && !first {
@@ -315,19 +431,36 @@ impl Writer<'_> {
         self.xml.push_str("<i");
         match item.kind {
             ItemKind::Detail | ItemKind::Heading => {}
-            ItemKind::Subtotal => self.put("t", "default"),
+            ItemKind::Subtotal | ItemKind::Across => {
+                let mut known = layout::SUBTOTALS.iter();
+                let kind = item
+                    .function
+                    .and_then(|own| known.find(|(f, ..)| *f == own));
+                self.put("t", kind.map_or("default", |(.., kind)| kind));
+            }
             ItemKind::GrandTotal => self.put("t", "grand"),
         }
         if shared > 0 {
             self.put("r", &shared.to_string());
         }
-        if !first {
-            self.put("i", &measure.unwrap_or(0).to_string());
+        if let Some(value) = measure.or(stacked).filter(|value| *value > 0) {
+            self.put("i", &value.to_string());
         }
         let mut members = Vec::new();
-        for (field, key) in fields.iter().zip(&item.path).skip(shared) {
+        if let (ItemKind::Across, Some(key), Some(Some(field))) =
+            (item.kind, item.path.first(), fields.last())
+        {
+            members.resize(fields.len() - 1 - shared, layout::EVERY as usize);
             let place = self.places[self.maps.find(field)?].get(key);
             members.push(*place.ok_or(Error::Unrepresentable)?);
+        } else {
+            for (field, key) in fields.iter().zip(&item.path).skip(shared) {
+                let place = match field {
+                    Some(field) => self.places[self.maps.find(field)?].get(key).copied(),
+                    None => stacked,
+                };
+                members.push(place.ok_or(Error::Unrepresentable)?);
+            }
         }
         if data {
             members.extend(measure);
@@ -452,7 +585,8 @@ impl Writer<'_> {
             let caption = name(&value.caption)?;
             self.xml.push_str("<dataField");
             self.put("name", &caption);
-            self.put("fld", &value.field.to_string());
+            let field = self.maps.value(value.field)?.to_string();
+            self.put("fld", &field);
             let function = layout::name(value.function);
             if function != "sum" {
                 self.put("subtotal", function);
@@ -481,7 +615,7 @@ impl Writer<'_> {
                 .flat_map(|list| super::super::children(list, "dataField"));
             if let Some(node) = stored.find(|n| {
                 n.attribute("name") == Some(value.caption.as_str())
-                    && n.attribute("fld") == Some(value.field.to_string().as_str())
+                    && n.attribute("fld") == Some(field.as_str())
             }) {
                 carry(&mut self.xml, node, &written);
             }
@@ -497,6 +631,13 @@ impl Writer<'_> {
         self.xml.push_str("</dataFields>");
         Ok(())
     }
+}
+
+fn chosen(
+    field: &PivotField,
+) -> impl Iterator<Item = (eoc_model::PivotFunction, &'static str, &'static str)> + '_ {
+    let all = layout::SUBTOTALS.into_iter();
+    all.filter(|(function, ..)| field.totals.contains(function))
 }
 
 // Excel names the one selected item of a filter instead of hiding the others.

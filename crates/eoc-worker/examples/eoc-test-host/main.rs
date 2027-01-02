@@ -12,6 +12,10 @@ mod fonts;
 mod functions;
 mod history;
 mod instance;
+#[path = "../../../eoc-export/tests/support/places.rs"]
+mod places;
+#[path = "../../../eoc-export/tests/support/plain.rs"]
+mod plain;
 // The probes reuse the worker's own frames and only part of what these modules offer.
 #[allow(dead_code)]
 #[path = "../../src/launch.rs"]

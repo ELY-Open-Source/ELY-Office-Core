@@ -155,9 +155,12 @@ pub(super) fn fill(
     let (vx, vy, mixed) = if let Fill::Linear { angle, stops } = fill {
         let (x, y) = Rotation::new(*angle).apply(1., 0., 0., 0.);
         (x, y, super::blended(stops))
+    } else if let Fill::Center { stops, .. } = fill {
+        (0., 0., super::blended(stops))
     } else {
         (0., 0., Default::default())
     };
+    let center = super::CenterAxis::new(fill, [scale.width, scale.height]);
     let span = vx.abs() * scale.width + vy.abs() * scale.height;
     let width = canvas.width() as usize;
     let pixels = canvas.data_mut().as_chunks_mut::<4>().0;
@@ -173,6 +176,10 @@ pub(super) fn fill(
                 let pos =
                     ((x - 0.5 * scale.width) * vx + (y - 0.5 * scale.height) * vy) / span + 0.5;
                 gradient_color(&mixed, pos)?
+            }
+            Fill::Center { .. } => {
+                let axis = center.ok_or(RenderError::InvalidGeometry)?;
+                gradient_color(&mixed, axis.share([x, y]))?
             }
             Fill::Radial {
                 center,
@@ -240,7 +247,6 @@ pub(super) struct Connector {
     start: Point,
     end: Point,
     stroke: Option<Stroke>,
-    zoom: f64,
 }
 
 fn endpoint(model: &Model, id: ObjectId, toward: Point) -> Result<Point> {
@@ -275,19 +281,19 @@ impl Connector {
         [a, b]: [ObjectId; 2],
         style: &DrawingStyle,
         parent: Option<ObjectId>,
-        zoom: f64,
     ) -> Result<Self> {
         let (start, end) = if model.slide_of(id)?.is_some() {
             let mut points = model.connector_points(id)?;
             if let Some(owner) = parent {
                 let transform = model.slide_geometry(owner)?;
-                let space = model.group_space(owner)?;
+                let size = |to: usize| {
+                    let [a, b] = [0, to].map(|i| transform.corners_emu[i]);
+                    (b[0] - a[0]).hypot(b[1] - a[1])
+                };
+                let (width, height) = (size(1), size(3));
                 for point in &mut points {
                     let [x, y] = transform.local_fraction(*point)?;
-                    *point = [
-                        space.left_emu as f64 + x * space.width_emu as f64,
-                        space.top_emu as f64 + y * space.height_emu as f64,
-                    ];
+                    *point = [x * width, y * height];
                 }
             }
             let [start, end] = points.map(|[x, y]| Point { x, y });
@@ -301,7 +307,6 @@ impl Connector {
         let margin = style
             .stroke
             .map_or(EMU_PER_LOGICAL_PX as u64, |s| s.width_emu) as f64
-            * zoom
             / 2.;
         let bounds = Rect {
             left: start.x.min(end.x) - margin,
@@ -315,7 +320,6 @@ impl Connector {
             end,
             bounds,
             stroke: style.stroke,
-            zoom,
         })
     }
 
@@ -338,11 +342,7 @@ impl Connector {
         line(
             canvas,
             &b.finish().ok_or(RenderError::InvalidGeometry)?,
-            Scale {
-                x: scale.x * self.zoom,
-                y: scale.y * self.zoom,
-                ..scale
-            },
+            scale,
             stroke,
         )
     }

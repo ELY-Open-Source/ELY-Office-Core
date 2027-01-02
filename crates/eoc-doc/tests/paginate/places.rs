@@ -1,7 +1,9 @@
 //! Places of tables and their lines as Word 16 prints them, in twips from the start of the text area.
 use super::*;
 use eoc_doc::{OverflowCause, PrintedLine, PrintedRect, Turn};
-use eoc_model::{CellAddress, CellDirection, PreferredWidth, RowLayout, VerticalAlign};
+use eoc_model::{
+    CellAddress, CellDirection, FloatingTable, PreferredWidth, RowLayout, VerticalAlign,
+};
 
 const LEAST: i64 = 4;
 
@@ -131,6 +133,53 @@ fn alignment_and_indent_place_a_table_as_word_does_in_each_mode() -> Result<()> 
 }
 
 #[test]
+fn a_table_from_right_to_left_is_mirrored_except_for_its_cell_margins() -> Result<()> {
+    use Alignment::{Center, End, Start};
+    for (alignment, indent, mode, word) in [
+        (None, None, 12, [1497, 4997, 5998]),
+        (None, None, 15, [1487, 4988, 5989]),
+        (Some(Start), None, 15, [1487, 4988, 5989]),
+        (None, Some(300), 12, [1396, 4899, 5898]),
+        (None, Some(300), 15, [1187, 4688, 5689]),
+        (Some(Center), None, 12, [748, 4248, 5249]),
+        (Some(End), None, 12, [-203, 3297, 4299]),
+        (Some(End), None, 15, [-4, 3497, 4498]),
+    ] {
+        let mut case = Case::new(mode, 4, [200, 100], [1000, 3500]);
+        case.layout.right_to_left = true;
+        case.layout.alignment = alignment;
+        case.layout.indent = indent;
+        let page = case.page()?;
+        let name = format!("{alignment:?} {indent:?} in mode {mode}");
+        close(&uprights(&page), &word, &name);
+        let text = page.lines.iter().find(|l| &*l.text == "a").unwrap();
+        close(&[twips(text.x)], &[word[1] + 204], &name);
+    }
+    for (mode, word) in [(12, [496, 3996, 4997]), (15, [488, 3989, 4990])] {
+        let mut case = Case::new(mode, 4, [200, 100], [1000, 3500]);
+        case.layout.right_to_left = true;
+        case.layout.floating = Some(FloatingTable {
+            horizontal: HorizontalOrigin::Margin,
+            x: 500,
+            y: 100,
+            ..FloatingTable::default()
+        });
+        let name = format!("floating in mode {mode}");
+        close(&uprights(&case.page()?), &word, &name);
+    }
+    let mut case = Case::new(15, 0, [200, 100], [1000, 3500]);
+    case.layout.right_to_left = true;
+    let first = case.layout.cells.entry((0, 0)).or_default();
+    first.borders[3] = line(24);
+    close(
+        &uprights(&case.page()?),
+        &[5943],
+        "the start of the first cell",
+    );
+    Ok(())
+}
+
+#[test]
 fn percentages_and_narrow_columns_follow_word() -> Result<()> {
     for (mode, word) in [(12, [-112, 1960, 6106]), (15, [1, 1999, 5994])] {
         let mut case = Case::new(mode, 4, [108; 2], [1000, 2000]);
@@ -163,6 +212,197 @@ fn percentages_and_narrow_columns_follow_word() -> Result<()> {
         assert_eq!(printed.collect::<Vec<_>>().concat(), text);
         assert_eq!(page.lines.iter().filter(first).count(), text.len().max(1));
         assert!(page.overflow.is_empty());
+    }
+    Ok(())
+}
+
+/// In Word 16.0.20625 the grid of such a table changes nothing.
+#[test]
+fn columns_without_any_stated_width_go_by_their_content_and_not_by_the_grid() -> Result<()> {
+    let columns = |grid: [u32; 2], texts: [&'static str; 2]| -> Result<Vec<i64>> {
+        let mut case = Case::new(15, 4, [108; 2], grid);
+        case.layout.fixed = false;
+        case.layout.preferred_width = Some(PreferredWidth::Auto);
+        for column in 0..2 {
+            let cell = case.layout.cells.entry((0, column)).or_default();
+            cell.preferred_width = Some(PreferredWidth::Auto);
+        }
+        case.texts = texts;
+        Ok(uprights(&case.page()?))
+    };
+    for texts in [
+        ["a", "aaa aaa aaa"],
+        [
+            "a",
+            "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa",
+        ],
+    ] {
+        let found = columns([1000, 2000], texts)?;
+        assert_eq!(found, columns([3000, 400], texts)?, "{texts:?}");
+        // The short column has only its content, however much the long one needs.
+        let alone = columns([1000, 1000], ["a", "a"])?;
+        assert_eq!(found[1] - found[0], alone[1] - alone[0], "{texts:?}");
+        assert!(found[2] <= 6000);
+    }
+    // A column that states its width keeps it beside one that does not, in whichever row it stands.
+    let stated = |texts: [&'static str; 2], rows: u32| -> Result<Vec<i64>> {
+        let mut case = Case::new(15, 4, [108; 2], [700, 2000]);
+        case.layout.fixed = false;
+        case.rows = rows;
+        let cell = case.layout.cells.entry((rows - 1, 0)).or_default();
+        cell.preferred_width = Some(PreferredWidth::Twips(2500));
+        case.texts = texts;
+        Ok(uprights(&case.page()?))
+    };
+    let short = stated(["a", "a"], 1)?;
+    assert_eq!(short, stated(["a", "a"], 2)?);
+    let long = stated(
+        [
+            "a",
+            "aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa aaa",
+        ],
+        2,
+    )?;
+    assert_eq!((short[1] - short[0], long[1] - long[0]), (2500, 2500));
+    let alone = columns([1000, 1000], ["a", "a"])?;
+    assert_eq!(short[2] - short[1], alone[2] - alone[1]);
+    assert!(long[2] > 5900 && long[2] <= 6000);
+    Ok(())
+}
+
+/// Cells of one row with the widths that they state and lines of half a point.
+fn row_of(
+    total: PreferredWidth,
+    grid: [u32; 3],
+    cells: [u32; 3],
+    fixed: bool,
+) -> Result<(Table, TableLayout)> {
+    let mut table = Table::new(1, 3)?;
+    let mut layout = TableLayout {
+        fixed,
+        margins: [None, Some(108), None, Some(108)],
+        widths: grid.to_vec(),
+        preferred_width: Some(total),
+        ..TableLayout::default()
+    };
+    for (column, width) in (0..).zip(cells) {
+        let text = "a".into();
+        let cell = Cell {
+            text,
+            ..Cell::default()
+        };
+        table.set(0, column, cell)?;
+        let cell = layout.cells.entry((0, column)).or_default();
+        cell.borders = [line(4); 4];
+        cell.preferred_width = (width > 0).then_some(PreferredWidth::Twips(width));
+    }
+    Ok((table, layout))
+}
+
+/// The lines of a table, with another one in its first cell.
+fn edges(table: Table, inner: Option<Table>) -> Result<Vec<i64>> {
+    let mut model = Model::default();
+    model.set_word_settings(WordSettings {
+        compatibility_mode: Some(15),
+        ..WordSettings::default()
+    })?;
+    let id = model.insert(Object::Table(table))?;
+    if let Some(inner) = inner {
+        model.adopt_cells(id)?;
+        let cell = CellAddress {
+            table: id,
+            row: 0,
+            column: 0,
+        };
+        model.insert_in_cell(cell, 0, Object::Table(inner))?;
+    }
+    paragraph(&mut model, "X", section(20, 6000))?;
+    let snapshot = Document::new(model)?.snapshot()?;
+    let pages = paginate(&snapshot, &mut fonts(), &options())?;
+    Ok(uprights(&pages[0]))
+}
+
+#[test]
+fn a_table_with_its_own_width_enlarges_or_narrows_its_columns_as_in_word() -> Result<()> {
+    let (same, rising) = ([900; 3], [500, 1000, 1500]);
+    let twips = PreferredWidth::Twips;
+    let all = PreferredWidth::Percent(5000);
+    for (total, grid, cells, fixed, word) in [
+        (twips(5500), same, same, false, [1, 1835, 3669, 5504]),
+        (twips(5500), same, same, true, [1, 1835, 3669, 5504]),
+        (twips(5500), rising, rising, false, [1, 918, 2752, 5504]),
+        (all, rising, rising, false, [1, 999, 2997, 5993]),
+        (all, rising, rising, true, [1, 999, 2997, 5993]),
+        (twips(3000), same, same, false, [1, 1002, 2001, 3002]),
+        // The rest goes to the column that states nothing, in a fixed table to all.
+        (
+            twips(5500),
+            same,
+            [1500, 500, 0],
+            false,
+            [1, 1502, 2001, 5504],
+        ),
+        (
+            twips(5500),
+            same,
+            [1500, 500, 0],
+            true,
+            [1, 2848, 3796, 5504],
+        ),
+        (twips(5500), same, [1500, 0, 0], true, [1, 2502, 4003, 5504]),
+        (twips(3000), same, [1500, 0, 0], true, [1, 1355, 2178, 3002]),
+        (
+            twips(5500),
+            [2000, 3000, 4000],
+            [2000, 3000, 4000],
+            true,
+            [1, 1257, 3091, 5504],
+        ),
+    ] {
+        let (mut table, layout) = row_of(total, grid, cells, fixed)?;
+        table.set_document_layout(layout)?;
+        let name = format!("{total:?} {grid:?} {cells:?} {fixed}");
+        close(&edges(table, None)?, &word, &name);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_table_in_a_cell_has_the_room_between_its_lines_as_in_word() -> Result<()> {
+    let (auto, all) = (PreferredWidth::Auto, PreferredWidth::Percent(5000));
+    let fitted = [1, 114, 1706, 3297, 4889, 5002];
+    for (total, width, fixed, held, word) in [
+        (all, 900, false, true, fitted),
+        (all, 900, false, false, fitted),
+        (auto, 1700, false, false, fitted),
+        // Only a fixed table around it lets it run over the cell, or a width of its own.
+        (auto, 1700, false, true, [1, 114, 1814, 3516, 5002, 5215]),
+        (auto, 1700, true, true, [1, 114, 1814, 3516, 5002, 5215]),
+        (auto, 1700, true, false, fitted),
+        (
+            PreferredWidth::Twips(5100),
+            1700,
+            true,
+            false,
+            [1, 114, 1814, 3516, 5215, 5328],
+        ),
+    ] {
+        let (mut inner, layout) = row_of(total, [width; 3], [width; 3], fixed)?;
+        inner.set_document_layout(layout)?;
+        let mut outer = Table::new(1, 1)?;
+        let mut layout = TableLayout {
+            fixed: held,
+            margins: [None, Some(108), None, Some(108)],
+            widths: vec![5000],
+            preferred_width: Some(PreferredWidth::Auto),
+            ..TableLayout::default()
+        };
+        let cell = layout.cells.entry((0, 0)).or_default();
+        cell.borders = [line(4); 4];
+        cell.preferred_width = Some(PreferredWidth::Twips(5000));
+        outer.set_document_layout(layout)?;
+        let name = format!("{total:?} {width} {fixed} in {held}");
+        close(&edges(outer, Some(inner))?, &word, &name);
     }
     Ok(())
 }
@@ -618,5 +858,160 @@ fn a_page_break_closes_and_opens_a_table_with_its_outer_lines_as_in_word() -> Re
         let pages = cut([24; 3], (8, 1), edit)?;
         assert_eq!(pages[0].1.len(), rows, "rows of {height}");
     }
+    Ok(())
+}
+
+#[test]
+fn the_largest_margins_of_a_row_count_for_all_its_cells_as_in_word() -> Result<()> {
+    type Margins = [Option<u32>; 4];
+    const NONE: Margins = [None; 4];
+    let both = |top, bottom| [Some(top), None, Some(bottom), None];
+    let (least, exact) = (Some((1000, false)), Some((1000, true)));
+    // Margins of the table and of both cells in the second row, the height of all rows, the lines of
+    // text in the first cell, and the upper edges of the text in the first column and below.
+    for (name, table, cells, height, word) in [
+        ("none", NONE, [NONE; 2], least, [0, 1002, 2003, 3001]),
+        (
+            "minimum",
+            both(100, 60),
+            [NONE; 2],
+            least,
+            [101, 1261, 2423, 3482],
+        ),
+        (
+            "low minimum",
+            both(100, 60),
+            [NONE; 2],
+            Some((450, false)),
+            [101, 711, 1321, 1832],
+        ),
+        (
+            "no minimum",
+            both(100, 60),
+            [NONE; 2],
+            None,
+            [101, 661, 1223, 1681],
+        ),
+        (
+            "exact",
+            both(100, 60),
+            [NONE; 2],
+            exact,
+            [101, 1163, 2221, 3182],
+        ),
+        (
+            "top",
+            NONE,
+            [both(200, 0), NONE],
+            least,
+            [0, 1201, 2202, 3204],
+        ),
+        (
+            "top beside",
+            NONE,
+            [NONE, both(200, 0)],
+            least,
+            [0, 1201, 2202, 3204],
+        ),
+        (
+            "bottom beside",
+            NONE,
+            [NONE, both(0, 200)],
+            least,
+            [0, 1002, 2202, 3204],
+        ),
+        (
+            "one each",
+            NONE,
+            [both(200, 0), both(0, 120)],
+            least,
+            [0, 1201, 2322, 3324],
+        ),
+        (
+            "overridden",
+            both(100, 60),
+            [both(0, 0); 2],
+            least,
+            [101, 1163, 2262, 3324],
+        ),
+        (
+            "exact, bottom",
+            NONE,
+            [NONE, both(0, 200)],
+            exact,
+            [0, 1002, 2202, 3204],
+        ),
+        (
+            "exact, top",
+            NONE,
+            [NONE, both(200, 0)],
+            exact,
+            [0, 1201, 2003, 3001],
+        ),
+    ] {
+        let found = cut([0; 3], (3, 1), |layout| {
+            layout.margins = table;
+            for (column, margins) in (0..).zip(cells) {
+                layout.cells.entry((1, column)).or_default().margins = margins;
+            }
+            for row in 0..3 {
+                let rule = height.map(|(height, exact)| RowLayout {
+                    height: Some(height),
+                    exact,
+                    ..RowLayout::default()
+                });
+                layout.rows.extend(rule.map(|rule| (row, rule)));
+            }
+        })?;
+        assert_eq!(found.len(), 1, "{name}");
+        close(&found[0].1, &word, name);
+    }
+    Ok(())
+}
+
+/// Measured in Word 16.0.20625 with 22 tables.
+#[test]
+fn the_narrowest_column_counts_the_first_word_from_the_first_line_and_others_from_the_indent()
+-> Result<()> {
+    let width = |text: &str, start: i32, first_line: i32| -> Result<i64> {
+        let mut model = word(&[])?;
+        let mut table = Table::new(1, 1)?;
+        let mut layout = TableLayout {
+            margins: [Some(0); 4],
+            preferred_width: Some(PreferredWidth::Auto),
+            ..TableLayout::default()
+        };
+        // The cell asks for less than its words need.
+        layout.cells.entry((0, 0)).or_default().preferred_width = Some(PreferredWidth::Twips(1));
+        table.set_document_layout(layout)?;
+        let id = model.insert(Object::Table(table))?;
+        let cell = CellAddress {
+            table: id,
+            row: 0,
+            column: 0,
+        };
+        let block = model.insert_in_cell(cell, 0, Object::Paragraph(text.into()))?;
+        properties(
+            &mut model,
+            block,
+            ParagraphFlow {
+                start: Some(start),
+                first_line: Some(first_line),
+                ..ParagraphFlow::default()
+            },
+        )?;
+        paragraph(&mut model, "X", section(20, 6000))?;
+        let output = pages(model)?;
+        let bounds = output[0].fragments[0].bounds;
+        Ok((bounds.right - bounds.left) / EMU_PER_TWIP)
+    };
+    let plain = width("aaa", 0, 0)?;
+    let near =
+        |found: i64, expected: i64| assert!((found - expected).abs() <= 1, "{found} {expected}");
+    near(width("aaa", 700, 0)?, plain + 700);
+    near(width("aaa", 0, 700)?, plain + 700);
+    near(width("aaa", 700, -700)?, plain);
+    near(width("aaa aaa", 700, -700)?, plain + 700);
+    near(width("aaa aaa", 0, 700)?, plain + 700);
     Ok(())
 }

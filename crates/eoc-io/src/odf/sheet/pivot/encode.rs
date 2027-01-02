@@ -166,7 +166,19 @@ pub(super) fn entry(
     budget: &mut usize,
 ) -> Result<String> {
     let spec = &pivot.layout;
-    if !spec.filters.is_empty() || !spec.dates.is_empty() {
+    if spec.stack().is_some()
+        || spec.lost.is_some()
+        || spec.page_size().1 > 1
+        || spec.placed().any(|field| {
+            !field.totals.is_empty()
+                || !field.captions.is_empty()
+                || field.heading.is_some()
+                || field.subtotal_caption.is_some()
+        })
+        || !spec.filters.is_empty()
+        || !spec.dates.is_empty()
+        || !spec.calculated.is_empty()
+    {
         return Err(Error::Unrepresentable);
     }
     let mut xml = format!(r#"<table:data-pilot-table xmlns:table="{TABLE}""#);

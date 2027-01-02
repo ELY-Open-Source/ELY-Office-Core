@@ -77,7 +77,7 @@ pub(super) struct Bindings<'a> {
     pub(super) links: &'a BTreeMap<String, String>,
     pub(super) marks: BTreeMap<usize, i64>,
     pub(super) notes: BTreeMap<usize, i64>,
-    pub(super) comments: Vec<(Range<usize>, i64)>,
+    pub(super) comments: Vec<(Range<usize>, Vec<i64>)>,
 }
 
 #[derive(Default)]
@@ -281,6 +281,7 @@ impl Output<'_> {
                 let instruction = index_instruction(value)?;
                 format!(r#"<w:fldSimple{ns} w:instr="{instruction}"/>"#)
             }
+            ReferenceKind::Kept(_) => return Err(Error::Unrepresentable),
             ReferenceKind::Field(field) => {
                 let instruction = code(&field.instruction)?;
                 let locked = if field.locked {
@@ -387,8 +388,8 @@ pub(super) fn render(
         styles(p, w, text, &mut edges)?;
     }
     let declaration = declaration(p, w);
-    for (bytes, key) in &bindings.comments {
-        let (start, end) = crate::word::review::comment_marks(&declaration, *key);
+    for (bytes, keys) in &bindings.comments {
+        let (start, end) = crate::word::review::comment_marks(&declaration, keys);
         edges.entry(bytes.start).or_default().comments[1].push_str(&start);
         edges.entry(bytes.end).or_default().comments[0].insert_str(0, &end);
     }

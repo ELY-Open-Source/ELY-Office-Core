@@ -2,14 +2,15 @@
 use std::ops::Range;
 
 use eoc::model::{
-    CellAddress, CellRange, ChartKind, CommentTarget, Condition, FilterCondition, FilterOperator,
-    Format, GridPanes, Model, ObjectId, RuleKind, RuleOperator, RuleSettings, ScaleValue,
-    SheetGraphic, SheetProtection, SheetVisibility, Snapshot, Stacking, Table, TableTotal,
-    TotalFunction, ValidationKind, ValidationSeverity,
+    CellAddress, CellRange, ChartKind, CheckState, CommentTarget, Condition, ControlKind,
+    FilterCondition, FilterOperator, Format, GridPanes, Model, ObjectId, RuleKind, RuleOperator,
+    RuleSettings, ScaleValue, SheetGraphic, SheetProtection, SheetVisibility, SlicerSource,
+    Snapshot, Stacking, Table, TableTotal, TotalFunction, ValidationKind, ValidationSeverity,
 };
 use eoc::model::{FormulaKind, GridTracks};
 use eoc::render::EMU_PER_LOGICAL_PX;
 use eoc::table::grid::GridView;
+use eoc::table::{controls, slicers, timelines};
 
 use super::{debug, escape};
 
@@ -137,12 +138,12 @@ fn cells(lines: &mut Lines, sheet: &str, table: &Table) {
     });
 }
 
-fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
+fn rules(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
     for rule in &table.annotations().rules {
         let at = area(rule.range);
         let formula = |i: usize| rule.formulas.get(i).map_or("", String::as_str);
         match &rule.settings {
-            RuleSettings::Preserved(_) | RuleSettings::Drawn(_) => {
+            RuleSettings::Preserved { .. } | RuleSettings::Drawn(_) => {
                 let kind = match rule.kind {
                     RuleKind::Validation => "validation",
                     RuleKind::ConditionalFormat => "condition",
@@ -208,7 +209,7 @@ fn rules(lines: &mut Lines, sheet: &str, table: &Table) {
                                     ScaleValue::Formula => "4:".to_owned(),
                                     ScaleValue::Automatic => String::new(),
                                 };
-                                format!("{value}:{}", rgb(Some(stop.rgb)))
+                                format!("{value}:{}", rgb(Some(stop.color.rgb(model))))
                             })
                             .collect();
                         lines.add(&["scale", sheet, &at, &priority, &stops.join("|")]);
@@ -305,6 +306,7 @@ fn tables(lines: &mut Lines, sheet: &str, id: ObjectId, table: &Table) {
                         second.as_ref().map_or_else(String::new, text),
                     )
                 }
+                FilterCondition::Dates { .. } => ("7", String::new(), String::new()),
             };
             let number = (column.column + 1).to_string();
             let at = place(&filter.rows, &filter.columns);
@@ -312,8 +314,11 @@ fn tables(lines: &mut Lines, sheet: &str, id: ObjectId, table: &Table) {
         }
     }
     for pivot in table.pivots() {
+        // Excel names the place of the table without its page fields and the empty row below them.
         let at = pivot.layout.anchor;
-        lines.add(&["pivot", sheet, &pivot.layout.name, &cell(at.row, at.column)]);
+        let pages = pivot.layout.page_size().0;
+        let place = cell(at.row + pages + u32::from(pages > 0), at.column);
+        lines.add(&["pivot", sheet, &pivot.layout.name, &place]);
     }
     for spark in &table.annotations().sparklines {
         let at = cell(spark.anchor.row, spark.anchor.column);
@@ -333,6 +338,10 @@ fn drawings(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                 format!("shapes={}{more}", items.len())
             }
             SheetGraphic::Chart(_) | SheetGraphic::Extended(_) => "chart".to_owned(),
+            SheetGraphic::Control(_) => "control".to_owned(),
+            SheetGraphic::Slicer(_) => "slicer".to_owned(),
+            // Excel has no kind of its own for them.
+            SheetGraphic::Timeline(_) => "shape".to_owned(),
             SheetGraphic::Unsupported => "unsupported".to_owned(),
         };
         lines.add(&["drawing", sheet, &drawing.name, &kind]);
@@ -378,6 +387,119 @@ fn drawings(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
         let title = if automatic { "automatic" } else { &chart.title };
         lines.add(&["title", sheet, &drawing.name, title]);
     }
+}
+
+/// Controls, slicers and timelines with their state, and the cells with a check box.
+fn objects(
+    lines: &mut Lines,
+    snapshot: &Snapshot,
+    (id, sheet): (ObjectId, &str),
+    table: &Table,
+) -> Result<(), String> {
+    let model = snapshot.model();
+    let reference = |range: CellRange| match model.sheet(range.table) {
+        Some(other) if range.table != id => format!("{}!{}", other.name, area(range)),
+        _ => area(range),
+    };
+    let text = |range: Option<CellRange>| range.map_or_else(String::new, reference);
+    for (index, drawing) in table.drawings().iter().enumerate() {
+        match &drawing.graphic {
+            SheetGraphic::Control(control) => {
+                let shown = controls::shown(snapshot, id, index).map_err(debug)?;
+                let (value, limits) = match &shown {
+                    ControlKind::CheckBox(CheckState::Mixed) => ("2".to_owned(), None),
+                    ControlKind::CheckBox(CheckState::On)
+                    | ControlKind::OptionButton { on: true, .. } => ("1".to_owned(), None),
+                    ControlKind::CheckBox(CheckState::Off)
+                    | ControlKind::OptionButton { on: false, .. } => ("-4146".to_owned(), None),
+                    ControlKind::List { chosen, .. } => {
+                        (chosen.first().copied().unwrap_or(0).to_string(), None)
+                    }
+                    ControlKind::Bar {
+                        value,
+                        min,
+                        max,
+                        step,
+                        ..
+                    } => (value.to_string(), Some((min, max, step))),
+                    _ => (String::new(), None),
+                };
+                let link = control.link.map(|at| CellRange {
+                    table: at.table,
+                    first_row: at.row,
+                    first_column: at.column,
+                    row_count: 1,
+                    column_count: 1,
+                });
+                let limits = limits.map_or_else(
+                    || "..:".to_owned(),
+                    |(min, max, step)| format!("{min}..{max}:{step}"),
+                );
+                lines.add(&[
+                    "control",
+                    sheet,
+                    &drawing.name,
+                    &format!("value={value}"),
+                    &format!("link={}", text(link)),
+                    &format!("list={}", text(control.items())),
+                    &format!("range={limits}"),
+                ]);
+            }
+            SheetGraphic::Slicer(slicer) => {
+                let source = match &slicer.source {
+                    SlicerSource::Pivots(source) => source.field.clone(),
+                    SlicerSource::Table { table, column } => model
+                        .order()
+                        .iter()
+                        .filter_map(|id| eoc::table::workbook::table(model, *id).ok())
+                        .flat_map(Table::structured_tables)
+                        .filter(|found| found.id == *table)
+                        .flat_map(|found| &found.columns)
+                        .find(|found| found.id == *column)
+                        .map_or_else(String::new, |found| found.name.clone()),
+                };
+                let items = slicers::items(snapshot, slicer).map_err(debug)?;
+                let items = items
+                    .iter()
+                    .map(|item| format!("{}={}", item.text, flag(item.chosen)));
+                lines.add(&[
+                    "slicer",
+                    sheet,
+                    &slicer.name,
+                    &source,
+                    &slicer.caption,
+                    &format!("columns={}", slicer.columns),
+                    &format!("style={}", slicer.style),
+                    &items.collect::<Vec<_>>().join("|"),
+                ]);
+            }
+            SheetGraphic::Timeline(timeline) => {
+                let days = timelines::chosen(model, timeline).map_err(debug)?;
+                lines.add(&[
+                    "timeline",
+                    sheet,
+                    &timeline.name,
+                    &timeline.source.field,
+                    &timeline.caption,
+                    "columns=",
+                    &format!("style={}", timeline.style),
+                    &days.map_or_else(String::new, |[first, last]| format!("{first}..{last}")),
+                ]);
+            }
+            _ => {}
+        }
+    }
+    for ((row, column), _) in table.cells() {
+        let at = CellAddress {
+            table: id,
+            row,
+            column,
+        };
+        if controls::check_box(snapshot, at).map_err(debug)?.is_some() {
+            lines.add(&["checkbox", sheet, &cell(row, column)]);
+        }
+    }
+    Ok(())
 }
 
 /// Displayed text of every filled cell in the first 200 rows and 40 columns, without regard to column widths.
@@ -435,9 +557,10 @@ pub fn read(snapshot: &Snapshot) -> Result<Vec<String>, String> {
             &format!("locked={}", flag(sheet.protection != SheetProtection::None)),
         ]);
         cells(&mut lines, name, table);
-        rules(&mut lines, name, table);
+        rules(&mut lines, model, name, table);
         tables(&mut lines, name, id, table);
         drawings(&mut lines, model, name, table);
+        objects(&mut lines, snapshot, (id, name), table)?;
     }
     for (id, comment) in model.comments() {
         let CommentTarget::Cell(at) = comment.target else {

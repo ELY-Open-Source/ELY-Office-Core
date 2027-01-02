@@ -126,6 +126,11 @@ pub enum DocumentOmission {
         object: Option<ObjectId>,
         property: FormatProperty,
     },
+    /// A setting of the text that the model names and does not hold.
+    Undrawn {
+        object: Option<ObjectId>,
+        name: &'static str,
+    },
 }
 
 pub struct DocumentRange<'a> {
@@ -275,6 +280,15 @@ impl DocumentRange<'_> {
             .into_iter()
             .partition(|item| widened && accepts(&item.kind));
         self.omitted = draft.omitted;
+        for issue in model.diagnostics() {
+            let object = issue.location.object();
+            if let Some(name) = issue.setting
+                && object.is_none_or(|id| chosen.contains(&id))
+            {
+                self.omitted
+                    .push(DocumentOmission::Undrawn { object, name });
+            }
+        }
         if let Some((_, losses)) = held::project(&self.snapshot, self.target)? {
             let chosen = |(object, _): &(Option<ObjectId>, FormatProperty)| {
                 object.is_none_or(|id| chosen.contains(&id))

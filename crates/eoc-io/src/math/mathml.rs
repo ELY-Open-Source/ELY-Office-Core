@@ -1,5 +1,5 @@
 //! ODF 1.2 Part 1 §14.5 and ODF 1.3/1.4 Part 3 §14.6, MathML 2.0 §§2.4, 3, 5.
-use eoc_model::{Equation, MathOperator, ModelError};
+use eoc_model::{Equation, MathOperator, MathStyle, ModelError};
 use roxmltree::Node;
 
 use crate::xml::{escape, parse};
@@ -129,14 +129,25 @@ fn atom(node: Node<'_, '_>) -> Result<Equation> {
     let name = node.tag_name().name();
     let single = text.chars().count() == 1;
     attributes(node, |key, value| match (name, key, value) {
-        ("mi", "mathvariant", "italic") => single,
-        ("mi", "mathvariant", "normal") => !single,
+        ("mi", "mathvariant", "italic" | "normal" | "bold" | "bold-italic") => true,
         ("mn" | "mtext", "mathvariant", "normal") => true,
         ("mo", "stretchy" | "fence" | "largeop", "false") => true,
         ("mo", "separator", "true") => matches!(text.as_str(), "," | ";" | "،"),
         _ => false,
     })?;
-    Ok(Equation::Atom(text))
+    // MathML 2.0 §3.2.3 sets names of more than one letter upright.
+    let style = match node.attribute("mathvariant").filter(|_| name == "mi") {
+        Some("italic") => None,
+        Some("bold") => Some(MathStyle::Bold),
+        Some("bold-italic") => Some(MathStyle::BoldItalic),
+        Some(_) => Some(MathStyle::Upright),
+        None if name == "mi" && !single => Some(MathStyle::Upright),
+        None => None,
+    };
+    Ok(match style {
+        Some(style) => Equation::Styled { style, text },
+        None => Equation::Atom(text),
+    })
 }
 
 // Use an explicit stack so the XML depth limit holds on small worker stacks in debug builds.
@@ -637,6 +648,7 @@ impl StarMath<'_> {
 
     fn matches(&mut self, eq: &Equation) -> bool {
         match eq {
+            Equation::Styled { .. } => false,
             Equation::Atom(value) => {
                 let variable = value.len() == 1 && value.as_bytes()[0].is_ascii_alphabetic();
                 let number = !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit());
@@ -790,6 +802,7 @@ impl<'a> Emit<'a> {
     fn schedule(tasks: &mut Vec<Self>, eq: &'a Equation, out: &mut Writer) -> Result<()> {
         match eq {
             Equation::Atom(value) => out.atom(value)?,
+            Equation::Styled { style, text } => out.name(text, Some(*style))?,
             Equation::Row(items) => {
                 tasks.push(Self::Open("mrow"));
                 tasks.extend(items.iter().map(Self::Expression));
@@ -888,10 +901,32 @@ impl Writer {
             "(" | ")" | "[" | "]" | "{" | "}" | "|" | "‖" | "⟨" | "⟩" | "⌈" | "⌉" | "⌊" | "⌋" => {
                 self.push(r#"<math:mo fence="false" stretchy="false">"#)?
             }
-            _ => return self.group(token_kind(value), |w| w.push(&text)),
+            _ => match token_kind(value) {
+                "mi" => return self.name(value, None),
+                kind => return self.group(kind, |w| w.push(&text)),
+            },
         }
         self.push(&text)?;
         self.push("</math:mo>")
+    }
+
+    /// Letters with their style, which goes without saying for one slanted and several upright ones.
+    fn name(&mut self, value: &str, style: Option<MathStyle>) -> Result<()> {
+        let single = value.chars().count() == 1;
+        let variant = match style {
+            None if single => "",
+            None => r#" mathvariant="italic""#,
+            Some(MathStyle::Upright) if single => r#" mathvariant="normal""#,
+            Some(MathStyle::Upright) => "",
+            Some(MathStyle::Bold) => r#" mathvariant="bold""#,
+            Some(MathStyle::BoldItalic) => r#" mathvariant="bold-italic""#,
+        };
+        let text = escaped(value)?;
+        self.push("<math:mi")?;
+        self.push(variant)?;
+        self.push(">")?;
+        self.push(&text)?;
+        self.push("</math:mi>")
     }
 
     fn expression(&mut self, eq: &Equation) -> Result<()> {

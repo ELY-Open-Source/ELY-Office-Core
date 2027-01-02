@@ -102,20 +102,56 @@ impl Table {
         Ok((!widths.contains(&0)).then_some(widths))
     }
 
+    /// The same for a table that has a width of its own, before they are fitted into it.
+    pub fn stated_widths(&self, basis: u32) -> Result<Option<Vec<u32>>, TableError> {
+        match self.document_layout() {
+            Some(layout) => self.fixed_widths(layout, basis),
+            None => Ok(None),
+        }
+    }
+
+    /// The least widths for these minimums, whatever width the table or its cells state.
+    pub fn least_widths(
+        &self,
+        minimum: &BTreeMap<(u32, u32), u32>,
+    ) -> Result<Vec<u32>, TableError> {
+        self.divide(1, None, minimum, false)
+    }
+
     /// All widths are in twips. Each minimum covers the whole anchor including margins and nested content.
     pub fn column_widths(
         &self,
         available: u32,
         minimum: &BTreeMap<(u32, u32), u32>,
     ) -> Result<Vec<u32>, TableError> {
+        let fixed = self.document_layout().is_some_and(|layout| layout.fixed);
+        self.divide(available, self.specified(available), minimum, fixed)
+    }
+
+    /// The same, but by content even when the layout is fixed.
+    pub fn automatic_widths(
+        &self,
+        available: u32,
+        minimum: &BTreeMap<(u32, u32), u32>,
+    ) -> Result<Vec<u32>, TableError> {
+        self.divide(available, self.specified(available), minimum, false)
+    }
+
+    fn specified(&self, available: u32) -> Option<u32> {
+        let width = self.document_layout()?.preferred_width?;
+        width.resolve(available).filter(|&width| width > 0)
+    }
+
+    fn divide(
+        &self,
+        available: u32,
+        specified: Option<u32>,
+        minimum: &BTreeMap<(u32, u32), u32>,
+        fixed: bool,
+    ) -> Result<Vec<u32>, TableError> {
         let layout = self.document_layout();
         let grid = layout.map_or(&[][..], |layout| layout.widths.as_slice());
-        let fixed = layout.is_some_and(|layout| layout.fixed);
         let count = self.columns as usize;
-        let specified = layout
-            .and_then(|l| l.preferred_width)
-            .and_then(|w| w.resolve(available))
-            .filter(|&w| w > 0);
         let missing = count - grid.iter().filter(|&&n| n != 0).count();
         let mut spans = BTreeMap::<(usize, usize), Span>::new();
         let extent = |row, column| {
@@ -144,7 +180,7 @@ impl Table {
         if available == 0 {
             return Err(TableError::InvalidLayout);
         }
-        if let Some(layout) = layout.filter(|layout| layout.fixed && specified.is_none())
+        if let Some(layout) = layout.filter(|_| fixed && specified.is_none())
             && let Some(widths) = self.fixed_widths(layout, available)?
         {
             return Ok(widths);

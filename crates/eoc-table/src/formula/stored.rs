@@ -6,9 +6,17 @@ use std::sync::LazyLock;
 
 use eoc_model::{CellAddress, Model, ObjectId};
 
-use super::{Binary, ExpressionKind as Kind, Formula, NodeId, Reference, Target, Unary, parse};
+use super::{
+    Binary, ExpressionKind as Kind, Formula, Item, NodeId, Reference, Target, Unary, parse,
+};
 
-/// Each argument of a function: L takes a single value, R a range and A an array. The last two letters repeat.
+/// Each argument of a function. The last two letters repeat.
+/// A takes an array and R a range. T takes a range too, but only one value of an array constant.
+/// All others take a single value. They differ in what a plain formula does with several:
+/// - L gives the one of the own row or column, and inside an argument A all of them.
+/// - V gives one everywhere, U too, but leaves array constants whole. M is like L and leaves them whole.
+/// - O takes one value of an array constant also below a function that takes ranges.
+/// - B leaves the choice to the result of the function.
 static ARGUMENTS: LazyLock<HashMap<&str, &[u8]>> = LazyLock::new(|| {
     let rows = include_str!("stored.tsv").lines();
     rows.filter_map(|row| row.split_once('\t'))
@@ -17,7 +25,7 @@ static ARGUMENTS: LazyLock<HashMap<&str, &[u8]>> = LazyLock::new(|| {
 });
 
 /// Functions whose result Excel takes for several values, whatever their arguments are.
-const SEVERAL: [&str; 41] = [
+const SEVERAL: [&str; 42] = [
     "BYCOL",
     "BYROW",
     "CELL",
@@ -27,6 +35,7 @@ const SEVERAL: [&str; 41] = [
     "DROP",
     "EXPAND",
     "FILTER",
+    "FILTERXML",
     "FREQUENCY",
     "GROUPBY",
     "GROWTH",
@@ -61,23 +70,44 @@ const SEVERAL: [&str; 41] = [
     "VSTACK",
 ];
 const WRAPPED: [&str; 2] = ["WRAPCOLS", "WRAPROWS"];
+/// Among them, those that give one value where each argument does.
+const PICKING: [&str; 3] = ["CELL", "IFS", "SWITCH"];
 /// Names that lead to each other end here.
 const DEEPEST: usize = 16;
 
-#[derive(Clone, Copy, Default)]
-struct Found {
-    /// The value can have more than one cell.
-    several: bool,
-    /// Something below calculates with several values one by one.
-    lifted: bool,
+/// The letters of a function that Excel was asked about.
+pub(super) fn arguments(name: &str) -> Option<&'static [u8]> {
+    ARGUMENTS.get(name).copied()
 }
 
-struct Scan<'a> {
-    formula: &'a Formula,
+pub(super) fn role(roles: &[u8], index: usize) -> u8 {
+    let count = roles.len();
+    match count {
+        0 => b'R',
+        _ if index < count => roles[index],
+        1 => roles[0],
+        _ => roles[count - 2 + (index - count) % 2],
+    }
+}
+
+pub(super) fn always_several(name: &str) -> bool {
+    SEVERAL.contains(&name) || WRAPPED.contains(&name)
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Found {
+    /// The value can have more than one cell.
+    pub several: bool,
+    /// Something below calculates with several values one by one.
+    pub lifted: bool,
+}
+
+pub(super) struct Scan<'a> {
+    pub formula: &'a Formula,
     /// The workbook and the cell. Without them every name can stand for several values.
     place: Option<(&'a Model, CellAddress)>,
     /// The names of LET and LAMBDA, and whether they can stand for several values.
-    names: Vec<(String, bool)>,
+    pub names: Vec<(String, bool)>,
     depth: usize,
 }
 
@@ -85,8 +115,17 @@ fn plain(name: &str) -> String {
     name.strip_prefix("_xlpm.").unwrap_or(name).to_uppercase()
 }
 
-impl Scan<'_> {
-    fn kind(&self, node: NodeId) -> &Kind {
+impl<'a> Scan<'a> {
+    pub fn new(formula: &'a Formula, place: Option<(&'a Model, CellAddress)>) -> Self {
+        Self {
+            formula,
+            place,
+            names: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    pub fn kind(&self, node: NodeId) -> &Kind {
         &self.formula.nodes()[node].kind
     }
 
@@ -98,7 +137,7 @@ impl Scan<'_> {
     }
 
     /// The name that LET or LAMBDA gives.
-    fn given(&self, node: NodeId) -> Option<String> {
+    pub fn given(&self, node: NodeId) -> Option<String> {
         match self.kind(self.inner(node)) {
             Kind::Reference(index) => match &self.formula.references()[*index].target {
                 Target::Name(name) => Some(plain(name)),
@@ -112,6 +151,14 @@ impl Scan<'_> {
     fn size(&self, reference: &Reference) -> Option<(u32, u32)> {
         if reference.end_sheet.is_some() {
             return None;
+        }
+        // Also beside the rows of its table, where it is an error.
+        if let Target::Structured(place) = &reference.target
+            && place.items == [Item::ThisRow]
+            && place.first_column.is_some()
+            && place.last_column.is_none()
+        {
+            return Some((1, 1));
         }
         let Target::Cells { first, last } = &reference.target else {
             let (model, at) = self.place?;
@@ -142,7 +189,7 @@ impl Scan<'_> {
     }
 
     /// The size behind a reference or the name of one.
-    fn extent(&self, node: NodeId) -> Option<(u32, u32)> {
+    pub fn extent(&self, node: NodeId) -> Option<(u32, u32)> {
         let Kind::Reference(index) = self.kind(self.inner(node)) else {
             return None;
         };
@@ -165,6 +212,43 @@ impl Scan<'_> {
             names: Vec::new(),
             depth: self.depth + 1,
         }
+    }
+
+    /// A name that nobody defined counts as several, as Excel has it in a file.
+    pub fn could_be_several(&self, reference: &Reference) -> bool {
+        if let Target::Name(name) = &reference.target
+            && !self.names.iter().any(|(known, _)| *known == plain(name))
+            && self.size(reference).is_none()
+            && self.definition(reference, &plain(name)).is_none()
+        {
+            return true;
+        }
+        self.reference(reference)
+    }
+
+    /// Whether a name stands for cells, and not for an array or a value of LET.
+    pub fn gives_reference(&self, reference: &Reference) -> bool {
+        let Target::Name(name) = &reference.target else {
+            return true;
+        };
+        let name = plain(name);
+        !self.names.iter().any(|(known, _)| *known == name)
+            && self
+                .definition(reference, &name)
+                .is_none_or(|(sheet, formula)| {
+                    let scan = self.within(sheet, &formula);
+                    match scan.kind(scan.inner(formula.root())) {
+                        Kind::Reference(index) => {
+                            scan.gives_reference(&formula.references()[*index])
+                        }
+                        Kind::Binary { operator, .. } => operator.reference(),
+                        Kind::Call { name, .. } => matches!(
+                            crate::eval::function_name(name).as_str(),
+                            "INDEX" | "INDIRECT" | "OFFSET"
+                        ),
+                        _ => false,
+                    }
+                })
     }
 
     fn reference(&self, reference: &Reference) -> bool {
@@ -307,23 +391,16 @@ impl Scan<'_> {
                 lifted,
             };
         };
-        let single = |index: usize| {
-            let count = roles.len();
-            let index = match count {
-                0 => return false,
-                _ if index < count => index,
-                1 => 0,
-                _ => count - 2 + (index - count) % 2,
-            };
-            roles[index] == b'L'
-        };
+        let single = |index: usize| !matches!(role(roles, index), b'A' | b'R' | b'T');
         let split = values
             .iter()
             .enumerate()
             .any(|(index, value)| value.several && single(index));
         let several = split
-            || SEVERAL.contains(&name.as_str())
-            || WRAPPED.contains(&name.as_str())
+            || always_several(&name)
+                && (self.place.is_some()
+                    || !PICKING.contains(&name.as_str())
+                    || values.iter().any(|value| value.several))
             || match name.as_str() {
                 "IF" | "CHOOSE" => values.iter().any(|value| value.several),
                 "INDEX" => self.index(arguments),
@@ -354,7 +431,7 @@ impl Scan<'_> {
     }
 
     /// Zero takes a whole row or column. Only a number in the formula and a match are surely something else.
-    fn index(&self, arguments: &[NodeId]) -> bool {
+    pub fn index(&self, arguments: &[NodeId]) -> bool {
         let open = arguments.iter().skip(1).take(2).any(|&node| {
             let matched = matches!(self.kind(self.inner(node)), Kind::Call { name, .. }
                 if matches!(crate::eval::function_name(name).as_str(), "MATCH" | "XMATCH"));
@@ -366,7 +443,7 @@ impl Scan<'_> {
         open || arguments.len() == 2 && array
     }
 
-    fn offset(&self, arguments: &[NodeId], base: Option<&Found>) -> bool {
+    pub fn offset(&self, arguments: &[NodeId], base: Option<&Found>) -> bool {
         match arguments.get(3..) {
             None | Some([]) => base.is_some_and(|base| base.several),
             Some(sizes) => sizes.iter().any(|&node| self.number(node) != Some(1.0)),
@@ -377,6 +454,14 @@ impl Scan<'_> {
 impl Formula {
     /// Whether Excel stores this formula of a cell as an array formula.
     pub fn stores_array(&self, model: &Model, at: CellAddress) -> bool {
+        // A plain formula whose signs the reader sets itself means the same.
+        let signed = self.nodes().iter().any(|node| {
+            let operator = Unary::ImplicitIntersection;
+            matches!(node.kind, Kind::Unary { operator: found, .. } if found == operator)
+        });
+        if signed && matches!(super::unsigned(self.source(), model, at), Ok(Some(_))) {
+            return false;
+        }
         let found = self.found(Some((model, at)));
         found.several || found.lifted
     }
@@ -387,18 +472,12 @@ impl Formula {
     }
 
     fn found(&self, place: Option<(&Model, CellAddress)>) -> Found {
-        let mut scan = Scan {
-            formula: self,
-            place,
-            names: Vec::new(),
-            depth: 0,
-        };
-        scan.visit(self.root())
+        Scan::new(self, place).visit(self.root())
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::edit::set_value;
     use crate::workbook::{define_name, new_workbook};
@@ -414,7 +493,7 @@ mod tests {
     ];
 
     /// The data of bench/office/excel_forms.ps1.
-    fn book() -> (eoc_model::Snapshot, ObjectId) {
+    pub fn book() -> (eoc_model::Snapshot, ObjectId) {
         let doc = new_workbook().unwrap();
         let start = doc.snapshot().unwrap();
         let sheet = start.model().order()[0];
@@ -478,6 +557,22 @@ mod tests {
             wrong.join("\n")
         );
         assert!(count > 2_400, "{count}");
+    }
+
+    #[test]
+    fn a_choice_between_single_values_gives_one() {
+        for (source, one) in [
+            ("=IFS(A1>3,8,A1>0,7)", true),
+            ("=SWITCH(A1,3,6,4,8,0)", true),
+            ("=CELL(\"row\",A2)", true),
+            ("=SUM(FILTER(A1:A4,A1:A4>2))", true),
+            ("=IFS(A1:A3>3,8,TRUE,7)", false),
+            ("=SWITCH(A1,3,B1:B3,0)", false),
+            ("=IFS(A1>3,Some_name,TRUE,7)", false),
+            ("=FILTER(A1:A4,A1:A4>2)", false),
+        ] {
+            assert_eq!(parse(source).unwrap().gives_one_value(), one, "{source}");
+        }
     }
 
     #[test]

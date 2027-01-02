@@ -10,7 +10,9 @@ use crate::opc::{
 };
 use crate::xml::{Edits, children, parse};
 use crate::{Conformance, Error, Parts, Result, slides};
-use eoc_model::{ColorStop, DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings};
+use eoc_model::{
+    CenterForm, ColorStop, DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings,
+};
 use roxmltree::Node;
 
 /// What follows the fill of a line.
@@ -115,16 +117,52 @@ pub(in crate::slides) fn patterned(class: Conformance, fill: &Fill) -> Result<St
     ))
 }
 
+fn stop_list(class: Conformance, stops: &[ColorStop]) -> String {
+    let stops = stops.iter().map(|stop| {
+        let place = measure(class, stop.offset);
+        format!(r#"<a:gs pos="{place}">{}</a:gs>"#, color(class, stop.rgba))
+    });
+    stops.collect()
+}
+
+/// None of the other fills. The caller binds `a`.
+pub(in crate::slides) fn centered(class: Conformance, fill: &Fill) -> Result<String> {
+    let Fill::Center {
+        form,
+        focus,
+        area,
+        stops,
+    } = fill
+    else {
+        return Err(Error::Unrepresentable);
+    };
+    let path = match form {
+        CenterForm::Circle => "circle",
+        CenterForm::Rectangle => "rect",
+        CenterForm::Ellipse => "shape",
+    };
+    let sides = |insets: [i64; 4]| -> String {
+        let named = ["l", "t", "r", "b"].into_iter().zip(insets);
+        let stated = named.filter(|(_, inset)| *inset != 0);
+        let write = stated.map(|(side, inset)| {
+            let sign = if inset < 0 { "-" } else { "" };
+            let size = measure(class, inset.unsigned_abs() as u32);
+            format!(r#" {side}="{sign}{size}""#)
+        });
+        write.collect()
+    };
+    Ok(format!(
+        r#"<a:gradFill rotWithShape="1"><a:gsLst>{}</a:gsLst><a:path path="{path}"><a:fillToRect{}/></a:path><a:tileRect{}/></a:gradFill>"#,
+        stop_list(class, stops),
+        sides(focus.map(i64::from)),
+        sides(area.map(i64::from)),
+    ))
+}
+
 /// A linear gradient in the direction that the angle states for a shape of any size. The caller
 /// binds `a`.
 pub(in crate::slides) fn gradient(class: Conformance, angle: i32, stops: &[ColorStop]) -> String {
-    let list: String = stops
-        .iter()
-        .map(|stop| {
-            let place = measure(class, stop.offset);
-            format!(r#"<a:gs pos="{place}">{}</a:gs>"#, color(class, stop.rgba))
-        })
-        .collect();
+    let list = stop_list(class, stops);
     let angle = angle.rem_euclid(360 * 60_000);
     format!(
         r#"<a:gradFill rotWithShape="1"><a:gsLst>{list}</a:gsLst><a:lin ang="{angle}" scaled="0"/></a:gradFill>"#
@@ -157,7 +195,7 @@ fn paint(
     edits: &mut Edits,
 ) -> Result<()> {
     let (p, a) = (class.presentation(), class.drawing());
-    if old.opacity != new.opacity || old.shadow != new.shadow || old.clip != new.clip {
+    if old.opacity != new.opacity || old.clip != new.clip {
         return Err(Error::Unrepresentable);
     }
     let group = node.has_tag_name((p, "grpSp"));
@@ -176,11 +214,23 @@ fn paint(
             }
         }
     }
+    if old.form != new.form {
+        let text = match &new.form {
+            Some(form) => super::form::write(form, a)?,
+            None => format!(r#"<a:prstGeom xmlns:a="{a}" prst="rect"><a:avLst/></a:prstGeom>"#),
+        };
+        let outline = children(props)
+            .find(|n| n.has_tag_name((a, "custGeom")) || n.has_tag_name((a, "prstGeom")));
+        // A placeholder without an outline of its own takes that of its layout.
+        let outline = outline.ok_or(Error::Unrepresentable)?;
+        edits.replace(outline.range(), text);
+    }
     if old.fill != new.fill {
         let text = match &new.fill {
             None => format!(r#"<a:noFill xmlns:a="{a}"/>"#),
             Some(Fill::Solid(value)) => solid(class, *value),
             Some(Fill::Linear { angle, stops }) => scoped(class, &gradient(class, *angle, stops)),
+            Some(mixed @ Fill::Center { .. }) => scoped(class, &centered(class, mixed)?),
             Some(pattern @ Fill::Pattern { .. }) => scoped(class, &patterned(class, pattern)?),
             _ => return Err(Error::Unrepresentable),
         };
@@ -194,7 +244,9 @@ fn paint(
         if let Some(fill) = fills.next() {
             let known = match fill.tag_name().name() {
                 "noFill" | "solidFill" => true,
-                "gradFill" => matches!(old.fill, Some(Fill::Linear { .. })),
+                "gradFill" => {
+                    matches!(old.fill, Some(Fill::Linear { .. } | Fill::Center { .. }))
+                }
                 "pattFill" => matches!(old.fill, Some(Fill::Pattern { .. })),
                 _ => false,
             };
@@ -267,6 +319,23 @@ fn paint(
                 text,
                 edits,
             )?;
+        }
+    }
+    if (old.shadow, old.effects) != (new.shadow, new.effects) {
+        let (shadow, effects) = (new.shadow.as_ref(), &new.effects);
+        let text = slides::design::cast::list(class, shadow, effects, |rgba| color(class, rgba));
+        let text = format!(r#"<a:effectLst xmlns:a="{a}">{text}</a:effectLst>"#);
+        if child(props, a, "effectDag")?.is_some() {
+            return Err(Error::Unrepresentable);
+        }
+        if let Some(list) = child(props, a, "effectLst")? {
+            // Other effects stay as they are only when nothing touches the list.
+            if !slides::design::cast::complete(list, class)? {
+                return Err(Error::Unrepresentable);
+            }
+            edits.replace(list.range(), text);
+        } else {
+            insert_before(props, a, &["scene3d", "sp3d", "extLst"], text, edits)?;
         }
     }
     Ok(())

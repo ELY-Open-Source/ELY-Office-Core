@@ -2,9 +2,10 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    AxisLook, Blanks, Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartMarker,
-    ChartNumberFormat, ChartShape, ChartText, ColorChange, Crossing, DataLabels, LabelLook,
-    LabelPosition, LineDash, MarkerSymbol, Scalar, Stacking, TickLabels, TickMark, TitleLook,
+    AxisLook, BarShape, Blanks, CellRange, Chart, ChartColor, ChartFill, ChartKind, ChartLine,
+    ChartMarker, ChartNumberFormat, ChartShape, ChartText, ColorChange, Crossing, DataLabels,
+    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LabelPosition, LineDash,
+    MarkerSymbol, Scalar, Stacking, TickLabels, TickMark, TitleLook,
 };
 use roxmltree::Node;
 
@@ -87,6 +88,18 @@ const KNOWN: [(Kind, &str, &str, &[&str]); 9] = [
             "regression-max-degree",
             "regression-period",
             "regression-name",
+            "three-dimensional",
+            "deep",
+            "right-angled-axes",
+            "solid-type",
+            "error-category",
+            "error-percentage",
+            "error-upper-limit",
+            "error-lower-limit",
+            "error-upper-indicator",
+            "error-lower-indicator",
+            "error-upper-range",
+            "error-lower-range",
         ],
     ),
     (Kind::Chart, "style", STYLE, &["rotation-angle"]),
@@ -207,7 +220,8 @@ pub(super) fn collect(style: Node<'_, '_>, named: &Named<'_>) -> Result<(Look, b
 
 /// Label, symbol and line settings of the plot area hold for each series.
 pub(super) fn inherit(look: &mut Look, plot: &Look) {
-    const SHARED: [&str; 8] = [
+    const SHARED: [&str; 9] = [
+        "solid-type",
         "interpolation",
         "symbol-type",
         "symbol-name",
@@ -240,6 +254,86 @@ pub(super) fn flag(look: &Look, name: &'static str) -> Option<bool> {
 fn number(look: &Look, name: &'static str) -> Option<Scalar> {
     let value = get(look, Kind::Chart, name)?.trim().parse().ok()?;
     Scalar::new(value).ok()
+}
+
+/// The body of the bars in a chart with depth.
+pub(super) fn body(look: &Look) -> BarShape {
+    match get(look, Kind::Chart, "solid-type") {
+        Some("cylinder") => BarShape::Cylinder,
+        Some("cone") => BarShape::Cone,
+        Some("pyramid") => BarShape::Pyramid,
+        _ => BarShape::Box,
+    }
+}
+
+/// Whether a style outside of an error indicator asks for error bars.
+pub(super) fn asks_for_errors(look: &Look) -> bool {
+    get(look, Kind::Chart, "error-category").is_some_and(|category| category != "none")
+}
+
+/// The error bars that an indicator shows, if their amounts have a place here.
+/// `cells` finds the cells that a range names.
+pub(super) fn error_bars(
+    look: &Look,
+    across: bool,
+    cells: &dyn Fn(&str) -> Result<CellRange>,
+    missing: &mut bool,
+) -> Option<ErrorBars> {
+    let shown = |name| flag(look, name) == Some(true);
+    let sides = match (
+        shown("error-upper-indicator"),
+        shown("error-lower-indicator"),
+    ) {
+        (true, true) => ErrorSides::Both,
+        (true, false) => ErrorSides::Plus,
+        (false, true) => ErrorSides::Minus,
+        (false, false) => return None,
+    };
+    let amount = match get(look, Kind::Chart, "error-category")? {
+        "none" => return None,
+        "percentage" => number(look, "error-percentage").map(ErrorAmount::Percent),
+        "constant" => {
+            let upper = number(look, "error-upper-limit");
+            let lower = number(look, "error-lower-limit");
+            let same = match sides {
+                ErrorSides::Plus => upper,
+                ErrorSides::Minus => lower,
+                ErrorSides::Both => upper.filter(|_| upper == lower),
+            };
+            same.map(ErrorAmount::Fixed)
+        }
+        "standard-deviation" => Scalar::new(1.).ok().map(ErrorAmount::Deviations),
+        "standard-error" => Some(ErrorAmount::Standard),
+        "cell-range" => {
+            let source = |name, shown: bool| {
+                let text = get(look, Kind::Chart, name).filter(|_| shown);
+                text.map(|text| cells(text).map(ErrorSource::Cells))
+                    .transpose()
+            };
+            let plus = source("error-upper-range", sides != ErrorSides::Minus);
+            let minus = source("error-lower-range", sides != ErrorSides::Plus);
+            match (plus, minus) {
+                (Ok(None), Ok(None)) | (Err(_), _) | (_, Err(_)) => None,
+                (Ok(plus), Ok(minus)) => Some(ErrorAmount::Own { plus, minus }),
+            }
+        }
+        _ => None,
+    };
+    let positive = amount.filter(|amount| match amount {
+        ErrorAmount::Percent(n) | ErrorAmount::Fixed(n) => n.get() >= 0.,
+        ErrorAmount::Deviations(_) | ErrorAmount::Standard | ErrorAmount::Own { .. } => true,
+    });
+    let Some(amount) = positive else {
+        *missing = true;
+        return None;
+    };
+    Some(ErrorBars {
+        across,
+        sides,
+        amount,
+        capped: true,
+        line: line(look, missing),
+    })
 }
 
 /// Bring an angle into the range above -180 and up to 180 degrees.

@@ -5,6 +5,7 @@ use super::{
     parameter_name, valid_name, valid_sheet_name,
 };
 use crate::formula::lexer::quoted;
+use crate::formula::quotes::inside;
 
 #[derive(Default)]
 struct Prefix {
@@ -35,7 +36,7 @@ fn qualifier_end(source: &str, start: usize) -> Result<Option<usize>> {
     }
     for part in 0..2 {
         let after = source[pos..].trim_start_matches(|c: char| {
-            c == '_' || c == '.' || c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace()
+            inside(c) || c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace()
         });
         pos = source.len() - after.len();
         if after.starts_with('!') {
@@ -48,6 +49,11 @@ fn qualifier_end(source: &str, start: usize) -> Result<Option<usize>> {
         }
     }
     Ok(None)
+}
+
+/// Whether a sheet name without quotes stands here. It may begin with a sign that no other name has.
+pub(in crate::formula) fn qualified(source: &str, start: usize) -> bool {
+    qualifier_end(source, start).is_ok_and(|end| end.is_some())
 }
 
 fn prefix(source: &str, start: usize, end: usize) -> Result<Prefix> {
@@ -119,7 +125,7 @@ fn area(source: &str, start: usize, end: usize) -> Option<(Target, usize)> {
 }
 
 pub(in crate::formula) enum Read {
-    Reference(Reference),
+    Reference(Box<Reference>),
     Broken(usize),
     Other,
 }
@@ -169,12 +175,12 @@ pub(in crate::formula) fn read(source: &str, start: usize) -> Result<Read> {
         };
         return Err(error(kind, pos..end));
     };
-    Ok(Read::Reference(Reference {
+    Ok(Read::Reference(Box::new(Reference {
         bytes: start..end,
         qualifier: prefix.qualifier,
         sheet: prefix.sheet,
         end_sheet: prefix.end_sheet,
         workbook: prefix.workbook,
         target,
-    }))
+    })))
 }

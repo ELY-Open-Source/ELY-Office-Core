@@ -7,10 +7,11 @@ from pathlib import Path
 KEPT = Path(__file__).resolve().parents[2] / "tests/excel/look"
 PRIVATE = re.compile(
     rb"<dc:creator>.*?</dc:creator>|<cp:lastModifiedBy>.*?</cp:lastModifiedBy>"
-    rb"|<mc:AlternateContent[^>]*><mc:Choice Requires=\"x15\"><x15ac:absPath.*?</mc:AlternateContent>",
+    rb"|<mc:AlternateContent[^>]*><mc:Choice Requires=\"x15\"><x15ac:absPath.*?</mc:AlternateContent>"
+    rb"| refreshedBy=\"[^\"]*\"",
     re.S,
 )
-NAMED = re.compile(rb"dc:creator|lastModifiedBy|absPath|Users[\\/]")
+NAMED = re.compile(rb"dc:creator|lastModifiedBy|refreshedBy|absPath|Users[\\/]")
 
 
 def freeze(source):

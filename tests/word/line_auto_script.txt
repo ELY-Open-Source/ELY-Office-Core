@@ -1,0 +1,33 @@
+ECMA-376-1 17.3.1.33: superscript, subscript and small capitals give a line the height of their full size, and a multiple applies to that alone.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="278" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">two </w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">up</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">three </w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">up</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">four </w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t xml:space="preserve">down</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="180" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">five </w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">up</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">six </w:t></w:r><w:r><w:rPr><w:smallCaps/></w:rPr><w:t xml:space="preserve">Small</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">seven </w:t></w:r><w:r><w:rPr><w:position w:val="24"/><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">up</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">up</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">eight</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 52.34 | 36.00:two up
+1 | 71.28 | 36.00:three up
+1 | 103.96 | 36.00:four down
+1 | 136.65 | 36.00:five up
+1 | 148.91 | 36.00:six Small
+1 | 181.60 | 36.00:seven up
+1 | 226.29 | 36.00:up
+2 | 36.00 | 36.00:eight
+=== word 16.0.20625
+1 | 36.00 | 36.00:one
+1 | 52.50 | 36.00:two  | 60.00:up
+1 | 71.50 | 36.00:three  | 69.50:up
+1 | 104.00 | 36.00:four  | 63.00:down
+1 | 136.50 | 36.00:five  | 59.00:up
+1 | 149.00 | 36.00:six  | 54.50:Small
+1 | 181.50 | 36.00:seven  | 72.00:up
+1 | 226.50 | 36.00:up
+2 | 36.00 | 36.00:eight

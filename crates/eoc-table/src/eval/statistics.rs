@@ -13,7 +13,9 @@ mod hypotheses;
 mod pairs;
 mod regression;
 mod samples;
+mod smoothing;
 mod tails;
+mod timeline;
 
 pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("AVEDEV", &[Number], 1).repeating(1, 255),
@@ -64,6 +66,46 @@ pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("FISHER", &[Number], 1),
     Signature::new("FISHERINV", &[Number], 1),
     Signature::new("FORECAST", &[XNumber, KnownY, KnownX], 3),
+    Signature::new(
+        "FORECAST.ETS",
+        &[
+            TargetTime,
+            KnownY,
+            Timeline,
+            Seasonality,
+            FilledGaps,
+            Aggregation,
+        ],
+        3,
+    )
+    .lifting(0b11_1001),
+    Signature::new(
+        "FORECAST.ETS.CONFINT",
+        &[
+            TargetTime,
+            KnownY,
+            Timeline,
+            ConfidenceLevel,
+            Seasonality,
+            FilledGaps,
+            Aggregation,
+        ],
+        3,
+    )
+    .lifting(0b111_1001),
+    Signature::new(
+        "FORECAST.ETS.STAT",
+        &[
+            KnownY,
+            Timeline,
+            StatisticType,
+            Seasonality,
+            FilledGaps,
+            Aggregation,
+        ],
+        3,
+    )
+    .lifting(0b11_1100),
     Signature::new("FORECAST.LINEAR", &[XNumber, KnownY, KnownX], 3),
     Signature::new("FREQUENCY", &[Range, Bins], 2).array(),
     Signature::new("FTEST", &[Range, Range], 2),
@@ -356,6 +398,9 @@ pub(super) fn evaluate(
         | "SLOPE" | "STEYX" => engine.pair_measure(name, args),
         "COUNTBLANK" => engine.blanks(args.remove(0)),
         "FORECAST" | "FORECAST.LINEAR" => engine.forecast(args),
+        "FORECAST.ETS" | "FORECAST.ETS.CONFINT" | "FORECAST.ETS.STAT" => {
+            engine.smoothed(name, args)
+        }
         "FREQUENCY" => engine.frequencies(args),
         "MODE.MULT" => engine.common_values(args),
         "PERCENTRANK" | "PERCENTRANK.EXC" | "PERCENTRANK.INC" => engine.percent_rank(name, args),

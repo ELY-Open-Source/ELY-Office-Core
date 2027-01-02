@@ -1,11 +1,19 @@
 //! Preserve the table's style binding and rewrite only direct cell properties that changed.
-use super::{Conformance, Error, Result, Table, geometry, grid, one, xml};
+use super::{Conformance, Error, Result, Table, geometry, grid, one, rows, xml};
+use crate::word::prefix;
 use crate::xml::Edits;
 use eoc_model::{BorderStyle, Cell, CellDirection, CellLayout, TableLayout, VerticalAlign};
 use roxmltree::Node;
 
-/// Edits the blocks of the cell with this address, which has the given element.
-type Inner<'c, 'a, 'i> = &'c mut dyn FnMut(Node<'a, 'i>, (u32, u32), &mut Edits) -> Result<()>;
+/// The cell whose blocks are needed.
+pub(in crate::word) enum Content<'e, 'a, 'i> {
+    /// Edits the blocks in the element of a cell that had the first address and has the second one.
+    Kept(Node<'a, 'i>, [(u32, u32); 2], &'e mut Edits),
+    /// Gives the markup of the blocks in a new cell.
+    New((u32, u32)),
+}
+
+type Inner<'c, 'a, 'i> = &'c mut dyn FnMut(Content<'_, 'a, 'i>) -> Result<String>;
 
 pub(in crate::word) fn update<'a, 'i>(
     node: Node<'a, 'i>,
@@ -15,8 +23,12 @@ pub(in crate::word) fn update<'a, 'i>(
     inner: Inner<'_, 'a, 'i>,
 ) -> Result<String> {
     let mut edits = Edits::default();
-    patch(node, before, after, class, inner, &mut edits)?;
-    edits.apply_node(node)
+    let plan = patch(node, before, after, class, inner, &mut edits)?;
+    let text = edits.apply_node(node)?;
+    if plan.iter().zip(0..).all(|(to, from)| *to == Some(from)) && before.rows() == after.rows() {
+        return Ok(text);
+    }
+    Ok(rows::without_places(&text, &prefix(node, class.word())?))
 }
 
 /// Text properties that only a table style can give to the blocks of a cell.
@@ -88,14 +100,23 @@ fn patch<'a, 'i>(
     class: Conformance,
     inner: Inner<'_, 'a, 'i>,
     edits: &mut Edits,
-) -> Result<()> {
+) -> Result<rows::Plan> {
     let w = class.word();
     let blank = TableLayout::default();
     let old = before.document_layout().unwrap_or(&blank);
     let new = after.document_layout().unwrap_or(&blank);
-    if !same_grid(before, after) {
-        return Err(Error::Unrepresentable);
-    }
+    let found = rows::plan(before, after);
+    let plan = if same_grid(before, after) {
+        // As many rows went as came when a row stands in another place.
+        let stay: rows::Plan = (0..before.rows()).map(Some).collect();
+        let moved = |plan: &rows::Plan| {
+            let mut pairs = plan.iter().zip(&stay);
+            pairs.any(|(to, from)| to.is_some() && to != from)
+        };
+        found.filter(moved).unwrap_or(stay)
+    } else {
+        found.ok_or(Error::Unrepresentable)?
+    };
     let lead = grid::lead(node, w)?;
     if lead > 0 && old.widths != new.widths {
         return Err(Error::Unrepresentable);
@@ -105,8 +126,11 @@ fn patch<'a, 'i>(
     let normal = CellLayout::default();
     let mut vertical = std::collections::BTreeMap::new();
     for (r, row) in super::rows(node, w).enumerate() {
+        let Some(to) = *plan.get(r).ok_or(Error::Unrepresentable)? else {
+            continue;
+        };
         for (tc, place) in grid::extents(row, w, lead)? {
-            let at = (r as u32, place.start);
+            let (at, to) = ((r as u32, place.start), (to, place.start));
             let pr = one(tc, w, "tcPr")?;
             let span = place.end - place.start;
             if pr.is_some_and(|pr| {
@@ -123,13 +147,13 @@ fn patch<'a, 'i>(
                 continue;
             }
             let first = before.cell(at.0, at.1).unwrap_or(&empty);
-            let last = after.cell(at.0, at.1).unwrap_or(&empty);
+            let last = after.cell(to.0, to.1).unwrap_or(&empty);
             let a = old.cells.get(&at).unwrap_or(&normal);
-            let b = new.cells.get(&at).unwrap_or(&normal);
+            let b = new.cells.get(&to).unwrap_or(&normal);
             if last.style.is_some() || !last.text.is_empty() || !same_text_style(a, b) {
                 return Err(Error::Unrepresentable);
             }
-            inner(tc, at, edits)?;
+            inner(Content::Kept(tc, [at, to], edits))?;
             let mut moved = a.clone();
             moved.story.clone_from(&b.story);
             if &moved == b {
@@ -150,10 +174,12 @@ fn patch<'a, 'i>(
             decoration(tc, w, a, b, edits)?;
         }
     }
-    Ok(())
+    let blocks = &mut |at| inner(Content::New(at));
+    rows::change(node, after, &plan, (w, lead), blocks, edits)?;
+    Ok(plan)
 }
 
-fn insert_first(parent: Node<'_, '_>, text: String, edits: &mut Edits) -> Result<()> {
+pub(super) fn insert_first(parent: Node<'_, '_>, text: String, edits: &mut Edits) -> Result<()> {
     if let Some(first) = xml::children(parent).find(Node::is_element) {
         let at = first.range().start;
         edits.replace(at..at, text);
@@ -200,6 +226,10 @@ fn table_properties(
                     .map(|p| geometry::render_overlap(w, p.allow_overlap)),
             ));
         }
+    }
+    if old.right_to_left != new.right_to_left {
+        let value = format!(r#"<w:bidiVisual xmlns:w="{w}"/>"#);
+        changes.push(("bidiVisual", new.right_to_left.then_some(value)));
     }
     if old.preferred_width != new.preferred_width {
         changes.push((
@@ -251,6 +281,7 @@ fn table_properties(
             "tblStyle",
             "tblpPr",
             "tblOverlap",
+            "bidiVisual",
             "tblStyleRowBandSize",
             "tblStyleColBandSize",
             "tblW",

@@ -1,10 +1,14 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use eoc_model::{
-    AnimationBuild, AnimationEffect, AnimationStart, ChartKind, DiagnosticKind, Impact, Location,
-    MediaCall, MediaSource, Model, MotionOrigin, Object, ObjectId, ShowAction, ShowKind, ShowPages,
-    SlideAnimation, SlideId, SlideTransition, Snapshot, TransitionEffect,
+    AnimationBuild, AnimationEffect, AnimationStart, BarShape, ChartKind, DiagnosticKind, Drawing,
+    DrawingStyle, Effects, Location, MediaCall, MediaSource, Model, ModelError, MotionOrigin,
+    Object, ObjectId, Shadow, Shape, ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId,
+    SlideTransition, Snapshot, Transaction, TransitionEffect,
 };
 
-use super::{ConversionDifference, ConversionEffect, ConversionSubject};
+use super::{ChartDetail, ConversionDifference, ConversionEffect, ConversionSubject};
+use crate::chart::listed_or_several;
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,10 +31,15 @@ pub enum ShowConflictKind {
     Pause,
     AnimationsOff,
     NarrationOff,
+    /// OpenDocument shadows have neither blur, size nor slant, and groups have none at all.
+    Shadow,
+    /// OpenDocument has no glow, soft edge, inner shadow or reflection.
+    Effects,
     SourceMarkup(DiagnosticKind),
 }
 
-/// Something the target format cannot store, so encoding to it is refused.
+/// Something the target format cannot store. Saving such an edit is refused. A conversion leaves it
+/// out and names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShowConflict {
     pub slide: Option<SlideId>,
@@ -236,6 +245,272 @@ pub(super) fn chart_titles(
     Ok(())
 }
 
+/// A group has no place, size or turn of its own in ODF 1.4 (Part 3, 10.3.15 draw:g). A reader computes
+/// its frame from the members.
+pub(super) fn group_frames(
+    model: &Model,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<()> {
+    // A quarter of a point, which nobody sees.
+    const SAME: f64 = 3_175.;
+    let members = |id| match model.object(id)? {
+        Object::Drawing(Drawing {
+            shape: Shape::Group(members),
+            ..
+        }) => Ok::<_, Error>(Some(members)),
+        _ => Ok(None),
+    };
+    for &id in model.order() {
+        let (Some(own), Some(_)) = (members(id)?, model.slide_of(id)?) else {
+            continue;
+        };
+        let mut pending = own.clone();
+        let mut around: Option<[f64; 4]> = None;
+        while let Some(member) = pending.pop() {
+            if let Some(nested) = members(member)? {
+                pending.extend(nested);
+                continue;
+            }
+            let bounds = model.slide_geometry(member)?.bounds;
+            let [left, top] = [bounds.left_emu, bounds.top_emu].map(|v| v as f64);
+            let [right, bottom] = [
+                left + bounds.width_emu as f64,
+                top + bounds.height_emu as f64,
+            ];
+            around = Some(around.map_or([left, top, right, bottom], |[l, t, r, b]| {
+                [l.min(left), t.min(top), r.max(right), b.max(bottom)]
+            }));
+        }
+        let Some([left, top, right, bottom]) = around else {
+            continue;
+        };
+        let expected = [[left, top], [right, top], [right, bottom], [left, bottom]];
+        let corners = model.slide_geometry(id)?.corners_emu;
+        let pairs = corners.iter().flatten().zip(expected.iter().flatten());
+        if pairs.into_iter().any(|(a, b)| (a - b).abs() > SAME) {
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::GroupFrame(id),
+                effect: ConversionEffect::Flatten,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// ODF 1.2 to 1.4 have no data table, no angles for charts with depth, and fewer error bars.
+pub(super) fn chart_details(
+    model: &Model,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<()> {
+    for &id in model.order() {
+        let Object::Chart(chart) = model.object(id)? else {
+            continue;
+        };
+        let series = || chart.series.iter().map(|series| &series.look);
+        let errors = || series().flat_map(|look| &look.errors);
+        let highest = |body| matches!(body, BarShape::ConeToMax | BarShape::PyramidToMax);
+        for (detail, lost, effect) in [
+            (
+                ChartDetail::DataTable,
+                chart.look.table.is_some(),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::View,
+                chart.look.view.is_some(),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::BodyToMaximum,
+                series().any(|look| look.solid.is_some_and(highest)),
+                ConversionEffect::Flatten,
+            ),
+            (
+                ChartDetail::ErrorBars,
+                errors().any(listed_or_several),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::OpenErrorBars,
+                errors().any(|bars| !bars.capped && !listed_or_several(bars)),
+                ConversionEffect::Flatten,
+            ),
+        ] {
+            if lost {
+                differences.push(ConversionDifference {
+                    subject: ConversionSubject::ChartDetail { chart: id, detail },
+                    effect,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What OpenDocument holds of a shadow.
+fn flat(
+    model: &Model,
+    id: ObjectId,
+    shadow: Shadow,
+) -> std::result::Result<Option<Shadow>, ModelError> {
+    let group = matches!(model.object(id)?, Object::Drawing(drawing) if matches!(drawing.shape, Shape::Group(_)));
+    Ok((!group).then(|| Shadow {
+        offset_emu: shadow.offset_emu,
+        rgba: shadow.rgba,
+        ..Shadow::default()
+    }))
+}
+
+fn listed(model: &Model, odp: bool, converts: bool, foreign: bool) -> Result<Vec<ShowConflict>> {
+    let mut found = Vec::new();
+    setup(model, odp, &mut |kind| {
+        found.push(ShowConflict {
+            slide: None,
+            object: None,
+            source: None,
+            kind,
+        })
+    });
+    pages(model, odp, converts, foreign, &mut found)?;
+    if odp && converts {
+        for (slide, mut pending) in model.page_objects()? {
+            while let Some(id) = pending.pop() {
+                if let Object::Drawing(drawing) = model.object(id)?
+                    && let Shape::Group(members) = &drawing.shape
+                {
+                    pending.extend(members);
+                }
+                let style = model.drawing_style(id)?;
+                if style.is_some_and(|style| style.effects != Effects::default()) {
+                    found.push(ShowConflict {
+                        slide: Some(slide),
+                        object: Some(id),
+                        source: None,
+                        kind: ShowConflictKind::Effects,
+                    });
+                }
+                if let Some(shadow) = style.and_then(|style| style.shadow)
+                    && flat(model, id, shadow)? != Some(shadow)
+                {
+                    found.push(ShowConflict {
+                        slide: Some(slide),
+                        object: Some(id),
+                        source: None,
+                        kind: ShowConflictKind::Shadow,
+                    });
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Leaves out what the target cannot store and names it.
+pub(super) fn settle(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    odp: bool,
+    foreign: bool,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let named = listed(source.model(), odp, true, foreign)?;
+    if named.is_empty() {
+        return Ok(materialized);
+    }
+    let base = materialized.as_ref().unwrap_or(source);
+    let found = listed(base.model(), odp, true, foreign)?;
+    let output = base.preview_edit(|tx| leave_out(tx, &found))?;
+    differences.extend(named.into_iter().map(|conflict| {
+        let effect = match conflict.kind {
+            ShowConflictKind::MixedAdvanceClick
+            | ShowConflictKind::PageRange
+            | ShowConflictKind::Shadow => ConversionEffect::Flatten,
+            _ => ConversionEffect::Discard,
+        };
+        ConversionDifference {
+            subject: ConversionSubject::Show(conflict),
+            effect,
+        }
+    }));
+    Ok(Some(output))
+}
+
+fn leave_out(
+    tx: &mut Transaction<'_>,
+    found: &[ShowConflict],
+) -> std::result::Result<(), ModelError> {
+    use ShowConflictKind::*;
+    let mut setup = tx.model().show_setup().clone();
+    let mut animations = BTreeMap::<SlideId, BTreeSet<usize>>::new();
+    for conflict in found {
+        match (conflict.kind, conflict.slide, conflict.object) {
+            (Kiosk, ..) => {
+                setup.kind = ShowKind::default();
+                // A kiosk starts again at its end.
+                setup.repeat = true;
+            }
+            (Scrollbar, ..) => setup.kind = ShowKind::Window { scrollbar: false },
+            (PageRange, ..) => {
+                if let ShowPages::Range { last, .. } = &mut setup.pages {
+                    *last = None;
+                }
+            }
+            (Pause, ..) => setup.pause_ms = 0,
+            (AnimationsOff, ..) => setup.animations = true,
+            (NarrationOff, ..) => setup.narration = true,
+            (UnknownTransition, Some(slide), _) => tx.discard_unknown_transition(slide)?,
+            (MixedAdvanceClick, Some(slide), _) => {
+                let first = tx.model().slides()[0];
+                let advance_click = tx.model().slide_transition(first)?.advance_click;
+                let own = *tx.model().slide_transition(slide)?;
+                let same = SlideTransition {
+                    advance_click,
+                    ..own
+                };
+                tx.set_slide_transition(slide, same)?;
+            }
+            (Animation(index), Some(slide), _) => {
+                animations.entry(slide).or_default().insert(index);
+            }
+            (ShowConflictKind::Shadow, _, Some(object)) => {
+                let mut style = tx
+                    .model()
+                    .drawing_style(object)?
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(shadow) = style.shadow {
+                    style.shadow = flat(tx.model(), object, shadow)?;
+                    tx.set_drawing_style(object, style)?;
+                }
+            }
+            (ShowConflictKind::Effects, _, Some(object)) => {
+                if let Some(style) = tx.model().drawing_style(object)? {
+                    let effects = Default::default();
+                    let style = DrawingStyle {
+                        effects,
+                        ..style.clone()
+                    };
+                    tx.set_drawing_style(object, style)?;
+                }
+            }
+            (CustomShowAction, _, Some(object)) => tx.set_show_action(object, None)?,
+            // The picture of the medium stays.
+            (MediaSource, _, Some(object)) => tx.set_slide_media(object, None)?,
+            _ => {}
+        }
+    }
+    for (slide, lost) in animations {
+        let all = tx.model().slide_animations(slide)?.iter().enumerate();
+        let kept = all.filter(|(index, _)| !lost.contains(index));
+        let kept = kept.map(|(_, item)| item.clone()).collect();
+        tx.set_slide_animations(slide, kept)?;
+    }
+    if setup != *tx.model().show_setup() {
+        tx.set_show_setup(setup)?;
+    }
+    Ok(())
+}
+
 impl Package {
     /// Lists every transition, animation, action and show option that `target` cannot hold.
     pub fn show_conflicts(
@@ -255,22 +530,13 @@ impl Package {
         );
         // An import lists its unknown effects as conversion differences and drops them.
         let foreign = converts && !matches!(self.input, Input::Import(_));
-        let mut found = Vec::new();
-        setup(model, odp, &mut |kind| {
-            found.push(ShowConflict {
-                slide: None,
-                object: None,
-                source: None,
-                kind,
-            })
-        });
-        pages(model, odp, converts, foreign, &mut found)?;
+        let mut found = listed(model, odp, converts, foreign)?;
         if converts {
             for issue in model.diagnostics() {
                 if matches!(
                     issue.kind,
                     DiagnosticKind::UnknownLayoutOption | DiagnosticKind::UnresolvedDependency
-                ) && issue.impact != Impact::PaintIncomplete
+                ) && !issue.is_look()
                 {
                     let object = issue.location.object();
                     let owner = object.map(|id| model.slide_of(id)).transpose()?.flatten();

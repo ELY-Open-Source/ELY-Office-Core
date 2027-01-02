@@ -159,7 +159,7 @@ pub(crate) fn workbook(book: &Opc<'_>, path: &str) -> Result<(String, String)> {
         .ok_or(Error::Unsupported)?
         .attribute((book.class.rel(), "id"))
         .ok_or(Error::InvalidXml)?;
-    if book.lacks(path, id) {
+    if book.lacks(path, id) || book.unlinked(path) {
         return Err(Error::Unsupported);
     }
     let source = book.related(path, id, "package")?;

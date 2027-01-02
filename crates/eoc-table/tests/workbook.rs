@@ -301,7 +301,8 @@ fn fill_uses_a_snapshot_and_keeps_mixed_references_and_the_merge_anchor() -> Res
         resize(tx, id, Axis::Rows, 64, 3, Resize::Delete)
     })?;
     let t = table(projected.model(), id)?;
-    assert_eq!(t.value(64, 1), CellValue::Number(9.0));
+    // The value goes with the row that held it, as in Excel.
+    assert_eq!(t.value(64, 1), CellValue::Blank);
     assert_eq!(t.cell(64, 1).unwrap().row_span, 2);
     assert!(t.grid().unwrap().is_wrapped(64, 1));
     assert_eq!(

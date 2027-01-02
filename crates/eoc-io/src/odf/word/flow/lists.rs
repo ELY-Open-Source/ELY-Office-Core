@@ -6,7 +6,7 @@ use eoc_model::{ListLevel, Marker, Numbering};
 use roxmltree::Node;
 
 use super::levels;
-use crate::odf::{OFFICE, STYLE, TEXT, XLINK, word};
+use crate::odf::{OFFICE, STYLE, TABLE, TEXT, XLINK, word};
 use crate::{Error, Result};
 
 pub(in crate::odf::word) const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -39,8 +39,14 @@ pub(in crate::odf::word) fn fresh(used: &mut BTreeSet<String>, next: &mut u32) -
     }
 }
 
+/// The node and what holds it, up to the next table cell.
+fn within<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.ancestors()
+        .take_while(|a| !a.has_tag_name((TABLE, "table-cell")))
+}
+
 pub(in crate::odf::word) fn outer<'a, 'i>(p: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
-    p.ancestors()
+    within(p)
         .filter(|a| a.has_tag_name((TEXT, "list")) || a.has_tag_name((TEXT, "numbered-paragraph")))
         .last()
 }
@@ -58,6 +64,7 @@ impl<'a> Lists<'a> {
         let mut paragraphs = BTreeMap::new();
         let mut instances = BTreeMap::new();
         for source in sheet.into_iter().chain([root]) {
+            let mut own = BTreeMap::new();
             for style in source
                 .children()
                 .filter(|n| {
@@ -76,10 +83,7 @@ impl<'a> Lists<'a> {
                         Err(Error::Unsupported) => None,
                         Err(e) => return Err(e),
                     };
-                    definitions
-                        .entry(name)
-                        .and_modify(|s| *s = None)
-                        .or_insert(levels);
+                    own.entry(name).and_modify(|s| *s = None).or_insert(levels);
                 } else if style.has_tag_name((STYLE, "style"))
                     && style.attribute((STYLE, "family")) == Some("paragraph")
                     && let Some(list) = style.attribute((STYLE, "list-style-name"))
@@ -87,6 +91,8 @@ impl<'a> Lists<'a> {
                     paragraphs.insert(name, list);
                 }
             }
+            // The text looks for a style in its own part first. Word writes lists into both.
+            definitions.extend(own);
         }
         let mut aliases: BTreeMap<&str, Option<Arc<str>>> = BTreeMap::new();
         let mut used = None;
@@ -102,7 +108,7 @@ impl<'a> Lists<'a> {
             if presentation {
                 previous = None;
             }
-            for item in word::blocks(container)
+            for item in word::deep_blocks(container)
                 .filter(|n| n.has_tag_name((TEXT, "list")) && outer(*n) == Some(*n))
             {
                 let style = item.attribute((TEXT, "style-name"));
@@ -160,7 +166,7 @@ impl<'a> Lists<'a> {
             }
             let mut outer = None;
             let mut depth = 0usize;
-            for list in item.ancestors().filter(|n| n.has_tag_name((TEXT, "list"))) {
+            for list in within(item).filter(|n| n.has_tag_name((TEXT, "list"))) {
                 depth += 1;
                 style = style.or_else(|| list.attribute((TEXT, "style-name")));
                 outer = Some(list);

@@ -126,17 +126,36 @@ fn in_place(
     for (index, p) in crate::word::paragraphs(body, w).enumerate() {
         let Some(&id) = ids.get(&index) else { continue };
         let parsed = collect(p, w)?;
-        if !before
+        let read = before
             .object(id)
-            .is_ok_and(|object| *object == Object::Paragraph(parsed.text.clone()))
-        {
+            .is_ok_and(|object| *object == Object::Paragraph(parsed.text.clone()));
+        // The links of a paragraph are written together with its text, before the changes.
+        // Text that was removed in between is not in the file any more, and neither is its run.
+        let taken = |r: &Revision| r.kind.removed_text().is_some_and(|text| !text.is_empty());
+        let written = !read
+            && !after.revisions(id)?.iter().any(taken)
+            && before.object(id).is_ok()
+            && before.revisions(id)?.is_empty()
+            && model_text(after, id)? == parsed.text;
+        if !read && !written {
             continue;
         }
+        let models = if written {
+            let runs = parsed.segments.iter().map(|s| s.bytes.clone());
+            let runs: Vec<_> = runs.filter(|bytes| !bytes.is_empty()).collect();
+            Some((
+                after.read_with(id, &runs, false)?,
+                after.read_with(id, &runs, true)?,
+            ))
+        } else {
+            None
+        };
+        let models = models.as_ref().map(|(before, after)| (before, after));
         match weave::paragraph(
             p,
             w,
             &parsed.segments,
-            (before, after),
+            models.unwrap_or((before, after)),
             id,
             &mut batch,
             &mut budget,
@@ -197,12 +216,34 @@ pub(in crate::word) fn write(
         let parsed = collect(p, w)?;
         let found =
             comments::anchors(p, w, &parsed.segments).map_err(|_| Error::Unrepresentable)?;
+        let mut found = comments.group(found)?;
         let next = comments.apply(before, after, id, &found, &mut budget)?;
+        for anchor in &mut found {
+            let Some(goal) = next.iter().find(|goal| goal.key == anchor.key) else {
+                continue;
+            };
+            let held = |spot: CommentSpot| CommentSpot { held: true, ..spot };
+            if goal.spot.is_some_and(|spot| spot.held)
+                && anchor.bytes == goal.bytes
+                && anchor.spot != goal.spot
+                && anchor.spot.map(held) == goal.spot
+            {
+                for key in anchor.keys() {
+                    place::hold(p, w, key, &mut edits)?;
+                }
+                anchor.spot = goal.spot;
+            }
+        }
         let written = !revisions.remove(&id) && parsed.text == model_text(after, id)?;
         if written && found == next {
             continue;
         }
-        match render::paragraph(p, w, after, id, &next, &mut batch, &mut budget) {
+        // Only the source knows where marks stand among removed text.
+        let drawn = match next.iter().any(|anchor| anchor.spot.is_some()) {
+            true => Err(Error::Unrepresentable),
+            false => render::paragraph(p, w, after, id, &next, &mut batch, &mut budget),
+        };
+        match drawn {
             Ok(value) => edits.set_inner(p, value)?,
             // Runs that carry notes, links or fields stay as they are and only the marks move.
             Err(Error::Unrepresentable) if written => {

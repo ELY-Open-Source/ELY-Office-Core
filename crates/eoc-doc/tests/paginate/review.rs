@@ -631,8 +631,8 @@ fn reformatted() -> Result<(Document, ObjectId, ObjectId)> {
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent: 300,
-        first_line: 0,
+        indent: Some(300),
+        first_line: Some(0),
     };
     let list = ParagraphFlow {
         numbering: Some(Numbering {
@@ -788,6 +788,71 @@ fn hidden_paragraph_ends_join_the_text_with_the_format_of_the_next_paragraph() -
     assert_eq!(shown.options.hyphens, [(first, vec![6])].into());
     // The document itself keeps its paragraphs.
     assert_eq!(removed.model().order(), [first, second, last]);
+    Ok(())
+}
+
+#[test]
+fn a_row_that_a_decision_takes_away_is_hidden_as_a_whole() -> Result<()> {
+    let mut model = Model::default();
+    let table = model.insert(Object::Table(eoc_model::Table::new(3, 2)?))?;
+    paragraph(&mut model, "EE", section(6, 4000))?;
+    model.adopt_cells(table)?;
+    let mut hidden = Vec::new();
+    for (row, name) in (0..).zip(["A", "B", "C"]) {
+        for column in 0..2 {
+            let cell = eoc_model::CellAddress { table, row, column };
+            let id = model.story(cell)?[0];
+            let text = format!("{name}{column}");
+            let bytes = 0..text.len();
+            let kind = match row {
+                1 => eoc_model::RevisionKind::Deletion {
+                    text,
+                    formats: Vec::new(),
+                },
+                _ => {
+                    model.replace(id, Object::Paragraph(text))?;
+                    eoc_model::RevisionKind::Insertion
+                }
+            };
+            if row > 0 {
+                let change = eoc_model::Revision {
+                    id: eoc_model::RevisionId::new()?,
+                    bytes: if row == 1 { 0..0 } else { bytes },
+                    end: true,
+                    removed: Vec::new(),
+                    author: "A".into(),
+                    created_unix_ms: None,
+                    kind,
+                };
+                model.record_revisions(id, vec![change])?;
+            }
+            if row == 2 {
+                hidden.push(id);
+            }
+        }
+    }
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    for (view, expected) in [
+        (ReviewView::Final, "A0 A1 C0 C1 EE"),
+        (ReviewView::Original, "A0 A1 B0 B1 EE"),
+    ] {
+        let options = PrintOptions {
+            review: view,
+            hyphens: hidden.iter().map(|&id| (id, vec![1])).collect(),
+            ..options()
+        };
+        let (_, pages) = paginate_for_print(&start, &mut fonts(), &options)?;
+        let lines = pages[0].lines.iter().map(|line| &*line.text);
+        assert_eq!(lines.collect::<Vec<_>>().join(" "), expected, "{view:?}");
+        let mut kept = Pagination::default();
+        kept.finish(&start, &mut fonts(), &options)?;
+        let shown = Shown::new(&start, &options)?;
+        let Object::Table(rows) = shown.snapshot.model().object(table)? else {
+            panic!("the table is hidden")
+        };
+        assert_eq!(rows.rows(), 2);
+    }
     Ok(())
 }
 

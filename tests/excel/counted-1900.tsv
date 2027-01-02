@@ -1,0 +1,3468 @@
+book	counted-1900	1900	16.0.20625.0
+input	A1	n:3
+input	A2	n:-1.5
+input	A3	n:0
+input	A4	n:7
+input	A5	n:7
+input	A6	n:12.25
+input	A7	n:0.1
+input	A8	n:-4
+input	B1	n:5
+input	B2	t:5
+input	B3	t:abc
+input	B4	b:TRUE
+input	B6	f:=""
+input	B7	t:2.50
+input	B8	n:1
+input	C1	n:1
+input	C2	e:#N/A
+input	C3	n:2
+input	C4	e:#DIV/0!
+input	C5	t:x
+input	C6	b:FALSE
+input	C8	n:9
+input	D1	t:apple
+input	D2	t:Apple pie
+input	D3	t:banana
+input	D4	t:ap?le
+input	D5	t:a*b
+input	D6	f:=""
+input	D8	t:APPLE
+input	E1	n:1
+input	E2	n:2
+input	E3	n:3
+input	E4	n:5
+input	E5	n:5
+input	E6	n:8
+input	E7	n:13
+input	E8	n:21
+input	F1	n:21
+input	F2	n:13
+input	F3	n:8
+input	F4	n:5
+input	F5	n:5
+input	F6	n:3
+input	F7	n:2
+input	F8	n:1
+input	G1	n:44197
+input	G2	n:44228
+input	G3	n:44256.5
+input	G4	n:43831
+input	G5	n:60
+input	G6	n:59
+input	G7	n:61
+input	G8	n:45292
+input	H1	b:TRUE
+input	H2	b:FALSE
+input	H3	b:TRUE
+input	H4	b:FALSE
+input	H5	b:TRUE
+input	H6	b:TRUE
+input	H7	b:FALSE
+input	H8	b:FALSE
+input	J1	t:alpha
+input	J2	t:beta
+input	J3	t:delta
+input	J4	t:gamma
+input	J5	t:omega
+input	J6	t:pi
+input	J7	t:rho
+input	J8	t:sigma
+input	K1	n:-1000
+input	K2	n:200
+input	K3	n:300
+input	K4	n:400
+input	K5	n:500
+input	K6	n:0
+input	K7	n:-50
+input	K8	n:100
+input	L1	t:1
+input	L2	t:2
+input	L3	t:03
+input	L4	t:-4
+input	L5	t:1e2
+input	L6	t:12%
+input	L7	t:$5
+input	L8	t:1,234
+input	M1	n:1e+307
+input	M2	n:1e-307
+input	M3	n:123456789012345
+input	M4	n:0.30000000000000004
+input	M5	n:-0.5
+input	M6	n:2.5
+input	M7	n:1.005
+input	M8	n:1000000000000000.0
+input	N1	t:2021-01-01
+input	N2	t:1/2/2021
+input	N3	t:Jan 5, 2021
+input	N4	t:12:30
+input	N5	t:6:00 PM
+input	N6	t:2/29/1900
+input	N7	t:31/12/2020
+input	N8	t:1-Mar-21
+input	P1	n:1
+input	P2	n:2
+input	P3	n:4
+input	P4	n:0.5
+input	P5	n:1
+input	P7	t:k
+input	P8	n:3
+input	Q1	n:2
+input	Q2	n:-1
+input	Q3	n:1
+input	Q4	n:3
+input	Q5	n:2
+input	Q7	n:5
+input	Q8	b:TRUE
+input	R1	n:5
+input	R2	n:0
+input	R3	n:3
+input	R4	n:1
+input	R5	n:3
+input	R7	f:=""
+input	R8	t:4
+input	A20	t:Name
+input	B20	t:Dept
+input	C20	t:Age
+input	D20	t:Pay
+input	E20	t:Start
+input	A21	t:Ann
+input	B21	t:East
+input	C21	n:31
+input	D21	n:1200.5
+input	E21	n:44197
+input	A22	t:Bob
+input	B22	t:West
+input	C22	n:45
+input	D22	n:900
+input	E22	n:43831
+input	A23	t:Cid
+input	B23	t:East
+input	D23	n:1500
+input	E23	n:44228
+input	A24	t:Dee
+input	B24	t:north
+input	C24	n:28
+input	D24	t:n/a
+input	E24	n:45292
+input	A25	t:Ann
+input	B25	t:West
+input	C25	n:52
+input	D25	n:2100.25
+input	E25	n:44000
+input	A26	t:Eve
+input	B26	f:=""
+input	C26	n:39
+input	D26	n:0
+input	E26	n:44197
+input	A27	t:annie
+input	B27	t:East
+input	C27	n:45
+input	D27	n:-300
+input	A30	t:Name
+input	B30	t:Dept
+input	C30	t:Age
+input	D30	t:Age
+input	E30	t:Pay
+input	F30	t:Rule
+input	A31	t:Ann
+input	B31	t:East
+input	C31	t:>30
+input	D31	t:<50
+input	E31	t:>1000
+input	A32	f:="=Ann"
+input	B32	t:West
+input	C32	f:=""
+input	E32	t:<=0
+input	A33	t:A*
+input	B33	t:<>East
+input	C33	n:45
+input	A35	t:?ob
+input	B35	t:=
+input	C35	t:<>
+input	D35	t:>=45
+input	E35	t:n/a
+input	F35	b:TRUE
+function	ABS
+A	=LET(vf,ABS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ABS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ABS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ABS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ACCRINT
+A	=LET(vf,ACCRINT,vf())	1x1	e:#CALC!
+A	=LET(vf,ACCRINT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ACCRINTM
+A	=LET(vf,ACCRINTM,vf())	1x1	e:#CALC!
+A	=LET(vf,ACCRINTM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINTM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINTM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACCRINTM,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,ACCRINTM,vf(1,1,1,1,1))	1x1	n:0
+function	ACOS
+A	=LET(vf,ACOS,vf())	1x1	e:#CALC!
+A	=LET(vf,ACOS,vf(1))	1x1	n:0
+A	=LET(vf,ACOS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ACOSH
+A	=LET(vf,ACOSH,vf())	1x1	e:#CALC!
+A	=LET(vf,ACOSH,vf(1))	1x1	n:0
+A	=LET(vf,ACOSH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOSH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOSH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOSH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ACOT
+A	=LET(vf,ACOT,vf())	1x1	e:#CALC!
+A	=LET(vf,ACOT,vf(1))	1x1	n:0.7853981633974483
+A	=LET(vf,ACOT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ACOTH
+A	=LET(vf,ACOTH,vf())	1x1	e:#CALC!
+A	=LET(vf,ACOTH,vf(1))	1x1	e:#NUM!
+A	=LET(vf,ACOTH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOTH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOTH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ACOTH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ADDRESS
+A	=LET(vf,ADDRESS,vf())	1x1	e:#CALC!
+A	=LET(vf,ADDRESS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ADDRESS,vf(1,1))	1x1	t:$A$1
+A	=LET(vf,ADDRESS,vf(1,1,1))	1x1	t:$A$1
+A	=LET(vf,ADDRESS,vf(1,1,1,1))	1x1	t:$A$1
+A	=LET(vf,ADDRESS,vf(1,1,1,1,1))	1x1	t:'1'!$A$1
+function	AGGREGATE
+A	=LET(vf,AGGREGATE,vf())	1x1	e:#CALC!
+A	=LET(vf,AGGREGATE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,AGGREGATE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,AGGREGATE,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,AGGREGATE,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,AGGREGATE,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	AMORDEGRC
+A	=LET(vf,AMORDEGRC,vf())	1x1	e:#CALC!
+A	=LET(vf,AMORDEGRC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,AMORDEGRC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORDEGRC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORDEGRC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORDEGRC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	AMORLINC
+A	=LET(vf,AMORLINC,vf())	1x1	e:#CALC!
+A	=LET(vf,AMORLINC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,AMORLINC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORLINC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORLINC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AMORLINC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	AND
+A	=LET(vf,AND,vf())	1x1	e:#CALC!
+A	=LET(vf,AND,vf(1))	1x1	b:TRUE
+A	=LET(vf,AND,vf(1,1))	1x1	b:TRUE
+A	=LET(vf,AND,vf(1,1,1))	1x1	b:TRUE
+A	=LET(vf,AND,vf(1,1,1,1))	1x1	b:TRUE
+A	=LET(vf,AND,vf(1,1,1,1,1))	1x1	b:TRUE
+function	ARABIC
+A	=LET(vf,ARABIC,vf())	1x1	e:#CALC!
+A	=LET(vf,ARABIC,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,ARABIC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ARABIC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ARABIC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ARABIC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	AREAS
+A	=LET(vf,AREAS,vf())	1x1	e:#CALC!
+A	=LET(vf,AREAS,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,AREAS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,AREAS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AREAS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AREAS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ARRAYTOTEXT
+A	=LET(vf,ARRAYTOTEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,ARRAYTOTEXT,vf(1))	1x1	t:1
+A	=LET(vf,ARRAYTOTEXT,vf(1,1))	1x1	t:{1}
+A	=LET(vf,ARRAYTOTEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ARRAYTOTEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ARRAYTOTEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ASIN
+A	=LET(vf,ASIN,vf())	1x1	e:#CALC!
+A	=LET(vf,ASIN,vf(1))	1x1	n:1.5707963267948966
+A	=LET(vf,ASIN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ASIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ASIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ASIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ASINH
+A	=LET(vf,ASINH,vf())	1x1	e:#CALC!
+A	=LET(vf,ASINH,vf(1))	1x1	n:0.8813735870195429
+A	=LET(vf,ASINH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ASINH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ASINH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ASINH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ATAN
+A	=LET(vf,ATAN,vf())	1x1	e:#CALC!
+A	=LET(vf,ATAN,vf(1))	1x1	n:0.7853981633974483
+A	=LET(vf,ATAN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ATAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ATAN2
+A	=LET(vf,ATAN2,vf())	1x1	e:#CALC!
+A	=LET(vf,ATAN2,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ATAN2,vf(1,1))	1x1	n:0.7853981633974483
+A	=LET(vf,ATAN2,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATAN2,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATAN2,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ATANH
+A	=LET(vf,ATANH,vf())	1x1	e:#CALC!
+A	=LET(vf,ATANH,vf(1))	1x1	e:#NUM!
+A	=LET(vf,ATANH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ATANH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATANH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ATANH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	AVEDEV
+A	=LET(vf,AVEDEV,vf())	1x1	e:#CALC!
+A	=LET(vf,AVEDEV,vf(1))	1x1	n:0
+A	=LET(vf,AVEDEV,vf(1,1))	1x1	n:0
+A	=LET(vf,AVEDEV,vf(1,1,1))	1x1	n:0
+A	=LET(vf,AVEDEV,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,AVEDEV,vf(1,1,1,1,1))	1x1	n:0
+function	AVERAGE
+A	=LET(vf,AVERAGE,vf())	1x1	e:#CALC!
+A	=LET(vf,AVERAGE,vf(1))	1x1	n:1
+A	=LET(vf,AVERAGE,vf(1,1))	1x1	n:1
+A	=LET(vf,AVERAGE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,AVERAGE,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,AVERAGE,vf(1,1,1,1,1))	1x1	n:1
+function	AVERAGEA
+A	=LET(vf,AVERAGEA,vf())	1x1	e:#CALC!
+A	=LET(vf,AVERAGEA,vf(1))	1x1	n:1
+A	=LET(vf,AVERAGEA,vf(1,1))	1x1	n:1
+A	=LET(vf,AVERAGEA,vf(1,1,1))	1x1	n:1
+A	=LET(vf,AVERAGEA,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,AVERAGEA,vf(1,1,1,1,1))	1x1	n:1
+function	AVERAGEIF
+A	=LET(vf,AVERAGEIF,vf())	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIF,vf(1))	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIF,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,AVERAGEIF,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,AVERAGEIF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	AVERAGEIFS
+A	=LET(vf,AVERAGEIFS,vf())	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIFS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIFS,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,AVERAGEIFS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,AVERAGEIFS,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	BAHTTEXT
+A	=LET(vf,BAHTTEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,BAHTTEXT,vf(1))	1x1	t:หนึ่งบาทถ้วน
+A	=LET(vf,BAHTTEXT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BAHTTEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BAHTTEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BAHTTEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BASE
+A	=LET(vf,BASE,vf())	1x1	e:#CALC!
+A	=LET(vf,BASE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BASE,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,BASE,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BASE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BASE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BESSELI
+A	=LET(vf,BESSELI,vf())	1x1	e:#CALC!
+A	=LET(vf,BESSELI,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BESSELI,vf(1,1))	1x1	n:0.5651590975819435
+A	=LET(vf,BESSELI,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELI,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELI,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BESSELJ
+A	=LET(vf,BESSELJ,vf())	1x1	e:#CALC!
+A	=LET(vf,BESSELJ,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BESSELJ,vf(1,1))	1x1	n:0.4400505856771301
+A	=LET(vf,BESSELJ,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELJ,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELJ,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BESSELK
+A	=LET(vf,BESSELK,vf())	1x1	e:#CALC!
+A	=LET(vf,BESSELK,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BESSELK,vf(1,1))	1x1	n:0.6019072316669057
+A	=LET(vf,BESSELK,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BESSELY
+A	=LET(vf,BESSELY,vf())	1x1	e:#CALC!
+A	=LET(vf,BESSELY,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BESSELY,vf(1,1))	1x1	n:-0.7812128209531197
+A	=LET(vf,BESSELY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BESSELY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BETA.DIST
+A	=LET(vf,BETA.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,BETA.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BETA.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BETA.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BETA.DIST,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,BETA.DIST,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	BETA.INV
+A	=LET(vf,BETA.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,BETA.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BETA.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BETA.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BETA.INV,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BETA.INV,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	BETADIST
+A	=LET(vf,BETADIST,vf())	1x1	e:#CALC!
+A	=LET(vf,BETADIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BETADIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BETADIST,vf(1,1,1))	1x1	n:1
+A	=LET(vf,BETADIST,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BETADIST,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	BETAINV
+A	=LET(vf,BETAINV,vf())	1x1	e:#CALC!
+A	=LET(vf,BETAINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BETAINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BETAINV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BETAINV,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BETAINV,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	BIN2DEC
+A	=LET(vf,BIN2DEC,vf())	1x1	e:#CALC!
+A	=LET(vf,BIN2DEC,vf(1))	1x1	n:1
+A	=LET(vf,BIN2DEC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2DEC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2DEC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2DEC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BIN2HEX
+A	=LET(vf,BIN2HEX,vf())	1x1	e:#CALC!
+A	=LET(vf,BIN2HEX,vf(1))	1x1	t:1
+A	=LET(vf,BIN2HEX,vf(1,1))	1x1	t:1
+A	=LET(vf,BIN2HEX,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2HEX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2HEX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BIN2OCT
+A	=LET(vf,BIN2OCT,vf())	1x1	e:#CALC!
+A	=LET(vf,BIN2OCT,vf(1))	1x1	t:1
+A	=LET(vf,BIN2OCT,vf(1,1))	1x1	t:1
+A	=LET(vf,BIN2OCT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2OCT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BIN2OCT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BINOM.DIST
+A	=LET(vf,BINOM.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,BINOM.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BINOM.DIST.RANGE
+A	=LET(vf,BINOM.DIST.RANGE,vf())	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST.RANGE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST.RANGE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.DIST.RANGE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,BINOM.DIST.RANGE,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,BINOM.DIST.RANGE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BINOM.INV
+A	=LET(vf,BINOM.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,BINOM.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,BINOM.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOM.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BINOMDIST
+A	=LET(vf,BINOMDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,BINOMDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BINOMDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOMDIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BINOMDIST,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,BINOMDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BITAND
+A	=LET(vf,BITAND,vf())	1x1	e:#CALC!
+A	=LET(vf,BITAND,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BITAND,vf(1,1))	1x1	n:1
+A	=LET(vf,BITAND,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITAND,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITAND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BITLSHIFT
+A	=LET(vf,BITLSHIFT,vf())	1x1	e:#CALC!
+A	=LET(vf,BITLSHIFT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BITLSHIFT,vf(1,1))	1x1	n:2
+A	=LET(vf,BITLSHIFT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITLSHIFT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITLSHIFT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BITOR
+A	=LET(vf,BITOR,vf())	1x1	e:#CALC!
+A	=LET(vf,BITOR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BITOR,vf(1,1))	1x1	n:1
+A	=LET(vf,BITOR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITOR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITOR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BITRSHIFT
+A	=LET(vf,BITRSHIFT,vf())	1x1	e:#CALC!
+A	=LET(vf,BITRSHIFT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BITRSHIFT,vf(1,1))	1x1	n:0
+A	=LET(vf,BITRSHIFT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITRSHIFT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITRSHIFT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	BITXOR
+A	=LET(vf,BITXOR,vf())	1x1	e:#CALC!
+A	=LET(vf,BITXOR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,BITXOR,vf(1,1))	1x1	n:0
+A	=LET(vf,BITXOR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITXOR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,BITXOR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CEILING
+A	=LET(vf,CEILING,vf())	1x1	e:#CALC!
+A	=LET(vf,CEILING,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CEILING,vf(1,1))	1x1	n:1
+A	=LET(vf,CEILING,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CEILING,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CEILING,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CEILING.MATH
+A	=LET(vf,CEILING.MATH,vf())	1x1	e:#CALC!
+A	=LET(vf,CEILING.MATH,vf(1))	1x1	n:1
+A	=LET(vf,CEILING.MATH,vf(1,1))	1x1	n:1
+A	=LET(vf,CEILING.MATH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,CEILING.MATH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CEILING.MATH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CEILING.PRECISE
+A	=LET(vf,CEILING.PRECISE,vf())	1x1	e:#CALC!
+A	=LET(vf,CEILING.PRECISE,vf(1))	1x1	n:1
+A	=LET(vf,CEILING.PRECISE,vf(1,1))	1x1	n:1
+A	=LET(vf,CEILING.PRECISE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CEILING.PRECISE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CEILING.PRECISE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHAR
+A	=LET(vf,CHAR,vf())	1x1	e:#CALC!
+A	=LET(vf,CHAR,vf(1))	1x1	t:
+A	=LET(vf,CHAR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CHAR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHIDIST
+A	=LET(vf,CHIDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,CHIDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHIDIST,vf(1,1))	1x1	n:0.317310507862914
+A	=LET(vf,CHIDIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHIDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHIDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHIINV
+A	=LET(vf,CHIINV,vf())	1x1	e:#CALC!
+A	=LET(vf,CHIINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHIINV,vf(1,1))	1x1	n:0
+A	=LET(vf,CHIINV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHIINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHIINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHISQ.DIST
+A	=LET(vf,CHISQ.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST,vf(1,1,1))	1x1	n:0.6826894921370861
+A	=LET(vf,CHISQ.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHISQ.DIST.RT
+A	=LET(vf,CHISQ.DIST.RT,vf())	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST.RT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST.RT,vf(1,1))	1x1	n:0.317310507862914
+A	=LET(vf,CHISQ.DIST.RT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST.RT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.DIST.RT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHISQ.INV
+A	=LET(vf,CHISQ.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,CHISQ.INV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHISQ.INV.RT
+A	=LET(vf,CHISQ.INV.RT,vf())	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV.RT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV.RT,vf(1,1))	1x1	n:0
+A	=LET(vf,CHISQ.INV.RT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV.RT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.INV.RT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHISQ.TEST
+A	=LET(vf,CHISQ.TEST,vf())	1x1	e:#CALC!
+A	=LET(vf,CHISQ.TEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.TEST,vf(1,1))	1x1	e:#N/A
+A	=LET(vf,CHISQ.TEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.TEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHISQ.TEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHITEST
+A	=LET(vf,CHITEST,vf())	1x1	e:#CALC!
+A	=LET(vf,CHITEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHITEST,vf(1,1))	1x1	e:#N/A
+A	=LET(vf,CHITEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHITEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CHITEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CHOOSE
+A	=LET(vf,CHOOSE,vf(1,1))	1x1	n:1
+A	=LET(vf,CHOOSE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,CHOOSE,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,CHOOSE,vf(1,1,1,1,1))	1x1	n:1
+function	CHOOSECOLS
+A	=LET(vf,CHOOSECOLS,vf())	1x1	e:#CALC!
+A	=LET(vf,CHOOSECOLS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHOOSECOLS,vf(1,1))	1x1	n:1
+A	=LET(vf,CHOOSECOLS,vf(1,1,1))	1x2	n:1	n:1
+A	=LET(vf,CHOOSECOLS,vf(1,1,1,1))	1x3	n:1	n:1	n:1
+A	=LET(vf,CHOOSECOLS,vf(1,1,1,1,1))	1x4	n:1	n:1	n:1	n:1
+function	CHOOSEROWS
+A	=LET(vf,CHOOSEROWS,vf())	1x1	e:#CALC!
+A	=LET(vf,CHOOSEROWS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CHOOSEROWS,vf(1,1))	1x1	n:1
+A	=LET(vf,CHOOSEROWS,vf(1,1,1))	2x1	n:1	n:1
+A	=LET(vf,CHOOSEROWS,vf(1,1,1,1))	3x1	n:1	n:1	n:1
+A	=LET(vf,CHOOSEROWS,vf(1,1,1,1,1))	4x1	n:1	n:1	n:1	n:1
+function	CLEAN
+A	=LET(vf,CLEAN,vf())	1x1	e:#CALC!
+A	=LET(vf,CLEAN,vf(1))	1x1	t:1
+A	=LET(vf,CLEAN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CLEAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CLEAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CLEAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CODE
+A	=LET(vf,CODE,vf())	1x1	e:#CALC!
+A	=LET(vf,CODE,vf(1))	1x1	n:49
+A	=LET(vf,CODE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CODE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CODE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CODE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COLUMN
+A	=LET(vf,COLUMN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COLUMNS
+A	=LET(vf,COLUMNS,vf())	1x1	e:#CALC!
+A	=LET(vf,COLUMNS,vf(1))	1x1	n:1
+A	=LET(vf,COLUMNS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMNS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMNS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COLUMNS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COMBIN
+A	=LET(vf,COMBIN,vf())	1x1	e:#CALC!
+A	=LET(vf,COMBIN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COMBIN,vf(1,1))	1x1	n:1
+A	=LET(vf,COMBIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COMBIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COMBIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COMBINA
+A	=LET(vf,COMBINA,vf())	1x1	e:#CALC!
+A	=LET(vf,COMBINA,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COMBINA,vf(1,1))	1x1	n:1
+A	=LET(vf,COMBINA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COMBINA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COMBINA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COMPLEX
+A	=LET(vf,COMPLEX,vf())	1x1	e:#CALC!
+A	=LET(vf,COMPLEX,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COMPLEX,vf(1,1))	1x1	t:1+i
+A	=LET(vf,COMPLEX,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,COMPLEX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COMPLEX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CONCAT
+A	=LET(vf,CONCAT,vf())	1x1	e:#CALC!
+A	=LET(vf,CONCAT,vf(1))	1x1	t:1
+A	=LET(vf,CONCAT,vf(1,1))	1x1	t:11
+A	=LET(vf,CONCAT,vf(1,1,1))	1x1	t:111
+A	=LET(vf,CONCAT,vf(1,1,1,1))	1x1	t:1111
+A	=LET(vf,CONCAT,vf(1,1,1,1,1))	1x1	t:11111
+function	CONCATENATE
+A	=LET(vf,CONCATENATE,vf())	1x1	e:#CALC!
+A	=LET(vf,CONCATENATE,vf(1))	1x1	t:1
+A	=LET(vf,CONCATENATE,vf(1,1))	1x1	t:11
+A	=LET(vf,CONCATENATE,vf(1,1,1))	1x1	t:111
+A	=LET(vf,CONCATENATE,vf(1,1,1,1))	1x1	t:1111
+A	=LET(vf,CONCATENATE,vf(1,1,1,1,1))	1x1	t:11111
+function	CONFIDENCE
+A	=LET(vf,CONFIDENCE,vf())	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,CONFIDENCE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CONFIDENCE.NORM
+A	=LET(vf,CONFIDENCE.NORM,vf())	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.NORM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.NORM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.NORM,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,CONFIDENCE.NORM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.NORM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CONFIDENCE.T
+A	=LET(vf,CONFIDENCE.T,vf())	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.T,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.T,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.T,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,CONFIDENCE.T,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CONFIDENCE.T,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CONVERT
+A	=LET(vf,CONVERT,vf())	1x1	e:#CALC!
+A	=LET(vf,CONVERT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CONVERT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CONVERT,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,CONVERT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CONVERT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CORREL
+A	=LET(vf,CORREL,vf())	1x1	e:#CALC!
+A	=LET(vf,CORREL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CORREL,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,CORREL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CORREL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CORREL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COS
+A	=LET(vf,COS,vf())	1x1	e:#CALC!
+A	=LET(vf,COS,vf(1))	1x1	n:0.5403023058681398
+A	=LET(vf,COS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COSH
+A	=LET(vf,COSH,vf())	1x1	e:#CALC!
+A	=LET(vf,COSH,vf(1))	1x1	n:1.5430806348152437
+A	=LET(vf,COSH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COSH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COSH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COSH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COT
+A	=LET(vf,COT,vf())	1x1	e:#CALC!
+A	=LET(vf,COT,vf(1))	1x1	n:0.6420926159343306
+A	=LET(vf,COT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COTH
+A	=LET(vf,COTH,vf())	1x1	e:#CALC!
+A	=LET(vf,COTH,vf(1))	1x1	n:1.3130352854993315
+A	=LET(vf,COTH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COTH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COTH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COTH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUNT
+A	=LET(vf,COUNT,vf())	1x1	e:#CALC!
+A	=LET(vf,COUNT,vf(1))	1x1	n:1
+A	=LET(vf,COUNT,vf(1,1))	1x1	n:2
+A	=LET(vf,COUNT,vf(1,1,1))	1x1	n:3
+A	=LET(vf,COUNT,vf(1,1,1,1))	1x1	n:4
+A	=LET(vf,COUNT,vf(1,1,1,1,1))	1x1	n:5
+function	COUNTA
+A	=LET(vf,COUNTA,vf())	1x1	e:#CALC!
+A	=LET(vf,COUNTA,vf(1))	1x1	n:1
+A	=LET(vf,COUNTA,vf(1,1))	1x1	n:2
+A	=LET(vf,COUNTA,vf(1,1,1))	1x1	n:3
+A	=LET(vf,COUNTA,vf(1,1,1,1))	1x1	n:4
+A	=LET(vf,COUNTA,vf(1,1,1,1,1))	1x1	n:5
+function	COUNTBLANK
+A	=LET(vf,COUNTBLANK,vf())	1x1	e:#CALC!
+A	=LET(vf,COUNTBLANK,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,COUNTBLANK,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTBLANK,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTBLANK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTBLANK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUNTIF
+A	=LET(vf,COUNTIF,vf())	1x1	e:#CALC!
+A	=LET(vf,COUNTIF,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUNTIF,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,COUNTIF,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTIF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTIF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUNTIFS
+A	=LET(vf,COUNTIFS,vf())	1x1	e:#CALC!
+A	=LET(vf,COUNTIFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUNTIFS,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,COUNTIFS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COUNTIFS,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,COUNTIFS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPDAYBS
+A	=LET(vf,COUPDAYBS,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPDAYBS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYBS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYBS,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYBS,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYBS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPDAYS
+A	=LET(vf,COUPDAYS,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPDAYS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYS,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYS,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPDAYSNC
+A	=LET(vf,COUPDAYSNC,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPDAYSNC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYSNC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPDAYSNC,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYSNC,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPDAYSNC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPNCD
+A	=LET(vf,COUPNCD,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPNCD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPNCD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPNCD,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPNCD,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPNCD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPNUM
+A	=LET(vf,COUPNUM,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPNUM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPNUM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPNUM,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPNUM,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPNUM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COUPPCD
+A	=LET(vf,COUPPCD,vf())	1x1	e:#CALC!
+A	=LET(vf,COUPPCD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COUPPCD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,COUPPCD,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPPCD,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,COUPPCD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COVAR
+A	=LET(vf,COVAR,vf())	1x1	e:#CALC!
+A	=LET(vf,COVAR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COVAR,vf(1,1))	1x1	n:0
+A	=LET(vf,COVAR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COVARIANCE.P
+A	=LET(vf,COVARIANCE.P,vf())	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.P,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.P,vf(1,1))	1x1	n:0
+A	=LET(vf,COVARIANCE.P,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.P,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.P,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	COVARIANCE.S
+A	=LET(vf,COVARIANCE.S,vf())	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.S,vf(1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.S,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,COVARIANCE.S,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.S,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,COVARIANCE.S,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CRITBINOM
+A	=LET(vf,CRITBINOM,vf())	1x1	e:#CALC!
+A	=LET(vf,CRITBINOM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CRITBINOM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CRITBINOM,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,CRITBINOM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CRITBINOM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CSC
+A	=LET(vf,CSC,vf())	1x1	e:#CALC!
+A	=LET(vf,CSC,vf(1))	1x1	n:1.1883951057781212
+A	=LET(vf,CSC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CSC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CSC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CSC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CSCH
+A	=LET(vf,CSCH,vf())	1x1	e:#CALC!
+A	=LET(vf,CSCH,vf(1))	1x1	n:0.8509181282393216
+A	=LET(vf,CSCH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CSCH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CSCH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CSCH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CUBEVALUE
+A	=LET(vf,CUBEVALUE,vf())	1x1	e:#CALC!
+A	=LET(vf,CUBEVALUE,vf(1))	1x1	e:#N/A
+A	=LET(vf,CUBEVALUE,vf(1,1))	1x1	e:#N/A
+A	=LET(vf,CUBEVALUE,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,CUBEVALUE,vf(1,1,1,1))	1x1	e:#N/A
+A	=LET(vf,CUBEVALUE,vf(1,1,1,1,1))	1x1	e:#N/A
+function	CUMIPMT
+A	=LET(vf,CUMIPMT,vf())	1x1	e:#CALC!
+A	=LET(vf,CUMIPMT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CUMIPMT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMIPMT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMIPMT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMIPMT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	CUMPRINC
+A	=LET(vf,CUMPRINC,vf())	1x1	e:#CALC!
+A	=LET(vf,CUMPRINC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,CUMPRINC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMPRINC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMPRINC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,CUMPRINC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DATE
+A	=LET(vf,DATE,vf())	1x1	e:#CALC!
+A	=LET(vf,DATE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DATE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DATE,vf(1,1,1))	1x1	n:367
+A	=LET(vf,DATE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DATE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DATEDIF
+A	=LET(vf,DATEDIF,vf())	1x1	e:#CALC!
+A	=LET(vf,DATEDIF,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DATEDIF,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DATEDIF,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,DATEDIF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DATEDIF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DATEVALUE
+A	=LET(vf,DATEVALUE,vf())	1x1	e:#CALC!
+A	=LET(vf,DATEVALUE,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,DATEVALUE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DATEVALUE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DATEVALUE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DATEVALUE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DAVERAGE
+A	=LET(vf,DAVERAGE,vf())	1x1	e:#CALC!
+A	=LET(vf,DAVERAGE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DAVERAGE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DAVERAGE,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DAVERAGE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAVERAGE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DAY
+A	=LET(vf,DAY,vf())	1x1	e:#CALC!
+A	=LET(vf,DAY,vf(1))	1x1	n:1
+A	=LET(vf,DAY,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DAY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DAYS
+A	=LET(vf,DAYS,vf())	1x1	e:#CALC!
+A	=LET(vf,DAYS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DAYS,vf(1,1))	1x1	n:0
+A	=LET(vf,DAYS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAYS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAYS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DAYS360
+A	=LET(vf,DAYS360,vf())	1x1	e:#CALC!
+A	=LET(vf,DAYS360,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DAYS360,vf(1,1))	1x1	n:0
+A	=LET(vf,DAYS360,vf(1,1,1))	1x1	n:0
+A	=LET(vf,DAYS360,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DAYS360,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DB
+A	=LET(vf,DB,vf())	1x1	e:#CALC!
+A	=LET(vf,DB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DB,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,DB,vf(1,1,1,1,1))	1x1	n:0
+function	DCOUNT
+A	=LET(vf,DCOUNT,vf())	1x1	e:#CALC!
+A	=LET(vf,DCOUNT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNT,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DCOUNT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DCOUNTA
+A	=LET(vf,DCOUNTA,vf())	1x1	e:#CALC!
+A	=LET(vf,DCOUNTA,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNTA,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNTA,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DCOUNTA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DCOUNTA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DDB
+A	=LET(vf,DDB,vf())	1x1	e:#CALC!
+A	=LET(vf,DDB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DDB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DDB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DDB,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,DDB,vf(1,1,1,1,1))	1x1	n:0
+function	DEC2BIN
+A	=LET(vf,DEC2BIN,vf())	1x1	e:#CALC!
+A	=LET(vf,DEC2BIN,vf(1))	1x1	t:1
+A	=LET(vf,DEC2BIN,vf(1,1))	1x1	t:1
+A	=LET(vf,DEC2BIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2BIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2BIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DEC2HEX
+A	=LET(vf,DEC2HEX,vf())	1x1	e:#CALC!
+A	=LET(vf,DEC2HEX,vf(1))	1x1	t:1
+A	=LET(vf,DEC2HEX,vf(1,1))	1x1	t:1
+A	=LET(vf,DEC2HEX,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2HEX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2HEX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DEC2OCT
+A	=LET(vf,DEC2OCT,vf())	1x1	e:#CALC!
+A	=LET(vf,DEC2OCT,vf(1))	1x1	t:1
+A	=LET(vf,DEC2OCT,vf(1,1))	1x1	t:1
+A	=LET(vf,DEC2OCT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2OCT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEC2OCT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DECIMAL
+A	=LET(vf,DECIMAL,vf())	1x1	e:#CALC!
+A	=LET(vf,DECIMAL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DECIMAL,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,DECIMAL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DECIMAL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DECIMAL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DEGREES
+A	=LET(vf,DEGREES,vf())	1x1	e:#CALC!
+A	=LET(vf,DEGREES,vf(1))	1x1	n:57.29577951308232
+A	=LET(vf,DEGREES,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DEGREES,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEGREES,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DEGREES,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DELTA
+A	=LET(vf,DELTA,vf())	1x1	e:#CALC!
+A	=LET(vf,DELTA,vf(1))	1x1	n:0
+A	=LET(vf,DELTA,vf(1,1))	1x1	n:1
+A	=LET(vf,DELTA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DELTA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DELTA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DEVSQ
+A	=LET(vf,DEVSQ,vf())	1x1	e:#CALC!
+A	=LET(vf,DEVSQ,vf(1))	1x1	n:0
+A	=LET(vf,DEVSQ,vf(1,1))	1x1	n:0
+A	=LET(vf,DEVSQ,vf(1,1,1))	1x1	n:0
+A	=LET(vf,DEVSQ,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,DEVSQ,vf(1,1,1,1,1))	1x1	n:0
+function	DGET
+A	=LET(vf,DGET,vf())	1x1	e:#CALC!
+A	=LET(vf,DGET,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DGET,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DGET,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DGET,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DGET,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DISC
+A	=LET(vf,DISC,vf())	1x1	e:#CALC!
+A	=LET(vf,DISC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DISC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DISC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DISC,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,DISC,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	DMAX
+A	=LET(vf,DMAX,vf())	1x1	e:#CALC!
+A	=LET(vf,DMAX,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DMAX,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DMAX,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DMAX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DMAX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DMIN
+A	=LET(vf,DMIN,vf())	1x1	e:#CALC!
+A	=LET(vf,DMIN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DMIN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DMIN,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DMIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DMIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DOLLAR
+A	=LET(vf,DOLLAR,vf())	1x1	e:#CALC!
+A	=LET(vf,DOLLAR,vf(1))	1x1	t:$1.00
+A	=LET(vf,DOLLAR,vf(1,1))	1x1	t:$1.0
+A	=LET(vf,DOLLAR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DOLLARDE
+A	=LET(vf,DOLLARDE,vf())	1x1	e:#CALC!
+A	=LET(vf,DOLLARDE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARDE,vf(1,1))	1x1	n:1
+A	=LET(vf,DOLLARDE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARDE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARDE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DOLLARFR
+A	=LET(vf,DOLLARFR,vf())	1x1	e:#CALC!
+A	=LET(vf,DOLLARFR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARFR,vf(1,1))	1x1	n:1
+A	=LET(vf,DOLLARFR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARFR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DOLLARFR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DPRODUCT
+A	=LET(vf,DPRODUCT,vf())	1x1	e:#CALC!
+A	=LET(vf,DPRODUCT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DPRODUCT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DPRODUCT,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DPRODUCT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DPRODUCT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DROP
+A	=LET(vf,DROP,vf())	1x1	e:#CALC!
+A	=LET(vf,DROP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DROP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DROP,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DROP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DROP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DSTDEV
+A	=LET(vf,DSTDEV,vf())	1x1	e:#CALC!
+A	=LET(vf,DSTDEV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEV,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DSTDEV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DSTDEVP
+A	=LET(vf,DSTDEVP,vf())	1x1	e:#CALC!
+A	=LET(vf,DSTDEVP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEVP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEVP,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DSTDEVP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DSTDEVP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DSUM
+A	=LET(vf,DSUM,vf())	1x1	e:#CALC!
+A	=LET(vf,DSUM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DSUM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DSUM,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DSUM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DSUM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DURATION
+A	=LET(vf,DURATION,vf())	1x1	e:#CALC!
+A	=LET(vf,DURATION,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DURATION,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DURATION,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DURATION,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DURATION,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	DVAR
+A	=LET(vf,DVAR,vf())	1x1	e:#CALC!
+A	=LET(vf,DVAR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DVAR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DVAR,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DVAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DVAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	DVARP
+A	=LET(vf,DVARP,vf())	1x1	e:#CALC!
+A	=LET(vf,DVARP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,DVARP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,DVARP,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,DVARP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,DVARP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EDATE
+A	=LET(vf,EDATE,vf())	1x1	e:#CALC!
+A	=LET(vf,EDATE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EDATE,vf(1,1))	1x1	n:32
+A	=LET(vf,EDATE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EDATE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EDATE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EFFECT
+A	=LET(vf,EFFECT,vf())	1x1	e:#CALC!
+A	=LET(vf,EFFECT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EFFECT,vf(1,1))	1x1	n:1
+A	=LET(vf,EFFECT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EFFECT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EFFECT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EOMONTH
+A	=LET(vf,EOMONTH,vf())	1x1	e:#CALC!
+A	=LET(vf,EOMONTH,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EOMONTH,vf(1,1))	1x1	n:59
+A	=LET(vf,EOMONTH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EOMONTH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EOMONTH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ERF
+A	=LET(vf,ERF,vf())	1x1	e:#CALC!
+A	=LET(vf,ERF,vf(1))	1x1	n:0.8427007929497149
+A	=LET(vf,ERF,vf(1,1))	1x1	n:0
+A	=LET(vf,ERF,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ERF.PRECISE
+A	=LET(vf,ERF.PRECISE,vf())	1x1	e:#CALC!
+A	=LET(vf,ERF.PRECISE,vf(1))	1x1	n:0.8427007929497149
+A	=LET(vf,ERF.PRECISE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ERF.PRECISE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERF.PRECISE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERF.PRECISE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ERFC
+A	=LET(vf,ERFC,vf())	1x1	e:#CALC!
+A	=LET(vf,ERFC,vf(1))	1x1	n:0.15729920705028513
+A	=LET(vf,ERFC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ERFC.PRECISE
+A	=LET(vf,ERFC.PRECISE,vf())	1x1	e:#CALC!
+A	=LET(vf,ERFC.PRECISE,vf(1))	1x1	n:0.15729920705028513
+A	=LET(vf,ERFC.PRECISE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC.PRECISE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC.PRECISE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERFC.PRECISE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ERROR.TYPE
+A	=LET(vf,ERROR.TYPE,vf())	1x1	e:#CALC!
+A	=LET(vf,ERROR.TYPE,vf(1))	1x1	e:#N/A
+A	=LET(vf,ERROR.TYPE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ERROR.TYPE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERROR.TYPE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ERROR.TYPE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EVEN
+A	=LET(vf,EVEN,vf())	1x1	e:#CALC!
+A	=LET(vf,EVEN,vf(1))	1x1	n:2
+A	=LET(vf,EVEN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,EVEN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EVEN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EVEN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EXACT
+A	=LET(vf,EXACT,vf())	1x1	e:#CALC!
+A	=LET(vf,EXACT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EXACT,vf(1,1))	1x1	b:TRUE
+A	=LET(vf,EXACT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXACT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXACT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EXP
+A	=LET(vf,EXP,vf())	1x1	e:#CALC!
+A	=LET(vf,EXP,vf(1))	1x1	n:2.718281828459045
+A	=LET(vf,EXP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,EXP,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EXPAND
+A	=LET(vf,EXPAND,vf())	1x1	e:#CALC!
+A	=LET(vf,EXPAND,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EXPAND,vf(1,1))	1x1	n:1
+A	=LET(vf,EXPAND,vf(1,1,1))	1x1	n:1
+A	=LET(vf,EXPAND,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,EXPAND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EXPON.DIST
+A	=LET(vf,EXPON.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,EXPON.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EXPON.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,EXPON.DIST,vf(1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,EXPON.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXPON.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	EXPONDIST
+A	=LET(vf,EXPONDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,EXPONDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,EXPONDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,EXPONDIST,vf(1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,EXPONDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,EXPONDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	F.DIST
+A	=LET(vf,F.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,F.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST,vf(1,1,1,1))	1x1	n:0.5000000000000001
+A	=LET(vf,F.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	F.DIST.RT
+A	=LET(vf,F.DIST.RT,vf())	1x1	e:#CALC!
+A	=LET(vf,F.DIST.RT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST.RT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST.RT,vf(1,1,1))	1x1	n:0.4999999999999999
+A	=LET(vf,F.DIST.RT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.DIST.RT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	F.INV
+A	=LET(vf,F.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,F.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,F.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,F.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,F.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	F.INV.RT
+A	=LET(vf,F.INV.RT,vf())	1x1	e:#CALC!
+A	=LET(vf,F.INV.RT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,F.INV.RT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,F.INV.RT,vf(1,1,1))	1x1	n:0
+A	=LET(vf,F.INV.RT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.INV.RT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	F.TEST
+A	=LET(vf,F.TEST,vf())	1x1	e:#CALC!
+A	=LET(vf,F.TEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,F.TEST,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,F.TEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.TEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,F.TEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FACT
+A	=LET(vf,FACT,vf())	1x1	e:#CALC!
+A	=LET(vf,FACT,vf(1))	1x1	n:1
+A	=LET(vf,FACT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FACT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FACT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FACT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FACTDOUBLE
+A	=LET(vf,FACTDOUBLE,vf())	1x1	e:#CALC!
+A	=LET(vf,FACTDOUBLE,vf(1))	1x1	n:1
+A	=LET(vf,FACTDOUBLE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FACTDOUBLE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FACTDOUBLE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FACTDOUBLE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FDIST
+A	=LET(vf,FDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,FDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FDIST,vf(1,1,1))	1x1	n:0.4999999999999999
+A	=LET(vf,FDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FILTER
+A	=LET(vf,FILTER,vf(1,1))	1x1	n:1
+A	=LET(vf,FILTER,vf(1,1,1))	1x1	n:1
+A	=LET(vf,FILTER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FILTER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FIND
+A	=LET(vf,FIND,vf())	1x1	e:#CALC!
+A	=LET(vf,FIND,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FIND,vf(1,1))	1x1	n:1
+A	=LET(vf,FIND,vf(1,1,1))	1x1	n:1
+A	=LET(vf,FIND,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FIND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FINDB
+A	=LET(vf,FINDB,vf())	1x1	e:#CALC!
+A	=LET(vf,FINDB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FINDB,vf(1,1))	1x1	n:1
+A	=LET(vf,FINDB,vf(1,1,1))	1x1	n:1
+A	=LET(vf,FINDB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FINDB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FINV
+A	=LET(vf,FINV,vf())	1x1	e:#CALC!
+A	=LET(vf,FINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FINV,vf(1,1,1))	1x1	n:0
+A	=LET(vf,FINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FISHER
+A	=LET(vf,FISHER,vf())	1x1	e:#CALC!
+A	=LET(vf,FISHER,vf(1))	1x1	e:#NUM!
+A	=LET(vf,FISHER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FISHERINV
+A	=LET(vf,FISHERINV,vf())	1x1	e:#CALC!
+A	=LET(vf,FISHERINV,vf(1))	1x1	n:0.7615941559557649
+A	=LET(vf,FISHERINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHERINV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHERINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FISHERINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FIXED
+A	=LET(vf,FIXED,vf())	1x1	e:#CALC!
+A	=LET(vf,FIXED,vf(1))	1x1	t:1.00
+A	=LET(vf,FIXED,vf(1,1))	1x1	t:1.0
+A	=LET(vf,FIXED,vf(1,1,1))	1x1	t:1.0
+A	=LET(vf,FIXED,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FIXED,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FLOOR
+A	=LET(vf,FLOOR,vf())	1x1	e:#CALC!
+A	=LET(vf,FLOOR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR,vf(1,1))	1x1	n:1
+A	=LET(vf,FLOOR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FLOOR.MATH
+A	=LET(vf,FLOOR.MATH,vf())	1x1	e:#CALC!
+A	=LET(vf,FLOOR.MATH,vf(1))	1x1	n:1
+A	=LET(vf,FLOOR.MATH,vf(1,1))	1x1	n:1
+A	=LET(vf,FLOOR.MATH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,FLOOR.MATH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR.MATH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FLOOR.PRECISE
+A	=LET(vf,FLOOR.PRECISE,vf())	1x1	e:#CALC!
+A	=LET(vf,FLOOR.PRECISE,vf(1))	1x1	n:1
+A	=LET(vf,FLOOR.PRECISE,vf(1,1))	1x1	n:1
+A	=LET(vf,FLOOR.PRECISE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR.PRECISE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FLOOR.PRECISE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FORECAST
+A	=LET(vf,FORECAST,vf())	1x1	e:#CALC!
+A	=LET(vf,FORECAST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FORECAST.ETS
+A	=LET(vf,FORECAST.ETS,vf())	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.ETS,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.ETS,vf(1,1,1,1,1))	1x1	e:#DIV/0!
+function	FORECAST.ETS.CONFINT
+A	=LET(vf,FORECAST.ETS.CONFINT,vf())	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.CONFINT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.CONFINT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.CONFINT,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.ETS.CONFINT,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,FORECAST.ETS.CONFINT,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	FORECAST.ETS.STAT
+A	=LET(vf,FORECAST.ETS.STAT,vf())	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.STAT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.STAT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.ETS.STAT,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.ETS.STAT,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.ETS.STAT,vf(1,1,1,1,1))	1x1	e:#DIV/0!
+function	FORECAST.LINEAR
+A	=LET(vf,FORECAST.LINEAR,vf())	1x1	e:#CALC!
+A	=LET(vf,FORECAST.LINEAR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.LINEAR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.LINEAR,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FORECAST.LINEAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FORECAST.LINEAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FORMULATEXT
+A	=LET(vf,FORMULATEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,FORMULATEXT,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,FORMULATEXT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FORMULATEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FORMULATEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FORMULATEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FREQUENCY
+A	=LET(vf,FREQUENCY,vf())	1x1	e:#CALC!
+A	=LET(vf,FREQUENCY,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FREQUENCY,vf(1,1))	2x1	n:1	n:0
+A	=LET(vf,FREQUENCY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FREQUENCY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FREQUENCY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FTEST
+A	=LET(vf,FTEST,vf())	1x1	e:#CALC!
+A	=LET(vf,FTEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FTEST,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,FTEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FTEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FTEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	FV
+A	=LET(vf,FV,vf())	1x1	e:#CALC!
+A	=LET(vf,FV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,FV,vf(1,1,1))	1x1	n:-1
+A	=LET(vf,FV,vf(1,1,1,1))	1x1	n:-3
+A	=LET(vf,FV,vf(1,1,1,1,1))	1x1	n:-4
+function	FVSCHEDULE
+A	=LET(vf,FVSCHEDULE,vf())	1x1	e:#CALC!
+A	=LET(vf,FVSCHEDULE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FVSCHEDULE,vf(1,1))	1x1	n:2
+A	=LET(vf,FVSCHEDULE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FVSCHEDULE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,FVSCHEDULE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMA
+A	=LET(vf,GAMMA,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMA,vf(1))	1x1	n:1
+A	=LET(vf,GAMMA,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMA.DIST
+A	=LET(vf,GAMMA.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMA.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.DIST,vf(1,1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,GAMMA.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMA.INV
+A	=LET(vf,GAMMA.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMA.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,GAMMA.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMA.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMADIST
+A	=LET(vf,GAMMADIST,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMADIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,GAMMADIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMADIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMADIST,vf(1,1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,GAMMADIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMAINV
+A	=LET(vf,GAMMAINV,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMAINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,GAMMAINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMAINV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,GAMMAINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMAINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMALN
+A	=LET(vf,GAMMALN,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMALN,vf(1))	1x1	n:0
+A	=LET(vf,GAMMALN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAMMALN.PRECISE
+A	=LET(vf,GAMMALN.PRECISE,vf())	1x1	e:#CALC!
+A	=LET(vf,GAMMALN.PRECISE,vf(1))	1x1	n:0
+A	=LET(vf,GAMMALN.PRECISE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN.PRECISE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN.PRECISE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAMMALN.PRECISE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GAUSS
+A	=LET(vf,GAUSS,vf())	1x1	e:#CALC!
+A	=LET(vf,GAUSS,vf(1))	1x1	n:0.34134474606854304
+A	=LET(vf,GAUSS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GAUSS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAUSS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GAUSS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GCD
+A	=LET(vf,GCD,vf())	1x1	e:#CALC!
+A	=LET(vf,GCD,vf(1))	1x1	n:1
+A	=LET(vf,GCD,vf(1,1))	1x1	n:1
+A	=LET(vf,GCD,vf(1,1,1))	1x1	n:1
+A	=LET(vf,GCD,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,GCD,vf(1,1,1,1,1))	1x1	n:1
+function	GEOMEAN
+A	=LET(vf,GEOMEAN,vf())	1x1	e:#CALC!
+A	=LET(vf,GEOMEAN,vf(1))	1x1	n:1
+A	=LET(vf,GEOMEAN,vf(1,1))	1x1	n:1
+A	=LET(vf,GEOMEAN,vf(1,1,1))	1x1	n:1
+A	=LET(vf,GEOMEAN,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,GEOMEAN,vf(1,1,1,1,1))	1x1	n:1
+function	GESTEP
+A	=LET(vf,GESTEP,vf())	1x1	e:#CALC!
+A	=LET(vf,GESTEP,vf(1))	1x1	n:1
+A	=LET(vf,GESTEP,vf(1,1))	1x1	n:1
+A	=LET(vf,GESTEP,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GESTEP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,GESTEP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	GROUPBY
+A	=LET(vf,GROUPBY,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,GROUPBY,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,GROUPBY,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,GROUPBY,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	GROWTH
+A	=LET(vf,GROWTH,vf())	1x1	e:#CALC!
+A	=LET(vf,GROWTH,vf(1))	1x1	n:1
+A	=LET(vf,GROWTH,vf(1,1))	1x1	n:1
+A	=LET(vf,GROWTH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,GROWTH,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,GROWTH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HARMEAN
+A	=LET(vf,HARMEAN,vf())	1x1	e:#CALC!
+A	=LET(vf,HARMEAN,vf(1))	1x1	n:1
+A	=LET(vf,HARMEAN,vf(1,1))	1x1	n:1
+A	=LET(vf,HARMEAN,vf(1,1,1))	1x1	n:1
+A	=LET(vf,HARMEAN,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,HARMEAN,vf(1,1,1,1,1))	1x1	n:1
+function	HEX2BIN
+A	=LET(vf,HEX2BIN,vf())	1x1	e:#CALC!
+A	=LET(vf,HEX2BIN,vf(1))	1x1	t:1
+A	=LET(vf,HEX2BIN,vf(1,1))	1x1	t:1
+A	=LET(vf,HEX2BIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2BIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2BIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HEX2DEC
+A	=LET(vf,HEX2DEC,vf())	1x1	e:#CALC!
+A	=LET(vf,HEX2DEC,vf(1))	1x1	n:1
+A	=LET(vf,HEX2DEC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2DEC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2DEC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2DEC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HEX2OCT
+A	=LET(vf,HEX2OCT,vf())	1x1	e:#CALC!
+A	=LET(vf,HEX2OCT,vf(1))	1x1	t:1
+A	=LET(vf,HEX2OCT,vf(1,1))	1x1	t:1
+A	=LET(vf,HEX2OCT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2OCT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HEX2OCT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HLOOKUP
+A	=LET(vf,HLOOKUP,vf())	1x1	e:#CALC!
+A	=LET(vf,HLOOKUP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,HLOOKUP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,HLOOKUP,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,HLOOKUP,vf(1,1,1,1))	1x1	e:#N/A
+A	=LET(vf,HLOOKUP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HOUR
+A	=LET(vf,HOUR,vf())	1x1	e:#CALC!
+A	=LET(vf,HOUR,vf(1))	1x1	n:0
+A	=LET(vf,HOUR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,HOUR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HOUR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HOUR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HSTACK
+A	=LET(vf,HSTACK,vf())	1x1	e:#CALC!
+A	=LET(vf,HSTACK,vf(1))	1x1	n:1
+A	=LET(vf,HSTACK,vf(1,1))	1x2	n:1	n:1
+A	=LET(vf,HSTACK,vf(1,1,1))	1x3	n:1	n:1	n:1
+A	=LET(vf,HSTACK,vf(1,1,1,1))	1x4	n:1	n:1	n:1	n:1
+A	=LET(vf,HSTACK,vf(1,1,1,1,1))	1x5	n:1	n:1	n:1	n:1	n:1
+function	HYPERLINK
+A	=LET(vf,HYPERLINK,vf())	1x1	e:#CALC!
+A	=LET(vf,HYPERLINK,vf(1))	1x1	t:1
+A	=LET(vf,HYPERLINK,vf(1,1))	1x1	n:1
+A	=LET(vf,HYPERLINK,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPERLINK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPERLINK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	HYPGEOM.DIST
+A	=LET(vf,HYPGEOM.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,HYPGEOM.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOM.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOM.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOM.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOM.DIST,vf(1,1,1,1,1))	1x1	n:1
+function	HYPGEOMDIST
+A	=LET(vf,HYPGEOMDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,HYPGEOMDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOMDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOMDIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,HYPGEOMDIST,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,HYPGEOMDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IF
+A	=LET(vf,IF,vf(1,1))	1x1	n:1
+A	=LET(vf,IF,vf(1,1,1))	1x1	n:1
+A	=LET(vf,IF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IFERROR
+A	=LET(vf,IFERROR,vf(1,1))	1x1	n:1
+A	=LET(vf,IFERROR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IFERROR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IFERROR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IFNA
+A	=LET(vf,IFNA,vf())	1x1	e:#CALC!
+A	=LET(vf,IFNA,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IFNA,vf(1,1))	1x1	n:1
+A	=LET(vf,IFNA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IFNA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IFNA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IFS
+A	=LET(vf,IFS,vf())	1x1	e:#CALC!
+A	=LET(vf,IFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IFS,vf(1,1))	1x1	n:1
+A	=LET(vf,IFS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IFS,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,IFS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMABS
+A	=LET(vf,IMABS,vf())	1x1	e:#CALC!
+A	=LET(vf,IMABS,vf(1))	1x1	n:1
+A	=LET(vf,IMABS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMABS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMABS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMABS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMAGINARY
+A	=LET(vf,IMAGINARY,vf())	1x1	e:#CALC!
+A	=LET(vf,IMAGINARY,vf(1))	1x1	n:0
+A	=LET(vf,IMAGINARY,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMAGINARY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMAGINARY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMAGINARY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMARGUMENT
+A	=LET(vf,IMARGUMENT,vf())	1x1	e:#CALC!
+A	=LET(vf,IMARGUMENT,vf(1))	1x1	n:0
+A	=LET(vf,IMARGUMENT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMARGUMENT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMARGUMENT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMARGUMENT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCONJUGATE
+A	=LET(vf,IMCONJUGATE,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCONJUGATE,vf(1))	1x1	t:1
+A	=LET(vf,IMCONJUGATE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCONJUGATE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCONJUGATE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCONJUGATE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCOS
+A	=LET(vf,IMCOS,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCOS,vf(1))	1x1	t:0.54030230586814
+A	=LET(vf,IMCOS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCOSH
+A	=LET(vf,IMCOSH,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCOSH,vf(1))	1x1	t:1.54308063481524
+A	=LET(vf,IMCOSH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOSH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOSH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOSH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCOT
+A	=LET(vf,IMCOT,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCOT,vf(1))	1x1	t:0.642092615934331
+A	=LET(vf,IMCOT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCOT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCSC
+A	=LET(vf,IMCSC,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCSC,vf(1))	1x1	t:1.18839510577812
+A	=LET(vf,IMCSC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMCSCH
+A	=LET(vf,IMCSCH,vf())	1x1	e:#CALC!
+A	=LET(vf,IMCSCH,vf(1))	1x1	t:0.850918128239322
+A	=LET(vf,IMCSCH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSCH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSCH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMCSCH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMDIV
+A	=LET(vf,IMDIV,vf())	1x1	e:#CALC!
+A	=LET(vf,IMDIV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IMDIV,vf(1,1))	1x1	t:1
+A	=LET(vf,IMDIV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMDIV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMDIV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMEXP
+A	=LET(vf,IMEXP,vf())	1x1	e:#CALC!
+A	=LET(vf,IMEXP,vf(1))	1x1	t:2.71828182845905
+A	=LET(vf,IMEXP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMEXP,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMEXP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMEXP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMLN
+A	=LET(vf,IMLN,vf())	1x1	e:#CALC!
+A	=LET(vf,IMLN,vf(1))	1x1	t:0
+A	=LET(vf,IMLN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMLOG10
+A	=LET(vf,IMLOG10,vf())	1x1	e:#CALC!
+A	=LET(vf,IMLOG10,vf(1))	1x1	t:0
+A	=LET(vf,IMLOG10,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG10,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG10,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG10,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMLOG2
+A	=LET(vf,IMLOG2,vf())	1x1	e:#CALC!
+A	=LET(vf,IMLOG2,vf(1))	1x1	t:0
+A	=LET(vf,IMLOG2,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG2,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG2,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMLOG2,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMPOWER
+A	=LET(vf,IMPOWER,vf())	1x1	e:#CALC!
+A	=LET(vf,IMPOWER,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IMPOWER,vf(1,1))	1x1	t:1
+A	=LET(vf,IMPOWER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMPOWER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMPOWER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMPRODUCT
+A	=LET(vf,IMPRODUCT,vf())	1x1	e:#CALC!
+A	=LET(vf,IMPRODUCT,vf(1))	1x1	t:1
+A	=LET(vf,IMPRODUCT,vf(1,1))	1x1	t:1
+A	=LET(vf,IMPRODUCT,vf(1,1,1))	1x1	t:1
+A	=LET(vf,IMPRODUCT,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,IMPRODUCT,vf(1,1,1,1,1))	1x1	t:1
+function	IMREAL
+A	=LET(vf,IMREAL,vf())	1x1	e:#CALC!
+A	=LET(vf,IMREAL,vf(1))	1x1	n:1
+A	=LET(vf,IMREAL,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMREAL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMREAL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMREAL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSEC
+A	=LET(vf,IMSEC,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSEC,vf(1))	1x1	t:1.85081571768093
+A	=LET(vf,IMSEC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSEC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSEC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSEC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSECH
+A	=LET(vf,IMSECH,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSECH,vf(1))	1x1	t:0.648054273663885
+A	=LET(vf,IMSECH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSECH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSECH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSECH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSIN
+A	=LET(vf,IMSIN,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSIN,vf(1))	1x1	t:0.841470984807897
+A	=LET(vf,IMSIN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSINH
+A	=LET(vf,IMSINH,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSINH,vf(1))	1x1	t:1.1752011936438
+A	=LET(vf,IMSINH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSINH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSINH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSINH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSQRT
+A	=LET(vf,IMSQRT,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSQRT,vf(1))	1x1	t:1
+A	=LET(vf,IMSQRT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSQRT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSQRT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSQRT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSUB
+A	=LET(vf,IMSUB,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSUB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IMSUB,vf(1,1))	1x1	t:0
+A	=LET(vf,IMSUB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSUB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMSUB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	IMSUM
+A	=LET(vf,IMSUM,vf())	1x1	e:#CALC!
+A	=LET(vf,IMSUM,vf(1))	1x1	t:1
+A	=LET(vf,IMSUM,vf(1,1))	1x1	t:2
+A	=LET(vf,IMSUM,vf(1,1,1))	1x1	t:3
+A	=LET(vf,IMSUM,vf(1,1,1,1))	1x1	t:4
+A	=LET(vf,IMSUM,vf(1,1,1,1,1))	1x1	t:5
+function	IMTAN
+A	=LET(vf,IMTAN,vf())	1x1	e:#CALC!
+A	=LET(vf,IMTAN,vf(1))	1x1	t:1.5574077246549
+A	=LET(vf,IMTAN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IMTAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMTAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IMTAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	INDEX
+A	=LET(vf,INDEX,vf(1,1))	1x1	n:1
+A	=LET(vf,INDEX,vf(1,1,1))	1x1	n:1
+A	=LET(vf,INDEX,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,INDEX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	INDIRECT
+A	=LET(vf,INDIRECT,vf(1,1))	1x1	e:#REF!
+A	=LET(vf,INDIRECT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INDIRECT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INDIRECT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	INT
+A	=LET(vf,INT,vf())	1x1	e:#CALC!
+A	=LET(vf,INT,vf(1))	1x1	n:1
+A	=LET(vf,INT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,INT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	INTERCEPT
+A	=LET(vf,INTERCEPT,vf())	1x1	e:#CALC!
+A	=LET(vf,INTERCEPT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,INTERCEPT,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,INTERCEPT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INTERCEPT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INTERCEPT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	INTRATE
+A	=LET(vf,INTRATE,vf())	1x1	e:#CALC!
+A	=LET(vf,INTRATE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,INTRATE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,INTRATE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,INTRATE,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,INTRATE,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	IPMT
+A	=LET(vf,IPMT,vf())	1x1	e:#CALC!
+A	=LET(vf,IPMT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,IPMT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,IPMT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IPMT,vf(1,1,1,1))	1x1	n:-1
+A	=LET(vf,IPMT,vf(1,1,1,1,1))	1x1	n:-1
+function	IRR
+A	=LET(vf,IRR,vf())	1x1	e:#CALC!
+A	=LET(vf,IRR,vf(1))	1x1	e:#NUM!
+A	=LET(vf,IRR,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,IRR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IRR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,IRR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISBLANK
+A	=LET(vf,ISBLANK,vf())	1x1	e:#CALC!
+A	=LET(vf,ISBLANK,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISBLANK,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISBLANK,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISBLANK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISBLANK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISERR
+A	=LET(vf,ISERR,vf())	1x1	e:#CALC!
+A	=LET(vf,ISERR,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISERR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISERROR
+A	=LET(vf,ISERROR,vf())	1x1	e:#CALC!
+A	=LET(vf,ISERROR,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISERROR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERROR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERROR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISERROR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISEVEN
+A	=LET(vf,ISEVEN,vf())	1x1	e:#CALC!
+A	=LET(vf,ISEVEN,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISEVEN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISEVEN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISEVEN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISEVEN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISFORMULA
+A	=LET(vf,ISFORMULA,vf())	1x1	e:#CALC!
+A	=LET(vf,ISFORMULA,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,ISFORMULA,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISFORMULA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISFORMULA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISFORMULA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISLOGICAL
+A	=LET(vf,ISLOGICAL,vf())	1x1	e:#CALC!
+A	=LET(vf,ISLOGICAL,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISLOGICAL,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISLOGICAL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISLOGICAL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISLOGICAL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISNA
+A	=LET(vf,ISNA,vf())	1x1	e:#CALC!
+A	=LET(vf,ISNA,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISNA,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISNONTEXT
+A	=LET(vf,ISNONTEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,ISNONTEXT,vf(1))	1x1	b:TRUE
+A	=LET(vf,ISNONTEXT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNONTEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNONTEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNONTEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISNUMBER
+A	=LET(vf,ISNUMBER,vf())	1x1	e:#CALC!
+A	=LET(vf,ISNUMBER,vf(1))	1x1	b:TRUE
+A	=LET(vf,ISNUMBER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNUMBER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNUMBER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISNUMBER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISODD
+A	=LET(vf,ISODD,vf())	1x1	e:#CALC!
+A	=LET(vf,ISODD,vf(1))	1x1	b:TRUE
+A	=LET(vf,ISODD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISODD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISODD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISODD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISOMITTED
+A	=LET(vf,ISOMITTED,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOMITTED,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOMITTED,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOMITTED,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISOWEEKNUM
+A	=LET(vf,ISOWEEKNUM,vf())	1x1	e:#CALC!
+A	=LET(vf,ISOWEEKNUM,vf(1))	1x1	n:52
+A	=LET(vf,ISOWEEKNUM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOWEEKNUM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOWEEKNUM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISOWEEKNUM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISPMT
+A	=LET(vf,ISPMT,vf())	1x1	e:#CALC!
+A	=LET(vf,ISPMT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ISPMT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISPMT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISPMT,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,ISPMT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISREF
+A	=LET(vf,ISREF,vf())	1x1	e:#CALC!
+A	=LET(vf,ISREF,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISREF,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISREF,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISREF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISREF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ISTEXT
+A	=LET(vf,ISTEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,ISTEXT,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISTEXT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ISTEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISTEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ISTEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	KURT
+A	=LET(vf,KURT,vf())	1x1	e:#CALC!
+A	=LET(vf,KURT,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,KURT,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,KURT,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,KURT,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,KURT,vf(1,1,1,1,1))	1x1	e:#DIV/0!
+function	LARGE
+A	=LET(vf,LARGE,vf())	1x1	e:#CALC!
+A	=LET(vf,LARGE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LARGE,vf(1,1))	1x1	n:1
+A	=LET(vf,LARGE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LARGE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LARGE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LCM
+A	=LET(vf,LCM,vf())	1x1	e:#CALC!
+A	=LET(vf,LCM,vf(1))	1x1	n:1
+A	=LET(vf,LCM,vf(1,1))	1x1	n:1
+A	=LET(vf,LCM,vf(1,1,1))	1x1	n:1
+A	=LET(vf,LCM,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,LCM,vf(1,1,1,1,1))	1x1	n:1
+function	LEFT
+A	=LET(vf,LEFT,vf())	1x1	e:#CALC!
+A	=LET(vf,LEFT,vf(1))	1x1	t:1
+A	=LET(vf,LEFT,vf(1,1))	1x1	t:1
+A	=LET(vf,LEFT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEFT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEFT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LEFTB
+A	=LET(vf,LEFTB,vf())	1x1	e:#CALC!
+A	=LET(vf,LEFTB,vf(1))	1x1	t:1
+A	=LET(vf,LEFTB,vf(1,1))	1x1	t:1
+A	=LET(vf,LEFTB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEFTB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEFTB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LEN
+A	=LET(vf,LEN,vf())	1x1	e:#CALC!
+A	=LET(vf,LEN,vf(1))	1x1	n:1
+A	=LET(vf,LEN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LEN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LEN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LENB
+A	=LET(vf,LENB,vf())	1x1	e:#CALC!
+A	=LET(vf,LENB,vf(1))	1x1	n:1
+A	=LET(vf,LENB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LENB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LENB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LENB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LINEST
+A	=LET(vf,LINEST,vf())	1x1	e:#CALC!
+A	=LET(vf,LINEST,vf(1))	1x2	n:0	n:1
+A	=LET(vf,LINEST,vf(1,1))	1x2	n:0	n:1
+A	=LET(vf,LINEST,vf(1,1,1))	1x2	n:0	n:1
+A	=LET(vf,LINEST,vf(1,1,1,1))	5x2	n:0	n:1	n:0	n:0	n:1	n:0	e:#NUM!	n:0	n:0	n:0
+A	=LET(vf,LINEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LN
+A	=LET(vf,LN,vf())	1x1	e:#CALC!
+A	=LET(vf,LN,vf(1))	1x1	n:0
+A	=LET(vf,LN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOG
+A	=LET(vf,LOG,vf())	1x1	e:#CALC!
+A	=LET(vf,LOG,vf(1))	1x1	n:0
+A	=LET(vf,LOG,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,LOG,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOG,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOG,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOGEST
+A	=LET(vf,LOGEST,vf())	1x1	e:#CALC!
+A	=LET(vf,LOGEST,vf(1))	1x2	n:1	n:1
+A	=LET(vf,LOGEST,vf(1,1))	1x2	n:1	n:1
+A	=LET(vf,LOGEST,vf(1,1,1))	1x2	n:1	n:1
+A	=LET(vf,LOGEST,vf(1,1,1,1))	5x2	n:1	n:1	n:0	n:0	n:1	n:0	e:#NUM!	n:0	n:0	n:0
+A	=LET(vf,LOGEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOGINV
+A	=LET(vf,LOGINV,vf())	1x1	e:#CALC!
+A	=LET(vf,LOGINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LOGINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGINV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,LOGINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOGNORM.DIST
+A	=LET(vf,LOGNORM.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.DIST,vf(1,1,1,1))	1x1	n:0.158655253931457
+A	=LET(vf,LOGNORM.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOGNORM.INV
+A	=LET(vf,LOGNORM.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,LOGNORM.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORM.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOGNORMDIST
+A	=LET(vf,LOGNORMDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,LOGNORMDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORMDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORMDIST,vf(1,1,1))	1x1	n:0.158655253931457
+A	=LET(vf,LOGNORMDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOGNORMDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOOKUP
+A	=LET(vf,LOOKUP,vf())	1x1	e:#CALC!
+A	=LET(vf,LOOKUP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,LOOKUP,vf(1,1))	1x1	n:1
+A	=LET(vf,LOOKUP,vf(1,1,1))	1x1	n:1
+A	=LET(vf,LOOKUP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOOKUP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	LOWER
+A	=LET(vf,LOWER,vf())	1x1	e:#CALC!
+A	=LET(vf,LOWER,vf(1))	1x1	t:1
+A	=LET(vf,LOWER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,LOWER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOWER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,LOWER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MATCH
+A	=LET(vf,MATCH,vf())	1x1	e:#CALC!
+A	=LET(vf,MATCH,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MATCH,vf(1,1))	1x1	e:#N/A
+A	=LET(vf,MATCH,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,MATCH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MATCH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MAX
+A	=LET(vf,MAX,vf())	1x1	e:#CALC!
+A	=LET(vf,MAX,vf(1))	1x1	n:1
+A	=LET(vf,MAX,vf(1,1))	1x1	n:1
+A	=LET(vf,MAX,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MAX,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MAX,vf(1,1,1,1,1))	1x1	n:1
+function	MAXA
+A	=LET(vf,MAXA,vf())	1x1	e:#CALC!
+A	=LET(vf,MAXA,vf(1))	1x1	n:1
+A	=LET(vf,MAXA,vf(1,1))	1x1	n:1
+A	=LET(vf,MAXA,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MAXA,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MAXA,vf(1,1,1,1,1))	1x1	n:1
+function	MAXIFS
+A	=LET(vf,MAXIFS,vf())	1x1	e:#CALC!
+A	=LET(vf,MAXIFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MAXIFS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MAXIFS,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,MAXIFS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MAXIFS,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	MDETERM
+A	=LET(vf,MDETERM,vf())	1x1	e:#CALC!
+A	=LET(vf,MDETERM,vf(1))	1x1	n:1
+A	=LET(vf,MDETERM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MDETERM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MDETERM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MDETERM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MDURATION
+A	=LET(vf,MDURATION,vf())	1x1	e:#CALC!
+A	=LET(vf,MDURATION,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MDURATION,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MDURATION,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MDURATION,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MDURATION,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	MEDIAN
+A	=LET(vf,MEDIAN,vf())	1x1	e:#CALC!
+A	=LET(vf,MEDIAN,vf(1))	1x1	n:1
+A	=LET(vf,MEDIAN,vf(1,1))	1x1	n:1
+A	=LET(vf,MEDIAN,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MEDIAN,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MEDIAN,vf(1,1,1,1,1))	1x1	n:1
+function	MID
+A	=LET(vf,MID,vf())	1x1	e:#CALC!
+A	=LET(vf,MID,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MID,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MID,vf(1,1,1))	1x1	t:1
+A	=LET(vf,MID,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MID,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MIDB
+A	=LET(vf,MIDB,vf())	1x1	e:#CALC!
+A	=LET(vf,MIDB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MIDB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MIDB,vf(1,1,1))	1x1	t:1
+A	=LET(vf,MIDB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MIDB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MIN
+A	=LET(vf,MIN,vf())	1x1	e:#CALC!
+A	=LET(vf,MIN,vf(1))	1x1	n:1
+A	=LET(vf,MIN,vf(1,1))	1x1	n:1
+A	=LET(vf,MIN,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MIN,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MIN,vf(1,1,1,1,1))	1x1	n:1
+function	MINA
+A	=LET(vf,MINA,vf())	1x1	e:#CALC!
+A	=LET(vf,MINA,vf(1))	1x1	n:1
+A	=LET(vf,MINA,vf(1,1))	1x1	n:1
+A	=LET(vf,MINA,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MINA,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MINA,vf(1,1,1,1,1))	1x1	n:1
+function	MINIFS
+A	=LET(vf,MINIFS,vf())	1x1	e:#CALC!
+A	=LET(vf,MINIFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MINIFS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MINIFS,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,MINIFS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MINIFS,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	MINUTE
+A	=LET(vf,MINUTE,vf())	1x1	e:#CALC!
+A	=LET(vf,MINUTE,vf(1))	1x1	n:0
+A	=LET(vf,MINUTE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MINUTE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MINUTE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MINUTE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MINVERSE
+A	=LET(vf,MINVERSE,vf())	1x1	e:#CALC!
+A	=LET(vf,MINVERSE,vf(1))	1x1	n:1
+A	=LET(vf,MINVERSE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MINVERSE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MINVERSE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MINVERSE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MIRR
+A	=LET(vf,MIRR,vf())	1x1	e:#CALC!
+A	=LET(vf,MIRR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MIRR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MIRR,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,MIRR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MIRR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MMULT
+A	=LET(vf,MMULT,vf())	1x1	e:#CALC!
+A	=LET(vf,MMULT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MMULT,vf(1,1))	1x1	n:1
+A	=LET(vf,MMULT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MMULT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MMULT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MOD
+A	=LET(vf,MOD,vf())	1x1	e:#CALC!
+A	=LET(vf,MOD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MOD,vf(1,1))	1x1	n:0
+A	=LET(vf,MOD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MOD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MOD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MODE
+A	=LET(vf,MODE,vf())	1x1	e:#CALC!
+A	=LET(vf,MODE,vf(1))	1x1	e:#N/A
+A	=LET(vf,MODE,vf(1,1))	1x1	n:1
+A	=LET(vf,MODE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MODE,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MODE,vf(1,1,1,1,1))	1x1	n:1
+function	MODE.MULT
+A	=LET(vf,MODE.MULT,vf())	1x1	e:#CALC!
+A	=LET(vf,MODE.MULT,vf(1))	1x1	e:#N/A
+A	=LET(vf,MODE.MULT,vf(1,1))	1x1	n:1
+A	=LET(vf,MODE.MULT,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MODE.MULT,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MODE.MULT,vf(1,1,1,1,1))	1x1	n:1
+function	MODE.SNGL
+A	=LET(vf,MODE.SNGL,vf())	1x1	e:#CALC!
+A	=LET(vf,MODE.SNGL,vf(1))	1x1	e:#N/A
+A	=LET(vf,MODE.SNGL,vf(1,1))	1x1	n:1
+A	=LET(vf,MODE.SNGL,vf(1,1,1))	1x1	n:1
+A	=LET(vf,MODE.SNGL,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,MODE.SNGL,vf(1,1,1,1,1))	1x1	n:1
+function	MONTH
+A	=LET(vf,MONTH,vf())	1x1	e:#CALC!
+A	=LET(vf,MONTH,vf(1))	1x1	n:1
+A	=LET(vf,MONTH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MONTH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MONTH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MONTH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MROUND
+A	=LET(vf,MROUND,vf())	1x1	e:#CALC!
+A	=LET(vf,MROUND,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MROUND,vf(1,1))	1x1	n:1
+A	=LET(vf,MROUND,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MROUND,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MROUND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	MULTINOMIAL
+A	=LET(vf,MULTINOMIAL,vf())	1x1	e:#CALC!
+A	=LET(vf,MULTINOMIAL,vf(1))	1x1	n:1
+A	=LET(vf,MULTINOMIAL,vf(1,1))	1x1	n:2
+A	=LET(vf,MULTINOMIAL,vf(1,1,1))	1x1	n:6.000000000000001
+A	=LET(vf,MULTINOMIAL,vf(1,1,1,1))	1x1	n:24.000000000000004
+A	=LET(vf,MULTINOMIAL,vf(1,1,1,1,1))	1x1	n:119.99999999999997
+function	MUNIT
+A	=LET(vf,MUNIT,vf())	1x1	e:#CALC!
+A	=LET(vf,MUNIT,vf(1))	1x1	n:1
+A	=LET(vf,MUNIT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,MUNIT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MUNIT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,MUNIT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	N
+A	=LET(vf,N,vf())	1x1	e:#CALC!
+A	=LET(vf,N,vf(1))	1x1	n:1
+A	=LET(vf,N,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,N,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,N,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,N,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NEGBINOM.DIST
+A	=LET(vf,NEGBINOM.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NEGBINOM.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOM.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOM.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOM.DIST,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,NEGBINOM.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NEGBINOMDIST
+A	=LET(vf,NEGBINOMDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NEGBINOMDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOMDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOMDIST,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,NEGBINOMDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NEGBINOMDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NETWORKDAYS
+A	=LET(vf,NETWORKDAYS,vf())	1x1	e:#CALC!
+A	=LET(vf,NETWORKDAYS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NETWORKDAYS,vf(1,1))	1x1	n:0
+A	=LET(vf,NETWORKDAYS,vf(1,1,1))	1x1	n:0
+A	=LET(vf,NETWORKDAYS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NETWORKDAYS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NOMINAL
+A	=LET(vf,NOMINAL,vf())	1x1	e:#CALC!
+A	=LET(vf,NOMINAL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NOMINAL,vf(1,1))	1x1	n:1
+A	=LET(vf,NOMINAL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NOMINAL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NOMINAL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORM.DIST
+A	=LET(vf,NORM.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NORM.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NORM.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.DIST,vf(1,1,1,1))	1x1	n:0.5
+A	=LET(vf,NORM.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORM.INV
+A	=LET(vf,NORM.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,NORM.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NORM.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.INV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,NORM.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORM.S.DIST
+A	=LET(vf,NORM.S.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NORM.S.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.DIST,vf(1,1))	1x1	n:0.841344746068543
+A	=LET(vf,NORM.S.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORM.S.INV
+A	=LET(vf,NORM.S.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,NORM.S.INV,vf(1))	1x1	e:#NUM!
+A	=LET(vf,NORM.S.INV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.INV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORM.S.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORMDIST
+A	=LET(vf,NORMDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NORMDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NORMDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMDIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMDIST,vf(1,1,1,1))	1x1	n:0.5
+A	=LET(vf,NORMDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORMINV
+A	=LET(vf,NORMINV,vf())	1x1	e:#CALC!
+A	=LET(vf,NORMINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NORMINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMINV,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,NORMINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORMSDIST
+A	=LET(vf,NORMSDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,NORMSDIST,vf(1))	1x1	n:0.841344746068543
+A	=LET(vf,NORMSDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSDIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NORMSINV
+A	=LET(vf,NORMSINV,vf())	1x1	e:#CALC!
+A	=LET(vf,NORMSINV,vf(1))	1x1	e:#NUM!
+A	=LET(vf,NORMSINV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSINV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NORMSINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NOT
+A	=LET(vf,NOT,vf())	1x1	e:#CALC!
+A	=LET(vf,NOT,vf(1))	1x1	b:FALSE
+A	=LET(vf,NOT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NOT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NOT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NOT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	NPER
+A	=LET(vf,NPER,vf())	1x1	e:#CALC!
+A	=LET(vf,NPER,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NPER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,NPER,vf(1,1,1))	1x1	n:-1
+A	=LET(vf,NPER,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,NPER,vf(1,1,1,1,1))	1x1	n:-1.5849625007211563
+function	NPV
+A	=LET(vf,NPV,vf())	1x1	e:#CALC!
+A	=LET(vf,NPV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,NPV,vf(1,1))	1x1	n:0.5
+A	=LET(vf,NPV,vf(1,1,1))	1x1	n:0.75
+A	=LET(vf,NPV,vf(1,1,1,1))	1x1	n:0.875
+A	=LET(vf,NPV,vf(1,1,1,1,1))	1x1	n:0.9375
+function	NUMBERVALUE
+A	=LET(vf,NUMBERVALUE,vf())	1x1	e:#CALC!
+A	=LET(vf,NUMBERVALUE,vf(1))	1x1	n:1
+A	=LET(vf,NUMBERVALUE,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,NUMBERVALUE,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,NUMBERVALUE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,NUMBERVALUE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	OCT2BIN
+A	=LET(vf,OCT2BIN,vf())	1x1	e:#CALC!
+A	=LET(vf,OCT2BIN,vf(1))	1x1	t:1
+A	=LET(vf,OCT2BIN,vf(1,1))	1x1	t:1
+A	=LET(vf,OCT2BIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2BIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2BIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	OCT2DEC
+A	=LET(vf,OCT2DEC,vf())	1x1	e:#CALC!
+A	=LET(vf,OCT2DEC,vf(1))	1x1	n:1
+A	=LET(vf,OCT2DEC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2DEC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2DEC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2DEC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	OCT2HEX
+A	=LET(vf,OCT2HEX,vf())	1x1	e:#CALC!
+A	=LET(vf,OCT2HEX,vf(1))	1x1	t:1
+A	=LET(vf,OCT2HEX,vf(1,1))	1x1	t:1
+A	=LET(vf,OCT2HEX,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2HEX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,OCT2HEX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ODD
+A	=LET(vf,ODD,vf())	1x1	e:#CALC!
+A	=LET(vf,ODD,vf(1))	1x1	n:1
+A	=LET(vf,ODD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ODD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ODDFPRICE
+A	=LET(vf,ODDFPRICE,vf())	1x1	e:#CALC!
+A	=LET(vf,ODDFPRICE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ODDFPRICE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFPRICE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFPRICE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFPRICE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ODDFYIELD
+A	=LET(vf,ODDFYIELD,vf())	1x1	e:#CALC!
+A	=LET(vf,ODDFYIELD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ODDFYIELD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFYIELD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFYIELD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDFYIELD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ODDLPRICE
+A	=LET(vf,ODDLPRICE,vf())	1x1	e:#CALC!
+A	=LET(vf,ODDLPRICE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ODDLPRICE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLPRICE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLPRICE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLPRICE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ODDLYIELD
+A	=LET(vf,ODDLYIELD,vf())	1x1	e:#CALC!
+A	=LET(vf,ODDLYIELD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ODDLYIELD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLYIELD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLYIELD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ODDLYIELD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	OFFSET
+A	=LET(vf,OFFSET,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,OFFSET,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,OFFSET,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,OFFSET,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	OR
+A	=LET(vf,OR,vf())	1x1	e:#CALC!
+A	=LET(vf,OR,vf(1))	1x1	b:TRUE
+A	=LET(vf,OR,vf(1,1))	1x1	b:TRUE
+A	=LET(vf,OR,vf(1,1,1))	1x1	b:TRUE
+A	=LET(vf,OR,vf(1,1,1,1))	1x1	b:TRUE
+A	=LET(vf,OR,vf(1,1,1,1,1))	1x1	b:TRUE
+function	PDURATION
+A	=LET(vf,PDURATION,vf())	1x1	e:#CALC!
+A	=LET(vf,PDURATION,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PDURATION,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PDURATION,vf(1,1,1))	1x1	n:0
+A	=LET(vf,PDURATION,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PDURATION,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PEARSON
+A	=LET(vf,PEARSON,vf())	1x1	e:#CALC!
+A	=LET(vf,PEARSON,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PEARSON,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,PEARSON,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PEARSON,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PEARSON,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTILE
+A	=LET(vf,PERCENTILE,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTILE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTILE.EXC
+A	=LET(vf,PERCENTILE.EXC,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.EXC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.EXC,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,PERCENTILE.EXC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.EXC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.EXC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTILE.INC
+A	=LET(vf,PERCENTILE.INC,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.INC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.INC,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTILE.INC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.INC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTILE.INC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTOF
+A	=LET(vf,PERCENTOF,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTOF,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTOF,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTOF,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTOF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTOF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTRANK
+A	=LET(vf,PERCENTRANK,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK,vf(1,1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTRANK.EXC
+A	=LET(vf,PERCENTRANK.EXC,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.EXC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.EXC,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK.EXC,vf(1,1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK.EXC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.EXC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERCENTRANK.INC
+A	=LET(vf,PERCENTRANK.INC,vf())	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.INC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.INC,vf(1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK.INC,vf(1,1,1))	1x1	n:1
+A	=LET(vf,PERCENTRANK.INC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERCENTRANK.INC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERMUT
+A	=LET(vf,PERMUT,vf())	1x1	e:#CALC!
+A	=LET(vf,PERMUT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERMUT,vf(1,1))	1x1	n:1
+A	=LET(vf,PERMUT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERMUT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERMUT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PERMUTATIONA
+A	=LET(vf,PERMUTATIONA,vf())	1x1	e:#CALC!
+A	=LET(vf,PERMUTATIONA,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PERMUTATIONA,vf(1,1))	1x1	n:1
+A	=LET(vf,PERMUTATIONA,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERMUTATIONA,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PERMUTATIONA,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PHI
+A	=LET(vf,PHI,vf())	1x1	e:#CALC!
+A	=LET(vf,PHI,vf(1))	1x1	n:0.24197072451914337
+A	=LET(vf,PHI,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PHI,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PHI,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PHI,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PIVOTBY
+A	=LET(vf,PIVOTBY,vf())	1x1	e:#CALC!
+A	=LET(vf,PIVOTBY,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PIVOTBY,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PIVOTBY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PIVOTBY,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,PIVOTBY,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	PMT
+A	=LET(vf,PMT,vf())	1x1	e:#CALC!
+A	=LET(vf,PMT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PMT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PMT,vf(1,1,1))	1x1	n:-2
+A	=LET(vf,PMT,vf(1,1,1,1))	1x1	n:-3
+A	=LET(vf,PMT,vf(1,1,1,1,1))	1x1	n:-1.5
+function	POISSON
+A	=LET(vf,POISSON,vf())	1x1	e:#CALC!
+A	=LET(vf,POISSON,vf(1))	1x1	e:#CALC!
+A	=LET(vf,POISSON,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,POISSON,vf(1,1,1))	1x1	n:0.7357588823428848
+A	=LET(vf,POISSON,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,POISSON,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	POISSON.DIST
+A	=LET(vf,POISSON.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,POISSON.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,POISSON.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,POISSON.DIST,vf(1,1,1))	1x1	n:0.7357588823428848
+A	=LET(vf,POISSON.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,POISSON.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	POWER
+A	=LET(vf,POWER,vf())	1x1	e:#CALC!
+A	=LET(vf,POWER,vf(1))	1x1	e:#CALC!
+A	=LET(vf,POWER,vf(1,1))	1x1	n:1
+A	=LET(vf,POWER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,POWER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,POWER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PPMT
+A	=LET(vf,PPMT,vf())	1x1	e:#CALC!
+A	=LET(vf,PPMT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PPMT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PPMT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PPMT,vf(1,1,1,1))	1x1	n:-1
+A	=LET(vf,PPMT,vf(1,1,1,1,1))	1x1	n:-2
+function	PRICE
+A	=LET(vf,PRICE,vf())	1x1	e:#CALC!
+A	=LET(vf,PRICE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PRICE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PRICEDISC
+A	=LET(vf,PRICEDISC,vf())	1x1	e:#CALC!
+A	=LET(vf,PRICEDISC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PRICEDISC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICEDISC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICEDISC,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,PRICEDISC,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	PRICEMAT
+A	=LET(vf,PRICEMAT,vf())	1x1	e:#CALC!
+A	=LET(vf,PRICEMAT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PRICEMAT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICEMAT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICEMAT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PRICEMAT,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	PROB
+A	=LET(vf,PROB,vf())	1x1	e:#CALC!
+A	=LET(vf,PROB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PROB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PROB,vf(1,1,1))	1x1	n:1
+A	=LET(vf,PROB,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,PROB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PRODUCT
+A	=LET(vf,PRODUCT,vf())	1x1	e:#CALC!
+A	=LET(vf,PRODUCT,vf(1))	1x1	n:1
+A	=LET(vf,PRODUCT,vf(1,1))	1x1	n:1
+A	=LET(vf,PRODUCT,vf(1,1,1))	1x1	n:1
+A	=LET(vf,PRODUCT,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,PRODUCT,vf(1,1,1,1,1))	1x1	n:1
+function	PROPER
+A	=LET(vf,PROPER,vf())	1x1	e:#CALC!
+A	=LET(vf,PROPER,vf(1))	1x1	t:1
+A	=LET(vf,PROPER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PROPER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PROPER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,PROPER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	PV
+A	=LET(vf,PV,vf())	1x1	e:#CALC!
+A	=LET(vf,PV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,PV,vf(1,1,1))	1x1	n:-0.5
+A	=LET(vf,PV,vf(1,1,1,1))	1x1	n:-1
+A	=LET(vf,PV,vf(1,1,1,1,1))	1x1	n:-1.5
+function	QUARTILE
+A	=LET(vf,QUARTILE,vf())	1x1	e:#CALC!
+A	=LET(vf,QUARTILE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE,vf(1,1))	1x1	n:1
+A	=LET(vf,QUARTILE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	QUARTILE.EXC
+A	=LET(vf,QUARTILE.EXC,vf())	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.EXC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.EXC,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,QUARTILE.EXC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.EXC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.EXC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	QUARTILE.INC
+A	=LET(vf,QUARTILE.INC,vf())	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.INC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.INC,vf(1,1))	1x1	n:1
+A	=LET(vf,QUARTILE.INC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.INC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUARTILE.INC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	QUOTIENT
+A	=LET(vf,QUOTIENT,vf())	1x1	e:#CALC!
+A	=LET(vf,QUOTIENT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,QUOTIENT,vf(1,1))	1x1	n:1
+A	=LET(vf,QUOTIENT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUOTIENT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,QUOTIENT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RADIANS
+A	=LET(vf,RADIANS,vf())	1x1	e:#CALC!
+A	=LET(vf,RADIANS,vf(1))	1x1	n:0.017453292519943295
+A	=LET(vf,RADIANS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,RADIANS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RADIANS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RADIANS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RANK
+A	=LET(vf,RANK,vf())	1x1	e:#CALC!
+A	=LET(vf,RANK,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RANK,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RANK,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RANK.AVG
+A	=LET(vf,RANK.AVG,vf())	1x1	e:#CALC!
+A	=LET(vf,RANK.AVG,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RANK.AVG,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK.AVG,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK.AVG,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RANK.AVG,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RANK.EQ
+A	=LET(vf,RANK.EQ,vf())	1x1	e:#CALC!
+A	=LET(vf,RANK.EQ,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RANK.EQ,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK.EQ,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,RANK.EQ,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RANK.EQ,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RATE
+A	=LET(vf,RATE,vf())	1x1	e:#CALC!
+A	=LET(vf,RATE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RATE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,RATE,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,RATE,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,RATE,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	RECEIVED
+A	=LET(vf,RECEIVED,vf())	1x1	e:#CALC!
+A	=LET(vf,RECEIVED,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RECEIVED,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,RECEIVED,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RECEIVED,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,RECEIVED,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	REGEXEXTRACT
+A	=LET(vf,REGEXEXTRACT,vf())	1x1	e:#CALC!
+A	=LET(vf,REGEXEXTRACT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REGEXEXTRACT,vf(1,1))	1x1	t:1
+A	=LET(vf,REGEXEXTRACT,vf(1,1,1))	1x1	t:1
+A	=LET(vf,REGEXEXTRACT,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,REGEXEXTRACT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	REGEXREPLACE
+A	=LET(vf,REGEXREPLACE,vf())	1x1	e:#CALC!
+A	=LET(vf,REGEXREPLACE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REGEXREPLACE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,REGEXREPLACE,vf(1,1,1))	1x1	t:1
+A	=LET(vf,REGEXREPLACE,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,REGEXREPLACE,vf(1,1,1,1,1))	1x1	t:1
+function	REGEXTEST
+A	=LET(vf,REGEXTEST,vf())	1x1	e:#CALC!
+A	=LET(vf,REGEXTEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REGEXTEST,vf(1,1))	1x1	b:TRUE
+A	=LET(vf,REGEXTEST,vf(1,1,1))	1x1	b:TRUE
+A	=LET(vf,REGEXTEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,REGEXTEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	REPLACE
+A	=LET(vf,REPLACE,vf())	1x1	e:#CALC!
+A	=LET(vf,REPLACE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REPLACE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,REPLACE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,REPLACE,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,REPLACE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	REPLACEB
+A	=LET(vf,REPLACEB,vf())	1x1	e:#CALC!
+A	=LET(vf,REPLACEB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REPLACEB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,REPLACEB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,REPLACEB,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,REPLACEB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	REPT
+A	=LET(vf,REPT,vf())	1x1	e:#CALC!
+A	=LET(vf,REPT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,REPT,vf(1,1))	1x1	t:1
+A	=LET(vf,REPT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,REPT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,REPT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RIGHT
+A	=LET(vf,RIGHT,vf())	1x1	e:#CALC!
+A	=LET(vf,RIGHT,vf(1))	1x1	t:1
+A	=LET(vf,RIGHT,vf(1,1))	1x1	t:1
+A	=LET(vf,RIGHT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RIGHT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RIGHT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RIGHTB
+A	=LET(vf,RIGHTB,vf())	1x1	e:#CALC!
+A	=LET(vf,RIGHTB,vf(1))	1x1	t:1
+A	=LET(vf,RIGHTB,vf(1,1))	1x1	t:1
+A	=LET(vf,RIGHTB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RIGHTB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RIGHTB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROMAN
+A	=LET(vf,ROMAN,vf())	1x1	e:#CALC!
+A	=LET(vf,ROMAN,vf(1))	1x1	t:I
+A	=LET(vf,ROMAN,vf(1,1))	1x1	t:I
+A	=LET(vf,ROMAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROMAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROMAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROUND
+A	=LET(vf,ROUND,vf())	1x1	e:#CALC!
+A	=LET(vf,ROUND,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ROUND,vf(1,1))	1x1	n:1
+A	=LET(vf,ROUND,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUND,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROUNDDOWN
+A	=LET(vf,ROUNDDOWN,vf())	1x1	e:#CALC!
+A	=LET(vf,ROUNDDOWN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDDOWN,vf(1,1))	1x1	n:1
+A	=LET(vf,ROUNDDOWN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDDOWN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDDOWN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROUNDUP
+A	=LET(vf,ROUNDUP,vf())	1x1	e:#CALC!
+A	=LET(vf,ROUNDUP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDUP,vf(1,1))	1x1	n:1
+A	=LET(vf,ROUNDUP,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDUP,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROUNDUP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROW
+A	=LET(vf,ROW,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ROW,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROW,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROW,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ROWS
+A	=LET(vf,ROWS,vf())	1x1	e:#CALC!
+A	=LET(vf,ROWS,vf(1))	1x1	n:1
+A	=LET(vf,ROWS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,ROWS,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROWS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ROWS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RRI
+A	=LET(vf,RRI,vf())	1x1	e:#CALC!
+A	=LET(vf,RRI,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RRI,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,RRI,vf(1,1,1))	1x1	n:0
+A	=LET(vf,RRI,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RRI,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	RSQ
+A	=LET(vf,RSQ,vf())	1x1	e:#CALC!
+A	=LET(vf,RSQ,vf(1))	1x1	e:#CALC!
+A	=LET(vf,RSQ,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,RSQ,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RSQ,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,RSQ,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SEARCH
+A	=LET(vf,SEARCH,vf())	1x1	e:#CALC!
+A	=LET(vf,SEARCH,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SEARCH,vf(1,1))	1x1	n:1
+A	=LET(vf,SEARCH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SEARCH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SEARCH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SEARCHB
+A	=LET(vf,SEARCHB,vf())	1x1	e:#CALC!
+A	=LET(vf,SEARCHB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SEARCHB,vf(1,1))	1x1	n:1
+A	=LET(vf,SEARCHB,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SEARCHB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SEARCHB,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SEC
+A	=LET(vf,SEC,vf())	1x1	e:#CALC!
+A	=LET(vf,SEC,vf(1))	1x1	n:1.8508157176809255
+A	=LET(vf,SEC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SEC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SEC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SEC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SECH
+A	=LET(vf,SECH,vf())	1x1	e:#CALC!
+A	=LET(vf,SECH,vf(1))	1x1	n:0.6480542736638855
+A	=LET(vf,SECH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SECH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SECH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SECH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SECOND
+A	=LET(vf,SECOND,vf())	1x1	e:#CALC!
+A	=LET(vf,SECOND,vf(1))	1x1	n:0
+A	=LET(vf,SECOND,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SECOND,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SECOND,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SECOND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SEQUENCE
+A	=LET(vf,SEQUENCE,vf())	1x1	e:#CALC!
+A	=LET(vf,SEQUENCE,vf(1))	1x1	n:1
+A	=LET(vf,SEQUENCE,vf(1,1))	1x1	n:1
+A	=LET(vf,SEQUENCE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SEQUENCE,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,SEQUENCE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SERIESSUM
+A	=LET(vf,SERIESSUM,vf())	1x1	e:#CALC!
+A	=LET(vf,SERIESSUM,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SERIESSUM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SERIESSUM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SERIESSUM,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,SERIESSUM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SIGN
+A	=LET(vf,SIGN,vf())	1x1	e:#CALC!
+A	=LET(vf,SIGN,vf(1))	1x1	n:1
+A	=LET(vf,SIGN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SIGN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SIGN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SIGN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SIN
+A	=LET(vf,SIN,vf())	1x1	e:#CALC!
+A	=LET(vf,SIN,vf(1))	1x1	n:0.8414709848078965
+A	=LET(vf,SIN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SIN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SIN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SIN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SINH
+A	=LET(vf,SINH,vf())	1x1	e:#CALC!
+A	=LET(vf,SINH,vf(1))	1x1	n:1.1752011936438014
+A	=LET(vf,SINH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SINH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SINH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SINH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SKEW
+A	=LET(vf,SKEW,vf())	1x1	e:#CALC!
+A	=LET(vf,SKEW,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW,vf(1,1,1,1,1))	1x1	e:#DIV/0!
+function	SKEW.P
+A	=LET(vf,SKEW.P,vf())	1x1	e:#CALC!
+A	=LET(vf,SKEW.P,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW.P,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW.P,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW.P,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SKEW.P,vf(1,1,1,1,1))	1x1	e:#DIV/0!
+function	SLN
+A	=LET(vf,SLN,vf())	1x1	e:#CALC!
+A	=LET(vf,SLN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SLN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SLN,vf(1,1,1))	1x1	n:0
+A	=LET(vf,SLN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SLN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SLOPE
+A	=LET(vf,SLOPE,vf())	1x1	e:#CALC!
+A	=LET(vf,SLOPE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SLOPE,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,SLOPE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SLOPE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SLOPE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SMALL
+A	=LET(vf,SMALL,vf())	1x1	e:#CALC!
+A	=LET(vf,SMALL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SMALL,vf(1,1))	1x1	n:1
+A	=LET(vf,SMALL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SMALL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SMALL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SORT
+A	=LET(vf,SORT,vf())	1x1	e:#CALC!
+A	=LET(vf,SORT,vf(1))	1x1	n:1
+A	=LET(vf,SORT,vf(1,1))	1x1	n:1
+A	=LET(vf,SORT,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SORT,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,SORT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SORTBY
+A	=LET(vf,SORTBY,vf())	1x1	e:#CALC!
+A	=LET(vf,SORTBY,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SORTBY,vf(1,1))	1x1	n:1
+A	=LET(vf,SORTBY,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SORTBY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SORTBY,vf(1,1,1,1,1))	1x1	n:1
+function	SQRT
+A	=LET(vf,SQRT,vf())	1x1	e:#CALC!
+A	=LET(vf,SQRT,vf(1))	1x1	n:1
+A	=LET(vf,SQRT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SQRTPI
+A	=LET(vf,SQRTPI,vf())	1x1	e:#CALC!
+A	=LET(vf,SQRTPI,vf(1))	1x1	n:1.7724538509055159
+A	=LET(vf,SQRTPI,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRTPI,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRTPI,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SQRTPI,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	STANDARDIZE
+A	=LET(vf,STANDARDIZE,vf())	1x1	e:#CALC!
+A	=LET(vf,STANDARDIZE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,STANDARDIZE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,STANDARDIZE,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STANDARDIZE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,STANDARDIZE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	STDEV
+A	=LET(vf,STDEV,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEV,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,STDEV,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEV,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEV,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEV,vf(1,1,1,1,1))	1x1	n:0
+function	STDEV.P
+A	=LET(vf,STDEV.P,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEV.P,vf(1))	1x1	n:0
+A	=LET(vf,STDEV.P,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEV.P,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEV.P,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEV.P,vf(1,1,1,1,1))	1x1	n:0
+function	STDEV.S
+A	=LET(vf,STDEV.S,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEV.S,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,STDEV.S,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEV.S,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEV.S,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEV.S,vf(1,1,1,1,1))	1x1	n:0
+function	STDEVA
+A	=LET(vf,STDEVA,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEVA,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,STDEVA,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEVA,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEVA,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEVA,vf(1,1,1,1,1))	1x1	n:0
+function	STDEVP
+A	=LET(vf,STDEVP,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEVP,vf(1))	1x1	n:0
+A	=LET(vf,STDEVP,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEVP,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEVP,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEVP,vf(1,1,1,1,1))	1x1	n:0
+function	STDEVPA
+A	=LET(vf,STDEVPA,vf())	1x1	e:#CALC!
+A	=LET(vf,STDEVPA,vf(1))	1x1	n:0
+A	=LET(vf,STDEVPA,vf(1,1))	1x1	n:0
+A	=LET(vf,STDEVPA,vf(1,1,1))	1x1	n:0
+A	=LET(vf,STDEVPA,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,STDEVPA,vf(1,1,1,1,1))	1x1	n:0
+function	STEYX
+A	=LET(vf,STEYX,vf())	1x1	e:#CALC!
+A	=LET(vf,STEYX,vf(1))	1x1	e:#CALC!
+A	=LET(vf,STEYX,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,STEYX,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,STEYX,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,STEYX,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SUBSTITUTE
+A	=LET(vf,SUBSTITUTE,vf())	1x1	e:#CALC!
+A	=LET(vf,SUBSTITUTE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUBSTITUTE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SUBSTITUTE,vf(1,1,1))	1x1	t:1
+A	=LET(vf,SUBSTITUTE,vf(1,1,1,1))	1x1	t:1
+A	=LET(vf,SUBSTITUTE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SUBTOTAL
+A	=LET(vf,SUBTOTAL,vf())	1x1	e:#CALC!
+A	=LET(vf,SUBTOTAL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUBTOTAL,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUBTOTAL,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUBTOTAL,vf(1,1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUBTOTAL,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	SUM
+A	=LET(vf,SUM,vf())	1x1	e:#CALC!
+A	=LET(vf,SUM,vf(1))	1x1	n:1
+A	=LET(vf,SUM,vf(1,1))	1x1	n:2
+A	=LET(vf,SUM,vf(1,1,1))	1x1	n:3
+A	=LET(vf,SUM,vf(1,1,1,1))	1x1	n:4
+A	=LET(vf,SUM,vf(1,1,1,1,1))	1x1	n:5
+function	SUMIF
+A	=LET(vf,SUMIF,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMIF,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUMIF,vf(1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUMIF,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUMIF,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMIF,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SUMIFS
+A	=LET(vf,SUMIFS,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMIFS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUMIFS,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMIFS,vf(1,1,1))	1x1	e:#VALUE!
+A	=LET(vf,SUMIFS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMIFS,vf(1,1,1,1,1))	1x1	e:#VALUE!
+function	SUMPRODUCT
+A	=LET(vf,SUMPRODUCT,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMPRODUCT,vf(1))	1x1	n:1
+A	=LET(vf,SUMPRODUCT,vf(1,1))	1x1	n:1
+A	=LET(vf,SUMPRODUCT,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SUMPRODUCT,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,SUMPRODUCT,vf(1,1,1,1,1))	1x1	n:1
+function	SUMSQ
+A	=LET(vf,SUMSQ,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMSQ,vf(1))	1x1	n:1
+A	=LET(vf,SUMSQ,vf(1,1))	1x1	n:2
+A	=LET(vf,SUMSQ,vf(1,1,1))	1x1	n:3
+A	=LET(vf,SUMSQ,vf(1,1,1,1))	1x1	n:4
+A	=LET(vf,SUMSQ,vf(1,1,1,1,1))	1x1	n:5
+function	SUMX2MY2
+A	=LET(vf,SUMX2MY2,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMX2MY2,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2MY2,vf(1,1))	1x1	n:0
+A	=LET(vf,SUMX2MY2,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2MY2,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2MY2,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SUMX2PY2
+A	=LET(vf,SUMX2PY2,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMX2PY2,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2PY2,vf(1,1))	1x1	n:2
+A	=LET(vf,SUMX2PY2,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2PY2,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMX2PY2,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SUMXMY2
+A	=LET(vf,SUMXMY2,vf())	1x1	e:#CALC!
+A	=LET(vf,SUMXMY2,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SUMXMY2,vf(1,1))	1x1	n:0
+A	=LET(vf,SUMXMY2,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMXMY2,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SUMXMY2,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	SWITCH
+A	=LET(vf,SWITCH,vf())	1x1	e:#CALC!
+A	=LET(vf,SWITCH,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SWITCH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SWITCH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,SWITCH,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,SWITCH,vf(1,1,1,1,1))	1x1	n:1
+function	SYD
+A	=LET(vf,SYD,vf())	1x1	e:#CALC!
+A	=LET(vf,SYD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,SYD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,SYD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,SYD,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,SYD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T
+A	=LET(vf,T,vf())	1x1	e:#CALC!
+A	=LET(vf,T,vf(1))	1x1	t:
+A	=LET(vf,T,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,T,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.DIST
+A	=LET(vf,T.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,T.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST,vf(1,1,1))	1x1	n:0.75
+A	=LET(vf,T.DIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.DIST.2T
+A	=LET(vf,T.DIST.2T,vf())	1x1	e:#CALC!
+A	=LET(vf,T.DIST.2T,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.2T,vf(1,1))	1x1	n:0.5000000000000001
+A	=LET(vf,T.DIST.2T,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.2T,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.2T,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.DIST.RT
+A	=LET(vf,T.DIST.RT,vf())	1x1	e:#CALC!
+A	=LET(vf,T.DIST.RT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.RT,vf(1,1))	1x1	n:0.25000000000000006
+A	=LET(vf,T.DIST.RT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.RT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.DIST.RT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.INV
+A	=LET(vf,T.INV,vf())	1x1	e:#CALC!
+A	=LET(vf,T.INV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.INV,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,T.INV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.INV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.INV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.INV.2T
+A	=LET(vf,T.INV.2T,vf())	1x1	e:#CALC!
+A	=LET(vf,T.INV.2T,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.INV.2T,vf(1,1))	1x1	n:0
+A	=LET(vf,T.INV.2T,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.INV.2T,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.INV.2T,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	T.TEST
+A	=LET(vf,T.TEST,vf())	1x1	e:#CALC!
+A	=LET(vf,T.TEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,T.TEST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,T.TEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,T.TEST,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,T.TEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TAKE
+A	=LET(vf,TAKE,vf())	1x1	e:#CALC!
+A	=LET(vf,TAKE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TAKE,vf(1,1))	1x1	n:1
+A	=LET(vf,TAKE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,TAKE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TAKE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TAN
+A	=LET(vf,TAN,vf())	1x1	e:#CALC!
+A	=LET(vf,TAN,vf(1))	1x1	n:1.5574077246549023
+A	=LET(vf,TAN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TANH
+A	=LET(vf,TANH,vf())	1x1	e:#CALC!
+A	=LET(vf,TANH,vf(1))	1x1	n:0.7615941559557649
+A	=LET(vf,TANH,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TANH,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TANH,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TANH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TBILLEQ
+A	=LET(vf,TBILLEQ,vf())	1x1	e:#CALC!
+A	=LET(vf,TBILLEQ,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TBILLEQ,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLEQ,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,TBILLEQ,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLEQ,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TBILLPRICE
+A	=LET(vf,TBILLPRICE,vf())	1x1	e:#CALC!
+A	=LET(vf,TBILLPRICE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TBILLPRICE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLPRICE,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,TBILLPRICE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLPRICE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TBILLYIELD
+A	=LET(vf,TBILLYIELD,vf())	1x1	e:#CALC!
+A	=LET(vf,TBILLYIELD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TBILLYIELD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLYIELD,vf(1,1,1))	1x1	e:#NUM!
+A	=LET(vf,TBILLYIELD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TBILLYIELD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TDIST
+A	=LET(vf,TDIST,vf())	1x1	e:#CALC!
+A	=LET(vf,TDIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TDIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TDIST,vf(1,1,1))	1x1	n:0.25000000000000006
+A	=LET(vf,TDIST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TDIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TEXT
+A	=LET(vf,TEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,TEXT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TEXT,vf(1,1))	1x1	t:1
+A	=LET(vf,TEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TEXTAFTER
+A	=LET(vf,TEXTAFTER,vf())	1x1	e:#CALC!
+A	=LET(vf,TEXTAFTER,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TEXTAFTER,vf(1,1))	1x1	t:
+A	=LET(vf,TEXTAFTER,vf(1,1,1))	1x1	t:
+A	=LET(vf,TEXTAFTER,vf(1,1,1,1))	1x1	t:
+A	=LET(vf,TEXTAFTER,vf(1,1,1,1,1))	1x1	t:
+function	TEXTBEFORE
+A	=LET(vf,TEXTBEFORE,vf())	1x1	e:#CALC!
+A	=LET(vf,TEXTBEFORE,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TEXTBEFORE,vf(1,1))	1x1	t:
+A	=LET(vf,TEXTBEFORE,vf(1,1,1))	1x1	t:
+A	=LET(vf,TEXTBEFORE,vf(1,1,1,1))	1x1	t:
+A	=LET(vf,TEXTBEFORE,vf(1,1,1,1,1))	1x1	t:
+function	TEXTJOIN
+A	=LET(vf,TEXTJOIN,vf())	1x1	e:#CALC!
+A	=LET(vf,TEXTJOIN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TEXTJOIN,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TEXTJOIN,vf(1,1,1))	1x1	t:1
+A	=LET(vf,TEXTJOIN,vf(1,1,1,1))	1x1	t:111
+A	=LET(vf,TEXTJOIN,vf(1,1,1,1,1))	1x1	t:11111
+function	TEXTSPLIT
+A	=LET(vf,TEXTSPLIT,vf())	1x1	e:#CALC!
+A	=LET(vf,TEXTSPLIT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TEXTSPLIT,vf(1,1))	1x2	t:	t:
+A	=LET(vf,TEXTSPLIT,vf(1,1,1))	1x2	t:	t:
+A	=LET(vf,TEXTSPLIT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TEXTSPLIT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TIME
+A	=LET(vf,TIME,vf())	1x1	e:#CALC!
+A	=LET(vf,TIME,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TIME,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TIME,vf(1,1,1))	1x1	n:0.04237268518518519
+A	=LET(vf,TIME,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TIME,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TIMEVALUE
+A	=LET(vf,TIMEVALUE,vf())	1x1	e:#CALC!
+A	=LET(vf,TIMEVALUE,vf(1))	1x1	e:#VALUE!
+A	=LET(vf,TIMEVALUE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TIMEVALUE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TIMEVALUE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TIMEVALUE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TINV
+A	=LET(vf,TINV,vf())	1x1	e:#CALC!
+A	=LET(vf,TINV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TINV,vf(1,1))	1x1	n:0
+A	=LET(vf,TINV,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TINV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TINV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TOCOL
+A	=LET(vf,TOCOL,vf())	1x1	e:#CALC!
+A	=LET(vf,TOCOL,vf(1))	1x1	n:1
+A	=LET(vf,TOCOL,vf(1,1))	1x1	n:1
+A	=LET(vf,TOCOL,vf(1,1,1))	1x1	n:1
+A	=LET(vf,TOCOL,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TOCOL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TOROW
+A	=LET(vf,TOROW,vf())	1x1	e:#CALC!
+A	=LET(vf,TOROW,vf(1))	1x1	n:1
+A	=LET(vf,TOROW,vf(1,1))	1x1	n:1
+A	=LET(vf,TOROW,vf(1,1,1))	1x1	n:1
+A	=LET(vf,TOROW,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TOROW,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TRANSPOSE
+A	=LET(vf,TRANSPOSE,vf())	1x1	e:#CALC!
+A	=LET(vf,TRANSPOSE,vf(1))	1x1	n:1
+A	=LET(vf,TRANSPOSE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TRANSPOSE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRANSPOSE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRANSPOSE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TREND
+A	=LET(vf,TREND,vf())	1x1	e:#CALC!
+A	=LET(vf,TREND,vf(1))	1x1	n:1
+A	=LET(vf,TREND,vf(1,1))	1x1	n:1
+A	=LET(vf,TREND,vf(1,1,1))	1x1	n:1
+A	=LET(vf,TREND,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,TREND,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TRIM
+A	=LET(vf,TRIM,vf())	1x1	e:#CALC!
+A	=LET(vf,TRIM,vf(1))	1x1	t:1
+A	=LET(vf,TRIM,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TRIMMEAN
+A	=LET(vf,TRIMMEAN,vf())	1x1	e:#CALC!
+A	=LET(vf,TRIMMEAN,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TRIMMEAN,vf(1,1))	1x1	e:#NUM!
+A	=LET(vf,TRIMMEAN,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIMMEAN,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIMMEAN,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TRIMRANGE
+A	=LET(vf,TRIMRANGE,vf())	1x1	e:#CALC!
+A	=LET(vf,TRIMRANGE,vf(1))	1x1	n:1
+A	=LET(vf,TRIMRANGE,vf(1,1))	1x1	n:1
+A	=LET(vf,TRIMRANGE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,TRIMRANGE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRIMRANGE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TRUNC
+A	=LET(vf,TRUNC,vf())	1x1	e:#CALC!
+A	=LET(vf,TRUNC,vf(1))	1x1	n:1
+A	=LET(vf,TRUNC,vf(1,1))	1x1	n:1
+A	=LET(vf,TRUNC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRUNC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TRUNC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TTEST
+A	=LET(vf,TTEST,vf())	1x1	e:#CALC!
+A	=LET(vf,TTEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,TTEST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TTEST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TTEST,vf(1,1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,TTEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	TYPE
+A	=LET(vf,TYPE,vf())	1x1	e:#CALC!
+A	=LET(vf,TYPE,vf(1))	1x1	n:1
+A	=LET(vf,TYPE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,TYPE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TYPE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,TYPE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	UNICHAR
+A	=LET(vf,UNICHAR,vf())	1x1	e:#CALC!
+A	=LET(vf,UNICHAR,vf(1))	1x1	t:
+A	=LET(vf,UNICHAR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICHAR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICHAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICHAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	UNICODE
+A	=LET(vf,UNICODE,vf())	1x1	e:#CALC!
+A	=LET(vf,UNICODE,vf(1))	1x1	n:49
+A	=LET(vf,UNICODE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICODE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICODE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UNICODE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	UNIQUE
+A	=LET(vf,UNIQUE,vf())	1x1	e:#CALC!
+A	=LET(vf,UNIQUE,vf(1))	1x1	n:1
+A	=LET(vf,UNIQUE,vf(1,1))	1x1	n:1
+A	=LET(vf,UNIQUE,vf(1,1,1))	1x1	n:1
+A	=LET(vf,UNIQUE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UNIQUE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	UPPER
+A	=LET(vf,UPPER,vf())	1x1	e:#CALC!
+A	=LET(vf,UPPER,vf(1))	1x1	t:1
+A	=LET(vf,UPPER,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,UPPER,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UPPER,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,UPPER,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	VALUE
+A	=LET(vf,VALUE,vf())	1x1	e:#CALC!
+A	=LET(vf,VALUE,vf(1))	1x1	n:1
+A	=LET(vf,VALUE,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,VALUE,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VALUE,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VALUE,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	VALUETOTEXT
+A	=LET(vf,VALUETOTEXT,vf())	1x1	e:#CALC!
+A	=LET(vf,VALUETOTEXT,vf(1))	1x1	t:1
+A	=LET(vf,VALUETOTEXT,vf(1,1))	1x1	t:1
+A	=LET(vf,VALUETOTEXT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VALUETOTEXT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VALUETOTEXT,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	VAR
+A	=LET(vf,VAR,vf())	1x1	e:#CALC!
+A	=LET(vf,VAR,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,VAR,vf(1,1))	1x1	n:0
+A	=LET(vf,VAR,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VAR,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VAR,vf(1,1,1,1,1))	1x1	n:0
+function	VAR.P
+A	=LET(vf,VAR.P,vf())	1x1	e:#CALC!
+A	=LET(vf,VAR.P,vf(1))	1x1	n:0
+A	=LET(vf,VAR.P,vf(1,1))	1x1	n:0
+A	=LET(vf,VAR.P,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VAR.P,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VAR.P,vf(1,1,1,1,1))	1x1	n:0
+function	VAR.S
+A	=LET(vf,VAR.S,vf())	1x1	e:#CALC!
+A	=LET(vf,VAR.S,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,VAR.S,vf(1,1))	1x1	n:0
+A	=LET(vf,VAR.S,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VAR.S,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VAR.S,vf(1,1,1,1,1))	1x1	n:0
+function	VARA
+A	=LET(vf,VARA,vf())	1x1	e:#CALC!
+A	=LET(vf,VARA,vf(1))	1x1	e:#DIV/0!
+A	=LET(vf,VARA,vf(1,1))	1x1	n:0
+A	=LET(vf,VARA,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VARA,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VARA,vf(1,1,1,1,1))	1x1	n:0
+function	VARP
+A	=LET(vf,VARP,vf())	1x1	e:#CALC!
+A	=LET(vf,VARP,vf(1))	1x1	n:0
+A	=LET(vf,VARP,vf(1,1))	1x1	n:0
+A	=LET(vf,VARP,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VARP,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VARP,vf(1,1,1,1,1))	1x1	n:0
+function	VARPA
+A	=LET(vf,VARPA,vf())	1x1	e:#CALC!
+A	=LET(vf,VARPA,vf(1))	1x1	n:0
+A	=LET(vf,VARPA,vf(1,1))	1x1	n:0
+A	=LET(vf,VARPA,vf(1,1,1))	1x1	n:0
+A	=LET(vf,VARPA,vf(1,1,1,1))	1x1	n:0
+A	=LET(vf,VARPA,vf(1,1,1,1,1))	1x1	n:0
+function	VDB
+A	=LET(vf,VDB,vf())	1x1	e:#CALC!
+A	=LET(vf,VDB,vf(1))	1x1	e:#CALC!
+A	=LET(vf,VDB,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,VDB,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VDB,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,VDB,vf(1,1,1,1,1))	1x1	n:0
+function	VLOOKUP
+A	=LET(vf,VLOOKUP,vf())	1x1	e:#CALC!
+A	=LET(vf,VLOOKUP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,VLOOKUP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,VLOOKUP,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,VLOOKUP,vf(1,1,1,1))	1x1	e:#N/A
+A	=LET(vf,VLOOKUP,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	VSTACK
+A	=LET(vf,VSTACK,vf(1,1))	2x1	n:1	n:1
+A	=LET(vf,VSTACK,vf(1,1,1))	3x1	n:1	n:1	n:1
+A	=LET(vf,VSTACK,vf(1,1,1,1))	4x1	n:1	n:1	n:1	n:1
+A	=LET(vf,VSTACK,vf(1,1,1,1,1))	5x1	n:1	n:1	n:1	n:1	n:1
+function	WEEKDAY
+A	=LET(vf,WEEKDAY,vf())	1x1	e:#CALC!
+A	=LET(vf,WEEKDAY,vf(1))	1x1	n:1
+A	=LET(vf,WEEKDAY,vf(1,1))	1x1	n:1
+A	=LET(vf,WEEKDAY,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEEKDAY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEEKDAY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WEEKNUM
+A	=LET(vf,WEEKNUM,vf())	1x1	e:#CALC!
+A	=LET(vf,WEEKNUM,vf(1))	1x1	n:1
+A	=LET(vf,WEEKNUM,vf(1,1))	1x1	n:1
+A	=LET(vf,WEEKNUM,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEEKNUM,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEEKNUM,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WEIBULL
+A	=LET(vf,WEIBULL,vf())	1x1	e:#CALC!
+A	=LET(vf,WEIBULL,vf(1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL,vf(1,1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,WEIBULL,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WEIBULL.DIST
+A	=LET(vf,WEIBULL.DIST,vf())	1x1	e:#CALC!
+A	=LET(vf,WEIBULL.DIST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL.DIST,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL.DIST,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WEIBULL.DIST,vf(1,1,1,1))	1x1	n:0.6321205588285577
+A	=LET(vf,WEIBULL.DIST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WORKDAY
+A	=LET(vf,WORKDAY,vf())	1x1	e:#CALC!
+A	=LET(vf,WORKDAY,vf(1))	1x1	e:#CALC!
+A	=LET(vf,WORKDAY,vf(1,1))	1x1	n:2
+A	=LET(vf,WORKDAY,vf(1,1,1))	1x1	n:2
+A	=LET(vf,WORKDAY,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WORKDAY,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WRAPCOLS
+A	=LET(vf,WRAPCOLS,vf())	1x1	e:#CALC!
+A	=LET(vf,WRAPCOLS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,WRAPCOLS,vf(1,1))	1x1	n:1
+A	=LET(vf,WRAPCOLS,vf(1,1,1))	1x1	n:1
+A	=LET(vf,WRAPCOLS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WRAPCOLS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	WRAPROWS
+A	=LET(vf,WRAPROWS,vf())	1x1	e:#CALC!
+A	=LET(vf,WRAPROWS,vf(1))	1x1	e:#CALC!
+A	=LET(vf,WRAPROWS,vf(1,1))	1x1	n:1
+A	=LET(vf,WRAPROWS,vf(1,1,1))	1x1	n:1
+A	=LET(vf,WRAPROWS,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,WRAPROWS,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	XIRR
+A	=LET(vf,XIRR,vf())	1x1	e:#CALC!
+A	=LET(vf,XIRR,vf(1))	1x1	e:#CALC!
+A	=LET(vf,XIRR,vf(1,1))	1x1	e:#N/A
+A	=LET(vf,XIRR,vf(1,1,1))	1x1	e:#N/A
+A	=LET(vf,XIRR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,XIRR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	XLOOKUP
+A	=LET(vf,XLOOKUP,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,XLOOKUP,vf(1,1,1))	1x1	n:1
+A	=LET(vf,XLOOKUP,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,XLOOKUP,vf(1,1,1,1,1))	1x1	n:1
+function	XMATCH
+A	=LET(vf,XMATCH,vf())	1x1	e:#CALC!
+A	=LET(vf,XMATCH,vf(1))	1x1	e:#CALC!
+A	=LET(vf,XMATCH,vf(1,1))	1x1	n:1
+A	=LET(vf,XMATCH,vf(1,1,1))	1x1	n:1
+A	=LET(vf,XMATCH,vf(1,1,1,1))	1x1	n:1
+A	=LET(vf,XMATCH,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	XNPV
+A	=LET(vf,XNPV,vf())	1x1	e:#CALC!
+A	=LET(vf,XNPV,vf(1))	1x1	e:#CALC!
+A	=LET(vf,XNPV,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,XNPV,vf(1,1,1))	1x1	n:1
+A	=LET(vf,XNPV,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,XNPV,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	XOR
+A	=LET(vf,XOR,vf())	1x1	e:#CALC!
+A	=LET(vf,XOR,vf(1))	1x1	b:TRUE
+A	=LET(vf,XOR,vf(1,1))	1x1	b:FALSE
+A	=LET(vf,XOR,vf(1,1,1))	1x1	b:TRUE
+A	=LET(vf,XOR,vf(1,1,1,1))	1x1	b:FALSE
+A	=LET(vf,XOR,vf(1,1,1,1,1))	1x1	b:TRUE
+function	YEAR
+A	=LET(vf,YEAR,vf())	1x1	e:#CALC!
+A	=LET(vf,YEAR,vf(1))	1x1	n:1900
+A	=LET(vf,YEAR,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,YEAR,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YEAR,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YEAR,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	YEARFRAC
+A	=LET(vf,YEARFRAC,vf())	1x1	e:#CALC!
+A	=LET(vf,YEARFRAC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,YEARFRAC,vf(1,1))	1x1	n:0
+A	=LET(vf,YEARFRAC,vf(1,1,1))	1x1	n:0
+A	=LET(vf,YEARFRAC,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YEARFRAC,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	YIELD
+A	=LET(vf,YIELD,vf())	1x1	e:#CALC!
+A	=LET(vf,YIELD,vf(1))	1x1	e:#CALC!
+A	=LET(vf,YIELD,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELD,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELD,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELD,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	YIELDDISC
+A	=LET(vf,YIELDDISC,vf())	1x1	e:#CALC!
+A	=LET(vf,YIELDDISC,vf(1))	1x1	e:#CALC!
+A	=LET(vf,YIELDDISC,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELDDISC,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELDDISC,vf(1,1,1,1))	1x1	e:#NUM!
+A	=LET(vf,YIELDDISC,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	YIELDMAT
+A	=LET(vf,YIELDMAT,vf())	1x1	e:#CALC!
+A	=LET(vf,YIELDMAT,vf(1))	1x1	e:#CALC!
+A	=LET(vf,YIELDMAT,vf(1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELDMAT,vf(1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELDMAT,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,YIELDMAT,vf(1,1,1,1,1))	1x1	e:#NUM!
+function	Z.TEST
+A	=LET(vf,Z.TEST,vf())	1x1	e:#CALC!
+A	=LET(vf,Z.TEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,Z.TEST,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,Z.TEST,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,Z.TEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,Z.TEST,vf(1,1,1,1,1))	1x1	e:#CALC!
+function	ZTEST
+A	=LET(vf,ZTEST,vf())	1x1	e:#CALC!
+A	=LET(vf,ZTEST,vf(1))	1x1	e:#CALC!
+A	=LET(vf,ZTEST,vf(1,1))	1x1	e:#DIV/0!
+A	=LET(vf,ZTEST,vf(1,1,1))	1x1	e:#DIV/0!
+A	=LET(vf,ZTEST,vf(1,1,1,1))	1x1	e:#CALC!
+A	=LET(vf,ZTEST,vf(1,1,1,1,1))	1x1	e:#CALC!

@@ -1,10 +1,18 @@
 use super::{
     Builder, ChartAxes, ChartHit, ChartKind, ChartPoint, LabelKind, Point, Rect, RenderError,
-    Result, Shape, axes::Domain, ink, ink::Ink, invalid, paint::polar, text, trend,
+    Result, Shape,
+    axes::Domain,
+    fit,
+    fit::{Rim, Slice},
+    ink,
+    ink::Ink,
+    invalid,
+    paint::polar,
+    solid, text, trend,
 };
 use eoc_model::{
-    Blanks, ChartFill, ChartMarker, ChartShape, LabelPosition, MarkerSymbol, PointLook, Series,
-    SeriesData, Stacking,
+    BarShape, Blanks, ChartFill, ChartMarker, ChartShape, DataLabels, LabelLook, LabelPosition,
+    MarkerSymbol, PointLook, Series, SeriesData, Stacking,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -15,9 +23,11 @@ pub(super) struct Prepared {
     pub values: Vec<Option<Point>>,
     /// Where stacked bars and areas start.
     pub floors: Vec<f64>,
+    /// What one is worth on the axis. Less than one where a stack is shown in percent.
+    pub units: Vec<f64>,
     pub trends: Vec<Vec<Point>>,
     /// Places of the points among those that are not hidden.
-    ranks: Vec<usize>,
+    pub ranks: Vec<usize>,
     /// How many points are not hidden.
     pub shown: usize,
 }
@@ -25,6 +35,59 @@ pub(super) struct Prepared {
 const WHITE: [u8; 4] = [255; 4];
 /// The area below a line when the chart names no fill.
 const AREA_ALPHA: u8 = 118;
+/// The space around the text of a data label, beside and above it, and the usual size of a marker,
+/// in points. Excel 16.0.20625.
+const MARGINS: [f64; 2] = [6.05, 4.5];
+const MARKER: u8 = 5;
+
+/// A slice before it is drawn, with its ends clockwise from the first one.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Share {
+    pub point: usize,
+    pub value: f64,
+    pub fraction: f64,
+    pub ends: [f64; 2],
+}
+
+pub(super) fn shares(row: &SeriesData) -> Result<Vec<Share>> {
+    let shown = |i: usize| row.values[i].filter(|_| !row.is_hidden(i));
+    let all = || (0..row.values.len()).filter_map(shown);
+    if all().any(|v| v < 0.) {
+        return Err(invalid());
+    }
+    let max = all().fold(0., f64::max);
+    if max == 0. {
+        return Ok(Vec::new());
+    }
+    let sum = all().map(|v| v / max).sum::<f64>();
+    let mut total = 0.;
+    let mut shares = Vec::new();
+    for point in 0..row.values.len() {
+        let Some(value) = shown(point).filter(|&v| v != 0.) else {
+            continue;
+        };
+        let start = total / sum * TAU;
+        total += value / max;
+        let end = total / sum * TAU;
+        if end <= start {
+            return Err(RenderError::InvalidGeometry);
+        }
+        shares.push(Share {
+            point,
+            value,
+            fraction: value / max / sum,
+            ends: [start, end],
+        });
+    }
+    Ok(shares)
+}
+
+/// How far a slice stands from the middle, in parts of the radius.
+pub(super) fn exploded(series: &Series, point: usize) -> f64 {
+    let own = series.look.points.get(&(point as u32));
+    let own = own.and_then(|look| look.explosion);
+    f64::from(own.or(series.look.explosion).unwrap_or(0).min(400)) / 100.
+}
 
 fn is_bar(kind: ChartKind) -> bool {
     matches!(kind, ChartKind::Bar | ChartKind::Column)
@@ -47,9 +110,11 @@ fn coordinates(
             continue;
         }
         let place = if series.kind == ChartKind::Scatter {
-            let text = data.categories.as_ref().and_then(|v| v[i].as_ref());
-            text.map(|v| v.trim().parse::<f64>().map_err(|_| invalid()))
-                .transpose()?
+            // A text among the places lets Excel count the points.
+            match &data.category_numbers {
+                Some(numbers) => numbers[i],
+                None => Some(rank as f64 + 1.),
+            }
         } else {
             let number = data.category_numbers.as_ref().and_then(|v| v[i]);
             domain.place(rank, number)
@@ -60,6 +125,7 @@ fn coordinates(
     }
     Ok(Prepared {
         floors: vec![0.; values.len()],
+        units: vec![1.; values.len()],
         values,
         trends: Vec::new(),
         ranks,
@@ -89,15 +155,21 @@ fn stack(series: &[Series], prepared: &mut [Prepared]) -> Result<()> {
         }
         let mut tops: BTreeMap<(u64, bool), f64> = BTreeMap::new();
         for &i in &members {
-            let Prepared { values, floors, .. } = &mut prepared[i];
-            for (value, floor) in values.iter_mut().zip(floors) {
+            let Prepared {
+                values,
+                floors,
+                units,
+                ..
+            } = &mut prepared[i];
+            for ((value, floor), unit) in values.iter_mut().zip(floors).zip(units) {
                 let Some(p) = value else {
                     continue;
                 };
                 let mut own = p.y;
                 if percent {
                     let total = totals[&p.x.to_bits()];
-                    own = if total > 0. { own / total } else { 0. };
+                    *unit = if total > 0. { 1. / total } else { 0. };
+                    own *= *unit;
                 }
                 // Bars below zero grow downwards on their own.
                 let top = tops
@@ -117,10 +189,10 @@ fn stack(series: &[Series], prepared: &mut [Prepared]) -> Result<()> {
 
 /// Bars of one axis pair that share a category.
 #[derive(Clone, Copy)]
-struct Bars {
+pub(super) struct Bars {
     count: u32,
     step: f64,
-    width: f64,
+    pub width: f64,
 }
 
 fn bars(plot: Rect, axes: ChartAxes, count: u32, gap: Option<u16>, overlap: f64) -> Bars {
@@ -151,8 +223,51 @@ fn bars(plot: Rect, axes: ChartAxes, count: u32, gap: Option<u16>, overlap: f64)
     }
 }
 
+/// The ends of stacks, where cones and pyramids have their tips.
+struct Tips {
+    stacks: BTreeMap<(u64, bool), f64>,
+    highest: f64,
+}
+
+impl Tips {
+    fn of(&self, source: &Series, place: f64, down: bool) -> Option<f64> {
+        match source.look.solid? {
+            BarShape::ConeToMax | BarShape::PyramidToMax => Some(self.highest),
+            _ if source.stacking == Stacking::None => None,
+            _ => self.stacks.get(&(place.to_bits(), down)).copied(),
+        }
+    }
+}
+
+fn tips(series: &[Series], prepared: &[Prepared]) -> Tips {
+    let mut tips = Tips {
+        stacks: BTreeMap::new(),
+        highest: 0.,
+    };
+    for (source, row) in series.iter().zip(prepared) {
+        for (p, &floor) in row.values.iter().zip(&row.floors) {
+            let Some(p) = p else {
+                continue;
+            };
+            tips.highest = tips.highest.max(p.y);
+            if source.stacking != Stacking::None {
+                let end = tips
+                    .stacks
+                    .entry((p.x.to_bits(), p.y < floor))
+                    .or_insert(p.y);
+                *end = if p.y < floor {
+                    end.min(p.y)
+                } else {
+                    end.max(p.y)
+                };
+            }
+        }
+    }
+    tips
+}
+
 /// The part of a line inside the plot area.
-fn clipped(area: Rect, a: Point, b: Point) -> Option<[Point; 2]> {
+pub(super) fn clipped(area: Rect, a: Point, b: Point) -> Option<[Point; 2]> {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let (mut from, mut to) = (0_f64, 1_f64);
     for (step, room) in [
@@ -179,7 +294,7 @@ fn clipped(area: Rect, a: Point, b: Point) -> Option<[Point; 2]> {
     (from <= to).then(|| [at(from), at(to)])
 }
 
-fn covers(area: Rect, p: Point) -> bool {
+pub(super) fn covers(area: Rect, p: Point) -> bool {
     (area.left - 1e-6..=area.right + 1e-6).contains(&p.x)
         && (area.top - 1e-6..=area.bottom + 1e-6).contains(&p.y)
 }
@@ -207,6 +322,38 @@ fn smooth(points: &[Point], i: usize) -> Vec<Point> {
 }
 
 impl Builder<'_> {
+    /// The series in the order of a legend or a table. Each group of one kind on one axis pair is
+    /// listed as it is seen: lying bars from the top, and stacks too where the names stand in a column.
+    pub(super) fn listed(&self, column: bool) -> Vec<usize> {
+        let chart = self.chart;
+        let all: Vec<_> = (0..chart.series.len()).collect();
+        let group = |&i: &usize| {
+            let series = &chart.series[i];
+            (series.kind, series.secondary)
+        };
+        let mut order = Vec::with_capacity(all.len());
+        for own in all.chunk_by(|a, b| group(a) == group(b)) {
+            let first = &chart.series[own[0]];
+            let axes = if first.secondary {
+                &chart.secondary
+            } else {
+                &chart.primary
+            };
+            let stacked = first.stacking != Stacking::None;
+            let reversed = match first.kind {
+                ChartKind::Bar => !stacked && !axes.y.reversed,
+                ChartKind::Column | ChartKind::Line | ChartKind::Area => stacked && column,
+                _ => false,
+            };
+            if reversed {
+                order.extend(own.iter().rev());
+            } else {
+                order.extend(own);
+            }
+        }
+        order
+    }
+
     fn varied(&self) -> bool {
         let chart = self.chart;
         let round = chart.series.iter().any(|s| super::circular(s.kind));
@@ -261,7 +408,7 @@ impl Builder<'_> {
         stack(&chart.series, &mut prepared)?;
         self.scales(&prepared)?;
         let groups = self.bar_groups()?;
-        self.place_points(&prepared, groups)?;
+        let bodies = self.place_points(&prepared, groups)?;
         // Areas come before columns and lines, so that they hide neither.
         for series in 0..chart.series.len() {
             if chart.series[series].kind == ChartKind::Area {
@@ -270,12 +417,17 @@ impl Builder<'_> {
         }
         for i in 0..self.points.len() {
             let p = self.points[i];
-            if is_bar(p.kind) {
+            if is_bar(p.kind) && self.depth.is_none() {
                 let slot = usize::from(chart.series[p.series].secondary);
                 let axes = self.axes[slot].ok_or_else(invalid)?;
                 let group = groups[slot].ok_or_else(invalid)?;
                 self.column(p, axes, group.width * 0.5)?;
             }
+        }
+        self.bodies(bodies)?;
+        // Excel draws error bars above bars and areas, and below lines and markers.
+        for (series, row) in prepared.iter().enumerate() {
+            self.errors(series, row)?;
         }
         for (series, row) in prepared.iter().enumerate() {
             let source = &chart.series[series];
@@ -296,13 +448,23 @@ impl Builder<'_> {
                 self.marker(p, hit)?;
             }
             let value = data.series[p.series].values[p.point].unwrap_or(0.);
-            self.data_label(p, hit, value, None)?;
+            let mut labelled = p;
+            if p.kind == ChartKind::Area {
+                // The label stands between the value and its floor.
+                let axes = self.axes[usize::from(chart.series[p.series].secondary)];
+                let axes = axes.ok_or_else(invalid)?;
+                let (low, high) = axes.values();
+                let y = prepared[p.series].floors[p.point].clamp(low, high);
+                let floor = axes.observation(self.plot, Point { x: 0., y });
+                labelled.position.y = floor.y.midpoint(p.anchor.y);
+            }
+            self.data_label(labelled, hit, value, None)?;
         }
         Ok(())
     }
 
     /// Without a stored gap both axis pairs share the space of a category.
-    fn bar_groups(&self) -> Result<[Option<Bars>; 2]> {
+    pub(super) fn bar_groups(&self) -> Result<[Option<Bars>; 2]> {
         let chart = self.chart;
         let stored = chart.look.gap_width.iter().any(Option::is_some);
         let mut counts = [0; 2];
@@ -310,6 +472,10 @@ impl Builder<'_> {
         for s in chart.series.iter().filter(|s| is_bar(s.kind)) {
             counts[usize::from(s.secondary)] += 1;
             stacked[usize::from(s.secondary)] |= s.stacking != Stacking::None;
+        }
+        let view = chart.look.view;
+        if view.is_some_and(|view| view.rows) {
+            counts = counts.map(|count| count.min(1));
         }
         let mut groups = [None; 2];
         for slot in 0..2 {
@@ -324,25 +490,43 @@ impl Builder<'_> {
             } else {
                 counts[0] + counts[1]
             };
-            let gap = chart.look.gap_width[slot];
+            let gap = chart.look.gap_width[slot].or(view.map(|_| solid::GAP));
             groups[slot] = Some(bars(self.plot, axes, count, gap, overlap));
         }
         Ok(groups)
     }
 
-    fn place_points(&mut self, prepared: &[Prepared], groups: [Option<Bars>; 2]) -> Result<()> {
+    /// The result are the bars of a chart with depth, which are drawn in an order of their own.
+    fn place_points(
+        &mut self,
+        prepared: &[Prepared],
+        groups: [Option<Bars>; 2],
+    ) -> Result<Vec<solid::Body>> {
         let chart = self.chart;
         let plot = self.plot;
         let shared = groups[0].is_some_and(|g| {
             let own = |s: &&Series| is_bar(s.kind) && !s.secondary;
             g.count as usize != chart.series.iter().filter(own).count()
         });
+        let tips = self.depth.map(|_| tips(&chart.series, prepared));
+        let rows = chart.look.view.is_some_and(|view| view.rows);
+        let mut bodies = Vec::new();
+        // The first bar of a group stands where the category axis starts. A group of both axis
+        // pairs follows the first one, or bars of opposite axes would stand on one place.
+        let forth = |axes: ChartAxes| {
+            if axes.horizontal {
+                axes.y_reversed
+            } else {
+                !axes.x_reversed
+            }
+        };
         let mut rank = [0; 2];
         for (series, source) in chart.series.iter().enumerate() {
             let slot = usize::from(source.secondary);
             let axes = self.axes[slot].ok_or_else(invalid)?;
             let (low, high) = axes.values();
             let place = if shared { 0 } else { slot };
+            let leading = self.axes[place].ok_or_else(invalid)?;
             for (point, value) in prepared[series].values.iter().enumerate() {
                 let Some(raw) = *value else {
                     continue;
@@ -351,7 +535,9 @@ impl Builder<'_> {
                 let mut position = anchor;
                 if let Some(group) = groups[slot].filter(|_| is_bar(source.kind)) {
                     let middle = (f64::from(group.count) - 1.) * 0.5;
-                    let offset = group.step * (f64::from(rank[place]) - middle);
+                    let beside = if rows { 0 } else { rank[place] };
+                    let side = if forth(leading) { 1. } else { -1. };
+                    let offset = side * group.step * (f64::from(beside) - middle);
                     let ends = [raw.y, prepared[series].floors[point].max(f64::MIN)];
                     let [end, floor] = ends.map(|y| {
                         let y = y.clamp(low, high);
@@ -370,6 +556,27 @@ impl Builder<'_> {
                             x: anchor.x,
                             y: floor.y.midpoint(anchor.y),
                         };
+                    }
+                    if let Some((depth, tips)) = self.depth.zip(tips.as_ref()) {
+                        let row = if rows { series } else { 0 };
+                        let along = |p: Point| if axes.horizontal { p.x } else { p.y };
+                        let across = if axes.horizontal { anchor.y } else { anchor.x };
+                        let start = if axes.logarithmic() { low } else { 0. };
+                        let down = raw.y < prepared[series].floors[point];
+                        let tip = tips.of(source, raw.x, down).unwrap_or(raw.y);
+                        let taper = [start, tip]
+                            .map(|y| along(axes.observation(plot, Point { x: raw.x, y })));
+                        self.reserve(size_of::<solid::Body>())?;
+                        bodies.push(solid::Body {
+                            index: self.points.len(),
+                            row,
+                            horizontal: axes.horizontal,
+                            across: [across, group.width * 0.5],
+                            ends: [along(floor), along(anchor)],
+                            taper,
+                        });
+                        anchor = depth.at(anchor, depth.front(row));
+                        position = depth.at(position, depth.front(row));
                     }
                 }
                 let mut rgba = self.point_ink(series, Some(point)).plain();
@@ -390,7 +597,7 @@ impl Builder<'_> {
                 rank[place] += 1;
             }
         }
-        Ok(())
+        Ok(bodies)
     }
 
     /// Pairs of neighbours that a line joins, with the later source index.
@@ -532,6 +739,24 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// The fill and the outline of a bar.
+    pub(super) fn bar_look(&self, point: ChartPoint) -> (Ink, Option<ink::Pen>) {
+        let source = &self.chart.series[point.series];
+        let look = source.look.points.get(&(point.point as u32));
+        let mut ink = self.point_ink(point.series, Some(point.point));
+        let own = look.is_some_and(|look| look.shape.fill.is_some());
+        let value = self.data.series[point.series].values[point.point];
+        let inverted = source.look.invert_negative && !own && value.is_some_and(|v| v < 0.);
+        if inverted {
+            ink = Ink::Solid(WHITE);
+        }
+        let line =
+            look.and_then(|look| look.shape.line.as_ref())
+                .or(source.look.shape.line.as_ref());
+        let pen = self.pen(line, 1., inverted.then_some(point.rgba));
+        (ink, pen)
+    }
+
     fn column(&mut self, point: ChartPoint, axes: ChartAxes, half: f64) -> Result<()> {
         let center = point.position;
         let (dx, dy) = if axes.horizontal {
@@ -549,15 +774,7 @@ impl Builder<'_> {
             series: point.series,
             point: Some(point.point),
         });
-        let source = &self.chart.series[point.series];
-        let look = source.look.points.get(&(point.point as u32));
-        let mut ink = self.point_ink(point.series, Some(point.point));
-        let own = look.is_some_and(|look| look.shape.fill.is_some());
-        let value = self.data.series[point.series].values[point.point];
-        let inverted = source.look.invert_negative && !own && value.is_some_and(|v| v < 0.);
-        if inverted {
-            ink = Ink::Solid(WHITE);
-        }
+        let (ink, pen) = self.bar_look(point);
         let flat = area.left as f32 == area.right as f32 || area.top as f32 == area.bottom as f32;
         if flat {
             let [a, _, b, _] = ink::corners(area);
@@ -571,10 +788,7 @@ impl Builder<'_> {
             hit,
             Some(point.point),
         )?;
-        let line =
-            look.and_then(|look| look.shape.line.as_ref())
-                .or(source.look.shape.line.as_ref());
-        if let Some(pen) = self.pen(line, 1., inverted.then_some(point.rgba)) {
+        if let Some(pen) = pen {
             let outline = ink::corners(area).to_vec();
             self.stroke(outline, true, &pen, hit, Some(point.point))?;
         }
@@ -713,12 +927,12 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn data_label(
+    pub(super) fn data_label(
         &mut self,
         point: ChartPoint,
         hit: ChartHit,
         value: f64,
-        slice: Option<(f64, Point, f64, f64)>,
+        slice: Option<Slice>,
     ) -> Result<()> {
         let source = &self.chart.series[point.series];
         let own = source.look.points.get(&(point.point as u32));
@@ -728,7 +942,7 @@ impl Builder<'_> {
         }
         let look = own.map_or(&source.look.labels, |label| &label.look);
         let shown = own.map_or(source.labels, |label| label.shown);
-        let text = match own.and_then(|label| label.text.as_ref()) {
+        let mut text = match own.and_then(|label| label.text.as_ref()) {
             Some(text) => text.clone(),
             None => {
                 let row = &self.data.series[point.series];
@@ -755,7 +969,7 @@ impl Builder<'_> {
                     category: &name,
                     value: number(value, code).unwrap_or_else(|| value.to_string()),
                     // A format of the cells says nothing about shares.
-                    percent: slice.map(|(fraction, ..)| {
+                    percent: slice.as_ref().map(|&Slice { fraction, .. }| {
                         let own = format.filter(|format| !format.linked && !shown.value);
                         number(fraction, own.map(|format| format.code.as_str()))
                             .unwrap_or_else(|| text::percent(fraction))
@@ -765,10 +979,23 @@ impl Builder<'_> {
                     look.separator
                         .as_deref()
                         .or(source.look.labels.separator.as_deref());
-                text::data_text(shown, parts, separator.unwrap_or(" "))
+                // Excel 16.0.20625 puts only a name and its share on lines of their own.
+                let share = DataLabels {
+                    category: true,
+                    percent: true,
+                    ..Default::default()
+                };
+                let usual = if shown == share && slice.is_some() {
+                    "\n"
+                } else {
+                    ", "
+                };
+                text::data_text(shown, parts, separator.unwrap_or(usual))
             }
         };
-        if text.is_empty() || slice.is_none() && !covers(self.plot, point.anchor) {
+        // Bars with depth end inside the axis, although their rows leave the plot area.
+        let deep = self.depth.is_some() && slice.is_none();
+        if text.is_empty() || slice.is_none() && !deep && !covers(self.plot, point.anchor) {
             return Ok(());
         }
         let mut font = self.font(&look.text.within(&source.look.labels.text), self.em * 0.82);
@@ -783,23 +1010,88 @@ impl Builder<'_> {
         let width = (plot.right - plot.left).min(font.em * 8.54);
         let stored = look.position.or(source.look.labels.position);
         let stacked = source.stacking != Stacking::None;
-        let position = stored.or(stacked.then_some(LabelPosition::Center));
+        let usual = match point.kind {
+            _ if slice.is_some() => None,
+            _ if stacked => Some(LabelPosition::Center),
+            ChartKind::Line | ChartKind::Scatter => Some(LabelPosition::Right),
+            _ => Some(LabelPosition::OutsideEnd),
+        };
+        let position = stored.or(usual);
         let mut center = point.anchor;
         let horizontal = point.kind == ChartKind::Bar;
-        let reach = if horizontal {
-            text.chars().count() as f64 * font.em * 0.28 + font.em * 0.3
-        } else {
-            height * 0.6
+        let flat = !deep && turn == 0.;
+        let whole = text.clone();
+        if flat || !deep && turn.abs() == 90. {
+            text = self.label_lines(&whole, &font, !flat)?;
+        }
+        let text_size = self.text_size(&text, &font)?;
+        // The box around the text turns with it.
+        let pt = ink::PX_PER_PT;
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let turned = |size: [f64; 2], margins: [f64; 2]| {
+            let [along, across] = [0, 1].map(|i| 0.5 * size[i] + margins[i] * pt);
+            [
+                along * cos.abs() + across * sin.abs(),
+                along * sin.abs() + across * cos.abs(),
+            ]
         };
-        if let Some((_, middle, inner, outer)) = slice {
-            let angle = (point.position.x - middle.x).atan2(middle.y - point.position.y);
-            let radius = match position {
-                Some(LabelPosition::OutsideEnd) => outer + height * 0.8,
-                Some(LabelPosition::InsideEnd) => outer - height * 0.8,
-                Some(LabelPosition::Center) => inner.midpoint(outer),
-                _ => inner * 0.4 + outer * 0.6,
+        let margins = if slice.is_some() {
+            fit::INSETS
+        } else {
+            MARGINS
+        };
+        let mut half = turned(text_size, margins);
+        let reach = if deep && horizontal {
+            font.em * 0.66 + 0.5 * text_size[0]
+        } else if deep {
+            font.em * 1.13
+        } else {
+            half[usize::from(!horizontal)]
+        };
+        if let Some(slice) = slice {
+            center = match position {
+                _ if point.kind == ChartKind::Doughnut => slice.center,
+                Some(LabelPosition::Center) => slice.center,
+                Some(LabelPosition::InsideEnd) => slice.beside(half, Rim::Inside),
+                Some(LabelPosition::OutsideEnd) => slice.beside(half, Rim::Outside),
+                _ => {
+                    let mut lines = text.clone();
+                    let mut size = text_size;
+                    // The text alone has to fit in, and its box keeps a point from the rim.
+                    let inside = loop {
+                        if slice.holds(turned(size, [0.; 2])) {
+                            break true;
+                        }
+                        let next = if flat {
+                            self.narrower(&whole, &font, size[0])?
+                        } else {
+                            None
+                        };
+                        let Some(next) = next else {
+                            break false;
+                        };
+                        size = self.text_size(&next, &font)?;
+                        lines = next;
+                    };
+                    let own = turned(size, margins);
+                    let (place, _) = slice.inside(own, 1.);
+                    // Excel moves a label outside that would cover another one.
+                    let covered = self.labels.iter().any(|label| {
+                        let other = label.bounds;
+                        matches!(label.kind, LabelKind::Data(_))
+                            && (place.x - other.center().x).abs()
+                                < 0.5 * (size[0] + other.right - other.left)
+                            && (place.y - other.center().y).abs()
+                                < 0.5 * (size[1] + other.bottom - other.top)
+                    });
+                    if inside && !covered {
+                        (text, half) = (lines, own);
+                        place
+                    } else {
+                        slice.beside(half, Rim::Touching)
+                    }
+                }
             };
-            center = polar(middle, radius, angle);
         } else if is_bar(point.kind)
             && let Some(position) = position
         {
@@ -830,37 +1122,38 @@ impl Builder<'_> {
             } else {
                 center.y = at;
             }
-        } else if horizontal {
-            center.x = point.position.x;
-            center.y -= height * 0.85;
+        } else if point.kind == ChartKind::Area {
+            center = point.position;
         } else {
-            let half = text.chars().count() as f64 * font.em * 0.28 + font.em * 0.4;
+            // A point without a marker keeps the distance of its size.
+            let own = source.look.points.get(&(point.point as u32));
+            let size = own.and_then(|own| own.marker.size);
+            let size = size.or(source.look.marker.size).unwrap_or(MARKER);
+            let apart = half.map(|half| half + 0.5 * f64::from(size) * pt);
             match position {
-                Some(LabelPosition::Left) => center.x -= half,
-                Some(LabelPosition::Right) => center.x += half,
-                Some(LabelPosition::Below) => center.y += height,
+                Some(LabelPosition::Left) => center.x -= apart[0],
                 Some(LabelPosition::Center) => {}
-                Some(LabelPosition::Above) => center.y -= height,
-                _ => {
-                    let up = center.y - height * 1.6 >= plot.top;
-                    let down = center.y + height * 1.6 < plot.bottom;
-                    center.y += if down && !up { height } else { -height };
-                }
+                Some(LabelPosition::Above) => center.y -= apart[1],
+                Some(LabelPosition::Below) => center.y += apart[1],
+                _ => center.x += apart[0],
             }
         }
-        let area = if slice.is_some() { self.whole } else { plot };
-        let dx = (center.x - area.left).min(area.right - center.x).max(0.);
-        let limit = width.min((dx * 2.).max(self.em).min(area.right - area.left));
-        center.x = center
-            .x
-            .max(area.left + limit * 0.5)
-            .min(area.right - limit * 0.5);
-        center.y = center
-            .y
-            .max(area.top + height * 0.5)
-            .min(area.bottom - height * 0.5);
+        let area = self.whole;
+        let (limit, high) = if deep {
+            let dx = (center.x - area.left).min(area.right - center.x).max(0.);
+            let limit = width.min((dx * 2.).max(self.em).min(area.right - area.left));
+            (limit, height)
+        } else {
+            // Only the edge of the chart moves a label.
+            (2. * half[0], 2. * half[1])
+        };
+        let inside = |at: f64, size: f64, [low, high]: [f64; 2]| {
+            at.max(low + 0.5 * size).min(high - 0.5 * size)
+        };
+        center.x = inside(center.x, limit, [area.left, area.right]);
+        center.y = inside(center.y, high, [area.top, area.bottom]);
         let before = self.labels.len();
-        let slot = (limit, height);
+        let slot = (limit, high);
         self.boxed(LabelKind::Data(hit), text, center, slot, &font, turn, shape)?;
         if look.legend_key
             && let Some(bounds) = self.labels.get(before).map(|label| label.bounds)
@@ -899,21 +1192,45 @@ impl Builder<'_> {
         let h = (self.plot.bottom - self.plot.top) / rows as f64;
         let hole = chart.look.hole_size.map_or(0.45, |n| f64::from(n) / 100.);
         let first = f64::from(chart.look.first_angle).to_radians();
-        let outside = chart.series.iter().any(|s| {
-            let own = s.look.labels.position == Some(LabelPosition::OutsideEnd);
-            own && s.labels != Default::default()
+        // Labels shrink the circle unless they are told to stand in it. Excel 16.0.20625.
+        let shrunk = chart.series.iter().any(|s| {
+            let usual = &s.look.labels;
+            let within = |look: &LabelLook| {
+                matches!(
+                    look.position.or(usual.position),
+                    Some(
+                        LabelPosition::InsideEnd
+                            | LabelPosition::Center
+                            | LabelPosition::InsideBase
+                    )
+                )
+            };
+            let own = s
+                .look
+                .points
+                .values()
+                .filter_map(|look| look.label.as_ref());
+            let mut own = own.filter(|label| {
+                !label.deleted && (label.text.is_some() || label.shown != DataLabels::default())
+            });
+            own.any(|label| !within(&label.look))
+                || s.labels != DataLabels::default() && !within(usual)
         });
+        if let (Some(view), Some(series)) = (&chart.look.view, pie) {
+            return self.disc(view, series, shrunk);
+        }
         let drawn = data.series.iter().enumerate();
         for (place, (series, row)) in drawn.filter(|(i, _)| shown(*i)).enumerate() {
             let source = &chart.series[series];
-            let distance = |point: usize| {
-                let own = source.look.points.get(&(point as u32));
-                let own = own.and_then(|look| look.explosion);
-                f64::from(own.or(source.look.explosion).unwrap_or(0).min(400)) / 100.
-            };
+            let distance = |point: usize| exploded(source, point);
             let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
-            let room = if outside { 0.38 } else { 0.5 };
-            let radius = w.min(h) * room / (1. + furthest);
+            let free = w.min(h);
+            let across = if shrunk {
+                (0.875 * free - 2.68 * ink::PX_PER_PT).max(0.5 * free)
+            } else {
+                free
+            };
+            let radius = 0.5 * across / (1. + furthest);
             let panel = if rings { 0 } else { place };
             let middle = Point {
                 x: self.plot.left + w * ((panel % cols) as f64 + 0.5),
@@ -928,27 +1245,14 @@ impl Builder<'_> {
             } else {
                 (0., radius)
             };
-            let shown = |i: usize| row.values[i].filter(|_| !row.is_hidden(i));
-            let all = || (0..row.values.len()).filter_map(shown);
-            if all().any(|v| v < 0.) {
-                return Err(invalid());
-            }
-            let max = all().fold(0., f64::max);
-            if max == 0. {
-                continue;
-            }
-            let sum = all().map(|v| v / max).sum::<f64>();
-            let mut total = 0.;
-            for point in 0..row.values.len() {
-                let Some(value) = shown(point).filter(|&v| v != 0.) else {
-                    continue;
-                };
-                let start = total / sum * TAU + first;
-                total += value / max;
-                let end = total / sum * TAU + first;
-                if end <= start {
-                    return Err(RenderError::InvalidGeometry);
-                }
+            for share in shares(row)? {
+                let Share {
+                    point,
+                    value,
+                    fraction,
+                    ends: [start, end],
+                } = share;
+                let (start, end) = (start + first, end + first);
                 let center = polar(middle, radius * distance(point), start.midpoint(end));
                 let position = polar(center, inner * 0.4 + outer * 0.6, start.midpoint(end));
                 let hit = ChartHit {
@@ -1008,7 +1312,19 @@ impl Builder<'_> {
                     }
                     self.stroke(outline, true, &pen, Some(hit), Some(point))?;
                 }
-                let slice = (value / max / sum, center, inner, outer);
+                let angle = start.midpoint(end);
+                let arc = polar(center, outer, angle);
+                let slice = Slice {
+                    fraction,
+                    tip: center,
+                    arc,
+                    ends: fit::sides(angle, fraction).map(|side| polar(center, outer, side)),
+                    center: polar(center, inner.midpoint(outer), angle),
+                    outside: [center, arc],
+                    angle,
+                    radii: [outer; 2],
+                    rim: Vec::new(),
+                };
                 self.data_label(p, hit, value, Some(slice))?;
             }
         }

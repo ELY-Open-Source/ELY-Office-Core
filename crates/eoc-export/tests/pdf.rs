@@ -1,3 +1,7 @@
+#[path = "support/places.rs"]
+mod places;
+#[path = "support/plain.rs"]
+mod plain;
 #[path = "pdf/review.rs"]
 mod review;
 
@@ -86,7 +90,8 @@ struct File<'a> {
 }
 
 impl<'a> File<'a> {
-    fn open(bytes: &'a [u8]) -> Self {
+    fn open(bytes: &[u8]) -> Self {
+        let bytes: &'a [u8] = Box::leak(plain::plain(bytes).into_boxed_slice());
         assert!(bytes.starts_with(b"%PDF-1.7\n%"));
         let ascii = std::str::from_utf8(&bytes[15..]).unwrap();
         let (_, end) = ascii.rsplit_once("\nstartxref\n").unwrap();
@@ -219,10 +224,17 @@ impl<'a> File<'a> {
         assert!((media.next().unwrap() - preview.height as f64).abs() < 0.01);
         let content = self.stream(field(page, "/Contents "));
         let mut expected = preview.lines.iter().flat_map(|line| {
-            line.line
-                .clusters
-                .iter()
-                .map(move |cluster| (line, cluster))
+            let clusters = line.line.clusters.iter();
+            let starts = places::starts(
+                preview.width,
+                clusters.clone().map(|c| {
+                    let look = (c.font, c.x_size_emu, c.size_emu);
+                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                }),
+            );
+            clusters
+                .zip(starts)
+                .map(move |(cluster, start)| (line, cluster, start))
         });
         let mut font = None;
         let mut result = String::new();
@@ -236,15 +248,23 @@ impl<'a> File<'a> {
                 continue;
             }
             let fields: Vec<_> = command.split_ascii_whitespace().collect();
-            let (line, cluster) = expected.next().unwrap();
+            let (line, cluster, start) = expected.next().unwrap();
             let (text, width) = self.character(font.unwrap(), fields[7]);
             assert_eq!(fields[6], "Tm");
             assert_eq!(&line.text[cluster.bytes.clone()], text);
-            assert!((points(fields[0]) - cluster.x_size_emu as f64).abs() < 0.01);
-            assert!((points(fields[3]) - cluster.size_emu as f64).abs() < 0.01);
-            assert!((points(fields[4]) - (line.x + cluster.start) as f64).abs() < 0.01);
-            assert!((points(fields[5]) - (preview.height - line.baseline) as f64).abs() < 0.01);
-            assert!((points(fields[0]) * width / 1000.0 - cluster.advance as f64).abs() < 0.01);
+            let [wide, high] = [cluster.x_size_emu, cluster.size_emu].map(places::size);
+            assert!((points(fields[0]) - wide as f64).abs() < 0.01);
+            assert!((points(fields[3]) - high as f64).abs() < 0.01);
+            assert!((points(fields[4]) - start as f64).abs() < 0.01);
+            let down = places::baseline(
+                line.baseline,
+                line.line.ascent,
+                line.line.thickness,
+                preview.height,
+            );
+            assert!((points(fields[5]) - (preview.height - down) as f64).abs() < 0.01);
+            let advance = cluster.advance as f64 * wide as f64 / cluster.x_size_emu as f64;
+            assert!((points(fields[0]) * width / 1000.0 - advance).abs() < 0.01);
             result.push_str(&text);
         }
         assert!(expected.next().is_none());
@@ -290,6 +310,7 @@ fn preview_print_and_pdf_share_the_shaped_ligatures_variable_faces_and_logical_r
     for (index, text) in ["ffi", "初版", "Aאב12B"].into_iter().enumerate() {
         assert_eq!(file.verify(index, &preview[index]), text);
     }
+    let bytes = plain::plain(&bytes);
     let source = std::str::from_utf8(&bytes[15..]).unwrap();
     assert!(source.contains("<006600660069>"));
     assert!(source.contains("/ActualText <FEFF004105D005D1003100320042>"));
@@ -307,6 +328,7 @@ fn preview_print_and_pdf_share_the_shaped_ligatures_variable_faces_and_logical_r
     let file = File::open(&bytes);
     assert_eq!(file.pages.len(), 1);
     assert_eq!(file.verify(0, &preview[1]), "初版");
+    let bytes = plain::plain(&bytes);
     let source = std::str::from_utf8(&bytes[15..]).unwrap();
     assert!(!source.contains("<006600660069>") && !source.contains("05D0"));
     assert_eq!(doc.snapshot().unwrap().version(), snapshot.version());
@@ -473,7 +495,7 @@ fn only_selected_bookmarks_are_included_and_links_use_printed_source_positions()
             ..PageSelection::default()
         })
         .unwrap();
-    let selected = last_page.pdf(&mut || false).unwrap();
+    let selected = plain::plain(&last_page.pdf(&mut || false).unwrap());
     let selected = std::str::from_utf8(&selected[15..]).unwrap();
     assert!(!selected.contains("/URI ") && !selected.contains("/Title <FEFF00500031>"));
     assert!(selected.contains("/Title <FEFF00500032>"));
@@ -630,6 +652,7 @@ fn revision_and_comment_choices_also_control_the_embedded_unicode_maps() {
             .unwrap();
         let file = File::open(&bytes);
         assert_eq!(file.verify(0, &output.preview()[0]), text);
+        let bytes = plain::plain(&bytes);
         let source = std::str::from_utf8(&bytes[15..]).unwrap();
         assert_eq!(source.contains("<0058>"), comments);
         assert_eq!(source.contains("<0041>"), review != ReviewView::Final);
@@ -776,7 +799,7 @@ fn exact_height_clipping_and_annotation_use_one_measured_baseline() {
     let top = preview.height - line.baseline + line.line.ascent;
     let bottom = top - line.line.thickness;
     assert!(matches!(output.select(&PageSelection::default()),
-        Err(eoc_export::OutputError::BodyOverflow { physical:1, first })
+        Err(eoc_export::OutputError::BodyOverflow { physical:1, first, .. })
         if first.object == id && first.bytes == (0..1) && first.cause == eoc_doc::OverflowCause::ExactLine));
     let job = output
         .select(&PageSelection {
@@ -851,7 +874,7 @@ fn overflowing_text_box_reports_unprinted_utf8_and_only_blocks_affected_pages() 
     assert_eq!(lost[0].cause, eoc_doc::OverflowCause::TextBox);
     assert_eq!(&full[lost[0].bytes.clone()], "中\nZ");
     assert!(
-        matches!(original.select(&PageSelection::default()),Err(OutputError::BodyOverflow{physical:2,first}) if first==lost[0])
+        matches!(original.select(&PageSelection::default()),Err(OutputError::BodyOverflow{physical:2,first,..}) if first==lost[0])
     );
     let odd = original
         .select(&PageSelection {

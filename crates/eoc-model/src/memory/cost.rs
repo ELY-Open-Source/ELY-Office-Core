@@ -31,7 +31,7 @@ impl Cost {
         while let Some(value) = pending.pop() {
             self.add(size_of::<Equation>());
             match value {
-                Equation::Atom(text) => self.add(text.len()),
+                Equation::Atom(text) | Equation::Styled { text, .. } => self.add(text.len()),
                 Equation::Delimiter { open, close, .. } => self.add(open.len() + close.len()),
                 _ => {}
             }
@@ -104,8 +104,14 @@ impl Cost {
         if let Some(joined) = &entry.joined {
             self.slice(joined);
         }
+        if let Some(divided) = &entry.divided {
+            self.add(divided.size());
+        }
         if let Some(formats) = &entry.formats {
             self.slice(formats);
+        }
+        if let Some(sizes) = &entry.equation_sizes {
+            self.slice(sizes);
         }
         if let Some(media) = &entry.slide_media {
             self.media(media);
@@ -133,6 +139,11 @@ impl Model {
                 .kept_pivots()
                 .iter()
                 .map(|kept| kept.bytes() + kept.cache.as_ref().map_or(0, |cache| cache.bytes()))
+                .sum::<usize>()
+            + self
+                .slicer_gaps
+                .iter()
+                .map(|(cache, items)| cache.len() + size_of_val(&items[..]))
                 .sum::<usize>()
             + self
                 .workbook_links()

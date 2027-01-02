@@ -31,7 +31,10 @@ pub(super) fn comments_visible(model: &Model, options: &PrintOptions) -> Result<
             .collect();
         for bytes in ranges {
             let i = sources.partition_point(|r| r.end <= bytes.start);
-            if sources.get(i).is_some_and(|r| r.start < bytes.end) {
+            if sources
+                .get(i)
+                .is_some_and(|r| r.start < bytes.end.max(bytes.start + 1))
+            {
                 return Ok(true);
             }
         }

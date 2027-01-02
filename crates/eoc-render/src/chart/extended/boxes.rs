@@ -12,7 +12,8 @@ const CAP: f64 = 0.15;
 const MARK: f64 = 3.6;
 const DOT: f64 = 2.4;
 
-struct Row {
+struct Row<'a> {
+    names: &'a [String],
     series: usize,
     parts: BoxParts,
     boxes: Vec<Option<BoxSummary>>,
@@ -38,7 +39,11 @@ fn groups(data: &[&ExtendedData]) -> Vec<String> {
     names
 }
 
-fn rows(chart: &eoc_model::ExtendedChart, data: &[ExtendedData], names: &[String]) -> Vec<Row> {
+fn rows<'a>(
+    chart: &eoc_model::ExtendedChart,
+    data: &[ExtendedData],
+    names: &'a [String],
+) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     for (series, item) in chart.series.iter().enumerate() {
         let ExtendedKind::BoxWhisker(parts) = item.kind else {
@@ -59,6 +64,7 @@ fn rows(chart: &eoc_model::ExtendedChart, data: &[ExtendedData], names: &[String
             summarize(&values, parts.quartiles)
         });
         rows.push(Row {
+            names,
             series,
             parts,
             boxes: boxes.collect(),
@@ -92,7 +98,7 @@ impl Painter<'_, '_> {
                 }
             }
         }
-        // Excel draws nothing when all values are the same.
+        // When all values are the same the axis runs from 0 to 1, and marks beyond it are not seen.
         let empty = low >= high;
         let range = if empty { [0., 0.] } else { [low, high] };
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -101,21 +107,18 @@ impl Painter<'_, '_> {
         let Some(axes) = self.axes(first.series, None, &texts, range, code, outer)? else {
             return Ok(());
         };
-        if !empty {
-            let count = rows.len() as f64;
-            let whole = axes.slot / (1. + axes.gap());
-            // Neighbours keep a tenth of a box between them, and half of that follows the last.
-            let width = if rows.len() > 1 {
-                whole / (1.1 * count - 0.05)
-            } else {
-                whole
-            };
-            for (place, row) in rows.iter().enumerate() {
-                let x = |group: usize| {
-                    axes.center(group) - whole / 2. + (place as f64 * 1.1 + 0.5) * width
-                };
-                self.box_row(row, &axes, x, width / 2., &data[row.series], code)?;
-            }
+        let count = rows.len() as f64;
+        let whole = axes.slot / (1. + axes.gap());
+        // Neighbours keep a tenth of a box between them, and half of that follows the last.
+        let width = if rows.len() > 1 {
+            whole / (1.1 * count - 0.05)
+        } else {
+            whole
+        };
+        for (place, row) in rows.iter().enumerate() {
+            let x =
+                |group: usize| axes.center(group) - whole / 2. + (place as f64 * 1.1 + 0.5) * width;
+            self.box_row(row, &axes, x, width / 2., &data[row.series], code)?;
         }
         self.axis_lines(&axes)?;
         self.axis_texts(&axes)
@@ -123,7 +126,7 @@ impl Painter<'_, '_> {
 
     fn box_row(
         &mut self,
-        row: &Row,
+        row: &Row<'_>,
         axes: &Axes<'_>,
         x: impl Fn(usize) -> f64,
         half: f64,
@@ -154,6 +157,11 @@ impl Painter<'_, '_> {
                 top: y(item.third),
                 bottom: y(item.first),
             };
+            let scale = &axes.main.scale;
+            let seen = (scale.low..=scale.high).contains(&item.median);
+            if !seen && item.low == item.high {
+                continue;
+            }
             self.bar(area, &own, row.series, hit)?;
             self.builder.points.push(ChartPoint {
                 series: row.series,
@@ -192,10 +200,14 @@ impl Painter<'_, '_> {
             let means = row.boxes.iter().enumerate();
             let points: Vec<Point> = means
                 .filter_map(|(group, item)| {
-                    item.as_ref().map(|item| Point {
-                        x: x(group),
-                        y: y(item.mean),
-                    })
+                    let scale = &axes.main.scale;
+                    let item = item.as_ref()?;
+                    (scale.low..=scale.high)
+                        .contains(&item.mean)
+                        .then(|| Point {
+                            x: x(group),
+                            y: y(item.mean),
+                        })
                 })
                 .collect();
             if points.len() > 1 {
@@ -235,7 +247,7 @@ impl Painter<'_, '_> {
             for (value, reach) in numbers {
                 let parts = super::text::Parts {
                     series: &cells.name,
-                    category: "",
+                    category: &super::text::name_or_number(&row.names[group], group),
                     value: formatted(value, code, self.builder.locale, self.builder.system)
                         .unwrap_or_else(|| value.to_string()),
                     percent: None,
@@ -260,7 +272,11 @@ impl Painter<'_, '_> {
     ) -> Result<()> {
         let chart = self.chart;
         let [width, height] = self.size(text, font)?;
-        let middle = x + side * (reach + width / 2.);
+        let plot = self.builder.plot;
+        let middle = (x + side * (reach + width / 2.))
+            .min(plot.right - width / 2.)
+            .max(plot.left + width / 2.);
+        let y = (y.min(plot.bottom - height / 2.)).max(plot.top + height / 2.);
         let area = Rect {
             left: middle - width / 2.,
             right: middle + width / 2.,

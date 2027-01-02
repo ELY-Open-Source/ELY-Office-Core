@@ -257,7 +257,7 @@ fn inactive_alternatives_fields_styles_and_extensions_are_not_plain_text() -> Re
 
 #[test]
 fn a_link_is_reported_even_when_the_destination_is_valid() -> Result<()> {
-    let mut parts = opc::blank(DocumentApp::Doc, Strict)?;
+    let mut parts = opc::unstyled(Strict)?;
     let rel = Strict.rel();
     let link = format!(
         r#"<w:hyperlink xmlns:r="{rel}" r:id="rId1"><w:r><w:t>初版往返校验文本</w:t></w:r></w:hyperlink>"#

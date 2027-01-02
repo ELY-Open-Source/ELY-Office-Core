@@ -4,7 +4,7 @@ use std::ops::Range;
 use eoc::doc::{ReferenceIndex, reference_index};
 use eoc::model::{
     CellAddress, CellRange, Diagnostic, Drawing, Location, Model, Object, ObjectId, Place, Shape,
-    SlideId, Snapshot,
+    SlideId, Snapshot, StoryId,
 };
 use serde_json::{Map, Value, json};
 
@@ -91,7 +91,11 @@ impl<'a> Places<'a> {
     fn object_map(&self, id: ObjectId) -> Map<String, Value> {
         let mut map = Map::new();
         let (mut outer, mut path) = (id, Vec::new());
-        while let Ok(Place::Cell { cell, index }) = self.model.place(outer) {
+        while let Ok(Place::Story {
+            story: StoryId::Cell(cell),
+            index,
+        }) = self.model.place(outer)
+        {
             path.push(json!({ "cell": cell_name(cell.row, cell.column), "block": index }));
             outer = cell.table;
         }
@@ -174,6 +178,7 @@ impl<'a> Places<'a> {
             "location": self.location(&issue.location),
             "slide": issue.source_slide.and_then(|id| self.slide(id)),
             "effect": issue.effect.as_deref(),
+            "setting": issue.setting,
             "impact": format!("{:?}", issue.impact),
             "level": format!("{:?}", issue.level),
             "actions": issue.actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>(),

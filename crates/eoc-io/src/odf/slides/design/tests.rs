@@ -161,8 +161,8 @@ fn list() -> eoc_model::Numbering {
         alignment: None,
         tab: None,
         format: Format::default(),
-        indent: (i as i32 + 1) * 720,
-        first_line: -360,
+        indent: Some((i as i32 + 1) * 720),
+        first_line: Some(-360),
     });
     Numbering {
         instance: "L1".into(),

@@ -170,6 +170,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-model/src/format.rs::display",
         Targets(&["number-format"]),
     ),
+    ("eoc-model/src/halves.rs::pieces", Targets(&["halves"])),
     (
         "eoc-model/src/format.rs::parse",
         Targets(&["number-format"]),
@@ -256,6 +257,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Targets(&["formula"]),
     ),
     ("eoc-table/src/formula.rs::parse", Targets(&["formula"])),
+    (
+        "eoc-table/src/pivot/calculated.rs::new",
+        Targets(&["pivot-formula"]),
+    ),
     (
         "eoc-table/src/pivot/grouping.rs::date_pattern",
         Targets(&["labels"]),
@@ -423,6 +428,101 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-ffi/src/worker.rs::eoc_worker_execute",
         Exempt("passes the text to the worker, whose own test covers it"),
     ),
+    ("eoc-ffi/src/quota.rs::eoc_engine_quotas_set", FFI),
+    ("eoc-ffi/src/find.rs::eoc_document_find_async", FFI),
+    ("eoc-ffi/src/find.rs::eoc_document_replace_async", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_action", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_move_caret", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_copy_text", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_paste_text", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_begin_composition", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_update_composition", FFI),
+    ("eoc-ffi/src/input.rs::eoc_view_commit_composition", FFI),
+    ("eoc-ffi/src/worker/input.rs::eoc_worker_view_action", FFI),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_move_caret",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_copy_text",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_paste_text",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_begin_composition",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_update_composition",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/input.rs::eoc_worker_view_commit_composition",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/input.rs::eoc_worker_find_async", FFI),
+    ("eoc-ffi/src/worker/input.rs::eoc_worker_replace_async", FFI),
+    ("eoc-ffi/src/worker/clip.rs::eoc_worker_view_copy", FFI),
+    ("eoc-ffi/src/worker/clip.rs::eoc_worker_finish_cut", FFI),
+    ("eoc-ffi/src/worker/clip.rs::eoc_worker_hold_clip", FFI),
+    (
+        "eoc-ffi/src/worker/clip.rs::eoc_worker_view_paste_clip",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker.rs::eoc_worker_open_file", FFI),
+    ("eoc-ffi/src/worker.rs::eoc_worker_recover_branch", FFI),
+    ("eoc-ffi/src/worker.rs::eoc_worker_save_as", FFI),
+    (
+        "eoc-ffi/src/worker/background.rs::eoc_worker_open_file_async",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/background.rs::eoc_worker_open_bytes_async",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/background.rs::eoc_worker_save_as_async",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/background.rs::eoc_worker_encode_async",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_open_bytes", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_edit", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_object", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_text", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_cell", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_add_font", FFI),
+    (
+        "eoc-ffi/src/worker/content.rs::eoc_worker_set_chart_word",
+        FFI,
+    ),
+    (
+        "eoc-ffi/src/worker/content.rs::eoc_worker_recalculate_async",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_encode", FFI),
+    ("eoc-ffi/src/worker/content.rs::eoc_worker_mark_saved", FFI),
+    (
+        "eoc-ffi/src/worker/view.rs::eoc_worker_view_set_viewport",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/view.rs::eoc_worker_view_select", FFI),
+    (
+        "eoc-ffi/src/worker/view.rs::eoc_worker_view_select_text",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/view.rs::eoc_worker_view_type_text", FFI),
+    (
+        "eoc-ffi/src/worker/view.rs::eoc_worker_view_delete_text",
+        FFI,
+    ),
+    ("eoc-ffi/src/worker/view.rs::eoc_worker_view_paint", FFI),
+    ("eoc-ffi/src/worker/view.rs::eoc_worker_view_marks", FFI),
     (
         "eoc-io/src/recovery.rs::restore_recovery",
         Targets(&["recovery"]),
@@ -549,6 +649,22 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ),
     (
         "eoc-worker/src/instance/custody.rs::open_untitled",
+        Exempt(HANDED),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::open_untitled_protected",
+        Exempt(HANDED),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::open_loose",
+        Exempt(HANDED),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::packed",
+        Exempt("keeps the bytes of a document without reading them"),
+    ),
+    (
+        "eoc-worker/src/instance/custody.rs::attach_font",
         Exempt(HANDED),
     ),
     ("eoc-worker/src/instance/custody.rs::pin", Exempt(PLACE)),

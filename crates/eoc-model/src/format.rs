@@ -5,6 +5,7 @@ mod entry;
 mod fraction;
 mod locale;
 mod number;
+mod page;
 mod parse;
 
 use crate::CalculatedValue;
@@ -14,6 +15,7 @@ pub use decimal::round_number;
 pub use decimal::{general, number_text, parse_number, plain_text};
 pub use entry::{Culture, text_number};
 pub use locale::Locale;
+pub use page::CodePage;
 pub use parse::Token;
 use parse::{Condition, Pattern, Section, SystemFormat};
 

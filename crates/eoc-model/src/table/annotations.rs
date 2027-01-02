@@ -1,7 +1,11 @@
+mod color;
 mod drawn;
 mod settings;
+mod spark;
+pub use color::*;
 pub use drawn::*;
 pub use settings::*;
+pub use spark::*;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -31,13 +35,15 @@ pub struct SheetRule {
     pub settings: RuleSettings,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Sparkline {
     pub origin: Option<AnnotationOrigin>,
     pub anchor: CellAddress,
     pub source: CellRange,
     /// Absolute row and column flags of the first and last source cells, in that order.
     pub absolute: [bool; 4],
+    /// Shared by the sparklines of one group. None is the look of a new one.
+    pub look: Option<Arc<SparkLook>>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

@@ -2,8 +2,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use eoc_model::{
-    CalculatedValue, PivotCache, PivotField, PivotForm, PivotGroup, PivotItem, PivotPeriod,
-    PivotSort,
+    CalculatedValue, PivotCache, PivotField, PivotForm, PivotFunction, PivotGroup, PivotItem,
+    PivotPeriod, PivotSort,
 };
 
 use super::grouping::Grouping;
@@ -15,6 +15,8 @@ pub(super) struct Field<'a> {
     include: Option<HashSet<&'a PivotItem>>,
     closed: HashSet<&'a PivotItem>,
     subtotal: bool,
+    /// Chosen functions in the order shown.
+    totals: Vec<PivotFunction>,
     group: Group<'a>,
     rank: Rank<'a>,
 }
@@ -26,6 +28,8 @@ struct Rank<'a> {
     order: HashMap<&'a PivotItem, usize>,
     /// Places of group labels, whose texts do not sort.
     places: HashMap<PivotItem, usize>,
+    /// Items sort by the label that they show.
+    captions: HashMap<&'a PivotItem, PivotItem>,
 }
 
 impl<'a> Rank<'a> {
@@ -35,13 +39,21 @@ impl<'a> Rank<'a> {
             weighed: field.by.is_some() && field.sort != PivotSort::Manual,
             order: field.order.iter().zip(0..).collect(),
             places: labels.iter().cloned().zip(0..).collect(),
+            captions: field
+                .captions
+                .iter()
+                .filter_map(|(item, caption)| Some((item, text(caption.clone()).ok()?)))
+                .collect(),
         }
     }
 
     fn natural(&self, a: &PivotItem, b: &PivotItem) -> Ordering {
         match (self.places.get(a), self.places.get(b)) {
             (Some(a), Some(b)) => a.cmp(b),
-            _ => a.cmp(b),
+            _ => {
+                let shown = |item| self.captions.get(item).unwrap_or(item);
+                shown(a).cmp(shown(b))
+            }
         }
     }
 
@@ -166,6 +178,10 @@ impl<'a> Field<'a> {
             include: field.include.as_ref().map(|items| items.iter().collect()),
             closed: field.closed.iter().collect(),
             subtotal: field.subtotal,
+            totals: PivotFunction::SUBTOTALS
+                .into_iter()
+                .filter(|own| field.totals.contains(own))
+                .collect(),
             group,
             rank: Rank::new(field, &labels),
         })
@@ -240,6 +256,14 @@ pub(super) struct Axis<'a> {
     /// Every total is calculated, also those the report does not show.
     every: bool,
     ids: HashMap<Vec<PivotItem>, usize>,
+    /// The first total of each item whose field has chosen functions. The others follow it.
+    chosen: HashMap<Vec<PivotItem>, usize>,
+    /// The same for the innermost field, over all items outside it.
+    across: HashMap<PivotItem, usize>,
+    /// An item outside the innermost field is closed. Excel leaves out the totals above then.
+    shut: bool,
+    /// The chosen function of each total.
+    functions: Vec<Option<PivotFunction>>,
     path: Vec<PivotItem>,
     pub selected: Vec<usize>,
     /// Items that a filter of values leaves out.
@@ -255,9 +279,11 @@ impl<'a> Axis<'a> {
         every: bool,
     ) -> Result<Self> {
         let mut ids = HashMap::new();
+        let mut functions = Vec::new();
         let all = grand || fields.is_empty();
         if all || every {
             ids.insert(Vec::new(), 0);
+            functions.push(None);
         }
         Ok(Self {
             fields: fields
@@ -267,6 +293,10 @@ impl<'a> Axis<'a> {
             all,
             every,
             ids,
+            chosen: HashMap::new(),
+            across: HashMap::new(),
+            shut: false,
+            functions,
             path: Vec::with_capacity(fields.len()),
             selected: Vec::with_capacity(fields.len() + 1),
             hidden: HashSet::new(),
@@ -314,12 +344,27 @@ impl<'a> Axis<'a> {
             let key = field.key(&record[field.index])?;
             let leaf = self.path.len() + 1 == self.fields.len() || field.closed.contains(&key);
             self.path.push(key);
-            if field.subtotal || leaf || self.every {
+            if field.subtotal && !field.totals.is_empty() && !leaf {
+                let first = if let Some(&first) = self.chosen.get(self.path.as_slice()) {
+                    first
+                } else {
+                    let count = field.totals.len();
+                    charge(budget, 128 + 16 * count + size_of_val(self.path.as_slice()))?;
+                    let first = self.functions.len();
+                    self.functions
+                        .extend(field.totals.iter().copied().map(Some));
+                    self.chosen.insert(self.path.clone(), first);
+                    first
+                };
+                self.selected.extend(first..first + field.totals.len());
+            }
+            if field.subtotal && field.totals.is_empty() || leaf || self.every {
                 let id = if let Some(&id) = self.ids.get(self.path.as_slice()) {
                     id
                 } else {
                     charge(budget, 128 + size_of_val(self.path.as_slice()))?;
-                    let id = self.ids.len();
+                    let id = self.functions.len();
+                    self.functions.push(None);
                     self.ids.insert(self.path.clone(), id);
                     id
                 };
@@ -329,11 +374,47 @@ impl<'a> Axis<'a> {
                 break;
             }
         }
+        self.shut |= self.path.len() < self.fields.len();
+        if let [_, .., last] = self.fields.as_slice()
+            && !last.totals.is_empty()
+            && !self.shut
+        {
+            let key = last.key(&record[last.index])?;
+            let first = if let Some(&first) = self.across.get(&key) {
+                first
+            } else {
+                charge(budget, 128 + 16 * last.totals.len())?;
+                let first = self.functions.len();
+                self.functions.extend(last.totals.iter().copied().map(Some));
+                self.across.insert(key, first);
+                first
+            };
+            self.selected.extend(first..first + last.totals.len());
+        }
         Ok(())
     }
 
     pub fn len(&self) -> usize {
-        self.ids.len()
+        self.functions.len()
+    }
+
+    pub fn functions(&self) -> &[Option<PivotFunction>] {
+        &self.functions
+    }
+
+    /// The total that a line with a chosen function shows.
+    pub fn total(&self, item: &AxisItem) -> Option<usize> {
+        let function = item.function?;
+        let (first, totals) = if item.kind == ItemKind::Across {
+            (
+                self.across.get(item.path.first()?)?,
+                &self.fields.last()?.totals,
+            )
+        } else {
+            let level = item.path.len().checked_sub(1)?;
+            (self.chosen.get(&item.path)?, &self.fields[level].totals)
+        };
+        Some(first + totals.iter().position(|own| *own == function)?)
     }
 
     /// The innermost lines, and those of closed items.
@@ -389,7 +470,12 @@ impl<'a> Axis<'a> {
                 } else {
                     ItemKind::Subtotal
                 };
-                AxisItem { kind, path }
+                AxisItem {
+                    kind,
+                    path,
+                    value: None,
+                    function: None,
+                }
             })
             .collect();
         (items, index)
@@ -399,41 +485,74 @@ impl<'a> Axis<'a> {
     pub fn lines(&self, fields: &[PivotField], rows: bool) -> (Vec<AxisItem>, Vec<Option<usize>>) {
         let depth = self.fields.len();
         let headed = |level: usize| rows && fields[level].form != PivotForm::Tabular;
-        let on_top = |level: usize| headed(level) && fields[level].subtotal_top;
+        let on_top = |level: usize| {
+            headed(level) && fields[level].subtotal_top && self.fields[level].totals.len() < 2
+        };
         let ranks: Vec<_> = self.fields.iter().map(|f| &f.rank).collect();
         let mut leaves: Vec<_> = self.ids.keys().filter(|path| self.leaf(path)).collect();
         leaves.sort_unstable_by(|a, b| Rank::paths(&ranks, &self.weights, a, b));
-        let mut index = vec![None; self.ids.len()];
+        let mut index = vec![None; self.functions.len()];
         let mut items = Vec::new();
-        let mut push = |kind: ItemKind, path: &[PivotItem]| {
-            // A heading without a subtotal stays empty.
-            let empty = kind == ItemKind::Heading && !fields[path.len() - 1].subtotal;
-            if let Some(&id) = self.ids.get(path).filter(|_| !empty) {
-                index[id] = Some(items.len());
-            }
-            items.push(AxisItem {
+        let mut push = |kind: ItemKind, path: &[PivotItem], function: Option<PivotFunction>| {
+            let item = AxisItem {
                 kind,
                 path: path.to_vec(),
-            });
+                value: None,
+                function,
+            };
+            // A heading without a subtotal stays empty.
+            let level = path.len().saturating_sub(1);
+            let empty = kind == ItemKind::Heading && !(fields[level].subtotal && on_top(level));
+            let id = match function {
+                Some(_) => self.total(&item),
+                None => self.ids.get(path).copied(),
+            };
+            if let Some(id) = id.filter(|_| !empty) {
+                index[id] = Some(items.len());
+            }
+            items.push(item);
         };
         let mut open: &[PivotItem] = &[];
         for leaf in leaves.into_iter().map(Some).chain([None]) {
             let next = leaf.map_or(&[][..], |leaf| &leaf[..leaf.len().saturating_sub(1)]);
             let shared = open.iter().zip(next).take_while(|(a, b)| a == b).count();
             for level in (shared..open.len()).rev() {
-                if fields[level].subtotal && !on_top(level) {
-                    push(ItemKind::Subtotal, &open[..=level]);
+                let totals = &self.fields[level].totals;
+                if !fields[level].subtotal || on_top(level) {
+                    continue;
+                }
+                if totals.is_empty() {
+                    push(ItemKind::Subtotal, &open[..=level], None);
+                }
+                for &function in totals {
+                    push(ItemKind::Subtotal, &open[..=level], Some(function));
                 }
             }
             let Some(leaf) = leaf else { break };
             for level in (shared..next.len()).filter(|&level| headed(level)) {
-                push(ItemKind::Heading, &leaf[..=level]);
+                let function = match self.fields[level].totals.as_slice() {
+                    [only] if fields[level].subtotal && on_top(level) => Some(*only),
+                    _ => None,
+                };
+                push(ItemKind::Heading, &leaf[..=level], function);
             }
-            push(ItemKind::Detail, leaf);
+            push(ItemKind::Detail, leaf, None);
             open = next;
         }
+        if let Some(last) = self.fields.last().filter(|_| !self.shut) {
+            let mut keys: Vec<_> = self.across.keys().collect();
+            let one = std::slice::from_ref::<PivotItem>;
+            keys.sort_unstable_by(|a, b| {
+                Rank::paths(&[&last.rank], &HashMap::new(), one(a), one(b))
+            });
+            for key in keys {
+                for &function in &last.totals {
+                    push(ItemKind::Across, std::slice::from_ref(key), Some(function));
+                }
+            }
+        }
         if self.all && depth > 0 {
-            push(ItemKind::GrandTotal, &[]);
+            push(ItemKind::GrandTotal, &[], None);
         }
         (items, index)
     }

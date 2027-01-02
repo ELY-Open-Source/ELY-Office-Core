@@ -10,6 +10,7 @@ use crate::{Conformance, Error, Parts, Result, chart};
 mod charts;
 pub(crate) use charts::{rebind, sources, verify_chart};
 mod tables;
+pub(super) use tables::extent;
 #[cfg(test)]
 mod tests;
 
@@ -83,7 +84,7 @@ pub(super) fn read(
     let mut read = || -> Result<(SlideRect, Object)> {
         let source = data(shape, book.class)?;
         let (off, ext) = dimensions(shape, book.class)?;
-        let rect = SlideRect {
+        let mut rect = SlideRect {
             left_emu: number(off, "x")?,
             top_emu: number(off, "y")?,
             width_emu: number(ext, "cx")?,
@@ -91,7 +92,12 @@ pub(super) fn read(
         };
         check(rect)?;
         let object = if source.has_tag_name((book.class.drawing(), "tbl")) {
-            Object::Table(tables::read(source, book.class.drawing(), remaining)?)
+            let table = tables::read(source, book.class.drawing(), remaining)?;
+            if let Some([width, height]) = tables::extent(&table) {
+                (rect.width_emu, rect.height_emu) = (width, height);
+                check(rect)?;
+            }
+            Object::Table(table)
         } else {
             Object::Chart(charts::read(
                 book, path, source, model, remaining, &mut place,
@@ -204,8 +210,10 @@ fn update(
         (Object::Table(a), Object::Table(b))
             if source.has_tag_name((book.class.drawing(), "tbl")) =>
         {
-            if a != b {
-                tables::update(source, book.class.drawing(), a, b, rect, &mut edits)?;
+            let size = |rect: SlideRect| (rect.width_emu, rect.height_emu);
+            let old = before.slide_frame(old)?.ok_or(Error::Unrepresentable)?;
+            if a != b || size(old) != size(rect) {
+                tables::update(source, book.class, a, b, rect, &mut edits)?;
             }
         }
         (Object::Chart(a), Object::Chart(b))
@@ -270,7 +278,7 @@ pub(super) fn create(
     let p = class.presentation();
     let a = class.drawing();
     let (uri, body) = match model.object(id)? {
-        Object::Table(table) => (table_uri(class), tables::create(table, rect, a)?),
+        Object::Table(table) => (table_uri(class), tables::create(table, rect, class)?),
         Object::Chart(chart) => {
             let id = charts::create(book, path, model, chart, out)?;
             let c = chart::namespace(class);

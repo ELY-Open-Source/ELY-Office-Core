@@ -281,7 +281,7 @@ fn equation_inherits_font_metrics_and_resource_changes_invalidate_both_views()
         ..base
     };
     explicit.style.weight = 700;
-    let direct = math::layout(&equation(), &mut fonts, &explicit)?;
+    let direct = math::display(&equation(), &mut fonts, &explicit)?;
     assert_eq!(direct.bounds(PATH), inherited.bounds(PATH));
     assert!(inherited.height_emu() > unstyled.height_emu() * 3 / 2);
     assert_eq!(

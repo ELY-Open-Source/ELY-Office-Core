@@ -13,6 +13,19 @@ use crate::ListLabel;
 /// Word keeps this distance beside the text even where no edge is drawn.
 const BESIDE: i64 = 3 * EMU_PER_PT / 2;
 
+/// Word draws boxes on whole dots of 1/600 inch.
+pub(super) const DOT: i64 = EMU_PER_PT * 12 / 100;
+
+/// A distance or thickness in whole dots, as Word cuts it off.
+pub(super) fn cut(length: i64) -> i64 {
+    length / DOT * DOT
+}
+
+/// The place of the nearest dot.
+pub(super) fn nearest(place: i64) -> i64 {
+    (place + DOT / 2).div_euclid(DOT) * DOT
+}
+
 /// What stands around the lines of one paragraph.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Decoration {
@@ -36,7 +49,7 @@ pub(super) struct OpenBox {
     ends: (i64, i64),
 }
 
-fn shown(line: Option<ParagraphBorder>) -> Option<ParagraphBorder> {
+pub(super) fn shown(line: Option<ParagraphBorder>) -> Option<ParagraphBorder> {
     line.filter(|line| line.style != RuleStyle::None)
 }
 
@@ -44,21 +57,46 @@ fn points(eighths: i64) -> i64 {
     eighths * EMU_PER_PT / 8
 }
 
-/// One line of a border: its distance from the upper or left end, its width and the share of the color.
-struct Stroke {
-    offset: i64,
-    width: i64,
-    light: u32,
+/// One line of a border: its distance from the upper or left end, its width and its shade.
+#[derive(Clone, Copy)]
+pub(super) struct Stroke {
+    pub(super) offset: i64,
+    pub(super) width: i64,
+    /// A step of brightness for the lines of embossed borders.
+    pub(super) shade: Option<f64>,
 }
 
-const FULL: u32 = 255;
-
+/// The color of a line in an embossed border. Word moves the brightness, which it counts to 240, by fixed
+/// steps, from a darker start for light colors. Measured for four colors and the automatic one.
+fn shaded(color: Option<[u8; 3]>, step: f64) -> [u8; 3] {
+    let Some(color) = color else {
+        return match step {
+            40. => [192; 3],
+            -30. => [96; 3],
+            _ => [0; 3],
+        };
+    };
+    let [max, min] = [color.iter().max(), color.iter().min()].map(|v| f64::from(*v.unwrap_or(&0)));
+    let sum = max + min;
+    let light = sum * 240. / 510.;
+    let start = if light > 100. { light - 40. } else { light };
+    let target = (start + step).clamp(0., 240.) / 240.;
+    let pure = (max - min) / sum.min(510. - sum).max(1.);
+    let spread = (1. - (2. * target - 1.).abs()) * pure;
+    color.map(|part| {
+        let place = (f64::from(part) - min) / (max - min).max(1.) - 0.5;
+        let part = if max > min { spread * place } else { 0. };
+        ((target + part) * 255.).round().clamp(0., 255.) as u8
+    })
+}
 /// The lines of a border from above or from the left, and the room for all of them.
 /// Measured in Word for widths from 1/4 to 6 points. All four sides have the same order.
-fn strokes(line: ParagraphBorder) -> (Vec<Stroke>, i64) {
+/// The room in the text is exact, and what is drawn is cut off to whole dots.
+pub(super) fn strokes(line: ParagraphBorder, fit: fn(i64) -> i64) -> (Vec<Stroke>, i64) {
     use RuleStyle as S;
     let width = points(line.width_eighth_pt.into());
-    let (thin, wide, half) = (points(6), points(12), width / 2);
+    let (thin, wide, half) = (fit(points(6)), fit(points(12)), fit(width / 2));
+    let width = fit(width);
     // Lines and the gaps between them in turn.
     let parts: Vec<i64> = match line.style {
         S::Double => vec![width; 3],
@@ -78,22 +116,22 @@ fn strokes(line: ParagraphBorder) -> (Vec<Stroke>, i64) {
             } else {
                 wide
             };
-            let mut lights = [FULL, 107, 85];
+            let mut lights = [40., -30., -40.];
             if line.style == S::Engrave {
                 lights.reverse();
             }
             let places = [(0, edge), (edge, width), (edge + width, edge)];
             let strokes = places.into_iter().zip(lights);
-            let strokes = strokes.map(|((offset, width), light)| Stroke {
+            let strokes = strokes.map(|((offset, width), step)| Stroke {
                 offset,
                 width,
-                light,
+                shade: Some(step),
             });
             return (strokes.collect(), width + 2 * edge);
         }
         // These have one size for every width.
-        S::Wave | S::DashDotStroked => vec![points(24)],
-        S::DoubleWave => vec![points(21), 0, points(21)],
+        S::Wave | S::DashDotStroked => vec![fit(points(24))],
+        S::DoubleWave => vec![fit(points(21)), 0, fit(points(21))],
         _ => vec![width],
     };
     let mut found = Vec::new();
@@ -103,12 +141,69 @@ fn strokes(line: ParagraphBorder) -> (Vec<Stroke>, i64) {
             found.push(Stroke {
                 offset,
                 width,
-                light: FULL,
+                shade: None,
             });
         }
         offset += width;
     }
     (found, offset)
+}
+
+/// What one line of a border paints from `(x, y)` to the right or down.
+pub(super) fn marks(
+    line: ParagraphBorder,
+    Stroke {
+        offset,
+        width,
+        shade,
+    }: Stroke,
+    horizontal: bool,
+    (x, y): (i64, i64),
+    length: i64,
+) -> Vec<(Range<i64>, Range<i64>, [u8; 3])> {
+    let color = match shade {
+        Some(step) => shaded(line.color, step),
+        None => line.color.unwrap_or([0; 3]),
+    };
+    let mark = |along: Range<i64>, across: Range<i64>| {
+        if horizontal {
+            let y = y + across.start..y + across.end;
+            (x + along.start..x + along.end, y, color)
+        } else {
+            let x = x + across.start..x + across.end;
+            (x, y + along.start..y + along.end, color)
+        }
+    };
+    if matches!(line.style, RuleStyle::Wave | RuleStyle::DoubleWave) {
+        // Word draws it a dot wide. Steps of two dots show the same slopes.
+        let step = 2 * DOT;
+        let steps = width / step - 1;
+        let wave = (0..length / step).map(|index| {
+            let phase = index % (2 * steps);
+            let across = offset + phase.min(2 * steps - phase) * step;
+            mark(index * step..(index + 1) * step, across..across + step)
+        });
+        return wave.collect();
+    }
+    // A line without a width takes no room, but Word shows a hairline.
+    let across = offset..offset + width.max(DOT);
+    let pattern = dashes(line.style);
+    if pattern.is_empty() || width == 0 {
+        return vec![mark(0..length, across)];
+    }
+    let mut found = Vec::new();
+    let mut at = 0;
+    for (index, count) in pattern.iter().cycle().enumerate() {
+        if at >= length {
+            break;
+        }
+        let end = (at + count * width).min(length);
+        if index % 2 == 0 {
+            found.push(mark(at..end, across.clone()));
+        }
+        at = end;
+    }
+    found
 }
 
 /// Drawn and empty lengths in turn, in widths of the line. None for a line without gaps.
@@ -123,6 +218,10 @@ fn dashes(style: RuleStyle) -> &'static [i64] {
     }
 }
 
+fn exact(length: i64) -> i64 {
+    length
+}
+
 fn space(line: ParagraphBorder) -> i64 {
     i64::from(line.space_pt) * EMU_PER_PT
 }
@@ -131,8 +230,8 @@ fn space(line: ParagraphBorder) -> i64 {
 fn room(line: Option<ParagraphBorder>) -> i64 {
     shown(line).map_or(0, |line| {
         // A shadow lies below the box, and Word keeps as much room above.
-        let shadow = if line.shadow { strokes(line).1 } else { 0 };
-        space(line) + strokes(line).1 + shadow
+        let width = strokes(line, exact).1;
+        space(line) + width + if line.shadow { width } else { 0 }
     })
 }
 
@@ -267,27 +366,28 @@ impl Decoration {
     /// How far the left and right edges reach from the text.
     pub(super) fn reach(&self) -> [i64; 2] {
         [self.borders.left, self.borders.right]
-            .map(|line| shown(line).map_or(0, |edge| beside(Some(edge)) + strokes(edge).1))
+            .map(|line| shown(line).map_or(0, |edge| beside(Some(edge)) + strokes(edge, exact).1))
     }
 
     fn text(&self, column: &Range<i64>) -> Range<i64> {
         column.start + self.left..column.end - self.right
     }
 
-    /// The inner sides of the left and right edge.
+    /// The inner sides of the left and right edge. Word rounds the ends of the text and goes on from there.
     fn sides(&self, column: &Range<i64>) -> Range<i64> {
         let text = self.text(column);
-        text.start - beside(self.borders.left)..text.end + beside(self.borders.right)
+        let [left, right] = [self.borders.left, self.borders.right].map(|line| cut(beside(line)));
+        nearest(text.start) - left..nearest(text.end) + right
     }
 
     /// The ground of a line. Beside an object it ends close to the text.
     fn ground(&self, column: &Range<i64>, band: &Range<i64>) -> Range<i64> {
         let (text, mut sides) = (self.text(column), self.sides(column));
         if band.start > text.start {
-            sides.start = band.start - BESIDE;
+            sides.start = nearest(band.start) - cut(BESIDE);
         }
         if band.end < text.end {
-            sides.end = band.end + BESIDE;
+            sides.end = nearest(band.end) + cut(BESIDE);
         }
         sides
     }
@@ -333,47 +433,9 @@ impl Pager<'_> {
         (x, y): (i64, i64),
         length: i64,
     ) -> Result<()> {
-        let ink = line.color.unwrap_or([0; 3]);
-        for stroke in strokes(line).0 {
-            let color = ink.map(|part| (u32::from(part) * stroke.light / FULL) as u8);
-            let mut mark = |along: Range<i64>, across: Range<i64>| {
-                if horizontal {
-                    let y = y + across.start..y + across.end;
-                    self.piece(x + along.start..x + along.end, y, color)
-                } else {
-                    let x = x + across.start..x + across.end;
-                    self.piece(x, y + along.start..y + along.end, color)
-                }
-            };
-            let (offset, width) = (stroke.offset, stroke.width);
-            if matches!(line.style, RuleStyle::Wave | RuleStyle::DoubleWave) {
-                // Word draws it a dot wide. Steps of a quarter point show the same slopes.
-                let step = points(2);
-                let steps = width / step - 1;
-                for index in 0..length / step {
-                    let phase = index % (2 * steps);
-                    let across = offset + phase.min(2 * steps - phase) * step;
-                    mark(index * step..(index + 1) * step, across..across + step)?;
-                }
-                continue;
-            }
-            // A line without a width takes no room, but Word shows a hairline.
-            let across = offset..offset + width.max(points(1));
-            let pattern = dashes(line.style);
-            if pattern.is_empty() || width == 0 {
-                mark(0..length, across)?;
-                continue;
-            }
-            let mut at = 0;
-            for (index, count) in pattern.iter().cycle().enumerate() {
-                if at >= length {
-                    break;
-                }
-                let end = (at + count * width).min(length);
-                if index % 2 == 0 {
-                    mark(at..end, across.clone())?;
-                }
-                at = end;
+        for stroke in strokes(line, cut).0 {
+            for (x, y, color) in marks(line, stroke, horizontal, (x, y), length) {
+                self.piece(x, y, color)?;
             }
         }
         Ok(())
@@ -381,7 +443,7 @@ impl Pager<'_> {
 
     fn fill(&mut self, look: &Decoration, x: Range<i64>, y: Range<i64>) -> Result<()> {
         match look.fill {
-            Some(color) => self.piece(x, y, color),
+            Some(color) => self.piece(x, nearest(y.start)..nearest(y.end), color),
             None => Ok(()),
         }
     }
@@ -415,8 +477,8 @@ impl Pager<'_> {
                 look.borders.top
             });
             let raised = if look.joined[0] { 0 } else { raised };
-            from = top + raised - edge.map_or(0, space);
-            upper = from - edge.map_or(0, |line| strokes(line).1);
+            from = nearest(top + raised - edge.map_or(0, space));
+            upper = from - edge.map_or(0, |line| strokes(line, cut).1);
             if look.filled[0] && edge.is_none() {
                 from = top - gap;
             }
@@ -479,6 +541,7 @@ impl Pager<'_> {
         ];
         for (line, from, x) in lines {
             if let (Some(line), Some(from)) = (shown(line), from) {
+                let (from, bottom) = (nearest(from), nearest(bottom));
                 self.stroke(line, false, (x, from), bottom - from)?;
             }
         }
@@ -493,13 +556,13 @@ impl Pager<'_> {
         let Some(line) = shown(open.look.borders.bottom).filter(|_| ends) else {
             return self.sides(&open, self.y);
         };
-        let y = self.y + space(line);
-        let bottom = y + strokes(line).1;
+        let y = nearest(self.y + space(line));
+        let bottom = y + strokes(line, cut).1;
         self.level(line, &open, y)?;
         self.sides(&open, bottom)?;
         let [_, right] = open.widths();
         if line.shadow {
-            let depth = strokes(line).1;
+            let depth = strokes(line, cut).1;
             let edge = open.ends.1 + right;
             self.piece(open.ends.0..edge + depth, bottom..bottom + depth, [0; 3])?;
             if let Some(from) = open.from[1] {
@@ -513,16 +576,43 @@ impl Pager<'_> {
 }
 
 impl OpenBox {
-    /// Thickness of the left and right edge where they are drawn.
+    /// Thickness of the left and right edge where they are drawn, in whole dots.
     fn widths(&self) -> [i64; 2] {
         let width = |line, from: Option<i64>| {
             shown(line)
                 .filter(|_| from.is_some())
-                .map_or(0, |line| strokes(line).1)
+                .map_or(0, |line| strokes(line, cut).1)
         };
         [
             width(self.look.borders.left, self.from[0]),
             width(self.look.borders.right, self.from[1]),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Word 16.0.20625: the light, the middle and the dark line.
+    #[test]
+    fn embossed_lines_have_the_shades_of_word() {
+        for (color, expected) in [
+            (Some([255, 0, 0]), [[255, 0, 0], [107, 0, 0], [85, 0, 0]]),
+            (Some([192; 3]), [[192; 3], [117; 3], [107; 3]]),
+            (Some([64; 3]), [[106; 3], [32; 3], [21; 3]]),
+            (
+                Some([0, 51, 170]),
+                [[0, 77, 255], [0, 32, 107], [0, 26, 85]],
+            ),
+            (None, [[192; 3], [96; 3], [0; 3]]),
+        ] {
+            for (step, expected) in [40., -30., -40.].into_iter().zip(expected) {
+                let found = shaded(color, step);
+                // Word rounds in its own way, which moves a part by one.
+                let near = found.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(near, "{color:?} {step} {found:?} {expected:?}");
+            }
+        }
     }
 }

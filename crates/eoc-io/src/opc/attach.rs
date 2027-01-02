@@ -74,11 +74,7 @@ pub(crate) fn relationship_xml(
         r#"<Relationship xmlns="{}" Id="{}" Type="{}/{kind}" Target="/{}"/>"#,
         relationship::NS,
         escape(id)?,
-        if kind == "commentsExtended" {
-            relationship::COMMENT_EX_REL
-        } else {
-            class.rel()
-        },
+        relationship::base(class, kind),
         escape(path)?
     ))
 }
@@ -132,18 +128,37 @@ pub(crate) fn attach_word_hyperlinks(
     out: &mut Parts,
     targets: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>> {
+    if !targets.is_empty() && book.input.app() != DocumentApp::Doc {
+        return Err(Error::Unrepresentable);
+    }
+    attach_hyperlinks(book, out, book.main, targets)
+}
+
+/// The part of the sheet may exist in `out` only.
+pub(crate) fn attach_sheet_hyperlinks(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    sheet: &str,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    attach_hyperlinks(book, out, sheet, targets)
+}
+
+fn attach_hyperlinks(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    from: &str,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
     let mut result = BTreeMap::new();
     if targets.is_empty() {
         return Ok(result);
     }
-    if book.input.app() != DocumentApp::Doc {
-        return Err(Error::Unrepresentable);
-    }
-    let rels = relationship::path(book.main);
+    let rels = relationship::path(from);
     let types = parse(out.text(TYPES)?)?;
     let reserved = reserved_parts(book, out, types.root_element());
-    let ids = reserved_ids(out, book.main, book.class.rel(), &rels, &reserved)?;
-    if let Some(links) = book.links.get(book.main) {
+    let ids = reserved_ids(out, from, book.class.rel(), &rels, &reserved)?;
+    if let Some(links) = book.links.get(from) {
         for (id, link) in links {
             if link.external
                 && link.matches(book.class, "hyperlink")
@@ -217,10 +232,15 @@ pub(crate) fn attach_part(
     } else if book.input.app() == crate::DocumentApp::Table {
         match kind {
             "table" => "xl/tables",
+            "ctrlProp" => "xl/ctrlProps",
             "theme" => "xl/theme",
             "drawing" => "xl/drawings",
+            "slicer" => "xl/slicers",
+            "slicerCache" => "xl/slicerCaches",
             "pivotTable" => "xl/pivotTables",
             "pivotCacheDefinition" | "pivotCacheRecords" => "xl/pivotCache",
+            "threadedComment" => "xl/threadedComments",
+            "person" => "xl/persons",
             _ => "xl",
         }
     } else if book.input.app() == crate::DocumentApp::Show {

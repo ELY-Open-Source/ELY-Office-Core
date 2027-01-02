@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::{ChartFill, ChartLine, ChartShape, ChartText, DataLabels};
-use crate::ModelError;
+use super::{Axis, ChartFill, ChartLine, ChartShape, ChartText, DataLabels};
+use crate::{CellRange, ModelError};
 
 /// A finite number compared by its bits.
 #[derive(Clone, Copy, Debug)]
@@ -224,12 +224,153 @@ pub struct SeriesLook {
     pub marker: ChartMarker,
     pub smooth: bool,
     pub explosion: Option<u32>,
+    /// The body of a bar in a chart with a `view`.
+    pub solid: Option<BarShape>,
     /// Negative bars are filled with white unless a point says otherwise.
     pub invert_negative: bool,
     pub labels: LabelLook,
     pub points: BTreeMap<u32, PointLook>,
     pub trend_name: Option<String>,
     pub trend_line: Option<ChartLine>,
+    /// At most one for each direction.
+    pub errors: Vec<ErrorBars>,
+}
+
+/// Lines through the points of a series that show how far a value may be off.
+/// ECMA-376 Part 1, 21.2.2.55.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ErrorBars {
+    /// They follow the x values of a scatter series.
+    pub across: bool,
+    pub sides: ErrorSides,
+    pub amount: ErrorAmount,
+    /// A short line closes each end.
+    pub capped: bool,
+    pub line: Option<ChartLine>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ErrorSides {
+    Both,
+    Plus,
+    Minus,
+}
+
+/// One amount for each shown point, or a single one for all of them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ErrorSource {
+    Cells(CellRange),
+    List(Vec<Option<Scalar>>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ErrorAmount {
+    Fixed(Scalar),
+    /// Of each value.
+    Percent(Scalar),
+    /// This many standard deviations of all values.
+    Deviations(Scalar),
+    /// The standard error of all values.
+    Standard,
+    /// Amounts of their own. A side without any is not drawn.
+    Own {
+        plus: Option<ErrorSource>,
+        minus: Option<ErrorSource>,
+    },
+}
+
+impl ErrorBars {
+    /// The amounts above and below the values, where they are given one by one.
+    pub fn sources(&self) -> [Option<&ErrorSource>; 2] {
+        match &self.amount {
+            ErrorAmount::Own { plus, minus } => [plus.as_ref(), minus.as_ref()],
+            _ => [None, None],
+        }
+    }
+
+    pub fn ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        let sources = self.sources().into_iter().flatten();
+        sources.filter_map(|source| match source {
+            ErrorSource::Cells(range) => Some(*range),
+            ErrorSource::List(_) => None,
+        })
+    }
+
+    pub fn ranges_mut(&mut self) -> impl Iterator<Item = &mut CellRange> {
+        let sources = match &mut self.amount {
+            ErrorAmount::Own { plus, minus } => [plus.as_mut(), minus.as_mut()],
+            _ => [None, None],
+        };
+        let sources = sources.into_iter().flatten();
+        sources.filter_map(|source| match source {
+            ErrorSource::Cells(range) => Some(range),
+            ErrorSource::List(_) => None,
+        })
+    }
+
+    fn valid(&self) -> bool {
+        let amount = match &self.amount {
+            ErrorAmount::Fixed(n) | ErrorAmount::Percent(n) | ErrorAmount::Deviations(n) => n.get(),
+            ErrorAmount::Standard | ErrorAmount::Own { .. } => 0.,
+        };
+        if self
+            .ranges()
+            .any(|range| range.row_count > 1 && range.column_count > 1)
+        {
+            return false;
+        }
+        let line = self.line.clone();
+        let shape = ChartShape {
+            line,
+            ..ChartShape::default()
+        };
+        amount >= 0. && shape.valid()
+    }
+}
+
+/// The body of a bar with depth, ECMA-376 Part 1, 21.2.3.47. The last two end at the highest value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BarShape {
+    Box,
+    Cylinder,
+    Cone,
+    Pyramid,
+    ConeToMax,
+    PyramidToMax,
+}
+
+/// ECMA-376 Part 1, 21.2.2.228. Angles are degrees and sizes percent of the width of the chart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct View3d {
+    pub elevation: i8,
+    pub rotation: u16,
+    /// None is chosen by the application.
+    pub height: Option<u16>,
+    pub depth: u16,
+    /// Depth is a slanted shift and the front stays undistorted.
+    pub right_angled: bool,
+    /// Twice the field of view, without right angles.
+    pub perspective: u8,
+    /// Space between rows of bars in percent of their depth.
+    pub gap_depth: Option<u16>,
+    /// Series stand behind each other instead of side by side.
+    pub rows: bool,
+}
+
+impl Default for View3d {
+    /// The values of missing elements.
+    fn default() -> Self {
+        Self {
+            elevation: 0,
+            rotation: 0,
+            height: None,
+            depth: 100,
+            right_angled: false,
+            perspective: 30,
+            gap_depth: None,
+            rows: false,
+        }
+    }
 }
 
 /// The parts of a pivot table whose fields its chart shows as buttons, [MS-ODRAWXML] 2.7.3.4.
@@ -274,6 +415,25 @@ pub struct ChartLook {
     pub title: TitleLook,
     pub legend: LegendLook,
     pub pivot_buttons: Option<PivotButtons>,
+    /// How a chart with depth is seen. None is a flat chart.
+    pub view: Option<View3d>,
+    /// Names the series that stand behind each other.
+    pub rows_axis: Option<Axis>,
+    /// The values below the chart.
+    pub table: Option<DataTable>,
+}
+
+/// ECMA-376 Part 1, 21.2.2.54.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DataTable {
+    /// Lines between the rows, between the columns, and around the table and its headings.
+    pub horizontal: bool,
+    pub vertical: bool,
+    pub outline: bool,
+    /// The samples of the legend stand before the names.
+    pub keys: bool,
+    pub shape: ChartShape,
+    pub text: ChartText,
 }
 
 fn valid_fill(fill: &Option<ChartFill>) -> bool {
@@ -331,6 +491,8 @@ impl SeriesLook {
         self.shape.valid()
             && self.marker.valid()
             && self.labels.valid()
+            && self.errors.iter().all(ErrorBars::valid)
+            && !matches!(&self.errors[..], [a, b, more @ ..] if a.across == b.across || !more.is_empty())
             && self.points.iter().all(|(&index, point)| {
                 u64::from(index) < points
                     && point.shape.valid()
@@ -365,9 +527,27 @@ impl AxisLook {
     }
 }
 
+impl View3d {
+    /// The ranges of ECMA-376 Part 1, 21.2.3.
+    fn valid(&self) -> bool {
+        (-90..=90).contains(&self.elevation)
+            && self.rotation <= 360
+            && self.height.is_none_or(|n| (5..=500).contains(&n))
+            && (20..=2000).contains(&self.depth)
+            && self.perspective <= 240
+            && self.gap_depth.is_none_or(|n| n <= 500)
+    }
+}
+
 impl ChartLook {
     pub(super) fn valid(&self) -> bool {
         self.gap_width.iter().flatten().all(|&n| n <= 500)
+            && self.view.as_ref().is_none_or(View3d::valid)
+            && self.rows_axis.as_ref().is_none_or(|axis| axis.look.valid())
+            && self
+                .table
+                .as_ref()
+                .is_none_or(|table| table.shape.valid() && table.text.valid())
             && self
                 .overlap
                 .iter()

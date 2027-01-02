@@ -125,7 +125,7 @@ fn create(class: Conformance, a: &Section, b: &Section) -> Result<Vec<u8>> {
     let doc = session.document(id)?;
     let original = doc.snapshot()?;
     let first = original.model().order()[0];
-    assert!(section(&original, 0)?.is_none());
+    assert_eq!(section(&original, 0)?, Some(&Section::default()));
     let changed = doc.edit(original.version(), |tx| {
         tx.replace(first, Object::Paragraph("A".into()))?;
         tx.set_paragraph_properties(first, properties(a))?;
@@ -443,8 +443,8 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
                 start: 3,
                 restart_after: None,
                 suffix: ListSuffix::Tab,
-                indent: 720,
-                first_line: -360,
+                indent: Some(720),
+                first_line: Some(-360),
             },
             ListLevel {
                 tab: None,
@@ -455,8 +455,8 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
                 start: 1,
                 restart_after: Some(1),
                 suffix: ListSuffix::Space,
-                indent: 1440,
-                first_line: -360,
+                indent: Some(1440),
+                first_line: Some(-360),
             },
         ]
         .into(),
@@ -543,11 +543,12 @@ fn check_combined(actual: &Snapshot, expected: &Snapshot, prefix: &str, roman: &
     assert_eq!(b.number_start, Some(8));
     assert!(b.header.odd.is_none() && b.footer.odd.is_none());
     assert_eq!(b.header.even, Some(Vec::new()));
-    // The supplied page map separates physical parity from the displayed page number.
-    let (at, even, odd) = match b.start {
-        SectionBreak::Continuous => (2, "j", "k"),
-        SectionBreak::OddPage => (3, "i", "j"),
-        SectionBreak::EvenPage => (4, "h", "i"),
+    // Word 16.0.20625 takes the header for even pages where the printed number is even. The supplied page map
+    // separates that number from the place of the page in the file.
+    let (at, (even_page, even), (odd_page, odd)) = match b.start {
+        SectionBreak::Continuous => (2, (4, "j"), (5, "k")),
+        SectionBreak::OddPage => (3, (5, "j"), (4, "i")),
+        SectionBreak::EvenPage => (4, (4, "h"), (5, "i")),
         _ => panic!(),
     };
     let context = |physical, paragraph| {
@@ -568,11 +569,11 @@ fn check_combined(actual: &Snapshot, expected: &Snapshot, prefix: &str, roman: &
     assert_eq!(initial.displayed, roman);
     assert_eq!(initial.header, format!("{prefix}{roman}/V"));
     assert_eq!(initial.footer, roman);
-    let blank = context(4, ids[4]);
+    let blank = context(even_page, ids[4]);
     assert_eq!(blank.displayed, even);
     assert!(blank.header.is_empty());
     assert_eq!(blank.footer, "D");
-    let linked = context(5, ids[5]);
+    let linked = context(odd_page, ids[5]);
     assert_eq!(linked.displayed, odd);
     assert_eq!(linked.header, format!("{prefix}{odd}/e"));
     assert_eq!(linked.footer, odd);

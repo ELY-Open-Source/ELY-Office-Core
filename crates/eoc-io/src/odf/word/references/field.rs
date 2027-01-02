@@ -13,7 +13,7 @@ const NUMBERS: [(NumberFormat, &str, &str); 5] = [
 ];
 
 // Repeated letters (AA, BB) use false in ODF 1.2 §19.501 and 1.3 §19.505, true in 1.4 §19.505.
-fn synchronized(version: &str) -> bool {
+pub(in crate::odf::word) fn synchronized(version: &str) -> bool {
     version == "1.4"
 }
 
@@ -85,6 +85,25 @@ pub(in crate::odf::word) fn encoding_for_version(
         format,
         matches!(format, "a" | "A").then(|| synchronized(version)),
     )))
+}
+
+/// Whether ODT has a field for this one and its displayed text.
+pub(crate) fn holds(field: &BodyField, text: &str, version: &str) -> bool {
+    let known = match field.code() {
+        Some(
+            FieldCode::Page
+            | FieldCode::NumPages
+            | FieldCode::Reference(_)
+            | FieldCode::PageReference(_),
+        ) => true,
+        Some(FieldCode::Sequence { action, .. }) => !matches!(action, SequenceAction::RestartAt(_)),
+        _ => false,
+    };
+    known
+        && !field.locked
+        && !field.dirty
+        && !text.contains(['\t', '\n', '\r'])
+        && encoding_for_version(field, version).is_ok()
 }
 
 pub(super) fn patch(

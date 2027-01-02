@@ -1,0 +1,26 @@
+# Excel 16.0.20625, measured 2027-01-01 with Range.Cut and Range.Insert. A table in B3:D10, with a totals row or a filter that hides row 6
+# kind	cut	before	way	column B, hidden rows with h	column D	range of the table
+table	12:12	6:6		201,202,One,204,205,212,206,207,208,209,210,211,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];412;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;413;414	B3:D11
+table	12:13	4:4		201,202,One,212,213,204,205,206,207,208,209,210,211,214	401;402;Sum;412;413;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;414	B3:D12
+table	12:12	10:10		201,202,One,204,205,206,207,208,209,212,210,211,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];412;=[@One]+[@Two];411;413;414	B3:D11
+table	12:12	11:11		201,202,One,204,205,206,207,208,209,210,212,211,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];412;411;413;414	B3:D10
+table	2:2	6:6		201,One,204,205,202,206,207,208,209,210,211,212,213,214	401;Sum;=[@One]+[@Two];=[@One]+[@Two];402;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413;414	B2:D10
+table	1:2	10:10		One,204,205,206,207,208,209,201,202,210,211,212,213,214	Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];401;402;=[@One]+[@Two];411;412;413;414	B1:D10
+table	5:5	12:12		refused		
+table	9:10	12:12		refused		
+table	5:5	11:11		201,202,One,204,206,207,208,209,210,205,211,212,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413;414	B3:D10
+table	E5:G5	B8	down	201,202,One,204,205,206,207,505,208,209,210,211,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];705;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413	B3:D11
+table	E5:G6	B4	down	201,202,One,505,506,204,205,206,207,208,209,210,211,212	401;402;Sum;705;706;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412	B3:D12
+table	E5:F5	B8	down	refused		
+table	E5:G5	B11	down	201,202,One,204,205,206,207,208,209,210,505,211,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];705;411;412;413	B3:D11
+table	B12:D12	B6	down	201,202,One,204,205,212,206,207,208,209,210,211,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];412;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;413;414	B3:D11
+table	B12:D12	B4	down	201,202,One,212,204,205,206,207,208,209,210,211,213,214	401;402;Sum;412;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;413;414	B3:D11
+table	B6:D6	B13	down	201,202,One,204,205,207,208,209,210,211,212,206,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;=List[@One]+List[@Two];413;414	B3:D9
+table	B6:D6	F3	down	201,202,One,204,205,,207,208,209,210,211,212,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413;414	B3:D10
+table	B6:D7	B11	down	201,202,One,204,205,208,209,210,206,207,211,212,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413;414	B3:D10
+totals	12:12	6:6		201,202,One,204,205,211,206,207,208,209,Total,,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];411;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=SUBTOTAL(109,[Sum]);;412;413	B3:D11
+totals	5:5	8:8		201,202,One,204,206,207,205,208,209,Total,,211,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=SUBTOTAL(109,[Sum]);;411;412;413	B3:D10
+totals	12:12	10:10		201,202,One,204,205,206,207,208,209,211,Total,,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;=SUBTOTAL(109,[Sum]);;412;413	B3:D11
+totals	5:5	10:10		201,202,One,204,206,207,208,209,205,Total,,211,212,213	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=SUBTOTAL(109,[Sum]);;411;412;413	B3:D10
+tfilter	5:5	9:9		201,202,One,204,206h,207,208,205,209,210,211,212,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;412;413;414	B3:D10
+tfilter	12:12	6:6		201,202,One,204,205,212,206h,207,208,209,210,211,213,214	401;402;Sum;=[@One]+[@Two];=[@One]+[@Two];412;=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];=[@One]+[@Two];411;413;414	B3:D11

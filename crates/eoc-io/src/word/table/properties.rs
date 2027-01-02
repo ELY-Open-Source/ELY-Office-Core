@@ -39,6 +39,7 @@ fn honoured(node: Node<'_, '_>, w: &'static str) -> bool {
         | "tblStyleColBandSize"
         | "tblpPr"
         | "tblOverlap"
+        | "bidiVisual"
         | "gridSpan"
         | "vMerge"
         | "hMerge"
@@ -76,6 +77,8 @@ fn honoured(node: Node<'_, '_>, w: &'static str) -> bool {
         "jc" if parent == "trPr" => {
             is(&["left", "center", "right", "start", "end"]) && rows_agree(node, w)
         }
+        // A changed row is listed with the ends of its cells, which Word marks as well.
+        "ins" | "del" if parent == "trPr" => crate::word::review::ends_marked(node, w),
         "tblInd" => geometry::indent_type(node, w),
         "vAlign" => is(&["top", "center", "bottom"]),
         "textDirection" => is(&["tb", "rl", "lr", "lrTb", "tbRl", "btLr"]),
@@ -123,7 +126,7 @@ fn value<'a>(parent: Node<'a, '_>, w: &str, name: &str) -> Result<Option<&'a str
         .transpose()
 }
 
-fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
+pub(super) fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
     match one(parent, w, name)? {
         None => Ok(false),
         Some(node) => on(node.attribute((w, "val")), true),

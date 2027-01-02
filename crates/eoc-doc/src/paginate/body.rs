@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{Alignment, Drawing, EditTarget, Object, ObjectId, ParagraphFlow, Shape};
+use eoc_model::{
+    Alignment, Drawing, EditTarget, Object, ObjectId, ParagraphFlow, SectionBreak, Shape,
+};
 
 use super::{Pager, PaginationError, Result, emu, runs::Content};
 use crate::{ListLabel, list_labels};
@@ -11,6 +13,8 @@ pub(super) struct Body {
     pub inline: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     pub anchors: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     pub labels: BTreeMap<ObjectId, ListLabel>,
+    /// Paragraphs that hold nothing but the end of their section. Word gives them no height.
+    pub ends: std::collections::BTreeSet<ObjectId>,
     decorations: super::decoration::Decorations,
     pub(super) frames: super::frames::Frames,
 }
@@ -91,6 +95,35 @@ impl Pager<'_> {
         self.fixed_end(fixed)
     }
 
+    /// Word shows the end of a section that stands alone behind the line before it.
+    fn section_end(&mut self, id: ObjectId, flow: &ParagraphFlow) -> Result<()> {
+        let content = Content::paragraph(self.model, id, self.options, None, None)?;
+        let mut band = self.horizontal();
+        let width = band.end - band.start;
+        let (mut lines, height) =
+            self.fixed_lines(&content, width, Alignment::Start, None, flow.line)?;
+        let Some(mut line) = lines.pop_front() else {
+            return Ok(());
+        };
+        let mut y = self.y;
+        let page = self.page();
+        if let Some(before) = page.lines.last() {
+            band.start = before.x + before.line.advance;
+            band.end = band.end.max(band.start + 1);
+            y = before.baseline - before.line.ascent;
+            line.line.ascent = before.line.ascent;
+        }
+        y = y.min(page.height - height).max(0);
+        self.emit(
+            self.pages.len() - 1,
+            &content,
+            line,
+            band,
+            y,
+            Alignment::Start,
+        )
+    }
+
     pub(super) fn paragraph_through(
         &mut self,
         id: ObjectId,
@@ -98,7 +131,11 @@ impl Pager<'_> {
         pending: &mut Option<super::flow::Continuation>,
         through: usize,
     ) -> Result<()> {
-        let (format, flow) = self.model.resolved_paragraph(id)?;
+        let (mut format, mut flow) = self.resolved_paragraph(id)?;
+        if context.ends.contains(&id) {
+            return self.section_end(id, &flow);
+        }
+        self.center_equations(context.inline.get(&id), &mut format, &mut flow)?;
         let label = context.labels.get(&id);
         let fresh = if pending.is_none() {
             let mut content = Content::paragraph(
@@ -110,6 +147,7 @@ impl Pager<'_> {
                     .as_ref()
                     .map(|n| &n.levels[usize::from(n.level)]),
             )?;
+            self.show_fields(&mut content)?;
             if let Some(pictures) = context.inline.get(&id) {
                 self.prepare_inline(&mut content, pictures)?;
             }
@@ -128,7 +166,7 @@ impl Pager<'_> {
         )
     }
 
-    fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
+    pub(super) fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
         let model = self.model;
         match model.object(id)? {
             Object::Paragraph(_) if self.framed_text(id, context)? => {}
@@ -208,14 +246,35 @@ impl Pager<'_> {
         Ok(())
     }
 
+    /// Whether the columns of this section end level. Word does this only where the next section goes on
+    /// below them, and knows an exception before mode 15 alone.
+    pub(super) fn levels_columns(&self, next: Option<ObjectId>) -> Result<bool> {
+        if self.layout.columns.len() < 2 {
+            return Ok(false);
+        }
+        let settings = self.model.word_settings();
+        let off = settings.enabled("noColumnBalance");
+        if !self.model.has_word_settings() {
+            return Ok(!off);
+        }
+        let Some(next) = next else {
+            return Ok(false);
+        };
+        let section = self.model.paragraph_properties(next)?.section.as_deref();
+        let goes_on = section.is_some_and(|section| {
+            section.start == SectionBreak::Continuous && section.page == self.section.page
+        });
+        Ok(goes_on && !(off && settings.mode() != 15))
+    }
+
     pub(super) fn fill_section(
         &mut self,
         ids: &[ObjectId],
         context: &Body,
-        last: bool,
+        next: Option<ObjectId>,
     ) -> Result<()> {
-        let balance =
-            self.layout.columns.len() > 1 && !self.model.word_settings().enabled("noColumnBalance");
+        let balance = self.levels_columns(next)?;
+        let last = next.is_none();
         let mut resume = balance.then(|| (self.save_position(), ids));
         let mut remaining = ids;
         while !remaining.is_empty() {
@@ -310,7 +369,7 @@ impl Pager<'_> {
             self.fill_section(
                 &context.ids[range.clone()],
                 &context,
-                range.end == context.ids.len(),
+                context.ids.get(range.end).copied(),
             )?;
         }
         Ok(())
@@ -333,12 +392,28 @@ impl Body {
     }
 
     pub(super) fn new(model: &eoc_model::Model, owner: Option<ObjectId>) -> Result<Self> {
+        Self::collect(model, owner, model.walk())
+    }
+
+    /// The same for the blocks of one header or footer.
+    pub(super) fn of_story(model: &eoc_model::Model, blocks: &[ObjectId]) -> Result<Self> {
+        Self::collect(model, None, model.walk_blocks(blocks))
+    }
+
+    fn collect(
+        model: &eoc_model::Model,
+        owner: Option<ObjectId>,
+        blocks: eoc_model::Walk<'_>,
+    ) -> Result<Self> {
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
         let mut inline = BTreeMap::<_, Vec<_>>::new();
         let mut ids = Vec::new();
-        for id in model.walk() {
+        for id in blocks {
             if let Some((paragraph, at)) = model.picture_anchor(id)? {
-                let mode = super::anchors::framed(model, id)?.1.wrap;
+                let mode = match model.object(id)? {
+                    Object::Equation(_) => eoc_model::WrapMode::Inline,
+                    _ => super::anchors::framed(model, id)?.1.wrap,
+                };
                 if model
                     .drawing_style(id)?
                     .is_some_and(|s| !s.transform_only())
@@ -371,6 +446,23 @@ impl Body {
                 start = index;
             }
         }
+        let mut ends = std::collections::BTreeSet::new();
+        if model.has_word_settings() {
+            for range in sections.iter().filter(|range| range.len() > 1) {
+                let [before, id] = [ids[range.end - 2], ids[range.end - 1]];
+                // From mode 15 on a table keeps the paragraph below it.
+                let near = match model.object(before)? {
+                    Object::Paragraph(_) => true,
+                    Object::Table(_) => model.word_settings().mode() != 15,
+                    _ => false,
+                };
+                let empty = matches!(model.object(id)?, Object::Paragraph(text) if text.is_empty());
+                let plain = !inline.contains_key(&id) && !anchors.contains_key(&id);
+                if near && empty && plain && model.resolved_paragraph(id)?.1.numbering.is_none() {
+                    ends.insert(id);
+                }
+            }
+        }
         sections.push(start..ids.len());
         let frames = super::frames::Frames::new(model, &ids)?;
         Ok(Self {
@@ -378,6 +470,7 @@ impl Body {
             sections,
             anchors,
             inline,
+            ends,
             decorations: Default::default(),
             frames,
             labels: list_labels(model)?

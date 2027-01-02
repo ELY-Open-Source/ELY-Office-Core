@@ -159,6 +159,8 @@ pub struct PdfOutput {
     pub metrics: PaginationMetrics,
     /// Left out after the selection allowed it.
     pub unread: Vec<crate::model::UnreadContent>,
+    /// Printed without some settings of the file.
+    pub unfinished: Vec<crate::model::Diagnostic>,
     /// Fonts replaced because they forbid embedding, and the pages this changed.
     pub embedding: EmbeddingReport,
     memory: Reservation,
@@ -233,6 +235,7 @@ impl Engine {
         mut fonts: Fonts,
         options: PrintOptions,
         selection: PageSelection,
+        pdf: PdfOptions,
     ) -> std::result::Result<Task<PdfOutput, ExportError>, EngineError> {
         let spec = TaskSpec::new(queue)
             .document(snapshot.version().document)
@@ -245,13 +248,14 @@ impl Engine {
                 pages,
                 metrics,
                 unread,
+                unfinished,
                 embedding,
             } = DocumentPdf::new(
                 &snapshot,
                 &mut fonts,
                 &options,
                 &selection,
-                &PdfOptions::default(),
+                &pdf,
                 &mut |pages| context.progress(0, Some(pages as u64)),
                 &mut || context.cancelled(),
             )
@@ -270,6 +274,7 @@ impl Engine {
                 memory: context.hold(result_room(&scope, &bytes)?),
                 metrics,
                 unread,
+                unfinished,
                 embedding,
                 pages,
                 bytes,

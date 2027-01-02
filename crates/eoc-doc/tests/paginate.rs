@@ -4,6 +4,8 @@ mod anchors;
 mod compatibility;
 #[path = "paginate/decoration.rs"]
 mod decoration;
+#[path = "paginate/edging.rs"]
+mod edging;
 #[path = "paginate/fields.rs"]
 mod fields;
 #[path = "paginate/headers.rs"]
@@ -406,8 +408,8 @@ fn list_prefix_is_unmapped_and_direct_color_size_and_highlight_retain_byte_posit
             alignment: None,
             tab: None,
             format: Format::default(),
-            indent: 480,
-            first_line: -480,
+            indent: Some(480),
+            first_line: Some(-480),
         }]
         .into(),
         level: 0,
@@ -688,8 +690,9 @@ fn empty_notdef() -> Vec<u8> {
     bytes
 }
 
+/// Office prints these pages too, and leaves the empty box of the font as a blank.
 #[test]
-fn missing_glyphs_overflow_and_unsupported_objects_cannot_produce_partial_pages() -> Result<()> {
+fn a_character_whose_box_is_empty_is_reported_and_stops_no_page() -> Result<()> {
     let mut empty = Fonts::default();
     let actual = empty.add_embedded(empty_notdef().into())?[0];
     for header in [false, true] {
@@ -705,23 +708,27 @@ fn missing_glyphs_overflow_and_unsupported_objects_cannot_produce_partial_pages(
             if header { "A" } else { "\u{10ffff}" }.into(),
         ))?;
         let result = paginate(&Document::new(model)?.snapshot()?, &mut empty, &options());
-        let Err(PaginationError::MissingGlyph {
-            object,
-            physical,
-            font,
-            text,
-            bytes,
-            source,
-        }) = result
-        else {
-            panic!();
+        let pages = result?;
+        assert_eq!(pages.len(), 2);
+        let line = pages[1]
+            .lines
+            .iter()
+            .find(|line| &*line.text == "\u{10ffff}");
+        let line = line.unwrap();
+        assert_eq!(line.object, if header { first } else { second });
+        assert_eq!(line.source, if header { None } else { Some(0..4) });
+        assert_eq!(line.line.clusters[0].glyphs[0].id, 0);
+        let [issue] = line.issues.as_slice() else {
+            panic!("{:?}", line.issues);
         };
-        assert_eq!(object, if header { first } else { second });
-        assert_eq!(physical, 2);
-        assert_eq!(font, actual);
-        assert_eq!(&text[bytes], "\u{10ffff}");
-        assert_eq!(source, if header { None } else { Some(0..4) });
+        assert_eq!(issue.kind, eoc_text::FontIssueKind::MissingGlyph);
+        assert_eq!((issue.used, issue.bytes.clone()), (actual, 0..4));
     }
+    Ok(())
+}
+
+#[test]
+fn overflow_and_unsupported_objects_cannot_produce_partial_pages() -> Result<()> {
     let mut fonts = fonts();
     let mut model = Model::default();
     let mut tiny = section(1, 1000);
@@ -789,8 +796,8 @@ fn numbering() -> Numbering {
             start: 9,
             restart_after: None,
             suffix: ListSuffix::Tab,
-            indent: 1000,
-            first_line: -500,
+            indent: Some(1000),
+            first_line: Some(-500),
             alignment: Some(Alignment::End),
             tab: Some(1200),
             format: Format {
@@ -919,7 +926,8 @@ fn equation_and_inline_picture_take_integral_grid_rows_and_expose_the_math_basel
     assert_eq!(page.images[0].y, MARGIN + (pitch - ROW) / 2);
     let eq = &page.equations[0];
     assert_eq!(eq.object, id);
-    assert_eq!(eq.x, MARGIN);
+    let room = 3600 * EMU_PER_TWIP - eq.layout.width_emu();
+    assert_eq!(eq.x, MARGIN + room / 2);
     assert_eq!(eq.color, [1, 2, 3]);
     assert_eq!(eq.baseline, eq.y + eq.layout.baseline_emu());
     assert!(eq.y >= MARGIN + pitch);
@@ -927,5 +935,57 @@ fn equation_and_inline_picture_take_integral_grid_rows_and_expose_the_math_basel
     assert_eq!((first_text - MARGIN) % pitch, 0);
     assert!(first_text >= eq.y + eq.layout.height_emu());
     assert!(eq.layout.bounds(&[1]).unwrap().top_emu > eq.layout.bounds(&[0]).unwrap().top_emu);
+    Ok(())
+}
+
+/// Word 16.0.20625.20254: without `w:bidi` a paragraph runs from left to right, whatever its first
+/// letter is. The words of a run follow its own `w:rtl` alone: "אב AB" stands that way in the rows of
+/// tests/word/runs/scripts.tsv, and `w:bidi` only moves the line to the right margin.
+#[test]
+fn a_first_hebrew_word_does_not_turn_the_paragraph_round() -> Result<()> {
+    const HEBR: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hebr/font.ttf");
+    for (bidi, rtl) in [
+        (None, None),
+        (Some(false), None),
+        (None, Some(true)),
+        (Some(true), None),
+        (Some(true), Some(true)),
+    ] {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings {
+            compatibility_mode: Some(15),
+            ..WordSettings::default()
+        })?;
+        let text = "\u{5d0}\u{5d1} AB";
+        let id = model.insert(Object::Paragraph(text.into()))?;
+        if rtl.is_some() {
+            let format = Format {
+                rtl,
+                ..Format::default()
+            };
+            model.set_text_format(id, 0..text.len(), format)?;
+        }
+        let mut properties = ParagraphProperties {
+            section: Some(Box::new(section(2, 4000))),
+            ..ParagraphProperties::default()
+        };
+        properties.flow.bidi = bidi;
+        model.set_paragraph_properties(id, properties)?;
+        let mut fonts = fonts();
+        fonts.add_embedded(HEBR.into())?;
+        let pages = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options())?;
+        let line = &pages[0].lines[0];
+        let mut drawn: Vec<_> = (line.line.clusters.iter())
+            .map(|cluster| (cluster.start, cluster.bytes.start))
+            .collect();
+        drawn.sort_unstable();
+        let order: Vec<_> = drawn.into_iter().map(|(_, byte)| byte).collect();
+        if rtl == Some(true) {
+            assert_eq!(order, [5, 6, 4, 2, 0]);
+        } else {
+            assert_eq!(order, [2, 0, 4, 5, 6], "{bidi:?}");
+        }
+        assert_eq!(line.x == MARGIN, bidi != Some(true), "{bidi:?}");
+    }
     Ok(())
 }

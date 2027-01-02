@@ -44,8 +44,11 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("CSC", "CSC", true),
     ("CSCH", "CSCH", true),
     ("DAYS", "DAYS", true),
+    ("DBCS", "JIS", false),
     ("DECIMAL", "DECIMAL", true),
+    ("DETECTLANGUAGE", "COM.MICROSOFT.DETECTLANGUAGE", true),
     ("DROP", "COM.MICROSOFT.DROP", true),
+    ("ENCODEURL", "COM.MICROSOFT.ENCODEURL", true),
     ("ERF.PRECISE", "COM.MICROSOFT.ERF.PRECISE", true),
     ("ERFC.PRECISE", "ERFC", true),
     ("EXPAND", "COM.MICROSOFT.EXPAND", true),
@@ -56,6 +59,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("F.INV.RT", "LEGACY.FINV", true),
     ("F.TEST", "COM.MICROSOFT.F.TEST", true),
     ("FDIST", "LEGACY.FDIST", false),
+    ("FILTERXML", "COM.MICROSOFT.FILTERXML", true),
     ("FINV", "LEGACY.FINV", false),
     ("FLOOR", "COM.MICROSOFT.FLOOR", false),
     ("FLOOR.MATH", "FLOOR", true),
@@ -75,6 +79,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("HSTACK", "COM.MICROSOFT.HSTACK", true),
     ("HYPGEOM.DIST", "HYPGEOMDIST", true),
     ("HYPGEOMDIST", "COM.MICROSOFT.HYPGEOMDIST", false),
+    ("IMAGE", "COM.MICROSOFT.IMAGE", true),
     ("IMCOSH", "IMCOSH", true),
     ("IMCOT", "IMCOT", true),
     ("IMCSC", "IMCSC", true),
@@ -111,6 +116,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("PERCENTRANK.INC", "PERCENTRANK", true),
     ("PERMUTATIONA", "PERMUTATIONA", true),
     ("PHI", "PHI", true),
+    ("PHONETIC", "COM.MICROSOFT.PHONETIC", false),
     ("PIVOTBY", "COM.MICROSOFT.PIVOTBY", true),
     ("POISSON.DIST", "POISSON", true),
     ("QUARTILE.EXC", "COM.MICROSOFT.QUARTILE.EXC", true),
@@ -123,6 +129,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("REGEXREPLACE", "COM.MICROSOFT.REGEXREPLACE", true),
     ("REGEXTEST", "COM.MICROSOFT.REGEXTEST", true),
     ("RRI", "RRI", true),
+    ("RTD", "COM.MICROSOFT.RTD", false),
     ("SCAN", "COM.MICROSOFT.SCAN", true),
     ("SEC", "SEC", true),
     ("SECH", "SECH", true),
@@ -130,6 +137,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("SHEETS", "SHEETS", true),
     ("SKEW.P", "SKEWP", true),
     ("STDEV.P", "STDEVP", true),
+    ("STOCKHISTORY", "COM.MICROSOFT.STOCKHISTORY", true),
     ("T.DIST", "COM.MICROSOFT.T.DIST", true),
     ("T.DIST.2T", "COM.MICROSOFT.T.DIST.2T", true),
     ("T.DIST.RT", "COM.MICROSOFT.T.DIST.RT", true),
@@ -143,6 +151,7 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("TEXTSPLIT", "COM.MICROSOFT.TEXTSPLIT", true),
     ("TOCOL", "COM.MICROSOFT.TOCOL", true),
     ("TOROW", "COM.MICROSOFT.TOROW", true),
+    ("TRANSLATE", "COM.MICROSOFT.TRANSLATE", true),
     ("TRIMRANGE", "TRIMRANGE", true),
     ("UNICHAR", "UNICHAR", true),
     ("UNICODE", "UNICODE", true),
@@ -156,11 +165,18 @@ const NAMES: &[(&str, &str, bool)] = &[
     ("WRAPROWS", "COM.MICROSOFT.WRAPROWS", true),
     ("XOR", "XOR", true),
     ("Z.TEST", "ZTEST", true),
+    ("_TRO_ALL", "_TRO_ALL", true),
+    ("_TRO_LEADING", "_TRO_LEADING", true),
+    ("_TRO_TRAILING", "_TRO_TRAILING", true),
 ];
 
 fn row(name: &str) -> Option<&'static (&'static str, &'static str, bool)> {
     let index = NAMES.binary_search_by(|row| row.0.cmp(name)).ok()?;
     Some(&NAMES[index])
+}
+
+pub(crate) fn known(name: &str) -> bool {
+    row(name).is_some()
 }
 
 pub(super) fn future(name: &str) -> bool {

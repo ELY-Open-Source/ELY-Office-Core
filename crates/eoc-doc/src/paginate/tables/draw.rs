@@ -485,8 +485,8 @@ impl Pager<'_> {
                 let end = (cell.end - first).min(bands.len());
                 let bottom = y[end];
                 let closes = cell.end <= done;
-                let left = pos.x + grid.x[cell.columns.start];
-                let right = pos.x + grid.x[cell.columns.end];
+                let (left, right) = grid.span(cell.columns.clone());
+                let (left, right) = (pos.x + left, pos.x + right);
                 self.charge(size_of::<crate::CellFragment>() + size_of_val(cell.path.as_slice()))?;
                 let fragment = crate::CellFragment {
                     address: cell.address,
@@ -516,7 +516,10 @@ impl Pager<'_> {
                         },
                     )?;
                 }
-                let [mut above, trailing, mut below, leading] = cell.borders;
+                let [mut above, mut trailing, mut below, mut leading] = cell.borders;
+                if grid.right_to_left {
+                    std::mem::swap(&mut leading, &mut trailing);
+                }
                 let (mut opens, mut ends) = (!cell.continued, closes);
                 let starts = i == 0 && !pos.repeated && first > 0;
                 if grid.word && (starts || cell.continued) {
@@ -531,8 +534,8 @@ impl Pager<'_> {
                 }
                 if above.is_some() || below.is_some() {
                     for col in cell.columns.clone() {
-                        let x = pos.x + grid.x[col];
-                        let length = grid.x[col + 1] - grid.x[col];
+                        let (start, end) = grid.span(col..col + 1);
+                        let (x, length) = (pos.x + start, end - start);
                         if opens {
                             border(edges, true, x, top, length, above);
                         }
@@ -599,6 +602,7 @@ impl Pager<'_> {
                 closing: 0,
                 word: grid.word,
                 follows: false,
+                right_to_left: grid.right_to_left,
             };
             let top: Vec<_> = header
                 .rows

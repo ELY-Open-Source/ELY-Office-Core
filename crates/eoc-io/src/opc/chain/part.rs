@@ -5,12 +5,35 @@ use crate::opc::{NS, Opc, TYPES, declaration, relationship, table};
 use crate::xml::{Edits, parse};
 use crate::{Conformance, DocumentApp, Error, Parts, Result};
 
-const KIND: &str = "calcChain";
+/// A part of the workbook that Excel makes again when it is missing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Chain,
+    /// Results of cube and real-time functions, by cell.
+    Volatile,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chain => "calcChain",
+            Self::Volatile => "volatileDependencies",
+        }
+    }
+
+    fn root(self) -> &'static str {
+        match self {
+            Self::Chain => "calcChain",
+            Self::Volatile => "volTypes",
+        }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Part {
     id: String,
     pub(super) path: String,
+    kind: Kind,
 }
 
 fn clean(node: Node<'_, '_>, names: &[&str]) -> bool {
@@ -47,10 +70,10 @@ fn reference(book: &Opc<'_>, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn content(book: &Opc<'_>, path: &str) -> Result<()> {
+fn content(book: &Opc<'_>, path: &str, kind: Kind) -> Result<()> {
     let types = parse(book.xml(TYPES)?)?;
     let root = types.root_element();
-    let mime = table::content(KIND);
+    let mime = table::content(kind.name());
     let mut found = false;
     for item in root.children().filter(|n| n.has_tag_name((NS, "Override"))) {
         let name = item.attribute("PartName").and_then(|s| s.strip_prefix('/'));
@@ -76,21 +99,22 @@ fn content(book: &Opc<'_>, path: &str) -> Result<()> {
 }
 
 impl Part {
-    pub(super) fn find(book: &Opc<'_>) -> Result<Option<Self>> {
+    pub(super) fn find(book: &Opc<'_>, kind: Kind) -> Result<Option<Self>> {
+        let name = kind.name();
         let mut candidates = book
             .links
             .get(book.main)
             .into_iter()
             .flat_map(|m| m.iter())
             .filter(|(_, r)| {
-                r.matches(Conformance::Strict, KIND) || r.matches(Conformance::Transitional, KIND)
+                r.matches(Conformance::Strict, name) || r.matches(Conformance::Transitional, name)
             });
         let Some((id, relation)) = candidates.next() else {
             return Ok(None);
         };
         if book.input.app() != DocumentApp::Table
             || candidates.next().is_some()
-            || !relation.matches(book.class, KIND)
+            || !relation.matches(book.class, name)
             || relation.external
         {
             return Err(Error::Unrepresentable);
@@ -111,10 +135,11 @@ impl Part {
             return Err(Error::Unrepresentable);
         }
         reference(book, id)?;
-        content(book, &path)?;
+        content(book, &path, kind)?;
         Ok(Some(Self {
             id: id.clone(),
             path,
+            kind,
         }))
     }
 
@@ -131,7 +156,7 @@ impl Part {
             {
                 (ResolveResult::Bound(ns), Event::Start(tag) | Event::Empty(tag))
                     if ns.as_ref() == book.class.sheet().as_bytes()
-                        && tag.local_name().as_ref() == KIND.as_bytes() =>
+                        && tag.local_name().as_ref() == self.kind.root().as_bytes() =>
                 {
                     return Ok(());
                 }
@@ -156,15 +181,15 @@ impl Part {
     }
 }
 
-pub(super) fn remove(book: &Opc<'_>, out: &mut Parts) -> Result<()> {
-    let Some(part) = Part::find(book)? else {
+pub(super) fn remove(book: &Opc<'_>, out: &mut Parts, kind: Kind) -> Result<()> {
+    let Some(part) = Part::find(book, kind)? else {
         return Ok(());
     };
     part.check_root(book)?;
     let next = Opc::open(out)?;
     if next.main != book.main
         || next.class != book.class
-        || Part::find(&next)?.as_ref() != Some(&part)
+        || Part::find(&next, kind)?.as_ref() != Some(&part)
         || (book.parts.contains(&part.path) || out.contains(&part.path))
             && !book.parts.unchanged(out, &part.path)
     {
@@ -173,7 +198,7 @@ pub(super) fn remove(book: &Opc<'_>, out: &mut Parts) -> Result<()> {
     let mut changed = out.clone();
     table::unlink(&mut changed, book.main, &part.id)?;
     if changed.contains(&part.path) {
-        table::drop_part(&mut changed, &part.path, KIND)?;
+        table::drop_part(&mut changed, &part.path, kind.name())?;
     } else {
         part.remove_missing(&mut changed)?;
     }

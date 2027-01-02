@@ -1,16 +1,23 @@
 mod clip;
 mod filter;
 mod paste;
+mod region;
+mod series;
 mod text;
 
-pub use clip::{Arriving, CopiedCells, PasteLimits, paste_cells, paste_pictures};
+pub use clip::{Arriving, CopiedCells, PasteLimits, PastedCells, paste_cells, paste_pictures};
 pub use filter::{
-    FILTER_DATABASE, apply_filter, clear_filter, filter_database, read_filter_visibility,
-    reapply_filters,
+    FILTER_DATABASE, apply_filter, check_texts, clear_filter, filter_database,
+    read_filter_visibility, reapply_filters, settle,
 };
-pub(crate) use filter::{is_database, resize_filters, sync_database, wildcard};
-pub(crate) use paste::copy_style;
+pub(crate) use filter::{
+    Matcher, excluded_rows, is_database, moment, publish as publish_filters, resize_filters,
+    sync_database, wildcard,
+};
 pub use paste::{Paste, PasteOptions, paste_special};
+pub(crate) use paste::{copy_look, copy_style};
+pub use region::region;
+pub use series::extend;
 pub use text::{
     Find, RecordEnding, SearchIn, SplitOptions, delimited_row, find, replace_all, split_columns,
 };

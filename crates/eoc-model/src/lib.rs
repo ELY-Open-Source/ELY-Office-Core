@@ -9,11 +9,13 @@ mod clip;
 pub mod collation;
 mod comments;
 mod diagnostics;
+mod divided;
 mod document;
 mod equation;
 pub mod format;
 mod formatting;
 mod graphic;
+pub mod halves;
 pub mod memory;
 mod new_paragraph;
 mod notes;
@@ -21,6 +23,7 @@ mod numbers;
 mod object;
 mod paragraph;
 pub mod parallel;
+mod permits;
 mod picture;
 mod placement;
 pub mod quota;
@@ -53,20 +56,26 @@ pub use cells::{BLOCK_ROWS, CellMap, CellSet, Cells, block_window};
 pub use changes::{CellAddress, ChangeSet};
 pub use chart::*;
 pub use clip::{Clip, ClipContent, ClipPart};
-pub use comments::{Comment, CommentId, CommentReply, CommentTarget, CommentThread};
+pub use comments::{
+    Comment, CommentId, CommentReply, CommentSpot, CommentTarget, CommentThread, NoteBox,
+};
 pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
+pub use divided::Division;
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
     Document, DocumentId, EditTarget, LastResult, LinkedSheet, Loader, SaveState, SettledTable,
-    Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version,
+    Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version, clusters,
 };
-pub use equation::{Equation, MathOperator};
+pub use equation::{Equation, EquationSizes, MathOperator, MathStyle};
 pub use format::DateSystem;
 pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
-pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
+pub use graphic::{
+    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, Reflection, Segment,
+    Shadow, Stroke, VectorPath,
+};
 pub use new_paragraph::ParagraphPlace;
 pub use notes::*;
 pub use numbers::{NumberFormat, format_number};
@@ -78,7 +87,7 @@ pub use reference::*;
 pub use review::*;
 pub use settings::*;
 pub use slide::*;
-pub use story::{Place, Walk};
+pub use story::{Place, StoryId, Walk};
 pub use style::{
     Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont, Underline,
 };
@@ -184,6 +193,8 @@ pub enum ModelError {
     NameConflict,
     LastSheet,
     InvalidFormula,
+    /// A filter compares with a text over 255 characters, and Excel would not open the file.
+    LongFilterText,
     SheetInUse(ObjectId),
     DuplicateTimer(u64),
     InvalidTimer,
@@ -236,10 +247,12 @@ struct Entry {
     revisions: Option<Arc<[Revision]>>,
     decided: Option<Arc<[(RevisionId, ReviewDecision)]>>,
     joined: Option<Arc<[review::JoinedParagraph]>>,
+    divided: Option<Arc<divided::Divided>>,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
     slide_object: Option<Arc<SlideObjectSettings>>,
     box_design: Option<Arc<BoxDesign>>,
+    fitted: Option<Arc<slide::FittedText>>,
     slide_link: Option<SlideId>,
     show_action: Option<Arc<ShowAction>>,
     slide_frame: Option<SlideRect>,
@@ -248,6 +261,7 @@ struct Entry {
     picture_layout: Option<Arc<PictureLayout>>,
     picture_anchor: Option<(ObjectId, usize)>,
     picture_layer: Option<u32>,
+    equation_sizes: Option<Arc<EquationSizes>>,
 }
 
 #[derive(Default)]
@@ -258,9 +272,13 @@ pub struct Model {
     objects: OrdMap<ObjectId, Entry>,
     order: Vector<ObjectId>,
     order_cache: Arc<OnceLock<Box<[ObjectId]>>>,
+    /// The scales that layouts of changed slide text found, for the file.
+    fits: slide::FoundFits,
     incoming: OrdSet<(ObjectId, ObjectId)>,
     /// The owner of every object that is not in the body order.
     owners: OrdMap<ObjectId, story::Owner>,
+    /// Blocks of headers and footers by the opening paragraph of their section.
+    running: OrdMap<(ObjectId, bool, RunningPages), Vec<ObjectId>>,
     /// The data table of each chart that owns one, to find it from the chart.
     chart_tables: OrdMap<ObjectId, ObjectId>,
     styles: OrdMap<StyleId, Style>,
@@ -273,7 +291,10 @@ pub struct Model {
     document_format: Option<Arc<Format>>,
     character_widths: bool,
     plain_bold: bool,
+    plain_of_office: bool,
     sheet_palette: Option<Arc<SheetPalette>>,
+    slicer_gaps: OrdMap<String, Arc<[PivotItem]>>,
+    slicer_looks: Option<Arc<std::collections::BTreeMap<String, SlicerLook>>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
@@ -300,9 +321,18 @@ impl Model {
             && self.document_format == other.document_format
             && self.character_widths == other.character_widths
             && self.plain_bold == other.plain_bold
+            && self.plain_of_office == other.plain_of_office
             && self.sheet_palette == other.sheet_palette
+            && self.slicer_gaps == other.slicer_gaps
+            && self.slicer_looks == other.slicer_looks
             && self.external == other.external
+            && self.running == other.running
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
+    }
+
+    /// A copy to go back to when reading a part fails. It shares everything that stays the same.
+    pub fn trial(&self) -> Self {
+        self.fork()
     }
 
     pub(crate) fn fork(&self) -> Self {
@@ -313,8 +343,10 @@ impl Model {
             objects: self.objects.clone(),
             order: self.order.clone(),
             order_cache: Arc::clone(&self.order_cache),
+            fits: self.fits.clone(),
             incoming: self.incoming.clone(),
             owners: self.owners.clone(),
+            running: self.running.clone(),
             chart_tables: self.chart_tables.clone(),
             styles: self.styles.clone(),
             names: self.names.clone(),
@@ -326,7 +358,10 @@ impl Model {
             document_format: self.document_format.clone(),
             character_widths: self.character_widths,
             plain_bold: self.plain_bold,
+            plain_of_office: self.plain_of_office,
             sheet_palette: self.sheet_palette.clone(),
+            slicer_gaps: self.slicer_gaps.clone(),
+            slicer_looks: self.slicer_looks.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -419,6 +454,8 @@ impl Model {
             if (old..old + count).contains(&index) {
                 return Ok(());
             }
+            self.workbook.sheet_removed(old);
+            self.workbook.sheet_inserted(index);
             self.release_unread(id, old, false);
             self.leave_section(id, old + count)?;
             let order = self.edit_order();
@@ -560,6 +597,7 @@ impl Model {
     ) -> Result<ObjectId, ModelError> {
         let id = self.create(object, slide)?;
         self.edit_order().insert(position, id);
+        self.workbook.sheet_inserted(position);
         Ok(id)
     }
 
@@ -567,6 +605,11 @@ impl Model {
     fn create(&mut self, object: Object, slide: Option<SlideId>) -> Result<ObjectId, ModelError> {
         self.validate(None, &object, slide)?;
         let id = ObjectId(allocate(&NEXT_ID)?);
+        self.store(id, object, slide);
+        Ok(id)
+    }
+
+    fn store(&mut self, id: ObjectId, object: Object, slide: Option<SlideId>) {
         self.incoming
             .extend(object.relations().map(|link| (link.target(), id)));
         self.objects.insert(
@@ -581,6 +624,7 @@ impl Model {
                 revisions: None,
                 decided: None,
                 joined: None,
+                divided: None,
                 formats: None,
                 slide,
                 slide_object: None,
@@ -593,9 +637,10 @@ impl Model {
                 picture_layout: None,
                 picture_anchor: None,
                 picture_layer: None,
+                equation_sizes: None,
+                fitted: None,
             },
         );
-        Ok(id)
     }
 
     pub fn copy_source(&self, id: ObjectId) -> Option<ObjectId> {
@@ -646,14 +691,25 @@ impl Model {
             entry.object = Arc::new(Object::Table(next));
         }
         if let Object::Table(table) = entry.object.as_ref()
-            && !table.annotations().is_empty()
+            && !(table.annotations().is_empty()
+                && table.drawings().is_empty()
+                && table.links().is_empty())
         {
             let mut next = table.clone();
             next.rebind_annotations(id, copy);
+            next.rebind_drawings(id, copy);
+            next.rebind_links(id, copy);
             entry.object = Arc::new(Object::Table(next));
         }
         entry.source = Some(entry.source.unwrap_or(id));
+        // The copy stands in the section where it is put and does not begin another one.
+        if let Some(properties) = &mut entry.properties
+            && properties.section.is_some()
+        {
+            Arc::make_mut(properties).section = None;
+        }
         entry.picture_layer = None;
+        entry.divided = None;
         let position = if entry.slide == self.deck.last() {
             self.order.len()
         } else {
@@ -672,6 +728,7 @@ impl Model {
         self.objects.insert(copy, entry);
         if listed {
             self.edit_order().insert(position, copy);
+            self.workbook.sheet_inserted(position);
         }
         self.copy_diagnostics(id, copy);
         self.workbook.duplicate_sheet(id, copy);
@@ -737,12 +794,18 @@ impl Model {
         let before: BTreeSet<_> = previous.object.relations().map(Relation::target).collect();
         let after: BTreeSet<_> = object.relations().map(Relation::target).collect();
         let anchor = previous.picture_anchor;
+        // An equation keeps its place in the text while it changes.
+        let in_place = matches!(
+            (&*previous.object, &object),
+            (Object::Equation(_), Object::Equation(_))
+        );
         if let (Object::Paragraph(old), Object::Paragraph(new)) = (&*previous.object, &object) {
             let moved = self.rebased_pictures(id, old, &[text_change(old, new)])?;
             self.move_pictures(moved)?;
         }
         if let Some((owner, at)) = anchor
             && picture_wrap.is_none()
+            && !in_place
         {
             self.check_anchor_position(owner, at)?;
             self.incoming.remove(&(owner, id));
@@ -816,14 +879,19 @@ impl Model {
         match (diagnostics::text(&entry.object), diagnostics::text(&object)) {
             (Some(old), Some(new)) if old != new => {
                 entry.runs = entry.runs.replaced(old.len());
+                entry.divided = None;
                 if entry.formats.is_some() {
-                    formatting::rebase(&mut entry.formats, &[text_change(old, new)], old);
+                    let edits = [text_change(old, new)];
+                    let links = entry.properties.as_ref();
+                    let plain = links.map(|p| reference::plain(p, &edits));
+                    formatting::rebase(&mut entry.formats, &edits, old, &plain.unwrap_or_default());
                 }
                 slide::rebase_box(&mut entry.box_design, &[text_change(old, new)], old);
             }
             (Some(_), Some(_)) => {}
             _ => {
                 entry.runs = runs::Runs::default();
+                entry.divided = None;
                 entry.formats = None;
             }
         }
@@ -836,11 +904,13 @@ impl Model {
         ) {
             entry.box_design = None;
         } else if let Some(design) = &mut entry.box_design
-            && design.inherit_frame
+            && (design.inherit_frame || design.frameless)
             && let (Object::Drawing(old), Object::Drawing(new)) = (&*entry.object, &object)
             && SlideRect::from(old) != SlideRect::from(new)
         {
-            Arc::make_mut(design).inherit_frame = false;
+            let design = Arc::make_mut(design);
+            design.inherit_frame = false;
+            design.frameless = false;
         }
         if !matches!(
             object,
@@ -858,7 +928,9 @@ impl Model {
         }
         if picture_wrap.is_none() {
             entry.picture_layout = None;
-            entry.picture_anchor = None;
+            if !in_place {
+                entry.picture_anchor = None;
+            }
         }
         if matches!(picture_wrap, None | Some(WrapMode::Inline)) {
             entry.picture_layer = None;
@@ -866,14 +938,16 @@ impl Model {
         if !matches!(object, Object::Chart(_) | Object::Table(_)) {
             entry.slide_frame = None;
         }
+        entry.equation_sizes =
+            equation::kept_sizes(entry.equation_sizes.as_ref(), &entry.object, &object);
         entry.properties = properties;
-        entry.revisions = revisions;
+        let changes = std::mem::replace(&mut entry.revisions, revisions);
         entry.object = Arc::new(object);
-        let tracked = entry.revisions.is_some();
         for (block, cell) in blocks {
-            self.owners.insert(block, story::Owner::Cell(cell));
+            self.owners.insert(block, story::Owner::Story(cell.into()));
         }
-        if tracked {
+        if let Some(changes) = changes {
+            self.leave_moved(&changes, id)?;
             self.relink_changes(id)?;
         }
         Ok(())
@@ -916,6 +990,8 @@ impl Model {
     fn take_out(&mut self, id: ObjectId, index: usize) -> Result<Object, ModelError> {
         let object = self.detach(id)?;
         self.edit_order().remove(index);
+        self.workbook.sheet_removed(index);
+        self.workbook.release_drawings(id);
         self.release_unread(id, index, true);
         Ok(Arc::unwrap_or_clone(object))
     }

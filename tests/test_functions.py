@@ -56,7 +56,7 @@ class FunctionCatalog(unittest.TestCase):
         self.assertLessEqual({row["function"] for row in self.baseline}, set(self.catalog))
         self.assertEqual(
             {key for key, row in self.catalog.items() if row["volatile"] == "true"},
-            {"NOW", "TODAY", "RAND", "RANDARRAY", "RANDBETWEEN", "OFFSET", "INDIRECT"} & set(self.catalog),
+            {"NOW", "TODAY", "RAND", "RANDARRAY", "RANDBETWEEN", "OFFSET", "INDIRECT", "CELL", "INFO"} & set(self.catalog),
         )
 
     def test_probes_bind_units_aliases_and_storage_names(self):

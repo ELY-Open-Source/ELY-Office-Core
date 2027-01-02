@@ -289,6 +289,16 @@ fn word(part: &mut Markup<'_, '_>, node: Node<'_, '_>, class: Conformance) -> Re
             space(a) || a.namespace() == Some(w) && a.name() == "conformance"
         }),
         ("document", "body") | ("body", "p") | ("p", "r") => part.container(node, space),
+        // The page of the document goes over into every other format.
+        ("body", "sectPr") => part.plain(node),
+        ("sectPr", "pgSz") if xml::selected(node) => part.container(node, |a| {
+            a.namespace() == Some(w) && matches!(a.name(), "w" | "h")
+        }),
+        ("sectPr", "pgMar") if xml::selected(node) => part.container(node, |a| {
+            let sides = ["top", "right", "bottom", "left", "header", "footer"];
+            a.namespace() == Some(w)
+                && (sides.contains(&a.name()) || a.name() == "gutter" && a.value() == "0")
+        }),
         ("r", "t") => part.attributes(node, space),
         ("r", "tab" | "cr" | "noBreakHyphen" | "softHyphen") => part.plain(node),
         ("r", "br") => part.container(node, |a| {
@@ -353,6 +363,21 @@ fn workbook(
     }
 }
 
+/// The view that EOC gives a new worksheet, which says nothing.
+fn bare_view(node: Node<'_, '_>) -> bool {
+    let list = if node.has_tag_name("sheetView") {
+        node.parent()
+    } else {
+        Some(node)
+    };
+    let mut views = list.into_iter().flat_map(|list| list.children());
+    views.next().is_some_and(|view| {
+        !view.has_children()
+            && view.attributes().len() == 1
+            && xml::unqualified(view, "workbookViewId").is_some_and(|id| id.value() == "0")
+    }) && views.next().is_none()
+}
+
 fn worksheet(
     part: &mut Markup<'_, '_>,
     node: Node<'_, '_>,
@@ -366,6 +391,7 @@ fn worksheet(
         ("", "worksheet") | ("worksheet", "sheetData") | ("c", "is") | ("is", "r") => {
             part.plain(node)
         }
+        ("worksheet", "sheetViews") | ("sheetViews", "sheetView") if bare_view(node) => Ok(()),
         ("worksheet", "dimension") => {
             part.container(node, |a| a.namespace().is_none() && a.name() == "ref")
         }
@@ -713,15 +739,23 @@ fn links(
 }
 
 fn default_link(node: Node<'_, '_>, kind: &str, app: DocumentApp) -> bool {
-    app == DocumentApp::Show
-        && matches!(
-            (kind, node.attribute("Id"), node.attribute("Target")),
+    let link = (kind, node.attribute("Id"), node.attribute("Target"));
+    match app {
+        DocumentApp::Doc => matches!(
+            link,
+            ("/styles", Some("rId1"), Some("/word/styles.xml"))
+                | ("/settings", Some("rId2"), Some("/word/settings.xml"))
+        ),
+        DocumentApp::Table => false,
+        DocumentApp::Show => matches!(
+            link,
             (
                 "/slideMaster",
                 Some("rId1"),
                 Some("/ppt/slideMasters/slideMaster1.xml")
             ) | ("/theme", Some("rId3"), Some("/ppt/theme/theme1.xml"))
-        )
+        ),
+    }
 }
 
 fn ooxml(
@@ -839,6 +873,13 @@ fn ooxml(
     let root_rels = relationship::path("");
     let main_rels = relationship::path(book.main);
     let standard = xml::parse(blank.text(opc::TYPES)?)?;
+    let as_new = |path: &str| -> Result<bool> {
+        Ok(blank.contains(path)
+            && parts.contains(path)
+            && parts.bytes(path)? == blank.bytes(path)?)
+    };
+    let plain_styles = as_new(crate::word::STYLES)?;
+    let plain_settings = as_new(crate::word::SETTINGS)?;
     for path in parts.names() {
         if path == opc::TYPES || expected.contains_key(path) || path.ends_with('/') {
             continue;
@@ -850,6 +891,11 @@ fn ooxml(
         } else if path == main_rels {
             links(report, parts, path, class, |node, kind| {
                 default_link(node, kind, app)
+                    && match kind {
+                        "/styles" => plain_styles,
+                        "/settings" => plain_settings,
+                        _ => true,
+                    }
                     || !used.is_empty() && kind == "/sharedStrings"
                     || taken.theme.is_some() && kind == "/theme"
                     || matches!(
@@ -872,16 +918,17 @@ fn ooxml(
                 kind == "/slideLayout"
                     && node.attribute("Target") == Some("/ppt/slideLayouts/slideLayout1.xml")
             })?;
-        } else if app == DocumentApp::Show
-            && blank.contains(path)
-            && !matches!(
+        } else if match app {
+            DocumentApp::Doc => matches!(path, crate::word::STYLES | crate::word::SETTINGS),
+            DocumentApp::Table => false,
+            DocumentApp::Show => !matches!(
                 path,
                 "ppt/presentation.xml"
                     | "ppt/_rels/presentation.xml.rels"
                     | "ppt/slides/slide1.xml"
                     | "ppt/slides/_rels/slide1.xml.rels"
-            )
-            && parts.bytes(path)? == blank.bytes(path)?
+            ),
+        } && as_new(path)?
         {
             let declaration = opc::declaration(standard.root_element(), path)?;
             expected.insert(

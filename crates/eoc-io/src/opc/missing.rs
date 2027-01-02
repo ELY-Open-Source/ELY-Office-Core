@@ -12,20 +12,27 @@ use crate::xml::blocks::{Blocks, List};
 use crate::xml::{Edits, parse, unqualified};
 use crate::{Conformance, DocumentApp, Error, Parts, Result, sheet, slides};
 
+mod unlinked;
+pub(crate) use unlinked::{spare, spare_bytes};
+
 /// A crossed box, which a picture frame shows at its own place and size.
 pub(crate) const PICTURE: &[u8] = include_bytes!("missing.png");
 const MODERN_FAMILY: &str = "http://schemas.microsoft.com/office/2018/10/relationships";
 const MODERN_NS: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 const THREADS_FAMILY: &str = "http://schemas.microsoft.com/office/2017/10/relationships";
 const THREADS_NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+/// Macro sheets of Excel 4, which MS-XLSX adds to the standard.
+const MACRO_FAMILY: &str = "http://schemas.microsoft.com/office/2006/relationships";
+const MACRO_NS: &str = "http://schemas.microsoft.com/office/excel/2006/main";
 /// Cell formats that a workbook can have.
 const FORMATS: usize = 65_490;
 
 /// A relationship without its part.
 pub(crate) struct Gap {
     from: String,
-    target: String,
-    /// Where the relationship stands in its own part.
+    pub(crate) target: String,
+    /// The part that names the missing one, and where.
+    part: String,
     place: Range<usize>,
 }
 
@@ -56,6 +63,7 @@ struct Source<'a> {
     main: &'a str,
     parts: &'a Parts,
     links: &'a Relations,
+    kinds: &'a BTreeMap<String, Vec<String>>,
 }
 
 impl Source<'_> {
@@ -73,11 +81,16 @@ impl Source<'_> {
 
     /// Word 16.0.20625 keeps every note and remark that the text refers to and leaves it empty.
     fn notes(&self, name: &str, entry: &str, tags: &[&str]) -> Result<String> {
+        let origin = if entry == "comment" {
+            r#" w:author="" w:date="1970-01-01T00:00:00Z""#
+        } else {
+            ""
+        };
         let w = self.class.word();
         let entries: String = self
             .attributes(self.main, tags, "id")?
             .iter()
-            .map(|id| format!(r#"<w:{entry} w:id="{id}"><w:p/></w:{entry}>"#))
+            .map(|id| format!(r#"<w:{entry} w:id="{id}"{origin}><w:p/></w:{entry}>"#))
             .collect();
         Ok(format!(r#"<w:{name} xmlns:w="{w}">{entries}</w:{name}>"#))
     }
@@ -302,6 +315,10 @@ impl Source<'_> {
                 "application/vnd.ms-excel.threadedcomments+xml".into()
             }
             (_, (MODERN_FAMILY, name)) => format!("application/vnd.ms-powerpoint.{name}+xml"),
+            (_, (MACRO_FAMILY, "xlMacrosheet")) => "application/vnd.ms-excel.macrosheet+xml".into(),
+            (_, (MACRO_FAMILY, "xlIntlMacrosheet")) => {
+                "application/vnd.ms-excel.intlmacrosheet+xml".into()
+            }
             (app, ("" | relationship::COMMENT_EX_REL, name)) => {
                 let family = match app {
                     DocumentApp::Doc => "wordprocessingml",
@@ -350,6 +367,14 @@ impl Source<'_> {
             }
             (DocumentApp::Table, ("", "worksheet")) => {
                 format!(r#"<worksheet xmlns="{s}"><sheetData/></worksheet>"#)
+            }
+            (DocumentApp::Table, ("", name @ ("chartsheet" | "dialogsheet"))) => {
+                format!(r#"<{name} xmlns="{s}"/>"#)
+            }
+            (DocumentApp::Table, (MACRO_FAMILY, "xlMacrosheet" | "xlIntlMacrosheet")) => {
+                format!(
+                    r#"<xm:macrosheet xmlns:xm="{MACRO_NS}" xmlns="{s}"><sheetData/></xm:macrosheet>"#
+                )
             }
             (DocumentApp::Table, ("", "styles")) => {
                 let [formats, differences, _] = self.cells()?;
@@ -453,7 +478,7 @@ pub(crate) fn fill(parts: &mut Parts) -> Result<()> {
     if !parts.contains(TYPES) {
         return Ok(());
     }
-    let links = relationship::read(parts)?;
+    let mut links = relationship::read(parts)?;
     let mut gaps = Vec::new();
     let mut bodies = BTreeMap::new();
     let Some((class, main)) = main(parts, &links) else {
@@ -462,12 +487,33 @@ pub(crate) fn fill(parts: &mut Parts) -> Result<()> {
     let Some(app) = application(parts, class, &main)? else {
         return Ok(());
     };
+    let kinds = unlinked::kinds(parts)?;
     let source = Source {
         class,
         app,
         main: &main,
         parts,
         links: &links,
+        kinds: &kinds,
+    };
+    let relinked = source.relinked()?;
+    for (from, found) in relinked {
+        parts.stand_in(
+            &relationship::path(&from),
+            unlinked::written(&found)?.into_bytes(),
+        )?;
+        if parts.contains(&from) {
+            parts.note_unlinked(&from, "");
+        }
+        links.insert(from, found);
+    }
+    let source = Source {
+        class,
+        app,
+        main: &main,
+        parts,
+        links: &links,
+        kinds: &kinds,
     };
     let mut seen = BTreeSet::from([String::new()]);
     let mut waiting = vec![String::new()];
@@ -496,12 +542,18 @@ pub(crate) fn fill(parts: &mut Parts) -> Result<()> {
                     let body = source.body(&target, rel)?;
                     bodies.insert(target.clone(), body.zip(source.content(rel)));
                 }
-                gaps.push((from.clone(), id.clone(), target.clone()));
+                // A link that was only inferred is reported with the part that lost it.
+                if !parts.absent(&relationship::path(&from)) {
+                    gaps.push((from.clone(), id.clone(), target.clone()));
+                }
             }
             if seen.insert(target.clone()) {
                 waiting.push(target);
             }
         }
+    }
+    for stray in source.stray(&seen) {
+        parts.note_unlinked(&stray, "");
     }
     let gaps = gaps
         .into_iter()
@@ -519,6 +571,7 @@ pub(crate) fn fill(parts: &mut Parts) -> Result<()> {
                 .range();
             eprintln!("stage=part_missing name={target} source={from}");
             Ok(Gap {
+                part: relationship::path(&from),
                 from,
                 target,
                 place,
@@ -577,8 +630,15 @@ fn main(parts: &Parts, links: &Relations) -> Option<(Conformance, String)> {
 pub(crate) fn report_document(book: &Opc<'_>, model: &mut Model) -> Result<()> {
     let pages = pages(book)?;
     for gap in book.parts.gaps.iter() {
-        if page(book, &pages, gap).is_none() {
+        if page(book, &pages, &gap.from, &gap.target).is_none() {
             model.report(DiagnosticKind::BrokenLink, gap.location(None))?;
+        }
+    }
+    for (from, id) in book.parts.unlinked() {
+        if page(book, &pages, &from, &from).is_none() {
+            let place = unlinked::place(book, &from, &id)?;
+            model.report(DiagnosticKind::BrokenLink, place)?;
+            book.parts.settle_unlinked(&from);
         }
     }
     Ok(())
@@ -587,18 +647,61 @@ pub(crate) fn report_document(book: &Opc<'_>, model: &mut Model) -> Result<()> {
 /// Names the missing parts of the pages that the model holds, the first of which is start.
 pub(crate) fn report_pages(book: &Opc<'_>, model: &mut Model, start: usize) -> Result<()> {
     let pages = pages(book)?;
+    let mut found = Vec::new();
     for gap in book.parts.gaps.iter() {
-        let index = page(book, &pages, gap).and_then(|page| page.checked_sub(start));
-        let Some(index) = index else { continue };
-        if book.input.app() == DocumentApp::Show {
-            if let Some(&slide) = model.slides().get(index) {
-                model.report_slide(slide, DiagnosticKind::BrokenLink, gap.location(None))?;
-            }
-        } else if let Some(&table) = model.order().get(index) {
-            model.report(DiagnosticKind::BrokenLink, gap.location(Some(table)))?;
+        if let Some(page) = page(book, &pages, &gap.from, &gap.target) {
+            found.push((page, gap.location(None)));
         }
     }
-    if book.parts.gaps.is_empty() {
+    for (from, id) in book.parts.unlinked() {
+        match page(book, &pages, &from, &from) {
+            Some(page) if page >= start && page < start + held(book, model) => {
+                found.push((page, unlinked::place(book, &from, &id)?));
+            }
+            Some(_) => continue,
+            None => {
+                let place = unlinked::place(book, &from, &id)?;
+                model.report(DiagnosticKind::BrokenLink, place)?;
+            }
+        }
+        book.parts.settle_unlinked(&from);
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    for (page, location) in found {
+        let Some(index) = page.checked_sub(start) else {
+            continue;
+        };
+        if book.input.app() == DocumentApp::Show {
+            if let Some(&slide) = model.slides().get(index) {
+                model.report_slide(slide, DiagnosticKind::BrokenLink, location)?;
+            }
+        } else if let (Some(&table), Location::Source { part, bytes, .. }) =
+            (model.order().get(index), location)
+        {
+            let location = Location::Source {
+                part,
+                bytes,
+                object: Some(table),
+            };
+            model.report(DiagnosticKind::BrokenLink, location)?;
+        }
+    }
+    Ok(())
+}
+
+/// The number of pages in the model.
+fn held(book: &Opc<'_>, model: &Model) -> usize {
+    match book.input.app() {
+        DocumentApp::Show => model.slides().len(),
+        _ => model.order().len(),
+    }
+}
+
+/// Names the pictures that are shown as a crossed box.
+pub(crate) fn report_boxes(parts: &Parts, model: &mut Model) -> Result<()> {
+    if parts.gaps.is_empty() && !parts.lost_links() {
         return Ok(());
     }
     let boxes: Vec<_> = model
@@ -617,9 +720,19 @@ pub(crate) fn report_pages(book: &Opc<'_>, model: &mut Model, start: usize) -> R
 }
 
 impl Gap {
-    fn location(&self, object: Option<ObjectId>) -> Location {
+    /// A part that the list of an OpenDocument package or one of its frames names.
+    pub(crate) fn listed(part: &str, target: &str, place: Range<usize>) -> Self {
+        Self {
+            from: part.to_owned(),
+            target: target.to_owned(),
+            part: part.to_owned(),
+            place,
+        }
+    }
+
+    pub(crate) fn location(&self, object: Option<ObjectId>) -> Location {
         Location::Source {
-            part: relationship::path(&self.from).into(),
+            part: self.part.as_str().into(),
             bytes: self.place.clone(),
             object,
         }
@@ -627,7 +740,7 @@ impl Gap {
 }
 
 fn pages(book: &Opc<'_>) -> Result<Vec<String>> {
-    if book.parts.gaps.is_empty() {
+    if book.parts.gaps.is_empty() && !book.parts.lost_links() {
         return Ok(Vec::new());
     }
     match book.input.app() {
@@ -638,10 +751,10 @@ fn pages(book: &Opc<'_>) -> Result<Vec<String>> {
 }
 
 /// The page that leads to a missing part, directly or through other parts.
-fn page(book: &Opc<'_>, pages: &[String], gap: &Gap) -> Option<usize> {
+fn page(book: &Opc<'_>, pages: &[String], from: &str, target: &str) -> Option<usize> {
     let index = |path: &str| pages.iter().position(|page| page == path);
-    let mut owner = gap.from.as_str();
-    if let Some(page) = index(&gap.target).or_else(|| index(owner)) {
+    let mut owner = from;
+    if let Some(page) = index(target).or_else(|| index(owner)) {
         return Some(page);
     }
     for _ in 0..8 {

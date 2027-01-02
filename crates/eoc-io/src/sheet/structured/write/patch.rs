@@ -71,13 +71,26 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
         "filterColumn" => &["colId"],
         "filters" => &["blank"],
         "filter" => &["val"],
+        "dateGroupItem" => &[
+            "year",
+            "month",
+            "day",
+            "hour",
+            "minute",
+            "second",
+            "dateTimeGrouping",
+        ],
+        // EOC keeps these rules until a new one takes their place.
+        "top10" => &["top", "percent", "val", "filterVal"],
+        "dynamicFilter" => &["type", "val", "valIso", "maxVal", "maxValIso"],
+        "colorFilter" => &["dxfId", "cellColor"],
+        "iconFilter" => &["iconSet", "iconId"],
         "customFilters" => &["and"],
         "customFilter" => &["operator", "val"],
         _ => return false,
     };
     node.attributes().all(|a| {
-        let own = a.namespace().is_none() && attrs.contains(&a.name());
-        own || xml::is_space(&a) || revision(a)
+        revision(a) || xml::is_space(&a) || a.namespace().is_none() && attrs.contains(&a.name())
     })
 }
 
@@ -139,7 +152,7 @@ fn update_column(
         }
         match (child(node, key)?, to) {
             (Some(existing), Some((text, array))) if existing.children().all(|n| n.is_text()) => {
-                let text = body(&text)?;
+                let text = formula_xml(&text)?;
                 xml::keep_space(existing, &text, edits)?;
                 edits.set_inner(existing, text)?;
                 if from.is_some_and(|(_, was)| was != array) {
@@ -166,11 +179,25 @@ fn update_column(
 
 fn columns(
     node: Node<'_, '_>,
-    old: &StructuredTable,
-    next: &StructuredTable,
+    [old, next]: [&StructuredTable; 2],
+    fields: Option<&BTreeMap<u32, u32>>,
     ns: &str,
     edits: &mut Edits,
 ) -> Result<()> {
+    // Excel does not open a bound table with a column that lacks its unique name.
+    let bound = node
+        .attribute("tableType")
+        .is_some_and(|kind| kind != "worksheet");
+    let fresh = |c: &StructuredColumn| {
+        let mut link = String::new();
+        if bound {
+            link.push_str(&format!(r#" uniqueName="{}""#, c.id));
+        }
+        if let Some(field) = fields.and_then(|fields| fields.get(&c.id)) {
+            link.push_str(&format!(r#" queryTableFieldId="{field}""#));
+        }
+        column(c, &link, ns)
+    };
     let list = child(node, "tableColumns")?.ok_or(Error::InvalidXml)?;
     let previous = old
         .columns
@@ -182,13 +209,6 @@ fn columns(
         .iter()
         .map(|c| (c.id, c))
         .collect::<BTreeMap<_, _>>();
-    // A query and an XML map list the columns in parts of their own.
-    let external = node
-        .attribute("tableType")
-        .is_some_and(|kind| kind != "worksheet");
-    if external && previous.keys().ne(current.keys()) {
-        return Err(Error::Unrepresentable);
-    }
     if previous.len() != current.len() {
         attribute(list, "count", Some(current.len().to_string()), edits);
     }
@@ -196,9 +216,6 @@ fn columns(
     for entry in children(list, "tableColumn") {
         let key = id(entry)?;
         if !current.contains_key(&key) {
-            if !removable(entry) {
-                return Err(Error::Unrepresentable);
-            }
             edits.replace(entry.range(), String::new());
             continue;
         }
@@ -208,7 +225,7 @@ fn columns(
             .is_some_and(|c| !previous.contains_key(&c.id))
         {
             let c = ordered.next().ok_or(Error::Unrepresentable)?;
-            edits.replace(at..at, column(c, ns)?);
+            edits.replace(at..at, fresh(c)?);
         }
         let new = ordered.next().ok_or(Error::Unrepresentable)?;
         if key != new.id {
@@ -224,7 +241,7 @@ fn columns(
         if previous.contains_key(&c.id) {
             return Err(Error::Unrepresentable);
         }
-        tail.push_str(&column(c, ns)?);
+        tail.push_str(&fresh(c)?);
         if tail.len() > MAX_EXPANDED_BYTES {
             return Err(Error::Limit);
         }
@@ -237,10 +254,10 @@ fn columns(
 
 pub(super) fn update(
     node: Node<'_, '_>,
-    old: &StructuredTable,
-    next: &StructuredTable,
-    sheet: &Table,
+    [old, next]: [&StructuredTable; 2],
+    [before, sheet]: [&Table; 2],
     changed_filter: bool,
+    fields: Option<&BTreeMap<u32, u32>>,
     ns: &str,
 ) -> Result<String> {
     let mut edits = Edits::default();
@@ -253,8 +270,8 @@ pub(super) fn update(
     }
     let moved = old.rows != next.rows || old.column_range() != next.column_range();
     if moved {
-        if child(node, "sortState")?.is_some() {
-            return Err(Error::Unrepresentable);
+        if let Some(sort) = child(node, "sortState")? {
+            filters::move_sort(sort, &bounds(old, true), &bounds(next, true), &mut edits)?;
         }
         attribute(node, "ref", Some(bounds(next, false)), &mut edits);
     }
@@ -271,25 +288,28 @@ pub(super) fn update(
         attribute(node, "totalsRowCount", Some(n.clone()), &mut edits);
         attribute(node, "totalsRowShown", Some(n), &mut edits);
     }
-    if old.filter != next.filter || changed_filter {
-        let xml = filter(sheet, next, ns)?;
-        if let Some(existing) = child(node, "autoFilter")? {
-            if !removable(existing) {
-                return Err(Error::Unrepresentable);
+    let bounds_changed = bounds(old, true) != bounds(next, true);
+    if old.filter != next.filter || changed_filter || old.filter && bounds_changed {
+        match child(node, "autoFilter")? {
+            Some(existing) if next.filter => {
+                let columns = |id, table| {
+                    let filter: Option<&AutoFilter> = criteria(table, id);
+                    filter.map(|f| f.criteria.as_slice()).unwrap_or_default()
+                };
+                let (was, now) = (columns(old.id, before), columns(next.id, sheet));
+                filters::revise(existing, was, now, &bounds(next, true), &mut edits)?;
             }
-            edits.replace(existing.range(), xml);
-        } else if !xml.is_empty() {
-            insert_before(node, &["sortState", "tableColumns"], xml, &mut edits)?;
+            Some(existing) => edits.replace(existing.range(), filter(sheet, next, ns)?),
+            None => {
+                let xml = filter(sheet, next, ns)?;
+                if !xml.is_empty() {
+                    insert_before(node, &["sortState", "tableColumns"], xml, &mut edits)?;
+                }
+            }
         }
-    } else if old.filter && bounds(old, true) != bounds(next, true) {
-        let existing = child(node, "autoFilter")?.ok_or(Error::InvalidXml)?;
-        if existing.children().any(|n| n.is_element()) && !removable(existing) {
-            return Err(Error::Unrepresentable);
-        }
-        attribute(existing, "ref", Some(bounds(next, true)), &mut edits);
     }
     if old.columns != next.columns {
-        columns(node, old, next, ns, &mut edits)?;
+        columns(node, [old, next], fields, ns, &mut edits)?;
     }
     if old.appearance != next.appearance {
         let xml = next

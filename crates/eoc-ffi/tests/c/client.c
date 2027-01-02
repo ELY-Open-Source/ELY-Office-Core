@@ -434,7 +434,7 @@ static void views(void) {
 }
 
 typedef struct probe {
-    counter calls, entered, released, running, finished, closed, exited, unknown;
+    counter calls, entered, released, running, finished, closed, exited, unknown, saved;
     counter hold;
     int action;
     eoc_engine engine;
@@ -465,6 +465,12 @@ static eoc_status EOC_CALL on_event(void *context, const eoc_event *event) {
     }
     if (event->kind == EOC_EVENT_DOCUMENT_CHANGED) {
         p->current = event->current;
+    }
+    if (event->kind == EOC_EVENT_WORKER_SAVED) {
+        p->result = event->status;
+        p->affected = event->document;
+        p->revision = event->current.revision;
+        ADD(p->saved);
     }
     if (event->kind == EOC_EVENT_WORKER_EXITED) {
         if (event->commit == EOC_COMMIT_MAYBE) {
@@ -725,6 +731,87 @@ static void cancelling(void) {
     OK(eoc_engine_close(engine));
     CHECK(eoc_task_info_get(tasks[1], &info) == EOC_INVALID_HANDLE);
     OK(eoc_buffer_release(buffer));
+}
+
+/* Quotas, what an engine and a task hold, and a limit that refuses work without changing anything. */
+static void quotas(void) {
+    eoc_engine engine = engine_new(1);
+    eoc_document document = document_new(engine, EOC_FORMAT_DOCX), other = 0;
+    eoc_revision revision = current(document);
+    eoc_quotas limits, read;
+    eoc_engine_usage usage;
+    eoc_task_usage task_usage;
+    eoc_snapshot snapshot = 0;
+    eoc_task task = 0;
+    eoc_buffer buffer = 0;
+    eoc_bytes bytes;
+    eoc_edit edit;
+    eoc_error error;
+    uint64_t model = 0, held;
+    uint32_t category;
+
+    INIT(limits);
+    OK(eoc_engine_quotas_get(engine, &limits));
+    CHECK(limits.memory == 0 && limits.document_memory == 0 && limits.task_memory == 0 && limits.high == 0);
+    insert(document, "counted", &revision);
+    INIT(usage);
+    OK(eoc_engine_usage_get(engine, &usage));
+    CHECK(usage.memory > 0 && usage.peak_memory >= usage.memory && usage.pressure == EOC_PRESSURE_NONE);
+    for (category = EOC_MEMORY_PACKAGE; category <= EOC_MEMORY_TEMPORARY_DISK; category++) {
+        OK(eoc_engine_category_usage(engine, category, &model));
+    }
+    OK(eoc_engine_category_usage(engine, EOC_MEMORY_MODEL, &model));
+    CHECK(model > 0 && model <= usage.memory);
+    CHECK(eoc_engine_category_usage(engine, 0, &model) == EOC_INVALID_ARGUMENT);
+    CHECK(eoc_engine_category_usage(engine, EOC_MEMORY_TEMPORARY_DISK + 1, &model) == EOC_INVALID_ARGUMENT);
+
+    /* A result counts until its buffer is released. */
+    OK(eoc_document_snapshot(document, &snapshot));
+    OK(eoc_document_save_async(document, snapshot, EOC_SAVE_NEW_FILE, &task));
+    OK(eoc_task_wait(task, EOC_WAIT_FOREVER));
+    OK(eoc_task_take(task, &buffer));
+    OK(eoc_buffer_data(buffer, &bytes));
+    INIT(task_usage);
+    OK(eoc_task_usage_get(task, &task_usage));
+    held = task_usage.held_bytes;
+    CHECK(held >= bytes.length && task_usage.peak_bytes >= held && !task_usage.cancel_requested);
+    model = bytes.length;
+    OK(eoc_buffer_release(buffer));
+    OK(eoc_task_usage_get(task, &task_usage));
+    CHECK(task_usage.held_bytes == held - model);
+    OK(eoc_task_release(task));
+    OK(eoc_snapshot_release(snapshot));
+
+    /* Nothing fits any more. What is open stays as it is. */
+    limits.memory = 1;
+    limits.reserved_memory = 2;
+    CHECK(eoc_engine_quotas_set(engine, &limits) == EOC_INVALID_ARGUMENT);
+    INIT(read);
+    OK(eoc_engine_quotas_get(engine, &read));
+    CHECK(read.memory == 0 && read.reserved_memory == 0);
+    limits.reserved_memory = 0;
+    OK(eoc_engine_quotas_set(engine, &limits));
+    OK(eoc_engine_quotas_get(engine, &read));
+    CHECK(read.memory == 1 && read.high == 1 && read.low == 1);
+    CHECK(eoc_document_create(engine, EOC_FORMAT_DOCX, EOC_VARIANT_DEFAULT, &other) == EOC_RESOURCE_LIMIT && other == 0);
+    error = last_error();
+    CHECK(key_is(&error, "memory.limit") && error.expected == 1 && error.commit == EOC_COMMIT_NONE);
+    INIT(edit);
+    edit.kind = EOC_EDIT_INSERT_PARAGRAPH;
+    edit.text = "refused";
+    edit.text_length = 7;
+    CHECK(eoc_document_edit(document, &revision, &edit, 1, NULL, &revision) == EOC_RESOURCE_LIMIT);
+    CHECK(same(current(document), revision));
+    limits.memory = 0;
+    OK(eoc_engine_quotas_set(engine, &limits));
+    insert(document, "fits again", &revision);
+
+    CHECK(eoc_engine_memory_pressure(engine, 2) == EOC_INVALID_ARGUMENT);
+    OK(eoc_engine_memory_pressure(engine, 1));
+    OK(eoc_engine_usage_get(engine, &usage));
+    CHECK(usage.pressure != EOC_PRESSURE_NONE && usage.pressure <= EOC_PRESSURE_TEMPORARY_STORAGE);
+    OK(eoc_engine_memory_pressure(engine, 0));
+    OK(eoc_engine_close(engine));
 }
 
 static uint8_t *read_file(const char *path, size_t *length) {
@@ -1011,7 +1098,8 @@ static void workers(const char *program, const char *file) {
     CHECK(state.document == document && state.object_count == blank + 1);
     OK(eoc_worker_recover(worker, &state));
     CHECK(state.document == 0);
-    OK(eoc_worker_close_document(worker, document));
+    CHECK(eoc_worker_close_document(worker, document) == EOC_UNSAVED);
+    OK(eoc_worker_discard_document(worker, document));
     CHECK(eoc_worker_close_document(worker, document) == EOC_INVALID_HANDLE);
     OK(eoc_worker_close(worker));
     CHECK(eoc_worker_close(worker) == EOC_INVALID_HANDLE);
@@ -1020,6 +1108,696 @@ static void workers(const char *program, const char *file) {
     OK(eoc_worker_start(engine, &options, &worker));
     OK(eoc_engine_close(engine));
     CHECK(eoc_worker_info_get(worker, &info) == EOC_INVALID_HANDLE);
+}
+
+static eoc_status open_in(eoc_worker worker, const char *path, const char *secret, uint64_t *document) {
+    eoc_worker_file_options options;
+    INIT(options);
+    options.path = path;
+    options.path_length = strlen(path);
+    options.credential = (const uint8_t *)secret;
+    options.credential_length = secret == NULL ? 0 : strlen(secret);
+    return eoc_worker_open_file(worker, &options, document);
+}
+
+static uint64_t add_in(eoc_worker worker, uint64_t document, uint64_t revision, const char *text) {
+    eoc_worker_state state;
+    INIT(state);
+    OK(eoc_worker_execute(worker, document, revision, EOC_WORKER_INSERT_PARAGRAPH, text, strlen(text), &state));
+    return state.revision;
+}
+
+static void write_file(const char *path, const uint8_t *data, size_t length) {
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL && fwrite(data, 1, length, file) == length && fclose(file) == 0);
+}
+
+/* A text document made in this process, as a file of its own. */
+static uint8_t *make_file(eoc_engine engine, const char *path, size_t *length) {
+    eoc_document document = document_new(engine, EOC_FORMAT_DOCX);
+    eoc_revision revision = current(document);
+    eoc_buffer buffer;
+    eoc_bytes bytes;
+    insert(document, "on disk", &revision);
+    buffer = save(document, EOC_SAVE_NEW_FILE);
+    OK(eoc_buffer_data(buffer, &bytes));
+    write_file(path, bytes.data, (size_t)bytes.length);
+    OK(eoc_buffer_release(buffer));
+    OK(eoc_document_close(document));
+    return read_file(path, length);
+}
+
+/* Files of a worker: opening, saving, a file that another program changed, and what an earlier process left behind. */
+static void worker_files(const char *program, const char *encrypted, const char *file) {
+    eoc_engine engine = engine_new(1);
+    eoc_worker_options options;
+    eoc_worker worker = 0;
+    eoc_worker_document_info info;
+    eoc_worker_lost lost;
+    eoc_bytes bytes;
+    eoc_error error;
+    probe p;
+    uint64_t document = 0, again = 0, secret = 0, blank = 0, revision, branch[2];
+    uint32_t settled = 0, found = 0, locked = 0;
+    char directory[1024], path[1024], sealed[1024];
+    size_t length = 0, sealed_length = 0;
+    uint8_t *original = make_file(engine, file, &length), *copy = read_file(encrypted, &sealed_length);
+
+    CHECK(snprintf(directory, sizeof(directory), "%s.files", file) < (int)sizeof(directory));
+    CHECK(snprintf(path, sizeof(path), "%s.copy.docx", file) < (int)sizeof(path));
+    CHECK(snprintf(sealed, sizeof(sealed), "%s.sealed.docx", file) < (int)sizeof(sealed));
+    write_file(sealed, copy, sealed_length);
+    INIT(options);
+    options.program = program;
+    options.program_length = strlen(program);
+    options.directory = directory;
+    options.directory_length = strlen(directory);
+    options.app = EOC_APP_DOC;
+    subscribe(engine, &p, LISTEN, EOC_EVENT_WORKER_SAVED);
+    OK(eoc_worker_start(engine, &options, &worker));
+    INIT(lost);
+    OK(eoc_worker_recover_lost(worker, &lost));
+    CHECK(lost.branch[0] == 0 && lost.branch[1] == 0 && lost.document == 0 && lost.path == 0);
+
+    CHECK(open_in(worker, path, NULL, &document) == EOC_IO_ERROR && document == 0);
+    OK(open_in(worker, file, NULL, &document));
+    OK(open_in(worker, file, NULL, &again));
+    CHECK(document != 0 && again == document);
+    INIT(info);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(info.document == document && info.has_file && !info.modified && !info.read_only);
+    CHECK(info.recovered == EOC_RECOVERED_NONE && !info.unsettled);
+    revision = add_in(worker, document, info.revision.revision, "typed");
+
+    /* Closing refuses to lose the change, and the document stays usable. */
+    CHECK(eoc_worker_close_document(worker, document) == EOC_UNSAVED);
+    error = last_error();
+    CHECK(key_is(&error, "recovery.unsaved") && error.commit == EOC_COMMIT_NONE);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(info.modified && info.revision.revision == revision && info.saved_revision < revision);
+    OK(eoc_worker_save(worker, document, &info));
+    CHECK(!info.modified && info.saved_revision == revision);
+
+    /* Another program replaced the content. Its version stays until the caller says otherwise. */
+    revision = add_in(worker, document, revision, "ours");
+    write_file(file, original, length);
+    CHECK(eoc_worker_save(worker, document, &info) == EOC_CONFLICT);
+    error = last_error();
+    CHECK(key_is(&error, "conflict.changed"));
+    OK(eoc_worker_settle(worker, document, &settled));
+    CHECK(settled == EOC_SAVE_NOT_COMMITTED);
+    CHECK(eoc_worker_save_as(worker, document, file, strlen(file), 2, &info) == EOC_INVALID_ARGUMENT);
+    OK(eoc_worker_save_as(worker, document, path, strlen(path), 0, &info));
+    CHECK(info.has_file && !info.modified && info.saved_revision == revision);
+    CHECK(eoc_worker_save_as(worker, document, file, strlen(file), 0, &info) == EOC_CONFLICT);
+    error = last_error();
+    CHECK(key_is(&error, "target.exists"));
+    OK(eoc_worker_save_as(worker, document, file, strlen(file), 1, &info));
+
+    /* Automatic saves tell how they ended. A document without a file has nowhere to go. */
+    OK(eoc_worker_open(worker, &blank));
+    CHECK(eoc_worker_set_autosave(worker, blank, 100) == EOC_CONFLICT);
+    OK(eoc_worker_document_info_get(worker, blank, &info));
+    CHECK(!info.has_file);
+    CHECK(eoc_worker_save(worker, blank, &info) == EOC_READ_ONLY);
+    OK(eoc_worker_discard_document(worker, blank));
+    OK(eoc_worker_set_autosave(worker, document, 100));
+    revision = add_in(worker, document, revision, "automatic");
+    UNTIL(READ(p.saved) == 1);
+    CHECK(p.result == EOC_OK && p.affected == document && p.revision == revision);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(!info.modified);
+    OK(eoc_worker_set_autosave(worker, document, 0));
+
+    CHECK(open_in(worker, sealed, NULL, &secret) == EOC_PASSWORD_REQUIRED);
+    CHECK(open_in(worker, sealed, "wrong", &secret) == EOC_INVALID_PASSWORD && secret == 0);
+    OK(open_in(worker, sealed, "test-only", &secret));
+
+    /* Ended with unsaved changes: the next worker takes them over, the encrypted one only with its credential. */
+    add_in(worker, document, revision, "left behind");
+    add_in(worker, secret, 0, "left behind");
+    OK(eoc_worker_close(worker));
+    OK(eoc_worker_start(engine, &options, &worker));
+    for (;;) {
+        INIT(lost);
+        OK(eoc_worker_recover_lost(worker, &lost));
+        if (lost.branch[0] == 0 && lost.branch[1] == 0) break;
+        CHECK(lost.path != 0);
+        OK(eoc_buffer_data(lost.path, &bytes));
+        CHECK(bytes.length > 5 && memcmp(bytes.data + bytes.length - 5, ".docx", 5) == 0);
+        OK(eoc_buffer_release(lost.path));
+        if (lost.status == EOC_PASSWORD_REQUIRED) {
+            CHECK(lost.document == 0);
+            memcpy(branch, lost.branch, sizeof(branch));
+            locked++;
+            continue;
+        }
+        CHECK(lost.status == EOC_OK && lost.document != 0);
+        OK(eoc_worker_document_info_get(worker, lost.document, &info));
+        CHECK(info.recovered == EOC_RECOVERED_POINT && info.modified && !info.has_file);
+        OK(eoc_worker_discard_document(worker, lost.document));
+        found++;
+    }
+    CHECK(found == 1 && locked == 1);
+    secret = 0;
+    CHECK(eoc_worker_recover_branch(worker, branch, (const uint8_t *)"wrong", 5, &secret) == EOC_INVALID_PASSWORD);
+    OK(eoc_worker_recover_branch(worker, branch, (const uint8_t *)"test-only", 9, &secret));
+    OK(eoc_worker_document_info_get(worker, secret, &info));
+    CHECK(secret != 0 && info.recovered == EOC_RECOVERED_POINT && info.modified);
+    CHECK(eoc_worker_close_document(worker, secret) == EOC_UNSAVED);
+    OK(eoc_worker_discard_document(worker, secret));
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
+    free(original);
+    free(copy);
+}
+
+static eoc_worker worker_new(eoc_engine engine, const char *program, const char *file, const char *name, uint32_t app) {
+    eoc_worker_options options;
+    eoc_worker worker = 0;
+    char directory[1024];
+    CHECK(snprintf(directory, sizeof(directory), "%s.%s", file, name) < (int)sizeof(directory));
+    INIT(options);
+    options.program = program;
+    options.program_length = strlen(program);
+    options.directory = directory;
+    options.directory_length = strlen(directory);
+    options.app = app;
+    OK(eoc_worker_start(engine, &options, &worker));
+    return worker;
+}
+
+static eoc_worker_document_info info_in(eoc_worker worker, uint64_t document) {
+    eoc_worker_document_info info;
+    INIT(info);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    return info;
+}
+
+static int reads(eoc_worker worker, uint64_t document, eoc_revision revision, eoc_target target, const char *expected) {
+    eoc_buffer buffer = 0;
+    eoc_bytes bytes;
+    int equal;
+    OK(eoc_worker_text(worker, document, &revision, &target, &buffer));
+    OK(eoc_buffer_data(buffer, &bytes));
+    equal = bytes.length == strlen(expected) && memcmp(bytes.data, expected, strlen(expected)) == 0;
+    OK(eoc_buffer_release(buffer));
+    return equal;
+}
+
+static eoc_edit paragraph_edit(uint32_t kind, uint64_t object, const char *text) {
+    eoc_edit edit;
+    INIT(edit);
+    edit.kind = kind;
+    edit.target.object = object;
+    edit.text = text;
+    edit.text_length = text ? strlen(text) : 0;
+    return edit;
+}
+
+/* A text document in a worker: edits, reading, views and bytes that the program stores itself. */
+static void worker_text(const char *program, const char *encrypted, const char *file, const char *font_path) {
+    eoc_engine engine = engine_new(1);
+    eoc_worker worker;
+    eoc_worker_document_info info;
+    eoc_worker_info process;
+    eoc_worker_state state;
+    eoc_worker_hit hit;
+    eoc_worker_mark marks[2];
+    eoc_object_info object;
+    eoc_revision revision, before;
+    eoc_edit edits[3];
+    eoc_error error;
+    eoc_buffer buffer = 0;
+    eoc_bytes bytes;
+    eoc_selection selection;
+    eoc_viewport viewport;
+    eoc_tile tile;
+    eoc_open_options options;
+    eoc_document again = 0;
+    probe p;
+    uint64_t document = 0, secret = 0, other = 0, view = 0, count = 0, objects[3] = {0, 0, 0};
+    size_t length = 0, font_length = 0;
+    uint8_t *sealed = read_file(encrypted, &length), *font;
+
+    subscribe(engine, &p, LISTEN, EOC_EVENT_DOCUMENT_CHANGED | EOC_EVENT_WORKER_EXITED);
+    worker = worker_new(engine, program, file, "text", EOC_APP_DOC);
+    CHECK(eoc_worker_create(worker, EOC_FORMAT_XLSX, EOC_VARIANT_DEFAULT, &document) == EOC_INVALID_ARGUMENT);
+    OK(eoc_worker_create(worker, EOC_FORMAT_ODT, EOC_VARIANT_ODF_1_3, &other));
+    info = info_in(worker, other);
+    CHECK(info.app == EOC_APP_DOC && info.format == EOC_FORMAT_ODT && info.variant == EOC_VARIANT_ODF_1_3);
+    OK(eoc_worker_close_document(worker, other));
+    OK(eoc_worker_create(worker, EOC_FORMAT_DOCX, EOC_VARIANT_DEFAULT, &document));
+    info = info_in(worker, document);
+    CHECK(info.input == EOC_INPUT_DOCUMENT && !info.can_undo && !info.modified);
+    before = revision = info.revision;
+
+    /* Several edits are one step, and the numbers of the new paragraphs come back in order. */
+    edits[0] = paragraph_edit(EOC_EDIT_INSERT_PARAGRAPH, 0, "one");
+    edits[1] = paragraph_edit(EOC_EDIT_INSERT_PARAGRAPH, 0, "two");
+    OK(eoc_worker_edit(worker, document, &revision, edits, 2, objects, &revision));
+    CHECK(objects[0] != 0 && objects[1] != 0 && objects[0] != objects[1]);
+    CHECK(reads(worker, document, revision, object_target(objects[0]), "one"));
+    CHECK(reads(worker, document, revision, object_target(objects[1]), "two"));
+    UNTIL(READ(p.calls) == 1);
+    CHECK(same(p.current, revision));
+    CHECK(eoc_worker_edit(worker, document, &before, edits, 1, NULL, &revision) == EOC_STALE_REVISION);
+
+    /* The second edit cannot be done, so the first one is not done either. */
+    edits[0] = paragraph_edit(EOC_EDIT_REPLACE_TEXT, objects[0], "ONE");
+    edits[0].end = 3;
+    edits[1] = paragraph_edit(EOC_EDIT_REPLACE_TEXT, objects[1], "TWO");
+    edits[1].end = 99;
+    before = revision;
+    CHECK(eoc_worker_edit(worker, document, &revision, edits, 2, NULL, &revision) != EOC_OK);
+    error = last_error();
+    CHECK(error.edit_index == 1 && error.commit == EOC_COMMIT_NONE && same(before, revision));
+    CHECK(reads(worker, document, revision, object_target(objects[0]), "one"));
+    edits[1].end = 3;
+    edits[2] = paragraph_edit(EOC_EDIT_MOVE_OBJECT, objects[1], NULL);
+    OK(eoc_worker_edit(worker, document, &revision, edits, 3, objects, &revision));
+    CHECK(objects[2] == objects[1]);
+    INIT(object);
+    OK(eoc_worker_object(worker, document, &revision, 0, &object));
+    CHECK(object.object == objects[1] && object.kind == EOC_OBJECT_PARAGRAPH);
+    info = info_in(worker, document);
+    CHECK(info.can_undo && !info.can_redo && info.modified && same(info.revision, revision));
+    CHECK(eoc_worker_object(worker, document, &revision, info.object_count, &object) == EOC_INVALID_ARGUMENT);
+
+    /* A view with a selection of its own. */
+    OK(eoc_worker_view_attach(worker, document, 9525u * 400u, 9525u * 300u, &view));
+    CHECK(eoc_worker_view_attach(worker, document, 0, 1, &other) == EOC_INVALID_ARGUMENT);
+    edits[0].target = object_target(objects[1]);
+    OK(eoc_worker_view_select_text(worker, document, view, &revision, &edits[0].target, 3, EOC_SELECT_REPLACE));
+    OK(eoc_worker_view_type_text(worker, document, view, &revision, "!?", 2, &revision));
+    OK(eoc_worker_view_delete_text(worker, document, view, &revision, EOC_DELETE_BACKWARD, &revision));
+    CHECK(reads(worker, document, revision, object_target(objects[1]), "TWO!"));
+    INIT(selection);
+    OK(eoc_worker_view_selection(worker, document, view, 0, &selection, &count));
+    CHECK(count == 1 && selection.target.object == objects[1] && selection.anchor == 4 && selection.focus == 4);
+    CHECK(eoc_worker_view_selection(worker, document, view, 1, &selection, &count) == EOC_INVALID_ARGUMENT && count == 1);
+    CHECK(eoc_worker_view_delete_text(worker, document, view, &revision, 9, &revision) == EOC_INVALID_ARGUMENT);
+    CHECK(eoc_worker_view_show(worker, document, view, 0, &count) == EOC_UNSUPPORTED);
+    INIT(viewport);
+    viewport.width = 200;
+    viewport.height = 120;
+    viewport.zoom = 1;
+    viewport.system_scale = 1;
+    OK(eoc_worker_view_set_viewport(worker, document, view, &viewport));
+    INIT(tile);
+    CHECK(eoc_worker_view_paint(worker, document, view, &revision, &buffer, &tile) == EOC_UNSUPPORTED);
+    font = read_file(font_path, &font_length);
+    OK(eoc_worker_add_font(worker, document, font, font_length));
+    free(font);
+    OK(eoc_worker_view_paint(worker, document, view, &revision, &buffer, &tile));
+    OK(eoc_buffer_data(buffer, &bytes));
+    CHECK(tile.area.width == 200 && tile.area.height == 120 && tile.premultiplied == 1);
+    CHECK(bytes.length == tile.stride * 120 && bytes.data[tile.stride * 60 + 100 * 4 + 3] == 255);
+    OK(eoc_buffer_release(buffer));
+    /* The caret is where a click on it finds the same place in the text. */
+    INIT(marks[0]);
+    INIT(marks[1]);
+    OK(eoc_worker_view_marks(worker, document, view, &revision, NULL, 0, &count));
+    CHECK(count == 1);
+    OK(eoc_worker_view_marks(worker, document, view, &revision, marks, 2, &count));
+    CHECK(count == 1 && marks[0].kind == EOC_OVERLAY_CARET && marks[0].target.object == 0 && marks[1].kind == 0);
+    INIT(hit);
+    OK(eoc_worker_view_hit(worker, document, view, (marks[0].corners[0] + marks[0].corners[4]) / 2, (marks[0].corners[1] + marks[0].corners[5]) / 2, &hit));
+    CHECK(hit.kind == EOC_HIT_TEXT && hit.target.object == objects[1] && hit.offset == 4);
+    OK(eoc_worker_view_select_text(worker, document, view, &revision, &edits[0].target, 1, EOC_SELECT_EXTEND));
+    marks[1].size = 8;
+    CHECK(eoc_worker_view_marks(worker, document, view, &revision, marks, 2, &count) == EOC_INVALID_ARGUMENT && count == 1);
+    INIT(marks[1]);
+    OK(eoc_worker_view_marks(worker, document, view, &revision, marks, 2, &count));
+    CHECK(count == 2 && marks[1].kind == EOC_OVERLAY_SELECTION && marks[1].target.object == objects[1]);
+    CHECK(marks[1].corners[2] > marks[1].corners[0] && marks[1].corners[5] > marks[1].corners[1]);
+    INIT(hit);
+    OK(eoc_worker_view_hit(worker, document, view, 150, 110, &hit));
+    CHECK(hit.kind == EOC_HIT_NONE || hit.target.object != 0);
+
+    /* The program stores the bytes itself and says so. Then nothing is left to lose. */
+    OK(eoc_worker_encode(worker, document, &revision, &buffer));
+    OK(eoc_buffer_data(buffer, &bytes));
+    INIT(options);
+    options.data = bytes.data;
+    options.length = bytes.length;
+    OK(eoc_document_open(engine, &options, &again));
+    OK(eoc_document_close(again));
+    OK(eoc_worker_mark_saved(worker, document, &revision));
+    OK(eoc_worker_open_bytes(worker, bytes.data, bytes.length, NULL, 0, &other));
+    OK(eoc_buffer_release(buffer));
+    CHECK(!info_in(worker, document).modified);
+    CHECK(info_in(worker, other).object_count == info.object_count);
+    OK(eoc_worker_close_document(worker, other));
+    CHECK(eoc_worker_open_bytes(worker, sealed, length, NULL, 0, &secret) == EOC_PASSWORD_REQUIRED);
+    OK(eoc_worker_open_bytes(worker, sealed, length, (const uint8_t *)"test-only", 9, &secret));
+    OK(eoc_worker_close_document(worker, secret));
+    free(sealed);
+
+    /* A view ends with its process. The document comes back without it. */
+    OK(eoc_worker_write_point(worker, document));
+    INIT(process);
+    OK(eoc_worker_info_get(worker, &process));
+    abort_process(process.process_id);
+    UNTIL(READ(p.exited) == 1);
+    INIT(state);
+    OK(eoc_worker_recover(worker, &state));
+    CHECK(state.document == document && state.object_count == info.object_count);
+    CHECK(info_in(worker, document).recovered == EOC_RECOVERED_BYTES && !info_in(worker, document).modified);
+    revision = info_in(worker, document).revision;
+    CHECK(eoc_worker_view_type_text(worker, document, view, &revision, "x", 1, &revision) == EOC_INVALID_HANDLE);
+    OK(eoc_worker_view_attach(worker, document, 9525u * 400u, 9525u * 300u, &view));
+    OK(eoc_worker_view_release(worker, document, view));
+    CHECK(eoc_worker_view_release(worker, document, view) == EOC_INVALID_HANDLE);
+    OK(eoc_worker_discard_document(worker, document));
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
+}
+
+static eoc_task_info task_end(eoc_task task, eoc_status expected) {
+    eoc_task_info info;
+    INIT(info);
+    OK(eoc_task_wait(task, EOC_WAIT_FOREVER));
+    OK(eoc_task_info_get(task, &info));
+    CHECK(info.state == EOC_TASK_FINISHED && info.status == expected);
+    return info;
+}
+
+/* Opening and saving as tasks. A document that nobody takes is closed, and one in use is not. */
+static void worker_tasks(const char *program, const char *file) {
+    eoc_engine engine = engine_new(1);
+    eoc_worker worker = worker_new(engine, program, file, "tasks", EOC_APP_DOC);
+    eoc_worker_file_options options;
+    eoc_worker_document_info info;
+    eoc_task_info ended;
+    eoc_task task = 0, second = 0;
+    eoc_buffer buffer = 0;
+    eoc_bytes bytes;
+    eoc_error error;
+    char path[1024];
+    uint64_t document = 0, same_document = 0, other = 0, revision;
+    size_t length = 0;
+
+    CHECK(snprintf(path, sizeof(path), "%s.task.docx", file) < (int)sizeof(path));
+    remove(path);
+    INIT(options);
+    options.path = path;
+    options.path_length = strlen(path);
+    OK(eoc_worker_open_file_async(worker, &options, &task));
+    ended = task_end(task, EOC_IO_ERROR);
+    CHECK(ended.kind == EOC_TASK_OPEN && eoc_task_take(task, &document) == EOC_IO_ERROR && document == 0);
+    OK(eoc_task_release(task));
+    free(make_file(engine, path, &length));
+
+    /* Two results name one document. It stays open until both are given up. */
+    OK(eoc_worker_open_file_async(worker, &options, &task));
+    OK(eoc_worker_open_file_async(worker, &options, &second));
+    CHECK(task_end(task, EOC_OK).result == EOC_RESULT_WORKER_DOCUMENT);
+    task_end(second, EOC_OK);
+    OK(eoc_task_release(second));
+    OK(eoc_task_take(task, &document));
+    OK(eoc_task_release(task));
+    info = info_in(worker, document);
+    CHECK(info.has_file && !info.modified);
+    OK(eoc_worker_close_document(worker, document));
+    OK(eoc_worker_open_file_async(worker, &options, &task));
+    task_end(task, EOC_OK);
+    OK(eoc_task_release(task));
+    INIT(info);
+    CHECK(eoc_worker_document_info_get(worker, document + 1, &info) == EOC_INVALID_HANDLE);
+
+    /* A second opening of a document in use gives its number and never closes it. */
+    OK(open_in(worker, path, NULL, &document));
+    OK(eoc_worker_open_file_async(worker, &options, &task));
+    task_end(task, EOC_OK);
+    OK(eoc_task_release(task));
+    OK(eoc_worker_open_file_async(worker, &options, &task));
+    task_end(task, EOC_OK);
+    OK(eoc_task_take(task, &same_document));
+    OK(eoc_task_release(task));
+    CHECK(same_document == document);
+
+    revision = add_in(worker, document, info_in(worker, document).revision.revision, "in the background");
+    OK(eoc_worker_save_async(worker, document, &task));
+    ended = task_end(task, EOC_OK);
+    CHECK(ended.kind == EOC_TASK_SAVE && ended.result == EOC_RESULT_REVISION && ended.revision.revision == revision);
+    OK(eoc_task_release(task));
+    info = info_in(worker, document);
+    CHECK(!info.modified && info.saved_revision == revision);
+    OK(eoc_worker_save_as_async(worker, document, file, strlen(file), 0, &task));
+    task_end(task, EOC_CONFLICT);
+    INIT(error);
+    OK(eoc_task_error(task, &error));
+    CHECK(key_is(&error, "target.exists"));
+    OK(eoc_task_release(task));
+    CHECK(eoc_worker_save_as_async(worker, document, file, strlen(file), 2, &task) == EOC_INVALID_ARGUMENT);
+
+    OK(eoc_worker_encode_async(worker, document, &info.revision, &task));
+    CHECK(task_end(task, EOC_OK).result == EOC_RESULT_BUFFER);
+    OK(eoc_task_take(task, &buffer));
+    OK(eoc_task_release(task));
+    OK(eoc_buffer_data(buffer, &bytes));
+    OK(eoc_worker_open_bytes_async(worker, bytes.data, bytes.length, NULL, 0, &task));
+    OK(eoc_buffer_release(buffer));
+    task_end(task, EOC_OK);
+    OK(eoc_task_take(task, &other));
+    OK(eoc_task_release(task));
+    CHECK(other != document && info_in(worker, other).object_count == info.object_count);
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
+}
+
+static eoc_clip_part clip_part(eoc_worker worker, uint64_t document, uint64_t clip, uint32_t format) {
+    eoc_clip_part part;
+    INIT(part);
+    OK(eoc_worker_clip_get(worker, document, clip, format, 0, &part));
+    return part;
+}
+
+static eoc_find_options find_options(eoc_revision revision, const char *pattern, const char *replacement) {
+    eoc_find_options options;
+    INIT(options);
+    options.expected = revision;
+    options.pattern.data = pattern;
+    options.pattern.length = strlen(pattern);
+    options.replacement.data = replacement;
+    options.replacement.length = strlen(replacement);
+    return options;
+}
+
+/* Copying, cutting in two steps, searching and composing, as the menus and the input method of a program do it. */
+static void worker_input(const char *program, const char *file) {
+    eoc_engine engine = engine_new(1);
+    eoc_worker worker = worker_new(engine, program, file, "input", EOC_APP_DOC);
+    eoc_revision revision, before, other_revision;
+    eoc_edit edit;
+    eoc_target target;
+    eoc_worker_clip clip, held;
+    eoc_clip_part part;
+    eoc_clip_source source;
+    eoc_worker_pasted pasted;
+    eoc_view_info view_info;
+    eoc_find_options options;
+    eoc_selection selection;
+    eoc_task task = 0;
+    eoc_handle found = 0;
+    eoc_bytes bytes;
+    uint64_t document = 0, other = 0, view = 0, other_view = 0, object = 0, count = 0, composition = 0, offset = 0;
+    uint32_t state = 0, reason = 0;
+
+    OK(eoc_worker_open(worker, &document));
+    OK(eoc_worker_open(worker, &other));
+    revision = info_in(worker, document).revision;
+    edit = paragraph_edit(EOC_EDIT_INSERT_PARAGRAPH, 0, "alpha beta alpha");
+    OK(eoc_worker_edit(worker, document, &revision, &edit, 1, &object, &revision));
+    target = object_target(object);
+    OK(eoc_worker_view_attach(worker, document, 9525u * 400u, 9525u * 300u, &view));
+    OK(eoc_worker_view_attach(worker, other, 9525u * 400u, 9525u * 300u, &other_view));
+    OK(eoc_worker_view_action(worker, document, view, &revision, EOC_ACTION_COPY, &state, &reason));
+    CHECK(state == EOC_ACTION_DISABLED && reason != EOC_REASON_NONE);
+
+    OK(eoc_worker_view_select_text(worker, document, view, &revision, &target, 6, EOC_SELECT_REPLACE));
+    OK(eoc_worker_view_move_caret(worker, document, view, &revision, EOC_MOVE_END, 1));
+    OK(eoc_worker_view_action(worker, document, view, &revision, EOC_ACTION_COPY, &state, &reason));
+    CHECK(state == EOC_ACTION_AVAILABLE && reason == EOC_REASON_NONE);
+    INIT(clip);
+    OK(eoc_worker_view_copy(worker, document, view, &revision, 1, &clip));
+    CHECK(clip.clip != 0 && clip.pictures == 0 && !clip.confidential);
+    CHECK(reads(worker, document, revision, target, "alpha beta alpha"));
+    part = clip_part(worker, document, clip.clip, EOC_CLIP_TEXT);
+    OK(eoc_buffer_data(part.data, &bytes));
+    CHECK(bytes.length == 10 && memcmp(bytes.data, "beta alpha", 10) == 0);
+    OK(eoc_buffer_release(part.data));
+    part = clip_part(worker, document, clip.clip, EOC_CLIP_HTML);
+    OK(eoc_buffer_data(part.data, &bytes));
+    CHECK(part.start < part.end && part.end <= bytes.length);
+    INIT(source);
+    source.format = EOC_CLIP_HTML;
+    source.data = bytes.data;
+    source.length = bytes.length;
+    source.start = part.start;
+    source.end = part.end;
+    source.locale = "en-US";
+    source.locale_length = 5;
+    source.year = 2027;
+    INIT(held);
+    OK(eoc_worker_hold_clip(worker, other, &source, &held));
+    CHECK(held.clip != 0);
+    OK(eoc_buffer_release(part.data));
+    part = clip_part(worker, document, clip.clip, EOC_CLIP_RTF);
+    OK(eoc_buffer_data(part.data, &bytes));
+    CHECK(bytes.length > 5 && memcmp(bytes.data, "{\\rtf", 5) == 0);
+    OK(eoc_buffer_release(part.data));
+
+    /* Another document takes the package, also after the cut is finished. */
+    part = clip_part(worker, document, clip.clip, EOC_CLIP_PACKAGE);
+    before = revision;
+    OK(eoc_worker_finish_cut(worker, document, clip.clip, &revision, &revision));
+    CHECK(reads(worker, document, revision, target, "alpha "));
+    CHECK(eoc_worker_finish_cut(worker, document, clip.clip, &before, &revision) != EOC_OK);
+    OK(eoc_buffer_data(part.data, &bytes));
+    INIT(source);
+    source.format = EOC_CLIP_PACKAGE;
+    source.data = bytes.data;
+    source.length = bytes.length;
+    INIT(held);
+    OK(eoc_worker_hold_clip(worker, other, &source, &held));
+    OK(eoc_buffer_release(part.data));
+    other_revision = info_in(worker, other).revision;
+    {
+        eoc_object_info first;
+        INIT(first);
+        OK(eoc_worker_object(worker, other, &other_revision, 0, &first));
+        target = object_target(first.object);
+    }
+    OK(eoc_worker_view_select_text(worker, other, other_view, &other_revision, &target, 0, EOC_SELECT_REPLACE));
+    INIT(pasted);
+    CHECK(eoc_worker_view_paste_clip(worker, other, other_view, &other_revision, held.clip + 1, &pasted) != EOC_OK);
+    OK(eoc_worker_view_paste_clip(worker, other, other_view, &other_revision, held.clip, &pasted));
+    CHECK(pasted.left_out == 0 && reads(worker, other, pasted.revision, target, "beta alpha"));
+    other_revision = pasted.revision;
+
+    /* Searching and replacing as tasks. */
+    options = find_options(other_revision, "A", "");
+    OK(eoc_worker_find_async(worker, other, &options, &task));
+    CHECK(task_end(task, EOC_OK).result == EOC_RESULT_MATCHES);
+    OK(eoc_task_take(task, &found));
+    OK(eoc_task_release(task));
+    INIT(selection);
+    OK(eoc_matches_get(found, 1, &selection, &count));
+    CHECK(count == 3 && selection.target.object == target.object && selection.anchor == 5 && selection.focus == 6);
+    CHECK(eoc_matches_get(found, 3, &selection, &count) == EOC_INVALID_ARGUMENT && count == 3);
+    OK(eoc_matches_release(found));
+    options = find_options(other_revision, "(", "");
+    options.flags = EOC_FIND_REGEX;
+    CHECK(eoc_worker_find_async(worker, other, &options, &task) == EOC_INVALID_ARGUMENT);
+    options = find_options(other_revision, "(al)pha", "${1}so");
+    options.flags = EOC_FIND_REGEX;
+    OK(eoc_worker_replace_async(worker, other, &options, &task));
+    {
+        eoc_task_info ended = task_end(task, EOC_OK);
+        CHECK(ended.replaced == 1 && ended.result == EOC_RESULT_REVISION);
+        other_revision = ended.revision;
+    }
+    OK(eoc_task_release(task));
+    CHECK(reads(worker, other, other_revision, target, "beta also"));
+
+    /* An input method composes only in a focused view, and the document changes with the commit. */
+    OK(eoc_worker_view_select_text(worker, other, other_view, &other_revision, &target, 4, EOC_SELECT_REPLACE));
+    CHECK(eoc_worker_view_begin_composition(worker, other, other_view, &other_revision, &composition) != EOC_OK);
+    OK(eoc_worker_view_set_focus(worker, other, other_view, 1));
+    OK(eoc_worker_view_begin_composition(worker, other, other_view, &other_revision, &composition));
+    OK(eoc_worker_view_update_composition(worker, other, other_view, composition, "ni", 2, 2));
+    OK(eoc_worker_view_composition_anchor(worker, other, other_view, composition, &target, &offset));
+    CHECK(offset == 4);
+    INIT(view_info);
+    OK(eoc_worker_view_info_get(worker, other, other_view, &view_info));
+    CHECK(view_info.composition == composition && view_info.focused == 1 && view_info.ranges == 1);
+    CHECK(reads(worker, other, other_revision, target, "beta also"));
+    OK(eoc_worker_view_commit_composition(worker, other, other_view, composition, "\xe4\xbd\xa0", 3, &other_revision));
+    CHECK(reads(worker, other, other_revision, target, "beta\xe4\xbd\xa0 also"));
+    CHECK(eoc_worker_view_cancel_composition(worker, other, other_view, composition) != EOC_OK);
+    OK(eoc_worker_discard_document(worker, document));
+    OK(eoc_worker_discard_document(worker, other));
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
+}
+
+static int cell_reads(eoc_worker worker, uint64_t document, eoc_revision revision, eoc_edit at, uint32_t state, uint32_t kind, double number, const char *text) {
+    eoc_cell_result result;
+    eoc_buffer buffer = 0;
+    int equal;
+    INIT(result);
+    OK(eoc_worker_cell(worker, document, &revision, &at.target, &result, &buffer));
+    equal = result.state == state && result.value_kind == kind && result.number == number && text_is(result.text, text);
+    OK(eoc_buffer_release(buffer));
+    return equal;
+}
+
+/* A workbook in a worker: cells, a calculation that can be cancelled, and its sheets. */
+static void worker_sheet(const char *program, const char *file) {
+    eoc_engine engine = engine_new(2);
+    eoc_worker worker = worker_new(engine, program, file, "sheet", EOC_APP_TABLE);
+    eoc_object_info object;
+    eoc_recalculate_options options;
+    eoc_revision revision;
+    eoc_edit edits[4];
+    eoc_task task = 0;
+    eoc_task_info info;
+    eoc_error error;
+    uint64_t document = 0, view = 0, count = 0;
+
+    OK(eoc_worker_open(worker, &document));
+    revision = info_in(worker, document).revision;
+    INIT(object);
+    OK(eoc_worker_object(worker, document, &revision, 0, &object));
+    CHECK(object.kind == EOC_OBJECT_TABLE && object.rows > 0 && object.columns > 0);
+    edits[0] = cell(object.object, 0, 0, EOC_VALUE_NUMBER, NULL, 21);
+    edits[1] = cell(object.object, 0, 1, EOC_VALUE_FORMULA, "=A1*2", 0);
+    edits[2] = cell(object.object, 0, 2, EOC_VALUE_FORMULA, "=\"n\"&B1", 0);
+    edits[3] = cell(object.object, 0, 3, EOC_VALUE_BOOLEAN, NULL, 1);
+    OK(eoc_worker_edit(worker, document, &revision, edits, 4, NULL, &revision));
+    CHECK(reads(worker, document, revision, edits[1].target, "=A1*2"));
+
+    INIT(options);
+    options.expected = revision;
+    options.now = 45000;
+    options.cell_limit = 10000;
+    CHECK(eoc_worker_recalculate_async(worker, document, &options, &task) == EOC_INVALID_ARGUMENT);
+    options.cell_limit = 0;
+    OK(eoc_worker_recalculate_async(worker, document, &options, &task));
+    OK(eoc_task_wait(task, EOC_WAIT_FOREVER));
+    INIT(info);
+    OK(eoc_task_info_get(task, &info));
+    CHECK(info.status == EOC_OK && info.result == EOC_RESULT_REVISION && info.failed_cells == 0);
+    CHECK(info.revision.calculation > revision.calculation && same(info.revision, info_in(worker, document).revision));
+    OK(eoc_task_release(task));
+    CHECK(cell_reads(worker, document, info.revision, edits[0], EOC_CELL_INPUT, EOC_VALUE_NUMBER, 21, ""));
+    CHECK(cell_reads(worker, document, info.revision, edits[1], EOC_CELL_CALCULATED, EOC_VALUE_NUMBER, 42, ""));
+    CHECK(cell_reads(worker, document, info.revision, edits[2], EOC_CELL_CALCULATED, EOC_VALUE_TEXT, 0, "n42"));
+    CHECK(cell_reads(worker, document, info.revision, edits[3], EOC_CELL_INPUT, EOC_VALUE_BOOLEAN, 1, ""));
+    edits[3].target.column = 4;
+    CHECK(cell_reads(worker, document, info.revision, edits[3], EOC_CELL_INPUT, EOC_VALUE_BLANK, 0, ""));
+
+    /* The expected revision is no longer current. */
+    OK(eoc_worker_recalculate_async(worker, document, &options, &task));
+    OK(eoc_task_wait(task, EOC_WAIT_FOREVER));
+    INIT(error);
+    OK(eoc_task_error(task, &error));
+    CHECK(error.status == EOC_STALE_REVISION && error.commit == EOC_COMMIT_NONE);
+    OK(eoc_task_release(task));
+
+    OK(eoc_worker_set_chart_word(worker, document, EOC_CHART_WORD_TOTAL, "Total", 5));
+    CHECK(eoc_worker_set_chart_word(worker, document, 9, "Total", 5) == EOC_INVALID_ARGUMENT);
+    OK(eoc_worker_view_attach(worker, document, 9525u * 400u, 9525u * 300u, &view));
+    OK(eoc_worker_view_select(worker, document, view, &info.revision, &edits[0].target, EOC_SELECT_REPLACE));
+    OK(eoc_worker_view_show(worker, document, view, 0, &count));
+    CHECK(count > 0);
+    CHECK(eoc_worker_view_show(worker, document, view, count, &count) == EOC_INVALID_ARGUMENT && count > 0);
+    OK(eoc_worker_discard_document(worker, document));
+    CHECK(eoc_worker_view_show(worker, document, view, 0, &count) == EOC_INVALID_HANDLE);
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
 }
 
 #define STEP(call) (printf("%s\n", #call), fflush(stdout), call)
@@ -1034,10 +1812,16 @@ int main(int count, char **arguments) {
     STEP(views());
     STEP(callbacks());
     STEP(cancelling());
+    STEP(quotas());
     STEP(files(arguments[4]));
     STEP(objects(arguments[5]));
     STEP(credentials(arguments[3]));
     STEP(workers(arguments[1], arguments[4]));
+    STEP(worker_files(arguments[1], arguments[3], arguments[4]));
+    STEP(worker_text(arguments[1], arguments[3], arguments[4], arguments[5]));
+    STEP(worker_tasks(arguments[1], arguments[4]));
+    STEP(worker_input(arguments[1], arguments[4]));
+    STEP(worker_sheet(arguments[1], arguments[4]));
     puts("done");
     return 0;
 }

@@ -8,8 +8,9 @@ use roxmltree::Node;
 
 use super::look::{self, Look};
 use super::styles::{Properties, Styles};
-use super::{CHART, Plot, cache, required, single};
+use super::{CHART, Plot, cache, required, single, usual_disc, usual_view};
 use crate::chart::{Notes, parse_reference};
+use crate::odf::slides::DR3D;
 use crate::odf::{OFFICE, TABLE, TEXT, XLINK, read_text};
 use crate::xml::parse;
 use crate::{Error, MAX_EXPANDED_BYTES, OdfVersion, Result};
@@ -137,17 +138,22 @@ impl<'a> AxisBindings<'a> {
         let mut counts = [0usize; 2];
         for node in plot.children().filter(|n| n.has_tag_name((CHART, "axis"))) {
             chart_children(node, &["title", "categories", "grid"])?;
+            // The third axis names series that stand behind each other.
+            let rows = node.attribute((CHART, "dimension")) == Some("z");
             let x = match node.attribute((CHART, "dimension")) {
                 Some("x") => true,
-                Some("y") => false,
+                Some("y" | "z") => false,
                 _ => return Err(Error::Unsupported),
             };
-            let count = &mut counts[usize::from(!x)];
-            let index = *count;
-            if index >= 2 {
+            let mut index = 0;
+            if !rows {
+                let count = &mut counts[usize::from(!x)];
+                index = *count;
+                *count += 1;
+            }
+            if index >= 2 || rows && bindings.look.rows_axis.is_some() {
                 return Err(Error::Unsupported);
             }
-            *count += 1;
             if let Some(name) = node.attribute((CHART, "name"))
                 && (name.is_empty() || bindings.names.insert(name, index == 1).is_some())
             {
@@ -180,6 +186,13 @@ impl<'a> AxisBindings<'a> {
                 reversed: style.reversed.unwrap_or_default(),
                 look: Box::new(settings),
             };
+            if rows {
+                if single(node, CHART, "categories")?.is_some() {
+                    return Err(Error::Unsupported);
+                }
+                bindings.look.rows_axis = Some(axis);
+                continue;
+            }
             if !x {
                 bindings.look.gap_width[index] = style.gap;
                 bindings.look.overlap[index] = look::overlap(&own);
@@ -291,7 +304,12 @@ fn data_point<'a>(
 /// Runs of formatted points longer than this belong to no chart that can be read.
 const POINTS: u32 = 65_536;
 
-fn series_style<'a>(series: &mut Series, node: Node<'a, '_>, outer: Outer<'a, '_>) -> Result<()> {
+fn series_style<'a>(
+    series: &mut Series,
+    node: Node<'a, '_>,
+    outer: Outer<'a, '_>,
+    source: &Source<'_>,
+) -> Result<()> {
     let styles = outer.styles;
     let style = styles.get(node, outer.properties)?;
     if style.visible == Some(false) || accumulates(styles.get(node, Properties::default())?) {
@@ -299,6 +317,12 @@ fn series_style<'a>(series: &mut Series, node: Node<'a, '_>, outer: Outer<'a, '_
     }
     let (mut own, mut missing) = styles.look(node)?;
     look::inherit(&mut own, outer.look);
+    if look::asks_for_errors(&own) {
+        return Err(Error::Unsupported);
+    }
+    if look::flag(outer.look, "three-dimensional") == Some(true) && series.kind != ChartKind::Pie {
+        series.look.solid = Some(look::body(&own));
+    }
     series.look.shape = look::shape(&own, &mut missing);
     series.look.explosion = look::count(&own, "pie-offset").filter(|&n| n != 0);
     if matches!(series.kind, ChartKind::Line | ChartKind::Scatter) {
@@ -348,6 +372,38 @@ fn series_style<'a>(series: &mut Series, node: Node<'a, '_>, outer: Outer<'a, '_
         series.look.trend_line = None;
         series.look.trend_name = None;
     }
+    for indicator in node
+        .children()
+        .filter(|n| n.has_tag_name((CHART, "error-indicator")))
+    {
+        chart_children(indicator, &[])?;
+        let across = match indicator.attribute((CHART, "dimension")) {
+            Some("x") => true,
+            Some("y") => false,
+            _ => return Err(Error::Unsupported),
+        };
+        styles.get(indicator, Properties::default())?;
+        let (inner, lost) = styles.look(indicator)?;
+        missing |= lost;
+        let cells = |text: &str| source.range(text);
+        let Some(bars) = look::error_bars(&inner, across, &cells, &mut missing) else {
+            continue;
+        };
+        if series
+            .look
+            .errors
+            .iter()
+            .any(|other| other.across == across)
+        {
+            return Err(Error::InvalidXml);
+        }
+        let round = matches!(series.kind, ChartKind::Pie | ChartKind::Doughnut);
+        if round || series.look.solid.is_some() || across && series.kind != ChartKind::Scatter {
+            missing = true;
+        } else {
+            series.look.errors.push(bars);
+        }
+    }
     let mut points = 0u32;
     let count = series.values.row_count.max(series.values.column_count);
     for point in node
@@ -395,7 +451,13 @@ fn series<'a>(
     {
         chart_children(
             node,
-            &["domain", "regression-curve", "data-point", "data-label"],
+            &[
+                "domain",
+                "regression-curve",
+                "error-indicator",
+                "data-point",
+                "data-label",
+            ],
         )?;
         let class = kind(node, outer.properties.vertical.unwrap_or_default())?.unwrap_or(default);
         let reference = node
@@ -424,7 +486,7 @@ fn series<'a>(
                 .checked_sub(u64::from(range.row_count.max(range.column_count)))
                 .ok_or(Error::Limit)?;
         }
-        series_style(&mut item, node, outer)?;
+        series_style(&mut item, node, outer, source)?;
         result.push(item);
     }
     Ok(result)
@@ -503,10 +565,14 @@ pub(super) fn read_source(
     let source = Source { sheets, local };
     let styles = Styles::new(root, version)?;
     let plot = required(node, CHART, "plot-area")?;
-    chart_children(
-        plot,
-        &["coordinate-region", "axis", "series", "wall", "floor"],
-    )?;
+    let light = |n: &Node<'_, '_>| n.has_tag_name((DR3D, "light"));
+    for child in plot.children().filter(|n| n.is_element() && !light(n)) {
+        let known = ["coordinate-region", "axis", "series", "wall", "floor"];
+        if child.tag_name().namespace() != Some(CHART) || !known.contains(&child.tag_name().name())
+        {
+            return Err(Error::Unsupported);
+        }
+    }
     let style = styles.get(plot, Properties::default())?;
     if style.visible == Some(false) {
         return Err(Error::Unsupported);
@@ -516,6 +582,9 @@ pub(super) fn read_source(
     let mut budget = MAX_EXPANDED_BYTES;
     let axes = AxisBindings::read(plot, &source, &styles, horizontal, &mut budget, notes)?;
     let (area, mut missing) = styles.look(plot)?;
+    if look::asks_for_errors(&area) {
+        return Err(Error::Unsupported);
+    }
     let outer = Outer {
         styles: &styles,
         properties: style,
@@ -537,6 +606,26 @@ pub(super) fn read_source(
     }
     let mut settings = axes.look;
     let bars = |s: &Series| matches!(s.kind, ChartKind::Column | ChartKind::Bar);
+    let rows = look::flag(&area, "deep") == Some(true);
+    if look::flag(&area, "three-dimensional") == Some(true) {
+        // Without right angles the scene is turned and not slanted, which is not drawn.
+        let slanted = look::flag(&area, "right-angled-axes") == Some(true);
+        let disc = series.iter().all(|s| s.kind == ChartKind::Pie);
+        if !disc && (!slanted || !series.iter().all(bars)) {
+            return Err(Error::Unsupported);
+        }
+        settings.view = Some(if disc {
+            usual_disc(look::first_angle(&area))
+        } else {
+            usual_view(rows)
+        });
+        // The camera and the lights of the file have no place here.
+        missing |= plot.children().any(|n| light(&n))
+            || plot.attributes().any(|a| a.namespace() == Some(DR3D));
+    }
+    settings.rows_axis = settings
+        .rows_axis
+        .filter(|_| settings.view.is_some_and(|view| view.rows));
     for (slot, secondary) in [false, true].into_iter().enumerate() {
         let mut own = series
             .iter()
@@ -552,7 +641,9 @@ pub(super) fn read_source(
     let round = |s: &Series| matches!(s.kind, ChartKind::Pie | ChartKind::Doughnut);
     let [mut primary, mut secondary] = axes.axes;
     if series.iter().all(round) {
-        settings.first_angle = look::first_angle(&area);
+        if settings.view.is_none() {
+            settings.first_angle = look::first_angle(&area);
+        }
         // Axes that a round chart keeps for later say nothing about it.
         for axis in [&mut primary, &mut secondary] {
             *axis.x.look = Default::default();

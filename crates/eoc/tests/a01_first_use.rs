@@ -1,5 +1,7 @@
 //! Acceptance flow A01: create, open, edit, print, save and reopen one file of each format.
 
+#[path = "../../eoc-export/tests/support/plain.rs"]
+mod plain;
 use std::fs::{self, File};
 use std::sync::atomic::AtomicBool;
 
@@ -155,7 +157,7 @@ fn print(snapshot: &Snapshot, app: DocumentApp) -> Result<usize> {
         }
     };
     assert!(bytes.starts_with(b"%PDF-1.7"));
-    Ok(String::from_utf8_lossy(&bytes)
+    Ok(String::from_utf8_lossy(&plain::plain(&bytes))
         .matches("/Type /Page ")
         .count())
 }

@@ -5,7 +5,7 @@ use std::io::{Cursor, Read};
 use std::path::PathBuf;
 
 use eoc::model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, DocumentId,
+    BarShape, CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, DocumentId,
     DrawingAnchor, LegendPosition, Object, PivotAxis, PivotSeries, SheetGraphic, Snapshot,
     Stacking,
 };
@@ -22,8 +22,43 @@ fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/charts/excel")
 }
 
+/// The kind, its stacking, its body and whether its series stand behind each other.
+type Kind = (ChartKind, Stacking, Option<BarShape>, bool);
+
 /// Excel's numbers for the kinds that have a form here.
-fn kind(number: &str) -> Option<(ChartKind, Stacking)> {
+fn kind(number: &str) -> Option<Kind> {
+    solid(number).or_else(|| {
+        let (kind, stacking) = flat(number)?;
+        Some((kind, stacking, None, false))
+    })
+}
+
+/// XlChartType lists the forms of each body in the same order.
+fn solid(number: &str) -> Option<Kind> {
+    const FORMS: [(ChartKind, Stacking, bool); 7] = [
+        (ChartKind::Column, Stacking::None, false),
+        (ChartKind::Column, Stacking::Stacked, false),
+        (ChartKind::Column, Stacking::Percent, false),
+        (ChartKind::Bar, Stacking::None, false),
+        (ChartKind::Bar, Stacking::Stacked, false),
+        (ChartKind::Bar, Stacking::Percent, false),
+        (ChartKind::Column, Stacking::None, true),
+    ];
+    let number: i32 = number.parse().ok()?;
+    let (shape, form) = match number {
+        54..=56 => (BarShape::Box, number - 54),
+        60..=62 => (BarShape::Box, number - 57),
+        -4100 => (BarShape::Box, 6),
+        92..=98 => (BarShape::Cylinder, number - 92),
+        99..=105 => (BarShape::Cone, number - 99),
+        106..=112 => (BarShape::Pyramid, number - 106),
+        _ => return None,
+    };
+    let (kind, stacking, rows) = FORMS[form as usize];
+    Some((kind, stacking, Some(shape), rows))
+}
+
+fn flat(number: &str) -> Option<(ChartKind, Stacking)> {
     Some(match number {
         "51" => (ChartKind::Column, Stacking::None),
         "52" => (ChartKind::Column, Stacking::Stacked),
@@ -59,14 +94,12 @@ fn setting<'a>(fields: &[&'a str], name: &str) -> &'a str {
 fn excel(rows: &[Vec<&str>]) -> Facts {
     let mut facts = Facts::new();
     facts.insert("title".into(), String::new());
-    let bars = rows.iter().any(|row| {
-        row[0] == "series"
-            && matches!(
-                setting(row, "type"),
-                "51" | "52" | "53" | "57" | "58" | "59"
-            )
-    });
-    let bar = |number: &str| matches!(number, "51" | "52" | "53" | "57" | "58" | "59");
+    let bar = |number: &str| {
+        kind(number).is_some_and(|(kind, ..)| matches!(kind, ChartKind::Column | ChartKind::Bar))
+    };
+    let bars = rows
+        .iter()
+        .any(|row| row[0] == "series" && bar(setting(row, "type")));
     let typed = |test: &dyn Fn(&str) -> bool| -> BTreeSet<&str> {
         let series = rows.iter().filter(|row| row[0] == "series");
         series
@@ -208,7 +241,9 @@ fn own(state: &Snapshot, source: &Chart, layout: &ChartLayout) -> Facts {
     }
     for (index, (series, data)) in source.series.iter().zip(&layout.data().series).enumerate() {
         let at = index + 1;
-        let kind = format!("{:?}", (series.kind, series.stacking));
+        let rows = source.look.view.is_some_and(|view| view.rows);
+        let kind = (series.kind, series.stacking, series.look.solid, rows);
+        let kind = format!("{kind:?}");
         facts.insert(format!("series {at} kind"), kind);
         let axes = if series.secondary { "2" } else { "1" };
         facts.insert(format!("series {at} axes"), axes.into());
@@ -725,15 +760,14 @@ fn refreshed_pivots_change_their_charts_as_excel_does() {
         .keys()
         .filter(|sheet| !refreshed.contains(*sheet))
         .collect();
-    assert_eq!(kept, ["no-rows", "values-in-rows"]);
+    assert_eq!(kept, ["no-rows"]);
     // Their charts show old points, and EOC says so.
     let named: Vec<_> = stale(&state)
         .iter()
         .flat_map(|pivot| &pivot.charts)
         .map(|(id, _)| state.model().sheet(*id).unwrap().name.clone())
         .collect();
-    // In the order of the sheet tabs.
-    assert_eq!(named, ["values-in-rows", "no-rows"]);
+    assert_eq!(named, ["no-rows"]);
     let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
     let mut other = Session::default();
     let again = other.open_bytes(&saved).unwrap();

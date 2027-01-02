@@ -31,10 +31,12 @@ impl BoundSnapshot {
                 )
                 .pop()
             });
-        math::layout(
+        math::sized(
             equation,
+            model.equation_sizes(id)?,
             fonts,
             inherited.as_ref().map_or(style, |r| &r.style),
+            model.equation_stands_alone(id)?,
         )
     }
 }

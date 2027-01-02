@@ -112,7 +112,7 @@ fn anchor<'a>(blip: Node<'a, '_>, book: &Opc<'_>) -> Option<(u32, &'a str)> {
         DocumentApp::Show
             if fill.has_tag_name((p, "blipFill"))
                 && picture.has_tag_name((p, "pic"))
-                && parent.has_tag_name((p, "spTree")) =>
+                && (parent.has_tag_name((p, "spTree")) || parent.has_tag_name((p, "grpSp"))) =>
         {
             let nv = picture
                 .children()

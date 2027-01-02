@@ -1,9 +1,11 @@
 mod across;
+mod beside;
+mod formats;
 mod nested;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{Conformance, DocumentApp, FileFormat, Package};
+use crate::{Conformance, FileFormat, Package};
 use eoc_model::{Capability, FieldCode, Object, SequenceAction};
 
 const MAIN: &str = "word/document.xml";
@@ -13,7 +15,7 @@ const OLD: &str = "初版往返校验文本";
 const NEW: &str = "修订后往返校验文本";
 
 fn fixture(class: Conformance, body: &str) -> Result<Parts> {
-    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
+    let mut parts = crate::opc::unstyled(class)?;
     let source = parts.text(MAIN)?.replace("<w:p/>", body).replace(
         "<w:document ",
         &format!(
@@ -94,7 +96,7 @@ fn new_bookmarks_links_fields_and_index_entries_round_trip_in_visible_utf8_order
         let undo = doc.undo(edited.version())?;
         let (restored, _) = Package::open(&package.encode(&undo)?)?;
         assert_eq!(package.part(MAIN)?, restored.part(MAIN)?);
-        assert!(!restored.parts().any(|part| part.name == RELS));
+        assert_eq!(package.part(RELS)?, restored.part(RELS)?);
     }
     Ok(())
 }
@@ -347,22 +349,37 @@ fn edit_one_shared_note_without_touching_separator_or_the_other_reference() -> R
 #[test]
 fn unsupported_or_nested_fields_and_unresolved_notes_keep_their_original_xml() -> Result<()> {
     for class in [Strict, Transitional] {
-        for fragment in [
-            r#"<w:fldSimple w:instr="X"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
-            r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="end"/><w:fldChar w:fldCharType="end"/></w:r>"#,
-            r#"<w:r><w:endnoteReference w:id="9"/></w:r>"#,
+        for (fragment, level, kept) in [
+            (
+                r#"<w:fldSimple w:instr="X"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+                Capability::Editable,
+                vec![entry(0..1, field("X"))],
+            ),
+            (
+                r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:fldChar w:fldCharType="begin"/><w:instrText>PAGE</w:instrText><w:fldChar w:fldCharType="end"/><w:fldChar w:fldCharType="end"/></w:r>"#,
+                Capability::Editable,
+                vec![entry(
+                    0..0,
+                    ReferenceKind::Kept(eoc_model::KeptMarkup::Field),
+                )],
+            ),
+            (
+                r#"<w:r><w:endnoteReference w:id="9"/></w:r>"#,
+                Capability::Preserve,
+                Vec::new(),
+            ),
         ] {
             let parts = fixture(class, &format!("<w:p>{fragment}</w:p><w:p/>"))?;
             let (package, doc) = Package::open(&parts.encode()?)?;
             let base = doc.snapshot()?;
             let ids = base.model().order();
-            assert_eq!(base.model().capability(ids[0])?, Capability::Preserve);
-            assert!(
-                base.model()
-                    .paragraph_properties(ids[0])?
-                    .references
-                    .is_empty()
-            );
+            assert_eq!(base.model().capability(ids[0])?, level);
+            assert_eq!(base.model().paragraph_properties(ids[0])?.references, kept);
+            // Each of them is named, whether the text beside it can be edited or not.
+            assert!(base.model().diagnostics().any(|d| {
+                d.kind == eoc_model::DiagnosticKind::UnsupportedObject
+                    && d.location.object() == Some(ids[0])
+            }));
             let edited = doc.edit(base.version(), |tx| {
                 tx.replace(ids[1], Object::Paragraph("2".into()))
             })?;
@@ -431,7 +448,11 @@ fn note_formatting_and_separators_are_read_kept_and_copied_with_the_note() -> Re
             r#"<w:p><w:r><w:t>A</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>"#,
         )?;
         parts.add(RELS, format!(
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f" Type="{r}/footnotes" Target="footnotes.xml"/><Relationship Id="s" Type="{r}/styles" Target="styles.xml"/></Relationships>"#
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f" Type="{r}/footnotes" Target="footnotes.xml"/><Relationship Id="s" Type="{r}/styles" Target="styles.xml"/><Relationship Id="t" Type="{r}/settings" Target="settings.xml"/></Relationships>"#
+        ))?;
+        // Word takes only the separators that the settings name.
+        parts.add("word/settings.xml", format!(
+            r#"<w:settings xmlns:w="{w}"><w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr></w:settings>"#
         ))?;
         parts.add("word/styles.xml", format!(
             r#"<w:styles xmlns:w="{w}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr></w:pPrDefault></w:docDefaults>
@@ -527,8 +548,15 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
             r#"<w:{kind} w:id="{id}"><w:p w:rsidR="00A1"><w:pPr><w:pStyle w:val="N"/></w:pPr><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {NEW}</w:t></w:r></w:p></w:{kind}>"#
         )
     };
-    for class in [Strict, Transitional] {
-        let mut parts = fixture(class, &body)?;
+    let cell = format!("<w:tbl><w:tr><w:tc>{body}</w:tc></w:tr></w:tbl><w:p/>");
+    // Paragraphs of a cell lose their notes like those of the body.
+    for (class, body, in_cell) in [
+        (Strict, &body, false),
+        (Transitional, &body, false),
+        (Strict, &cell, true),
+        (Transitional, &cell, true),
+    ] {
+        let mut parts = fixture(class, body)?;
         for (kind, ids) in [("footnote", &[1, 2][..]), ("endnote", &[1])] {
             let base = parts.clone();
             let notes: String = ids.iter().map(|&id| note(kind, id)).collect();
@@ -540,7 +568,19 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
         }
         let (package, doc) = Package::open(&parts.encode()?)?;
         let base = doc.snapshot()?;
-        let ids = base.model().order().to_vec();
+        let blocks = |model: &Model| -> Result<Vec<eoc_model::ObjectId>> {
+            Ok(if in_cell {
+                let table = model.order()[0];
+                let (row, column) = (0, 0);
+                model
+                    .story(eoc_model::CellAddress { table, row, column })?
+                    .to_vec()
+            } else {
+                model.order().to_vec()
+            })
+        };
+        let ids = blocks(base.model())?;
+        assert_eq!(ids.len(), 4);
         for (gone, foot, end) in [
             (&[0][..], &[2][..], &[1][..]),
             (&[1], &[1, 2], &[1]),
@@ -551,7 +591,8 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
                 gone.iter().try_for_each(|&i| tx.remove(ids[i]).map(drop))
             })?;
             let (copy, reopened) = Package::open(&package.encode(&changed)?)?;
-            assert_eq!(reopened.snapshot()?.model().order().len(), 4 - gone.len());
+            let left = blocks(reopened.snapshot()?.model())?;
+            assert_eq!(left.len(), 4 - gone.len());
             for (kind, left) in [("footnote", foot), ("endnote", end)] {
                 let xml = markup(&copy, &format!("word/{kind}s1.xml"))?;
                 assert!(xml.contains(r#"w:type="separator""#));
@@ -562,6 +603,62 @@ fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
             }
             doc.undo(changed.version())?;
         }
+    }
+    Ok(())
+}
+
+/// Word draws a line of its own when the settings name no separator, and text instead of a line where there is some.
+#[test]
+fn separators_that_the_settings_do_not_name_are_ignored_and_their_text_is_named() -> Result<()> {
+    use eoc_model::{LineSpacing, UnreadKind};
+    let class = Transitional;
+    let (w, r) = (class.word(), class.rel());
+    for (named, content, blank, unread) in [
+        (false, "<w:t>Own</w:t>", false, 0),
+        (true, "<w:t>Own</w:t>", true, 1),
+        (true, "<w:t></w:t>", true, 0),
+        (true, "<w:separator/>", false, 0),
+    ] {
+        let mut parts = fixture(
+            class,
+            r#"<w:p><w:r><w:t>A</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>"#,
+        )?;
+        parts.add(RELS, format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f" Type="{r}/footnotes" Target="footnotes.xml"/><Relationship Id="t" Type="{r}/settings" Target="settings.xml"/></Relationships>"#
+        ))?;
+        let list = if named {
+            r#"<w:footnotePr><w:footnote w:id="-1"/></w:footnotePr>"#
+        } else {
+            ""
+        };
+        parts.add(
+            "word/settings.xml",
+            format!(r#"<w:settings xmlns:w="{w}">{list}</w:settings>"#),
+        )?;
+        parts.add("word/footnotes.xml", format!(
+            r#"<w:footnotes xmlns:w="{w}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr><w:spacing w:line="200" w:lineRule="exact"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:sz w:val="48"/></w:rPr>{content}</w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>1</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+        ))?;
+        let (_, doc) = Package::open(&parts.encode()?)?;
+        let base = doc.snapshot()?;
+        let [rule] = base.model().word_settings().note_rules.footnote.as_slice() else {
+            return Err(Error::InvalidPackage);
+        };
+        assert_eq!(rule.blank, blank);
+        let line = if named {
+            LineSpacing::Exact(200)
+        } else {
+            LineSpacing::Auto(240)
+        };
+        assert_eq!(rule.flow.line, Some(line));
+        assert_eq!(
+            rule.alignment,
+            named.then_some(eoc_model::Alignment::Center)
+        );
+        let size = rule.format.font_size_hundredths_pt.map(|size| size.get());
+        assert_eq!(size == Some(2400), named && !blank);
+        let items = base.model().unread();
+        assert_eq!(items.len(), unread);
+        assert!(items.iter().all(|item| item.kind == UnreadKind::Note));
     }
     Ok(())
 }
