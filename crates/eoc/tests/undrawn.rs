@@ -98,14 +98,14 @@ fn word_text_names_the_settings_in_force_and_stays_open_to_editing_and_output() 
     let p = |props: &str, runs: &str| format!("<w:p><w:pPr>{props}</w:pPr>{runs}</w:p>");
     let table = format!(
         r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr></w:tbl>"#,
-        p("", &run(r#"<w:em w:val="dot"/>"#, "cell"))
+        p("", &run(r#"<w:bdr w:val="single"/>"#, "cell"))
     );
     let body = [
         p(
             "",
             &[
-                run(r#"<w:em w:val="dot"/>"#, "one"),
-                run(r#"<w:outline/><w:em w:val="circle"/>"#, "two"),
+                run(r#"<w:bdr w:val="single"/>"#, "one"),
+                run(r#"<w:outline/><w:bdr w:val="double"/>"#, "two"),
             ]
             .concat(),
         ),
@@ -113,7 +113,7 @@ fn word_text_names_the_settings_in_force_and_stays_open_to_editing_and_output() 
         p(
             "",
             &[
-                run(r#"<w:em w:val="none"/><w:outline w:val="0"/>"#, "plain"),
+                run(r#"<w:bdr w:val="none"/><w:outline w:val="0"/>"#, "plain"),
                 run("<w:vanish/><w:outline/>", "hidden"),
             ]
             .concat(),
@@ -160,17 +160,17 @@ fn word_text_names_the_settings_in_force_and_stays_open_to_editing_and_output() 
         found,
         [
             (None, "w:shadow", "word/header1.xml"),
-            (Some(0), "w:em", main),
+            (Some(0), "w:bdr", main),
             (Some(0), "w:outline", main),
             (Some(2), "w:effect", sheet),
             (Some(2), "w:emboss", sheet),
-            (Some(5), "w:em", main),
+            (Some(5), "w:bdr", main),
         ]
         .map(|(at, name, part)| (at, name, part.to_owned()))
     );
     let first = named
         .iter()
-        .find(|issue| issue.location.object() == Some(order[0]) && issue.setting == Some("w:em"));
+        .find(|issue| issue.location.object() == Some(order[0]) && issue.setting == Some("w:bdr"));
     let (_, bytes_of_first) = source(first.unwrap());
     let mut markup = String::new();
     ZipArchive::new(Cursor::new(&bytes[..]))
@@ -179,7 +179,7 @@ fn word_text_names_the_settings_in_force_and_stays_open_to_editing_and_output() 
         .unwrap()
         .read_to_string(&mut markup)
         .unwrap();
-    assert_eq!(&markup[bytes_of_first], r#"<w:em w:val="dot"/>"#);
+    assert_eq!(&markup[bytes_of_first], r#"<w:bdr w:val="single"/>"#);
 
     // Nothing else is reported, and none of these locks or refuses anything.
     assert_eq!(model.diagnostics().count(), found.len());

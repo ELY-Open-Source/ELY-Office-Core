@@ -18,7 +18,11 @@ impl<'a> Aggregate<'a> {
             return;
         }
         self.filled += 1;
-        if self.error.is_some() || function == Count {
+        if self.error.is_some() {
+            return;
+        }
+        if function == Count {
+            self.error = item.error();
             return;
         }
         let Some(n) = item.as_number() else {
@@ -45,10 +49,22 @@ impl<'a> Aggregate<'a> {
         }
     }
 
+    /// Like `finish`, but a count over an error is that error, as Excel shows it above the innermost
+    /// cells when other functions stand beside the count.
+    pub(super) fn total(&self, function: Function) -> Value {
+        match self.error {
+            Some(code) => Value::Error(code.into()),
+            None => self.finish(function),
+        }
+    }
+
     pub(super) fn finish(&self, function: Function) -> Value {
         use Function::*;
         if self.filled == 0 {
             return Value::Blank;
+        }
+        if function == Count {
+            return Value::Number(f64::from(self.filled));
         }
         if let Some(code) = self.error {
             return Value::Error(code.into());
@@ -56,8 +72,7 @@ impl<'a> Aggregate<'a> {
         let n = f64::from(self.numbers);
         let sample = matches!(function, StdDev | Variance);
         let result = match function {
-            Count => f64::from(self.filled),
-            CountNumbers => n,
+            Count | CountNumbers => n,
             Sum | Min | Max | Product => self.value,
             _ if self.numbers <= u32::from(sample) => return Value::Error("#DIV/0!".into()),
             Average => self.value / n,

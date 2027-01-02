@@ -1,11 +1,11 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use eoc_model::{
-    BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Model, ObjectId, RunningPages, Section,
-    StoryId,
+    Alignment, BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Model, ObjectId, RunningPages,
+    Section, StoryId,
 };
 use roxmltree::{Document, Node};
 
@@ -123,7 +123,14 @@ impl Slot {
         Ok(found)
     }
 
-    fn xml(self, w: &str, runs: &[HeaderRun], original: Option<&Parsed>) -> Result<String> {
+    /// `lines` begins each paragraph. Without it all the text is one.
+    fn xml(
+        self,
+        w: &str,
+        runs: &[HeaderRun],
+        original: Option<&Parsed>,
+        lines: &[String],
+    ) -> Result<String> {
         let mut saved = BTreeMap::<String, VecDeque<Option<&Source>>>::new();
         if let Some(part) = original
             && !part.sources.is_empty()
@@ -144,9 +151,15 @@ impl Slot {
             }
         }
         let root = self.root();
-        let mut result = format!(r#"<w:{root} xmlns:w="{w}"><w:p>"#);
+        let mut lines = lines.iter();
+        let first = lines.next().map_or("<w:p>", String::as_str);
+        let mut result = format!(r#"<w:{root} xmlns:w="{w}">{first}"#);
         for run in runs {
             match run {
+                HeaderRun::Text(text) if text == "\n" && lines.len() != 0 => {
+                    result.push_str("</w:p>");
+                    result.extend(lines.next().map(String::as_str));
+                }
                 HeaderRun::Text(text) => write_run(&mut result, text)?,
                 HeaderRun::Field(Field::Stored {
                     field,
@@ -252,7 +265,84 @@ struct Source {
 pub(crate) struct RunningText {
     pub(crate) footer: bool,
     pub(crate) runs: Vec<HeaderRun>,
-    pub(crate) styles: Vec<Option<String>>,
+    pub(crate) lines: Vec<RunningLine>,
+    /// It has more formats than these.
+    pub(crate) lost: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RunningLine {
+    pub(crate) style: Option<String>,
+    /// Where it stands if its style says something else.
+    pub(crate) alignment: Option<Alignment>,
+}
+
+impl RunningLine {
+    fn open(&self, known: &BTreeSet<&str>) -> Result<String> {
+        let mut properties = String::new();
+        if let Some(style) = self.style.as_deref().filter(|name| known.contains(name)) {
+            let style = xml::escape(style)?;
+            properties.push_str(&format!(r#"<w:pStyle w:val="{style}"/>"#));
+        }
+        if let Some(alignment) = self.alignment {
+            let name = crate::word::properties::align_name(alignment);
+            properties.push_str(&format!(r#"<w:jc w:val="{name}"/>"#));
+        }
+        Ok(if properties.is_empty() {
+            "<w:p>".to_owned()
+        } else {
+            format!("<w:p><w:pPr>{properties}</w:pPr>")
+        })
+    }
+}
+
+/// Divides the headers and footers of a new file into paragraphs with their styles.
+pub(crate) fn write_lines(parts: &mut Parts, texts: &[RunningText]) -> Result<()> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let mut changed = BTreeMap::new();
+    {
+        let book = Opc::open(parts)?;
+        let w = book.class.word();
+        let styles = book.styles()?;
+        let known = styles.iter().flat_map(|tree| tree.descendants());
+        let known: BTreeSet<_> = known
+            .filter(|n| {
+                n.has_tag_name((w, "style")) && n.attribute((w, "type")) == Some("paragraph")
+            })
+            .filter_map(|n| n.attribute((w, "styleId")))
+            .collect();
+        let document = xml::parse(book.xml(book.main)?)?;
+        let mut catalog = Catalog::new(&book)?;
+        let sections = document.descendants();
+        for section in sections.filter(|n| n.has_tag_name((w, "sectPr"))) {
+            for slot in SLOTS {
+                let Some(reference) = slot.reference(section, w)? else {
+                    continue;
+                };
+                let part = catalog.get(&book, reference, slot)?;
+                let footer = slot.kind == "footer";
+                let found = texts
+                    .iter()
+                    .find(|text| text.footer == footer && text.runs == part.runs);
+                let Some(text) = found.filter(|text| !text.lines.is_empty()) else {
+                    continue;
+                };
+                let lines: Vec<_> = text
+                    .lines
+                    .iter()
+                    .map(|line| line.open(&known))
+                    .collect::<Result<_>>()?;
+                let xml = slot.xml(w, &part.runs, Some(part), &lines)?;
+                changed.insert(part.path.clone(), xml);
+            }
+        }
+    }
+    for (path, xml) in changed {
+        parts.set(&path, xml)?;
+    }
+    Ok(())
 }
 
 /// All headers and footers that the sections of a Word file name.
@@ -277,7 +367,15 @@ pub(crate) fn texts(parts: &Parts) -> Result<Vec<RunningText>> {
         .map(|part| RunningText {
             footer: part.root == "ftr",
             runs: part.runs,
-            styles: part.styles,
+            lines: part
+                .styles
+                .into_iter()
+                .map(|style| RunningLine {
+                    style,
+                    alignment: None,
+                })
+                .collect(),
+            lost: false,
         })
         .collect())
 }
@@ -411,7 +509,7 @@ impl<'a> Catalog<'a> {
             Some(node) => Some(self.get(book, node, slot)?),
             None => None,
         };
-        slot.xml(book.class.word(), runs, original)
+        slot.xml(book.class.word(), runs, original, &[])
     }
 
     pub(super) fn load(

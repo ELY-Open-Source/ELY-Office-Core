@@ -3,11 +3,13 @@
 mod support;
 
 use eoc::model::{
-    CellAddress, CellValue, DiagnosticKind, Location, Model, ModelError, SheetVisibility, Tab,
-    TabKind, Transaction,
+    CalculatedValue, CellAddress, CellValue, DiagnosticKind, Location, Model, ModelError,
+    SheetVisibility, Tab, TabKind, Transaction,
 };
 use eoc::table::{
+    calculation::{Calculator, Command},
     edit::{Axis, Resize, resize, set_value},
+    eval::Context,
     workbook,
 };
 use eoc::{FileError, SaveTarget, Session};
@@ -96,6 +98,39 @@ fn kept(before: &[u8], after: &[u8]) {
         }
     }
     assert!(count > 2, "{count}");
+}
+
+#[test]
+fn a_chart_sheet_counts_among_the_sheets() {
+    let mut session = Session::default();
+    let id = session.open_bytes(CHART).unwrap();
+    let doc = session.document(id).unwrap();
+    let start = doc.snapshot().unwrap();
+    let cells = [0, 1, 2].map(|column| CellAddress {
+        table: sheet(start.model(), "Second"),
+        row: 30,
+        column,
+    });
+    let sources = ["=SHEET()", "=SHEET(Third!A1)", "=SHEETS()"];
+    let typed = doc
+        .edit(start.version(), |tx| {
+            for (at, source) in cells.into_iter().zip(sources) {
+                set_value(tx, at, CellValue::Formula(source.into()))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let context = Context {
+        now: 46_387.75,
+        seed: 1,
+        cell_limit: 1 << 20,
+    };
+    let report = Calculator::default()
+        .calculate(doc, typed.version(), Command::Full, context)
+        .unwrap();
+    let results = cells.map(|at| report.snapshot.confirmed_result(at).cloned());
+    let expected = [3., 4., 4.].map(|number| Some(CalculatedValue::Number(number)));
+    assert_eq!(results, expected);
 }
 
 #[test]

@@ -4,7 +4,9 @@ use super::*;
 use crate::Parts;
 use crate::odf::{OFFICE, STYLES, add_styles, read_rgb, text::FO, write_rgb};
 use crate::xml::{Edits, escape, parse};
-use eoc_model::{ConditionalRule, ConditionalStyle, Format};
+use eoc_model::{
+    ConditionalRule, ConditionalStyle, Format, RuleBorders, RuleFill, RulePattern, SheetColor,
+};
 
 fn flag(raw: Option<&str>, on: &str) -> Result<Option<bool>> {
     match raw {
@@ -36,10 +38,8 @@ fn read_style(node: Node<'_, '_>) -> Result<ConditionalStyle> {
             {
                 return Err(Error::Unrepresentable);
             }
-            style.fill_rgb = props
-                .attribute((FO, "background-color"))
-                .map(read_rgb)
-                .transpose()?;
+            let color = props.attribute((FO, "background-color"));
+            style.fill = color.map(read_rgb).transpose()?.map(RuleFill::from);
         } else if !text && props.has_tag_name((STYLE, "text-properties")) {
             text = true;
             if props.attributes().any(|a| {
@@ -98,7 +98,22 @@ pub(super) fn read(
 
 fn properties(style: &ConditionalStyle) -> Result<String> {
     let mut xml = String::new();
-    if let Some(color) = style.fill_rgb {
+    let fill = match &style.fill {
+        None => None,
+        Some(RuleFill::Plain {
+            pattern: None | Some(RulePattern::Solid),
+            ink: None,
+            paper: Some(SheetColor::Rgb(rgb)),
+        }) => Some(*rgb),
+        Some(_) => return Err(Error::Unrepresentable),
+    };
+    if style.font_theme.is_some()
+        || *style.borders != RuleBorders::default()
+        || style.number_format.is_some()
+    {
+        return Err(Error::Unrepresentable);
+    }
+    if let Some(color) = fill {
         xml = format!(
             r#"<style:table-cell-properties fo:background-color="{}"/>"#,
             write_rgb(color)

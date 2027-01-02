@@ -36,7 +36,9 @@ impl Edit {
         if self.at >= end {
             return Ok(area);
         }
-        let data = source && self.axis == Axis::Rows && self.at > *first;
+        // Rows come and go below the headings. Columns of a source may come and go everywhere.
+        let columns = self.axis == Axis::Columns;
+        let data = source && (columns || self.at > *first);
         match self.op {
             Resize::Insert => {
                 if end
@@ -58,8 +60,9 @@ impl Edit {
                 if last <= *first {
                     *first -= self.count;
                 } else if data {
-                    *len -= end.min(last) - self.at;
-                    if *len < 2 {
+                    *len -= end.min(last) - self.at.max(*first);
+                    *first = self.at.min(*first);
+                    if *len < if columns { 1 } else { 2 } {
                         return Err(invalid);
                     }
                 } else {

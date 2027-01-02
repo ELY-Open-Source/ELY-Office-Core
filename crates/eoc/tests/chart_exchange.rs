@@ -261,7 +261,7 @@ fn move_scatter(document: &Document, id: ObjectId) -> Result<Snapshot> {
     }
     let mut chart = graph(&before, id)?.clone();
     chart.series[2].name_cell = Some(at(sheet, 0, 5));
-    chart.series[2].values = range(sheet, 5);
+    chart.series[2].values = Some(range(sheet, 5));
     document
         .edit(before.version(), |tx| {
             tx.replace(sheet, Object::Table(table))?;
@@ -316,7 +316,7 @@ fn embedded_combo_rebinds_edited_ranges_and_rejects_foreign_or_closed_snapshots(
         wanted.series[0].name = "B2".into();
         wanted.series[2].name = "F1".into();
         wanted.series[2].name_cell = Some(at(rebound, 0, 5));
-        wanted.series[2].values = range(rebound, 5);
+        wanted.series[2].values = Some(range(rebound, 5));
         let mut data = expected();
         data[0].name = "B2".into();
         for column in &mut data[..2] {
@@ -700,7 +700,7 @@ fn verify_odf_data(xml: &str) {
         .unwrap();
     assert_eq!(
         domain.attribute((TABLE, "cell-range-address")),
-        Some("$'Q''2.3 & 4'.$D$2:.$D$5")
+        Some("'Q''2.3 & 4'.$D$2:.$D$5")
     );
     let rows = tree
         .descendants()

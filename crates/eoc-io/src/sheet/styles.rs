@@ -6,6 +6,7 @@ pub(crate) use font::Face;
 use font::FontList;
 pub(in crate::sheet) use font::of_new_workbook;
 pub(super) use look::{Colors, INDENT, Looks};
+pub(super) use look::{rule_borders, rule_borders_xml, rule_fill, rule_fill_xml, stated_color};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
 

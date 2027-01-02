@@ -183,6 +183,7 @@ impl Catalog {
                     }
                     result.design.themes.insert(key.clone(), theme.clone());
                     let mut reader = Decoder::new(book.class);
+                    reader.media.open(book, key, doc.root_element())?;
                     reader.theme = Some(theme);
                     reader.read_fills(doc.root_element())?;
                     let fonts = colors::read_fonts(doc.root_element(), book.class)?;
@@ -195,6 +196,7 @@ impl Catalog {
             };
             reader.page = page;
             reader.mapping(root)?;
+            reader.media.open(book, &path, root)?;
             let mut layer = layer(root, &mut reader)?;
             layer.theme_fonts = fonts;
             if !reader.complete {
@@ -223,6 +225,7 @@ impl Catalog {
             reader.complete = true;
             reader.mapping(root)?;
             let local = overrides::read(book, &path, &mut reader)?;
+            reader.media.open(book, &path, root)?;
             let mut layer = layer(root, &mut reader)?;
             if let Some(value) = local {
                 if !value.complete {

@@ -510,7 +510,21 @@ impl Transaction<'_> {
     }
 
     pub fn insert_slide(&mut self, index: usize) -> Result<SlideId, ModelError> {
-        self.0.insert_slide(index)
+        let id = self.0.insert_slide(index)?;
+        if self.0.admits(crate::NewContent::Clicks).is_err() {
+            // The format has one rule for all slides, which a new one follows.
+            let other = self.0.slides().iter().find(|&&other| other != id);
+            let click = match other {
+                Some(&other) => self.0.slide_transition(other)?.advance_click,
+                None => None,
+            };
+            let next = crate::SlideTransition {
+                advance_click: click,
+                ..*self.0.slide_transition(id)?
+            };
+            self.0.record_slide_transition(id, next)?;
+        }
+        Ok(id)
     }
 
     pub fn duplicate_slide(&mut self, id: SlideId) -> Result<SlideId, ModelError> {
@@ -534,6 +548,9 @@ impl Transaction<'_> {
     }
 
     pub fn set_slide_sections(&mut self, sections: Vec<SlideSection>) -> Result<(), ModelError> {
+        if !sections.is_empty() {
+            self.0.admits(crate::NewContent::Sections)?;
+        }
         self.0.set_slide_sections(sections)
     }
 

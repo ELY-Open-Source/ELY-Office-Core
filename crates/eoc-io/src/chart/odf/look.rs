@@ -15,7 +15,7 @@ use crate::odf::{DRAW, FO, STYLE, SVG, TEXT, read_text};
 use crate::{MAX_EXPANDED_BYTES, Result};
 
 mod encode;
-pub(super) use encode::{properties, styles};
+pub(super) use encode::{Stop, properties, styles};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {
@@ -478,6 +478,11 @@ const SYMBOLS: [(MarkerSymbol, &str); 8] = [
     (MarkerSymbol::Dash, "horizontal-bar"),
 ];
 
+/// Whether ODF has a name for the symbol.
+pub(super) fn symbol(own: MarkerSymbol) -> bool {
+    own == MarkerSymbol::None || SYMBOLS.iter().any(|(known, _)| *known == own)
+}
+
 pub(super) fn marker(look: &Look, missing: &mut bool) -> ChartMarker {
     let get = |name| get(look, Kind::Chart, name);
     let symbol = match get("symbol-type") {
@@ -513,6 +518,11 @@ const POSITIONS: [(LabelPosition, &str); 9] = [
     (LabelPosition::Above, "top"),
     (LabelPosition::Below, "bottom"),
 ];
+
+/// Whether ODF has a name for the place of a label.
+pub(super) fn placed(position: LabelPosition) -> bool {
+    POSITIONS.iter().any(|(known, _)| *known == position)
+}
 
 fn label_format(shown: DataLabels) -> &'static str {
     if shown.percent && !shown.value {
@@ -641,14 +651,8 @@ pub(super) fn axis(look: &Look, secondary: bool, missing: &mut bool) -> AxisLook
     axis
 }
 
-/// How the whole plot area accumulates its values. More than one kind has no defined meaning.
-pub(super) fn stacking(chart: &Chart) -> Option<Stacking> {
-    let mut stack = chart.series.iter().filter(|s| s.kind.stacks());
-    let Some(first) = stack.next() else {
-        return Some(Stacking::None);
-    };
-    let same = stack.all(|s| {
-        s.stacking == first.stacking && (s.kind == first.kind || s.stacking == Stacking::None)
-    });
-    same.then_some(first.stacking)
+/// How the plot area stacks its values: as the first series that can.
+pub(super) fn stacking(chart: &Chart) -> Stacking {
+    let first = chart.series.iter().find(|s| s.kind.stacks());
+    first.map_or(Stacking::None, |series| series.stacking)
 }

@@ -8,22 +8,21 @@ use roxmltree::Node;
 
 use super::look::{self, Look};
 use super::styles::{Properties, Styles};
-use super::{CHART, Plot, cache, required, single, usual_disc, usual_view};
+use super::{CHART, Plot, cache, required, single, turn, usual_disc, usual_view};
 use crate::chart::{Notes, parse_reference};
-use crate::odf::slides::DR3D;
-use crate::odf::{OFFICE, TABLE, TEXT, XLINK, read_text};
+use crate::odf::slides::{DR3D, scaled_emu};
+use crate::odf::{OFFICE, SVG, TABLE, TEXT, XLINK, read_text};
 use crate::xml::parse;
 use crate::{Error, MAX_EXPANDED_BYTES, OdfVersion, Result};
 
-fn chart_children(node: Node<'_, '_>, allowed: &[&str]) -> Result<()> {
+/// Names the elements that have no place here. A chart is drawn without them, and they stay in its file.
+fn strange_children(node: Node<'_, '_>, known: &[&str], notes: &Notes) {
     for child in node.children().filter(Node::is_element) {
-        if child.tag_name().namespace() != Some(CHART)
-            || !allowed.contains(&child.tag_name().name())
+        if child.tag_name().namespace() != Some(CHART) || !known.contains(&child.tag_name().name())
         {
-            return Err(Error::Unsupported);
+            notes.add(child.range());
         }
     }
-    Ok(())
 }
 
 fn title(parent: Node<'_, '_>, budget: &mut usize) -> Result<String> {
@@ -38,7 +37,9 @@ fn title(parent: Node<'_, '_>, budget: &mut usize) -> Result<String> {
     {
         return Err(Error::Unsupported);
     }
-    let paragraph = required(node, TEXT, "p")?;
+    let Some(paragraph) = single(node, TEXT, "p")? else {
+        return Ok(String::new());
+    };
     let value = read_text(paragraph, *budget)?;
     *budget = budget.checked_sub(value.len()).ok_or(Error::Limit)?;
     Ok(value)
@@ -54,8 +55,17 @@ fn legend(parent: Node<'_, '_>) -> Result<Option<LegendPosition>> {
         Some("top") => LegendPosition::Top,
         Some("bottom") => LegendPosition::Bottom,
         Some("top-end") => LegendPosition::TopRight,
+        None => corner(parent, node).ok_or(Error::Unsupported)?,
         _ => return Err(Error::Unsupported),
     }))
+}
+
+/// Office states only the place of a legend in the upper right corner.
+fn corner(chart: Node<'_, '_>, legend: Node<'_, '_>) -> Option<LegendPosition> {
+    let length = |node: Node<'_, '_>, key| scaled_emu(node.attribute((SVG, key))?, 1).ok();
+    let right = 2 * length(legend, "x")? > length(chart, "width")?;
+    let above = 4 * length(legend, "y")? < length(chart, "height")?;
+    (right && above).then_some(LegendPosition::TopRight)
 }
 
 fn kind(node: Node<'_, '_>, horizontal: bool) -> Result<Option<ChartKind>> {
@@ -137,7 +147,7 @@ impl<'a> AxisBindings<'a> {
         let mut bindings = Self::default();
         let mut counts = [0usize; 2];
         for node in plot.children().filter(|n| n.has_tag_name((CHART, "axis"))) {
-            chart_children(node, &["title", "categories", "grid"])?;
+            strange_children(node, &["title", "categories", "grid"], notes);
             // The third axis names series that stand behind each other.
             let rows = node.attribute((CHART, "dimension")) == Some("z");
             let x = match node.attribute((CHART, "dimension")) {
@@ -217,6 +227,8 @@ impl<'a> AxisBindings<'a> {
 
     fn secondary(&self, node: Node<'_, '_>) -> Result<bool> {
         match node.attribute((CHART, "attached-axis")) {
+            // Excel attaches the series of a pie to axes that it gives no names.
+            Some(name) if self.names.is_empty() => Ok(name.starts_with("secondary-")),
             Some(name) => self.names.get(name).copied().ok_or(Error::InvalidXml),
             None => Ok(false),
         }
@@ -232,8 +244,48 @@ struct Outer<'a, 'l> {
     notes: &'l Notes,
 }
 
+/// How a style stacks values, if it says anything about it.
+fn stack(style: Properties<'_>) -> Option<Stacking> {
+    match (style.stacked, style.percentage) {
+        (_, Some(true)) => Some(Stacking::Percent),
+        (Some(true), _) => Some(Stacking::Stacked),
+        (None, None) => None,
+        _ => Some(Stacking::None),
+    }
+}
+
 fn accumulates(style: Properties<'_>) -> bool {
-    style.stacked == Some(true) || style.percentage == Some(true)
+    stack(style).is_some_and(|stack| stack != Stacking::None)
+}
+
+/// The plot area stacks the first group of series. Office repeats it in each series, and says
+/// there what the other groups do.
+fn join_stacks(series: &mut [Series], stated: &[Option<Stacking>], plot: Stacking) -> Result<()> {
+    let group = |item: &Series| (item.kind, item.secondary);
+    let mut groups: Vec<((ChartKind, bool), Stacking)> = Vec::new();
+    for (item, own) in series.iter_mut().zip(stated) {
+        if !item.kind.stacks() {
+            if own.is_some_and(|own| own != Stacking::None) {
+                return Err(Error::Unsupported);
+            }
+            continue;
+        }
+        let known = groups.iter().find(|known| known.0 == group(item));
+        item.stacking = match (known, own) {
+            (Some(known), _) => known.1,
+            (None, Some(Stacking::None)) if groups.is_empty() => plot,
+            (None, Some(own)) => *own,
+            // How several kinds share the stack of the plot area is not defined.
+            (None, None) if plot != Stacking::None && groups.iter().any(|g| g.0.0 != item.kind) => {
+                return Err(Error::Unsupported);
+            }
+            (None, None) => plot,
+        };
+        if known.is_none() {
+            groups.push((group(item), item.stacking));
+        }
+    }
+    Ok(())
 }
 
 /// Settings of a label element replace those of the element around it.
@@ -248,9 +300,9 @@ fn data_point<'a>(
     outer: Outer<'a, '_>,
 ) -> Result<PointLook> {
     let styles = outer.styles;
-    chart_children(point, &["data-label"])?;
+    strange_children(point, &["data-label"], outer.notes);
     let props = styles.get(point, labels)?;
-    if props.visible == Some(false) || accumulates(styles.get(point, Properties::default())?) {
+    if props.visible == Some(false) {
         return Err(Error::Unsupported);
     }
     let (mut own, mut missing) = styles.look(point)?;
@@ -312,7 +364,7 @@ fn series_style<'a>(
 ) -> Result<()> {
     let styles = outer.styles;
     let style = styles.get(node, outer.properties)?;
-    if style.visible == Some(false) || accumulates(styles.get(node, Properties::default())?) {
+    if style.visible == Some(false) {
         return Err(Error::Unsupported);
     }
     let (mut own, mut missing) = styles.look(node)?;
@@ -336,7 +388,7 @@ fn series_style<'a>(
     }
     let mut shape = Default::default();
     let labels = if let Some(label) = single(node, CHART, "data-label")? {
-        chart_children(label, &[])?;
+        strange_children(label, &[], outer.notes);
         let (inner, lost) = styles.look(label)?;
         missing |= lost;
         shape = look::shape(&inner, &mut missing);
@@ -352,7 +404,7 @@ fn series_style<'a>(
     series.look.labels = look::labels(&own, series.labels, &mut missing);
     series.look.labels.shape = shape;
     let regression = if let Some(curve) = single(node, CHART, "regression-curve")? {
-        chart_children(curve, &[])?;
+        strange_children(curve, &[], outer.notes);
         if accumulates(styles.get(curve, Properties::default())?) {
             return Err(Error::Unsupported);
         }
@@ -376,7 +428,7 @@ fn series_style<'a>(
         .children()
         .filter(|n| n.has_tag_name((CHART, "error-indicator")))
     {
-        chart_children(indicator, &[])?;
+        strange_children(indicator, &[], outer.notes);
         let across = match indicator.attribute((CHART, "dimension")) {
             Some("x") => true,
             Some("y") => false,
@@ -405,7 +457,7 @@ fn series_style<'a>(
         }
     }
     let mut points = 0u32;
-    let count = series.values.row_count.max(series.values.column_count);
+    let count = u32::try_from(series.point_count()).unwrap_or(u32::MAX);
     for point in node
         .children()
         .filter(|n| n.has_tag_name((CHART, "data-point")))
@@ -441,15 +493,16 @@ fn series<'a>(
     axes: &AxisBindings<'_>,
     outer: Outer<'a, '_>,
     default: ChartKind,
-) -> Result<Vec<Series>> {
+) -> Result<(Vec<Series>, Vec<Option<Stacking>>)> {
     let mut result = Vec::new();
+    let mut stated = Vec::new();
     let mut domain = None;
     let mut remaining = 4_194_304u64;
     for node in plot
         .children()
         .filter(|n| n.has_tag_name((CHART, "series")))
     {
-        chart_children(
+        strange_children(
             node,
             &[
                 "domain",
@@ -458,7 +511,8 @@ fn series<'a>(
                 "data-point",
                 "data-label",
             ],
-        )?;
+            outer.notes,
+        );
         let class = kind(node, outer.properties.vertical.unwrap_or_default())?.unwrap_or(default);
         let reference = node
             .attribute((CHART, "values-cell-range-address"))
@@ -481,15 +535,16 @@ fn series<'a>(
             }
             axes.categories[usize::from(item.secondary)]
         };
-        for range in [Some(item.values), item.categories].into_iter().flatten() {
+        for range in [item.values, item.categories].into_iter().flatten() {
             remaining = remaining
                 .checked_sub(u64::from(range.row_count.max(range.column_count)))
                 .ok_or(Error::Limit)?;
         }
         series_style(&mut item, node, outer, source)?;
+        stated.push(stack(outer.styles.get(node, Properties::default())?));
         result.push(item);
     }
-    Ok(result)
+    Ok((result, stated))
 }
 
 /// Read an ODF chart content.xml, binding references only to the supplied tables.
@@ -511,7 +566,8 @@ pub(super) fn version(root: Node<'_, '_>) -> Result<OdfVersion> {
     match root.attribute((OFFICE, "version")) {
         Some("1.2") => Ok(OdfVersion::V1_2),
         Some("1.3") => Ok(OdfVersion::V1_3),
-        Some("1.4") => Ok(OdfVersion::V1_4),
+        // Excel 16.0.20625 states the version only in the document around the chart.
+        Some("1.4") | None => Ok(OdfVersion::V1_4),
         _ => Err(Error::Unsupported),
     }
 }
@@ -541,7 +597,7 @@ pub(super) fn read_source(
             && !(child.tag_name().namespace() == Some(CHART)
                 && matches!(child.tag_name().name(), "title" | "legend" | "plot-area"))
         {
-            return Err(Error::Unsupported);
+            notes.add(child.range());
         }
     }
     if node.has_attribute((CHART, "row-mapping"))
@@ -553,9 +609,11 @@ pub(super) fn read_source(
         return Err(Error::Unsupported);
     }
     let table = single(node, TABLE, "table")?;
-    let local = match node.attribute((XLINK, "href")).unwrap_or("..") {
-        ".." => None,
-        "." => Some(
+    let local = match node.attribute((XLINK, "href")) {
+        Some("..") => None,
+        // Excel leaves the address of its worksheets out, PowerPoint that of the own table.
+        None if cached_names => None,
+        None | Some(".") => Some(
             table
                 .and_then(|t| t.attribute((TABLE, "name")))
                 .ok_or(Error::InvalidXml)?,
@@ -568,9 +626,14 @@ pub(super) fn read_source(
     let light = |n: &Node<'_, '_>| n.has_tag_name((DR3D, "light"));
     for child in plot.children().filter(|n| n.is_element() && !light(n)) {
         let known = ["coordinate-region", "axis", "series", "wall", "floor"];
+        // Without all of its data or axes a chart would show something else.
+        let own = child.tag_name().namespace() == Some(CHART);
+        if !own && ["axis", "series"].contains(&child.tag_name().name()) {
+            return Err(Error::Unsupported);
+        }
         if child.tag_name().namespace() != Some(CHART) || !known.contains(&child.tag_name().name())
         {
-            return Err(Error::Unsupported);
+            notes.add(child.range());
         }
     }
     let style = styles.get(plot, Properties::default())?;
@@ -591,17 +654,10 @@ pub(super) fn read_source(
         look: &area,
         notes,
     };
-    let mut series = series(plot, &source, &axes, outer, default)?;
-    let stack = match (style.stacked, style.percentage) {
-        (_, Some(true)) => Stacking::Percent,
-        (Some(true), _) => Stacking::Stacked,
-        _ => Stacking::None,
-    };
+    let (mut series, stated) = series(plot, &source, &axes, outer, default)?;
+    join_stacks(&mut series, &stated, stack(style).unwrap_or_default())?;
     let connected = look::flag(&area, "lines") == Some(true);
     for item in &mut series {
-        if item.kind.stacks() {
-            item.stacking = stack;
-        }
         item.look.connected = connected && item.kind == ChartKind::Scatter;
     }
     let mut settings = axes.look;
@@ -673,6 +729,9 @@ pub(super) fn read_source(
     settings.text = look::text(&whole);
     if let Some(own) = heading {
         settings.title = look::title(&own, &mut missing);
+        // Office writes the title that it chooses itself without a paragraph.
+        let text = required(node, CHART, "title")?;
+        settings.title.automatic = single(text, TEXT, "p")?.is_none();
     }
     if let Some(own) = key {
         settings.legend.shape = look::shape(&own, &mut missing);
@@ -692,11 +751,8 @@ pub(super) fn read_source(
         legend: legend(node)?,
         look: Box::new(settings),
     };
-    if look::stacking(&chart) != Some(stack) {
-        // How several kinds share one stack is not defined.
-        return Err(Error::Unsupported);
-    }
-    let actual = Plot::from_chart(&chart, version, Error::Unsupported)?;
+    // Files of an older version may hold what only a later one names. What we write keeps to its own.
+    let actual = Plot::from_chart(&chart, OdfVersion::V1_4).map_err(|_| Error::Unsupported)?;
     if actual.horizontal != horizontal {
         return Err(Error::Unsupported);
     }
@@ -708,5 +764,6 @@ pub(super) fn read_source(
         );
         cache::names(&mut chart, table, local.is_some(), headers, &mut budget)?;
     }
+    turn(&mut chart);
     Ok(chart)
 }

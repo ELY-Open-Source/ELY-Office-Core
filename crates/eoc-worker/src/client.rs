@@ -16,6 +16,7 @@ use crate::frames::CLOSE_VIEW;
 use crate::launch::{Child, Lifeline};
 use crate::ledger::LEDGER_LIMIT;
 use crate::link::{Bulk, Link, Next, Owner, TIMEOUT, Transfer, cancel_frame};
+use crate::outbox::Bytes;
 use crate::playback::PlayCommand;
 use crate::process::Refusal;
 use crate::resident::Opening;
@@ -100,12 +101,6 @@ pub struct Timings {
 struct Sent {
     serial: u64,
     frame: Frame,
-}
-
-impl Drop for Sent {
-    fn drop(&mut self) {
-        self.frame.scrub();
-    }
 }
 
 /// The host's side of one write numbering.
@@ -712,7 +707,7 @@ impl Worker {
         request: &Request,
     ) -> Result<WriteTicket, Failure> {
         let (token, number) = self.target(session, document)?;
-        let (payload, shared) = self.message(session, typed::encode(request))?;
+        let (payload, shared) = self.message(session, typed::encode_cleared(request))?;
         let frame = self.frame(Op::Apply, token, number, payload);
         let sent = self.connected(frame.op).and_then(|()| self.issue(frame));
         match sent {
@@ -849,16 +844,27 @@ impl Worker {
         generation: u64,
         data: &Arc<Vec<u8>>,
     ) -> Result<ResourceRef, Error> {
+        self.upload(session, id, generation, Arc::clone(data) as Bytes)
+    }
+
+    pub(super) fn upload(
+        &mut self,
+        session: SessionHandle,
+        id: u64,
+        generation: u64,
+        data: Bytes,
+    ) -> Result<ResourceRef, Error> {
         let token = self.authorize(session)?;
-        if data.len() > MAX_RESOURCE_BYTES {
+        let size = (*data).as_ref().len();
+        if size > MAX_RESOURCE_BYTES {
             return Err(Error::ResourceLimit);
         }
-        let size = data.len() as u64;
+        let size = size as u64;
         let payload = Body::default().u64(id).u64(generation).u64(size).finish();
         let frame = self.frame(Op::Share, token, 0, payload);
         background(|| {
             self.connected(Op::Share)?;
-            let lane = self.request(frame, Bulk::Upload(Arc::clone(data)))?;
+            let lane = self.request(frame, Bulk::Upload(data))?;
             let reply = self.link.wait(lane);
             self.link.end_upload(lane)?;
             self.check_reply(Op::Share, lane, reply?)?.status.check()
@@ -1266,7 +1272,12 @@ pub(super) fn refuse(reply: Frame) -> Result<Frame, Refusal> {
     match reply.status.check() {
         Ok(()) => Ok(reply),
         Err(error) => {
-            let Cause { place, quota, step } = if reply.op.locates() {
+            let Cause {
+                place,
+                quota,
+                step,
+                loss,
+            } = if reply.op.locates() {
                 decode_cause(&reply)?
             } else {
                 Cause::default()
@@ -1275,7 +1286,11 @@ pub(super) fn refuse(reply: Frame) -> Result<Frame, Refusal> {
                 error,
                 place,
                 quota: quota.map(Box::new),
-                step,
+                step: step
+                    .map(u32::try_from)
+                    .transpose()
+                    .map_err(|_| Error::Corrupt)?,
+                loss,
             })
         }
     }
@@ -1286,7 +1301,8 @@ pub(super) fn locate(refusal: Refusal, document: Option<u64>, revision: Option<u
         document,
         revision,
         place: refusal.place,
-        step: refusal.step,
+        step: refusal.step.map(u64::from),
+        loss: refusal.loss,
     };
     Failure {
         quota: refusal.quota.map(|quota| *quota),

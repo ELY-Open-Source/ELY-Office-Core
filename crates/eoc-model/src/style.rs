@@ -54,6 +54,27 @@ pub enum Strike {
     Double,
 }
 
+/// Kinds of ligatures, as OpenType tells them apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Ligatures {
+    pub standard: bool,
+    pub contextual: bool,
+    pub historical: bool,
+    pub discretional: bool,
+}
+
+/// Signs at the letters of East Asian text. Where they stand depends on the language of the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Emphasis {
+    #[default]
+    None,
+    Dot,
+    Comma,
+    Circle,
+    /// A dot below the letters in every language.
+    UnderDot,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Format {
     pub spacing: Option<i32>,
@@ -78,6 +99,9 @@ pub struct Format {
     pub caps: Option<bool>,
     /// Show small letters as smaller capitals, unless `caps` is set.
     pub small_caps: Option<bool>,
+    pub emphasis: Option<Emphasis>,
+    /// The ligatures that Word forms in the text. Without a statement it forms none.
+    pub ligatures: Option<Ligatures>,
     /// The direction Word orders a run in. Without it a run goes from left to right, whatever its letters are.
     pub rtl: Option<bool>,
     /// Rise of raised or lowered text in 1/100000 of the type size, as DrawingML states it.
@@ -209,6 +233,8 @@ impl Model {
             resolved.strike = resolved.strike.or(format.strike);
             resolved.caps = resolved.caps.or(format.caps);
             resolved.small_caps = resolved.small_caps.or(format.small_caps);
+            resolved.emphasis = resolved.emphasis.or(format.emphasis);
+            resolved.ligatures = resolved.ligatures.or(format.ligatures);
             resolved.rtl = resolved.rtl.or(format.rtl);
             resolved.baseline = resolved.baseline.or(format.baseline);
             if resolved.alt_language.is_none() {

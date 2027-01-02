@@ -3,17 +3,17 @@ use std::ops::Range;
 use super::{Cause, Site};
 use crate::model::{
     AlignTo, CellAddress, CellRange, CellValue, Comment, CommentId, CommentReply, CommentTarget,
-    Crop, CustomShow, Drawing, Format, LayerOrder, MatchSize, Model, ModelError, Object, ObjectId,
-    Page, ParagraphFormat, ParagraphPlace, ParagraphProperties, Picture, Place, PreferredWidth,
-    Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect,
-    SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, StoryId, Style, StyleId,
-    Table, TableLayout, Transaction, VectorPath,
+    Crop, CustomShow, Drawing, EMU_PER_TWIP, Format, LayerOrder, MatchSize, Model, ModelError,
+    Object, ObjectId, Page, ParagraphFormat, ParagraphPlace, ParagraphProperties, Picture, Place,
+    PreferredWidth, Shape, SheetVisibility, ShowAction, ShowSetup, SlideAlign, SlideAxis, SlideId,
+    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, StoryId, Style,
+    StyleId, Table, TableLayout, Transaction, VectorPath,
 };
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
 use crate::table::{edit, workbook};
 use crate::text::Fonts;
-use crate::{DocumentApp, EditTarget, FileError};
+use crate::{Credential, DocumentApp, EditTarget, FileError, Input, Protected, protect};
 
 /// Cells one fill may write.
 const FILL_CELLS: usize = 1_048_576;
@@ -166,9 +166,24 @@ pub enum Operation {
         sheet: ObjectId,
         visibility: SheetVisibility,
     },
+    /// Lifts or sets the protection of a worksheet. One with a key needs it to be lifted, and a
+    /// new one takes a key if there is one.
     ProtectSheet {
         sheet: ObjectId,
         protect: bool,
+        key: Option<Credential>,
+    },
+    /// The same for the list of worksheets.
+    ProtectStructure {
+        protect: bool,
+        key: Option<Credential>,
+    },
+    /// Lifts or sets the protection of a table in a text document, or of the innermost section that
+    /// holds this block. Only parts that the file has can be protected, and only sections take a key.
+    ProtectPart {
+        object: ObjectId,
+        protect: bool,
+        key: Option<Credential>,
     },
     DefineName {
         sheet: Option<ObjectId>,
@@ -338,6 +353,16 @@ fn room(model: &Model, before: ObjectId) -> Result<Option<u32>, ModelError> {
             ))
         }
         Place::Story {
+            story: StoryId::Box(id),
+            ..
+        } => {
+            let Object::Drawing(drawing) = model.object(id)? else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let inside = drawing.shape.room(drawing.width_emu);
+            Ok(inside.and_then(|emu| u32::try_from(emu / EMU_PER_TWIP as u64).ok()))
+        }
+        Place::Story {
             story: StoryId::Cell(cell),
             ..
         } => {
@@ -414,18 +439,19 @@ fn insert_table(
     if resolved.numbering.is_some() {
         (flow.start, flow.first_line) = (Some(0), Some(0));
     }
-    let mark = model
+    let mut mark = model
         .text_formats(source)?
         .first()
         .filter(|run| run.bytes.start == 0)
         .map(|run| run.format.clone())
         .unwrap_or_default();
+    let (mut style, mut format) = (model.object_style(source)?, model.paragraph_format(source)?);
+    model.fit_blank(&mut style, &mut format, &mut mark)?;
     let given = ParagraphProperties {
         mark,
         flow,
         ..ParagraphProperties::default()
     };
-    let (style, format) = (model.object_style(source)?, model.paragraph_format(source)?);
     let id = insert(tx, before, Object::Table(table))?;
     if style.is_none()
         && format == ParagraphFormat::default()
@@ -569,6 +595,7 @@ impl Operation {
             | Self::CopySheet { sheet: id, .. }
             | Self::SetSheetVisibility { sheet: id, .. }
             | Self::ProtectSheet { sheet: id, .. }
+            | Self::ProtectPart { object: id, .. }
             | Self::ResizeSheet { sheet: id, .. }
             | Self::SetSlideLink { object: id, .. }
             | Self::SetShowAction { object: id, .. }
@@ -608,6 +635,7 @@ impl Operation {
             | Self::InsertCut { source: range, .. }
             | Self::SortRows { range, .. } => first_cell(*range),
             Self::AddSheet { .. }
+            | Self::ProtectStructure { .. }
             | Self::InsertStyle(_)
             | Self::UpdateStyle { .. }
             | Self::RemoveStyle(_)
@@ -654,13 +682,14 @@ impl Operation {
         }
     }
 
-    pub(super) fn apply(
+    /// One step of a transaction that the caller runs.
+    pub fn apply(
         &self,
         tx: &mut Transaction<'_>,
-        (app, fonts): (Option<DocumentApp>, &Fonts),
+        (input, fonts): (Option<Input>, &Fonts),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Cause> {
-        self.check_app(app)?;
+        self.check_app(input.map(Input::app))?;
         if let Self::InsertDrawing {
             slide,
             frame,
@@ -668,6 +697,27 @@ impl Operation {
         } = self
         {
             return insert_drawing(tx, *slide, *frame, figure);
+        }
+        let guarded = match self {
+            Self::ProtectSheet {
+                sheet,
+                protect,
+                key,
+            } => Some((Protected::Sheet(*sheet), *protect, key)),
+            Self::ProtectStructure { protect, key } => Some((Protected::Structure, *protect, key)),
+            Self::ProtectPart {
+                object,
+                protect,
+                key,
+            } => Some((Protected::Part(*object), *protect, key)),
+            _ => None,
+        };
+        if let Some((part, on, key)) = guarded {
+            let done = protect(tx, input, part, on, key.as_ref(), cancelled);
+            return done.map_err(|error| match error {
+                FileError::Model(error) => Cause::Model(error),
+                error => Cause::File(error),
+            });
         }
         Ok(self.change(tx, fonts, cancelled)?)
     }
@@ -736,8 +786,11 @@ impl Operation {
                 let table = Table::new(*rows, *columns).map_err(|_| ModelError::InvalidLocation)?;
                 insert_table(tx, *before, table)
             }
-            // Handled by the caller, because reading a picture has errors of its own.
-            Self::InsertDrawing { .. } => Err(ModelError::InternalError),
+            // Handled by the caller, because a picture and a key have errors of their own.
+            Self::InsertDrawing { .. }
+            | Self::ProtectSheet { .. }
+            | Self::ProtectPart { .. }
+            | Self::ProtectStructure { .. } => Err(ModelError::InternalError),
             Self::InsertComment(comment) => tx.insert_comment(comment.clone()).map(drop),
             Self::InsertThread(comment) => tx.insert_cell_thread(comment.clone()).map(drop),
             Self::ReplyToComment { id, reply } => tx.reply_to_comment(*id, reply.clone()).map(drop),
@@ -750,7 +803,6 @@ impl Operation {
             Self::SetSheetVisibility { sheet, visibility } => {
                 workbook::set_visibility(tx, *sheet, *visibility)
             }
-            Self::ProtectSheet { sheet, protect } => workbook::protect_sheet(tx, *sheet, *protect),
             Self::DefineName {
                 sheet,
                 name,

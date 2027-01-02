@@ -58,6 +58,18 @@ fn sheet_ranges_use_checked_absolute_and_escaped_addresses() -> Result<()> {
     ] {
         assert_eq!(parse_reference(text, &sheets, odf)?, single);
     }
+    // Excel writes simple names as they are, and takes a dollar sign for a part of the name.
+    for (name, text) in [
+        ("Sheet1", "Sheet1.$A$1"),
+        ("x,y", "x,y.$A$1"),
+        ("My Data", "'My Data'.$A$1"),
+        ("$A", "'$A'.$A$1"),
+    ] {
+        let one = [(b, name)];
+        assert_eq!(odf_reference(single, &one)?, text);
+        assert_eq!(parse_reference(text, &one, true)?, single);
+    }
+    assert_eq!(parse_reference("$A.$A$1", &[(b, "$A")], true)?, single);
     for text in [
         "A1",
         "[1]Sheet1!A1",

@@ -1,6 +1,7 @@
 mod extended;
 mod levels;
 mod look;
+mod loss;
 mod paint;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use crate::{
 pub use extended::*;
 pub use levels::*;
 pub use look::*;
+pub use loss::*;
 pub use paint::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,12 +85,17 @@ impl ChartKind {
     }
 }
 
+/// What a name, a title or a formula shows when its cells were deleted.
+pub const LOST_REFERENCE: &str = "#REF!";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Series {
+    /// `LOST_REFERENCE` after the cell of the name was deleted.
     pub name: String,
     pub name_cell: Option<CellAddress>,
     pub kind: ChartKind,
-    pub values: CellRange,
+    /// None after all of its cells were deleted. Excel 16.0.20625 then draws one point with the value 1.
+    pub values: Option<CellRange>,
     /// Several columns or rows are levels, the innermost next to the values.
     pub categories: Option<CellRange>,
     pub pivot: Option<Box<PivotSeries>>,
@@ -101,11 +108,11 @@ pub struct Series {
 }
 
 impl Series {
-    pub fn new(name: String, kind: ChartKind, values: CellRange) -> Self {
+    pub fn new(name: String, kind: ChartKind, values: impl Into<Option<CellRange>>) -> Self {
         Self {
             name,
             kind,
-            values,
+            values: values.into(),
             name_cell: None,
             categories: None,
             pivot: None,
@@ -265,6 +272,15 @@ fn addresses(range: CellRange) -> impl Iterator<Item = CellAddress> {
 }
 
 impl Model {
+    /// Whether formats of single points go with their cells when rows are deleted, moved or sorted.
+    pub fn chart_points_follow(&self) -> bool {
+        self.chart_points_follow
+    }
+
+    pub fn set_chart_points_follow(&mut self, follow: bool) {
+        self.chart_points_follow = follow;
+    }
+
     /// The theme that the colors and fonts of a chart refer to.
     pub fn chart_theme(&self, id: ObjectId) -> Result<Option<Theme>, ModelError> {
         match self.slide_of(id)? {
@@ -563,6 +579,7 @@ impl Snapshot {
                 return Ok(list.iter().map(|n| n.map(Scalar::get)).collect());
             }
             Some(ErrorSource::Cells(range)) => *range,
+            Some(ErrorSource::Lost) => return Ok(vec![Some(1.)]),
         };
         let hidden = if look.plot_hidden {
             Vec::new()
@@ -598,7 +615,7 @@ impl Snapshot {
             return Err(ModelError::InvalidChart);
         }
         for item in &chart.series {
-            let own = [Some(item.values), item.categories, item.name_range()];
+            let own = [item.values, item.categories, item.name_range()];
             for range in own.into_iter().flatten().chain(item.error_ranges()) {
                 match self.model().object(range.table)? {
                     Object::Table(table) if range.fits(table) => {}
@@ -611,7 +628,7 @@ impl Snapshot {
         let mut data = Vec::new();
         for item in &chart.series {
             remaining = remaining
-                .checked_sub(count(item.values))
+                .checked_sub(item.values.map_or(1, count))
                 .and_then(|n| n.checked_sub(item.categories.map_or(0, count)))
                 .and_then(|n| n.checked_sub(item.error_ranges().map(count).sum()))
                 .ok_or(ModelError::ResourceLimit)?;
@@ -652,7 +669,10 @@ impl Snapshot {
                     .ok_or(ModelError::ResourceLimit)?;
                 item.name.clone()
             };
-            let values = self.chart_column(item.values, |addr| self.chart_value(addr, digits))?;
+            let values = match item.values {
+                Some(range) => self.chart_column(range, |addr| self.chart_value(addr, digits))?,
+                None => vec![Some(1.)],
+            };
             let categories = levels
                 .first()
                 .map(|&range| {
@@ -664,10 +684,9 @@ impl Snapshot {
                     })
                 })
                 .transpose()?;
-            let hidden = if chart.look.plot_hidden {
-                Vec::new()
-            } else {
-                self.chart_hidden(item.values)?
+            let hidden = match item.values {
+                Some(range) if !chart.look.plot_hidden => self.chart_hidden(range)?,
+                _ => Vec::new(),
             };
             let mut outer = Vec::new();
             for &range in levels.iter().skip(1) {
@@ -708,7 +727,11 @@ impl Snapshot {
             };
             data.push(SeriesData {
                 category_numbers,
-                value_format: self.chart_format(item.values)?,
+                value_format: item
+                    .values
+                    .map(|range| self.chart_format(range))
+                    .transpose()?
+                    .flatten(),
                 category_format: item
                     .categories
                     .map(|range| self.chart_format(range))

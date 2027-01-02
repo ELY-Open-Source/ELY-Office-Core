@@ -15,9 +15,9 @@ use roxmltree::Node;
 use super::cache::{COLUMN_REPEAT, ROW_REPEAT, cells};
 use super::look::styles;
 use super::plain::plain;
-use super::{CHART, Plot, read, required, single, write as encode};
-use crate::chart::{Notes, parse_reference, reference};
-use crate::odf::{OFFICE, TABLE, TEXT, XLINK, paragraph, read_text, set_text, sheet};
+use super::{CHART, Plot, check, lost, read, required, rules, single, turn, write as encode};
+use crate::chart::{Notes, odf_reference, parse_reference};
+use crate::odf::{OFFICE, SVG, TABLE, TEXT, XLINK, paragraph, read_text, set_text, sheet};
 use crate::sheet::{COLUMNS, ROWS, region};
 use crate::xml::{Edits, escape, parse};
 use crate::{Error, MAX_EXPANDED_BYTES, OdfVersion, Result};
@@ -36,7 +36,7 @@ impl<'a, 'i> Source<'a, 'i> {
         let body = required(root, OFFICE, "body")?;
         let object = required(body, OFFICE, "chart")?;
         let chart = required(object, CHART, "chart")?;
-        if chart.attribute((XLINK, "href")) != Some(".")
+        if !matches!(chart.attribute((XLINK, "href")), None | Some("."))
             || body
                 .children()
                 .filter(Node::is_element)
@@ -78,7 +78,7 @@ impl<'a, 'i> Source<'a, 'i> {
         }
         let mut budget = MAX_EXPANDED_BYTES;
         for series in &mut chart.series {
-            check_range(series.values, table)?;
+            check_range(series.values.ok_or(Error::InvalidRange)?, table)?;
             if let Some(range) = series.categories {
                 check_range(range, table)?;
             } else if matches!(labels, "column" | "both") {
@@ -312,6 +312,7 @@ pub(crate) fn open(xml: &str, part: Option<&str>, notes: &Notes) -> Result<(Docu
     };
     let chart = source.bind(sheet, table, notes)?;
     let id = model.insert(Object::Chart(chart))?;
+    model.limit_charts(rules(source.version));
     if let Some(part) = part {
         let part: Arc<str> = part.into();
         for bytes in notes.visible() {
@@ -411,7 +412,7 @@ fn changes<'a>(old: &Table, new: &'a Table, chart: &Chart) -> Result<Changes<'a>
     }
     for item in &chart.series {
         let x = item.categories.filter(|_| item.kind == ChartKind::Scatter);
-        for range in [Some(item.values), x].into_iter().flatten() {
+        for range in [item.values, x].into_iter().flatten() {
             let rows = range.first_row..range.first_row + range.row_count;
             let cols = range.first_column..range.first_column + range.column_count;
             for (_, row) in changed.range_mut(rows) {
@@ -536,7 +537,10 @@ fn title(node: Node<'_, '_>, [old, new]: [&str; 2], style: &str, edits: &mut Edi
         return Ok(());
     }
     if let Some(title) = single(node, CHART, "title")? {
-        return set_text(required(title, TEXT, "p")?, new, edits);
+        return match single(title, TEXT, "p")? {
+            Some(p) => set_text(p, new, edits),
+            None => edits.append(title, paragraph(new)?),
+        };
     }
     insert_first(node, title_xml(new, style)?, edits)
 }
@@ -601,13 +605,14 @@ fn set_kind(node: Node<'_, '_>, kind: ChartKind, edits: &mut Edits) -> Result<()
     attributes(node, CHART, &[("class", Some(&name))], edits)
 }
 
+const LEGEND_PLACE: [&str; 4] = ["x", "y", "width", "height"];
+
 /// A legend whose settings are all known goes as a whole.
-fn remove_legend(node: Node<'_, '_>, old: &Chart, edits: &mut Edits) -> Result<()> {
-    if old.look.legend == Default::default() {
-        return remove_simple(node, CHART, "legend-position", edits);
-    }
-    let known = |a: roxmltree::Attribute<'_, '_>| {
-        a.namespace() == Some(CHART) && matches!(a.name(), "legend-position" | "style-name")
+fn remove_legend(node: Node<'_, '_>, edits: &mut Edits) -> Result<()> {
+    let known = |a: roxmltree::Attribute<'_, '_>| match a.namespace() {
+        Some(CHART) => matches!(a.name(), "legend-position" | "legend-align" | "style-name"),
+        Some(SVG) => LEGEND_PLACE.contains(&a.name()),
+        _ => false,
     };
     if !node.attributes().all(known) || node.first_element_child().is_some() {
         return Err(Error::Unrepresentable);
@@ -624,8 +629,8 @@ impl Source<'_, '_> {
         names: &encode::Names<'_>,
         edits: &mut Edits,
     ) -> Result<()> {
-        let before = Plot::from_chart(old, self.version, Error::Unsupported)?;
-        let after = Plot::from_chart(chart, self.version, Error::Unrepresentable)?;
+        let before = Plot::from_chart(old, self.version).map_err(|_| Error::Unsupported)?;
+        let after = Plot::from_chart(chart, self.version).map_err(|loss| lost(sheet, loss))?;
         if before.horizontal != after.horizontal {
             return Err(Error::Unrepresentable);
         }
@@ -711,12 +716,15 @@ impl Source<'_, '_> {
                 let attr = node
                     .attribute_node((CHART, "values-cell-range-address"))
                     .ok_or(Error::Unrepresentable)?;
-                edits.replace(attr.range_value(), encode::address(b.values, &sheets)?);
+                edits.replace(
+                    attr.range_value(),
+                    encode::address(b.values.ok_or(Error::Unrepresentable)?, &sheets)?,
+                );
             }
             if a.name_cell != b.name_cell {
                 let name = b
                     .name_cell
-                    .map(|cell| reference(cell_range(cell), &sheets, true))
+                    .map(|cell| odf_reference(cell_range(cell), &sheets))
                     .transpose()?;
                 attributes(
                     node,
@@ -740,6 +748,31 @@ impl Source<'_, '_> {
         Ok(())
     }
 
+    fn patch_title(
+        &self,
+        (old, new): (&Chart, &Chart),
+        style: &str,
+        edits: &mut Edits,
+    ) -> Result<()> {
+        match (old.look.title.automatic, new.look.title.automatic) {
+            (false, false) => title(self.chart, [&old.title, &new.title], style, edits),
+            (true, true) => Ok(()),
+            (false, true) => match single(self.chart, CHART, "title")? {
+                Some(node) => {
+                    edits.replace(required(node, TEXT, "p")?.range(), String::new());
+                    Ok(())
+                }
+                None => insert_first(self.chart, encode::automatic_title(style), edits),
+            },
+            (true, false) if new.title.is_empty() => {
+                let node = required(self.chart, CHART, "title")?;
+                edits.replace(node.range(), String::new());
+                Ok(())
+            }
+            (true, false) => title(self.chart, ["", &new.title], style, edits),
+        }
+    }
+
     fn patch_chart(
         &self,
         sheet: ObjectId,
@@ -750,19 +783,17 @@ impl Source<'_, '_> {
         if old.series.len() != chart.series.len() {
             return Err(Error::Unrepresentable);
         }
-        title(
-            self.chart,
-            [&old.title, &chart.title],
-            &names.style("T"),
-            edits,
-        )?;
+        self.patch_title((old, chart), &names.style("T"), edits)?;
         if old.legend != chart.legend {
             match (
                 single(self.chart, CHART, "legend")?,
                 chart.legend.map(encode::position),
             ) {
                 (Some(node), Some(pos)) => {
-                    attributes(node, CHART, &[("legend-position", Some(pos))], edits)?
+                    attributes(node, CHART, &[("legend-position", Some(pos))], edits)?;
+                    // A stored place would keep the legend where it was.
+                    let place = LEGEND_PLACE.map(|name| (name, None));
+                    attributes(node, SVG, &place, edits)?;
                 }
                 (None, Some(pos)) => {
                     let at = self.plot.range().start;
@@ -774,7 +805,7 @@ impl Source<'_, '_> {
                         ),
                     );
                 }
-                (Some(node), None) => remove_legend(node, old, edits)?,
+                (Some(node), None) => remove_legend(node, edits)?,
                 _ => return Err(Error::InvalidXml),
             }
         }
@@ -807,9 +838,14 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     };
     let data = snapshot.chart_data(id)?;
     let tree = parse(original)?;
-    let source = Source::new(tree.root_element())?;
+    let mut source = Source::new(tree.root_element())?;
     let old_table = read_table(source.table)?;
     let old = source.bind(sheet, &old_table, &Notes::default())?;
+    check(id, Some(&old), chart, None, source.version)?;
+    // A file may hold settings of a later version already, and the rest of it can still change.
+    if Plot::from_chart(&old, source.version).is_err() {
+        source.version = OdfVersion::V1_4;
+    }
     let mut expected = if *chart == old {
         chart.clone()
     } else {
@@ -817,20 +853,23 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     };
     let mut edits = Edits::default();
     let mut fresh = BTreeMap::new();
+    let (mut was, mut now) = (old.clone(), expected.clone());
+    turn(&mut was);
+    turn(&mut now);
     if expected != old && expected.series.len() == old.series.len() {
-        let before = Plot::from_chart(&old, source.version, Error::Unsupported)?;
-        let after = Plot::from_chart(&expected, source.version, Error::Unrepresentable)?;
+        let before = Plot::from_chart(&was, source.version).map_err(|_| Error::Unsupported)?;
+        let after = Plot::from_chart(&now, source.version).map_err(|loss| lost(id, loss))?;
         let sheets = [(sheet, source.name)];
         fresh = source.restyle(
-            &expected,
+            &now,
             before.horizontal,
-            &styles(&old, &before, source.version, &sheets)?,
-            &styles(&expected, &after, source.version, &sheets)?,
+            &styles(&was, &before, source.version, &sheets).map_err(|stop| stop.on(id))?,
+            &styles(&now, &after, source.version, &sheets).map_err(|stop| stop.on(id))?,
             &mut edits,
         )?;
-        source.patch_parts(&old, &expected, before.horizontal, &fresh, &mut edits)?;
+        source.patch_parts(&was, &now, before.horizontal, &fresh, &mut edits)?;
     }
-    source.patch_chart(sheet, (&old, &expected), &encode::Names(&fresh), &mut edits)?;
+    source.patch_chart(sheet, (&was, &now), &encode::Names(&fresh), &mut edits)?;
     for ((series, prior), column) in expected.series.iter_mut().zip(&old.series).zip(data.series) {
         if series.name_cell.is_some() {
             if series.name != prior.name && series.name != column.name {

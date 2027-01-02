@@ -52,6 +52,9 @@ fn out_of_range() -> Value {
 }
 
 /// Whether each weekday from Monday on belongs to the weekend.
+/// The days between the first ones of both date systems.
+const EPOCH_1904: i64 = 1462;
+
 type FreeDays = [bool; 7];
 
 #[derive(Clone, Copy)]
@@ -64,6 +67,13 @@ impl Days {
     fn new(system: DateSystem) -> Scalar<Self> {
         let last = system.serial(9999, 12, 31).map_err(|_| out_of_range())?;
         Ok(Self { system, last })
+    }
+
+    /// The former Analysis ToolPak counts a text from 1900 and takes the epoch of a 1904 workbook away again.
+    fn given(self, value: &Value, culture: Culture) -> Scalar<i64> {
+        let day = plain(value, culture)?;
+        let typed = matches!(value, Value::Text(_)) && self.system == DateSystem::Excel1904;
+        self.serial(if typed { day - EPOCH_1904 as f64 } else { day })
     }
 
     fn serial(self, value: f64) -> Scalar<i64> {
@@ -127,7 +137,13 @@ impl Days {
     fn iso_week(self, day: i64) -> Scalar<i64> {
         let thursday = day - self.weekday(day)? + 3;
         if thursday < 1 {
-            return Ok(52);
+            // 1899 ended in its week 52, and 1903 in its week 53.
+            let last = if self.system == DateSystem::Excel1904 {
+                53
+            } else {
+                52
+            };
+            return Ok(last);
         }
         let (year, _, _) = self.parts(thursday.min(self.last))?;
         Ok((thursday - self.first(year, 1)?) / 7 + 1)
@@ -187,8 +203,11 @@ fn year_length(start: Date, end: Date) -> f64 {
 
 fn year_fraction(days: Days, start: i64, end: i64, basis: f64) -> Scalar<f64> {
     let (start, end) = (start.min(end), start.max(end));
-    let (from, to) = (days.parts(start)?, days.parts(end)?);
     let actual = (end - start) as f64;
+    // In a 1904 workbook the calendar sees every date one day too late.
+    let late = i64::from(days.system == DateSystem::Excel1904);
+    let (start, end) = (start + late, (end + late).min(days.last));
+    let (from, to) = (days.parts(start)?, days.parts(end)?);
     match basis as i64 {
         0 => {
             // Here 1900 is no leap year, and only the day that was given decides about the end.
@@ -325,7 +344,7 @@ fn analysis(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
     let days = Days::new(culture.system)?;
     let result = match name {
         "EOMONTH" => {
-            let start = days.serial(plain(&args[0], culture)?)?;
+            let start = days.given(&args[0], culture)?;
             let months = plain(&args[1], culture)?.trunc();
             let (year, month, _) = days.parts(start)?;
             let total = f64::from(year) * 12.0 + f64::from(month) - 1.0 + months;
@@ -334,19 +353,28 @@ fn analysis(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
             }
             let total = total as i32;
             let (year, month) = (total / 12, (total % 12 + 1) as u8);
-            let mut end = days.month_end(year, month)?;
-            if culture.system == DateSystem::Excel1900 {
-                // Month arithmetic does not know the leap day of 1900, and day zero is no end.
-                end = match (year, month) {
+            if let DateSystem::Odf { .. } = culture.system {
+                days.serial(days.month_end(year, month)? as f64)?
+            } else {
+                // Both systems count from 1900 here, without a leap day in that year. Day zero is no end.
+                let calendar = Days::new(DateSystem::Excel1900)?;
+                let end = match (year, month) {
                     (1900, 2) => 59,
-                    _ if end == 0 => return Err(out_of_range()),
-                    _ => end,
+                    _ => calendar.month_end(year, month)?,
                 };
+                if end < 1 {
+                    return Err(out_of_range());
+                }
+                let epoch = if culture.system == DateSystem::Excel1904 {
+                    EPOCH_1904
+                } else {
+                    0
+                };
+                end - epoch
             }
-            days.serial(end as f64)?
         }
         "WEEKNUM" => {
-            let day = days.serial(plain(&args[0], culture)?)?;
+            let day = days.given(&args[0], culture)?;
             let kind = args.get(1).map_or(Ok(1.0), |kind| plain(kind, culture))?;
             if kind.trunc() == 21.0 {
                 days.iso_week(day)?
@@ -359,8 +387,8 @@ fn analysis(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
             if !(0.0..5.0).contains(&basis) {
                 return Err(out_of_range());
             }
-            let start = days.serial(plain(&args[0], culture)?)?;
-            let end = days.serial(plain(&args[1], culture)?)?;
+            let start = days.given(&args[0], culture)?;
+            let end = days.given(&args[1], culture)?;
             return Ok(number(year_fraction(days, start, end, basis)?));
         }
         _ => return Err(error("#VALUE!")),
@@ -411,7 +439,8 @@ impl Work<'_> {
         Ok(count)
     }
 
-    fn between(&self, start: i64, end: i64) -> Scalar<i64> {
+    /// Excel takes a lone holiday off from Monday to Friday, whatever the weekend is.
+    fn between(&self, start: i64, end: i64, lone: bool) -> Scalar<i64> {
         let (first, last) = (start.min(end), start.max(end));
         let weekly = self.weekend.iter().filter(|&&free| !free).count() as i64;
         let weeks = (last - first + 1) / 7;
@@ -419,7 +448,12 @@ impl Work<'_> {
         for day in first + weeks * 7..=last {
             count += i64::from(!self.free(day)?);
         }
-        count -= self.lost(first, last)?;
+        count -= match self.holidays.first() {
+            Some(&day) if lone => {
+                i64::from((first..=last).contains(&day) && self.days.weekday(day)? < 5)
+            }
+            _ => self.lost(first, last)?,
+        };
         Ok(if start > end { -count } else { count })
     }
 
@@ -463,7 +497,8 @@ impl Engine<'_> {
                 while args.len() > required && matches!(args.last(), Some(Operand::Missing)) {
                     args.pop();
                 }
-                let inputs = self.walked_inputs(args)?;
+                let inputs = self.cell_texts(args, 2)?;
+                let inputs = self.walked_inputs(inputs)?;
                 self.map_scalars(inputs, |values| {
                     analysis(name, values, culture).unwrap_or_else(|e| e)
                 })
@@ -488,6 +523,7 @@ impl Engine<'_> {
             None | Some(Operand::Missing) => Operand::Scalar(Value::Number(1.0)),
             Some(weekend) => weekend,
         });
+        let inputs = self.cell_texts(inputs, 2)?;
         let mut inputs = self.walked_inputs(inputs)?;
         inputs.extend(weekends);
         let mut holidays = BTreeSet::new();
@@ -496,12 +532,20 @@ impl Engine<'_> {
             Ok(days) => days,
             Err(error) => return Ok(Operand::Scalar(error)),
         };
-        if let Some(list) = args.next().filter(|arg| !matches!(arg, Operand::Missing)) {
+        let between = name.starts_with("NETWORKDAYS");
+        let list = args.next().filter(|arg| !matches!(arg, Operand::Missing));
+        let lone = matches!(list, Some(Operand::Scalar(_)));
+        if let Some(list) = list {
             for value in self.every_value(list, false)? {
                 if value == Value::Blank {
                     continue;
                 }
-                match plain(&value, culture).and_then(|day| days.serial(day)) {
+                let day = if lone && between {
+                    days.given(&value, culture)
+                } else {
+                    plain(&value, culture).and_then(|day| days.serial(day))
+                };
+                match day {
                     Ok(day) => {
                         holidays.insert(day);
                     }
@@ -512,7 +556,6 @@ impl Engine<'_> {
                 }
             }
         }
-        let between = name.starts_with("NETWORKDAYS");
         self.map_scalars(inputs, |values| {
             let result = || -> Scalar<i64> {
                 let free = || {
@@ -529,17 +572,17 @@ impl Engine<'_> {
                         Value::Error(_) => error("#VALUE!"),
                         _ => found,
                     })?;
-                    let start = days.serial(plain(&values[0], culture)?)?;
-                    let end = days.serial(plain(&values[1], culture)?)?;
+                    let start = days.given(&values[0], culture)?;
+                    let end = days.given(&values[1], culture)?;
                     let holidays = &holidays;
                     return Work {
                         days,
                         weekend,
                         holidays,
                     }
-                    .between(start, end);
+                    .between(start, end, lone);
                 }
-                let start = days.serial(plain(&values[0], culture)?)?;
+                let start = days.given(&values[0], culture)?;
                 let limit = 4.0 * days.last as f64;
                 let count = plain(&values[1], culture)?.floor().clamp(-limit, limit) as i64;
                 if count == 0 {

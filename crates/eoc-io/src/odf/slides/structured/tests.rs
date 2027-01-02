@@ -164,6 +164,13 @@ fn local_chart_subdocument_preserves_labels_types_and_unrelated_cells() -> Resul
             manifest_entry(doc.root_element(), folder)?.attribute((MANIFEST, "media-type")),
             Some("application/vnd.oasis.opendocument.chart")
         );
+        // Without this part PowerPoint leaves the chart out.
+        let styles = format!("{folder}styles.xml");
+        assert!(initial.text(&styles)?.contains(version.as_str()));
+        assert_eq!(
+            manifest_entry(doc.root_element(), &styles)?.attribute((MANIFEST, "media-type")),
+            Some("text/xml")
+        );
         assert!(initial.text(&path)?.contains(r#"xlink:href=".""#));
         let (office, document) = Package::open(&bytes)?;
         let state = document.snapshot()?;

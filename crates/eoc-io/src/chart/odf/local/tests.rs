@@ -78,8 +78,8 @@ fn local_addresses_bind_the_real_table_and_split_only_changed_repeated_cells() -
         let base = doc.snapshot()?;
         let (sheet, table, chart) = objects(&base, id)?;
         assert_eq!((table.rows(), table.columns()), (4, 4));
-        assert_eq!(chart.series[0].values, region(sheet, 1..4, 2..3));
-        assert_eq!(chart.series[1].values, region(sheet, 1..4, 1..2));
+        assert_eq!(chart.series[0].values, Some(region(sheet, 1..4, 2..3)));
+        assert_eq!(chart.series[1].values, Some(region(sheet, 1..4, 1..2)));
         assert_eq!(
             chart.series[0].name_cell,
             Some(CellAddress {
@@ -193,7 +193,7 @@ fn row_and_column_ranges_and_series_labels_are_followed_without_reordering_the_t
     let base = doc.snapshot()?;
     let (sheet, table, chart) = objects(&base, id)?;
     let mut chart = chart.clone();
-    chart.series[0].values = region(sheet, 1..2, 1..4);
+    chart.series[0].values = Some(region(sheet, 1..2, 1..4));
     chart.series[0].name_cell = Some(CellAddress {
         table: sheet,
         row: 0,
@@ -214,11 +214,11 @@ fn row_and_column_ranges_and_series_labels_are_followed_without_reordering_the_t
         .unwrap();
     assert_eq!(
         node.attribute((CHART, "values-cell-range-address")),
-        Some("$'EOC'.$B$2:.$D$2")
+        Some("EOC.$B$2:.$D$2")
     );
     assert_eq!(
         node.attribute((CHART, "label-cell-address")),
-        Some("$'EOC'.$C$1")
+        Some("EOC.$C$1")
     );
     let (copy, key) = open(&out)?;
     let saved = copy.snapshot()?;
@@ -313,7 +313,6 @@ fn unbound_headers_retain_their_cells_without_guessing_a_series_name() -> Result
 fn parent_and_external_sources_invalid_references_and_unbounded_repeats_are_rejected() {
     let xml = fixture("1.4");
     for (from, to, expected) in [
-        (r#"x:href=".""#, "", Error::Unsupported),
         (r#"x:href=".""#, r#"x:href="..""#, Error::Unsupported),
         (
             r#"x:href=".""#,
@@ -381,6 +380,15 @@ fn parent_and_external_sources_invalid_references_and_unbounded_repeats_are_reje
             "{from}"
         );
     }
+    // PowerPoint leaves the address of the chart's own cells out.
+    let stated = open(&xml).unwrap().0.snapshot().unwrap();
+    let silent = open(&xml.replacen(r#"x:href=".""#, "", 1)).unwrap().0;
+    let silent = silent.snapshot().unwrap();
+    let values = |state: &Snapshot| {
+        let id = *state.model().order().last().unwrap();
+        state.chart_data(id).unwrap().series
+    };
+    assert_eq!(values(&silent), values(&stated));
     let large = xml
         .replace(
             r#"t:number-rows-repeated="2""#,
@@ -470,7 +478,7 @@ fn error_bars_come_change_and_go_in_an_existing_file() -> Result<()> {
         let (doc, id) = open(&second)?;
         let base = doc.snapshot()?;
         let mut item = objects(&base, id)?.2.clone();
-        let column = item.series[0].values;
+        let column = item.series[0].values.unwrap();
         item.series[1].look.errors = vec![bars(ErrorAmount::Own {
             plus: Some(ErrorSource::Cells(column)),
             minus: Some(ErrorSource::Cells(column)),

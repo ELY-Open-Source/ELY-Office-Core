@@ -592,14 +592,14 @@ impl Fonts {
     pub(crate) fn helpers(
         &self,
         font: FontId,
-        script: [u8; 4],
+        text: ([u8; 4], char),
         style: FontStyle,
         drawing: bool,
     ) -> Vec<FontId> {
         let (Some(office), Some(record)) = (self.office(drawing), self.records.get(&font)) else {
             return Vec::new();
         };
-        let families = office.helpers(script, &record.names, &record.info);
+        let families = office.helpers(text, &record.names, &record.info);
         let best = |family: &&str| {
             let key = name_key(family);
             let named = self.records.iter().filter(|(_, r)| r.names.contains(&key));

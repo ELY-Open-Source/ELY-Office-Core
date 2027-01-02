@@ -2,7 +2,7 @@
 //! 16.0.20625, measured with bench/office/excel_icon_place.ps1.
 use eoc_model::{
     CellAddress, CellAlignment, CellFill, CellHorizontal, CellVertical, EMU_PER_PT, GradientStop,
-    Model, ModelError,
+    Model, ModelError, RuleBorders,
 };
 use eoc_render::{CellArea, CellScene, CellShape, Rect};
 
@@ -32,6 +32,7 @@ impl CellOverlay {
         let size = stated.map_or(USUAL_SIZE, |size| i64::from(size.get()));
         Ok(Some(Self {
             fill: None,
+            borders: RuleBorders::default(),
             mark,
             size: size * EMU_PER_PT / 100,
             spark: None,

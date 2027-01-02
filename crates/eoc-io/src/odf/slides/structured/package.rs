@@ -1,8 +1,10 @@
 use roxmltree::Node;
 
-use crate::odf::{CONTENT, DRAW, INDEX, MANIFEST, XLINK, embedded, manifest_entry, picture};
+use crate::odf::{
+    CONTENT, DRAW, INDEX, MANIFEST, OFFICE, STYLES, XLINK, embedded, manifest_entry, picture,
+};
 use crate::xml::{Edits, escape, parse};
-use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, chart};
+use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, OdfVersion, Parts, Result, chart};
 
 const MIME: &str = "application/vnd.oasis.opendocument.chart";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
@@ -88,9 +90,16 @@ fn charge(writer: &mut picture::Writer<'_, '_>, bytes: usize) -> Result<()> {
     Ok(())
 }
 
+/// What the folder of an inserted chart starts from.
+pub(super) enum Origin<'a> {
+    New(OdfVersion),
+    /// A copy of the chart in this part, with everything beside it.
+    Copy(&'a str),
+}
+
 pub(super) fn insert(
     writer: &mut picture::Writer<'_, '_>,
-    source: Option<&str>,
+    origin: Origin<'_>,
     body: String,
 ) -> Result<String> {
     let folder = available(writer)?;
@@ -98,6 +107,19 @@ pub(super) fn insert(
     charge(writer, body.len())?;
     writer.out.add(&path, body.clone())?;
     writer.changes.charts.insert(path, body);
+    let source = match origin {
+        Origin::New(version) => {
+            // PowerPoint 16.0.20625 shows no chart that has no part for its styles.
+            let styles = format!(
+                r#"<office:document-styles xmlns:office="{OFFICE}" office:version="{}"/>"#,
+                version.as_str()
+            );
+            charge(writer, styles.len())?;
+            writer.out.add(&format!("{folder}/{STYLES}"), styles)?;
+            None
+        }
+        Origin::Copy(source) => Some(source),
+    };
     if let Some(source) = source {
         let prefix = source.strip_suffix(CONTENT).ok_or(Error::Unrepresentable)?;
         if prefix.trim_end_matches('/').contains('/') {
@@ -175,10 +197,12 @@ impl picture::Changes {
                     }
                 }
             } else {
-                xml.push_str(&format!(concat!(
-                    r#"<manifest:file-entry xmlns:manifest="{}" manifest:full-path="{}" manifest:media-type="{}"/>"#,
-                    r#"<manifest:file-entry xmlns:manifest="{}" manifest:full-path="{}" manifest:media-type="text/xml"/>"#
-                ),MANIFEST,folder,MIME,MANIFEST,path));
+                let styles = format!("{folder}{STYLES}");
+                for (name, kind) in [(folder, MIME), (path, "text/xml"), (&styles, "text/xml")] {
+                    xml.push_str(&format!(
+                        r#"<manifest:file-entry xmlns:manifest="{MANIFEST}" manifest:full-path="{name}" manifest:media-type="{kind}"/>"#
+                    ));
+                }
             }
         }
         Ok(())
@@ -207,6 +231,16 @@ impl picture::Changes {
                     return Err(Error::Unrepresentable);
                 }
                 count += 1;
+                if !self.copied_charts.contains_key(folder) {
+                    let styles = format!("{folder}{STYLES}");
+                    let listed = manifest_entry(root, &styles)?;
+                    if !after.contains(&styles)
+                        || listed.attribute((MANIFEST, "media-type")) != Some("text/xml")
+                    {
+                        return Err(Error::Unrepresentable);
+                    }
+                    count += 1;
+                }
             }
             if after.text(path)? != xml
                 || manifest_entry(root, folder)?.attribute((MANIFEST, "media-type")) != Some(MIME)

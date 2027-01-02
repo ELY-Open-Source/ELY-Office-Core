@@ -558,11 +558,12 @@ fn apply(name: &str, inputs: &Inputs<'_>) -> Scalar<Value> {
         "LOWER" => Ok(Value::Text(inputs.text(0)?.chars().map(lower).collect())),
         "PROPER" => Ok(Value::Text(proper(&inputs.text(0)?))),
         "TRIM" => Ok(Value::Text(trimmed(&inputs.text(0)?))),
+        // Excel keeps the delete character.
         "CLEAN" => Ok(Value::Text(
             inputs
                 .text(0)?
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|&c| !c.is_control() || c == '\u{7f}')
                 .collect(),
         )),
         "EXACT" => Ok(Value::Boolean(inputs.text(0)? == inputs.text(1)?)),

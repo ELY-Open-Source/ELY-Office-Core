@@ -28,6 +28,11 @@ impl PartialOrd for Number {
 #[derive(Clone, Debug)]
 struct Text(Arc<str>);
 
+/// A text in the form in which pivot items are compared.
+pub fn folded(text: &str) -> String {
+    Text(text.into()).letters().collect()
+}
+
 impl Text {
     fn letters(&self) -> impl Iterator<Item = char> {
         self.0.chars().map(|c| {

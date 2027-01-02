@@ -131,7 +131,7 @@ fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()
             assert_eq!(series.attribute((CHART, "class")), Some(class));
             assert_eq!(
                 series.attribute((CHART, "values-cell-range-address")),
-                Some("$'A''1.2 & 3'.$B$2:.$B$4")
+                Some("'A''1.2 & 3'.$B$2:.$B$4")
             );
             assert_eq!(series.attribute((CHART, "label-cell-address")), None);
             assert_eq!(
@@ -168,6 +168,17 @@ fn all_classes_and_versions_round_trip_checked_sources_and_labels() -> Result<()
     Ok(())
 }
 
+/// The series and the setting that a refusal names.
+fn named(result: Result<String>) -> (Option<u32>, ChartDetail) {
+    match result {
+        Err(Error::Model(ModelError::FormatLoss {
+            loss: eoc_model::FormatLoss::Chart(detail),
+            place,
+        })) => (place.series, detail),
+        other => panic!("{other:?} names no setting"),
+    }
+}
+
 #[test]
 fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<()> {
     let (model, sheet) = sample()?;
@@ -183,7 +194,7 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
         let mut line = item(sheet, ChartKind::Line);
         line.name = "L".into();
         line.secondary = true;
-        line.values = region(sheet, 1..4, 2..3);
+        line.values = Some(region(sheet, 1..4, 2..3));
         line.categories = Some(region(sheet, 1..4, 3..4));
         line.trendline = Some(trend);
         let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Column), line]);
@@ -205,8 +216,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
                 )
             {
                 assert_eq!(
-                    serialize(&model, sheet, &chart, version),
-                    Err(Error::Unrepresentable)
+                    named(serialize(&model, sheet, &chart, version)),
+                    (Some(1), ChartDetail::Trendline)
                 );
             } else {
                 let xml = five_rounds(&model, sheet, &chart, version)?;
@@ -218,8 +229,8 @@ fn combinations_bind_each_axis_and_gate_new_regressions_by_version() -> Result<(
     let mut chart = Chart::new(String::new(), vec![item(sheet, ChartKind::Area)]);
     chart.series[0].labels.series = true;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_2),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_2)),
+        (Some(0), ChartDetail::SeriesInLabels)
     );
     Ok(())
 }
@@ -253,7 +264,7 @@ fn cell_names_and_numeric_cache_follow_snapshot_edits_and_undo() -> Result<()> {
         column: 1,
     });
     let mut second = item(sheet, ChartKind::Scatter);
-    second.values = region(sheet, 1..4, 2..3);
+    second.values = Some(region(sheet, 1..4, 2..3));
     second.name = "C".into();
     let chart = Chart::new(String::new(), vec![first, second]);
     let id = model.insert(Object::Chart(chart))?;
@@ -395,7 +406,7 @@ fn local_source_resolves_addresses_style_cascade_and_reused_domains() -> Result<
     let first = &chart.series[0];
     assert_eq!(first.kind, ChartKind::Scatter);
     assert_eq!(first.name, "C");
-    assert_eq!(first.values, region(sheet, 1..4, 1..2));
+    assert_eq!(first.values, Some(region(sheet, 1..4, 1..2)));
     assert_eq!(first.categories, Some(region(sheet, 1..4, 0..1)));
     assert_eq!(
         first.name_cell,
@@ -450,13 +461,8 @@ fn unknown_features_do_not_fall_back_to_another_series_or_external_sheet() -> Re
             "c:regression-max-degree=\"4\"",
             "c:regression-max-degree=\"7\"",
         ),
-        (
-            "c:regression-type=\"polynomial\"",
-            "c:regression-type=\"moving-average\" c:regression-moving-type=\"central\"",
-        ),
         ("c:regression-type=\"polynomial\"", "c:stacked=\"true\""),
         ("s:parent-style-name=\"S\"", "s:parent-style-name=\"S1\""),
-        ("c:style-name=\"S1\"", "c:style-name=\"S2\""),
         ("c:repeated=\"3\"", "c:repeated=\"0\""),
         ("c:repeated=\"3\"", "c:repeated=\"4\""),
         (
@@ -471,14 +477,78 @@ fn unknown_features_do_not_fall_back_to_another_series_or_external_sheet() -> Re
             "<c:domain t:cell-range-address=\"local-table.A2:.A4\"/>",
             "",
         ),
-        ("<c:plot-area>", "<c:plot-area><c:stock-range-line/>"),
-        ("o:version=\"1.4\"", "o:version=\"1.2\""),
+        ("c:dimension=\"y\"", "c:dimension=\"w\""),
     ] {
         assert!(xml.contains(from));
         assert!(read_odf(&xml.replace(from, to), &sheets).is_err(), "{from}");
     }
     assert_eq!(read_odf("<x>", &sheets), Err(Error::InvalidXml));
     assert_eq!(read_odf(&xml, &[]), Err(Error::InvalidRange));
+    Ok(())
+}
+
+#[test]
+fn unknown_elements_and_settings_of_a_later_version_are_noted_and_the_rest_is_read() -> Result<()> {
+    let (_, sheet) = sample()?;
+    let xml = fixture();
+    let sheets = [(sheet, "local-table")];
+    let known = read_odf(&xml, &sheets)?;
+    for (from, to, named) in [
+        (
+            "<c:plot-area>",
+            "<c:plot-area><c:stock-range-line/>",
+            "<c:stock-range-line/>",
+        ),
+        ("<c:plot-area>", "<c:footer/><c:plot-area>", "<c:footer/>"),
+        (
+            "<c:regression-curve c:style-name=\"R\"/>",
+            "<c:regression-curve c:style-name=\"R\"><c:equation/></c:regression-curve>",
+            "<c:equation/>",
+        ),
+    ] {
+        assert!(xml.contains(from), "{from}");
+        let changed = xml.replacen(from, to, 1);
+        let notes = Notes::default();
+        assert_eq!(read_noted(&changed, &sheets, &notes)?, known, "{named}");
+        let places: Vec<_> = notes.visible().into_iter().map(|at| &changed[at]).collect();
+        assert!(places.contains(&named), "{places:?}");
+    }
+    // The names of series in labels and polynomials came after ODF 1.2.
+    let older = xml.replace("o:version=\"1.4\"", "o:version=\"1.2\"");
+    assert_ne!(older, xml);
+    let notes = Notes::default();
+    assert_eq!(read_noted(&older, &sheets, &notes)?, known);
+    assert!(!notes.visible().is_empty());
+    // A series of another kind would be missing from the picture, so nothing is drawn.
+    let foreign = xml.replacen(
+        "<c:plot-area>",
+        "<c:plot-area><e:series xmlns:e=\"urn:example\"/>",
+        1,
+    );
+    assert_eq!(read_odf(&foreign, &sheets), Err(Error::Unsupported));
+    Ok(())
+}
+
+#[test]
+fn an_edit_keeps_unknown_elements_and_what_a_later_version_names() -> Result<()> {
+    let strange = "<c:stock-range-line/>";
+    let xml = fixture().replacen("<c:plot-area>", &format!("<c:plot-area>{strange}"), 1);
+    let xml = xml.replace("o:version=\"1.4\"", "o:version=\"1.2\"");
+    let (document, id) = local::open(&xml, None, &Notes::default())?;
+    let start = document.snapshot()?;
+    let Object::Chart(chart) = start.model().object(id)? else {
+        panic!("a chart")
+    };
+    let mut chart = chart.clone();
+    chart.title = "New".into();
+    let state = document.edit(start.version(), |tx| {
+        tx.replace(id, Object::Chart(chart.clone()))
+    })?;
+    let saved = local::write(&xml, &state, id)?;
+    assert!(saved.contains(strange));
+    let (again, id) = local::open(&saved, None, &Notes::default())?;
+    let again = again.snapshot()?;
+    assert!(matches!(again.model().object(id)?, Object::Chart(now) if now.title == "New"));
     Ok(())
 }
 
@@ -491,19 +561,19 @@ fn conflicting_plot_directions_and_categories_fail_before_serialization() -> Res
         vec![item(sheet, ChartKind::Column), item(sheet, ChartKind::Bar)],
     );
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(0), ChartDetail::MixedBars)
     );
     chart.series[1].kind = ChartKind::Line;
     chart.series[1].categories = None;
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].categories = Some(region(sheet, 1..4, 3..4));
     assert_eq!(
-        serialize(&model, sheet, &chart, V1_4),
-        Err(Error::Unrepresentable)
+        named(serialize(&model, sheet, &chart, V1_4)),
+        (Some(1), ChartDetail::SeriesCategories)
     );
     chart.series[1].secondary = true;
     five_rounds(&model, sheet, &chart, V1_4)?;
@@ -586,6 +656,42 @@ fn bars_with_depth_keep_their_bodies_and_the_names_of_their_rows() -> Result<()>
 }
 
 #[test]
+fn areas_that_hide_each_other_stand_in_the_file_from_front_to_back() -> Result<()> {
+    use ChartKind::{Area, Line};
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let both = [false; 4];
+    let apart = [false, false, true, true];
+    for (kinds, second, stacking, stored) in [
+        ([Area; 4], both, Stacking::None, "DCBA"),
+        ([Area; 4], both, Stacking::Percent, "DCBA"),
+        ([Area; 4], both, Stacking::Stacked, "ABCD"),
+        ([Area, Line, Area, Line], both, Stacking::None, "CBAD"),
+        ([Line; 4], both, Stacking::None, "ABCD"),
+        ([Area; 4], apart, Stacking::None, "BADC"),
+    ] {
+        let series = (0..4).map(|place| {
+            let mut series = item(sheet, kinds[place]);
+            let column = place as u32;
+            series.name = format!("Series {place}");
+            series.values = Some(region(sheet, 1..4, column..column + 1));
+            series.secondary = second[place];
+            series.stacking = stacking;
+            series
+        });
+        let chart = Chart::new(String::new(), series.collect());
+        let xml = five_rounds(&doc, sheet, &chart, V1_4)?;
+        let order: String = xml
+            .split("chart:values-cell-range-address=")
+            .skip(1)
+            .filter_map(|text| text.split_once(".$")?.1.chars().next())
+            .collect();
+        assert_eq!(order, stored, "{kinds:?} {stacking:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_pie_with_depth_keeps_the_angle_of_its_first_slice() -> Result<()> {
     let (model, sheet) = sample()?;
     let doc = Document::new(model)?;
@@ -607,6 +713,33 @@ fn a_pie_with_depth_keeps_the_angle_of_its_first_slice() -> Result<()> {
         assert_eq!(read.look.view, Some(usual_disc(rotation)));
         assert_eq!(read.look.first_angle, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn an_unknown_setting_is_noted_and_its_chart_is_read_without_it() -> Result<()> {
+    let (model, sheet) = sample()?;
+    let doc = Document::new(model)?;
+    let sheets = [(sheet, SHEET)];
+    let chart = bare(sheet, ChartKind::Column);
+    let xml = serialize(&doc, sheet, &chart, V1_4)?;
+    let first = "<style:chart-properties ";
+    assert!(xml.contains(first));
+    for (setting, noted) in [
+        (r#"chart:connect-bars="false" "#, false),
+        (r#"chart:connect-bars="true" "#, true),
+        (r#"chart:major-origin="0" "#, false),
+        (r#"chart:setting-of-tomorrow="1" "#, true),
+    ] {
+        let changed = xml.replacen(first, &format!("{first}{setting}"), 1);
+        let notes = Notes::default();
+        assert_eq!(read_noted(&changed, &sheets, &notes)?, chart, "{setting}");
+        assert_eq!(!notes.visible().is_empty(), noted, "{setting}");
+    }
+    // A part without a version is read by the newest one.
+    let silent = xml.replace(r#" office:version="1.4""#, "");
+    assert_ne!(silent, xml);
+    assert_eq!(read_odf(&silent, &sheets)?, chart);
     Ok(())
 }
 
@@ -719,7 +852,7 @@ fn error_bars_keep_the_cells_of_their_amounts() -> Result<()> {
             for (name, shown) in names {
                 assert_eq!(xml.contains(&format!("chart:error-{name}-range=")), shown);
             }
-            let lost = xml.replace("-range=\"$&apos;A", "-range=\"$&apos;B");
+            let lost = xml.replace("-range=\"&apos;A", "-range=\"&apos;B");
             assert_ne!(lost, xml);
             let notes = Notes::default();
             chart.series[0].look.errors.clear();

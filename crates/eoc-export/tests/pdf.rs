@@ -229,7 +229,9 @@ impl<'a> File<'a> {
                 preview.width,
                 clusters.clone().map(|c| {
                     let look = (c.font, c.x_size_emu, c.size_emu);
-                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                    let drawn = c.glyphs.iter().map(|glyph| glyph.x_advance).sum();
+                    let place = [line.x + c.start, c.advance, c.x_size_emu, drawn];
+                    (place, &line.text[c.bytes.clone()], look, c.rtl)
                 }),
             );
             clusters

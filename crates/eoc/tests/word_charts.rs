@@ -302,7 +302,7 @@ fn odt(parts: &mut Parts, version: OdfVersion, protected: bool) -> Result<()> {
     let mut entries = String::new();
     for (i, sample) in [FIRST, SECOND].into_iter().enumerate() {
         let (_, source, id) = seed(Strict, sample)?;
-        let sheet = graph(&source, id)?.series[0].values.table;
+        let sheet = graph(&source, id)?.series[0].values.unwrap().table;
         let data = chart::write_odf(&source, id, &[(sheet, LOCAL)], version)?
             .replace(r#"xlink:href="..""#, r#"xlink:href=".""#);
         let name = file(Odt(version), i);
@@ -385,7 +385,7 @@ fn open(
     let (doc, id) = session.open_word_chart(parent, index)?;
     let snapshot = session.document(doc)?.snapshot()?;
     let chart = graph(&snapshot, id)?;
-    let sheet = chart.series[0].values.table;
+    let sheet = chart.series[0].values.unwrap().table;
     assert_eq!(chart, &expected.definition(sheet));
     expected.check_table(grid(&snapshot, sheet)?);
     assert_eq!(snapshot.chart_data(id)?.series, [expected.data()]);
@@ -399,7 +399,7 @@ fn revise(
 ) -> Result<Snapshot> {
     let (base, id) = source;
     let mut chart = graph(base, *id)?.clone();
-    let sheet = chart.series[0].values.table;
+    let sheet = chart.series[0].values.unwrap().table;
     let mut table = grid(base, sheet)?.clone();
     sample.populate(&mut table)?;
     // Only the linked cell changes the series name.
@@ -535,11 +535,11 @@ fn check_odt_chart(source: &str, expected: Sample) {
     let series = child(plot, "series");
     assert_eq!(
         series.attribute((CHART, "values-cell-range-address")),
-        Some("$'local-table'.$B$2:.$B$4")
+        Some("local-table.$B$2:.$B$4")
     );
     assert_eq!(
         series.attribute((CHART, "label-cell-address")),
-        Some("$'local-table'.$B$1")
+        Some("local-table.$B$1")
     );
     let categories = plot
         .descendants()
@@ -547,7 +547,7 @@ fn check_odt_chart(source: &str, expected: Sample) {
         .unwrap();
     assert_eq!(
         categories.attribute((TABLE, "cell-range-address")),
-        Some("$'local-table'.$A$2:.$A$4")
+        Some("local-table.$A$2:.$A$4")
     );
     let table = child(graph, "table");
     assert_eq!(table.attribute((TABLE, "name")), Some(LOCAL));

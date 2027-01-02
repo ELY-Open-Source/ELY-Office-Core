@@ -160,6 +160,23 @@ impl Model {
 
 impl Transaction<'_> {
     pub fn set_slide_setup(&mut self, setup: SlideSetup) -> Result<(), ModelError> {
+        self.0.admits(crate::NewContent::Slides(&setup))?;
         self.0.set_slide_setup(setup)
+    }
+
+    pub fn record_paper_masters(
+        &mut self,
+        notes: SlidePaper,
+        handout: SlidePaper,
+    ) -> Result<(), ModelError> {
+        self.0.record_paper_masters(notes, handout)
+    }
+
+    pub fn record_notes_layout(
+        &mut self,
+        slide: SlideId,
+        layout: SlidePaper,
+    ) -> Result<(), ModelError> {
+        self.0.record_notes_layout(slide, Arc::new(layout))
     }
 }

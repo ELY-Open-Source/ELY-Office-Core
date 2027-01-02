@@ -21,6 +21,23 @@ fn text() -> Drawing {
     }
 }
 
+/// PowerPoint refuses a presentation in which two masters or layouts share a number.
+fn open(bytes: &[u8]) -> Result<(Package, eoc_model::Document)> {
+    let parts = crate::Parts::read(bytes)?;
+    let mut seen = BTreeSet::new();
+    for name in parts.names().filter(|name| name.ends_with(".xml")) {
+        let doc = crate::xml::parse(parts.text(name)?)?;
+        for node in doc
+            .descendants()
+            .filter(|n| matches!(n.tag_name().name(), "sldMasterId" | "sldLayoutId"))
+        {
+            let id = crate::xml::unqualified(node, "id").unwrap().value();
+            assert!(seen.insert(id.to_owned()), "{name} repeats {id}");
+        }
+    }
+    Package::open(bytes)
+}
+
 fn export(
     pkg: &Package,
     source: &Snapshot,
@@ -33,7 +50,7 @@ fn export(
         "{format:?} {:?}",
         plan.dependencies()
     );
-    let (_, next) = Package::open(&plan.encode()?)?;
+    let (_, next) = open(&plan.encode()?)?;
     let saved = next.snapshot()?;
     assert_eq!(saved.model().slides().len(), 1);
     Ok(saved)
@@ -246,7 +263,7 @@ fn cross_family_range_exports_use_live_masters_resolved_colours_and_editable_tex
         let plan =
             pkg.plan_slide_range(&before, &[pages[1], pages[0]], target, Default::default())?;
         assert!(plan.dependencies().is_empty(), "{:?}", plan.dependencies());
-        let (converted, editable) = Package::open(&plan.encode()?)?;
+        let (converted, editable) = open(&plan.encode()?)?;
         let middle = editable.snapshot()?;
         let m = middle.model();
         let [a, b] = m.slides() else {

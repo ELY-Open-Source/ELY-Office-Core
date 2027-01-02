@@ -531,13 +531,18 @@ pub(super) fn protection(node: Node<'_, '_>) -> Result<eoc_model::SheetProtectio
     }
     if node.attribute((TABLE, "name")).is_none_or(str::is_empty)
         || node.has_attribute((TABLE, "protect"))
-        || node
-            .attributes()
-            .any(|a| a.name().starts_with("protection-key"))
+        || crate::odf::guard::key(node, TABLE).is_err()
     {
         return Ok(SheetProtection::Source);
     }
     Ok(SheetProtection::Locked)
+}
+
+pub(super) fn key(node: Node<'_, '_>) -> Result<Option<eoc_model::StoredKey>> {
+    if protection(node)? != eoc_model::SheetProtection::Locked {
+        return Ok(None);
+    }
+    crate::odf::guard::key(node, TABLE)
 }
 
 fn changes<'a>(old: &Table, new: &'a Table, remaining: &mut usize) -> Result<Changes<'a>> {
@@ -637,7 +642,8 @@ fn editable_content<'a, 'i>(cell: Node<'a, 'i>) -> Result<Option<Node<'a, 'i>>> 
     let mut p = None;
     let mut extension = false;
     for child in cell.children().filter(Node::is_element) {
-        if notes::plain(child) {
+        // Drawings are out of their cells while these are written.
+        if notes::plain(child) || drawings::drawn(child) {
             continue;
         }
         if child.has_tag_name((TEXT, "p")) {
@@ -960,6 +966,7 @@ pub(super) fn write(
     after: &Model,
     edits: &mut Edits,
     parts: &Parts,
+    charts: &std::collections::BTreeSet<String>,
 ) -> Result<()> {
     let sheets: Vec<_> = units(body, DocumentApp::Table).collect();
     let system = dates::epoch(body.document().root_element())?;
@@ -1007,7 +1014,7 @@ pub(super) fn write(
         sheet.is_some_and(|sheet| sheet.protection == eoc_model::SheetProtection::None)
     });
     let free = unchanged.iter().copied().chain(open.map(|(at, _)| at));
-    let mut names = structure::verify(body, parts, &sheets, &free.collect())?;
+    let mut names = structure::verify(body, (parts, charts), &sheets, &free.collect())?;
     let mut seen = std::collections::BTreeSet::new();
     let sources = before
         .order()

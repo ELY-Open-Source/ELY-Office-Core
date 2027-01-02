@@ -17,14 +17,29 @@ const COMPATIBILITY: &str =
     "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion";
 const COMPATIBILITY_URI: &str = "{D14903EA-33C4-47F7-8F05-3474C54BE107}";
 
-/// The version by which Excel decides how text functions count.
-fn compatibility<'a, 'i>(workbook: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+const EXCEL_2013: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+
+fn extension<'a, 'i>(workbook: Node<'a, 'i>, name: (&str, &str)) -> Option<Node<'a, 'i>> {
     let list = workbook
         .children()
         .find(|node| node.tag_name().name() == "extLst")?;
     list.children()
         .flat_map(|ext| ext.children())
-        .find(|node| node.has_tag_name((COMPATIBILITY, "version")))
+        .find(|node| node.has_tag_name(name))
+}
+
+/// The version by which Excel decides how text functions count.
+fn compatibility<'a, 'i>(workbook: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    extension(workbook, (COMPATIBILITY, "version"))
+}
+
+/// Whether formats of single points in charts go with their cells.
+pub(crate) fn tracks_points(book: &Opc<'_>) -> Result<bool> {
+    let doc = xml::parse(book.xml(book.main)?)?;
+    let workbook = root(&doc, book.class.sheet(), "workbook")?;
+    let own = extension(workbook, (EXCEL_2013, "workbookPr"));
+    let stated = own.and_then(|node| node.attribute("chartTrackingRefBase"));
+    Ok(matches!(stated, Some("1" | "true")))
 }
 
 fn set_compatibility(workbook: Node<'_, '_>, whole: bool, edits: &mut Edits) -> Result<()> {

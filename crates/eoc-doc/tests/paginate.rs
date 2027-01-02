@@ -39,11 +39,11 @@ use eoc_doc::{OutputPage, PaginationError, PrintOptions, ReviewView, paginate};
 use eoc_model::{
     Alignment, BorderStyle, Break, Cell, CellBorder, CellLayout, Column, Comment, CommentReply,
     CommentTarget, CommentThread, Crop, Document, DocumentGrid, Drawing, EMU_PER_TWIP, Equation,
-    Field, Format, GridKind, HeaderFooter, HeaderRun, HorizontalOrigin, LineSpacing, ListLevel,
-    ListSuffix, Marker, Model, NumberFormat, Numbering, Object, ObjectId, Page, ParagraphFlow,
-    ParagraphFormat, ParagraphProperties, Picture, PictureData, PictureLayout, ReferenceKind,
-    Section, SectionBreak, Shape, Style, TabAlignment, TabLeader, TabStop, Table, TableLayout,
-    TextReference, VerticalOrigin, WordSettings, WrapMode,
+    EquationAlignment, Field, Format, GridKind, HeaderFooter, HeaderRun, HorizontalOrigin,
+    Ligatures, LineSpacing, ListLevel, ListSuffix, Marker, Model, NumberFormat, Numbering, Object,
+    ObjectId, Page, ParagraphFlow, ParagraphFormat, ParagraphProperties, Picture, PictureData,
+    PictureLayout, ReferenceKind, Section, SectionBreak, Shape, Style, TabAlignment, TabLeader,
+    TabStop, Table, TableLayout, TextReference, VerticalOrigin, WordSettings, WrapMode,
 };
 use eoc_text::{Fonts, Paragraph, TextStyle};
 

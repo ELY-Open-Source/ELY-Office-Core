@@ -1031,6 +1031,7 @@ fn object(byte: usize, advance: i64) -> InlineBox {
     InlineBox {
         byte,
         advance,
+        gap: 0,
         ascent: 1800,
         descent: 100,
     }
@@ -1304,6 +1305,7 @@ fn inline_positions_must_name_distinct_standalone_objects_with_valid_extents() {
         p.inline_boxes = vec![InlineBox {
             byte: 1,
             advance,
+            gap: 0,
             ascent,
             descent,
         }];
@@ -1344,4 +1346,26 @@ fn a_mark_on_a_slide_stays_in_the_fallback_face_of_the_ideograph_before_it() {
         assert_eq!(used(&p), [font; 2], "{text}");
     }
     assert!(outranked > 0);
+}
+
+#[test]
+fn the_gap_of_an_object_is_left_out_at_the_end_of_a_line() {
+    let text = "\u{fffc}\u{fffc}\u{fffc}";
+    let mut fonts = Fonts::default();
+    add(&mut fonts, fixture!("Latn"));
+    let base = style("EOC-Latn");
+    let mut lines = |limit: i64| {
+        let mut p = Paragraph::new(limit, 100);
+        let wide = |byte| InlineBox {
+            gap: 100,
+            ..object(byte, 800)
+        };
+        p.inline_boxes = vec![wide(0), wide(3), object(6, 800)];
+        let result = fonts.layout(text, &base, &[], &p).unwrap();
+        let lines = result.lines.iter();
+        lines.map(|line| line.advance).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(2400), [2400]);
+    assert_eq!(lines(1500), [1500, 800]);
+    assert_eq!(lines(1499), [700, 700, 800]);
 }

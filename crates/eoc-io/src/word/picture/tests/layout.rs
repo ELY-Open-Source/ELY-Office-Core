@@ -314,6 +314,36 @@ fn wrapped_distance_precedence_survives_changes_to_origins_contours_and_sides() 
     Ok(())
 }
 
+/// Word puts every picture with tight wrapping behind the text.
+#[test]
+fn a_picture_behind_the_text_can_still_be_wrapped() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let wrap = r#"<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21465"/><wp:lineTo x="21668" y="21465"/><wp:lineTo x="21668" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>"#;
+        let picture = anchor(class, 1, 10, wrap).replace(r#"behindDoc="0""#, r#"behindDoc="1""#);
+        let parts = fixture(class, &format!("<w:p><w:r>{picture}</w:r></w:p>"))?;
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let base = doc.snapshot()?;
+        let layout = at(base.model(), 0)?.clone();
+        assert!(layout.behind && layout.is_behind());
+        assert_eq!(layout.wrap, WrapMode::Tight);
+        for (wrap, behind) in [(WrapMode::Square, "1"), (WrapMode::InFront, "0")] {
+            let id = base.model().order()[0];
+            let next = PictureLayout {
+                wrap,
+                contour: Vec::new(),
+                ..layout.clone()
+            };
+            let changed = doc.edit(doc.snapshot()?.version(), |tx| {
+                tx.set_picture_layout(id, next.clone())
+            })?;
+            let (copy, reopened) = Package::open(&package.encode(&changed)?)?;
+            assert!(body(&copy)?.contains(&format!(r#"behindDoc="{behind}""#)));
+            assert_eq!(at(reopened.snapshot()?.model(), 0)?.wrap, wrap);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn copies_get_a_free_layer_on_their_side_of_the_text_and_preserve_other_z_values() -> Result<()> {
     for class in [Strict, Transitional] {

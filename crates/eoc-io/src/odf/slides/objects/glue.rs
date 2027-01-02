@@ -6,7 +6,17 @@ fn standard(shape: &Shape) -> Option<[u32; 4]> {
     match shape {
         Shape::Rectangle | Shape::TextBox(_) | Shape::Picture(_) => Some([0, 3, 2, 1]),
         Shape::Ellipse => Some([0, 6, 4, 2]),
-        Shape::Group(_) | Shape::Path(_) | Shape::Connector { .. } => None,
+        Shape::Group(_) | Shape::Path(_) | Shape::Connector { .. } | Shape::StoryBox(_) => None,
+    }
+}
+
+/// Whether a connector can name this site of its target in a new file.
+pub(crate) fn numbered(site: ConnectionSite, target: &Drawing) -> bool {
+    match site {
+        ConnectionSite::Site(index) => {
+            standard(&target.shape).is_some_and(|sites| sites.contains(&index))
+        }
+        ConnectionSite::Unplaced(_) => false,
     }
 }
 

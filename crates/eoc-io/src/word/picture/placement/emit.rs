@@ -107,7 +107,7 @@ impl Position {
 pub(super) fn flags(layout: &PictureLayout, simple: bool) -> [(&'static str, &'static str); 5] {
     [
         ("simplePos", boolean(simple)),
-        ("behindDoc", boolean(layout.wrap == WrapMode::Behind)),
+        ("behindDoc", boolean(layout.is_behind())),
         ("locked", boolean(layout.locked)),
         ("layoutInCell", boolean(layout.layout_in_cell)),
         ("allowOverlap", boolean(layout.allow_overlap)),

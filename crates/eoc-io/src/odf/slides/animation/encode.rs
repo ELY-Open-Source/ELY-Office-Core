@@ -58,7 +58,10 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
     let mut result = String::new();
     let mode = if value.effect.entrance() { "in" } else { "out" };
     let duration = value.duration_ms;
-    let common = format!(r#"{target} smil:dur="{duration}ms" smil:fill="hold""#);
+    let common = format!(
+        r#"{target} smil:dur="{}" smil:fill="hold""#,
+        seconds(duration)
+    );
     if value.effect.entrance() {
         result.push_str(&format!(
             r#"<anim:set {common} smil:attributeName="visibility" smil:to="visible"/>"#
@@ -118,7 +121,7 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
         }
         Blink => {
             let half = (duration / 2).max(1);
-            result.push_str(&format!(r#"<anim:set {target} smil:attributeName="visibility" smil:to="hidden" smil:dur="{half}ms" smil:fill="remove"/>"#));
+            result.push_str(&format!(r#"<anim:set {target} smil:attributeName="visibility" smil:to="hidden" smil:dur="{}" smil:fill="remove"/>"#, seconds(half)));
         }
     }
     if value.effect.exit() {
@@ -127,7 +130,7 @@ fn effects(value: &EffectNode, target: &str) -> Result<String> {
         } else {
             duration.saturating_sub(1)
         };
-        result.push_str(&format!(r#"<anim:set {target} smil:attributeName="visibility" smil:to="hidden" smil:begin="{delay}ms" smil:dur="1ms" smil:fill="hold"/>"#));
+        result.push_str(&format!(r#"<anim:set {target} smil:attributeName="visibility" smil:to="hidden" smil:begin="{}" smil:dur="0.001s" smil:fill="hold"/>"#, seconds(delay)));
     }
     Ok(result)
 }
@@ -137,6 +140,12 @@ pub(super) struct Writer<'a, 'i, 'w> {
     bound: BTreeMap<usize, String>,
     names: &'w mut Names,
     edits: &'w mut Edits,
+}
+
+/// PowerPoint does not know milliseconds.
+fn seconds(ms: impl Into<u64>) -> String {
+    let ms = ms.into();
+    format!("{}.{:03}s", ms / 1000, ms % 1000)
 }
 
 impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
@@ -189,7 +198,8 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             + node.document().input_text()[range.clone()]
                 .find([' ', '\n', '\t', '\r', '/', '>'])
                 .ok_or(Error::InvalidXml)?;
-        self.edits.replace(at..at, format!(r#" xml:id="{name}""#));
+        let id = super::super::objects::ids(node, &name);
+        self.edits.replace(at..at, id);
         self.bound.insert(range.start, name.clone());
         Ok(name)
     }
@@ -225,20 +235,35 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
         } else {
             "hold"
         };
-        let reverse = value.auto_reverse;
-        let repeat = value
-            .repeat
-            .map_or_else(|| "indefinite".to_owned(), |n| n.to_string());
-        let limit = value
-            .repeat_for_ms
-            .map_or_else(String::new, |ms| format!(r#" smil:repeatDur="{ms}ms""#));
+        let limit = value.repeat_for_ms.map_or_else(String::new, |ms| {
+            format!(r#" smil:repeatDur="{}""#, seconds(ms))
+        });
+        // PowerPoint drops effects that state a single run and refuses a file with an acceleration
+        // of any size, so what ODF takes for granted is not written.
+        let mut timing = match value.repeat {
+            None => r#" smil:repeatCount="indefinite""#.to_owned(),
+            Some(1.) if limit.is_empty() => String::new(),
+            Some(1.) => r#" smil:repeatCount="1.0""#.to_owned(),
+            Some(count) => format!(r#" smil:repeatCount="{count}""#),
+        };
         let ending = if value.stop_on_click {
             r#" smil:end="next""#
         } else {
             ""
         };
-        let accel = value.accelerate;
-        let decel = value.decelerate;
+        timing.push_str(&limit);
+        timing.push_str(ending);
+        if value.auto_reverse {
+            timing.push_str(r#" smil:autoReverse="true""#);
+        }
+        for (name, value) in [
+            ("accelerate", value.accelerate),
+            ("decelerate", value.decelerate),
+        ] {
+            if value != 0. {
+                timing.push_str(&format!(r#" smil:{name}="{value}""#));
+            }
+        }
         check(!value.backwards)?;
         let step = match (value.build, value.split) {
             (Build::Paragraphs, _) => Some("by-paragraph"),
@@ -269,8 +294,7 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             Some((_, action)) => action,
             None => effects(value, if step.is_some() { "" } else { &target })?,
         };
-        let hidden =
-            r#"smil:dur="1ms" smil:fill="hold" smil:attributeName="visibility" smil:to="hidden""#;
+        let hidden = r#"smil:dur="0.001s" smil:fill="hold" smil:attributeName="visibility" smil:to="hidden""#;
         let post = match value.exit {
             End::Hold | End::Reset => String::new(),
             End::Hide => format!(r#"<anim:set {target} smil:begin="{id}.end" {hidden}/>"#),
@@ -279,7 +303,9 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
             ),
         };
         Ok(format!(
-            r#"<anim:{element} xml:id="{id}" presentation:node-type="{kind}" presentation:preset-class="{class}"{preset}{subtype}{attrs} smil:begin="{delay}ms" smil:dur="{duration}ms" smil:fill="{fill}" smil:repeatCount="{repeat}"{limit}{ending} smil:autoReverse="{reverse}" smil:accelerate="{accel}" smil:decelerate="{decel}">{actions}</anim:{element}>{post}"#
+            r#"<anim:{element} xml:id="{id}" presentation:node-type="{kind}" presentation:preset-class="{class}"{preset}{subtype}{attrs} smil:begin="{}" smil:dur="{}" smil:fill="{fill}"{timing}>{actions}</anim:{element}>{post}"#,
+            seconds(delay),
+            seconds(duration)
         ))
     }
 
@@ -302,7 +328,7 @@ impl<'a, 'i, 'w> Writer<'a, 'i, 'w> {
     fn step(&mut self, model: &Model, group: &[EffectNode]) -> Result<String> {
         let mut events = String::new();
         for (begin, effects) in tree::blocks(model, group)? {
-            let begin = begin.map_or_else(|| "indefinite".to_owned(), |ms| format!("{ms}ms"));
+            let begin = begin.map_or_else(|| "indefinite".to_owned(), seconds);
             push(
                 &mut events,
                 &format!(r#"<anim:par smil:begin="{begin}" smil:fill="hold">"#),

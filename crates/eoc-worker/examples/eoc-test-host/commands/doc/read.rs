@@ -401,6 +401,28 @@ impl Doc {
                 let all = self.look(name, "tables", like)?;
                 json!(all.and_then(|all| all.as_array().map(Vec::len)))
             }
+            "cells" | "A1" | "row2" if name == "op.table.merge" => {
+                let table = self.table.ok_or_else(|| missing("table"))?;
+                let held = sheet(model, table)?;
+                let content = |row, column| -> Step<Vec<String>> {
+                    let story = held.story(row, column).iter();
+                    story.map(|id| self.text_of(model, *id)).collect()
+                };
+                let line = |row| -> Step<Vec<String>> {
+                    let cells = (0..held.columns()).filter(|column| held.is_anchor(row, *column));
+                    cells
+                        .map(|column| Ok(content(row, column)?.join("\n")))
+                        .collect()
+                };
+                match key {
+                    "A1" => {
+                        let span = held.cell(0, 0).map_or(1, |cell| cell.column_span);
+                        json!({"colspan": span, "content_order": content(0, 0)?})
+                    }
+                    "row2" => json!(line(1)?),
+                    _ => json!((0..held.rows()).map(line).collect::<Step<Vec<_>>>()?),
+                }
+            }
             "rows" | "columns" | "heading_rows" | "T1" | "cells" | "outer_widths"
             | "inner_widths" | "solid" => {
                 let table = sheet(model, self.table.ok_or_else(|| missing("table"))?)?;

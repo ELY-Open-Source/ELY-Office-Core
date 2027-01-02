@@ -128,7 +128,7 @@ fn equal_page_fields_keep_their_own_empty_and_cached_occurrences_after_text_inse
         let mut edited = original.runs.clone();
         edited.insert(1, HeaderRun::Text("A".into()));
         edited.insert(3, HeaderRun::Field(Field::NumPages));
-        let written = SLOTS[0].xml(w, &edited, Some(&original))?;
+        let written = SLOTS[0].xml(w, &edited, Some(&original), &[])?;
         let doc = xml::parse(&written)?;
         let mut pages = doc
             .descendants()

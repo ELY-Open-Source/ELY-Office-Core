@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CellKind, Model, SheetVisibility, Tab as Place, Table, valid_sheet_name};
+use eoc_model::{
+    CellKind, Model, SheetProtection, SheetVisibility, Tab as Place, Table, valid_sheet_name,
+};
 use roxmltree::Node;
 
 use super::copies::Copier;
@@ -9,13 +11,6 @@ use crate::opc::{self, Opc, relationship};
 use crate::xml::blocks::{Blocks, List, in_frame};
 use crate::xml::{Edits, escape, parse};
 use crate::{Error, Parts, Result};
-
-pub(super) fn structure_locked(main: Node<'_, '_>) -> Result<bool> {
-    let Some(node) = child(main, "workbookProtection")? else {
-        return Ok(false);
-    };
-    Ok(super::constraints::flag(node, "lockStructure")?.unwrap_or(false))
-}
 
 pub(crate) fn formula_matches(source: &str, body: Option<&str>) -> bool {
     let Some(text) = body else { return false };
@@ -379,7 +374,8 @@ pub(super) fn rewrite(
     out: &mut Parts,
     counts_changed: &mut bool,
 ) -> Result<Vec<(usize, String)>> {
-    if structure_locked(main)? {
+    // The user may have lifted a protection that is understood.
+    if super::guard::structure(main)?.0 == SheetProtection::Source {
         return Err(Error::Unrepresentable);
     }
     let tabs = plan(before, after)?;

@@ -256,8 +256,8 @@ fn a_pie_keeps_every_series_in_its_file() -> Result<()> {
 }
 
 #[test]
-fn an_automatic_title_without_a_text_is_a_named_loss_in_odp() -> Result<()> {
-    for (several, lost) in [(false, 0), (true, 1)] {
+fn an_automatic_title_stays_automatic_in_odp() -> Result<()> {
+    for several in [false, true] {
         let mut session = Session::default();
         let id = session.open_bytes(&deck()?)?;
         let document = session.document(id)?;
@@ -275,9 +275,16 @@ fn an_automatic_title_without_a_text_is_a_named_loss_in_odp() -> Result<()> {
             tx.replace(chart, Object::Chart(value))
         })?;
         let plan = session.plan_conversion(&state, FileFormat::Odp(OdfVersion::V1_4Extended))?;
-        let subject = eoc::ConversionSubject::AutomaticTitle(chart);
-        let found = plan.differences().iter().filter(|d| d.subject == subject);
-        assert_eq!(found.count(), lost);
+        let bytes = plan.encode_confirmed()?;
+        let id = session.open_bytes(&bytes)?;
+        let saved = session.document(id)?.snapshot()?;
+        let model = saved.model();
+        let found = model.order().iter().find_map(|&id| match model.object(id) {
+            Ok(Object::Chart(chart)) => Some(chart.clone()),
+            _ => None,
+        });
+        let found = found.expect("the chart is converted");
+        assert!(found.look.title.automatic && found.title.is_empty());
     }
     Ok(())
 }

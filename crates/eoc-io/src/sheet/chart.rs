@@ -23,11 +23,7 @@ pub(crate) fn numbers(
 ) -> Result<()> {
     let mut ranges = BTreeMap::<ObjectId, Vec<CellRange>>::new();
     for item in &chart.series {
-        ranges
-            .entry(item.values.table)
-            .or_default()
-            .push(item.values);
-        for range in item.error_ranges() {
+        for range in item.values.into_iter().chain(item.error_ranges()) {
             ranges.entry(range.table).or_default().push(range);
         }
         if let Some(x) = item.categories.filter(|_| item.kind == ChartKind::Scatter) {

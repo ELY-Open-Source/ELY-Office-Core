@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Model, SlideGuide, SlideId, SlideLimits, SlideLoss, SlideLossKind, SlidePaste,
+    Model, ObjectId, SlideGuide, SlideId, SlideLimits, SlideLoss, SlideLossKind, SlidePaste,
     SlideReviewSupport, SlideSelection, SlideThemeMode, SlideTransfer, Snapshot, Transaction,
 };
 
@@ -52,6 +52,26 @@ fn lost_text(
                 slide,
                 object,
                 kind: SlideLossKind::TextProperty(property),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Adds what the copied charts lost.
+fn lost_charts(
+    losses: &[(ObjectId, SlideLossKind)],
+    input: &Model,
+    result: &mut SlidePaste,
+) -> Result<()> {
+    for (object, kind) in losses {
+        if result.objects.contains_key(object)
+            && let Some(slide) = input.slide_of(*object)?
+        {
+            result.losses.push(SlideLoss {
+                slide,
+                object: Some(*object),
+                kind: kind.clone(),
             });
         }
     }
@@ -297,6 +317,12 @@ impl Package {
             .transpose()?
             .flatten();
         let base = media.as_ref().unwrap_or(source);
+        let charts = match self.input {
+            Input::Document(FileFormat::Odp(version))
+            | Input::Template(FileFormat::Odp(version)) => conversion::hold_charts(base, version)?,
+            _ => None,
+        };
+        let base = charts.as_ref().map_or(base, |(held, _)| held);
         // Native pages keep their own markup, so no text is written from the model.
         let text = match self.input {
             Input::Document(format) | Input::Template(format) if graft.is_none() => {
@@ -346,6 +372,9 @@ impl Package {
                         theme == SlideThemeMode::KeepSource,
                         &mut result,
                     )?;
+                }
+                if let Some((_, losses)) = &charts {
+                    lost_charts(losses, input, &mut result)?;
                 }
                 if let Some((_, losses)) = &text {
                     lost_text(losses, input, target, theme, &mut result)?;

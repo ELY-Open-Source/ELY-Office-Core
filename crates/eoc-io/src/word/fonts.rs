@@ -20,11 +20,16 @@ fn declared(faces: &WordFonts) -> bool {
         || faces.ansi.is_some()
         || faces.asian.is_some()
         || faces.complex.is_some()
+        || faces.cs
+        || faces.rtl
 }
 
+#[derive(Clone, Copy, PartialEq)]
 enum Layer {
     Defaults,
     Named,
+    /// A character style. Word 16.0.20625 reads no `cs` and `rtl` there.
+    Character,
     Direct,
 }
 
@@ -38,7 +43,7 @@ fn apply_properties(
     if let Some(fonts) = child(properties, w, "rFonts") {
         let managed =
             !matches!(layer, Layer::Defaults) && super::properties::common_font(fonts, w).is_some();
-        if managed && matches!(layer, Layer::Named) {
+        if managed && matches!(layer, Layer::Named | Layer::Character) {
             faces.inherit_missing = true;
         }
         for (slot, (field, name, theme)) in [
@@ -88,10 +93,24 @@ fn apply_properties(
             .next()
             .is_some_and(|primary| primary.eq_ignore_ascii_case("zh"));
     }
-    for (field, name) in [(&mut faces.cs, "cs"), (&mut faces.rtl, "rtl")] {
-        if let Some(flag) = child(properties, w, name) {
-            *field = !matches!(flag.attribute((w, "val")), Some("0" | "false" | "off"));
+    let mut own = false;
+    if layer != Layer::Character {
+        for (field, name) in [(&mut faces.cs, "cs"), (&mut faces.rtl, "rtl")] {
+            if let Some(flag) = child(properties, w, name) {
+                *field = !matches!(flag.attribute((w, "val")), Some("0" | "false" | "off"));
+                own |= *field;
+            }
         }
+    }
+    // The format of a run that is complex by itself holds these values already.
+    if layer != Layer::Direct || !own && (faces.cs || faces.rtl) {
+        let values = super::properties::complex_values(properties, w);
+        if layer == Layer::Defaults {
+            faces.look.defaults = values.or(faces.look.defaults);
+        } else {
+            faces.look.styled = values.or(faces.look.styled);
+        }
+        faces.look.direct = layer == Layer::Direct;
     }
 }
 
@@ -151,10 +170,29 @@ impl<'a, 'i> Styles<'a, 'i> {
                 .and_then(|n| n.attribute((w, "val")))
                 .and_then(|id| self.named.get(&(kind, id)).copied());
         }
+        let character = kind == "character";
+        let layer = if character {
+            Layer::Character
+        } else {
+            Layer::Named
+        };
+        let paragraph = character.then(|| std::mem::take(&mut faces.look.styled));
         for style in chain.into_iter().rev() {
             if let Some(properties) = child(style, w, "rPr") {
-                apply_properties(&self.themes, faces, properties, w, Layer::Named);
+                apply_properties(&self.themes, faces, properties, w, layer);
             }
+        }
+        if let Some(paragraph) = paragraph {
+            // Bold in both the paragraph style and the character style is not bold, as with the usual set.
+            let base = self.defaults.look.defaults;
+            let below = paragraph.or(base);
+            let toggle = |own: Option<bool>, below: Option<bool>, base: Option<bool>| {
+                own.map(|own| own ^ below.unwrap_or(false) ^ base.unwrap_or(false))
+            };
+            let mut own = faces.look.styled;
+            own.bold = toggle(own.bold, below.bold, base.bold);
+            own.italic = toggle(own.italic, below.italic, base.italic);
+            faces.look.styled = own.or(paragraph);
         }
         Ok(())
     }

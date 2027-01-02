@@ -74,7 +74,8 @@ fn common_and_inherited_characters_use_compatible_neighbors() {
     assert_eq!(scripts("A。漢"), [*b"Latn", *b"Hani", *b"Hani"]);
     assert_eq!(scripts("A।क"), [*b"Latn", *b"Deva", *b"Deva"]);
     assert_eq!(scripts("A😀B"), [*b"Latn", *b"Zyyy", *b"Latn"]);
-    assert_eq!(scripts("A\u{20e3}#\u{20e3}"), [*b"Latn", *b"Zyyy"]);
+    assert_eq!(scripts("A\u{20e3}#\u{20e3}"), [*b"Latn"; 2]);
+    assert_eq!(scripts("A#\u{fe0f}\u{20e3}"), [*b"Latn", *b"Zyyy"]);
     assert_eq!(scripts("12?!"), [*b"Zyyy"; 4]);
     assert_eq!(scripts("AーB"), [*b"Latn", *b"Zyyy", *b"Latn"]);
 }
@@ -360,11 +361,24 @@ fn signs_with_fonts_of_their_own_are_told_apart() {
     {
         assert_eq!(sign(text), Some(*b"Zsye"), "{text}");
     }
-    for text in ["☺", "❤", "✈", "✔"] {
+    for text in ["☺", "❤", "✈", "✔", "😀\u{fe0e}", "☺\u{fe0e}"] {
         assert_eq!(sign(text), Some(*b"Zsym"), "{text}");
     }
     assert_eq!(sign("𝒜"), Some(*b"Zmth"));
-    for text in ["", "1", "#", "a", "→", "∑", "■", "☆", "①", "汉", "\u{e123}"] {
+    for text in [
+        "",
+        "1",
+        "1\u{20e3}",
+        "#",
+        "a",
+        "→",
+        "∑",
+        "■",
+        "☆",
+        "①",
+        "汉",
+        "\u{e123}",
+    ] {
         assert_eq!(sign(text), None, "{text}");
     }
 }

@@ -283,11 +283,21 @@ impl OfficeFonts {
     /// No list or call of Windows names Noto Sans SC here, so that choice is Office's own.
     pub(super) fn helpers(
         &self,
-        script: [u8; 4],
+        (script, first): ([u8; 4], char),
         names: &BTreeSet<String>,
         info: &FaceInfo,
     ) -> &'static [&'static str] {
         let word = self.app == OfficeApp::Word;
+        // Word has these from East Asian fonts and thus black, also where U+FE0F asks for an emoji.
+        match first {
+            '\u{3297}' | '\u{3299}' if word => return &["MS PGothic", "MS Gothic"],
+            '\u{3030}' | '\u{303d}' if word => return &["Microsoft YaHei", "MS Gothic"],
+            // Excel and PowerPoint have them from the helper for Chinese unless U+FE0F follows.
+            '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' if &script == b"Zsym" => {
+                return &["Noto Sans SC", "Microsoft YaHei"];
+            }
+            _ => {}
+        }
         let kind = self.kind(names, info);
         match &script {
             b"Hani" | b"Hira" | b"Kana" | b"Bopo" => {

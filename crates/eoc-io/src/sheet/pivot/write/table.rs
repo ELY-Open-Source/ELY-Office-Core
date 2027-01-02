@@ -1,9 +1,19 @@
 use eoc_model::{PivotField, PivotLayout, PivotTable};
 use eoc_table::pivot::{AxisItem, ItemKind, Report};
 
-use super::{dictionary::Fields, filters, name, pair};
+use super::dictionary::{Fields, Slot};
+use super::{filters, name, pair};
 use crate::sheet::pivot::layout;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
+
+/// The item of a report filter that shows one item only. Excel refuses a file that names it and hides
+/// the others as well.
+fn page(slot: &Slot<'_>, count: usize) -> Option<usize> {
+    let one = slot.axis == "axisPage" && slot.hidden.len() + 1 == count;
+    let chosen = slot.field.is_some_and(|field| field.include.is_some());
+    let mut items = (0..count).filter(|_| one && chosen);
+    items.find(|i| !slot.hidden.contains(i))
+}
 
 fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Result<()> {
     xml.push_str(&format!(r#"<pivotFields count="{}">"#, maps.slots.len()));
@@ -21,16 +31,17 @@ fn pivot_fields(xml: &mut String, layout: &PivotLayout, maps: &Fields<'_>) -> Re
             xml.push_str(&format!(
                 r#" defaultSubtotal="{flag}" compact="0" outline="0" showAll="0""#
             ));
-            if field.include.is_some() {
+            let n = maps.keys(index).values.len();
+            let single = page(column, n).is_some();
+            if field.include.is_some() && !single {
                 xml.push_str(r#" multipleItemSelectionAllowed="1" includeNewItemsInFilter="0""#);
             }
-            let n = maps.keys(index).values.len();
             xml.push_str(&format!(
                 r#"><items count="{}">"#,
                 n + usize::from(field.subtotal)
             ));
             for i in 0..n {
-                let hidden = if column.hidden.contains(&i) {
+                let hidden = if column.hidden.contains(&i) && !single {
                     r#" h="1""#
                 } else {
                     ""
@@ -138,13 +149,18 @@ pub(super) fn definition(
     }
     let mut body = pivot.output;
     let pages = spec.pages.len() as u32;
-    body.first_row += pages;
+    let above = spec.filter_rows();
+    body.first_row += above;
+    body.column_count = pivot.body_columns;
     body.row_count = body
         .row_count
-        .checked_sub(pages)
+        .checked_sub(above)
         .ok_or(Error::Unrepresentable)?;
+    if pages > 0 && !spec.tight {
+        xml.push_str(r#" pageWrap="0""#);
+    }
     let region = pair(body);
-    let first = report.first_data_row - pages;
+    let first = report.first_data_row - above;
     let left = report.first_data_column;
     xml.push_str(&format!(r#"><location ref="{region}" firstHeaderRow="1" firstDataRow="{first}" firstDataCol="{left}""#));
     if pages > 0 {
@@ -163,15 +179,10 @@ pub(super) fn definition(
     )?;
     if pages > 0 {
         xml.push_str(&format!(r#"<pageFields count="{pages}">"#));
-        for page in &spec.pages {
-            let slot = maps.find(page)?;
-            let hidden = &maps.slots[slot].hidden;
-            let count = maps.keys(slot).values.len();
+        for field in &spec.pages {
+            let slot = maps.find(field)?;
             xml.push_str(&format!(r#"<pageField fld="{slot}" hier="-1""#));
-            if page.include.is_some() && hidden.len() + 1 == count {
-                let index = (0..count)
-                    .find(|i| !hidden.contains(i))
-                    .ok_or(Error::Unrepresentable)?;
+            if let Some(index) = page(&maps.slots[slot], maps.keys(slot).values.len()) {
                 xml.push_str(&format!(r#" item="{index}""#));
             }
             xml.push_str("/>");

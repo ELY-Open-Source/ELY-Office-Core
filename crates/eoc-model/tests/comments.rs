@@ -119,16 +119,15 @@ fn removing_or_rebinding_selected_content_requires_explicit_removal() -> Result<
     let target = EditTarget::Object(id);
     let version = base.version();
     let end = "形式".len();
+    // Broken letters, a whole new text and a copy do not tell where the comment belongs. What Word does
+    // with deleted text is tested in review_comments.rs.
     for attempt in [
-        doc.edit(version, |tx| tx.replace_utf8(target, &[(0..end, "")])),
-        doc.edit(version, |tx| tx.replace_utf8(target, &[(3..end, "势")])),
         doc.edit(version, |tx| {
             tx.replace_utf8(target, &[(end..end, "\u{301}")])
         }),
         doc.edit(version, |tx| {
             tx.replace(id, Object::Paragraph("形式".repeat(2)))
         }),
-        doc.edit(version, |tx| tx.remove(id).map(drop)),
         doc.edit(version, |tx| tx.duplicate(id).map(drop)),
     ] {
         assert_eq!(attempt.err(), Some(ModelError::CommentInUse(key)));

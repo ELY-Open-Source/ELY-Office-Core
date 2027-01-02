@@ -71,7 +71,8 @@ pub struct SheetDrawing {
     /// The colors and fonts that a chart, a slicer or a timeline refers to.
     pub theme: Option<Arc<ChartTheme>>,
     /// Cells that a chart names outside its series, or all of them when it has no drawn form.
-    pub references: Vec<CellRange>,
+    /// None where the cells were deleted.
+    pub references: Vec<Option<CellRange>>,
     /// The chart names cells in a way that cannot follow them, so rows and columns stay in place.
     pub untracked: bool,
     /// Some of its text or effects have no drawn form.
@@ -142,14 +143,14 @@ impl Table {
                 _ => (&[][..], None),
             };
             let classic = classic.iter().flat_map(|series| {
-                let own = [Some(series.values), series.categories, series.name_range()];
+                let own = [series.values, series.categories, series.name_range()];
                 own.into_iter()
                     .flatten()
                     .chain(series.error_ranges())
                     .map(Some)
             });
             let extended = extended.into_iter().flat_map(|chart| chart.ranges());
-            let named = drawing.references.iter().copied();
+            let named = drawing.references.iter().copied().flatten();
             classic.flatten().chain(extended).chain(named)
         })
     }
@@ -160,7 +161,8 @@ impl Table {
             return;
         };
         for drawing in Arc::make_mut(drawings) {
-            let named = drawing.references.iter_mut().map(|range| &mut range.table);
+            let named = drawing.references.iter_mut().flatten();
+            let named = named.map(|range| &mut range.table);
             for table in named.filter(|table| **table == old) {
                 *table = copy;
             }
@@ -168,7 +170,7 @@ impl Table {
                 continue;
             };
             for series in &mut chart.series {
-                let ranges = [Some(&mut series.values.table)]
+                let ranges = [series.values.as_mut().map(|range| &mut range.table)]
                     .into_iter()
                     .chain([series.categories.as_mut().map(|range| &mut range.table)])
                     .chain([series.name_cell.as_mut().map(|at| &mut at.table)]);

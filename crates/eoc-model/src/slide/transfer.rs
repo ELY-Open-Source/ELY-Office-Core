@@ -6,7 +6,7 @@ use super::{
     BoxOverflow, BoxProperties, Placeholder, PlaceholderKind, SlideId, SlideSelection, arrange,
 };
 use crate::{
-    CellAddress, CommentId, CommentTarget, Diagnostic, DiagnosticKind, Drawing, Entry,
+    CellAddress, ChartLoss, CommentId, CommentTarget, Diagnostic, DiagnosticKind, Drawing, Entry,
     FormatProperty, Location, MediaSource, Model, ModelError, NEXT_ID, Object, ObjectId, Shape,
     ShowAction, SlideTransition, Transaction, TransitionEffect, TransitionSound, allocate,
 };
@@ -92,6 +92,10 @@ pub enum SlideLossKind {
     /// A text property that the destination format does not hold. Without an object it was stated
     /// by the design that the page keeps.
     TextProperty(FormatProperty),
+    /// A setting of a chart that the destination format does not hold.
+    Chart(ChartLoss),
+    /// Formulas, formats and sizes of the worksheet with the data of a chart. The values stay.
+    ChartWorkbook,
     Transition(TransitionEffect),
     Comment(CommentId),
     CommentReplies(CommentId),
