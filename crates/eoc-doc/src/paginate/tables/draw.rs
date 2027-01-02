@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use eoc_model::{
     BorderStyle, CellBorder, HorizontalOrigin, Object, ObjectId, PictureLayout, VerticalAlign,
-    WrapMode,
 };
 
 use super::{
@@ -335,7 +334,7 @@ impl Pager<'_> {
             y: placed.origin.1,
             width,
             height,
-            behind: placed.wrap == WrapMode::Behind,
+            behind: placed.behind,
             repeated: pos.repeated,
             bounds,
         });

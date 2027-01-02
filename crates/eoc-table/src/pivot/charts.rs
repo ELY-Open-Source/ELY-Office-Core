@@ -4,7 +4,7 @@ use eoc_model::{
     PivotLayout, PivotSeries, Scalar, Series, SheetGraphic, Transaction,
 };
 
-use super::{AxisItem, Frame, ItemKind, Report, label_text, unstacked};
+use super::{AxisItem, ItemKind, Report, label_text, unstacked};
 use crate::workbook::table;
 
 /// A report that stands where `old` was. `report.range` is the new output.
@@ -39,10 +39,7 @@ fn series(chart: &Chart, report: &Report, layout: &PivotLayout) -> Result<Vec<Se
     let opened = unstacked(layout);
     let layout = opened.as_ref().unwrap_or(layout);
     let texts = layout.report.clone().unwrap_or_default();
-    let top = match &layout.report {
-        Some(report) => Frame::new(layout, report).top,
-        None => layout.pages.len() as u32,
-    };
+    let top = layout.filter_rows();
     let (rows, columns) = (details(&report.rows), details(&report.columns));
     let area = CellRange {
         first_row: report.range.first_row + report.first_data_row,

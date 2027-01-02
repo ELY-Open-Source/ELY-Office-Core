@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use eoc::doc::{ReferenceIndex, reference_index};
 use eoc::model::{
-    CellAddress, CellRange, Diagnostic, Drawing, Location, Model, Object, ObjectId, Place, Shape,
-    SlideId, Snapshot, StoryId,
+    CellAddress, CellRange, Diagnostic, Drawing, GuardKind, Location, Model, Object, ObjectId,
+    Place, Shape, SlideId, Snapshot, StoryId,
 };
 use serde_json::{Map, Value, json};
 
@@ -53,7 +53,7 @@ pub fn kind(object: &Object) -> &'static str {
             Shape::Ellipse => "ellipse",
             Shape::Path(_) => "path",
             Shape::Group(_) => "group",
-            Shape::TextBox(_) => "text_box",
+            Shape::TextBox(_) | Shape::StoryBox(_) => "text_box",
             Shape::Picture(_) => "picture",
             Shape::Connector { .. } => "connector",
         },
@@ -194,11 +194,27 @@ impl<'a> Places<'a> {
     }
 
     /// Add the source position of the object a failure names.
+    /// Whether the operation `protect_part` lifts the protection at this object.
+    fn liftable(&self, id: ObjectId) -> bool {
+        let Some(place) = self.model.guard_at(id, false) else {
+            return false;
+        };
+        let mut parts = self.model.guarded_parts();
+        parts.any(|(at, part)| at == place && !part.keyed && part.kind != GuardKind::List)
+    }
+
     pub fn locate(&self, failure: Failure) -> Failure {
         match failure.site.clone() {
             Some(site) => {
+                let liftable = matches!(site, Site::Object(id) if self.liftable(id));
                 let location = self.site(site);
-                failure.with("location", location)
+                let failure = failure.with("location", location);
+                if liftable && failure.fields.get("restriction") == Some(&"ProtectedRegion".into())
+                {
+                    failure.with("choices", json!(["protect_part"]))
+                } else {
+                    failure
+                }
             }
             None => failure,
         }
@@ -217,6 +233,43 @@ pub fn bookmarks(model: &Model) -> Result<ReferenceIndex, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eoc::model::{Document, GuardedPart, ModelError, Object};
+
+    #[test]
+    fn a_refusal_names_the_operation_only_where_it_helps() {
+        for (kind, keyed, known, helps) in [
+            (GuardKind::Section, false, true, true),
+            (GuardKind::Section, true, true, false),
+            (GuardKind::List, false, true, false),
+            // A lock that is no protection of a part, as on a content control.
+            (GuardKind::Section, false, false, false),
+        ] {
+            let mut model = Model::default();
+            let id = model.insert(Object::Paragraph("text".into())).unwrap();
+            if known {
+                let part = GuardedPart {
+                    kind,
+                    protected: true,
+                    keyed,
+                    members: vec![id],
+                };
+                model.record_guard(0, part).unwrap();
+            }
+            let snapshot = Document::new(model).unwrap().snapshot().unwrap();
+            let refused = ModelError::Restricted {
+                object: Some(id),
+                level: eoc::model::Capability::ReadOnly,
+                reason: eoc::model::DiagnosticKind::ProtectedRegion,
+            };
+            let named = Places::new(&snapshot).locate(refused.into()).json();
+            let expected = if helps {
+                json!(["protect_part"])
+            } else {
+                json!([])
+            };
+            assert_eq!(named["choices"], expected, "{kind:?} {keyed} {known}");
+        }
+    }
 
     #[test]
     fn columns_continue_after_z() {

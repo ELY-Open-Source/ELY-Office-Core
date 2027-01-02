@@ -208,7 +208,11 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     let budget = &mut *reader.remaining;
     let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
     known(list, &["count"], &["cacheField"])?;
-    let width = source.column_count as usize;
+    // The source can have got other columns since the last refresh. The records tell their own.
+    let mut width = 0;
+    for field in children(list, "cacheField") {
+        width += usize::from(flag(field, "databaseField")?.unwrap_or(true));
+    }
     let mut names = Vec::new();
     let mut fields = Vec::new();
     for (i, node) in children(list, "cacheField").enumerate() {

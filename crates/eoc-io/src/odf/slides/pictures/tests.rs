@@ -139,7 +139,7 @@ fn frame(id: &str, z: u32, extra: &str) -> String {
 fn sample(pages: &str) -> Result<Parts> {
     let mut parts = odf::blank(DocumentApp::Show, OdfVersion::V1_4)?;
     let group = format!(
-        r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}"><s:style s:name="g" s:family="graphic"><s:graphic-properties draw:opacity="75%" f:clip="rect(0.1cm, 0.2cm, 0.3cm, 0.4cm)"/></s:style></office:automatic-styles><office:body xmlns:x="{XLINK}" xmlns:u="urn:1">"#
+        r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}"><s:style s:name="g" s:family="graphic"><s:graphic-properties draw:opacity="75%" f:clip="rect(0.225pt, 0.375pt, 0.675pt, 0.75pt)"/></s:style></office:automatic-styles><office:body xmlns:x="{XLINK}" xmlns:u="urn:1">"#
     );
     let content = parts
         .text(CONTENT)?
@@ -176,7 +176,7 @@ fn replacing_one_shared_image_retains_the_other_frame_and_style_verbatim() -> Re
     let content = out.text(CONTENT)?;
     assert!(content.contains(&two));
     assert!(content.contains(r#"<u:data u:k="1"/>"#));
-    assert!(content.contains(r#"f:clip="rect(0.1cm, 0.2cm, 0.3cm, 0.4cm)""#));
+    assert!(content.contains(r#"f:clip="rect(0.225pt, 0.375pt, 0.675pt, 0.75pt)""#));
     assert_eq!(content.matches(r#"draw:opacity="75%""#).count(), 2);
     assert_eq!(out.bytes(PATH)?, SVG);
     assert_eq!(out.bytes(STYLES)?, parts.bytes(STYLES)?);

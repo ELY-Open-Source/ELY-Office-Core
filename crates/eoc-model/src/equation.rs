@@ -1,7 +1,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::{Model, ModelError, Object, ObjectId, Transaction};
+use crate::{Alignment, Model, ModelError, Object, ObjectId, Transaction};
 
 /// Font sizes in hundredths of a point that parts of an equation state for themselves. Every part has
 /// a place, a part before those inside of it.
@@ -217,6 +217,29 @@ impl Model {
     /// Empty when no part states a size.
     pub fn equation_sizes(&self, id: ObjectId) -> Result<&EquationSizes, ModelError> {
         Ok(self.entry(id)?.equation_sizes.as_deref().unwrap_or(&[]))
+    }
+
+    /// Where an equation without text beside it stands between the indents of its paragraph, whose own
+    /// alignment does not count.
+    pub fn equation_alignment(&self, id: ObjectId) -> Result<Alignment, ModelError> {
+        let own = self.entry(id)?.equation_alignment;
+        let usual = self.word_settings().equation_alignment;
+        Ok(own.or(usual).unwrap_or(Alignment::Center))
+    }
+
+    pub fn set_equation_alignment(
+        &mut self,
+        id: ObjectId,
+        alignment: Option<Alignment>,
+    ) -> Result<(), ModelError> {
+        if !matches!(self.object(id)?, Object::Equation(_)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        self.objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .equation_alignment = alignment;
+        Ok(())
     }
 
     pub fn set_equation_sizes(

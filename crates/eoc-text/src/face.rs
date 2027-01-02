@@ -98,9 +98,10 @@ impl FaceInfo {
 }
 
 /// Ascent and descent of a line in Word for an East Asian font, in hundredths of font units.
-/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt.
+/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt. Word adds 30 percent, each half in whole
+/// units. That shows in fonts of 256 units such as SimSun: a line is 1.297 times their size and not 1.3.
 fn east_asian_line(above: i32, below: i32) -> [i32; 2] {
-    let half = 15 * (above + below);
+    let half = (15 * (above + below) + 50) / 100 * 100;
     [100 * above + half, 100 * below + half]
 }
 

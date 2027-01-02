@@ -10,8 +10,8 @@ pub(super) struct Transform {
     flip_y: bool,
 }
 
-pub(super) fn read(picture: Node<'_, '_>, class: Conformance) -> Result<Transform> {
-    let Some(shape) = one(picture, class.picture(), "spPr")? else {
+pub(super) fn read(picture: Node<'_, '_>, ns: &str, class: Conformance) -> Result<Transform> {
+    let Some(shape) = one(picture, ns, "spPr")? else {
         return Ok(Transform::default());
     };
     let Some(node) = one(shape, class.drawing(), "xfrm")? else {

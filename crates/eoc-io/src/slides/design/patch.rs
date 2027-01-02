@@ -167,16 +167,18 @@ pub(super) fn insert(
 }
 
 /// Replaced as one piece, because their members have no names of their own.
-const WHOLE: [&str; 3] = ["tabLst", "gradFill", "pattFill"];
+const WHOLE: [&str; 4] = ["tabLst", "gradFill", "pattFill", "blipFill"];
 
-/// A gradient or pattern that the model holds was read in full, so nothing is lost with it.
+/// A mixed fill that the model holds was read in full, so nothing is lost with it. Extensions of
+/// a picture go with the picture.
 fn mixed(old: Node<'_, '_>, target: Node<'_, '_>, class: Conformance) -> bool {
     let name = old.tag_name();
     name == target.tag_name()
-        && matches!(name.name(), "gradFill" | "pattFill")
-        && !target
-            .descendants()
-            .any(|n| n.has_tag_name((class.drawing(), "extLst")))
+        && matches!(name.name(), "gradFill" | "pattFill" | "blipFill")
+        && !target.descendants().any(|n| {
+            let owner = n.parent().map(|parent| parent.tag_name().name());
+            n.has_tag_name((class.drawing(), "extLst")) && owner != Some("blip")
+        })
 }
 
 fn update(

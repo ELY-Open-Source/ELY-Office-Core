@@ -225,6 +225,26 @@ impl<'a, 'i> Cutter<'a, 'i, '_> {
         Some(xml)
     }
 
+    /// The node that text starts with: the first sign of a field that opens right before it, or itself.
+    fn start_of(&self, segments: &[&Segment<'a, 'i>], segment: &Segment<'a, 'i>) -> Node<'a, 'i> {
+        let node = segment.node;
+        let end = node.range().start;
+        let before = segments.iter().map(|other| other.node.range().end);
+        let start = before.take_while(|at| *at <= end).last().unwrap_or(0);
+        let signs = self.p.descendants().filter(|n| self.is(*n, &["fldChar"]));
+        let mut open = Vec::new();
+        for sign in signs.filter(|n| (start..end).contains(&n.range().start)) {
+            match sign.attribute((self.w, "fldCharType")) {
+                Some("begin") => open.push(sign),
+                Some("end") => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+        open.first().copied().unwrap_or(node)
+    }
+
     fn divide(
         &self,
         segments: &[Segment<'a, 'i>],
@@ -244,17 +264,21 @@ impl<'a, 'i> Cutter<'a, 'i, '_> {
             if index > 0 {
                 let segment = holds(part.bytes.start)?;
                 let node = segment.node;
-                let edge = self.edge(node, false)?;
+                let inside = part.bytes.start - segment.bytes.start;
+                let start = match inside {
+                    0 => self.start_of(&segments, segment),
+                    _ => node,
+                };
+                let edge = self.edge(start, false)?;
                 slice.bytes.start = edge.at;
                 slice.open = self.opening(&edge, ids)?;
-                let inside = part.bytes.start - segment.bytes.start;
                 if inside > 0 {
                     let text = self.part_of(segment, inside, true)?;
                     slice.texts.push((node.range(), text));
                 }
                 // Marks before a run that was cut stay with its front part.
                 let whole = inside == 0 && parts[index - 1].bytes.end <= part.bytes.start;
-                cuts.push((node.range().start, whole));
+                cuts.push((start.range().start, whole));
             }
             if let Some(next) = parts.get(index + 1) {
                 let last = holds(part.bytes.end.checked_sub(1)?)?;
@@ -274,7 +298,7 @@ impl<'a, 'i> Cutter<'a, 'i, '_> {
                     }
                     self.edge(last.node, true)?
                 } else {
-                    self.edge(holds(next.bytes.start)?.node, false)?
+                    self.edge(self.start_of(&segments, holds(next.bytes.start)?), false)?
                 };
                 slice.bytes.end = edge.at;
                 slice.close = self.closing(&edge)?;

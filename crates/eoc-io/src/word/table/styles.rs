@@ -2,8 +2,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Alignment, CellBorder, CellLayout, Format, ParagraphFlow, RowLayout, Theme, ThemeFont,
-    VerticalAlign,
+    Alignment, CellBorder, CellLayout, ComplexValues, Format, ParagraphFlow, RowLayout, Theme,
+    ThemeFont, VerticalAlign,
 };
 use roxmltree::Node;
 
@@ -12,7 +12,7 @@ use super::look::{self, Extent, Look};
 use super::properties;
 use super::{Conformance, Error, Reader, Result, Shape, Table, xml};
 use crate::word::flow;
-use crate::word::properties::read_format;
+use crate::word::properties::{complex_values, read_style_format};
 use crate::word::sections::{on, one};
 
 pub(in crate::word) struct Styles<'a, 'i> {
@@ -213,6 +213,7 @@ pub(super) struct Text {
     pub align: Option<Alignment>,
     pub flow: ParagraphFlow,
     pub format: Format,
+    pub complex: ComplexValues,
 }
 
 impl Text {
@@ -231,6 +232,7 @@ impl Text {
         flow.inherit(&self.flow);
         self.flow = flow;
         self.format.overlay(&source.format);
+        self.complex = source.complex.or(self.complex);
     }
 }
 
@@ -262,6 +264,7 @@ impl Layer {
         }
         if let Some(pr) = one(node, w, "rPr")? {
             self.text.format.overlay(&run(pr, w, styles.theme())?);
+            self.text.complex = complex_values(pr, w).or(self.text.complex);
         }
         if let Some(pr) = one(node, w, "trPr")? {
             if let Some(n) = one(pr, w, "tblHeader")? {
@@ -276,7 +279,7 @@ impl Layer {
 }
 
 pub(super) fn run(pr: Node<'_, '_>, w: &str, theme: Option<&Theme>) -> Result<Format> {
-    let mut format = read_format(pr, w)?;
+    let mut format = read_style_format(pr, w)?;
     if let Some(color) = one(pr, w, "color")?
         && color.has_attribute((w, "themeColor"))
     {

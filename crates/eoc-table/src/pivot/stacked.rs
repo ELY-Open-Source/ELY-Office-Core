@@ -22,7 +22,7 @@ pub fn unstacked(layout: &PivotLayout) -> Option<PivotLayout> {
     let mut next = beside(layout);
     let field = PivotField {
         form: stack.form,
-        ..PivotField::new(layout.source.column_count)
+        ..PivotField::new(layout.width)
     };
     let axis = match stack.axis {
         PivotAxis::Rows => &mut next.rows,

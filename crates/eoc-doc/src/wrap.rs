@@ -63,6 +63,8 @@ pub struct PlacedPicture {
     pub origin: (i64, i64),
     pub bounds: WrapRect,
     pub wrap: WrapMode,
+    /// Whether it is drawn before the text.
+    pub behind: bool,
     /// Inline metrics in EMU. All three are zero for floating pictures.
     pub advance: i64,
     pub ascent: i64,
@@ -189,6 +191,7 @@ impl PlacedPicture {
             origin: (bounds.left, bounds.top),
             bounds,
             wrap: WrapMode::Square,
+            behind: false,
             side: WrapSide::Both,
             distances,
             allow_overlap,
@@ -311,6 +314,7 @@ pub(crate) fn place_frame(
         ),
         bounds,
         wrap: layout.wrap,
+        behind: layout.is_behind(),
         advance,
         ascent,
         descent,

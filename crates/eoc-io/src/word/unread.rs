@@ -320,7 +320,7 @@ impl<'a, 'i> Recorder<'a, 'i> {
                 footer,
                 pages,
             }),
-            StoryId::Cell(_) => None,
+            StoryId::Cell(_) | StoryId::Box(_) => None,
         };
         Self {
             at,
@@ -438,6 +438,9 @@ impl<'a, 'i> Recorder<'a, 'i> {
         objects: &[Inline<'_, '_>],
     ) -> Result<()> {
         let known = |node: Node<'_, '_>| {
+            if equations::is_math(node) {
+                return equations::is_read(node, objects);
+            }
             objects
                 .binary_search_by_key(&node.range().start, |item| item.node().range().start)
                 .is_ok()

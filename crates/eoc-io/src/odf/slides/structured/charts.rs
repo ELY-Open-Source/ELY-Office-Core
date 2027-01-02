@@ -166,7 +166,9 @@ pub(super) fn create(
 ) -> Result<String> {
     let source = data(model, chart)?;
     let mut plain = table(model, source)?.clone();
-    let mut chart = chart::plain(chart, model.chart_theme(id)?.as_ref());
+    let theme = model.chart_theme(id)?;
+    chart::check(id, None, chart, theme.as_ref(), version)?;
+    let mut chart = chart::plain(chart, theme.as_ref());
     // ODF local series names are label-cell references. Allocate cells only for unbound labels.
     for series in &mut chart.series {
         if series.name_cell.is_none() && !series.name.is_empty() {

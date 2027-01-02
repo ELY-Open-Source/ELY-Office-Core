@@ -1,4 +1,5 @@
 use super::*;
+use crate::sheet::styles::stated_color;
 use crate::xml::{Edits, escape};
 use eoc_model::{DrawnRule, RuleDrawing};
 use std::collections::{BTreeMap, BTreeSet};
@@ -117,10 +118,7 @@ fn properties(
                 Condition::Duplicates { unique: true } => "uniqueValues",
             };
             attrs.insert("type", kind.to_owned());
-            if rule.style != ConditionalStyle::default() {
-                if extension {
-                    return Err(Error::Unrepresentable);
-                }
+            if rule.style != ConditionalStyle::default() && !extension {
                 attrs.insert("dxfId", styles.index(&rule.style)?.to_string());
             }
         }
@@ -175,7 +173,7 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
             out.push_str("/>");
         }
         for stop in stops {
-            out.push_str(&format!("<color {}/>", spark::attributes(stop.color)));
+            out.push_str(&stated_color("color", stop.color));
         }
         out.push_str("</colorScale>");
     } else {
@@ -271,6 +269,14 @@ pub(in crate::sheet::annotations) fn update(
         return Ok(true);
     }
     let ns = node.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    let look = |settings: &RuleSettings| match settings {
+        RuleSettings::Conditional(rule) => Some(rule.style.clone()),
+        _ => None,
+    };
+    // The extension of 2009 holds the look in the rule itself, where it stays as it is.
+    if ns == X14 && look(&source.settings) != look(&new.settings) {
+        return Err(Error::Unrepresentable);
+    }
     let old = properties(&source.settings, styles, ns == X14)?;
     let new_attrs = properties(&new.settings, styles, ns == X14)?;
     let mut additions = String::new();

@@ -512,7 +512,7 @@ pub(in crate::word) fn drop_notes(
     out: &mut Parts,
 ) -> Result<()> {
     let source = book.xml(book.main)?;
-    if before.walk().eq(after.walk()) || !source.contains("noteReference") {
+    if before.walk_text().eq(after.walk_text()) || !source.contains("noteReference") {
         return Ok(());
     }
     let w = book.class.word();

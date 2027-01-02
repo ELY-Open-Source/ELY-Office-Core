@@ -8,6 +8,7 @@ use eoc_render::{
     Point,
     chart::{ChartLayout, Mark, Shape, arc_segments},
 };
+use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -19,6 +20,8 @@ pub(super) struct Paints {
     pub(super) patterns: String,
     /// Scale of the current slide along both axes, then its top left corner in page points.
     pub(super) slide: [f64; 4],
+    /// The pictures of fills that are embedded already, by the place of their bytes.
+    pub(super) pictures: BTreeMap<(usize, usize), Id>,
 }
 
 impl Paints {

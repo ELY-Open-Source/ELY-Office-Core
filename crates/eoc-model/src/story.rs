@@ -24,6 +24,8 @@ pub enum StoryId {
         footer: bool,
         pages: RunningPages,
     },
+    /// The text of this box.
+    Box(ObjectId),
 }
 
 impl StoryId {
@@ -32,6 +34,7 @@ impl StoryId {
         match self {
             Self::Cell(cell) => cell.table,
             Self::Header { section, .. } => section,
+            Self::Box(frame) => frame,
         }
     }
 
@@ -39,7 +42,7 @@ impl StoryId {
     fn emptied(self) -> ModelError {
         match self {
             Self::Cell(cell) => ModelError::CellContent(cell),
-            Self::Header { .. } => ModelError::InvalidLocation,
+            Self::Header { .. } | Self::Box(_) => ModelError::InvalidLocation,
         }
     }
 }
@@ -76,10 +79,22 @@ pub enum Place {
     ChartData(ObjectId),
 }
 
-/// Blocks in reading order. A table comes before the blocks of its cells.
+/// Blocks in reading order. A table or a box comes before the blocks in it.
 pub struct Walk<'a> {
     model: &'a Model,
     pending: Vec<std::slice::Iter<'a, ObjectId>>,
+    /// Whether boxes are visited with what is in them.
+    frames: bool,
+}
+
+impl Walk<'_> {
+    /// Passes over the boxes and what is in them.
+    pub fn without_boxes(self) -> Self {
+        Self {
+            frames: false,
+            ..self
+        }
+    }
 }
 
 impl Iterator for Walk<'_> {
@@ -91,9 +106,20 @@ impl Iterator for Walk<'_> {
                 self.pending.pop();
                 continue;
             };
-            if let Ok(Object::Table(table)) = self.model.object(id) {
-                let stories = table.stories().rev().map(|(_, story)| story.iter());
-                self.pending.extend(stories);
+            match self.model.object(id) {
+                Ok(Object::Table(table)) => {
+                    let stories = table.stories().rev().map(|(_, story)| story.iter());
+                    self.pending.extend(stories);
+                }
+                Ok(object) => {
+                    if let Some(frame) = object.story_box() {
+                        if !self.frames {
+                            continue;
+                        }
+                        self.pending.push(frame.blocks.iter());
+                    }
+                }
+                Err(_) => {}
             }
             return Some(id);
         }
@@ -110,21 +136,27 @@ impl From<TableError> for ModelError {
 }
 
 impl Model {
-    /// Every block of the body and of all table cells, at any depth.
+    /// Every block of the body and of all table cells and boxes, at any depth.
     pub fn walk(&self) -> Walk<'_> {
         self.walk_from(self.order())
     }
 
-    /// These blocks and everything in the cells of their tables.
+    /// These blocks and everything in their tables and boxes.
     pub fn walk_blocks<'a>(&'a self, roots: &'a [ObjectId]) -> Walk<'a> {
         self.walk_from(roots)
     }
 
-    fn walk_from<'a>(&'a self, roots: &'a [ObjectId]) -> Walk<'a> {
+    pub(crate) fn walk_from<'a>(&'a self, roots: &'a [ObjectId]) -> Walk<'a> {
         Walk {
             model: self,
             pending: vec![roots.iter()],
+            frames: true,
         }
+    }
+
+    /// The blocks of the text itself and of its tables, without the boxes that stand beside it.
+    pub fn walk_text(&self) -> Walk<'_> {
+        self.walk().without_boxes()
     }
 
     /// The story outside of the body that holds this block directly.
@@ -139,7 +171,7 @@ impl Model {
     pub fn cell_of(&self, id: ObjectId) -> Option<CellAddress> {
         match self.story_of(id)? {
             StoryId::Cell(cell) => Some(cell),
-            StoryId::Header { .. } => None,
+            StoryId::Header { .. } | StoryId::Box(_) => None,
         }
     }
 
@@ -182,6 +214,10 @@ impl Model {
                 let blocks = self.running.get(&(section, footer, pages));
                 Ok(blocks.map_or(&[], Vec::as_slice))
             }
+            StoryId::Box(id) => {
+                let frame = self.object(id)?.story_box();
+                Ok(&frame.ok_or(ModelError::InvalidLocation)?.blocks)
+            }
         }
     }
 
@@ -215,9 +251,55 @@ impl Model {
         loop {
             match self.story_of(id)? {
                 StoryId::Cell(cell) => id = cell.table,
+                StoryId::Box(frame) => id = frame,
                 story @ StoryId::Header { .. } => return Some(story),
             }
         }
+    }
+
+    /// The innermost box around a block, also when it stands in a table there.
+    pub fn box_of(&self, mut id: ObjectId) -> Option<ObjectId> {
+        loop {
+            match self.story_of(id)? {
+                StoryId::Cell(cell) => id = cell.table,
+                StoryId::Box(frame) => return Some(frame),
+                StoryId::Header { .. } => return None,
+            }
+        }
+    }
+
+    /// Every box, also in headers and footers.
+    pub fn boxes(&self) -> Vec<ObjectId> {
+        let held = |entry: &crate::Entry| entry.object.story_box().is_some();
+        let found = self.objects.iter().filter(|(_, entry)| held(entry));
+        found.map(|(&id, _)| id).collect()
+    }
+
+    /// The blocks that stand directly in a box.
+    pub fn box_blocks(&self, id: ObjectId) -> &[ObjectId] {
+        let object = self.objects.get(&id).map(|entry| entry.object.as_ref());
+        object
+            .and_then(Object::story_box)
+            .map_or(&[], crate::StoryBox::blocks)
+    }
+
+    /// Whether every box and its blocks still are what they were before. Writers ask this as long as they
+    /// cannot write them. A box may move along with the text that it is anchored in.
+    pub fn keeps_boxes(&self, before: &Self) -> bool {
+        let same = |id: &ObjectId| {
+            let (Some(a), Some(b)) = (before.objects.get(id), self.objects.get(id)) else {
+                return false;
+            };
+            a.object == b.object
+                && a.picture_layout == b.picture_layout
+                && a.picture_layer == b.picture_layer
+                && a.drawing_style == b.drawing_style
+        };
+        let kept = |id: ObjectId| before.objects.get(&id) == self.objects.get(&id);
+        let frames = self.boxes();
+        frames == before.boxes()
+            && frames.iter().all(same)
+            && (frames.iter()).all(|&id| self.walk_blocks(self.box_blocks(id)).all(kept))
     }
 
     /// Removes a header or footer with all its blocks.
@@ -269,6 +351,17 @@ impl Model {
                 footer,
                 pages,
             } => Ok(self.running.entry((section, footer, pages)).or_default()),
+            StoryId::Box(id) => {
+                let entry = self.objects.get_mut(&id);
+                let object = &mut entry.ok_or(ModelError::MissingObject(id))?.object;
+                match Arc::make_mut(object) {
+                    Object::Drawing(crate::Drawing {
+                        shape: crate::Shape::StoryBox(frame),
+                        ..
+                    }) => Ok(&mut frame.blocks),
+                    _ => Err(ModelError::InvalidLocation),
+                }
+            }
         }
     }
 
@@ -401,6 +494,7 @@ impl Model {
                 }
                 Ok(self.story(story)?.len())
             }
+            StoryId::Box(_) => Ok(self.story(story)?.len()),
         }
     }
 
@@ -580,6 +674,14 @@ impl Model {
         id: Option<ObjectId>,
         object: &Object,
     ) -> Result<(), ModelError> {
+        let kept = match id {
+            Some(id) => self.object(id)?.story_box(),
+            None => None,
+        };
+        let held = |frame: Option<&crate::StoryBox>| frame.map_or(Vec::new(), |f| f.blocks.clone());
+        if held(kept) != held(object.story_box()) {
+            return Err(ModelError::InvalidLocation);
+        }
         let new = match object {
             Object::Table(table) => Some(table),
             _ => None,
@@ -695,6 +797,7 @@ impl Model {
                 return Err(ModelError::ObjectInUse { target: id, source });
             }
         }
+        self.release_reviewed(&all)?;
         // A picture leaves before the paragraph that holds its anchor.
         all.sort_by_key(|id| self.objects[id].picture_anchor.is_none());
         for id in all {
@@ -957,6 +1060,15 @@ impl Model {
         let mut pending = vec![(id, copy)];
         while let Some((from, to)) = pending.pop() {
             next.copy_chart_data(from, to)?;
+            if let Some(frame) = self.object(from)?.story_box() {
+                for (index, &block) in frame.blocks.iter().enumerate() {
+                    let copy = next.duplicate_entry(block, false)?;
+                    next.attach(StoryId::Box(to), index, copy)?;
+                    made.insert(block, copy);
+                    pending.push((block, copy));
+                }
+                continue;
+            }
             let Object::Table(table) = self.object(from)? else {
                 continue;
             };

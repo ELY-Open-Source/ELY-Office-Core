@@ -123,7 +123,7 @@ pub(crate) fn build(
 ) -> Result<Tagged> {
     let mut positions = BTreeMap::new();
     let mut next = 0;
-    for id in model.walk() {
+    for id in model.walk_text() {
         if model.picture_anchor(id)?.is_none() {
             positions.insert(id, next);
             next += 1;

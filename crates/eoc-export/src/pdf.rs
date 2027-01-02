@@ -7,6 +7,7 @@ mod image;
 mod metadata;
 mod navigation;
 mod pattern;
+mod picture_fill;
 mod shaped;
 pub(crate) mod sheet;
 pub(crate) mod show;

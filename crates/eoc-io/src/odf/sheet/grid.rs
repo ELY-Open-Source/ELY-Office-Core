@@ -215,7 +215,15 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 _ => &[],
             };
             if kept != table.drawings() {
-                return Err(Error::Unrepresentable);
+                let changed = eoc_model::changed_charts(kept, table.drawings());
+                return Err(match changed.first() {
+                    Some(&(drawing, loss)) => Error::Model(eoc_model::ModelError::ChartLoss {
+                        object: id,
+                        drawing: Some(drawing),
+                        loss,
+                    }),
+                    None => Error::Unrepresentable,
+                });
             }
         }
         let new_rules = &table.annotations().rules;

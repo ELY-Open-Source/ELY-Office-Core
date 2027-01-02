@@ -251,6 +251,20 @@ fn same_references(
         })
 }
 
+/// Compares two drawings. The blocks in a box are compared by themselves.
+fn same_drawing(expected: &eoc_model::Drawing, actual: &Object) -> bool {
+    let Object::Drawing(actual) = actual else {
+        return false;
+    };
+    let (eoc_model::Shape::StoryBox(a), eoc_model::Shape::StoryBox(b)) =
+        (&expected.shape, &actual.shape)
+    else {
+        return expected == actual;
+    };
+    let frame = |d: &eoc_model::Drawing| (d.left_emu, d.top_emu, d.width_emu, d.height_emu);
+    frame(expected) == frame(actual) && a.same_form(b)
+}
+
 fn verify_word_objects(out: &Parts, before: &Model, expected: &Model) -> Result<()> {
     let mut actual = Model::default();
     let mut remaining = MAX_EXPANDED_BYTES;
@@ -274,7 +288,10 @@ fn verify_word_objects(out: &Parts, before: &Model, expected: &Model) -> Result<
             mapped.insert(old, new);
         }
         if let Object::Drawing(drawing) = expected.object(old)?
-            && matches!(drawing.shape, eoc_model::Shape::Picture(_))
+            && matches!(
+                drawing.shape,
+                eoc_model::Shape::Picture(_) | eoc_model::Shape::StoryBox(_)
+            )
         {
             let default = eoc_model::PictureLayout::for_drawing(drawing);
             let layout = expected.picture_layout(old)?.unwrap_or(&default);
@@ -301,7 +318,7 @@ fn verify_word_objects(out: &Parts, before: &Model, expected: &Model) -> Result<
                 || actual.picture_layout(new)?.unwrap_or(&default) != layout
                 || actual_anchor != expected_anchor
                 || actual.drawing_style(new)? != expected.drawing_style(old)?
-                || expected.object(old)? != actual.object(new)?
+                || !same_drawing(drawing, actual.object(new)?)
             {
                 eprintln!("stage=word_picture_verify picture={old:?} code=Unrepresentable");
                 return Err(Error::Unrepresentable);

@@ -10,7 +10,7 @@ use roxmltree::Attribute;
 
 use super::super::{
     flow::{self, twips},
-    properties::alignment,
+    properties::{alignment, checked_text},
 };
 use super::*;
 use crate::odf::{slides::scaled_emu, text::FO};
@@ -23,6 +23,10 @@ pub(super) struct Catalog<'a, 'i> {
     modern: bool,
     /// Leaves out settings that are not known instead of the whole table. It cannot be edited then.
     tolerant: bool,
+    /// The table stands on a slide, where the format of the text in the style of a cell counts.
+    pub(super) slides: bool,
+    /// The model itself holds the protection of the table, so its flags lose nothing.
+    pub(super) guarded: bool,
 }
 
 #[derive(Default)]
@@ -43,6 +47,8 @@ impl<'a, 'i> Catalog<'a, 'i> {
             common: Index::new(),
             modern: version(root)?,
             tolerant: false,
+            slides: false,
+            guarded: false,
         };
         for (doc, container, records) in [
             (Some(root), "automatic-styles", &mut result.automatic),
@@ -82,6 +88,11 @@ impl<'a, 'i> Catalog<'a, 'i> {
 
     pub(super) fn tolerant(mut self) -> Self {
         self.tolerant = true;
+        self
+    }
+
+    pub(super) fn on_slides(mut self) -> Self {
+        self.slides = true;
         self
     }
 
@@ -164,6 +175,12 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 }
                 let line = self.known(flow::line(props))?.flatten();
                 result.cell.line = line.or(result.cell.line);
+                continue;
+            }
+            if self.slides && matches!((family, key), ("table-cell" | "text", "text-properties")) {
+                let (format, known) = checked_text(props, true)?;
+                self.known(known.then_some(()).ok_or(Error::Unsupported))?;
+                result.cell.format.overlay(&format);
                 continue;
             }
             let single = seen.replace(key).is_none();

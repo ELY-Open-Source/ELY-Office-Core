@@ -4,9 +4,10 @@ use super::{
 };
 use crate::{DevicePoint, EMU_PER_PT, RenderError, Rotation};
 use eoc_model::memory::{Category, Charge, reserve};
-use eoc_model::{EditTarget, Model, ObjectId, Script, TextFormat};
+use eoc_model::{EditTarget, Emphasis, Model, ObjectId, Script, TextFormat};
 use eoc_text::{
-    Baseline, Caps, Fonts, Ink, LayoutError, LineBox, Paragraph, Shift, StyledRange, TextStyle,
+    Baseline, Caps, Fonts, Ink, LayoutError, LineBox, Marks, Paragraph, Shift, StyledRange,
+    TextStyle,
 };
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PixmapPaint, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
@@ -15,7 +16,7 @@ mod color;
 mod rules;
 mod slide;
 pub use color::{ColorGlyph, color_glyph};
-pub use rules::{LineRules, TextRule, text_rules};
+pub use rules::{AsianText, LineRules, TextRule, text_rules};
 pub(super) use slide::paint as paint_slide;
 pub use slide::{PositionedSlideLine, SlideTextInk, SlideTextLine, layout_slide_text};
 
@@ -52,6 +53,12 @@ pub fn text_style(base: &TextStyle, format: &eoc_model::Format) -> TextStyle {
         (false, true) => Caps::Small,
         (false, false) => Caps::Plain,
     };
+    if let Some(emphasis) = format.emphasis {
+        style.marks = Marks {
+            under: emphasis == Emphasis::UnderDot,
+            beside: !matches!(emphasis, Emphasis::None | Emphasis::UnderDot),
+        };
+    }
     if let Some(rtl) = format.rtl {
         style.rtl = Some(rtl);
     }

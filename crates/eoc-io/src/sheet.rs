@@ -705,7 +705,9 @@ pub(crate) fn read_range(
     let mut formats = constraints::formats(root_style)?;
     formats.set_colors(styles::Colors::read(book, root_style)?)?;
     if start == 0 {
-        model.set_slicer_looks(slicers::looks(root_style, &formats.looks.colors())?);
+        let looks = slicers::looks(root_style, &formats.looks.colors())?;
+        model.set_slicer_looks(looks.slicers);
+        model.set_timeline_looks(looks.timelines);
     }
     model.set_character_widths(true);
     model.set_plain_bold(formats.plain().bold);
@@ -968,10 +970,12 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     }) {
         return Ok(());
     }
-    let (_, paths) = worksheets(&Opc::open(out)?)?;
+    let current = Opc::open(out)?;
+    let (_, paths) = worksheets(&current)?;
     if paths.len() != after.order().len() {
         return Err(Error::Unrepresentable);
     }
+    let queried = structured::queried(book, &paths)? || structured::queried(&current, &paths)?;
     let mut changed = Vec::new();
     for (&id, path) in after.order().iter().zip(&paths) {
         let old = match before.object(id) {
@@ -1019,6 +1023,14 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             {
                 return Err(Error::Unrepresentable);
             }
+        }
+    }
+    if queried {
+        let places = after.order().iter().zip(&paths);
+        let places = places.filter_map(|(&id, path)| Some((after.tab_index(id)?, path.as_str())));
+        let places: Vec<_> = places.collect();
+        if let Some(workbook) = structured::names(book, &Opc::open(out)?, &places)? {
+            out.set(book.main, workbook)?;
         }
     }
     Ok(())

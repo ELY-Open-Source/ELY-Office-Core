@@ -533,6 +533,58 @@ fn runs_and_signs_of_an_equation_keep_the_font_sizes_that_they_state() -> Result
     Ok(())
 }
 
+/// Word keeps equations with a line break between them, or without anything, in one display paragraph.
+#[test]
+fn a_display_paragraph_with_several_equations_gives_all_and_goes_with_the_last() -> Result<()> {
+    for settings in ["", r#"<q:oMathParaPr><q:jc q:val="left"/></q:oMathParaPr>"#] {
+        let second = FRACTION.replace("<q:t>2<", "<q:t>3<");
+        let body = format!(
+            r#"<w:p w:rsidR="002640FD"><q:oMathPara>{settings}{FRACTION}{second}</q:oMathPara></w:p>"#
+        );
+        let bytes = fixture(Transitional, &body, false)?;
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let document = session.document(id)?;
+        let before = document.snapshot()?;
+        let model = before.model();
+        assert!(model.unread().is_empty());
+        let named = |d: &&eoc::model::Diagnostic| d.kind == DiagnosticKind::UnsupportedObject;
+        assert_eq!(model.diagnostics().filter(named).count(), 0);
+        let &[owner, first, last] = model.order() else {
+            panic!("{:?}", model.order());
+        };
+        let side = if settings.is_empty() {
+            Alignment::Center
+        } else {
+            Alignment::Start
+        };
+        for (id, below) in [(first, "2"), (last, "3")] {
+            assert_eq!(model.equation_alignment(id)?, side);
+            assert_eq!(model.picture_anchor(id)?, Some((owner, 0)));
+            assert_eq!(model.object(id)?, &Object::Equation(fraction(atom(below))));
+        }
+        let same = session.encode(&before, SaveTarget::NewFile)?;
+        assert_eq!(main_xml(&same)?, main_xml(&bytes)?);
+
+        let changed = document.edit(before.version(), |tx| {
+            tx.replace_equation_part(last, &[1], atom("4"))
+        })?;
+        let saved = session.encode(&changed, SaveTarget::NewFile)?;
+        reopen(&saved, Transitional, &changed)?;
+        let one = document.edit(changed.version(), |tx| tx.remove(first).map(drop))?;
+        let saved = session.encode(&one, SaveTarget::NewFile)?;
+        let xml = main_xml(&saved)?;
+        assert_eq!(xml.matches("<q:oMathPara>").count(), 1);
+        assert_eq!(xml.matches("<q:oMath>").count(), 1);
+        reopen(&saved, Transitional, &one)?;
+        let none = document.edit(one.version(), |tx| tx.remove(last).map(drop))?;
+        let saved = session.encode(&none, SaveTarget::NewFile)?;
+        assert!(!main_xml(&saved)?.contains("oMath"));
+        reopen(&saved, Transitional, &none)?;
+    }
+    Ok(())
+}
+
 /// Word gives its paragraphs attributes, so an equation never was a block of its own there.
 #[test]
 fn an_equation_keeps_its_place_in_the_text_when_the_text_and_the_document_change() -> Result<()> {

@@ -169,6 +169,7 @@ pub(super) fn model_error(error: ModelError) -> Error {
         | ModelError::StaleExternal { .. } => Error::StaleRevision,
         ModelError::Cancelled => Error::Cancelled,
         ModelError::ReadOnly | ModelError::Restricted { .. } => Error::ReadOnly,
+        ModelError::ChartLoss { .. } => Error::Unsupported,
         ModelError::UnconfirmedCell(_) => Error::CalculationFailed,
         ModelError::WrongDocument
         | ModelError::MissingObject(_)
@@ -191,6 +192,7 @@ pub(super) fn model_refusal(error: ModelError, model: Option<&Model>) -> Refusal
     let place = model.and_then(|model| match error {
         ModelError::MissingObject(id)
         | ModelError::SheetInUse(id)
+        | ModelError::ChartLoss { object: id, .. }
         | ModelError::ObjectInUse { source: id, .. }
         | ModelError::SlideInUse { source: id, .. }
         | ModelError::Restricted {

@@ -936,3 +936,54 @@ fn playback_a_format_cannot_store_is_listed_and_hidden_content_is_reported() {
     let mut outside = outside.filter(|f| f["cause"] == "OutsideSlide" && f["hidden"] == "Whole");
     assert_eq!(outside.next().unwrap()["slide"], 2);
 }
+
+/// A new document states Aptos, as one of Word does. Where it is missing, one line says so for the whole document.
+#[test]
+fn a_missing_default_font_is_named_once_and_has_no_place() {
+    use eoc::model::Object;
+    use eoc::{Conformance, FileFormat, SaveTarget, Session};
+
+    let folder = Folder::new("default-font");
+    let mut session = Session::default();
+    let id = session
+        .create(FileFormat::Docx(Conformance::Transitional))
+        .unwrap();
+    let doc = session.document(id).unwrap();
+    let before = doc.snapshot().unwrap();
+    let changed = doc
+        .edit(before.version(), |tx| {
+            for _ in 0..5 {
+                tx.insert(Object::Paragraph("One \u{4e2d}\u{6587} two".into()))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let source = folder.0.join("new.docx");
+    std::fs::write(
+        &source,
+        session.encode(&changed, SaveTarget::NewFile).unwrap(),
+    )
+    .unwrap();
+    let (source, out) = (source.to_str().unwrap(), folder.0.to_str().unwrap());
+    let mut args = vec!["render", source, "--out-dir", out, "--as", "pdf"];
+    let fonts = fonts();
+    args.extend(fonts.iter().map(String::as_str));
+    let run = eoc(&args, None);
+    assert_eq!(run.exit, 0, "{}", run.body);
+    let issues = run.body["result"]["layout"]["font_issues"]
+        .as_array()
+        .unwrap();
+    let mut named: Vec<_> = issues
+        .iter()
+        .map(|issue| {
+            assert!(issue["location"].is_null(), "{issue}");
+            (
+                issue["kind"].as_str().unwrap(),
+                issue["requested"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    named.sort_unstable();
+    let kind = "MissingDefaultFont";
+    assert_eq!(named, [(kind, "Aptos"), (kind, "等线")]);
+}

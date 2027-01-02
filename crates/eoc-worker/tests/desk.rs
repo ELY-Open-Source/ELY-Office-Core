@@ -5,6 +5,8 @@ mod calculate;
 #[path = "desk/clipboard.rs"]
 mod clipboard;
 mod common;
+#[path = "desk/protect.rs"]
+mod protect;
 #[path = "desk/repaint.rs"]
 mod repaint;
 #[path = "desk/review.rs"]

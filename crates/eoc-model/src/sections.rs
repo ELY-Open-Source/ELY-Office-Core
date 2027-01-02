@@ -48,6 +48,52 @@ impl Model {
         Ok(changed)
     }
 
+    /// Mirrored margins and headers of even pages are switches of the whole document in Word 16.0.20625: a change
+    /// in one section holds for all, and a new section has them as the document does. Returns what the others get.
+    pub(crate) fn shared_switches(
+        &self,
+        id: ObjectId,
+        new: Option<&mut Section>,
+    ) -> Result<Option<[bool; 2]>, ModelError> {
+        let Some(new) = new.filter(|_| self.has_word_settings()) else {
+            return Ok(None);
+        };
+        let of = |section: &Section| [section.page.mirror, section.different_even];
+        let old = self.paragraph_properties(id)?.section.as_deref().map(of);
+        if old.is_none() {
+            let others = self.order().iter().filter(|&&other| other != id);
+            if let Some([mirror, even]) = others
+                .filter_map(|&other| self.section(other))
+                .map(of)
+                .next()
+            {
+                new.page.mirror |= mirror;
+                new.different_even |= even;
+            }
+        }
+        let now = of(new);
+        Ok((old != Some(now)).then_some(now))
+    }
+
+    pub(crate) fn share_switches(
+        &mut self,
+        changed: ObjectId,
+        [mirror, even]: [bool; 2],
+    ) -> Result<(), ModelError> {
+        for id in self.order().to_vec() {
+            if id != changed
+                && let Some(section) = self.section(id)
+                && (section.page.mirror, section.different_even) != (mirror, even)
+            {
+                let mut section = section.clone();
+                section.page.mirror = mirror;
+                section.different_even = even;
+                self.set_section(id, Some(section))?;
+            }
+        }
+        Ok(())
+    }
+
     /// The settings of the page that hold for the text at this position of the body.
     pub fn section_at(&self, index: usize) -> Option<&Section> {
         (0..=index)

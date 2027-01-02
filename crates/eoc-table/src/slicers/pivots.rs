@@ -69,7 +69,14 @@ impl Own {
         if self.name.is_some() {
             return Err(ModelError::InvalidLocation);
         }
-        layout.filters.push(PivotField::new(self.field));
+        // Excel takes the headings from the form of all fields, also of those on no axis.
+        layout.filters.push(PivotField {
+            form: layout
+                .rows
+                .first()
+                .map_or_else(Default::default, |row| row.form),
+            ..PivotField::new(self.field)
+        });
         Ok(())
     }
 
@@ -312,7 +319,7 @@ pub(super) fn items(
             Some(caption) => caption,
             None => text(&value, &format, system)?,
         };
-        let key = text.to_uppercase();
+        let key = eoc_model::folded(&text);
         if let Some(&index) = known.get(&key) {
             let item = &mut items[index];
             item.chosen |= chosen;

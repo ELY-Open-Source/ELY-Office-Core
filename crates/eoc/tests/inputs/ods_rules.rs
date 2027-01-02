@@ -1,8 +1,8 @@
 use super::*;
 use eoc::model::{
     CalculatedValue, CellAddress, CellRange, CellValue, Condition, ConditionalRule,
-    ConditionalStyle, Format, RuleOperator, RulePrompt, RuleSettings, SheetRule, ValidationKind,
-    ValidationRule, ValidationSeverity,
+    ConditionalStyle, Format, RuleLook, RuleOperator, RulePrompt, RuleSettings, SheetRule,
+    ValidationKind, ValidationRule, ValidationSeverity,
 };
 use eoc::table::{edit, eval::Context, rules, workbook};
 
@@ -55,13 +55,14 @@ fn list() -> ValidationRule {
 
 fn style(fill: [u8; 3]) -> ConditionalStyle {
     ConditionalStyle {
-        fill_rgb: Some(fill),
+        fill: Some(fill.into()),
         font: Format {
             color_rgb: Some([0xaa, 0xbb, 0xcc]),
             bold: Some(true),
             italic: Some(true),
             ..Format::default()
         },
+        ..ConditionalStyle::default()
     }
 }
 
@@ -157,7 +158,7 @@ fn verify(snapshot: &Snapshot, changed: bool) -> Result<()> {
         };
         assert_eq!(
             rules::style(snapshot, at(sheet, row, 4), &CONTEXT).unwrap(),
-            expected
+            expected.shown(snapshot.model())
         );
     }
     for (row, column) in [(0, 1), (4, 2), (3, 0)] {
@@ -231,7 +232,7 @@ fn clear(session: &Session, snapshot: &Snapshot) -> Result<Vec<u8>> {
         );
         assert_eq!(
             rules::style(&state, cell, &CONTEXT).unwrap(),
-            ConditionalStyle::default()
+            RuleLook::default()
         );
     }
     let raw = part(&bytes, FILE)?;
@@ -406,7 +407,10 @@ fn interleaved_validation_and_value_condition_survive_splitting_a_repeated_recta
                 } else {
                     style([1, 2, 3])
                 };
-                assert_eq!(rules::style(&state, cell, &CONTEXT).unwrap(), expected);
+                assert_eq!(
+                    rules::style(&state, cell, &CONTEXT).unwrap(),
+                    expected.shown(state.model())
+                );
             }
         }
         let clean = clear(&session, &state)?;
@@ -591,7 +595,7 @@ fn standard_ods_conversion_rejects_a_live_xlsx_color_scale_even_after_confirmati
         let before = source.document(file)?.snapshot()?;
         let middle = at(before.model().order()[0], 2, 1);
         assert_eq!(
-            rules::style(&before, middle, &CONTEXT).unwrap().fill_rgb,
+            rules::style(&before, middle, &CONTEXT).unwrap().fill_rgb(),
             Some([50, 0, 0])
         );
         for version in [OdfVersion::V1_2, OdfVersion::V1_3, OdfVersion::V1_4] {
@@ -702,7 +706,7 @@ fn scale_colors(snapshot: &Snapshot, changed: bool) -> Result<()> {
     for (column, rgb) in (1..=4).zip(expected) {
         let cell = at(sheet, 2, column);
         assert_eq!(
-            rules::style(snapshot, cell, &CONTEXT).unwrap().fill_rgb,
+            rules::style(snapshot, cell, &CONTEXT).unwrap().fill_rgb(),
             Some(rgb)
         );
         let rule = workbook::table(snapshot.model(), sheet)?
@@ -857,7 +861,7 @@ fn editing_one_scale_preserves_an_opaque_condition_and_untouched_thresholds_verb
     assert_eq!(
         rules::style(&next, at(target, 2, 1), &CONTEXT)
             .unwrap()
-            .fill_rgb,
+            .fill_rgb(),
         Some([0, 0, 20])
     );
     assert_eq!(
@@ -920,7 +924,7 @@ fn only_the_styles_part_may_supply_the_14_extended_marker_for_new_scales() -> Re
         let saved = session.document(copy)?.snapshot()?;
         let cell = at(saved.model().order()[0], 2, 1);
         assert_eq!(
-            rules::style(&saved, cell, &CONTEXT).unwrap().fill_rgb,
+            rules::style(&saved, cell, &CONTEXT).unwrap().fill_rgb(),
             Some([50, 0, 0])
         );
     }
@@ -1006,7 +1010,7 @@ fn earlier_extensions_are_readable_but_standard_profiles_cannot_create_or_rewrit
     assert_eq!(
         rules::style(&initial, at(sheet, 2, 1), &CONTEXT)
             .unwrap()
-            .fill_rgb,
+            .fill_rgb(),
         Some([50, 0, 0])
     );
     assert_eq!(session.encode(&initial, SaveTarget::NewFile)?, legacy);
@@ -1067,7 +1071,9 @@ fn quoted_sheet_scale_spans_the_last_column_without_materializing_empty_rows() -
     );
     let bottom = at(key, WORKSHEET_ROWS - 1, column);
     assert_eq!(
-        rules::style(&snapshot, bottom, &CONTEXT).unwrap().fill_rgb,
+        rules::style(&snapshot, bottom, &CONTEXT)
+            .unwrap()
+            .fill_rgb(),
         Some([50, 0, 0])
     );
     Ok(())

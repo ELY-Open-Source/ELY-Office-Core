@@ -392,12 +392,12 @@ impl Body {
     }
 
     pub(super) fn new(model: &eoc_model::Model, owner: Option<ObjectId>) -> Result<Self> {
-        Self::collect(model, owner, model.walk())
+        Self::collect(model, owner, model.walk_text())
     }
 
     /// The same for the blocks of one header or footer.
     pub(super) fn of_story(model: &eoc_model::Model, blocks: &[ObjectId]) -> Result<Self> {
-        Self::collect(model, None, model.walk_blocks(blocks))
+        Self::collect(model, None, model.walk_blocks(blocks).without_boxes())
     }
 
     fn collect(

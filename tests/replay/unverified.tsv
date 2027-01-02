@@ -68,25 +68,19 @@ host.policy.font_pick	host	The font choice is a setting of the host. sdk.font_pi
 host.script.atomic	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
 host.script.formula	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
 host.script.authorization	desktop	The case starts with a click and an approval in the host. op.macro.apply and sdk.table_script replay the kernel side.
-op.format.underline	kernel	The model has no such character property.
-op.format.strikeout	kernel	The model has no such character property.
 op.format.size	kernel	The kernel accepts every hundredth of a point, the case refuses 18.01.
 op.text.image	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 op.text.formula	argument	The case sends StarMath text. The kernel takes a formula tree, OMML or MathML and has no StarMath reader.
 op.format.paint	host	The format brush is armed and released by the host. The kernel only has the finished copy, paint_format.
 op.format.brush_down	host	The format brush is armed and released by the host. The kernel only has the finished copy, paint_format.
 op.edit.enter_typed	host	The cell editor with its Enter and Escape keys belongs to the host.
-op.format.case_upper	kernel	The kernel has no call that changes the case of a selection.
-op.format.case_lower	kernel	The kernel has no call that changes the case of a selection.
-op.format.case_title	kernel	The kernel has no call that changes the case of a selection.
-op.format.case_sentence	kernel	The kernel has no call that changes the case of a selection.
 op.format.color	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
 op.format.highlight	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
-op.paragraph.shading	kernel	A paragraph has no background colour in the model.
+op.paragraph.shading	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 op.paragraph.first_line	kernel	The model has no first-line indent in hundredths of a character.
 op.paragraph.indent_set	kernel	The kernel accepts an indent or tab stop beyond 31680 twips, the case refuses it.
 op.paragraph.spacing	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
-op.paragraph.border	kernel	The model has no paragraph borders.
+op.paragraph.border	kernel	The kernel accepts a line of 2.01 mm, the case refuses it.
 op.paragraph.keep_next	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 op.paragraph.split	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 op.view.formatting_marks	host	Formatting marks are drawn and switched by the host.
@@ -132,7 +126,6 @@ op.note.footnote	kernel	A view cannot place its caret in a header, footer or not
 op.note.endnote	kernel	A view cannot place its caret in a header, footer or note.
 op.link.jump	desktop	The case also demands that no dialog opens.
 op.link.insert	desktop	The case also demands that no address is opened.
-op.link.remove	kernel	The model has no hyperlink on a worksheet cell.
 op.reference.insert	kernel	The kernel updates existing reference and contents fields but has no call that inserts one with its display text.
 op.index.insert	kernel	The kernel updates existing reference and contents fields but has no call that inserts one with its display text.
 op.index.update	kernel	The caret of the case stands inside the contents, which a view cannot address as a field.
@@ -154,17 +147,10 @@ op.spell.online	host	Checking while typing is switched by the host.
 op.view.theme	host	Colour schemes and the page tint are drawn by the host.
 op.view.tint	host	Colour schemes and the page tint are drawn by the host.
 op.doc.compare	desktop	The case also demands that no dialog opens.
-delta.format.double_underline	kernel	The model has no such character property.
 delta.format.overline	kernel	The model has no such character property.
 delta.format.shadow	kernel	The model has no such character property.
 delta.format.outline	kernel	The model has no such character property.
 delta.format.spacing	kernel	The kernel stores letter spacing in twips without the limit of 10 mm that the case demands.
-delta.format.small_caps	kernel	The model has no such character property.
-delta.format.case_upper	kernel	The kernel has no call that changes the case of a selection.
-delta.format.case_lower	kernel	The kernel has no call that changes the case of a selection.
-delta.format.case_title	kernel	The kernel has no call that changes the case of a selection.
-delta.format.case_sentence	kernel	The kernel has no call that changes the case of a selection.
-delta.format.case_toggle	kernel	The kernel has no call that changes the case of a selection.
 delta.page.margins	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 delta.field.date	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
 delta.field.date_var	kernel	Date and time fields in the text are only stored. The kernel neither fixes nor updates their value.
@@ -190,33 +176,19 @@ op.rows.fit	kernel	The kernel only fits column widths as part of a script result
 op.columns.width_selected	kernel	The kernel accepts sizes above 65535, the case refuses them.
 op.columns.optimal	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
 op.columns.fit	kernel	The kernel only fits column widths as part of a script result, not on demand and not for rows.
-op.fill.auto	kernel	fill repeats the source cells, the case continues the series 1, 2 to 5.
 op.fill.cross	kernel	The kernel fills a given range but does not find how far the neighbouring data reaches.
 op.sheet.select_all	kernel	A cell range is selected without a revision, so an outdated request cannot be refused.
 op.trace.error	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
 op.trace.precedents	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
 op.trace.dependents	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
 op.trace.clear	host	Trace arrows are drawn by the host. The kernel answers dependencies and has no arrows to keep or clear.
-op.number.inc_decimals	kernel	The kernel stores a format code but has no call that adds or removes a decimal place.
-op.number.dec_decimals	kernel	The kernel stores a format code but has no call that adds or removes a decimal place.
-op.align.left	kernel	A worksheet cell has no stored alignment.
-op.align.center	kernel	A worksheet cell has no stored alignment.
-op.align.right	kernel	A worksheet cell has no stored alignment.
-op.align.justify	kernel	A worksheet cell has no stored alignment.
-op.align.top	kernel	A worksheet cell has no stored alignment.
-op.align.middle	kernel	A worksheet cell has no stored alignment.
-op.align.bottom	kernel	A worksheet cell has no stored alignment.
-op.cells.borders_all	kernel	A worksheet cell has no borders in the model.
-op.cells.borders_outer	kernel	A worksheet cell has no borders in the model.
-op.cells.borders_none	kernel	A worksheet cell has no borders in the model.
-op.cells.border	kernel	A worksheet cell has no borders in the model.
-op.cells.fill	kernel	A worksheet cell has no stored fill, only conditional formats give one.
+op.cells.border	kernel	The kernel accepts a line of 2.01 mm, the case refuses it.
+op.cells.fill	argument	The refused colour is larger than three bytes and cannot be passed to the kernel.
 op.cells.text_color	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. A colour is three bytes in the kernel.
 op.table.style	kernel	The kernel creates a table and its totals separately and does not move the row below to make room.
-op.select.data	kernel	The kernel fills a given range but does not find how far the neighbouring data reaches.
+op.select.data	kernel	The kernel finds the block of data around a cell but does not guess whether it has a header row.
 op.rules.conditional	kernel	A conditional format holds its own look, so an unknown style name cannot be refused.
-op.sparkline	kernel	A sparkline has no type in the model.
-op.sheet.protect	kernel	Worksheet protection has no password and no list of allowed actions.
+op.sheet.protect	kernel	Worksheet protection has no password.
 op.slide.image	kernel	The kernel has no call that centres a new picture on the slide.
 op.slide.layout	argument	The refused argument cannot be passed to the typed call, only the host command table can reject it. It is a wrong type or an unknown code.
 op.slide.size	kernel	The kernel only refuses an empty slide size, the case also refuses 9.99 mm and 3000.01 mm.

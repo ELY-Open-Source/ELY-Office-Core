@@ -15,7 +15,7 @@ use roxmltree::Node;
 use super::cache::{COLUMN_REPEAT, ROW_REPEAT, cells};
 use super::look::styles;
 use super::plain::plain;
-use super::{CHART, Plot, read, required, single, write as encode};
+use super::{CHART, Plot, check, lost, read, required, rules, single, write as encode};
 use crate::chart::{Notes, parse_reference, reference};
 use crate::odf::{OFFICE, TABLE, TEXT, XLINK, paragraph, read_text, set_text, sheet};
 use crate::sheet::{COLUMNS, ROWS, region};
@@ -312,6 +312,7 @@ pub(crate) fn open(xml: &str, part: Option<&str>, notes: &Notes) -> Result<(Docu
     };
     let chart = source.bind(sheet, table, notes)?;
     let id = model.insert(Object::Chart(chart))?;
+    model.limit_charts(rules(source.version));
     if let Some(part) = part {
         let part: Arc<str> = part.into();
         for bytes in notes.visible() {
@@ -624,8 +625,8 @@ impl Source<'_, '_> {
         names: &encode::Names<'_>,
         edits: &mut Edits,
     ) -> Result<()> {
-        let before = Plot::from_chart(old, self.version, Error::Unsupported)?;
-        let after = Plot::from_chart(chart, self.version, Error::Unrepresentable)?;
+        let before = Plot::from_chart(old, self.version).map_err(|_| Error::Unsupported)?;
+        let after = Plot::from_chart(chart, self.version).map_err(|loss| lost(sheet, loss))?;
         if before.horizontal != after.horizontal {
             return Err(Error::Unrepresentable);
         }
@@ -810,6 +811,7 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     let source = Source::new(tree.root_element())?;
     let old_table = read_table(source.table)?;
     let old = source.bind(sheet, &old_table, &Notes::default())?;
+    check(id, Some(&old), chart, None, source.version)?;
     let mut expected = if *chart == old {
         chart.clone()
     } else {
@@ -818,14 +820,14 @@ pub(crate) fn write(original: &str, snapshot: &Snapshot, id: ObjectId) -> Result
     let mut edits = Edits::default();
     let mut fresh = BTreeMap::new();
     if expected != old && expected.series.len() == old.series.len() {
-        let before = Plot::from_chart(&old, source.version, Error::Unsupported)?;
-        let after = Plot::from_chart(&expected, source.version, Error::Unrepresentable)?;
+        let before = Plot::from_chart(&old, source.version).map_err(|_| Error::Unsupported)?;
+        let after = Plot::from_chart(&expected, source.version).map_err(|loss| lost(id, loss))?;
         let sheets = [(sheet, source.name)];
         fresh = source.restyle(
             &expected,
             before.horizontal,
-            &styles(&old, &before, source.version, &sheets)?,
-            &styles(&expected, &after, source.version, &sheets)?,
+            &styles(&old, &before, source.version, &sheets).map_err(|stop| stop.on(id))?,
+            &styles(&expected, &after, source.version, &sheets).map_err(|stop| stop.on(id))?,
             &mut edits,
         )?;
         source.patch_parts(&old, &expected, before.horizontal, &fresh, &mut edits)?;

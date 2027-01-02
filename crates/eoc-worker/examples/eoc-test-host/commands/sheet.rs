@@ -1,3 +1,4 @@
+mod cells;
 mod read;
 
 use std::ops::Range;
@@ -732,6 +733,37 @@ impl Sheet {
                 let size = emu(&args[0])?;
                 self.configure(expected, |grid| grid.columns.set_size(tracks, Some(size)))
             }
+            "op.align.left"
+            | "op.align.center"
+            | "op.align.right"
+            | "op.align.justify"
+            | "op.align.top"
+            | "op.align.middle"
+            | "op.align.bottom"
+            | "op.cells.borders_all"
+            | "op.cells.borders_outer"
+            | "op.cells.borders_none" => self.paint(name, expected),
+            "op.link.remove" => self.unlink(expected),
+            "op.sparkline" => self.spark(args, expected),
+            "op.number.inc_decimals" | "op.number.dec_decimals" => {
+                let source = self.doc.checked_snapshot(expected)?;
+                let more = name.contains("inc");
+                let (range, at) = (self.selected()?, self.first()?);
+                edit::change_decimals(&self.doc, &source, range, at, more, None)?;
+                Ok(())
+            }
+            "op.fill.auto" => {
+                let (source, last) = (self.selected()?, self.cell(text(&args[0])?)?);
+                let whole = CellRange {
+                    row_count: last.row + 1 - source.first_row,
+                    column_count: last.column + 1 - source.first_column,
+                    ..source
+                };
+                self.change(expected, |tx, _| {
+                    Ok(organize::extend(tx, source, whole, LIMIT)?)
+                })?;
+                self.select(&range_name(spans(whole).0, spans(whole).1))
+            }
             "op.cells.wrap" => self.configure(expected, |grid| grid.set_wrap(rows, columns, true)),
             "op.cells.lock" => {
                 let locked = args[0].as_bool().ok_or_else(|| broken("lock"))?;
@@ -1083,6 +1115,9 @@ fn furnish(model: &mut Model, id: ObjectId, before: &Value, selection: Option<Ce
         ),
         (None, code) => code,
     };
+    let places = before["decimals"].as_u64();
+    let places = places.map(|places| format!("0.{}", "0".repeat(places as usize)));
+    let code = code.or(places.as_deref());
     let numbers = |key: &str| -> Step<Vec<u32>> {
         match before[key].as_array() {
             Some(list) => list.iter().map(|n| Ok(int::<u32>(n)? - 1)).collect(),
@@ -1305,6 +1340,7 @@ impl Stage for Sheet {
             )?;
         }
         furnish(&mut model, active, before, selection)?;
+        cells::extras(&mut model, active, before, selection)?;
         for (key, value) in before["names"].as_object().into_iter().flatten() {
             let (sheet, name) = key.split_once(':').ok_or_else(|| broken(key))?;
             let sheet = model.sheet_by_name(sheet).ok_or_else(|| missing(key))?;
@@ -1360,6 +1396,7 @@ impl Stage for Sheet {
         if !read_only {
             stage.prepare(before)?;
         }
+        stage.dress(before, selection)?;
         // Protection comes last, because it would refuse the setup.
         let area = before["protected_range"].as_str();
         if before["protection"]["enabled"] == true || area.is_some() {

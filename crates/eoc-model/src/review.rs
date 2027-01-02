@@ -444,16 +444,23 @@ impl Model {
             return Ok(());
         }
         let mut entries = Entries::default();
-        for id in self.walk() {
-            let entry = self.entry(id)?;
-            match (entry.object.as_ref(), entry.revisions.as_deref()) {
-                (Object::Paragraph(_), Some(revisions)) => {
-                    entries.paragraph(revisions)?;
-                    count -= 1;
+        let frames = self.boxes();
+        let boxes = frames
+            .iter()
+            .map(|&id| self.walk_blocks(self.box_blocks(id)));
+        for story in std::iter::once(self.walk_text()).chain(boxes) {
+            entries.above = [None; 4];
+            for id in story {
+                let entry = self.entry(id)?;
+                match (entry.object.as_ref(), entry.revisions.as_deref()) {
+                    (Object::Paragraph(_), Some(revisions)) => {
+                        entries.paragraph(revisions)?;
+                        count -= 1;
+                    }
+                    // A picture stands in the text that it is anchored in.
+                    _ if entry.picture_anchor.is_some() => {}
+                    _ => entries.above = [None; 4],
                 }
-                // A picture stands in the text that it is anchored in.
-                _ if entry.picture_anchor.is_some() => {}
-                _ => entries.above = [None; 4],
             }
         }
         if count > 0 {

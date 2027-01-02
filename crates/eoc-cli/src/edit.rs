@@ -240,6 +240,11 @@ impl Editor<'_> {
             Operation::RemoveObject { object, path } => {
                 tx.remove(self.object(*object, path)?)?;
             }
+            Operation::ProtectPart {
+                object,
+                path,
+                protect,
+            } => tx.protect_part(self.object(*object, path)?, *protect)?,
             Operation::SetCell {
                 sheet,
                 cell: name,
@@ -659,6 +664,36 @@ mod tests {
         assert_eq!(next.model().order(), base.model().order());
         let back = document.undo(next.version()).unwrap();
         assert_eq!(back.content_id(), base.content_id());
+    }
+
+    #[test]
+    fn a_protected_part_opens_for_the_actions_after_it() {
+        use eoc::model::{GuardKind, GuardedPart, Location};
+        let mut model = Model::default();
+        let ids = ["free", "closed"].map(|text| {
+            let paragraph = Object::Paragraph(text.into());
+            model.insert(paragraph).unwrap()
+        });
+        let part = GuardedPart {
+            kind: GuardKind::Section,
+            protected: true,
+            keyed: false,
+            members: vec![ids[1]],
+        };
+        model.record_guard(0, part).unwrap();
+        model.report_guarded(Location::Object(ids[1])).unwrap();
+        let document = Document::new(model).unwrap();
+        let protect = |object: usize, protect: bool| json!({ "id": 1, "op": "protect_part", "object": object, "protect": protect });
+        let write = json!({ "id": 2, "op": "replace_text", "to": "open",
+            "target": { "object": 1 } });
+        let refused = run(&document, vec![write.clone()]).err().unwrap();
+        assert_eq!(refused.code, Code::ReadOnly);
+        assert_eq!(refused.fields["restriction"], "ProtectedRegion");
+        let refused = run(&document, vec![protect(0, true)]).err().unwrap();
+        assert_eq!(refused.code, Code::InvalidArgument);
+        let next = run(&document, vec![protect(1, false), write]).unwrap();
+        let text = EditTarget::Object(ids[1]).text(next.model()).unwrap();
+        assert_eq!(text, "open");
     }
 
     #[test]

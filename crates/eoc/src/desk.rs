@@ -565,6 +565,7 @@ fn listed(changes: &ChangeSet) -> usize {
         styles,
         theme: _,
         workbook: _,
+        protection: _,
         slides,
         comments,
         external,

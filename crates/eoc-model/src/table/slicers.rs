@@ -119,8 +119,21 @@ pub struct SlicerFace {
     /// Around the part, or below the header. The width is in EMUs.
     pub line: Option<([u8; 3], u32)>,
     pub text: Option<[u8; 3]>,
-    pub bold: bool,
-    pub italic: bool,
+    /// None when the part leaves it to the whole object.
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+}
+
+impl SlicerFace {
+    /// The same part with the font of the whole object where it has none of its own.
+    pub fn within(&self, whole: &Self) -> Self {
+        Self {
+            text: self.text.or(whole.text),
+            bold: self.bold.or(whole.bold),
+            italic: self.italic.or(whole.italic),
+            ..*self
+        }
+    }
 }
 
 /// A slicer style.
@@ -130,9 +143,38 @@ pub struct SlicerLook {
     pub header: SlicerFace,
     /// Chosen items with data and without, then other items with data and without.
     pub items: [SlicerFace; 4],
+    /// The same items under the pointer.
+    pub hovered: [SlicerFace; 4],
+}
+
+/// A timeline style.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TimelineLook {
+    pub whole: SlicerFace,
+    pub header: SlicerFace,
+    /// The text of the chosen time.
+    pub selection: SlicerFace,
+    /// The name of the level, such as months.
+    pub level: SlicerFace,
+    /// The years above the periods.
+    pub headings: SlicerFace,
+    pub periods: SlicerFace,
+    pub chosen: SlicerFace,
+    pub other: SlicerFace,
+    /// Behind and between the chosen periods.
+    pub between: SlicerFace,
 }
 
 impl Model {
+    /// A timeline style of the workbook itself.
+    pub fn timeline_look(&self, name: &str) -> Option<&TimelineLook> {
+        self.timeline_looks.as_ref()?.get(name)
+    }
+
+    pub fn set_timeline_looks(&mut self, looks: BTreeMap<String, TimelineLook>) {
+        self.timeline_looks = (!looks.is_empty()).then(|| Arc::new(looks));
+    }
+
     /// A slicer style of the workbook itself.
     pub fn slicer_look(&self, name: &str) -> Option<&SlicerLook> {
         self.slicer_looks.as_ref()?.get(name)

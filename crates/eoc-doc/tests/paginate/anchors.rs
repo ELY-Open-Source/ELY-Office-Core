@@ -560,3 +560,100 @@ fn an_equation_has_the_size_and_the_color_of_its_paragraph_style() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn touching_equations_stand_as_far_apart_as_two_parts_of_one() -> Result<()> {
+    let gap = |text: &str, second: usize| -> Result<(i64, i64)> {
+        let mut model = word(&[])?;
+        let owner = paragraph(&mut model, text, section(20, 2600))?;
+        for byte in [0, second] {
+            let id = model.insert(Object::Equation(fraction()))?;
+            model.set_picture_anchor(id, owner, byte)?;
+        }
+        let output = pages(model)?;
+        let [left, right] = &output[0].equations[..] else {
+            panic!("two equations");
+        };
+        let wide = left.layout.width_emu();
+        let (start, end) = (left.x, right.x + right.layout.width_emu());
+        Ok((right.x - left.x - wide, start + end))
+    };
+    let (apart, middle) = gap("", 0)?;
+    assert!(apart > 0);
+    // Both together stand in the middle of the paragraph.
+    let (width, edge) = (2600 * EMU_PER_TWIP, 2 * MARGIN);
+    assert!((middle - edge - width).abs() <= 2);
+    assert_eq!(gap("A", 0)?.0, apart);
+    assert!(gap(" ", 1)?.0 != apart);
+    Ok(())
+}
+
+/// Measured in Word 16.0.20625.
+#[test]
+fn an_equation_without_text_stands_where_it_or_the_document_says() -> Result<()> {
+    use Alignment::{Center, End, Start};
+    let edges = |own: Option<Alignment>, usual: Option<Alignment>, tied: bool| -> Result<_> {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings {
+            equation_alignment: usual,
+            equation_margins: [500, 300],
+            ..WordSettings::default()
+        })?;
+        let owner = paragraph(&mut model, "", section(20, 2600))?;
+        let mut props = model.paragraph_properties(owner)?.clone();
+        props.flow.start = Some(400);
+        props.flow.end = Some(200);
+        props.flow.first_line = Some(300);
+        props.flow.bidi = Some(own == Some(Start));
+        model.set_paragraph_properties(owner, props)?;
+        let id = model.insert(Object::Equation(fraction()))?;
+        model.set_equation_alignment(id, own)?;
+        if tied {
+            model.set_picture_anchor(id, owner, 0)?;
+        }
+        let output = pages(model)?;
+        let equation = &output[0].equations[0];
+        let left = equation.x - MARGIN;
+        let right = 2600 * EMU_PER_TWIP - left - equation.layout.width_emu();
+        Ok((left, right))
+    };
+    for (tied, [left, right]) in [(true, [900, 500]), (false, [500, 300])] {
+        let (left, right) = (left * EMU_PER_TWIP, right * EMU_PER_TWIP);
+        for usual in [None, Some(Center), Some(End)] {
+            assert_eq!(edges(Some(Start), usual, tied)?.0, left);
+        }
+        assert_eq!(edges(None, Some(Start), tied)?.0, left);
+        assert_eq!(edges(Some(End), Some(Start), tied)?.1, right);
+        for (own, usual) in [(None, None), (Some(Center), Some(Start))] {
+            let (before, after) = edges(own, usual, tied)?;
+            assert!((before - left - after + right).abs() <= 1, "{own:?} {tied}");
+        }
+    }
+    Ok(())
+}
+
+/// Measured in Word 16.0.20625 with fractions, lowered and raised text.
+#[test]
+fn spacing_below_single_takes_its_share_from_below_an_equation() -> Result<()> {
+    let below = |line: u32| -> Result<(i64, i64)> {
+        let mut model = word(&[])?;
+        let owner = paragraph(&mut model, "", section(20, 2600))?;
+        let mut props = model.paragraph_properties(owner)?.clone();
+        props.flow.line = Some(LineSpacing::Auto(line));
+        model.set_paragraph_properties(owner, props)?;
+        let id = model.insert(Object::Equation(fraction()))?;
+        model.set_picture_anchor(id, owner, 0)?;
+        let last = model.insert(Object::Paragraph("B".into()))?;
+        let output = pages(model)?;
+        let equation = &output[0].equations[0];
+        let next = output[0].lines.iter().find(|line| line.object == last);
+        let depth = equation.layout.height_emu() - equation.layout.baseline_emu();
+        Ok((next.unwrap().baseline - equation.baseline, depth))
+    };
+    let (single, depth) = below(240)?;
+    for line in [120, 180] {
+        let less = depth * i64::from(240 - line) / 240;
+        assert!((single - below(line)?.0 - less).abs() <= 2, "{line}");
+    }
+    Ok(())
+}

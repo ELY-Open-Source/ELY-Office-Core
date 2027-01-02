@@ -16,15 +16,15 @@ use eoc::model::{
     AlignTo, Alignment, AnchorAlign, AnimationDirection, BLOCK_ROWS, CalculatedValue,
     CalculationState, Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet,
     CharacterIndents, Comment, CommentId, CommentReply, CommentTarget, CommentThread, Crop,
-    CustomShow, DropCap, ExternalId, Format, FrameHeight, FrameWrap, HorizontalOrigin, LayerOrder,
-    LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering,
-    ObjectId, PageMove, ParagraphBorder, ParagraphBorders, ParagraphFlow, ParagraphFormat,
-    PriorParagraph, RemovedPart, RevealPattern, ReviewDecision, Revision as TextRevision,
-    RevisionId, RevisionKind, RuleStyle, Script, Segment, ShadePattern, Shading, SheetVisibility,
-    ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect,
-    SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style, StyleId,
-    TabAlignment, TabLeader, TabStop, TextFormat, TextFrame, TransitionEffect, TransitionSpeed,
-    Underline, VectorPath, VerticalOrigin,
+    CustomShow, DropCap, Emphasis, ExternalId, Format, FrameHeight, FrameWrap, HorizontalOrigin,
+    LayerOrder, LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat,
+    Numbering, ObjectId, PageMove, ParagraphBorder, ParagraphBorders, ParagraphFlow,
+    ParagraphFormat, PriorParagraph, RemovedPart, RevealPattern, ReviewDecision,
+    Revision as TextRevision, RevisionId, RevisionKind, RuleStyle, Script, Segment, ShadePattern,
+    Shading, SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis,
+    SlideId, SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike,
+    Style, StyleId, TabAlignment, TabLeader, TabStop, TextFormat, TextFrame, TransitionEffect,
+    TransitionSpeed, Underline, VectorPath, VerticalOrigin,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -637,7 +637,7 @@ records! {
     Format {
         spacing, width_percent, position, kern, snap_to_grid, bold, italic, hidden, language,
         font_family, font_size_hundredths_pt, color_rgb, script, highlight_rgb, underline,
-        underline_rgb, strike, caps, small_caps, rtl, baseline, alt_language
+        underline_rgb, strike, caps, small_caps, emphasis, rtl, baseline, alt_language
     }
     Inputs { calculation, external }
     Basis { revision, inputs }
@@ -650,7 +650,7 @@ records! {
     }
     ChangeSet {
         inserted, updated, removed, reordered, invalidated, styles, theme, workbook, slides,
-        comments, external, cells
+        comments, external, cells, protection
     }
     DeviceRect { x, y, width, height }
     Update {
@@ -724,6 +724,7 @@ choices! {
     }
     Script { 0 => Baseline, 1 => Subscript, 2 => Superscript }
     Strike { 0 => None, 1 => Single, 2 => Double }
+    Emphasis { 0 => None, 1 => Dot, 2 => Comma, 3 => Circle, 4 => UnderDot }
     Underline {
         0 => None, 1 => Single, 2 => Double, 3 => Words, 4 => Heavy, 5 => Dotted,
         6 => DottedHeavy, 7 => Dash, 8 => DashHeavy, 9 => DashLong, 10 => DashLongHeavy,
@@ -947,7 +948,8 @@ choices! {
         66 => ConnectObjects { start: start, end: end },
         67 => InsertThread { 0: comment },
         68 => InsertParagraphAfter { after: after, text: text },
-        69 => InsertCut { source: source, before: before, axis: axis }
+        69 => InsertCut { source: source, before: before, axis: axis },
+        70 => ProtectPart { object: object, protect: protect }
     }
     Command {
         0 => AttachView { 0: layout },
