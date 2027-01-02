@@ -11,7 +11,7 @@ use eoc::export::sheet::{BannerValues, SheetOptions};
 use eoc::export::{PageSelection, PaginationMetrics, show};
 use eoc::model::{Location, SlideId, Snapshot};
 use eoc::table::format::Locale;
-use eoc::text::{ChartWord, FontId, FontIssue, Fonts, TextStyle};
+use eoc::text::{ChartWord, FontId, FontIssue, FontIssueKind, Fonts, TextStyle, UnlistedFonts};
 use serde_json::{Value, json};
 
 use crate::args::Args;
@@ -115,6 +115,7 @@ struct Names {
     families: BTreeMap<FontId, String>,
     failures: Vec<Value>,
     versions: Vec<Value>,
+    unlisted: UnlistedFonts,
     /// Slide number of each physical page.
     slides: Option<Vec<u32>>,
 }
@@ -195,6 +196,7 @@ pub fn prepare<T>(
     let mut selection = PageSelection {
         ranges: ranges.to_vec(),
         allow_omissions: args.has("--allow-omissions"),
+        allow_clipping: args.has("--allow-omissions"),
         ..PageSelection::default()
     };
     let mut numbers = None;
@@ -221,11 +223,11 @@ pub fn prepare<T>(
             page_limit: PAGE_LIMIT,
             options: SheetOptions {
                 style: typeface.style,
-                allow_omissions: args.has("--allow-omissions"),
                 values: BannerValues {
                     now: Some(settings.context(&snapshot)?.now),
                     ..opened.names()
                 },
+                ..SheetOptions::default()
             },
         },
         DocumentApp::Show => {
@@ -252,6 +254,7 @@ pub fn prepare<T>(
             families,
             failures: typeface.failures,
             versions,
+            unlisted: typeface.fonts.unlisted().clone(),
             slides: numbers,
         },
         item: Item {
@@ -275,11 +278,20 @@ impl Names {
     }
 
     fn font(&self, issue: &FontIssue) -> Value {
-        json!({
+        let mut value = json!({
             "kind": format!("{:?}", issue.kind),
             "requested": issue.requested,
             "used": self.families.get(&issue.used),
-        })
+        });
+        // The font is there, but the system does not list it, so Office does not use it either.
+        let asked = issue.requested.as_deref();
+        if issue.kind == FontIssueKind::MissingFont
+            && let Some(file) = asked.and_then(|name| self.unlisted.file(name))
+        {
+            let name = file.file_name().unwrap_or_default();
+            value["not_registered"] = name.to_string_lossy().into();
+        }
+        value
     }
 
     fn report(&self, receipt: &Receipt) -> Result<Value> {
@@ -289,6 +301,7 @@ impl Names {
         let mut fonts: Vec<Value> = Vec::new();
         let (mut links, mut truncated, mut omitted) = (Vec::new(), Vec::new(), Vec::new());
         let (mut unfinished, mut overflowing) = (Vec::new(), Vec::new());
+        let (mut uncalculated, mut clipped) = (Vec::new(), Vec::new());
         for notice in &receipt.notices {
             let font = match notice {
                 Notice::Metrics(found) => {
@@ -308,10 +321,34 @@ impl Names {
                     omitted.push(places.location(location));
                     continue;
                 }
+                Notice::Clipped { physical, text } => {
+                    let place = match text.cell {
+                        Some(cell) => places.cell(cell),
+                        None => places.object(text.object),
+                    };
+                    clipped.push(json!({
+                        "page": physical,
+                        "at": place,
+                        "bytes": bytes(&text.bytes),
+                        "cause": format!("{:?}", text.cause),
+                    }));
+                    continue;
+                }
                 Notice::SkippedRule(rule) => {
                     let mut value = places.location(&Location::Cells(rule.range));
                     value["rule"] = format!("{:?}", rule.kind).into();
                     omitted.push(value);
+                    continue;
+                }
+                Notice::WaitingCells(cells) => {
+                    let mut value = places.location(&Location::Cells(cells.range));
+                    value["shown"] = if cells.last_value {
+                        "last_value"
+                    } else {
+                        "nothing"
+                    }
+                    .into();
+                    uncalculated.push(value);
                     continue;
                 }
                 Notice::OmittedLink(id) => {
@@ -407,8 +444,10 @@ impl Names {
             "omitted_links": links,
             "truncated_cells": truncated,
             "omitted": omitted,
+            "uncalculated": uncalculated,
             "unfinished": unfinished,
             "overflowing_text": overflowing,
+            "clipped_text": clipped,
         }))
     }
 }

@@ -7,8 +7,8 @@ use super::super::{constraints::flag, settings};
 use super::{cells, child, root};
 use crate::opc::{Opc, picture::set_attribute};
 use crate::sheet::rows_from;
-use crate::xml::Edits;
 use crate::xml::blocks::{Blocks, List};
+use crate::xml::{self, Edits};
 use crate::{Error, Parts, Result};
 
 fn table(model: &Model, id: ObjectId) -> Result<&Table> {
@@ -157,16 +157,43 @@ fn other_marks(book: &Opc<'_>, paths: &[String], loaded: std::ops::Range<usize>)
 #[derive(Default)]
 pub(super) struct Marks {
     cells: BTreeMap<(u32, u32), bool>,
+    /// Cells that stand where the file holds the result of another one.
+    outdated: BTreeSet<(u32, u32)>,
     pending: bool,
 }
 
 impl Marks {
     pub(super) fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.cells.is_empty() && self.outdated.is_empty()
     }
 
     pub(super) fn rows(&self) -> impl Iterator<Item = u32> + '_ {
-        self.cells.keys().map(|key| key.0)
+        self.cells.keys().chain(&self.outdated).map(|key| key.0)
+    }
+
+    /// Takes the result of another cell out. A cell keeps its own last result, also an outdated one.
+    pub(super) fn withdraw(
+        &mut self,
+        pos: (u32, u32),
+        cell: Node<'_, '_>,
+        edits: &mut Edits,
+    ) -> Result<()> {
+        if !self.outdated.remove(&pos) {
+            return Ok(());
+        }
+        let Some(value) = child(cell, "v")? else {
+            return Ok(());
+        };
+        if value.parent() != Some(cell) {
+            return Err(Error::Unrepresentable);
+        }
+        edits.replace(value.range(), String::new());
+        for name in ["t", "vm"] {
+            if let Some(attr) = xml::unqualified(cell, name) {
+                edits.replace(attr.range(), String::new());
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn postpone(&mut self, pos: (u32, u32)) {
@@ -221,7 +248,10 @@ impl Writer {
     ) -> Result<Self> {
         let model = snapshot.model();
         let mut sheets = BTreeMap::<ObjectId, Marks>::new();
+        let mut outdated = model.replaced_formula_caches(before);
+        outdated.retain(|&at| !model.formula_cache(at).is_some_and(super::storable));
         let mut pending = eoc_table::calculation::stale_caches(before, snapshot)?;
+        pending.extend(&outdated);
         pending.extend(snapshot.pending_formulas());
         // Transient followers of a newly spilled formula have no XML element of their own.
         for (at, _) in snapshot.calculated_cells() {
@@ -290,6 +320,17 @@ impl Writer {
                 .entry(owner.table)
                 .or_default()
                 .postpone((owner.row, owner.column));
+        }
+        let confirmed = |at: CellAddress| -> Result<bool> {
+            let owner = anchor(table(model, at.table)?, at);
+            Ok(snapshot.confirmed_result(at).is_some()
+                || snapshot.confirmed_result(owner).is_some())
+        };
+        for at in outdated {
+            if !confirmed(at)? {
+                let marks = sheets.entry(at.table).or_default();
+                marks.outdated.insert((at.row, at.column));
+            }
         }
         Ok(Self {
             sheets,

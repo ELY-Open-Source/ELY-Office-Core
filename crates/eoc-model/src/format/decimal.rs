@@ -108,15 +108,15 @@ impl Decimal {
                 point: 1,
             });
         }
-        let text = format!("{:e}", value.abs());
+        // Excel rounds the exact binary value, not its shortest decimal form.
+        let text = format!("{:.*e}", SIGNIFICANT as usize - 1, value.abs());
         let (digits, exponent) = text.split_once('e').unwrap();
         let point = exponent.parse::<i32>().unwrap() + shift + 1;
-        let mut result = Self {
-            digits: digits.replace('.', ""),
+        let digits = digits.replace('.', "");
+        Ok(Self {
+            digits: digits.trim_end_matches('0').to_owned(),
             point,
-        };
-        result.round(SIGNIFICANT);
-        Ok(result)
+        })
     }
 
     fn round(&mut self, keep: i32) {
@@ -244,9 +244,14 @@ pub fn general(value: f64, locale: Locale) -> Result<String> {
 
 /// The text of a number inside a formula: 15 digits, with an exponent once zeros would need more than 20 places.
 pub fn number_text(value: f64, locale: Locale) -> Result<String> {
+    plain_text(value, locale, 20)
+}
+
+/// The same with room for another number of characters. Complex numbers have one more.
+pub fn plain_text(value: f64, locale: Locale, width: i32) -> Result<String> {
     let decimal = Decimal::new(value, 0)?;
     let places = decimal.digits.len() as i32 - decimal.point;
-    let parts = if decimal.point > 20 || places > 18 {
+    let parts = if decimal.point > width || places > width - 2 {
         exponential(decimal, 14)
     } else {
         (decimal, None)

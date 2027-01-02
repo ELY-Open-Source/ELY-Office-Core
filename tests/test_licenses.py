@@ -86,7 +86,8 @@ class Changes(unittest.TestCase):
         folders = {name for name in folders if not name.startswith("tests/fixtures/")}
         for name in ("licenses", "specs", "tests/fixtures", "crates/eoc-doc/resources",
                      "crates/eoc/tests/robust/corpus", *sorted(folders)):
-            shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(ROOT / name, cls.root / name, ignore=shutil.ignore_patterns("__pycache__"),
+                            dirs_exist_ok=True)
         for name in (row["file"] for row in policy["resource"]):
             if not (cls.root / name).exists():
                 (cls.root / name).parent.mkdir(parents=True, exist_ok=True)

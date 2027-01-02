@@ -1,4 +1,6 @@
 //! ECMA-376-1 §§17.3.1, 17.3.3.1 and 17.9, with the paragraph aliases of ECMA-376-4.
+mod decoration;
+mod frame;
 mod numbering;
 mod paragraph;
 mod style_numbers;
@@ -7,8 +9,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    Break, DiagnosticKind, Location, Model, ObjectId, ParagraphFlow, UnreadContent, UnreadKind,
-    UnreadPlace,
+    Break, DiagnosticKind, Location, Model, ObjectId, ParagraphFlow, Theme, UnreadContent,
+    UnreadKind, UnreadPlace,
 };
 use roxmltree::{Document, Node};
 
@@ -18,6 +20,7 @@ use crate::opc::Opc;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
+pub(super) use decoration::drawn;
 pub(super) use paragraph::{read_style, repeatable, write_style};
 pub(super) use style_numbers::same_style;
 
@@ -85,8 +88,12 @@ pub(super) fn read_breaks(
     Ok(())
 }
 
-fn read_properties(pr: Option<Node<'_, '_>>, w: &str) -> Result<ParagraphFlow> {
-    pr.map(|node| read_style(node, w))
+fn read_properties(
+    pr: Option<Node<'_, '_>>,
+    w: &str,
+    theme: Option<&Theme>,
+) -> Result<ParagraphFlow> {
+    pr.map(|node| read_style(node, w, theme))
         .transpose()
         .map(Option::unwrap_or_default)
 }
@@ -128,7 +135,7 @@ pub(super) fn read(
             }
             continue;
         };
-        let mut flow = read_properties(pr, w)?;
+        let mut flow = read_properties(pr, w, model.theme())?;
         if let (Some(node), Some(key)) = (num, key) {
             match catalog.bind(key) {
                 Ok(number) => flow.numbering = Some(number),
@@ -300,7 +307,7 @@ pub(super) fn write(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
         };
         let target = after.paragraph_properties(id)?;
         let pr = one(p, w, "pPr")?;
-        let old = read_properties(pr, w)?;
+        let old = read_properties(pr, w, before.theme())?;
         let mut binding = (None, None);
         if renumber
             && let Some(node) = pr.map(|pr| one(pr, w, "numPr")).transpose()?.flatten()

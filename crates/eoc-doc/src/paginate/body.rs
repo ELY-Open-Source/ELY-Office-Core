@@ -11,6 +11,8 @@ pub(super) struct Body {
     pub inline: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     pub anchors: BTreeMap<ObjectId, Vec<(usize, ObjectId)>>,
     pub labels: BTreeMap<ObjectId, ListLabel>,
+    decorations: super::decoration::Decorations,
+    pub(super) frames: super::frames::Frames,
 }
 
 impl Pager<'_> {
@@ -111,6 +113,7 @@ impl Pager<'_> {
             if let Some(pictures) = context.inline.get(&id) {
                 self.prepare_inline(&mut content, pictures)?;
             }
+            content.decoration = context.decoration(self.model, id, &flow)?;
             Some(content)
         } else {
             None
@@ -128,6 +131,7 @@ impl Pager<'_> {
     fn object(&mut self, id: ObjectId, context: &Body) -> Result<()> {
         let model = self.model;
         match model.object(id)? {
+            Object::Paragraph(_) if self.framed_text(id, context)? => {}
             Object::Paragraph(_) => self.paragraph_through(id, context, &mut None, usize::MAX)?,
             Object::Table(table) => {
                 self.table_through(id, table, context, (&mut None, usize::MAX))?;
@@ -150,11 +154,17 @@ impl Pager<'_> {
         self.unread_after(Some(id))
     }
 
-    pub(super) fn group_end(&self, ids: &[ObjectId]) -> Result<usize> {
+    pub(super) fn group_end(&self, ids: &[ObjectId], context: &Body) -> Result<usize> {
         let mut end = 1;
         while end < ids.len() {
             let id = ids[end - 1];
             let next = ids[end];
+            // A frame stays with the paragraph it stands at.
+            if context.frames.holds(id) && matches!(self.model.object(next)?, Object::Paragraph(_))
+            {
+                end += 1;
+                continue;
+            }
             if !matches!(self.model.object(id)?, Object::Paragraph(_))
                 || !matches!(self.model.object(next)?, Object::Paragraph(_))
                 || !self.model.paragraph_properties(id)?.breaks.is_empty()
@@ -210,7 +220,7 @@ impl Pager<'_> {
         let mut remaining = ids;
         while !remaining.is_empty() {
             eoc_model::tasks::checkpoint()?;
-            let end = self.group_end(remaining)?;
+            let end = self.group_end(remaining, context)?;
             let page = self.pages.len();
             let checkpoint = balance.then(|| self.save_position());
             self.group(&remaining[..end], context)?;
@@ -271,7 +281,7 @@ impl Pager<'_> {
 
     fn refill(&mut self, mut ids: &[ObjectId], context: &Body, last: bool) -> Result<()> {
         while !ids.is_empty() {
-            let end = self.group_end(ids)?;
+            let end = self.group_end(ids, context)?;
             self.group(&ids[..end], context)?;
             ids = &ids[end..];
         }
@@ -308,6 +318,20 @@ impl Pager<'_> {
 }
 
 impl Body {
+    pub(super) fn after(&self, id: ObjectId) -> Option<ObjectId> {
+        self.decorations.next(&self.ids, id)
+    }
+
+    pub(super) fn decoration(
+        &self,
+        model: &eoc_model::Model,
+        id: ObjectId,
+        flow: &ParagraphFlow,
+    ) -> Result<Option<super::decoration::Decoration>> {
+        self.decorations
+            .of(model, &self.ids, &self.labels, id, flow)
+    }
+
     pub(super) fn new(model: &eoc_model::Model, owner: Option<ObjectId>) -> Result<Self> {
         let mut anchors = BTreeMap::<_, Vec<_>>::new();
         let mut inline = BTreeMap::<_, Vec<_>>::new();
@@ -348,11 +372,14 @@ impl Body {
             }
         }
         sections.push(start..ids.len());
+        let frames = super::frames::Frames::new(model, &ids)?;
         Ok(Self {
             ids,
             sections,
             anchors,
             inline,
+            decorations: Default::default(),
+            frames,
             labels: list_labels(model)?
                 .into_iter()
                 .map(|label| (label.paragraph, label))

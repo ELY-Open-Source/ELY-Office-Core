@@ -3,40 +3,44 @@ use std::sync::Arc;
 
 use eoc_model::memory::{self, Category, Charge};
 use eoc_model::quota::{self, Quota};
-use eoc_model::{CellAddress, Model, Object};
+use eoc_model::{Format, Table, TextFormat};
 use roxmltree::Node;
 
-use super::{child, children, number};
+use super::styles::{Colors, Face};
+use super::{cells, child, children, number, rows_from};
 use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Result, xml};
 
-#[derive(Clone, PartialEq, Eq)]
-enum Face {
-    /// The run has no font of its own.
-    Cell,
-    Theme,
-    Named(Arc<str>),
+/// The fonts of single characters, or None for those that use the font of the cell.
+type Runs = Box<[(usize, Option<Arc<Format>>)]>;
+
+/// What the fonts of a string refer to.
+pub(super) struct Fonts<'a> {
+    pub colors: Colors,
+    /// The font of cells without a format.
+    pub plain: &'a Face,
 }
 
 /// A shared string without its markup. Faults stay with the item and matter only to cells that use it.
 pub(super) struct Shared {
     text: Result<Box<str>>,
-    runs: Result<Box<[(usize, Face)]>>,
+    runs: Result<Runs>,
     plain: bool,
 }
 
-fn runs(item: Node<'_, '_>) -> Result<Box<[(usize, Face)]>> {
+fn runs(item: Node<'_, '_>, fonts: &Fonts<'_>) -> Result<Runs> {
+    let mut first = true;
     children(item, "r")
         .map(|run| {
             let len = value(child(run, "t")?.ok_or(Error::InvalidXml)?)?.len();
-            let face = if let Some(props) = child(run, "rPr")?
-                && (child(props, "rFont")?.is_some() || child(props, "scheme")?.is_some())
-            {
-                font_name(props, "rFont")?.map_or(Face::Theme, |name| Face::Named(name.into()))
-            } else {
-                Face::Cell
+            let own = child(run, "rPr")?.filter(|n| n.first_element_child().is_some());
+            // Excel gives a later run without properties the font of a plain cell, not of its own cell.
+            let face = match own {
+                Some(props) => Some(Face::read(props, "rFont", &fonts.colors, fonts.plain)?),
+                None => (!first).then(|| fonts.plain.clone()),
             };
-            Ok((len, face))
+            first = false;
+            Ok((len, face.map(|face| Arc::new(face.absolute()))))
         })
         .collect()
 }
@@ -56,7 +60,11 @@ impl Deref for Strings {
     }
 }
 
-pub(super) fn shared_strings(source: Option<&str>, ns: &str) -> Result<Strings> {
+pub(super) fn shared_strings(
+    source: Option<&str>,
+    ns: &str,
+    fonts: Option<&Fonts<'_>>,
+) -> Result<Strings> {
     let mut strings = Strings::default();
     let Some(source) = source else {
         return Ok(strings);
@@ -83,8 +91,8 @@ pub(super) fn shared_strings(source: Option<&str>, ns: &str) -> Result<Strings> 
             items.try_reserve(1).map_err(|_| Error::Limit)?;
             items.push(Shared {
                 text,
-                runs: runs(item),
-                plain: plain_item(item),
+                runs: fonts.map_or_else(|| Ok(Runs::default()), |fonts| runs(item, fonts)),
+                plain: plain_item(item) || known_runs(item),
             });
         }
         let size = (before - remaining) as u64;
@@ -231,81 +239,94 @@ pub(super) fn cell_text(
     }
 }
 
-pub(super) fn font_name<'a>(props: Node<'a, '_>, tag: &'static str) -> Result<Option<&'a str>> {
-    if let Some(scheme) = child(props, "scheme")?
-        && scheme.attribute("val") != Some("none")
-    {
-        return Ok(None);
-    }
-    Ok(child(props, tag)?
-        .and_then(|n| n.attribute("val"))
-        .filter(|name| !name.trim().is_empty()))
-}
-
-pub(super) fn record_fonts(
-    model: &mut Model,
-    at: CellAddress,
-    cell: Node<'_, '_>,
+/// Keep the fonts of single characters in one block of rows.
+pub(super) fn record_runs(
+    (sheet, first): (Node<'_, '_>, u32),
+    table: &mut Table,
     shared: &[Shared],
-    family: Option<&Arc<str>>,
+    fonts: &Fonts<'_>,
     remaining: &mut usize,
 ) -> Result<()> {
-    let mut record = |model: &mut Model, bytes: Range<usize>, family: &Arc<str>| -> Result<()> {
-        *remaining = remaining
-            .checked_sub(size_of::<(Range<usize>, &str)>())
-            .and_then(|bytes| bytes.checked_sub(family.len()))
-            .ok_or(Error::Limit)?;
-        model.record_cell_font(at, bytes, family.clone())?;
-        Ok(())
-    };
-    let inline;
-    let runs: &[(usize, Face)] = match kind(cell) {
-        "s" => match child(cell, "v")? {
-            Some(node) => shared
-                .get(index(node)?)
-                .ok_or(Error::InvalidPackage)?
-                .runs
-                .as_deref()
-                .map_err(|&error| error)?,
-            None => &[],
-        },
-        "inlineStr" => match child(cell, "is")? {
-            Some(item) => {
-                inline = runs(item)?;
-                &inline
-            }
-            None => &[],
-        },
-        _ => &[],
-    };
-    if !runs.is_empty() {
-        let mut start = 0;
-        for (len, face) in runs {
-            let face = match face {
-                Face::Cell => family,
-                Face::Theme => None,
-                Face::Named(name) => Some(name),
+    let data = child(sheet, "sheetData")?.ok_or(Error::InvalidXml)?;
+    for row in rows_from(data, first) {
+        let (r, row) = row?;
+        for item in cells(row, r) {
+            let (c, cell) = item?;
+            let inline;
+            let runs: &[_] = match kind(cell) {
+                "s" => match child(cell, "v")? {
+                    Some(node) => shared
+                        .get(index(node)?)
+                        .ok_or(Error::InvalidPackage)?
+                        .runs
+                        .as_deref()
+                        .map_err(|&error| error)?,
+                    None => continue,
+                },
+                "inlineStr" => match child(cell, "is")? {
+                    Some(item) => {
+                        inline = runs(item, fonts)?;
+                        &inline
+                    }
+                    None => continue,
+                },
+                _ => continue,
             };
-            if *len > 0
-                && let Some(name) = face
-            {
-                record(model, start..start + len, name)?;
+            let mut start = 0;
+            let mut found: Vec<TextFormat> = Vec::new();
+            for (len, format) in runs {
+                let bytes = start..start + len;
+                start = bytes.end;
+                let Some(format) = format.as_ref().filter(|_| !bytes.is_empty()) else {
+                    continue;
+                };
+                if let Some(last) = found.last_mut()
+                    && last.bytes.end == bytes.start
+                    && last.format == **format
+                {
+                    last.bytes.end = bytes.end;
+                    continue;
+                }
+                let size =
+                    size_of::<TextFormat>() + format.font_family.as_ref().map_or(0, String::len);
+                *remaining = remaining.checked_sub(size).ok_or(Error::Limit)?;
+                found.push(TextFormat {
+                    bytes,
+                    format: Format::clone(format),
+                });
             }
-            start += len;
-        }
-    } else if let Some(name) = family {
-        let Object::Table(table) = model.object(at.table)? else {
-            return Err(Error::InvalidPackage);
-        };
-        // A merge drops the blank cells it covers.
-        let len = table
-            .cell(at.row, at.column)
-            .map_or(0, |cell| cell.text.len());
-        if len > 0 {
-            record(model, 0..len, name)?;
+            if !found.is_empty() {
+                table.set_rich_text(r, c, found)?;
+            }
         }
     }
     Ok(())
+}
+
+/// The body of an inline string. Characters outside the runs get the font of the cell.
+pub(super) fn rich(text: &str, runs: &[TextFormat], cell: &Format) -> Result<String> {
+    let mut xml = String::new();
+    let mut put = |bytes: Range<usize>, format: &Format| -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let text = encode(text.get(bytes).ok_or(Error::Unrepresentable)?)?;
+        let props = Face::default().with(format)?.encode("rFont")?;
+        xml.push_str(&format!(
+            r#"<r><rPr>{props}</rPr><t xml:space="preserve">{text}</t></r>"#
+        ));
+        Ok(())
+    };
+    let mut end = 0;
+    for run in runs {
+        put(end..run.bytes.start, cell)?;
+        let mut format = cell.clone();
+        format.overlay(&run.format);
+        put(run.bytes.clone(), &format)?;
+        end = run.bytes.end;
+    }
+    put(end..text.len(), cell)?;
+    Ok(xml)
 }
 
 pub(crate) fn plain_value(node: Node<'_, '_>) -> bool {
@@ -321,6 +342,40 @@ fn plain_item(item: Node<'_, '_>) -> bool {
                 || (node.has_tag_name("t")
                     && node.tag_name().namespace() == item.tag_name().namespace()
                     && plain_value(node))
+        })
+}
+
+/// Runs with nothing but fonts that the model holds.
+fn known_runs(item: Node<'_, '_>) -> bool {
+    const PROPERTIES: [&str; 9] = [
+        "b",
+        "i",
+        "vertAlign",
+        "sz",
+        "color",
+        "rFont",
+        "family",
+        "charset",
+        "scheme",
+    ];
+    let blank = |n: &Node<'_, '_>| n.is_text() && n.text().is_some_and(|v| v.trim().is_empty());
+    let ns = item.tag_name().namespace();
+    let own = |n: &Node<'_, '_>, name: &str| n.has_tag_name(name) && n.tag_name().namespace() == ns;
+    item.attributes().len() == 0
+        && xml::children(item).all(|run| {
+            blank(&run)
+                || own(&run, "r")
+                    && run.attributes().len() == 0
+                    && xml::children(run).all(|part| {
+                        blank(&part)
+                            || own(&part, "t") && plain_value(part)
+                            || own(&part, "rPr")
+                                && xml::children(part).all(|n| {
+                                    blank(&n)
+                                        || n.tag_name().namespace() == ns
+                                            && PROPERTIES.contains(&n.tag_name().name())
+                                })
+                    })
         })
 }
 
@@ -356,7 +411,7 @@ pub(super) fn editable_value<'a, 'i>(
         }
     }
     if let Some(item) = item {
-        if !plain_item(item) {
+        if !plain_item(item) && !known_runs(item) {
             return Err(Error::Unrepresentable);
         }
         return Ok(Some(item));

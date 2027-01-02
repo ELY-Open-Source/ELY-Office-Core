@@ -18,6 +18,7 @@ use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 mod emit;
+mod font;
 mod look;
 pub(super) mod merge;
 mod numbers;
@@ -89,6 +90,11 @@ impl<'a, 'i> Reader<'a, 'i> {
         })
     }
 
+    /// The font of cells without a style.
+    pub(in crate::odf) fn text_defaults(&self) -> eoc_model::Format {
+        self.catalog.plain.defaults()
+    }
+
     pub(super) fn epoch(&self) -> eoc_table::format::DateSystem {
         self.system.unwrap_or(eoc_table::format::DateSystem::ODF)
     }
@@ -149,6 +155,7 @@ pub(super) fn convert(model: &Model, out: &mut Parts) -> Result<()> {
 }
 
 fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
+    font::write_defaults(before, model, out)?;
     let source = out.text(CONTENT)?;
     let tree = parse(source)?;
     let root = tree.root_element();

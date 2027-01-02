@@ -17,6 +17,7 @@ mod review;
 mod runs;
 mod sections;
 mod table;
+mod undrawn;
 mod unread;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,8 @@ use roxmltree::Node;
 use crate::opc::{Builder, Opc};
 use crate::xml::{self, Edits};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Parts, Result};
+
+pub(crate) use review::join_source;
 
 const SPACE: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "space");
 
@@ -53,6 +56,7 @@ pub(crate) fn read(
     let w = book.class.word();
     let index = diagnostics::Index::new(book, body, model)?;
     let mut unread = unread::Recorder::body(book.main, body, w);
+    let main: std::sync::Arc<str> = book.main.into();
     let fields = runs::fields(body, w);
     let mut images = picture::Images::default();
     let sheet = book.styles()?;
@@ -187,9 +191,12 @@ pub(crate) fn read(
                         }
                         index.picture(book, model, frame.node, id)?;
                     }
-                    Inline::Equation(node, value) => {
+                    Inline::Equation(node, value, look) => {
                         let id = append(model, cell, Object::Equation(value.clone()))?;
                         index.object(model, *node, w, id)?;
+                        if let Some(look) = look {
+                            index.option(model, *look, id)?;
+                        }
                     }
                 }
             }
@@ -208,6 +215,7 @@ pub(crate) fn read(
                         .ok_or(Error::Limit)?;
                 }
                 index.paragraph(book, model, p, id, &objects)?;
+                undrawn::paragraph(model, &main, p, w, (id, cell.is_some()))?;
                 unread.paragraph(model, p, w, id, &objects)?;
                 fonts.record(model, id, p, &segments, w)?;
             }
@@ -231,6 +239,13 @@ pub(crate) fn read(
         sheet.as_ref().map(|doc| doc.root_element()),
     )?;
     sections::read(book, body, w, &bodies, model)?;
+    // One batch names what the styles of the whole body state.
+    if range.contains(&0)
+        && let Some(sheet) = &sheet
+        && let Some(part) = book.single_related(book.main, "styles")?
+    {
+        undrawn::styles(model, &part, sheet.root_element(), body, w)?;
+    }
     Ok(total)
 }
 
@@ -276,14 +291,15 @@ fn cell_paragraphs(table: Node<'_, '_>, w: &'static str) -> usize {
 
 enum Inline<'a, 'i> {
     Picture(picture::Frame<'a, 'i>),
-    Equation(Node<'a, 'i>, Equation),
+    /// With the first font setting of the equation that we do not show.
+    Equation(Node<'a, 'i>, Equation, Option<Node<'a, 'i>>),
 }
 
 impl<'a, 'i> Inline<'a, 'i> {
     fn node(&self) -> Node<'a, 'i> {
         match self {
             Self::Picture(frame) => frame.node,
-            Self::Equation(node, _) => *node,
+            Self::Equation(node, ..) => *node,
         }
     }
 }
@@ -306,7 +322,7 @@ fn inline<'a, 'i>(
 fn standalone(p: Node<'_, '_>, items: &[Inline<'_, '_>]) -> bool {
     match items {
         [Inline::Picture(frame)] => picture::standalone(p, std::slice::from_ref(frame)),
-        [Inline::Equation(node, _)] => {
+        [Inline::Equation(node, ..)] => {
             p.attributes().len() == 0 && p.children().all(|n| n == *node || whitespace(n))
         }
         _ => false,
@@ -356,9 +372,29 @@ pub(crate) fn paragraph_ids(
     after: &Model,
 ) -> Result<Vec<(usize, ObjectId)>> {
     let doc = xml::parse(out.text(book.main)?)?;
-    let body = body(doc.root_element(), book.class)?;
-    let fields = runs::fields(body, book.class.word());
-    let layout = picture::Layout::new(body, book.class, after, after, &fields)?;
+    ids_in(body(doc.root_element(), book.class)?, book.class, after)
+}
+
+/// The paragraphs of a body and its cells that hold the state of this model.
+fn paragraph_places<'a, 'i>(
+    body: Node<'a, 'i>,
+    class: Conformance,
+    model: &Model,
+) -> Result<Vec<(Node<'a, 'i>, ObjectId)>> {
+    let ids = ids_in(body, class, model)?;
+    let mut ids = ids.into_iter().peekable();
+    let found = paragraphs(body, class.word())
+        .enumerate()
+        .filter_map(|(index, p)| {
+            let (_, id) = ids.next_if(|(i, _)| *i == index)?;
+            Some((p, id))
+        });
+    Ok(found.collect())
+}
+
+fn ids_in(body: Node<'_, '_>, class: Conformance, after: &Model) -> Result<Vec<(usize, ObjectId)>> {
+    let fields = runs::fields(body, class.word());
+    let layout = picture::Layout::new(body, class, after, after, &fields)?;
     let mut ids = Vec::new();
     let mut index = 0;
     for id in layout.target {
@@ -406,12 +442,14 @@ pub(crate) fn write_structure(
 ) -> Result<()> {
     let initial = out.clone();
     references::write(book, before, after, out)?;
+    references::drop_notes(book, before, after, out)?;
     review::write(book, before, after, out)?;
     theme::write(book, before, after, out)?;
     styles::write(book, before, after, out)?;
     controls::write(book, before, after, out)?;
     flow::write(book, before, after, out)?;
     sections::write(book, before, after, out)?;
+    review::write_earlier(book, before, after, out)?;
     out.check_size()?;
     crate::opc::check_word_structure(&initial, out)
 }
@@ -862,9 +900,15 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
                 );
             }
         }
+        if plain_format(n, w) {
+            return true;
+        }
         match n.tag_name().name() {
+            "lastRenderedPageBreak" => true,
             "t" | "br" | "cr" | "tab" | "noBreakHyphen" | "softHyphen" => simple_content(n, w),
-            "p" | "r" | "pPr" | "rPr" => n.attributes().len() == 0,
+            "p" | "r" | "pPr" | "rPr" => n
+                .attributes()
+                .all(|a| numbered(&a) || a.namespace() == Some(w) && a.name().starts_with("rsid")),
             "pStyle" | "rStyle" | "jc" | "outlineLvl" | "b" | "i" | "u" | "bCs" | "iCs"
             | "noProof" | "webHidden" | "color" | "sz" | "szCs" | "strike" | "highlight"
             | "vertAlign" | "vanish" => n
@@ -894,6 +938,39 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
             _ => false,
         }
     })
+}
+
+/// Whether nothing outside the paragraph depends on it. Links that point at it stay, and sections and notes follow it later.
+fn removable(p: Node<'_, '_>, w: &str) -> bool {
+    !p.descendants().any(|n| {
+        n.tag_name().namespace() == Some(w)
+            && matches!(
+                n.tag_name().name(),
+                "commentReference" | "ins" | "del" | "moveFrom" | "moveTo"
+            )
+    })
+}
+
+/// Word numbers paragraphs for itself. A copy gets new numbers when Word saves it.
+fn numbered(attr: &roxmltree::Attribute<'_, '_>) -> bool {
+    attr.namespace() == Some("http://schemas.microsoft.com/office/word/2010/wordml")
+        && matches!(attr.name(), "paraId" | "textId")
+}
+
+/// Formatting that refers to nothing else in the document.
+fn plain_format(n: Node<'_, '_>, w: &str) -> bool {
+    let format = |a: &Node<'_, '_>| a.has_tag_name((w, "pPr")) || a.has_tag_name((w, "rPr"));
+    let tied = |name: &str| {
+        name.ends_with("Change")
+            || matches!(
+                name,
+                "numPr" | "ilvl" | "numId" | "ins" | "del" | "moveFrom" | "moveTo" | "sectPr"
+            )
+    };
+    n.ancestors().skip(1).any(|a| format(&a))
+        && !tied(n.tag_name().name())
+        && n.attributes()
+            .all(|a| a.namespace().is_none_or(|ns| ns == w) && !a.name().eq_ignore_ascii_case("id"))
 }
 
 fn anchored(p: Node<'_, '_>, w: &str) -> bool {
@@ -1032,6 +1109,7 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
                 && (node.has_tag_name((w, "tbl"))
                     || old.get(index).is_some_and(|&id| layout.repeatable(id))
                     || repeatable(node, w)),
+            removable: structural && node.has_tag_name((w, "p")) && removable(node, w),
             entry: match lists.role(node).filter(|_| structural) {
                 Some(role @ (references::Role::Middle | references::Role::Last)) => {
                     Some(order::Entry {
@@ -1085,8 +1163,12 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
         }
         let value = model_text(after, id)?;
         if let Some((source, node)) = origin
-            && review::defer(before, source, after, id, node, w)?
+            && let Some(reformatted) = review::defer(before, source, after, id, node, w)?
         {
+            if reformatted {
+                let change = properties::paragraph_difference(before, after, id)?;
+                self.formats.insert(id, change);
+            }
             return Ok(node.document().input_text()[node.range()].to_owned());
         }
         let change = properties::difference(before, origin.map(|(id, _)| id), after, id)?;
@@ -1101,6 +1183,11 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
         let original = model_text(before, source_id)?;
         let ranges = after.text_edits(id);
         let mut local = Edits::default();
+        if source_id != id {
+            for attr in node.attributes().filter(numbered) {
+                local.replace(attr.range(), String::new());
+            }
+        }
         self.pictures
             .paragraph(self.layout, source_id, node, &mut local)?;
         if references::defer(before, source_id, node, w)? {
@@ -1253,7 +1340,7 @@ mod tests {
     }
 
     #[test]
-    fn losing_an_unknown_attribute_or_crossing_a_bookmark_refuses_output() -> Result<()> {
+    fn a_copy_never_loses_an_unknown_attribute_or_repeats_a_bookmark() -> Result<()> {
         let w = Strict.word();
         let source = format!(
             r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body>
@@ -1269,10 +1356,11 @@ mod tests {
                     .map(drop)),
                 Err(Error::Unrepresentable)
             );
-            assert_eq!(
-                rewrite(&source, Strict, |tx, ids| tx.remove(ids[index]).map(drop)),
-                Err(Error::Unrepresentable)
-            );
+            // Deleting a paragraph takes all of it, as in Word.
+            let left = rewrite(&source, Strict, |tx, ids| tx.remove(ids[index]).map(drop))?;
+            let mut values = vec!["0", "1", "2"];
+            values.remove(index);
+            check(&left, Strict, &values)?;
         }
         assert_eq!(
             rewrite(&source, Strict, |tx, ids| tx.move_to(ids[2], 0)),

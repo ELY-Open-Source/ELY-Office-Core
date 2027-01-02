@@ -1,6 +1,9 @@
 mod columns;
+mod font;
 mod look;
 mod numbers;
+pub(crate) use font::Face;
+use font::FontList;
 pub(super) use look::{Colors, INDENT, Looks};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
@@ -267,98 +270,6 @@ impl Format {
     }
 }
 
-struct FontList<'a, 'i> {
-    container: Option<Node<'a, 'i>>,
-    fonts: Vec<Node<'a, 'i>>,
-    added: BTreeMap<(u32, bool), u32>,
-    extra: String,
-}
-
-impl<'a, 'i> FontList<'a, 'i> {
-    fn read(root: Node<'a, 'i>) -> Result<Self> {
-        let container = child(root, "fonts")?;
-        let fonts = container
-            .into_iter()
-            .flat_map(|list| children(list, "font"))
-            .collect();
-        Ok(Self {
-            container,
-            fonts,
-            added: BTreeMap::new(),
-            extra: String::new(),
-        })
-    }
-
-    fn index(&mut self, source: u32, bold: bool, ns: &str) -> Result<u32> {
-        if let Some(&id) = self.added.get(&(source, bold)) {
-            return Ok(id);
-        }
-        let index = self.fonts.len().max(1) + self.added.len();
-        if index >= u16::MAX as usize {
-            return Err(Error::Limit);
-        }
-        let value = u8::from(bold);
-        let property = format!(r#"<b xmlns="{ns}" val="{value}"/>"#);
-        let xml = if let Some(&font) = self.fonts.get(source as usize) {
-            if font.parent() != self.container {
-                return Err(Error::Unrepresentable);
-            }
-            let mut edits = Edits::default();
-            if let Some(weight) = child(font, "b")? {
-                if weight.parent() != Some(font) {
-                    return Err(Error::Unrepresentable);
-                }
-                set_attribute(weight, "val", &value.to_string(), &mut edits)?;
-            } else {
-                edits.append(font, property)?;
-            }
-            edits.apply_node(font)?
-        } else if source == 0 && self.fonts.is_empty() {
-            if self.added.is_empty() {
-                self.extra = format!(r#"<font xmlns="{ns}"/>"#);
-            }
-            format!(r#"<font xmlns="{ns}">{property}</font>"#)
-        } else {
-            return Err(Error::Unrepresentable);
-        };
-        if xml.len() > MAX_EXPANDED_BYTES - self.extra.len() {
-            return Err(Error::Limit);
-        }
-        self.extra.push_str(&xml);
-        self.added.insert((source, bold), index as u32);
-        Ok(index as u32)
-    }
-
-    fn append(&self, root: Node<'_, '_>, ns: &str, edits: &mut Edits) -> Result<()> {
-        if self.added.is_empty() {
-            return Ok(());
-        }
-        let count = self.fonts.len().max(1) + self.added.len();
-        if let Some(list) = self.container {
-            if list.parent() != Some(root) {
-                return Err(Error::Unrepresentable);
-            }
-            set_attribute(list, "count", &count.to_string(), edits)?;
-            edits.append(list, self.extra.clone())?;
-        } else {
-            let pos = root
-                .children()
-                .find(|n| n.is_element() && !n.has_tag_name((ns, "numFmts")))
-                .ok_or(Error::InvalidXml)?
-                .range()
-                .start;
-            edits.replace(
-                pos..pos,
-                format!(
-                    r#"<fonts xmlns="{ns}" count="{count}">{}</fonts>"#,
-                    self.extra
-                ),
-            );
-        }
-        Ok(())
-    }
-}
-
 struct StyleList<'a, 'i> {
     container: Option<Node<'a, 'i>>,
     nodes: Vec<Node<'a, 'i>>,
@@ -392,9 +303,17 @@ impl StyleList<'_, '_> {
             return Err(Error::Limit);
         }
         let mut records = Records::default();
-        if base.bold != format.bold {
+        let plain = self.formats.plain();
+        let font = |format: &Format| -> Result<Face> {
+            let own = format.look.as_ref().map(|look| &look.font);
+            let mut face = plain.with(own.unwrap_or(&eoc_model::Format::default()))?;
+            face.bold = format.bold;
+            Ok(face)
+        };
+        let (old, new) = (font(&base)?, font(&format)?);
+        if old != new {
             let id = self.formats.faces[format.index as usize];
-            records.font = Some(self.fonts.index(id, format.bold, self.ns)?);
+            records.font = Some(self.fonts.index(id, &old, &new, self.ns)?);
         }
         let looks = &self.formats.looks;
         let fill = |format: &Format| format.look.as_ref().and_then(|look| look.fill.clone());
@@ -487,7 +406,7 @@ fn patch(
         let xf = styles.apply()?;
         let tree = parse(&xf)?;
         let mut projected = formats(Some(tree.root_element()))?;
-        projected.looks.set_colors(styles.formats.looks.colors());
+        projected.set_colors(styles.formats.looks.colors())?;
         observed = tracks::formats(&preview, &mut projected)?;
     }
     let actual = observed.grid().unwrap_or(&empty);
@@ -603,6 +522,22 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         Some(file) => baseline.text(file)?,
         None => &default,
     };
+    let defaulted;
+    let mut added = None;
+    let raw = if before.default_format() == after.default_format() {
+        raw
+    } else {
+        defaulted = font::set_default(raw, before.default_format(), after.default_format(), ns)?;
+        if let Some(path) = &path {
+            out.set(path, defaulted.clone())?;
+        } else {
+            let data = defaulted.clone().into_bytes();
+            added = Some(attach_part(
+                &book, out, book.main, "styles", "xml", MEDIA_TYPE, data,
+            )?);
+        }
+        &defaulted
+    };
     let tree = parse(raw)?;
     let root = tree.root_element();
     let container = child(root, "cellXfs")?;
@@ -622,7 +557,7 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         ns,
     };
     let colors = Colors::read(&book, Some(root))?;
-    styles.formats.looks.set_colors(colors.clone());
+    styles.formats.set_colors(colors.clone())?;
     let mut modified = Vec::new();
     for (&id, file) in after.order().iter().zip(paths) {
         let Object::Table(t) = after.object(id)? else {
@@ -655,7 +590,7 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
             styles.apply()?
         };
         let xml = dxfs.apply(raw)?;
-        if let Some(path) = path {
+        if let Some(path) = path.or(added) {
             out.set(&path, xml)?;
         } else {
             attach_part(
@@ -673,7 +608,7 @@ pub(crate) fn write(before: &Model, after: &Model, out: &mut Parts) -> Result<()
         let check = Opc::open(out)?;
         let tree = check.styles()?;
         let mut formats = formats(tree.as_ref().map(roxmltree::Document::root_element))?;
-        formats.looks.set_colors(colors);
+        formats.set_colors(colors)?;
         let empty = WorksheetGrid::default();
         for (file, table) in modified {
             let check = tracks::formats(out.text(&file)?, &mut formats)?;

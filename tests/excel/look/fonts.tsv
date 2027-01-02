@@ -1,0 +1,251 @@
+build 16.0.20625
+empty font	1	cell	Verdana	11	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+size only	2	cell	Verdana	14	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+name only	3	cell	Arial	11	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+minor scheme, other name	4	cell	Verdana	12	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+major scheme, other name	5	cell	Georgia	12	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+scheme none	6	cell	Arial	12	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+scheme without name	7	cell	Verdana	12	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+half size	8	cell	Arial	10.5	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+odd size	9	cell	Arial	10.3	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+small size	10	cell	Arial	1	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+bold italic	11	cell	Arial	11	True	True	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+bold off	12	cell	Arial	11	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+strike	13	cell	Arial	11	False	False	-4142	True	False	False	000000	-4142	FFFFFF	Normal
+underline	14	cell	Arial	11	False	False	2	False	False	False	000000	-4142	FFFFFF	Normal
+double	15	cell	Arial	11	False	False	-4119	False	False	False	000000	-4142	FFFFFF	Normal
+accounting	16	cell	Arial	11	False	False	4	False	False	False	000000	-4142	FFFFFF	Normal
+super	17	cell	Arial	11	False	False	-4142	False	True	False	000000	-4142	FFFFFF	Normal
+sub	18	cell	Arial	11	False	False	-4142	False	False	True	000000	-4142	FFFFFF	Normal
+no color	19	cell	Arial	11	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+auto color	20	cell	Arial	11	False	False	-4142	False	False	False	000000	-4142	FFFFFF	Normal
+rgb	21	cell	Arial	11	False	False	-4142	False	False	False	336699	-4142	FFFFFF	Normal
+rgb alpha 0	22	cell	Arial	11	False	False	-4142	False	False	False	336699	-4142	FFFFFF	Normal
+rgb six digits	23	cell	Arial	11	False	False	-4142	False	False	False	336699	-4142	FFFFFF	Normal
+rgb tint	24	cell	Arial	11	False	False	-4142	False	False	False	75A3D0	-4142	FFFFFF	Normal
+theme 0 tint 0	25	cell	Arial	11	False	False	-4142	False	False	False	F0F4F8	1	F0F4F8	Normal
+theme 0 tint 0.7999816888943144	26	cell	Arial	11	False	False	-4142	False	False	False	FCFDFE	1	FCFDFE	Normal
+theme 0 tint 0.39997558519241921	27	cell	Arial	11	False	False	-4142	False	False	False	F7F9FB	1	F7F9FB	Normal
+theme 0 tint -0.249977111117893	28	cell	Arial	11	False	False	-4142	False	False	False	9CB7D1	1	9CB7D1	Normal
+theme 0 tint -0.499984740745262	29	cell	Arial	11	False	False	-4142	False	False	False	4E7AA7	1	4E7AA7	Normal
+theme 0 tint 0.05	30	cell	Arial	11	False	False	-4142	False	False	False	F0F4F9	1	F0F4F9	Normal
+theme 0 tint 1	31	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 0 tint -1	32	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 1 tint 0	33	cell	Arial	11	False	False	-4142	False	False	False	101820	1	101820	Normal
+theme 1 tint 0.7999816888943144	34	cell	Arial	11	False	False	-4142	False	False	False	C0D0E0	1	C0D0E0	Normal
+theme 1 tint 0.39997558519241921	35	cell	Arial	11	False	False	-4142	False	False	False	4E749A	1	4E749A	Normal
+theme 1 tint -0.249977111117893	36	cell	Arial	11	False	False	-4142	False	False	False	0C1218	1	0C1218	Normal
+theme 1 tint -0.499984740745262	37	cell	Arial	11	False	False	-4142	False	False	False	070C10	1	070C10	Normal
+theme 1 tint 0.05	38	cell	Arial	11	False	False	-4142	False	False	False	17232F	1	17232F	Normal
+theme 1 tint 1	39	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 1 tint -1	40	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 2 tint 0	41	cell	Arial	11	False	False	-4142	False	False	False	E8DCC4	1	E8DCC4	Normal
+theme 2 tint 0.7999816888943144	42	cell	Arial	11	False	False	-4142	False	False	False	FAF8F3	1	FAF8F3	Normal
+theme 2 tint 0.39997558519241921	43	cell	Arial	11	False	False	-4142	False	False	False	F0EADB	1	F0EADB	Normal
+theme 2 tint -0.249977111117893	44	cell	Arial	11	False	False	-4142	False	False	False	C9AE76	1	C9AE76	Normal
+theme 2 tint -0.499984740745262	45	cell	Arial	11	False	False	-4142	False	False	False	997A3C	1	997A3C	Normal
+theme 2 tint 0.05	46	cell	Arial	11	False	False	-4142	False	False	False	E9DDC5	1	E9DDC5	Normal
+theme 2 tint 1	47	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 2 tint -1	48	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 3 tint 0	49	cell	Arial	11	False	False	-4142	False	False	False	1F3A5F	1	1F3A5F	Normal
+theme 3 tint 0.7999816888943144	50	cell	Arial	11	False	False	-4142	False	False	False	C4D5EC	1	C4D5EC	Normal
+theme 3 tint 0.39997558519241921	51	cell	Arial	11	False	False	-4142	False	False	False	5183C6	1	5183C6	Normal
+theme 3 tint -0.249977111117893	52	cell	Arial	11	False	False	-4142	False	False	False	172C46	1	172C46	Normal
+theme 3 tint -0.499984740745262	53	cell	Arial	11	False	False	-4142	False	False	False	0F1D2F	1	0F1D2F	Normal
+theme 3 tint 0.05	54	cell	Arial	11	False	False	-4142	False	False	False	23436D	1	23436D	Normal
+theme 3 tint 1	55	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 3 tint -1	56	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 4 tint 0	57	cell	Arial	11	False	False	-4142	False	False	False	C0392B	1	C0392B	Normal
+theme 4 tint 0.7999816888943144	58	cell	Arial	11	False	False	-4142	False	False	False	F4D6D2	1	F4D6D2	Normal
+theme 4 tint 0.39997558519241921	59	cell	Arial	11	False	False	-4142	False	False	False	E08378	1	E08378	Normal
+theme 4 tint -0.249977111117893	60	cell	Arial	11	False	False	-4142	False	False	False	912C20	1	912C20	Normal
+theme 4 tint -0.499984740745262	61	cell	Arial	11	False	False	-4142	False	False	False	601D15	1	601D15	Normal
+theme 4 tint 0.05	62	cell	Arial	11	False	False	-4142	False	False	False	CB3E2E	1	CB3E2E	Normal
+theme 4 tint 1	63	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 4 tint -1	64	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 5 tint 0	65	cell	Arial	11	False	False	-4142	False	False	False	27AE60	1	27AE60	Normal
+theme 5 tint 0.7999816888943144	66	cell	Arial	11	False	False	-4142	False	False	False	CEF4DE	1	CEF4DE	Normal
+theme 5 tint 0.39997558519241921	67	cell	Arial	11	False	False	-4142	False	False	False	6DDE9D	1	6DDE9D	Normal
+theme 5 tint -0.249977111117893	68	cell	Arial	11	False	False	-4142	False	False	False	1D8348	1	1D8348	Normal
+theme 5 tint -0.499984740745262	69	cell	Arial	11	False	False	-4142	False	False	False	135730	1	135730	Normal
+theme 5 tint 0.05	70	cell	Arial	11	False	False	-4142	False	False	False	29BA67	1	29BA67	Normal
+theme 5 tint 1	71	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 5 tint -1	72	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 6 tint 0	73	cell	Arial	11	False	False	-4142	False	False	False	2980B9	1	2980B9	Normal
+theme 6 tint 0.7999816888943144	74	cell	Arial	11	False	False	-4142	False	False	False	D0E6F4	1	D0E6F4	Normal
+theme 6 tint 0.39997558519241921	75	cell	Arial	11	False	False	-4142	False	False	False	72B4E0	1	72B4E0	Normal
+theme 6 tint -0.249977111117893	76	cell	Arial	11	False	False	-4142	False	False	False	1F5F89	1	1F5F89	Normal
+theme 6 tint -0.499984740745262	77	cell	Arial	11	False	False	-4142	False	False	False	14405C	1	14405C	Normal
+theme 6 tint 0.05	78	cell	Arial	11	False	False	-4142	False	False	False	2C86C2	1	2C86C2	Normal
+theme 6 tint 1	79	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 6 tint -1	80	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 7 tint 0	81	cell	Arial	11	False	False	-4142	False	False	False	8E44AD	1	8E44AD	Normal
+theme 7 tint 0.7999816888943144	82	cell	Arial	11	False	False	-4142	False	False	False	E8D8EF	1	E8D8EF	Normal
+theme 7 tint 0.39997558519241921	83	cell	Arial	11	False	False	-4142	False	False	False	BC89D1	1	BC89D1	Normal
+theme 7 tint -0.249977111117893	84	cell	Arial	11	False	False	-4142	False	False	False	693281	1	693281	Normal
+theme 7 tint -0.499984740745262	85	cell	Arial	11	False	False	-4142	False	False	False	462156	1	462156	Normal
+theme 7 tint 0.05	86	cell	Arial	11	False	False	-4142	False	False	False	9547B6	1	9547B6	Normal
+theme 7 tint 1	87	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 7 tint -1	88	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 8 tint 0	89	cell	Arial	11	False	False	-4142	False	False	False	F39C12	1	F39C12	Normal
+theme 8 tint 0.7999816888943144	90	cell	Arial	11	False	False	-4142	False	False	False	FDECCE	1	FDECCE	Normal
+theme 8 tint 0.39997558519241921	91	cell	Arial	11	False	False	-4142	False	False	False	F8C570	1	F8C570	Normal
+theme 8 tint -0.249977111117893	92	cell	Arial	11	False	False	-4142	False	False	False	BA780A	1	BA780A	Normal
+theme 8 tint -0.499984740745262	93	cell	Arial	11	False	False	-4142	False	False	False	7B5006	1	7B5006	Normal
+theme 8 tint 0.05	94	cell	Arial	11	False	False	-4142	False	False	False	F3A31D	1	F3A31D	Normal
+theme 8 tint 1	95	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 8 tint -1	96	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 9 tint 0	97	cell	Arial	11	False	False	-4142	False	False	False	16A085	1	16A085	Normal
+theme 9 tint 0.7999816888943144	98	cell	Arial	11	False	False	-4142	False	False	False	C5F8ED	1	C5F8ED	Normal
+theme 9 tint 0.39997558519241921	99	cell	Arial	11	False	False	-4142	False	False	False	51E8CA	1	51E8CA	Normal
+theme 9 tint -0.249977111117893	100	cell	Arial	11	False	False	-4142	False	False	False	107863	1	107863	Normal
+theme 9 tint -0.499984740745262	101	cell	Arial	11	False	False	-4142	False	False	False	0B5143	1	0B5143	Normal
+theme 9 tint 0.05	102	cell	Arial	11	False	False	-4142	False	False	False	17AE91	1	17AE91	Normal
+theme 9 tint 1	103	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 9 tint -1	104	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 10 tint 0	105	cell	Arial	11	False	False	-4142	False	False	False	0B5FFF	1	0B5FFF	Normal
+theme 10 tint 0.7999816888943144	106	cell	Arial	11	False	False	-4142	False	False	False	CEDFFF	1	CEDFFF	Normal
+theme 10 tint 0.39997558519241921	107	cell	Arial	11	False	False	-4142	False	False	False	6C9FFF	1	6C9FFF	Normal
+theme 10 tint -0.249977111117893	108	cell	Arial	11	False	False	-4142	False	False	False	0045C6	1	0045C6	Normal
+theme 10 tint -0.499984740745262	109	cell	Arial	11	False	False	-4142	False	False	False	002E84	1	002E84	Normal
+theme 10 tint 0.05	110	cell	Arial	11	False	False	-4142	False	False	False	1567FF	1	1567FF	Normal
+theme 10 tint 1	111	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 10 tint -1	112	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+theme 11 tint 0	113	cell	Arial	11	False	False	-4142	False	False	False	7A1FA2	1	7A1FA2	Normal
+theme 11 tint 0.7999816888943144	114	cell	Arial	11	False	False	-4142	False	False	False	E8CAF4	1	E8CAF4	Normal
+theme 11 tint 0.39997558519241921	115	cell	Arial	11	False	False	-4142	False	False	False	B95FE0	1	B95FE0	Normal
+theme 11 tint -0.249977111117893	116	cell	Arial	11	False	False	-4142	False	False	False	5B1779	1	5B1779	Normal
+theme 11 tint -0.499984740745262	117	cell	Arial	11	False	False	-4142	False	False	False	3D0F51	1	3D0F51	Normal
+theme 11 tint 0.05	118	cell	Arial	11	False	False	-4142	False	False	False	8521AF	1	8521AF	Normal
+theme 11 tint 1	119	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+theme 11 tint -1	120	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+indexed 0	121	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+indexed 1	122	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+indexed 2	123	cell	Arial	11	False	False	-4142	False	False	False	FF0000	1	FF0000	Normal
+indexed 3	124	cell	Arial	11	False	False	-4142	False	False	False	00FF00	1	00FF00	Normal
+indexed 4	125	cell	Arial	11	False	False	-4142	False	False	False	0000FF	1	0000FF	Normal
+indexed 5	126	cell	Arial	11	False	False	-4142	False	False	False	FFFF00	1	FFFF00	Normal
+indexed 6	127	cell	Arial	11	False	False	-4142	False	False	False	FF00FF	1	FF00FF	Normal
+indexed 7	128	cell	Arial	11	False	False	-4142	False	False	False	00FFFF	1	00FFFF	Normal
+indexed 8	129	cell	Arial	11	False	False	-4142	False	False	False	000000	1	000000	Normal
+indexed 9	130	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+indexed 10	131	cell	Arial	11	False	False	-4142	False	False	False	FF0000	1	FF0000	Normal
+indexed 11	132	cell	Arial	11	False	False	-4142	False	False	False	00FF00	1	00FF00	Normal
+indexed 12	133	cell	Arial	11	False	False	-4142	False	False	False	0000FF	1	0000FF	Normal
+indexed 13	134	cell	Arial	11	False	False	-4142	False	False	False	FFFF00	1	FFFF00	Normal
+indexed 14	135	cell	Arial	11	False	False	-4142	False	False	False	FF00FF	1	FF00FF	Normal
+indexed 15	136	cell	Arial	11	False	False	-4142	False	False	False	00FFFF	1	00FFFF	Normal
+indexed 16	137	cell	Arial	11	False	False	-4142	False	False	False	800000	1	800000	Normal
+indexed 17	138	cell	Arial	11	False	False	-4142	False	False	False	008000	1	008000	Normal
+indexed 18	139	cell	Arial	11	False	False	-4142	False	False	False	000080	1	000080	Normal
+indexed 19	140	cell	Arial	11	False	False	-4142	False	False	False	808000	1	808000	Normal
+indexed 20	141	cell	Arial	11	False	False	-4142	False	False	False	800080	1	800080	Normal
+indexed 21	142	cell	Arial	11	False	False	-4142	False	False	False	008080	1	008080	Normal
+indexed 22	143	cell	Arial	11	False	False	-4142	False	False	False	C0C0C0	1	C0C0C0	Normal
+indexed 23	144	cell	Arial	11	False	False	-4142	False	False	False	808080	1	808080	Normal
+indexed 24	145	cell	Arial	11	False	False	-4142	False	False	False	9999FF	1	9999FF	Normal
+indexed 25	146	cell	Arial	11	False	False	-4142	False	False	False	993366	1	993366	Normal
+indexed 26	147	cell	Arial	11	False	False	-4142	False	False	False	FFFFCC	1	FFFFCC	Normal
+indexed 27	148	cell	Arial	11	False	False	-4142	False	False	False	CCFFFF	1	CCFFFF	Normal
+indexed 28	149	cell	Arial	11	False	False	-4142	False	False	False	660066	1	660066	Normal
+indexed 29	150	cell	Arial	11	False	False	-4142	False	False	False	FF8080	1	FF8080	Normal
+indexed 30	151	cell	Arial	11	False	False	-4142	False	False	False	0066CC	1	0066CC	Normal
+indexed 31	152	cell	Arial	11	False	False	-4142	False	False	False	CCCCFF	1	CCCCFF	Normal
+indexed 32	153	cell	Arial	11	False	False	-4142	False	False	False	000080	1	000080	Normal
+indexed 33	154	cell	Arial	11	False	False	-4142	False	False	False	FF00FF	1	FF00FF	Normal
+indexed 34	155	cell	Arial	11	False	False	-4142	False	False	False	FFFF00	1	FFFF00	Normal
+indexed 35	156	cell	Arial	11	False	False	-4142	False	False	False	00FFFF	1	00FFFF	Normal
+indexed 36	157	cell	Arial	11	False	False	-4142	False	False	False	800080	1	800080	Normal
+indexed 37	158	cell	Arial	11	False	False	-4142	False	False	False	800000	1	800000	Normal
+indexed 38	159	cell	Arial	11	False	False	-4142	False	False	False	008080	1	008080	Normal
+indexed 39	160	cell	Arial	11	False	False	-4142	False	False	False	0000FF	1	0000FF	Normal
+indexed 40	161	cell	Arial	11	False	False	-4142	False	False	False	00CCFF	1	00CCFF	Normal
+indexed 41	162	cell	Arial	11	False	False	-4142	False	False	False	CCFFFF	1	CCFFFF	Normal
+indexed 42	163	cell	Arial	11	False	False	-4142	False	False	False	CCFFCC	1	CCFFCC	Normal
+indexed 43	164	cell	Arial	11	False	False	-4142	False	False	False	FFFF99	1	FFFF99	Normal
+indexed 44	165	cell	Arial	11	False	False	-4142	False	False	False	99CCFF	1	99CCFF	Normal
+indexed 45	166	cell	Arial	11	False	False	-4142	False	False	False	FF99CC	1	FF99CC	Normal
+indexed 46	167	cell	Arial	11	False	False	-4142	False	False	False	CC99FF	1	CC99FF	Normal
+indexed 47	168	cell	Arial	11	False	False	-4142	False	False	False	FFCC99	1	FFCC99	Normal
+indexed 48	169	cell	Arial	11	False	False	-4142	False	False	False	3366FF	1	3366FF	Normal
+indexed 49	170	cell	Arial	11	False	False	-4142	False	False	False	33CCCC	1	33CCCC	Normal
+indexed 50	171	cell	Arial	11	False	False	-4142	False	False	False	99CC00	1	99CC00	Normal
+indexed 51	172	cell	Arial	11	False	False	-4142	False	False	False	FFCC00	1	FFCC00	Normal
+indexed 52	173	cell	Arial	11	False	False	-4142	False	False	False	FF9900	1	FF9900	Normal
+indexed 53	174	cell	Arial	11	False	False	-4142	False	False	False	FF6600	1	FF6600	Normal
+indexed 54	175	cell	Arial	11	False	False	-4142	False	False	False	666699	1	666699	Normal
+indexed 55	176	cell	Arial	11	False	False	-4142	False	False	False	969696	1	969696	Normal
+indexed 56	177	cell	Arial	11	False	False	-4142	False	False	False	003366	1	003366	Normal
+indexed 57	178	cell	Arial	11	False	False	-4142	False	False	False	339966	1	339966	Normal
+indexed 58	179	cell	Arial	11	False	False	-4142	False	False	False	003300	1	003300	Normal
+indexed 59	180	cell	Arial	11	False	False	-4142	False	False	False	333300	1	333300	Normal
+indexed 60	181	cell	Arial	11	False	False	-4142	False	False	False	993300	1	993300	Normal
+indexed 61	182	cell	Arial	11	False	False	-4142	False	False	False	993366	1	993366	Normal
+indexed 62	183	cell	Arial	11	False	False	-4142	False	False	False	333399	1	333399	Normal
+indexed 63	184	cell	Arial	11	False	False	-4142	False	False	False	333333	1	333333	Normal
+indexed 64	185	cell	Arial	11	False	False	-4142	False	False	False	000000	1	FFFFFF	Normal
+indexed 65	186	cell	Arial	11	False	False	-4142	False	False	False	FFFFFF	1	FFFFFF	Normal
+applyFont 0	187	cell	Arial	16	False	True	-4142	False	False	False	00AA00	-4142	FFFFFF	Normal
+other parent	188	cell	Arial	16	False	True	-4142	False	False	False	00AA00	-4142	FFFFFF	Probe & style
+other parent, applyFont 0	189	cell	Arial	16	False	True	-4142	False	False	False	00AA00	-4142	FFFFFF	Probe & style
+run first: no rPr	190	cell	Arial	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: no rPr	190	char 1	Arial	16	False	True	-4142	False	False	False	00AA00
+run first: no rPr	190	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: no rPr	191	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: no rPr	191	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: no rPr	191	char 3	Verdana	11	False	False	-4142	False	False	False	101820
+run first: empty rPr	192	cell	Arial	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: empty rPr	192	char 1	Arial	16	False	True	-4142	False	False	False	00AA00
+run first: empty rPr	192	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: empty rPr	193	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: empty rPr	193	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: empty rPr	193	char 3	Verdana	11	False	False	-4142	False	False	False	101820
+run first: bold	194	cell	mixed	mixed	mixed	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: bold	194	char 1	Verdana	11	True	False	-4142	False	False	False	000000
+run first: bold	194	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: bold	195	cell	mixed	mixed	mixed	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: bold	195	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: bold	195	char 3	Verdana	11	True	False	-4142	False	False	False	000000
+run first: size	196	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: size	196	char 1	Verdana	20	False	False	-4142	False	False	False	000000
+run first: size	196	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: size	197	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: size	197	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: size	197	char 3	Verdana	20	False	False	-4142	False	False	False	000000
+run first: name	198	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: name	198	char 1	Courier New	11	False	False	-4142	False	False	False	000000
+run first: name	198	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: name	199	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: name	199	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: name	199	char 3	Courier New	11	False	False	-4142	False	False	False	000000
+run first: color	200	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: color	200	char 1	Verdana	11	False	False	-4142	False	False	False	AA0000
+run first: color	200	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: color	201	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: color	201	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: color	201	char 3	Verdana	11	False	False	-4142	False	False	False	AA0000
+run first: theme	202	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: theme	202	char 1	Verdana	11	False	False	-4142	False	False	False	912C20
+run first: theme	202	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: theme	203	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: theme	203	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: theme	203	char 3	Verdana	11	False	False	-4142	False	False	False	912C20
+run first: full	204	cell	mixed	mixed	mixed	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: full	204	char 1	Courier New	9	True	True	-4142	False	False	False	0000AA
+run first: full	204	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: full	205	cell	mixed	mixed	mixed	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: full	205	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: full	205	char 3	Courier New	9	True	True	-4142	False	False	False	0000AA
+run first: scheme	206	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run first: scheme	206	char 1	Verdana	9	False	False	-4142	False	False	False	000000
+run first: scheme	206	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: scheme	207	cell	mixed	mixed	False	mixed	-4142	False	False	False	mixed	-4142	FFFFFF	Normal
+run second: scheme	207	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: scheme	207	char 3	Verdana	9	False	False	-4142	False	False	False	000000
+run first: super	208	cell	mixed	mixed	False	mixed	-4142	False	mixed	mixed	mixed	-4142	FFFFFF	Normal
+run first: super	208	char 1	Verdana	11	False	False	-4142	False	True	False	000000
+run first: super	208	char 3	Arial	8	False	False	-4142	False	False	False	000000
+run second: super	209	cell	mixed	mixed	False	mixed	-4142	False	mixed	mixed	mixed	-4142	FFFFFF	Normal
+run second: super	209	char 1	Arial	8	False	False	-4142	False	False	False	000000
+run second: super	209	char 3	Verdana	11	False	False	-4142	False	True	False	000000
+unstyled	210	cell	Verdana	11	False	False	-4142	False	False	False	101820	-4142	FFFFFF	Normal

@@ -16,4 +16,5 @@ pub mod score;
 pub mod script;
 pub mod structured;
 mod surface;
+pub use surface::CellOverlay;
 pub mod workbook;

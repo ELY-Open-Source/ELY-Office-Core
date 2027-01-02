@@ -166,6 +166,19 @@ impl Model {
         }
     }
 
+    /// Content inside a paragraph goes with its text to another one.
+    pub(crate) fn hand_inside(&mut self, from: ObjectId, to: ObjectId) {
+        let here = |item: &UnreadContent| item.place == UnreadPlace::Inside(from);
+        if !self.unread().iter().any(here) {
+            return;
+        }
+        for item in Arc::make_mut(self.unread.get_or_insert_default()) {
+            if here(item) {
+                item.place = UnreadPlace::Inside(to);
+            }
+        }
+    }
+
     pub(crate) fn append_unread(&mut self, chunk: &Self) {
         if chunk.unread().is_empty() {
             return;

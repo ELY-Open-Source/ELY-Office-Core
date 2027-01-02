@@ -1,8 +1,8 @@
 //! Filters without a cell in the report, as slicers and timelines set them. Totals are those of Excel 16.0.20625.
 use super::*;
 use eoc::model::{
-    CalculatedValue, CellAddress as Address, CellRange, CellValue, DiagnosticKind, PivotAxis,
-    PivotDates, PivotField, PivotFunction, PivotItem, PivotLayout, PivotMeasure,
+    CalculatedValue, CellAddress as Address, CellHorizontal, CellRange, CellValue, DiagnosticKind,
+    PivotAxis, PivotDates, PivotField, PivotFunction, PivotItem, PivotLayout, PivotMeasure,
 };
 use eoc::table::{edit, pivot, workbook};
 
@@ -92,11 +92,12 @@ fn a_report_with_a_slicer_and_a_timeline_loads_changes_and_saves_as_a_pivot() ->
     let next = pivot::update(document, &back, quarter.clone()).unwrap();
     assert_eq!(shown(&next)?, lines(&[("Ink", 50.), ("Grand Total", 50.)]));
     let saved = session.encode(&next, SaveTarget::NewFile)?;
-    // The cells the report left keep their style and nothing else.
+    // The cells the report left keep no value, and like Excel no alignment of its labels.
     let sheet = part(&saved, "xl/worksheets/sheet1.xml")?;
-    let tail = sheet.split_once(r#"<c r="A6" s="3""#).unwrap().1;
-    let end = tail.find("<c ").unwrap();
-    assert!(!tail[..end].contains("<v") && !tail[..end].contains("t="));
+    assert!(sheet.contains(r#"<c r="A5" s="3""#));
+    let left = sheet.split("<c ").find(|c| c.starts_with(r#"r="A6""#));
+    let left = left.unwrap_or_default();
+    assert!(!left.contains("<v") && !left.contains("t="), "{left}");
     let report = part(&saved, REPORT)?;
     assert!(report.contains(r#"type="dateBetween" evalOrder="-1" id="2" name="Date""#));
     assert!(report.contains(r#"val="45383""#) && report.contains(r#"useWholeDay="1""#));
@@ -114,6 +115,14 @@ fn a_report_with_a_slicer_and_a_timeline_loads_changes_and_saves_as_a_pivot() ->
     assert_eq!(read.dates, quarter.dates);
     assert_eq!(read.filters[0].include.as_deref(), Some(&kept[..]));
     assert_eq!(shown(&reopened)?, shown(&next)?);
+    let table = workbook::table(reopened.model(), again.table)?;
+    let alignment = |row| {
+        let look = table.grid().and_then(|grid| grid.look(row, 0));
+        let own = look.map(|look| look.alignment).unwrap_or_default();
+        (own.horizontal, own.indent_emu)
+    };
+    assert_eq!(alignment(4), (CellHorizontal::Left, 0));
+    assert_eq!(alignment(5), (CellHorizontal::General, 0), "{left}");
     Ok(())
 }
 

@@ -382,7 +382,8 @@ fn gradients_and_patterns_follow_the_cell_and_not_the_scroll_offset() -> Result<
 }
 
 #[test]
-fn formatted_empty_cells_print_but_whole_track_formats_do_not_extend_the_area() -> Result<()> {
+fn formatted_empty_cells_and_whole_columns_print_but_whole_rows_do_not_extend_the_area()
+-> Result<()> {
     let (doc, id) = start()?;
     let before = doc.snapshot()?;
     let state = doc.edit(before.version(), |tx| {
@@ -407,10 +408,11 @@ fn formatted_empty_cells_print_but_whole_track_formats_do_not_extend_the_area() 
             plan.pages()[0].rows.clone(),
             plan.pages()[0].columns.clone()
         ),
-        (0..3, 0..4)
+        (0..3, 0..10)
     );
     let scene = plan.scene(&state, 0, |_, _| None).unwrap();
-    assert_eq!(scene.areas.len(), 1);
+    // The single cell and three rows of the column.
+    assert_eq!(scene.areas.len(), 1 + 3);
     Ok(())
 }
 

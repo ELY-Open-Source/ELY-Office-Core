@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn tracked(n: Node<'_, '_>, w: &str) -> bool {
+pub(in crate::word) fn tracked(n: Node<'_, '_>, w: &str) -> bool {
     n.tag_name().namespace() == Some(w)
         && matches!(
             n.tag_name().name(),
@@ -197,6 +197,36 @@ pub(super) fn groups_runs(node: Node<'_, '_>, w: &str) -> bool {
         )
 }
 
+/// Whether the end of a paragraph can go away. Its text then needs a place to go to.
+fn end_can_go(p: Node<'_, '_>, w: &str, empty: bool) -> bool {
+    let beside = |forward: bool| {
+        let mut next = p;
+        loop {
+            next = if forward {
+                next.next_sibling_element()?
+            } else {
+                next.prev_sibling_element()?
+            };
+            if next.has_tag_name((w, "p")) {
+                return Some(next);
+            }
+            if !joined::may_go_between(next, w) {
+                return None;
+            }
+        }
+    };
+    // A picture or an equation can stand in place of a paragraph.
+    let holds_text = |p: Node<'_, '_>| {
+        let object = |n: Node<'_, '_>| matches!(n.tag_name().name(), "drawing" | "pict" | "oMath");
+        !p.descendants().any(object) || collect(p, w).is_ok_and(|p| !p.text.is_empty())
+    };
+    match (beside(true), beside(false)) {
+        (Some(next), _) => holds_text(next),
+        (None, Some(before)) => empty && holds_text(before),
+        (None, None) => false,
+    }
+}
+
 /// Elements around runs that were inserted, removed or moved.
 fn wraps_changed(node: Node<'_, '_>, w: &str) -> bool {
     tracked(node, w)
@@ -265,6 +295,8 @@ pub(super) enum Role<'a, 'i> {
     Format(Node<'a, 'i>),
     /// The earlier format of the paragraph mark.
     Mark,
+    /// The end of the paragraph was inserted or removed.
+    End,
     /// The earlier format of the paragraph.
     Paragraph,
 }
@@ -273,6 +305,10 @@ pub(super) fn role<'a, 'i>(n: Node<'a, 'i>, p: Node<'a, 'i>, w: &str) -> Option<
     let parent = n.parent_element()?;
     let own = |pr: Node<'a, 'i>| pr.has_tag_name((w, "pPr")) && pr.parent_element() == Some(p);
     match n.tag_name().name() {
+        "ins" | "del" if parent.has_tag_name((w, "rPr")) => parent
+            .parent_element()
+            .is_some_and(own)
+            .then_some(Role::End),
         "ins" | "del" | "moveFrom" | "moveTo" => grouped(n, p, w).then_some(Role::Runs),
         "pPrChange" => own(parent).then_some(Role::Paragraph),
         "rPrChange" => {
@@ -472,12 +508,17 @@ struct Delta<'a> {
     cleared: Vec<&'a str>,
 }
 
-fn delta<'a, 'i>(pr: Node<'a, 'i>, change: Node<'a, 'i>, prior: Node<'a, 'i>) -> Delta<'a> {
+fn delta<'a, 'i>(
+    pr: Node<'a, 'i>,
+    change: Node<'a, 'i>,
+    prior: Node<'a, 'i>,
+    w: &str,
+) -> Delta<'a> {
     let raw = |n: Node<'a, 'i>| &n.document().input_text()[n.range()];
     let items = |parent: Node<'a, 'i>| -> Vec<(&'a str, &'a str)> {
         parent
             .children()
-            .filter(|n| n.is_element() && *n != change)
+            .filter(|n| n.is_element() && *n != change && !wraps_changed(*n, w))
             .map(|n| (n.tag_name().name(), raw(n)))
             .collect()
     };
@@ -650,7 +691,7 @@ pub(super) fn read(
         latest = match (pr, item.changed) {
             (Some(pr), Some(change)) => {
                 let prior = one(change, w, "rPr")?.ok_or(Error::Unsupported)?;
-                let delta = delta(pr, change, prior);
+                let delta = delta(pr, change, prior, w);
                 let mut mark = marks.new_mark(change, RevisionId::new()?)?;
                 // Word divides a change of format at every run and lists what one author did as one,
                 // with the time of its first part.
@@ -670,6 +711,7 @@ pub(super) fn read(
     }
     let mut outside = None;
     let mut mark = None;
+    let mut end = ReviewEnd::default();
     for node in p.descendants().filter(|n| tracked(*n, w)) {
         match role(node, p, w).ok_or(Error::Unsupported)? {
             // An insertion without text would not be in the list.
@@ -682,9 +724,29 @@ pub(super) fn read(
                 marks.new_mark(node, RevisionId::new()?)?;
                 one(node, w, "rPr")?.ok_or(Error::Unsupported)?;
             }
+            Role::End => {
+                let inserted = node.has_tag_name((w, "ins"));
+                let empty = if inserted {
+                    parts.iter().all(|part| part.inserted.is_some())
+                } else {
+                    text.is_empty()
+                };
+                if !end_can_go(p, w, empty) {
+                    return Err(Error::Unsupported);
+                }
+                let side = if inserted {
+                    &mut end.inserted
+                } else {
+                    &mut end.removed
+                };
+                let author = marks.new_mark(node, RevisionId::new()?)?;
+                if side.replace(author).is_some() {
+                    return Err(Error::Unsupported);
+                }
+            }
             Role::Paragraph => {
                 let prior = one(node, w, "pPr")?.ok_or(Error::Unsupported)?;
-                let flow = crate::word::flow::read_style(prior, w);
+                let flow = crate::word::flow::read_style(prior, w, model.theme());
                 let previous = Box::new(PriorParagraph {
                     style: properties::paragraph_style(model, prior, w, default)?,
                     format: properties::paragraph_format(prior, w),
@@ -697,11 +759,12 @@ pub(super) fn read(
                 let pr = node.parent_element().ok_or(Error::Unsupported)?;
                 let prior = one(node, w, "rPr")?.ok_or(Error::Unsupported)?;
                 let author = marks.new_mark(node, RevisionId::new()?)?;
-                mark = Some((delta(pr, node, prior), author, format_of(Some(prior))?));
+                let delta = delta(pr, node, prior, w);
+                mark = Some((delta, author, format_of(Some(prior))?));
             }
         }
     }
-    let mut revisions = review_list(parts)?;
+    let mut revisions = review_list(parts, end)?;
     if let Some((delta, author, format)) = mark {
         // The mark belongs to a change that reaches the end of the paragraph.
         let open = latest.filter(|(known, last)| *known == delta && last.author == author.author);
@@ -727,6 +790,7 @@ fn entry(mark: ReviewMark, at: usize, kind: RevisionKind) -> Revision {
     Revision {
         id: mark.id,
         bytes: at..at,
+        end: false,
         removed: Vec::new(),
         author: mark.author,
         created_unix_ms: mark.time,

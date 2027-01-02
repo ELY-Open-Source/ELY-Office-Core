@@ -9,7 +9,7 @@ use super::{
     reference_index,
     update::{FieldUpdate, evaluate},
 };
-use crate::{OutputPage, PaginationError, PrintOptions, paginate::paginate_sections};
+use crate::{OutputPage, PaginationError, PrintOptions, Shown, paginate::paginate_sections};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldCommand<'a> {
@@ -102,8 +102,10 @@ fn resolve(
     let mut index = reference_index(snapshot.model())?;
     let (mut ids, mode) = selection(snapshot, &index, command)?;
     loop {
-        let (pages, starts) = paginate_sections(&current, fonts, &options)?;
+        let shown = Shown::new(&current, &options)?;
+        let (pages, starts) = paginate_sections(&shown.snapshot, fonts, &shown.options)?;
         let mut layout = Layout::measured(&pages, &starts)?;
+        layout.relocate(&shown);
         if mode == FieldUpdate::Rebuild {
             layout.project(current.model(), &options, &index, &ids)?;
         }
@@ -184,8 +186,12 @@ pub fn paginate_for_print(
     fonts: &mut Fonts,
     options: &PrintOptions,
 ) -> Result<(Snapshot, Vec<OutputPage>), PaginationError> {
+    let Shown {
+        snapshot, options, ..
+    } = Shown::new(snapshot, options)?;
     if !options.update_fields {
-        return Ok((snapshot.clone(), crate::paginate(snapshot, fonts, options)?));
+        let pages = crate::paginate(&snapshot, fonts, &options)?;
+        return Ok((snapshot, pages));
     }
-    resolve(snapshot, fonts, options, None, &mut Vec::new())
+    resolve(&snapshot, fonts, &options, None, &mut Vec::new())
 }

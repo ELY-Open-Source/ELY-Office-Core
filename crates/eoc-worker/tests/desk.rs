@@ -686,6 +686,20 @@ fn a_limit_refuses_an_edit_before_it_is_committed() {
     });
 }
 
+/// A host may call from the main thread of a Windows program, which has 1 MiB.
+#[test]
+fn many_documents_of_one_host_fit_on_a_small_stack() {
+    let work = || {
+        let mut host = Host::in_process();
+        for count in 1..=40 {
+            let format = FileFormat::Docx(Conformance::Transitional);
+            assert_eq!(host.create(format).unwrap(), count);
+        }
+    };
+    let thread = std::thread::Builder::new().stack_size(1 << 20).spawn(work);
+    thread.unwrap().join().unwrap();
+}
+
 #[test]
 fn several_documents_keep_their_own_views_and_reopen_from_their_files() {
     both(|trace| {
@@ -1520,18 +1534,25 @@ fn an_update_names_every_changed_pixel_and_little_more() {
                 value: CellValue::Text(text.to_owned()),
             }])
         };
-        check_areas(
-            trace,
-            set(3, "A long text that runs over its neighbours"),
-            0.1,
-        )?;
-        check_areas(trace, set(4, "=1"), 0.1)?;
         let select = |row| Command::SelectTarget {
             target: EditTarget::Cell(cell(sheet, row, 1)),
             mode: SelectMode::Replace,
         };
-        check_areas(trace, select(3), 0.1)?;
-        check_areas(trace, select(6), 0.1)?;
+        // No more than the rows that change, across the whole window.
+        let mut height = |row| -> Result<f64> {
+            trace.run(select(row))?;
+            let [(_, quad)] = trace.geometry()?.selected[..] else {
+                panic!("one selected cell");
+            };
+            Ok(quad[2].y - quad[0].y)
+        };
+        let [third, fourth, sixth] = [height(3)?, height(4)?, height(6)?];
+        let share = |rows: f64| rows / f64::from(WINDOW.1) + 1e-9;
+        let long = "A long text that runs over its neighbours";
+        check_areas(trace, set(3, long), share(third))?;
+        check_areas(trace, set(4, "=1"), share(fourth))?;
+        check_areas(trace, select(3), share(third + sixth))?;
+        check_areas(trace, select(6), share(third + sixth))?;
 
         trace.create(PPTX)?;
         let slide = trace.slides()?[0].id;

@@ -167,6 +167,7 @@ pub fn replace_all(
             _ => CellValue::Text(updated),
         };
         next.set_value(at.row, at.column, v).map_err(error)?;
+        crate::edit::wrap_breaks(&mut next, at)?;
         crate::structured::on_set(source.model(), at, &mut next)?;
     }
     let updated = doc.edit(source.version(), |tx| {

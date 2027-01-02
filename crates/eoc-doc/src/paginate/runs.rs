@@ -10,6 +10,8 @@ use eoc_text::{
     Cluster, Feature, FontIssue, Glyph, LineBox, Paragraph, StyledRange, TextLayout, TextStyle,
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use super::{Pager, PaginationError, PrintOptions, Result, typography::word_features};
 use crate::{ListLabel, ReviewView, review_text};
 
@@ -49,6 +51,7 @@ pub(crate) struct Content {
     pub(super) inline: Vec<(ObjectId, eoc_text::InlineBox)>,
     pub(super) note_marks: Vec<super::notes::Anchor>,
     pub(super) note_page: usize,
+    pub(super) decoration: Option<super::decoration::Decoration>,
 }
 
 fn copy(
@@ -109,6 +112,7 @@ impl Content {
             inline: Vec::new(),
             note_marks: Vec::new(),
             note_page: 0,
+            decoration: None,
             note: None,
         }
     }
@@ -244,16 +248,22 @@ impl Content {
         if prefix > 0
             && let Some(level) = level
         {
-            let style = eoc_render::text_style(&mark, &level.format);
-            if &style != base {
-                result.styles.insert(
-                    0,
-                    StyledRange {
-                        bytes: 0..prefix,
+            let mut styles: Vec<StyledRange> = Vec::new();
+            for (start, cluster) in value[..prefix].grapheme_indices(true) {
+                let c = cluster.chars().next().unwrap_or('\r');
+                let own = eoc_render::text_style(base, &model.mark_format_of(id, c)?);
+                let style = eoc_render::text_style(&own, &level.format);
+                let end = start + cluster.len();
+                match styles.last_mut() {
+                    Some(last) if last.style == style => last.bytes.end = end,
+                    _ => styles.push(StyledRange {
+                        bytes: start..end,
                         style,
-                    },
-                );
+                    }),
+                }
             }
+            styles.retain(|run| &run.style != base);
+            result.styles.splice(0..0, styles);
             let mut format = level.format.clone();
             format.hidden = format.hidden.or(props.mark.hidden).or(inherited.hidden);
             format.color_rgb = format
@@ -277,7 +287,7 @@ impl Content {
         Ok(result)
     }
 
-    fn styles_in(&self, range: &Range<usize>) -> Vec<StyledRange> {
+    pub(super) fn styles_in(&self, range: &Range<usize>) -> Vec<StyledRange> {
         let from = range.start;
         let first = self.styles.partition_point(|run| run.bytes.end <= from);
         self.styles[first..]

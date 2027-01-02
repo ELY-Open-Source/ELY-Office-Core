@@ -199,7 +199,8 @@ impl<'a> Value<'a> {
             CellKind::Text => Scalar::Text,
             CellKind::Error => Scalar::Error,
             CellKind::Formula => match cache {
-                None | Some(CalculatedValue::Blank) if text.is_empty() => Scalar::Absent,
+                None => Scalar::Absent,
+                Some(CalculatedValue::Blank) if text.is_empty() => Scalar::Absent,
                 Some(CalculatedValue::Number(n)) => Scalar::Number(*n),
                 Some(CalculatedValue::Boolean(b)) => Scalar::Boolean(*b),
                 Some(CalculatedValue::Text(s)) if s == text => Scalar::Text,
@@ -225,7 +226,12 @@ impl<'a> Value<'a> {
             None
         };
         Ok(Self {
-            text,
+            // A moved formula still shows its old text. Without a result nothing vouches for it.
+            text: if matches!(scalar, Scalar::Absent) {
+                ""
+            } else {
+                text
+            },
             scalar,
             formula,
             matrix,

@@ -139,10 +139,14 @@ fn check_unconfirmed(snapshot: &Snapshot, expected: CellAddress) {
             Err(SheetError::Model(ModelError::UnconfirmedCell(at))) if at == expected
         ));
     }
-    assert!(matches!(
-        SheetOutput::new(snapshot, id, Locale::EnUs, &CONTEXT, 1, &mut || false),
-        Err(SheetError::Model(ModelError::UnconfirmedCell(at))) if at == expected
-    ));
+    // A page shows the last values instead and names the cells.
+    let output = SheetOutput::new(snapshot, id, Locale::EnUs, &CONTEXT, 1, &mut || false).unwrap();
+    assert!(output.waiting().iter().any(|cells| {
+        let rows = cells.range.first_row..cells.range.first_row + cells.range.row_count;
+        cells.last_value
+            && cells.range.first_column == expected.column
+            && rows.contains(&expected.row)
+    }));
 }
 
 #[test]

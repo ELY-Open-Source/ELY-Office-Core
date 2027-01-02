@@ -177,7 +177,7 @@ impl Reuse {
         }
         Some(Self {
             old: old.frame,
-            source: old.snapshot,
+            source: old.shown.snapshot,
             checkpoints: old.checkpoints,
             old_len: before.len(),
             new_tail: after.len() - tail,

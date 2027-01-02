@@ -758,3 +758,97 @@ fn the_page_setup_stays_when_the_first_paragraph_goes_moves_or_gets_another_befo
     }
     Ok(())
 }
+
+/// The settings of the second section, and the headers it took from the first.
+fn joined(a: &Section, b: &Section) -> Section {
+    let take = |own: &HeaderFooter, before: &HeaderFooter| HeaderFooter {
+        odd: own.odd.clone().or_else(|| before.odd.clone()),
+        even: own.even.clone().or_else(|| before.even.clone()),
+        first: own.first.clone().or_else(|| before.first.clone()),
+    };
+    Section {
+        header: take(&b.header, &a.header),
+        footer: take(&b.footer, &a.footer),
+        ..b.clone()
+    }
+}
+
+#[test]
+fn a_section_stays_with_its_text_and_joins_the_next_one_when_its_break_goes() -> Result<()> {
+    let a = first();
+    let b = second(SectionBreak::OddPage);
+    let both = joined(&a, &b);
+    type Case<'a> = (&'a [usize], &'a str, Vec<Option<&'a Section>>);
+    let cases: [Case<'_>; 6] = [
+        (&[0], "BCD", vec![Some(&a), Some(&b), None]),
+        (&[1], "ACD", vec![Some(&both), None, None]),
+        (&[2], "ABD", vec![Some(&a), None, Some(&b)]),
+        (&[3], "ABC", vec![Some(&a), None, Some(&b)]),
+        (&[2, 3], "AB", vec![Some(&a), None]),
+        (&[0, 1], "CD", vec![Some(&both), None]),
+    ];
+    for class in CLASSES {
+        let bytes = create(class, &a, &b)?;
+        for (gone, text, expected) in &cases {
+            let mut session = Session::default();
+            let id = session.open_bytes(&bytes)?;
+            let doc = session.document(id)?;
+            let before = doc.snapshot()?;
+            let order = before.model().order().to_vec();
+            let edited = doc.edit(before.version(), |tx| {
+                gone.iter().try_for_each(|&i| tx.remove(order[i]).map(drop))
+            })?;
+            let saved = session.encode(&edited, SaveTarget::NewFile)?;
+            let (package, again) = Package::open(&saved)?;
+            for snapshot in [&edited, &again.snapshot()?] {
+                let model = snapshot.model();
+                assert_eq!(model.order().len(), expected.len());
+                for (index, section_of) in expected.iter().enumerate() {
+                    assert_eq!(section(snapshot, index)?, *section_of, "{text} {index}");
+                    assert_eq!(
+                        model.object(model.order()[index])?,
+                        &Object::Paragraph(text[index..index + 1].to_owned())
+                    );
+                }
+            }
+            let markers = part(&package, "word/document.xml")?
+                .matches("<w:sectPr")
+                .count();
+            assert_eq!(markers, expected.iter().flatten().count());
+            let restored = doc.undo(edited.version())?;
+            assert_eq!(section(&restored, 0)?, Some(&a));
+            assert_eq!(section(&restored, 2)?, Some(&b));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_header_that_changes_its_section_keeps_what_only_its_part_holds() -> Result<()> {
+    let (a, b) = (first(), second(SectionBreak::NextPage));
+    let class = Conformance::Transitional;
+    let bytes = create(class, &a, &b)?;
+    let (package, _) = Package::open(&bytes)?;
+    let reference = |xml: &str| {
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        let (w, r) = namespaces(class);
+        tree.descendants()
+            .filter(|n| n.has_tag_name((w, "headerReference")))
+            .filter(|n| n.attribute((w, "type")) == Some("default"))
+            .map(|n| n.attribute((r, "id")).unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let main = "word/document.xml";
+    let original = reference(part(&package, main)?);
+    assert_eq!(original.len(), 1);
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let doc = session.document(id)?;
+    let before = doc.snapshot()?;
+    let last = before.model().order()[1];
+    let edited = doc.edit(before.version(), |tx| tx.remove(last).map(drop))?;
+    let saved = session.encode(&edited, SaveTarget::NewFile)?;
+    let (package, _) = Package::open(&saved)?;
+    assert_eq!(reference(part(&package, main)?), original);
+    Ok(())
+}

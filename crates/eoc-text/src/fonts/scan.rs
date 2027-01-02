@@ -1,13 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eoc_model::parallel;
 use eoc_model::tasks::{self, SpreadError};
 
-use super::{Discovery, Fonts, LayoutError, Parsed, system};
+use super::{Discovery, Fonts, LayoutError, Parsed, UnlistedFonts, system};
 
 /// Why no file of a scan was read.
 fn refused(error: SpreadError<Infallible>) -> LayoutError {
@@ -20,7 +21,7 @@ fn refused(error: SpreadError<Infallible>) -> LayoutError {
     })
 }
 
-fn font_file(path: &Path) -> bool {
+pub(super) fn font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(|ext| {
@@ -93,10 +94,27 @@ impl Fonts {
     pub fn discover_system(&mut self) -> Discovery {
         let installed = system::installed();
         self.set_substitutes(installed.substitutes);
+        self.note_unlisted(&installed.unlisted);
         let mut found = self.scan(installed.roots, installed.optional);
         found.failures.extend(installed.failures);
         found.failures.sort_by(|a, b| a.0.cmp(&b.0));
         found
+    }
+
+    /// Remembers the names in files that are no system fonts, so that a report can name them.
+    fn note_unlisted(&mut self, files: &[PathBuf]) {
+        let mut names = BTreeMap::new();
+        for file in files {
+            // A file that cannot be read has no name that a document could ask for.
+            if let Ok(parsed) = Parsed::load(file.clone(), self.scope(), &mut Vec::new()) {
+                for (_, record) in &parsed.records {
+                    for name in record.names.iter() {
+                        names.entry(name.clone()).or_insert_with(|| file.clone());
+                    }
+                }
+            }
+        }
+        self.unlisted = UnlistedFonts(Arc::new(names));
     }
 
     fn scan(&mut self, roots: Vec<PathBuf>, optional: bool) -> Discovery {
@@ -169,5 +187,11 @@ mod tests {
         assert_eq!(fonts.info(found.faces[0]).unwrap().names[0], "EOC-Latn");
         let missing = |name| (folder.0.join(name), LayoutError::Io(ErrorKind::NotFound));
         assert_eq!(found.failures, [missing("gone.ttf"), missing("old.fon")]);
+        // A report can still say where the font is that a document asks for.
+        let left = folder.0.join("left.ttf");
+        fonts.note_unlisted(&[left.clone(), folder.0.join("gone.ttf")]);
+        let unlisted = fonts.fork().unlisted().clone();
+        assert_eq!(unlisted.file("eoc-hebr"), Some(&*left));
+        assert_eq!(unlisted.file("EOC-Latn"), None);
     }
 }

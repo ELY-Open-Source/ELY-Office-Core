@@ -1,6 +1,8 @@
 use super::*;
-use eoc_doc::{OverflowCause, PrintedBalloon};
-use eoc_model::{CellAddress, CharacterStyle, CommentId};
+use eoc_doc::{OverflowCause, Pagination, PrintedBalloon, Shown, paginate_for_print};
+use eoc_model::{
+    Affinity, CellAddress, CharacterStyle, CommentId, EditTarget, ReviewDecision, Snapshot,
+};
 
 fn hidden(value: bool) -> Format {
     Format {
@@ -664,6 +666,7 @@ fn reformatted() -> Result<(Document, ObjectId, ObjectId)> {
         vec![eoc_model::Revision {
             id: eoc_model::RevisionId::new()?,
             bytes: 0..0,
+            end: false,
             removed: Vec::new(),
             author: "A".into(),
             created_unix_ms: None,
@@ -714,5 +717,185 @@ fn the_original_view_lays_out_paragraphs_with_their_earlier_format_and_list() ->
         kept.finish(&accepted, &mut fonts, &original)?,
         paginate(&accepted, &mut fonts, &original)?
     );
+    Ok(())
+}
+
+#[test]
+fn hidden_paragraph_ends_join_the_text_with_the_format_of_the_next_paragraph() -> Result<()> {
+    let mut model = Model::default();
+    let indented = |model: &mut Model, text: &str, start: i32| -> Result<ObjectId> {
+        let id = model.insert(Object::Paragraph(text.into()))?;
+        let mut props = model.paragraph_properties(id)?.clone();
+        props.flow.start = Some(start);
+        model.set_paragraph_properties(id, props)?;
+        Ok(id)
+    };
+    let first = indented(&mut model, "AABB", 300)?;
+    let second = indented(&mut model, "CCDD", 600)?;
+    let last = model.insert(Object::Paragraph("EE".into()))?;
+    let mut props = model.paragraph_properties(first)?.clone();
+    props.section = Some(Box::new(section(6, 4000)));
+    model.set_paragraph_properties(first, props)?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let lines = |snapshot: &Snapshot, view: ReviewView| -> Result<Vec<(String, i64)>> {
+        let options = PrintOptions {
+            review: view,
+            ..options()
+        };
+        let (_, pages) = paginate_for_print(snapshot, &mut fonts(), &options)?;
+        let lines = pages[0].lines.iter();
+        Ok(lines
+            .map(|line| (line.text.to_string(), (line.x - MARGIN) / EMU_PER_TWIP))
+            .collect())
+    };
+    let line = |text: &str, x: i64| (text.to_owned(), x);
+    let inserted = doc.track_split(start.version(), first, 2, "A", None)?;
+    assert_eq!(
+        lines(&inserted, ReviewView::Final)?,
+        [
+            line("AA", 300),
+            line("BB", 300),
+            line("CCDD", 600),
+            line("EE", 0)
+        ]
+    );
+    assert_eq!(
+        lines(&inserted, ReviewView::Original)?,
+        [line("AABB", 300), line("CCDD", 600), line("EE", 0)]
+    );
+    let start = doc.undo(inserted.version())?;
+    let removed = doc.track_removal(start.version(), (first, 4), (second, 0), "A", None)?;
+    // With tracking the second paragraph took the format of the first one.
+    assert_eq!(
+        lines(&removed, ReviewView::Final)?,
+        [line("AABBCCDD", 300), line("EE", 0)]
+    );
+    assert_eq!(
+        lines(&removed, ReviewView::Original)?,
+        [line("AABB", 300), line("CCDD", 600), line("EE", 0)]
+    );
+    assert_eq!(lines(&removed, ReviewView::Markup)?.len(), 3);
+    let options = PrintOptions {
+        hyphens: [(second, vec![2])].into(),
+        ..options()
+    };
+    let shown = Shown::new(&removed, &options)?;
+    assert_eq!(shown.place(second, 1), (first, 5));
+    assert_eq!(shown.origin(first, 5..7), (second, 1..3));
+    assert_eq!(shown.origin(first, 1..7), (first, 1..4));
+    assert_eq!(shown.place(last, 1), (last, 1));
+    assert_eq!(shown.options.hyphens, [(first, vec![6])].into());
+    // The document itself keeps its paragraphs.
+    assert_eq!(removed.model().order(), [first, second, last]);
+    Ok(())
+}
+
+#[test]
+fn places_on_a_page_with_joined_paragraphs_name_the_paragraphs_of_the_document() -> Result<()> {
+    let mut model = Model::default();
+    let first = paragraph(&mut model, "AABB", section(6, 4000))?;
+    let second = model.insert(Object::Paragraph("CCDD".into()))?;
+    let last = model.insert(Object::Paragraph("EE".into()))?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let mut fonts = fonts();
+    let mut pages = Pagination::default();
+    pages.finish(&start, &mut fonts, &options())?;
+    let removed = doc.track_removal(start.version(), (first, 4), (second, 0), "A", None)?;
+    pages.finish(&removed, &mut fonts, &options())?;
+    let line = pages.page(&removed, 1)?.lines[0].clone();
+    assert_eq!(line.text.as_ref(), "AABBCCDD");
+    let y = line.baseline - line.line.ascent;
+    for (index, cluster) in line.line.clusters.iter().enumerate() {
+        let (id, byte) = if index < 4 {
+            (first, index)
+        } else {
+            (second, index - 4)
+        };
+        let x = line.x + cluster.start;
+        let found = pages.hit(&removed, 1, x, y)?.unwrap();
+        assert_eq!((found.target, found.byte), (EditTarget::Object(id), byte));
+        let anchor = removed.anchor_utf8(found.target, byte, Affinity::After)?;
+        let again = pages.locate(&removed, &anchor)?.unwrap();
+        assert_eq!((again.target, again.byte, again.x), (found.target, byte, x));
+        let marked = pages.selected(&removed, 1, found.target, byte..byte + 1)?;
+        assert_eq!(marked.len(), 1);
+        assert_eq!((marked[0].left, marked[0].right), (x, x + cluster.advance));
+    }
+    // The end of the first paragraph and the start of the second one are the same spot.
+    let edge = line.x + line.line.clusters[4].start;
+    for (id, byte, affinity) in [(first, 4, Affinity::Before), (second, 0, Affinity::After)] {
+        let anchor = removed.anchor_utf8(EditTarget::Object(id), byte, affinity)?;
+        assert_eq!(pages.locate(&removed, &anchor)?.unwrap().x, edge);
+    }
+    // An edit behind the joined end and the decision about it lay out the same as a new start.
+    let mut now = removed;
+    for step in 0..3 {
+        now = match step {
+            0 => doc.edit(now.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(second), &[(2..2, "x")])
+            })?,
+            1 => doc.edit(now.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(last), &[(0..0, "y")])
+            })?,
+            _ => doc.review(now.version(), None, ReviewDecision::Reject)?,
+        };
+        let kept = pages.finish(&now, &mut fonts, &options())?.to_vec();
+        let mut fresh = Pagination::default();
+        assert_eq!(kept, fresh.finish(&now, &mut fonts, &options())?);
+    }
+    let texts: Vec<_> = pages
+        .page(&now, 1)?
+        .lines
+        .iter()
+        .map(|l| l.text.to_string())
+        .collect();
+    assert_eq!(texts, ["AABB", "CCxDD", "yEE"]);
+    Ok(())
+}
+
+#[test]
+fn a_cell_shows_joined_paragraphs_and_names_the_real_ones() -> Result<()> {
+    let mut model = Model::default();
+    paragraph(&mut model, "A", section(8, 4000))?;
+    let table = model.insert(Object::Table(Table::new(1, 1)?))?;
+    model.adopt_cells(table)?;
+    let cell = CellAddress {
+        table,
+        row: 0,
+        column: 0,
+    };
+    let first = model.insert_in_cell(cell, 0, Object::Paragraph("AABB".into()))?;
+    let second = model.insert_in_cell(cell, 1, Object::Paragraph("CCDD".into()))?;
+    model.insert(Object::Paragraph("E".into()))?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let mut fonts = fonts();
+    let mut pages = Pagination::default();
+    pages.finish(&start, &mut fonts, &options())?;
+    let removed = doc.track_removal(start.version(), (first, 4), (second, 0), "A", None)?;
+    pages.finish(&removed, &mut fonts, &options())?;
+    let lines = &pages.page(&removed, 1)?.lines;
+    let line = lines
+        .iter()
+        .find(|line| line.object == first)
+        .unwrap()
+        .clone();
+    assert_eq!(line.text.as_ref(), "AABBCCDD");
+    assert!(!lines.iter().any(|line| line.object == second));
+    let y = line.baseline - line.line.ascent;
+    for (index, id, byte) in [(1, first, 1), (4, second, 0), (6, second, 2)] {
+        let x = line.x + line.line.clusters[index].start;
+        let found = pages.hit(&removed, 1, x, y)?.unwrap();
+        assert_eq!((found.target, found.byte), (EditTarget::Object(id), byte));
+    }
+    let rejected = doc.review(removed.version(), None, ReviewDecision::Reject)?;
+    let kept = pages.finish(&rejected, &mut fonts, &options())?.to_vec();
+    assert_eq!(
+        kept,
+        Pagination::default().finish(&rejected, &mut fonts, &options())?
+    );
+    assert!(kept[0].lines.iter().any(|line| line.object == second));
     Ok(())
 }

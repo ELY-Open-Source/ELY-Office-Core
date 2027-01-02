@@ -76,7 +76,7 @@ fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
     if let Some(fill) = &layer.background {
         s.push_str(&format!(
             "<p:bg><p:bgPr>{}</p:bgPr></p:bg>",
-            encode::paint(fill)?
+            encode::paint(fill, class)?
         ));
     }
     s.push_str(r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#);
@@ -95,7 +95,7 @@ fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
         let fill = props
             .fill
             .as_ref()
-            .map(encode::paint)
+            .map(|fill| encode::paint(fill, class))
             .transpose()?
             .unwrap_or_default();
         let options = encode::body_properties(props, class)?;

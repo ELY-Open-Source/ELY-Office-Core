@@ -156,7 +156,8 @@ impl<'a> DocumentOutput<'a> {
         let pages = layout
             .complete(snapshot, fonts, options)
             .map_err(OutputError::Pagination)?;
-        Self::from_pages(snapshot.clone(), fonts, options, pages.to_vec())
+        let shown = layout.shown(snapshot).map_err(OutputError::Pagination)?;
+        Self::from_pages(shown.snapshot.clone(), fonts, options, pages.to_vec())
     }
 
     fn from_pages(
@@ -353,6 +354,12 @@ impl PrintJob<'_> {
 
     pub fn pages(&self) -> &[&OutputPage] {
         &self.pages
+    }
+
+    /// Text that a cell, a line or the paper cuts off, with the page it belongs to.
+    pub fn clipped(&self) -> impl Iterator<Item = (u32, &eoc_doc::BodyOverflow)> {
+        let pages = self.pages.iter();
+        pages.flat_map(|page| page.overflow.iter().map(|item| (page.physical, item)))
     }
 
     /// Objects shown as a marked box only, and text left out after the caller allowed it.

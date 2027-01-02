@@ -435,6 +435,15 @@ impl<'a> PageSet<'a> {
         }
     }
 
+    /// Document text that the selection allowed to be cut off, with its page.
+    pub fn clipped(&self) -> impl Iterator<Item = (u32, &eoc_doc::BodyOverflow)> {
+        let document = match &self.source {
+            Source::Document(job) => Some(job),
+            Source::Sheets(_) | Source::Slides(_) => None,
+        };
+        document.into_iter().flat_map(|job| job.clipped())
+    }
+
     /// Document content that the selection allowed to be left out.
     pub fn unread(&self) -> &[UnreadContent] {
         match &self.source {

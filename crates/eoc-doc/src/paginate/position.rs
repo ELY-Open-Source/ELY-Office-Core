@@ -18,7 +18,7 @@ pub struct TextPosition {
     pub byte: usize,
     pub affinity: Affinity,
     pub x: i64,
-    /// Top of the line box.
+    /// Top of the line box. In a turned line both lie at the top of the letters.
     pub y: i64,
 }
 
@@ -183,6 +183,7 @@ pub(super) fn hit(
         return Ok(None);
     }
     for (index, line) in page.lines.iter().enumerate().rev() {
+        let (x, y) = line.level(x, y);
         let y0 = top(line);
         if !(y0..y0 + line.line.thickness).contains(&y)
             || !(line.x..=line.x + line.line.advance).contains(&x)
@@ -214,14 +215,15 @@ pub(super) fn hit(
         let Some(byte) = source_at(snapshot, target, line, display, affinity)? else {
             return Ok(None);
         };
+        let (x, y) = line.on_page(edge, y0);
         return Ok(Some(TextPosition {
             page: page.physical,
             line: index,
             target,
             byte,
             affinity,
-            x: edge,
-            y: y0,
+            x,
+            y,
         }));
     }
     Ok(None)
@@ -312,6 +314,7 @@ pub(super) fn locate(
             } else {
                 continue;
             };
+            let (x, y) = line.on_page(x, top(line));
             let position = TextPosition {
                 page: page.physical,
                 line: index,
@@ -319,7 +322,7 @@ pub(super) fn locate(
                 byte,
                 affinity,
                 x,
-                y: top(line),
+                y,
             };
             if !fallback {
                 return Ok(Some(position));
@@ -387,11 +390,15 @@ pub(super) fn selected(
             }
         }
         let y = top(line);
-        found.extend(merged.into_iter().map(|(left, right)| crate::WrapRect {
-            left,
-            top: y,
-            right,
-            bottom: y + line.line.thickness,
+        found.extend(merged.into_iter().map(|(left, right)| {
+            let a = line.on_page(left, y);
+            let b = line.on_page(right, y + line.line.thickness);
+            crate::WrapRect {
+                left: a.0.min(b.0),
+                top: a.1.min(b.1),
+                right: a.0.max(b.0),
+                bottom: a.1.max(b.1),
+            }
         }));
     }
     Ok(found)

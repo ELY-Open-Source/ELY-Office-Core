@@ -9,6 +9,8 @@ pub(super) struct Installed {
     /// Whether a root may be missing without a report.
     pub optional: bool,
     pub failures: Vec<(PathBuf, LayoutError)>,
+    /// Font files beside the listed ones, which the system offers to no program.
+    pub unlisted: Vec<PathBuf>,
     /// Names that the system replaces, each with the name it takes instead.
     pub substitutes: Vec<(String, String)>,
 }
@@ -17,6 +19,8 @@ pub(super) struct Installed {
 /// Other files in the fonts folder are leftovers, which Office does not use either.
 #[cfg(windows)]
 pub(super) fn installed() -> Installed {
+    use super::scan::font_file;
+    use std::collections::BTreeSet;
     use std::io::{Error, ErrorKind};
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
@@ -26,6 +30,7 @@ pub(super) fn installed() -> Installed {
         roots: Vec::new(),
         optional: false,
         failures: Vec::new(),
+        unlisted: Vec::new(),
         substitutes: Vec::new(),
     };
     let Some(windows) = std::env::var_os("SystemRoot") else {
@@ -66,6 +71,22 @@ pub(super) fn installed() -> Installed {
             }
         }
     }
+    let low = |path: &PathBuf| path.to_string_lossy().to_lowercase();
+    let listed: BTreeSet<_> = result.roots.iter().map(low).collect();
+    match std::fs::read_dir(&folder) {
+        Ok(entries) => {
+            for entry in entries {
+                match entry {
+                    Ok(entry) => result.unlisted.push(entry.path()),
+                    Err(error) => result.failures.push((folder.clone(), error.into())),
+                }
+            }
+        }
+        Err(error) => result.failures.push((folder.clone(), error.into())),
+    }
+    result
+        .unlisted
+        .retain(|path| font_file(path) && !listed.contains(&low(path)));
     match LOCAL_MACHINE.open(SUBSTITUTES).and_then(|key| {
         let names = key.values()?;
         Ok(names.collect::<Vec<_>>())
@@ -93,6 +114,7 @@ pub(super) fn installed() -> Installed {
         roots: folders(),
         optional: true,
         failures: Vec::new(),
+        unlisted: Vec::new(),
         substitutes: Vec::new(),
     }
 }

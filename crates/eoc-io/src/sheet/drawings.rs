@@ -3,20 +3,23 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eoc_model::{
-    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill, ObjectId,
-    Picture, PictureData, Segment, Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
+    CellPoint, CellRange, ChartTheme, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, Fill,
+    ObjectId, Picture, PictureData, Segment, Shape, SheetDrawing, SheetGraphic, Stroke, VectorPath,
 };
 use roxmltree::Node;
 
 use super::constraints::flag;
 use super::{COLUMNS, ROWS, child, number, root};
 use crate::opc::{Opc, picture};
+use crate::slides::design::colors::read_fonts;
 use crate::word::theme::{SLOTS, Scheme, Swatches};
 use crate::{Conformance, Error, Result, chart, xml};
 
+mod carry;
 mod insert;
 mod links;
 mod write;
+pub(crate) use carry::{Carried, carried, carry, verify};
 pub(super) use insert::insert;
 pub(crate) use write::charts;
 pub(super) use write::write;
@@ -576,11 +579,32 @@ fn part(book: &Opc<'_>, path: &str, sheet: Node<'_, '_>) -> Result<Option<String
 
 type Placed<'a, 'i> = (Node<'a, 'i>, DrawingAnchor, Node<'a, 'i>);
 
+/// The box of a note, which a strict workbook of Excel repeats for readers without VML.
+fn is_note_box(node: Node<'_, '_>) -> bool {
+    node.has_tag_name((xml::MC, "AlternateContent"))
+        && elements_of(node, "Choice").any(|choice| {
+            choice.attribute("Requires") == Some("v") && choice.first_element_child().is_none()
+        })
+}
+
+fn elements_of<'a, 'i>(
+    parent: Node<'a, 'i>,
+    name: &'static str,
+) -> impl Iterator<Item = Node<'a, 'i>> {
+    parent
+        .children()
+        .filter(move |node| node.has_tag_name((xml::MC, name)))
+}
+
 /// Every anchor with its object, in the order they are stacked.
 fn placed<'a, 'i>(root: Node<'a, 'i>, x: &str) -> Result<Vec<Placed<'a, 'i>>> {
     let mut found = Vec::new();
     for node in elements(root) {
         crate::stream::checkpoint()?;
+        let choice = node.parent().and_then(|branch| branch.parent());
+        if choice.is_some_and(is_note_box) {
+            continue;
+        }
         let object = elements(node).find(|n| {
             n.tag_name().namespace() == Some(x)
                 && !matches!(
@@ -789,7 +813,9 @@ pub(super) fn read(
         let slots = SLOTS.into_iter().map(|slot| (slot, slot)).collect();
         let theme = scheme.theme(&slots).ok()?;
         let named = [&theme.major, &theme.minor];
-        (!named.iter().any(|name| name.trim().is_empty())).then(|| Arc::new(theme))
+        let scripts = read_fonts(doc.root_element(), book.class).unwrap_or_default();
+        let named = !named.iter().any(|name| name.trim().is_empty());
+        named.then(|| Arc::new(ChartTheme { theme, scripts }))
     });
     let names = book
         .xml(&part)?

@@ -1,7 +1,9 @@
 //! Worksheet-owned PivotTable layouts and typed source records.
 mod cache;
 mod form;
+mod kept;
 mod limit;
+mod painted;
 mod show;
 
 use std::collections::HashSet;
@@ -11,7 +13,9 @@ use super::{Table, TableError};
 use crate::{CellAddress, CellRange, Model, ModelError, Object, ObjectId};
 pub use cache::{PivotCache, PivotItem};
 pub use form::{PivotForm, PivotReport, PivotSort};
+pub use kept::KeptPivot;
 pub use limit::{PivotLimit, PivotRule, PivotSortKey, PivotTest, PivotTop};
+pub use painted::{PivotPaint, PivotRegion};
 pub use show::{PivotBase, PivotFieldKey, PivotMeasure, PivotShow};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +139,8 @@ pub struct PivotField {
     pub form: PivotForm,
     /// The number format of the labels. None leaves the cells as they are. Applies with a `report`.
     pub format: Option<String>,
+    /// Every line shows the labels of this field. Without effect in the compact form.
+    pub repeat: bool,
     /// A heading row carries the subtotal of its item.
     pub subtotal_top: bool,
 }
@@ -153,6 +159,7 @@ impl PivotField {
             order: Vec::new(),
             form: PivotForm::default(),
             format: None,
+            repeat: false,
             subtotal_top: true,
         }
     }
@@ -212,6 +219,8 @@ pub struct PivotLayout {
     pub dates: Vec<PivotDates>,
     /// Rules for fields in the rows or columns. Needs a layout with a `report`.
     pub limits: Vec<PivotLimit>,
+    /// Looks given by hand, in the order of the file.
+    pub painted: Vec<PivotPaint>,
     pub values: Vec<PivotMeasure>,
     pub row_grand_totals: bool,
     pub column_grand_totals: bool,
@@ -237,6 +246,7 @@ impl PivotLayout {
             filters: Vec::new(),
             dates: Vec::new(),
             limits: Vec::new(),
+            painted: Vec::new(),
             values: Vec::new(),
             row_grand_totals: true,
             column_grand_totals: true,

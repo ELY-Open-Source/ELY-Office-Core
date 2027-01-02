@@ -64,7 +64,8 @@ impl Opened {
 struct Access {
     session: Session<'static>,
     clipboard: Clipboard,
-    documents: BTreeMap<u64, Opened>,
+    /// Boxed, because the map moves whole nodes of entries over the stack.
+    documents: BTreeMap<u64, Box<Opened>>,
     limits: Limits,
     /// What the last measured task used, and the limit that stopped it.
     report: Report,
@@ -479,7 +480,7 @@ impl Process {
             opened.desk.resume(version, rebuilt);
             reply.payload = opened.kept.resume(rebuilt);
         }
-        access.documents.insert(number, opened);
+        access.documents.insert(number, Box::new(opened));
         self.next_document = number;
         self.created_document = true;
         Ok(number)

@@ -6,7 +6,7 @@ use crate::{
 };
 use eoc_model::memory::{self, Category};
 use eoc_model::{
-    Drawing, DrawingStyle, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect, Snapshot,
+    Drawing, DrawingStyle, Fill, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect, Snapshot,
 };
 use eoc_text::Fonts;
 use sha2::{Digest, Sha256};
@@ -14,12 +14,16 @@ use std::sync::OnceLock;
 use tiny_skia::Pixmap;
 
 mod aligned;
+mod blend;
 pub(crate) use aligned::Area;
 mod hit;
 mod part;
 mod paths;
+mod pattern;
+pub use blend::blended;
 pub use hit::{SlideHit, SlideHitMap, SlideRegion};
 pub use paths::gradient_color;
+pub use pattern::pattern_color;
 mod picture;
 use crate::display::Part;
 use part::Choice;
@@ -688,6 +692,11 @@ impl<'a> Builder<'a> {
         let (width, height) = surface.body();
         let mut canvas = surface.canvas()?;
         let unit = paths::Scale::new(width, height, bounds).at(surface.origin());
+        let on_slide = if slide && matches!(style.fill, Some(Fill::Pattern { .. })) {
+            Some(self.model.slide_transform(id)?)
+        } else {
+            None
+        };
         let [r, g, b, _] = rgba;
         let base = [r, g, b, 255];
         if part.paints_body()
@@ -697,7 +706,14 @@ impl<'a> Builder<'a> {
                 Shape::TextBox(_) | Shape::Picture(_) | Shape::Group(_)
             )
         {
-            paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?;
+            paths::fill(
+                &mut canvas,
+                shape,
+                style.fill.as_ref(),
+                unit,
+                base,
+                on_slide,
+            )?;
         }
         match shape {
             Shape::Group(_) => {
@@ -760,9 +776,14 @@ impl<'a> Builder<'a> {
                     .ok_or(RenderError::InvalidGeometry)?
                     .draw(&mut canvas, unit, base)?
             }
-            Shape::Rectangle | Shape::Ellipse | Shape::Path(_) => {
-                paths::fill(&mut canvas, shape, style.fill.as_ref(), unit, base)?
-            }
+            Shape::Rectangle | Shape::Ellipse | Shape::Path(_) => paths::fill(
+                &mut canvas,
+                shape,
+                style.fill.as_ref(),
+                unit,
+                base,
+                on_slide,
+            )?,
         }
         if part.paints_body()
             && !edge

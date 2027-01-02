@@ -45,12 +45,16 @@ fn r1c1(name: &str) -> bool {
 }
 
 pub fn valid_name(name: &str) -> bool {
+    parameter_name(name) && !r1c1(name)
+}
+
+/// Parameters of LET and LAMBDA may also look like an address in R1C1 notation, such as r and c.
+pub(crate) fn parameter_name(name: &str) -> bool {
     name.starts_with(name_start)
         && name.encode_utf16().take(256).count() <= 255
         && name.chars().all(name_char)
         && !name.eq_ignore_ascii_case("TRUE")
         && !name.eq_ignore_ascii_case("FALSE")
-        && !r1c1(name)
         && !Endpoint::parse(name).is_some_and(Endpoint::cell)
 }
 

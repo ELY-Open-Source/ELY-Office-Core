@@ -45,6 +45,11 @@ fn definition(
     if let Some(name) = value(node, w, "name").filter(|s| !s.trim().is_empty()) {
         info.name = name.into();
     }
+    if kind == StyleKind::Paragraph {
+        info.next = value(node, w, "next")
+            .filter(|next| !next.trim().is_empty() && *next != key)
+            .map(str::to_owned);
+    }
     let mut style = Style::default();
     if let Some(parent) = value(node, w, "basedOn").and_then(|s| model.style_by_key(s)) {
         if model.named_style(parent)?.is_none_or(|p| p.kind != kind) {
@@ -56,7 +61,7 @@ fn definition(
         && let Some(pr) = direct::child(node, w, "pPr")
     {
         info.paragraph = paragraph(node, w);
-        info.flow = flow::read_style(pr, w)?;
+        info.flow = flow::read_style(pr, w, model.theme())?;
     }
     if let Some(pr) = direct::child(node, w, "rPr") {
         style.format = direct::run(pr, w)?;
@@ -93,7 +98,7 @@ pub(in crate::word) fn read(
             && let Some(pr) = unique(container, w, "pPr")?
         {
             settings.default_paragraph = paragraph(container, w);
-            settings.default_flow = flow::read_style(pr, w)?;
+            settings.default_flow = flow::read_style(pr, w, model.theme())?;
         }
         if let Some(container) = unique(defaults, w, "rPrDefault")?
             && let Some(pr) = unique(container, w, "rPr")?
@@ -242,6 +247,19 @@ fn patch(
             set("basedOn", change.apply_node(base)?)?;
         } else if p.value.is_some() {
             set("basedOn", p.create(node, w)?)?;
+        }
+    }
+    if original.next != info.next {
+        let p = Property {
+            name: "next",
+            value: info.next.clone(),
+        };
+        if let Some(next) = unique(node, w, "next")? {
+            let mut change = Edits::default();
+            p.update(next, w, &mut change)?;
+            set("next", change.apply_node(next)?)?;
+        } else if p.value.is_some() {
+            set("next", p.create(node, w)?)?;
         }
     }
     if !changes.is_empty() || original.flow != info.flow {

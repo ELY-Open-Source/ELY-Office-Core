@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{DrawingStyle, Stroke};
+use eoc_model::{ColorStop, DrawingStyle, Stroke};
 
 const STYLE: &str = r#"<p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="15000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style>"#;
 // Colors of PowerPoint 16.0.20625 for accent 1 of the Office theme and this style.
@@ -189,6 +189,188 @@ fn changed_theme_colors_reach_list_styles_runs_fills_and_backgrounds() -> Result
         panic!()
     };
     assert!(near([r, g, b], darker));
+    let saved = Parts::read(&package.encode(&start)?)?;
+    assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    Ok(())
+}
+
+fn gradient(stops: &[(u32, &str)], rest: &str) -> String {
+    let list: String = stops
+        .iter()
+        .map(|(at, color)| format!(r#"<a:gs pos="{at}">{color}</a:gs>"#))
+        .collect();
+    format!("<a:gradFill><a:gsLst>{list}</a:gsLst>{rest}</a:gradFill>")
+}
+
+fn mixed(angle: i32, stops: &[(u32, [u8; 4])]) -> Option<Fill> {
+    let stops = stops
+        .iter()
+        .map(|&(offset, rgba)| ColorStop { offset, rgba })
+        .collect();
+    Some(Fill::Linear { angle, stops })
+}
+
+const ACCENT: &str = r#"<a:schemeClr val="accent1"/>"#;
+const RED: &str = r#"<a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr>"#;
+const HALF_RED: [u8; 4] = [255, 0, 0, 128];
+
+#[test]
+fn linear_gradients_of_shapes_themes_and_backgrounds_are_read_with_their_direction() -> Result<()> {
+    let ends = [(0, ACCENT), (100_000, RED)];
+    let plain = gradient(&ends, r#"<a:lin ang="2700000" scaled="0"/>"#);
+    let scaled = gradient(&ends, r#"<a:lin ang="2700000" scaled="1"/>"#);
+    let round = gradient(&ends, r#"<a:path path="circle"/>"#);
+    let listed = gradient(
+        &[
+            (20_000, r#"<a:schemeClr val="phClr"/>"#),
+            (70_000, r#"<a:srgbClr val="000000"/>"#),
+        ],
+        r#"<a:lin ang="5400000" scaled="0"/>"#,
+    );
+    let mut parts = deck(
+        &(shape(2, &plain, "", "")
+            + &shape(3, &scaled, "", "")
+            + &shape(4, "", STYLE, "")
+            + &shape(5, &round, "", "")),
+    )?;
+    let theme = parts.text(THEME)?;
+    let from = theme.find("<a:fillStyleLst>").unwrap() + "<a:fillStyleLst>".len();
+    let first = from + theme[from..].find("</a:solidFill>").unwrap() + "</a:solidFill>".len();
+    let theme = format!("{}{listed}{}", &theme[..from], &theme[first..]);
+    parts.set(THEME, theme)?;
+    let slide = parts.text(SLIDE)?.replace(
+        "<p:spTree>",
+        &format!("<p:bg><p:bgPr>{plain}</p:bgPr></p:bg><p:spTree>"),
+    );
+    parts.set(SLIDE, slide)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let fills = model
+        .order()
+        .iter()
+        .map(|&id| Ok(model.effective_box(id)?.style.fill))
+        .collect::<Result<Vec<_>>>()?;
+    let stops = [(0, FILL), (100_000, HALF_RED)];
+    // On a shape of two to one, 45 degrees of a square become the arc tangent of two.
+    assert_eq!(
+        fills,
+        [
+            mixed(2_700_000, &stops),
+            mixed(3_806_097, &stops),
+            mixed(5_400_000, &[(20_000, FILL), (70_000, [0, 0, 0, 255])]),
+            None,
+        ]
+    );
+    let page = model.slides()[0];
+    assert_eq!(model.slide_background(page)?, mixed(2_700_000, &stops));
+    let unread: Vec<_> = model.diagnostics().map(|d| d.location.object()).collect();
+    assert_eq!(unread, [Some(model.order()[3])]);
+    let saved = Parts::read(&package.encode(&start)?)?;
+    assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
+    Ok(())
+}
+
+#[test]
+fn gradients_and_patterns_can_be_set_changed_and_replaced_and_are_read_back_the_same() -> Result<()>
+{
+    let own = gradient(
+        &[(0, ACCENT), (100_000, RED)],
+        r#"<a:lin ang="0" scaled="0"/>"#,
+    );
+    let mut parts = deck(&(shape(2, &own, "", "") + &shape(3, "", STYLE, "")))?;
+    let slide = parts.text(SLIDE)?.replace(
+        "<p:spTree>",
+        &format!("<p:bg><p:bgPr>{own}</p:bgPr></p:bg><p:spTree>"),
+    );
+    parts.set(SLIDE, slide)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let next = mixed(
+        1_234_567,
+        &[(0, [1, 2, 3, 255]), (40_000, HALF_RED), (100_000, FILL)],
+    );
+    let dots = Fill::Pattern {
+        rows: [0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88],
+        foreground: HALF_RED,
+        background: FILL,
+        unit_emu: 9_525,
+    };
+    for fill in [
+        next.clone(),
+        Some(dots),
+        next,
+        Some(Fill::Solid([9, 8, 7, 255])),
+    ] {
+        let now = doc.snapshot()?;
+        let page = now.model().slides()[0];
+        let changed = doc.edit(now.version(), |tx| {
+            for &id in now.model().order() {
+                let style = DrawingStyle {
+                    fill: fill.clone(),
+                    ..Default::default()
+                };
+                tx.set_drawing_style(id, style)?;
+            }
+            let mut design = now.model().page_design(page)?.clone();
+            design.layer.background = fill.clone().map(SlidePaint::Fill);
+            tx.set_page_design(page, design)
+        })?;
+        let again = Package::open(&package.encode(&changed)?)?.1.snapshot()?;
+        let model = again.model();
+        for &id in model.order() {
+            assert_eq!(model.effective_box(id)?.style.fill, fill);
+        }
+        assert_eq!(model.slide_background(model.slides()[0])?, fill);
+    }
+    Ok(())
+}
+
+#[test]
+fn preset_patterns_are_read_with_their_colors_and_unknown_ones_are_reported() -> Result<()> {
+    let pattern = |name: &str, ink: &str| {
+        format!(
+            r#"<a:pattFill prst="{name}"><a:fgClr>{ink}</a:fgClr><a:bgClr>{RED}</a:bgClr></a:pattFill>"#
+        )
+    };
+    let grid = pattern("smGrid", ACCENT);
+    let listed = pattern("dkDnDiag", r#"<a:schemeClr val="phClr"/>"#);
+    let mut parts = deck(
+        &(shape(2, &grid, "", "")
+            + &shape(3, "", STYLE, "")
+            + &shape(4, &pattern("dots", ACCENT), "", "")),
+    )?;
+    let theme = parts.text(THEME)?;
+    let from = theme.find("<a:fillStyleLst>").unwrap() + "<a:fillStyleLst>".len();
+    let first = from + theme[from..].find("</a:solidFill>").unwrap() + "</a:solidFill>".len();
+    let theme = format!("{}{listed}{}", &theme[..from], &theme[first..]);
+    parts.set(THEME, theme)?;
+    let slide = parts.text(SLIDE)?.replace(
+        "<p:spTree>",
+        &format!("<p:bg><p:bgPr>{grid}</p:bgPr></p:bg><p:spTree>"),
+    );
+    parts.set(SLIDE, slide)?;
+    let (package, doc) = Package::open(&parts.encode()?)?;
+    let start = doc.snapshot()?;
+    let model = start.model();
+    let dots = |rows| {
+        Some(Fill::Pattern {
+            rows,
+            foreground: FILL,
+            background: HALF_RED,
+            unit_emu: 9_525,
+        })
+    };
+    let grid = dots([0xFF, 0x88, 0x88, 0x88, 0xFF, 0x88, 0x88, 0x88]);
+    let lines = dots([0xCC, 0x66, 0x33, 0x99, 0xCC, 0x66, 0x33, 0x99]);
+    let [first, second, third] = model.order() else {
+        panic!()
+    };
+    assert_eq!(model.effective_box(*first)?.style.fill, grid);
+    assert_eq!(model.effective_box(*second)?.style.fill, lines);
+    assert_eq!(model.effective_box(*third)?.style.fill, None);
+    assert_eq!(model.slide_background(model.slides()[0])?, grid);
+    let unread: Vec<_> = model.diagnostics().map(|d| d.location.object()).collect();
+    assert_eq!(unread, [Some(*third)]);
     let saved = Parts::read(&package.encode(&start)?)?;
     assert_eq!(saved.text(SLIDE)?, parts.text(SLIDE)?);
     Ok(())

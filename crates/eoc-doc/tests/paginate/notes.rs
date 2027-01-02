@@ -566,3 +566,32 @@ fn malformed_note_formats_are_refused() -> Result<()> {
     }
     Ok(())
 }
+
+/// Word prints the number after a Chinese word in the Latin font of the text, which also has other
+/// proportions for raised text than the Chinese one.
+#[test]
+fn a_note_number_after_chinese_text_takes_the_latin_font() -> Result<()> {
+    let mut model = word(&[])?;
+    let id = paragraph(&mut model, "\u{6c49}", section(5, 3000))?;
+    attach(&mut model, id, vec![foot(3, "F")])?;
+    let faces = eoc_model::WordFonts {
+        ascii: Some("Latin".into()),
+        ansi: Some("Latin".into()),
+        asian: Some("Chinese".into()),
+        ..eoc_model::WordFonts::default()
+    };
+    model.record_word_fonts(id, 0..3, faces)?;
+    let mut fonts = Fonts::default();
+    for (name, data) in [("Latin", LATN), ("Chinese", HANS)] {
+        fonts.add_embedded_as(name, data.into()).unwrap();
+    }
+    let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options())?;
+    let lines = &output[0].lines;
+    assert_eq!(rows(&output[0])[..2], ["\u{6c49}", "1"]);
+    for (line, family) in lines.iter().zip(["Chinese", "Latin"]) {
+        let font = fonts.info(line.line.clusters[0].font).unwrap();
+        assert_eq!(font.names.last().unwrap(), family);
+        assert!(line.issues.is_empty(), "{:?}", line.issues);
+    }
+    Ok(())
+}

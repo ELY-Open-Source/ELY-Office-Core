@@ -75,11 +75,22 @@ fn picture(drawing: &SheetDrawing) -> Result<(CellPoint, [u64; 2], &Picture)> {
     Ok((*from, *size, picture))
 }
 
-/// Gives a worksheet a drawing part without drawings.
-fn start(book: &Opc<'_>, path: &str, out: &mut Parts) -> Result<()> {
-    let x = namespace(book.class);
-    let empty = format!(r#"<xdr:wsDr xmlns:xdr="{x}"/>"#);
-    let id = attach_part(book, out, path, "drawing", "xml", TYPE, empty.into_bytes())?;
+/// Gives a worksheet its drawing part and returns the name of the part.
+pub(super) fn start(
+    book: &Opc<'_>,
+    path: &str,
+    drawing: String,
+    out: &mut Parts,
+) -> Result<String> {
+    let id = attach_part(
+        book,
+        out,
+        path,
+        "drawing",
+        "xml",
+        TYPE,
+        drawing.into_bytes(),
+    )?;
     let source = out.text(path)?;
     let blocks = Blocks::split(source, List::Rows)?;
     let frame = blocks.frame();
@@ -102,7 +113,8 @@ fn start(book: &Opc<'_>, path: &str, out: &mut Parts) -> Result<()> {
         format!(r#"<drawing xmlns="{ns}" xmlns:r="{rel}" r:id="{id}"/>"#),
     );
     let updated = blocks.frame_edits(edits).apply(source)?;
-    out.set(path, updated)
+    out.set(path, updated)?;
+    Opc::open(out)?.related(path, &id, "drawing")
 }
 
 /// Adds pictures on top of the drawings that the worksheet at `path` already has.
@@ -116,7 +128,9 @@ pub(in crate::sheet) fn insert(path: &str, added: &[SheetDrawing], out: &mut Par
     };
     if find(out)?.is_none() {
         let base = out.clone();
-        start(&Opc::open(&base)?, path, out)?;
+        let book = Opc::open(&base)?;
+        let empty = format!(r#"<xdr:wsDr xmlns:xdr="{}"/>"#, namespace(book.class));
+        start(&book, path, empty, out)?;
     }
     let target = find(out)?.ok_or(Error::Unrepresentable)?;
     let base = out.clone();

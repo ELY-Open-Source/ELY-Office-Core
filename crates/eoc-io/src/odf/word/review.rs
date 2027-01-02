@@ -214,6 +214,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         for change in parsed.changes {
             changes.push(Revision {
                 id: RevisionId::new()?,
+                end: false,
                 removed: Vec::new(),
                 bytes: change.pair.bytes,
                 author: change.author,

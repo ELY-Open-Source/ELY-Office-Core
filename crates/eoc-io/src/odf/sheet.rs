@@ -493,6 +493,15 @@ pub(super) fn read_with_grid(
                 {
                     continue;
                 }
+                let at = CellAddress {
+                    table: id,
+                    row,
+                    column,
+                };
+                let own = model.cell_format(at)?.font_family;
+                if spans.iter().all(|(_, name)| own.as_deref() == Some(*name)) {
+                    continue;
+                }
                 for (bytes, name) in &spans {
                     model.record_cell_font(
                         CellAddress {

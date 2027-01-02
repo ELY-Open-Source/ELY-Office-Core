@@ -15,6 +15,7 @@ eoc-render = { path = "../eoc-render" }
 eoc-show = { path = "../eoc-show" }
 eoc-text = { path = "../eoc-text" }
 ttf-parser.workspace = true
+flate2.workspace = true
 png.workspace = true
 image.workspace = true
 

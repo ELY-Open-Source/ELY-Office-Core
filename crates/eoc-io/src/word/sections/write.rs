@@ -91,7 +91,10 @@ pub(in crate::word) fn write(
                 one(p, w, "pPr")?.unwrap_or(p)
             }
         };
-        let value = render(book, out, &mut catalog, parent, &original, (id, section))?;
+        let standing = source.markers.iter().find(|(place, _)| *place == site);
+        let standing = standing.map(|(_, node)| &text[node.range()]);
+        let target = (id, section, standing);
+        let value = render(book, out, &mut catalog, parent, &original, target)?;
         budget = budget.checked_sub(value.len()).ok_or(Error::Limit)?;
         output.insert(site, value);
     }
@@ -447,9 +450,16 @@ impl Patch<'_, '_> {
 /// Markup of one place means the same in another one only if all its prefixes do.
 fn check_names(node: Node<'_, '_>, place: Node<'_, '_>) -> Result<()> {
     let from = node.parent_element().ok_or(Error::InvalidPackage)?;
+    // Names that only the old place uses do not matter.
+    let text = &node.document().input_text()[node.range()];
+    let used = |name: Option<&str>| match name {
+        Some(name) => text.contains(&format!("{name}:")) || text.contains("Ignorable"),
+        None => true,
+    };
     if from != place
         && from
             .namespaces()
+            .filter(|ns| used(ns.name()))
             .any(|ns| place.lookup_namespace_uri(ns.name()) != Some(ns.uri()))
     {
         return Err(Error::Unrepresentable);
@@ -463,7 +473,7 @@ fn render(
     catalog: &mut Catalog<'_>,
     parent: Node<'_, '_>,
     original: &[(ObjectId, Node<'_, '_>, &Section)],
-    (id, section): (ObjectId, &Section),
+    (id, section, standing): (ObjectId, &Section, Option<&str>),
 ) -> Result<String> {
     let w = book.class.word();
     let blank = format!(r#"<w:sectPr xmlns:w="{w}"/>"#);
@@ -476,8 +486,14 @@ fn render(
         }
     };
     let own = original.iter().find(|(key, _, _)| *key == id);
-    let origin = own
-        .filter(|(_, _, old)| same_pages(old))
+    // A break that stands at this place already stays, even if one that went looks the same.
+    let stays = |node: Node<'_, '_>| {
+        standing.is_some_and(|text| text == &node.document().input_text()[node.range()])
+    };
+    let origin = original
+        .iter()
+        .rfind(|(_, node, old)| stays(*node) && same_pages(old))
+        .or_else(|| own.filter(|(_, _, old)| same_pages(old)))
         .or_else(|| original.iter().find(|(_, _, old)| *old == section))
         .or_else(|| original.iter().find(|(_, _, old)| same_pages(old)))
         .or(own);

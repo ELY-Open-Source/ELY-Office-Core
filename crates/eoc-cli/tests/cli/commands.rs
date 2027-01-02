@@ -739,7 +739,6 @@ fn text_and_workbook_pages_render_as_png_and_jpeg() {
 
 /// A table with text in a covered cell, which the document model cannot hold.
 fn unread_table() -> Vec<u8> {
-    let cases = fixtures().join("../word");
     let cell = |merge: &str, text: &str| {
         format!(
             "<w:tc><w:tcPr><w:hMerge{merge}/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
@@ -750,11 +749,16 @@ fn unread_table() -> Vec<u8> {
         cell(r#" w:val="restart""#, "one"),
         cell("", "two")
     );
+    docx_with(&body)
+}
+
+fn docx_with(body: &str) -> Vec<u8> {
+    let cases = fixtures().join("../word");
     let template = std::fs::read_to_string(cases.join("parts.xml")).unwrap();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for part in template.split("=== ").skip(1) {
         let (name, text) = part.split_once('\n').unwrap();
-        let mut text = text.trim().replace("{body}", &body);
+        let mut text = text.trim().replace("{body}", body);
         for key in ["section", "styles", "settings", "defaults", "numbering"] {
             text = text.replace(&format!("{{{key}}}"), "");
         }
@@ -798,6 +802,40 @@ fn content_the_model_cannot_hold_is_named_before_pages_leave_it_out() {
         assert_eq!(omitted.map(Vec::len), Some(1), "{}", allowed.body);
         assert!(folder.files().contains(&file.to_owned()));
     }
+}
+
+#[test]
+fn text_that_an_exact_row_cuts_off_is_named_and_printed_like_word_when_allowed() {
+    let folder = Folder::new("clipped");
+    let line = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let body = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="400" w:hRule="exact"/></w:trPr><w:tc>{}{}</w:tc></w:tr></w:tbl>{}"#,
+        line("one"),
+        line("two"),
+        line("end")
+    );
+    let source = folder.put("row.docx", docx_with(&body));
+    let directory = folder.0.to_str().unwrap();
+    let fonts = fonts();
+    let run = |allow: &[&str]| {
+        let mut args = vec!["convert", &source, "--to", "pdf", "--out-dir", directory];
+        args.extend(fonts.iter().map(String::as_str));
+        args.extend(allow);
+        eoc(&args, None)
+    };
+    failed(&run(&[]), 22, "LossySave", "BodyOverflow");
+    let allowed = run(&["--allow-omissions"]);
+    assert_eq!(allowed.exit, 0, "{}", allowed.body);
+    let clipped = &allowed.body["result"]["report"]["clipped_text"];
+    assert_eq!(
+        clipped.as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        allowed.body
+    );
+    assert_eq!(clipped[0]["page"], 1);
+    assert_eq!(clipped[0]["cause"], "FixedRow");
+    assert_eq!(clipped[0]["at"]["cell"], "A1");
 }
 
 #[test]

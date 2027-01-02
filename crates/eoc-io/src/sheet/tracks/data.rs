@@ -33,9 +33,10 @@ fn defaults(sheet: Node<'_, '_>, grid: &mut WorksheetGrid) -> Result<bool> {
         return Ok(false);
     };
     let rows = node.attribute("defaultRowHeight").map(height).transpose()?;
+    // Without customHeight the value only tells the height of the default font, which Excel measures.
     if let Some(size) = rows
         && size > 0
-        && (size != 15 * EMU_PER_PT as u64 || flag(node, "customHeight")? == Some(true))
+        && flag(node, "customHeight")? == Some(true)
     {
         grid.rows.set_default_size(Some(size))?;
     }
@@ -64,6 +65,9 @@ fn track(node: Node<'_, '_>, range: Range<u32>, tracks: &mut GridTracks, row: bo
     .transpose()?;
     if let Some(n) = size.filter(|&n| n > 0) {
         tracks.set_size(range.clone(), Some(n))?;
+        if row && flag(node, "customHeight")? != Some(true) {
+            tracks.set_fitted(range.clone())?;
+        }
     }
     let hidden = flag(node, "hidden")?.unwrap_or(false) || size == Some(0);
     if hidden || tracks.is_hidden(range.start) {

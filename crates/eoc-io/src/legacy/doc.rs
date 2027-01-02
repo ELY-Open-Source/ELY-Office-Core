@@ -12,9 +12,10 @@ use std::io::{Cursor, Read};
 use std::ops::Range;
 
 use cfb::CompoundFile;
-use eoc_model::Model;
+use eoc_model::{Model, UnreadKind};
 
 use self::fib::Fib;
+use super::lost;
 use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, MAX_EXPANDED_BYTES, Result,
 };
@@ -118,7 +119,30 @@ pub(super) fn read(
     let pieces = pieces::Pieces::read(&fib, &table, &mut losses)?;
     let mut reader = text::Reader::new(&fib, &word, &table, range, &styles, &runs, &mut losses)?;
     pieces.scan(&word, &fib, &mut reader, &mut losses)?;
-    let (model, count) = reader.finish()?;
+    let (mut model, count) = reader.finish()?;
+    for (index, story) in losses.stories.iter().enumerate() {
+        let Some(bytes) = story.clone() else {
+            continue;
+        };
+        let kind = match index {
+            0 | 3 => UnreadKind::Note,
+            1 => UnreadKind::Block,
+            4 | 5 => UnreadKind::TextBox,
+            _ => {
+                lost::form(&mut model, WORD, bytes)?;
+                continue;
+            }
+        };
+        lost::text(&mut model, WORD, bytes, kind, None)?;
+    }
+    for loss in &losses.items {
+        // One of these ends each table row, and this table places the drawings.
+        if let ConversionSubject::Markup { part, bytes, name } = &loss.subject
+            && matches!(name.as_str(), "Ttp" | "PlcSpa")
+        {
+            lost::form(&mut model, part, bytes.clone())?;
+        }
+    }
     Ok((model, losses.items, count))
 }
 
@@ -126,6 +150,8 @@ struct Losses {
     enabled: bool,
     bytes_left: usize,
     items: Vec<ConversionDifference>,
+    /// Where visible characters of each story behind the body lie.
+    stories: [Option<Range<usize>>; 6],
 }
 
 impl Losses {
@@ -134,6 +160,21 @@ impl Losses {
             enabled,
             bytes_left: MAX_EXPANDED_BYTES,
             items: Vec::new(),
+            stories: Default::default(),
+        }
+    }
+
+    fn story(&mut self, fib: &Fib, position: pieces::Position) {
+        let mut rest = position.cp - fib.main;
+        let found = fib.stories.iter().position(|&size| {
+            let here = rest < size;
+            rest = rest.saturating_sub(size);
+            here
+        });
+        if let Some(index) = found.filter(|_| self.enabled) {
+            let bytes = position.fc..position.end;
+            let story = self.stories[index].get_or_insert_with(|| bytes.clone());
+            *story = story.start.min(bytes.start)..story.end.max(bytes.end);
         }
     }
 

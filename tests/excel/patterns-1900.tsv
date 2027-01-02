@@ -1,0 +1,788 @@
+book	patterns-1900	1900	16.0.20625.0
+input	A1	n:3
+input	A2	n:-1.5
+input	A3	n:0
+input	A4	n:7
+input	A5	n:7
+input	A6	n:12.25
+input	A7	n:0.1
+input	A8	n:-4
+input	B1	n:5
+input	B2	t:5
+input	B3	t:abc
+input	B4	b:TRUE
+input	B6	f:=""
+input	B7	t:2.50
+input	B8	n:1
+input	C1	n:1
+input	C2	e:#N/A
+input	C3	n:2
+input	C4	e:#DIV/0!
+input	C5	t:x
+input	C6	b:FALSE
+input	C8	n:9
+input	D1	t:apple
+input	D2	t:Apple pie
+input	D3	t:banana
+input	D4	t:ap?le
+input	D5	t:a*b
+input	D6	f:=""
+input	D8	t:APPLE
+input	E1	n:1
+input	E2	n:2
+input	E3	n:3
+input	E4	n:5
+input	E5	n:5
+input	E6	n:8
+input	E7	n:13
+input	E8	n:21
+input	F1	n:21
+input	F2	n:13
+input	F3	n:8
+input	F4	n:5
+input	F5	n:5
+input	F6	n:3
+input	F7	n:2
+input	F8	n:1
+input	G1	n:44197
+input	G2	n:44228
+input	G3	n:44256.5
+input	G4	n:43831
+input	G5	n:60
+input	G6	n:59
+input	G7	n:61
+input	G8	n:45292
+input	H1	b:TRUE
+input	H2	b:FALSE
+input	H3	b:TRUE
+input	H4	b:FALSE
+input	H5	b:TRUE
+input	H6	b:TRUE
+input	H7	b:FALSE
+input	H8	b:FALSE
+input	J1	t:alpha
+input	J2	t:beta
+input	J3	t:delta
+input	J4	t:gamma
+input	J5	t:omega
+input	J6	t:pi
+input	J7	t:rho
+input	J8	t:sigma
+input	K1	n:-1000
+input	K2	n:200
+input	K3	n:300
+input	K4	n:400
+input	K5	n:500
+input	K6	n:0
+input	K7	n:-50
+input	K8	n:100
+input	L1	t:1
+input	L2	t:2
+input	L3	t:03
+input	L4	t:-4
+input	L5	t:1e2
+input	L6	t:12%
+input	L7	t:$5
+input	L8	t:1,234
+input	M1	n:1e+307
+input	M2	n:1e-307
+input	M3	n:123456789012345
+input	M4	n:0.30000000000000004
+input	M5	n:-0.5
+input	M6	n:2.5
+input	M7	n:1.005
+input	M8	n:1000000000000000.0
+input	N1	t:2021-01-01
+input	N2	t:1/2/2021
+input	N3	t:Jan 5, 2021
+input	N4	t:12:30
+input	N5	t:6:00 PM
+input	N6	t:2/29/1900
+input	N7	t:31/12/2020
+input	N8	t:1-Mar-21
+input	P1	n:1
+input	P2	n:2
+input	P3	n:4
+input	P4	n:0.5
+input	P5	n:1
+input	P7	t:k
+input	P8	n:3
+input	Q1	n:2
+input	Q2	n:-1
+input	Q3	n:1
+input	Q4	n:3
+input	Q5	n:2
+input	Q7	n:5
+input	Q8	b:TRUE
+input	R1	n:5
+input	R2	n:0
+input	R3	n:3
+input	R4	n:1
+input	R5	n:3
+input	R7	f:=""
+input	R8	t:4
+input	A20	t:Name
+input	B20	t:Dept
+input	C20	t:Age
+input	D20	t:Pay
+input	E20	t:Start
+input	A21	t:Ann
+input	B21	t:East
+input	C21	n:31
+input	D21	n:1200.5
+input	E21	n:44197
+input	A22	t:Bob
+input	B22	t:West
+input	C22	n:45
+input	D22	n:900
+input	E22	n:43831
+input	A23	t:Cid
+input	B23	t:East
+input	D23	n:1500
+input	E23	n:44228
+input	A24	t:Dee
+input	B24	t:north
+input	C24	n:28
+input	D24	t:n/a
+input	E24	n:45292
+input	A25	t:Ann
+input	B25	t:West
+input	C25	n:52
+input	D25	n:2100.25
+input	E25	n:44000
+input	A26	t:Eve
+input	B26	f:=""
+input	C26	n:39
+input	D26	n:0
+input	E26	n:44197
+input	A27	t:annie
+input	B27	t:East
+input	C27	n:45
+input	D27	n:-300
+input	A30	t:Name
+input	B30	t:Dept
+input	C30	t:Age
+input	D30	t:Age
+input	E30	t:Pay
+input	F30	t:Rule
+input	A31	t:Ann
+input	B31	t:East
+input	C31	t:>30
+input	D31	t:<50
+input	E31	t:>1000
+input	A32	f:="=Ann"
+input	B32	t:West
+input	C32	f:=""
+input	E32	t:<=0
+input	A33	t:A*
+input	B33	t:<>East
+input	C33	n:45
+input	A35	t:?ob
+input	B35	t:=
+input	C35	t:<>
+input	D35	t:>=45
+input	E35	t:n/a
+input	F35	b:TRUE
+function	REGEXTEST
+A	=REGEXTEST("abc123def456","[0-9]+")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","$")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","\w+")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","[[:alpha:]]+")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","(")	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","a{2}")	1x1	b:FALSE
+A	=REGEXTEST("abc123def456","^y")	1x1	b:FALSE
+A	=REGEXTEST("abc123def456",D!I1)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","[^a-z]")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","\Kb")	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","\R")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","^a")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","(?i)ABC")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","(a)|(b)")	1x1	b:TRUE
+A	=REGEXTEST("The cat sat on the mat","\p{L}+")	1x1	b:TRUE
+A	=REGEXTEST("The cat sat on the mat","\s")	1x1	b:TRUE
+A	=REGEXTEST("The cat sat on the mat","x.y")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat",TRUE)	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","\x41")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","(?>a+)b")	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","\Qa.b\E")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","cat")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","(\d{4})-(\d{2})")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","a*")	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","(?<=c)\d")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","(?<y>\d+)")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","(.)\1")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","")	1x1	b:TRUE
+A	=REGEXTEST("a.b*c",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("a.b*c","(?=b)")	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","(?m)^y")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","(?R)?a")	1x1	e:#VALUE!
+A	=REGEXTEST("","$")	1x1	b:TRUE
+A	=REGEXTEST("","\w+")	1x1	b:FALSE
+A	=REGEXTEST("","[[:alpha:]]+")	1x1	b:FALSE
+A	=REGEXTEST("","(")	1x1	e:#VALUE!
+A	=REGEXTEST("","a{2}")	1x1	b:FALSE
+A	=REGEXTEST("","^y")	1x1	b:FALSE
+A	=REGEXTEST("",D!I1)	1x1	b:TRUE
+A	=REGEXTEST("","[^a-z]")	1x1	b:FALSE
+A	=REGEXTEST("","\Kb")	1x1	b:FALSE
+A	=REGEXTEST("","\R")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","^a")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","(?i)ABC")	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","(a)|(b)")	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","\p{L}+")	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","\s")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","x.y")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC",TRUE)	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","\x41")	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","(?>a+)b")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","(?s)x.y")	1x1	b:FALSE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","[0-9]+")	1x1	b:TRUE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","c$")	1x1	b:FALSE
+A	=REGEXTEST("2021-03-04 and 2022-05-06",".")	1x1	b:TRUE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","\bthe\b")	1x1	b:FALSE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","[a")	1x1	e:#VALUE!
+A	=REGEXTEST("2021-03-04 and 2022-05-06","(.)\1")	1x1	b:TRUE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","")	1x1	b:TRUE
+A	=REGEXTEST("2021-03-04 and 2022-05-06",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("2021-03-04 and 2022-05-06","(?=b)")	1x1	b:FALSE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","(?m)^y")	1x1	b:FALSE
+A	=REGEXTEST("2021-03-04 and 2022-05-06","(?R)?a")	1x1	e:#VALUE!
+A	=REGEXTEST("line1\nline2","$")	1x1	b:TRUE
+A	=REGEXTEST("line1\nline2","\w+")	1x1	b:TRUE
+A	=REGEXTEST("line1\nline2","[[:alpha:]]+")	1x1	b:TRUE
+A	=REGEXTEST("line1\nline2","(")	1x1	e:#VALUE!
+A	=REGEXTEST("line1\nline2","a{2}")	1x1	b:FALSE
+A	=REGEXTEST("line1\nline2","^y")	1x1	b:FALSE
+A	=REGEXTEST("line1\nline2",D!I1)	1x1	b:TRUE
+A	=REGEXTEST("line1\nline2","[^a-z]")	1x1	b:TRUE
+A	=REGEXTEST("line1\nline2","\Kb")	1x1	b:FALSE
+A	=REGEXTEST("line1\nline2","\R")	1x1	b:FALSE
+A	=REGEXTEST(12345,"^a")	1x1	b:FALSE
+A	=REGEXTEST(12345,"(?i)ABC")	1x1	b:FALSE
+A	=REGEXTEST(12345,"(a)|(b)")	1x1	b:FALSE
+A	=REGEXTEST(12345,"(?<=c)\d")	1x1	b:FALSE
+A	=REGEXTEST(12345,"(?<y>\d+)")	1x1	b:TRUE
+A	=REGEXTEST(12345,"\d+?")	1x1	b:TRUE
+A	=REGEXTEST(12345,1)	1x1	b:TRUE
+A	=REGEXTEST(12345,{"a","b"})	1x2	b:FALSE	b:FALSE
+A	=REGEXTEST(12345,"a++")	1x1	b:FALSE
+A	=REGEXTEST(12345,"(?s)x.y")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"[0-9]+")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"c$")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,".")	1x1	b:TRUE
+A	=REGEXTEST(TRUE,"\bthe\b")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"[a")	1x1	e:#VALUE!
+A	=REGEXTEST(TRUE,"(.)\1")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"")	1x1	b:TRUE
+A	=REGEXTEST(TRUE,#N/A)	1x1	e:#N/A
+A	=REGEXTEST(TRUE,"(?=b)")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"(?m)^y")	1x1	b:FALSE
+A	=REGEXTEST(TRUE,"(?R)?a")	1x1	b:FALSE
+A	=REGEXTEST(D!D1:D8,"$")	8x1	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE
+A	=REGEXTEST(D!D1:D8,"\w+")	8x1	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:FALSE	b:FALSE	b:TRUE
+A	=REGEXTEST(D!D1:D8,"[[:alpha:]]+")	8x1	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:FALSE	b:FALSE	b:TRUE
+A	=REGEXTEST(D!D1:D8,"(")	8x1	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!
+A	=REGEXTEST(D!D1:D8,"a{2}")	8x1	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE
+A	=REGEXTEST(D!D1:D8,"^y")	8x1	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE
+A	=REGEXTEST(D!D1:D8,D!I1)	8x1	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE	b:TRUE
+A	=REGEXTEST(D!D1:D8,"\x41")	8x1	b:FALSE	b:TRUE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:TRUE
+A	=REGEXTEST(D!D1:D8,"(?>a+)b")	8x1	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE
+A	=REGEXTEST(D!D1:D8,"\Qa.b\E")	8x1	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE	b:FALSE
+A	=REGEXTEST(D!I1,"cat")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,"(\d{4})-(\d{2})")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,"a*")	1x1	b:TRUE
+A	=REGEXTEST(D!I1,"(?<=c)\d")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,"(?<y>\d+)")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,"\d+?")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,1)	1x1	b:FALSE
+A	=REGEXTEST(D!I1,{"a","b"})	1x2	b:FALSE	b:FALSE
+A	=REGEXTEST(D!I1,"a++")	1x1	b:FALSE
+A	=REGEXTEST(D!I1,"(?s)x.y")	1x1	b:FALSE
+A	=REGEXTEST(#N/A,"[0-9]+")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"c$")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,".")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"\bthe\b")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"[a")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"(.)\1")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,#N/A)	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"(?=b)")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"(?m)^y")	1x1	e:#N/A
+A	=REGEXTEST(#N/A,"(?R)?a")	1x1	e:#N/A
+A	=REGEXTEST("ÄÖÜ äöü 中文","$")	1x1	b:TRUE
+A	=REGEXTEST("ÄÖÜ äöü 中文","(?i)ABC")	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文","(a)|(b)")	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文","\p{L}+")	1x1	b:TRUE
+A	=REGEXTEST("ÄÖÜ äöü 中文","\s")	1x1	b:TRUE
+A	=REGEXTEST("ÄÖÜ äöü 中文","x.y")	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文",TRUE)	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文","\x41")	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文","(?>a+)b")	1x1	b:FALSE
+A	=REGEXTEST("ÄÖÜ äöü 中文","\Qa.b\E")	1x1	b:FALSE
+A	=REGEXTEST("aaa","cat")	1x1	b:FALSE
+A	=REGEXTEST("aaa","(\d{4})-(\d{2})")	1x1	b:FALSE
+A	=REGEXTEST("aaa","a*")	1x1	b:TRUE
+A	=REGEXTEST("aaa","(?<=c)\d")	1x1	b:FALSE
+A	=REGEXTEST("aaa","(?<y>\d+)")	1x1	b:FALSE
+A	=REGEXTEST("aaa","\d+?")	1x1	b:FALSE
+A	=REGEXTEST("aaa",1)	1x1	b:FALSE
+A	=REGEXTEST("aaa",{"a","b"})	1x2	b:TRUE	b:FALSE
+A	=REGEXTEST("aaa","a++")	1x1	b:TRUE
+A	=REGEXTEST("aaa","(?s)x.y")	1x1	b:FALSE
+A	=REGEXTEST("abc123def456","[0-9]+",0)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","[0-9]+",0.9)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","[0-9]+",)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","cat",2)	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","cat","1")	1x1	b:FALSE
+A	=REGEXTEST("abc123def456","^a",0)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","^a",-1)	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","^a","x")	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","$",1)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","$",TRUE)	1x1	b:TRUE
+A	=REGEXTEST("abc123def456","$",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("abc123def456","c$",-1)	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","c$","x")	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","(\d{4})-(\d{2})",1)	1x1	b:FALSE
+A	=REGEXTEST("abc123def456","(\d{4})-(\d{2})",TRUE)	1x1	b:FALSE
+A	=REGEXTEST("abc123def456","(\d{4})-(\d{2})",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("abc123def456","(?i)ABC",-1)	1x1	e:#VALUE!
+A	=REGEXTEST("abc123def456","(?i)ABC","x")	1x1	e:#VALUE!
+A	=REGEXTEST("The cat sat on the mat","[0-9]+",1)	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","[0-9]+",TRUE)	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","[0-9]+",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("The cat sat on the mat","cat",0.9)	1x1	b:TRUE
+A	=REGEXTEST("The cat sat on the mat","cat",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("The cat sat on the mat","^a",0.9)	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","^a",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("The cat sat on the mat","c$",0)	1x1	b:FALSE
+A	=REGEXTEST("The cat sat on the mat","(\d{4})-(\d{2})",2)	1x1	e:#VALUE!
+A	=REGEXTEST("The cat sat on the mat","(?i)ABC",2)	1x1	e:#VALUE!
+A	=REGEXTEST("The cat sat on the mat","(?i)ABC",)	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","[0-9]+",2)	1x1	e:#VALUE!
+A	=REGEXTEST("a.b*c","[0-9]+","1")	1x1	b:FALSE
+A	=REGEXTEST("a.b*c","[0-9]+",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("a.b*c","^a",0)	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","^a",TRUE)	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","$",0)	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","c$",1)	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","c$","1")	1x1	b:TRUE
+A	=REGEXTEST("a.b*c","(\d{4})-(\d{2})",2)	1x1	e:#VALUE!
+A	=REGEXTEST("a.b*c","(?i)ABC",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("","[0-9]+",-1)	1x1	e:#VALUE!
+A	=REGEXTEST("","[0-9]+","x")	1x1	e:#VALUE!
+A	=REGEXTEST("","cat",2)	1x1	e:#VALUE!
+A	=REGEXTEST("","^a",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("","$",0.9)	1x1	b:TRUE
+A	=REGEXTEST("","$",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("","(\d{4})-(\d{2})",0)	1x1	b:FALSE
+A	=REGEXTEST("","(?i)ABC",2)	1x1	e:#VALUE!
+A	=REGEXTEST("AbcABC","[0-9]+",2)	1x1	e:#VALUE!
+A	=REGEXTEST("AbcABC","[0-9]+","1")	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","cat",0)	1x1	b:FALSE
+A	=REGEXTEST("AbcABC","^a",1)	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","^a",#N/A)	1x1	e:#N/A
+A	=REGEXTEST("AbcABC","$",)	1x1	b:TRUE
+A	=REGEXTEST("AbcABC","c$",2)	1x1	e:#VALUE!
+A	=REGEXTEST("AbcABC","(\d{4})-(\d{2})",#N/A)	1x1	e:#N/A
+function	REGEXEXTRACT
+A	=REGEXEXTRACT("abc123def456","[0-9]+")	1x1	t:123
+A	=REGEXEXTRACT("abc123def456","(\d{4})-(\d{2})")	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","[[:alpha:]]+")	1x1	t:abc
+A	=REGEXEXTRACT("abc123def456","(?<y>\d+)")	1x1	t:123
+A	=REGEXEXTRACT("abc123def456","^y")	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456",{"a","b"})	1x2	t:a	t:b
+A	=REGEXEXTRACT("abc123def456","\Kb")	1x1	t:b
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+")	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","(?i)ABC")	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","\bthe\b")	1x1	t:the
+A	=REGEXEXTRACT("The cat sat on the mat","\s")	1x1	t: 
+A	=REGEXEXTRACT("The cat sat on the mat","")	1x1	t:
+A	=REGEXEXTRACT("The cat sat on the mat","\x41")	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","(?m)^y")	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","cat")	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","\w+")	1x1	t:a
+A	=REGEXEXTRACT("a.b*c","(?<=c)\d")	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","a{2}")	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c",1)	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","[^a-z]")	1x1	t:.
+A	=REGEXEXTRACT("a.b*c","(?s)x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT("","^a")	1x1	e:#N/A
+A	=REGEXEXTRACT("",".")	1x1	e:#N/A
+A	=REGEXEXTRACT("","\p{L}+")	1x1	e:#N/A
+A	=REGEXEXTRACT("","(.)\1")	1x1	e:#N/A
+A	=REGEXEXTRACT("",TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("","[^a-z]")	1x1	e:#N/A
+A	=REGEXEXTRACT("","(?s)x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC","^a")	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC",".")	1x1	t:A
+A	=REGEXEXTRACT("AbcABC","\p{L}+")	1x1	t:AbcABC
+A	=REGEXEXTRACT("AbcABC","(.)\1")	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC",TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC","(?=b)")	1x1	t:
+A	=REGEXEXTRACT("AbcABC","\Qa.b\E")	1x1	e:#N/A
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","$")	1x1	t:
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","a*")	1x1	t:
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","(")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","\d+?")	1x1	t:2
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06",D!I1)	1x1	t:
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","a++")	1x1	t:a
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","\R")	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","c$")	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","(a)|(b)")	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","[a")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("line1\nline2","x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2",#N/A)	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","(?>a+)b")	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","(?R)?a")	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,"(\d{4})-(\d{2})")	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,"[[:alpha:]]+")	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,"[a")	1x1	e:#VALUE!
+A	=REGEXEXTRACT(12345,"x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,#N/A)	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,"(?>a+)b")	1x1	e:#N/A
+A	=REGEXEXTRACT(12345,"(?R)?a")	1x1	e:#N/A
+A	=REGEXEXTRACT(TRUE,"(\d{4})-(\d{2})")	1x1	e:#N/A
+A	=REGEXEXTRACT(TRUE,"[[:alpha:]]+")	1x1	t:TRUE
+A	=REGEXEXTRACT(TRUE,"(?<y>\d+)")	1x1	e:#N/A
+A	=REGEXEXTRACT(TRUE,"^y")	1x1	e:#N/A
+A	=REGEXEXTRACT(TRUE,{"a","b"})	1x2	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(TRUE,"\Kb")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!D1:D8,"[0-9]+")	8x1	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(D!D1:D8,"(?i)ABC")	8x1	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(D!D1:D8,"\bthe\b")	8x1	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(D!D1:D8,"\s")	8x1	e:#N/A	t: 	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(D!D1:D8,"")	8x1	t:	t:	t:	t:	t:	t:	t:	t:
+A	=REGEXEXTRACT(D!D1:D8,"\x41")	8x1	e:#N/A	t:A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	t:A
+A	=REGEXEXTRACT(D!D1:D8,"(?m)^y")	8x1	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXEXTRACT(D!I1,"cat")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,"\w+")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,"(?<=c)\d")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,"a{2}")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,1)	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,"[^a-z]")	1x1	e:#N/A
+A	=REGEXEXTRACT(D!I1,"(?s)x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"cat")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"\w+")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"(?<=c)\d")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"a{2}")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,1)	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"[^a-z]")	1x1	e:#N/A
+A	=REGEXEXTRACT(#N/A,"(?s)x.y")	1x1	e:#N/A
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文","^a")	1x1	e:#N/A
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文",".")	1x1	t:Ä
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文","\p{L}+")	1x1	t:ÄÖÜ
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文","(.)\1")	1x1	e:#N/A
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文",TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文","(?=b)")	1x1	e:#N/A
+A	=REGEXEXTRACT("ÄÖÜ äöü 中文","\Qa.b\E")	1x1	e:#N/A
+A	=REGEXEXTRACT("aaa","$")	1x1	t:
+A	=REGEXEXTRACT("aaa","a*")	1x1	t:aaa
+A	=REGEXEXTRACT("aaa","(")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("aaa","\d+?")	1x1	e:#N/A
+A	=REGEXEXTRACT("aaa",D!I1)	1x1	t:
+A	=REGEXEXTRACT("aaa","a++")	1x1	t:aaa
+A	=REGEXEXTRACT("aaa","\R")	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","cat",1)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","$",1)	1x1	t:
+A	=REGEXEXTRACT("abc123def456","(\d{4})-(\d{2})",1)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","\w+",1)	1x1	t:abc123def456
+A	=REGEXEXTRACT("abc123def456","a*",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","[[:alpha:]]+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","(?<=c)\d",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","^a",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","(\d{4})-(\d{2})",2)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","\w+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","(a)|(b)",1)	1x3	t:a	t:a	t:a
+A	=REGEXEXTRACT("The cat sat on the mat","\bthe\b",1)	1x1	t:the
+A	=REGEXEXTRACT("The cat sat on the mat","\p{L}+",1)	1x6	t:The	t:cat	t:sat	t:on	t:the	t:mat
+A	=REGEXEXTRACT("a.b*c","cat",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("a.b*c","c$",0)	1x1	t:c
+A	=REGEXEXTRACT("a.b*c","(?i)ABC",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("a.b*c",".",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("a.b*c","(a)|(b)",2)	1x2	t:a	e:#N/A
+A	=REGEXEXTRACT("a.b*c","(?<=c)\d",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","[0-9]+",1)	1x1	e:#N/A
+A	=REGEXEXTRACT("","$",0)	1x1	t:
+A	=REGEXEXTRACT("","(\d{4})-(\d{2})",2)	1x1	e:#N/A
+A	=REGEXEXTRACT("",".",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","(a)|(b)",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","\bthe\b",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","\p{L}+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","^a",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC","c$",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","(?i)ABC",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","a*",0)	1x1	t:
+A	=REGEXEXTRACT("AbcABC","[[:alpha:]]+",0)	1x1	t:AbcABC
+A	=REGEXEXTRACT("AbcABC","(?<=c)\d",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","[0-9]+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","$",0)	1x1	t:
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","(\d{4})-(\d{2})",1)	1x2	t:2021-03	t:2022-05
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","\w+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","(a)|(b)",2)	1x2	t:a	e:#N/A
+A	=REGEXEXTRACT("2021-03-04 and 2022-05-06","(?<=c)\d",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("line1\nline2","cat",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2","$",1)	1x1	t:
+A	=REGEXEXTRACT("line1\nline2","(?i)ABC",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("line1\nline2",".",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("line1\nline2","[[:alpha:]]+",2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("line1\nline2","\p{L}+",1)	1x2	t:line	t:nline
+A	=REGEXEXTRACT("abc123def456","[0-9]+",-1,1)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","[0-9]+",TRUE,1)	1x2	t:123	t:456
+A	=REGEXEXTRACT("abc123def456","[0-9]+","x",1)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","[0-9]+",#N/A,1)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","cat",0.9,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","cat","1",0)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","cat",,)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","^a",0.9,0)	1x1	t:a
+A	=REGEXEXTRACT("abc123def456","^a","1",0)	1x1	t:a
+A	=REGEXEXTRACT("abc123def456","^a",#N/A,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+",-1,0)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+","x",0)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","cat",0.9,)	1x1	t:cat
+A	=REGEXEXTRACT("The cat sat on the mat","^a",0.9,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","[0-9]+",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","[0-9]+",1,0)	1x2	t:123	t:456
+A	=REGEXEXTRACT("abc123def456","[0-9]+",1,)	1x2	t:123	t:456
+A	=REGEXEXTRACT("abc123def456","[0-9]+",,#N/A)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","cat",0,"x")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","cat",1,TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","^a",0,-1)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","^a",1,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","$",0,1)	1x1	t:
+A	=REGEXEXTRACT("abc123def456","$",0,#N/A)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","$",,#N/A)	1x1	e:#N/A
+A	=REGEXEXTRACT("abc123def456","c$",0,"x")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","c$",,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","(\d{4})-(\d{2})",0,"x")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","(\d{4})-(\d{2})",,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","(?i)ABC",0,"x")	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","(?i)ABC",,0)	1x1	t:abc
+A	=REGEXEXTRACT("abc123def456","\w+",0,-1)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("abc123def456","\w+",1,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("The cat sat on the mat","[0-9]+",1,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","^a",0,TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","(\d{4})-(\d{2})",0,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","(?i)ABC",0,)	1x1	e:#N/A
+A	=REGEXEXTRACT("The cat sat on the mat","\w+",1,TRUE)	1x6	t:The	t:cat	t:sat	t:on	t:the	t:mat
+A	=REGEXEXTRACT("a.b*c","[0-9]+",0,TRUE)	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","[0-9]+",,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("a.b*c","^a",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("a.b*c","$",0,0)	1x1	t:
+A	=REGEXEXTRACT("a.b*c","c$",0,TRUE)	1x1	t:c
+A	=REGEXEXTRACT("a.b*c","(\d{4})-(\d{2})",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("a.b*c","\w+",1,0)	1x3	t:a	t:b	t:c
+A	=REGEXEXTRACT("","[0-9]+",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("","[0-9]+",1,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","^a",0,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","$",0,)	1x1	t:
+A	=REGEXEXTRACT("","(\d{4})-(\d{2})",0,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("","\w+",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","[0-9]+",0,-1)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","[0-9]+",1,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","^a",0,1)	1x1	t:A
+A	=REGEXEXTRACT("AbcABC","$",0,2)	1x1	e:#VALUE!
+A	=REGEXEXTRACT("AbcABC","(\d{4})-(\d{2})",0,0)	1x1	e:#N/A
+A	=REGEXEXTRACT("AbcABC","(?i)ABC",1,1)	1x2	t:Abc	t:ABC
+function	REGEXREPLACE
+A	=REGEXREPLACE("abc123def456","[0-9]+","#")	1x1	t:abc#def#
+A	=REGEXREPLACE("abc123def456","(?i)ABC","#")	1x1	t:#123def456
+A	=REGEXREPLACE("abc123def456","\bthe\b","#")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","\s","#")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","","#")	1x1	t:#a#b#c#1#2#3#d#e#f#4#5#6#
+A	=REGEXREPLACE("abc123def456","\x41","#")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(?m)^y","#")	1x1	t:abc123def456
+A	=REGEXREPLACE("The cat sat on the mat","cat","#")	1x1	t:The # sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","\w+","#")	1x1	t:# # # # # #
+A	=REGEXREPLACE("The cat sat on the mat","\p{L}+","#")	1x1	t:# # # # # #
+A	=REGEXREPLACE("The cat sat on the mat","(.)\1","#")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat",TRUE,"#")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","(?=b)","#")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","\Qa.b\E","#")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("a.b*c","$","#")	1x1	t:a.b*c#
+A	=REGEXREPLACE("a.b*c","a*","#")	1x1	t:##.#b#*#c#
+A	=REGEXREPLACE("a.b*c","(","#")	1x1	e:#VALUE!
+A	=REGEXREPLACE("a.b*c","\d+?","#")	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c",#N/A,"#")	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","(?>a+)b","#")	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","(?R)?a","#")	1x1	e:#VALUE!
+A	=REGEXREPLACE("","(\d{4})-(\d{2})","#")	1x1	t:
+A	=REGEXREPLACE("","[[:alpha:]]+","#")	1x1	t:
+A	=REGEXREPLACE("","(?<y>\d+)","#")	1x1	t:
+A	=REGEXREPLACE("","^y","#")	1x1	t:
+A	=REGEXREPLACE("",{"a","b"},"#")	1x2	t:	t:
+A	=REGEXREPLACE("","\Kb","#")	1x1	t:
+A	=REGEXREPLACE("AbcABC","cat","#")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","\w+","#")	1x1	t:#
+A	=REGEXREPLACE("AbcABC","(?<=c)\d","#")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","a{2}","#")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC",1,"#")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","[^a-z]","#")	1x1	t:#bc###
+A	=REGEXREPLACE("AbcABC","(?s)x.y","#")	1x1	t:AbcABC
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","^a","#")	1x1	t:2021-03-04 and 2022-05-06
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","a*","#")	1x1	t:#2#0#2#1#-#0#3#-#0#4# ##n#d# #2#0#2#2#-#0#5#-#0#6#
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","(","#")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","\d+?","#")	1x1	t:####-##-## and ####-##-##
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06",D!I1,"#")	1x1	t:#2#0#2#1#-#0#3#-#0#4# #a#n#d# #2#0#2#2#-#0#5#-#0#6#
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","a++","#")	1x1	t:2021-03-04 #nd 2022-05-06
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","\R","#")	1x1	t:2021-03-04 and 2022-05-06
+A	=REGEXREPLACE("line1\nline2","c$","#")	1x1	t:line1\\nline2
+A	=REGEXREPLACE("line1\nline2","(a)|(b)","#")	1x1	t:line1\\nline2
+A	=REGEXREPLACE("line1\nline2","[a","#")	1x1	e:#VALUE!
+A	=REGEXREPLACE("line1\nline2","^y","#")	1x1	t:line1\\nline2
+A	=REGEXREPLACE("line1\nline2",{"a","b"},"#")	1x2	t:line1\\nline2	t:line1\\nline2
+A	=REGEXREPLACE("line1\nline2","\Kb","#")	1x1	t:line1\\nline2
+A	=REGEXREPLACE(12345,"[0-9]+","#")	1x1	t:#
+A	=REGEXREPLACE(12345,"(?i)ABC","#")	1x1	t:12345
+A	=REGEXREPLACE(12345,"\bthe\b","#")	1x1	t:12345
+A	=REGEXREPLACE(12345,"\s","#")	1x1	t:12345
+A	=REGEXREPLACE(12345,"","#")	1x1	t:#1#2#3#4#5#
+A	=REGEXREPLACE(12345,"\x41","#")	1x1	t:12345
+A	=REGEXREPLACE(12345,"(?s)x.y","#")	1x1	t:12345
+A	=REGEXREPLACE(TRUE,"^a","#")	1x1	t:TRUE
+A	=REGEXREPLACE(TRUE,".","#")	1x1	t:####
+A	=REGEXREPLACE(TRUE,"\p{L}+","#")	1x1	t:#
+A	=REGEXREPLACE(TRUE,"(.)\1","#")	1x1	t:TRUE
+A	=REGEXREPLACE(TRUE,TRUE,"#")	1x1	t:#
+A	=REGEXREPLACE(TRUE,"(?=b)","#")	1x1	t:TRUE
+A	=REGEXREPLACE(TRUE,"\Qa.b\E","#")	1x1	t:TRUE
+A	=REGEXREPLACE(D!D1:D8,"c$","#")	8x1	t:apple	t:Apple pie	t:banana	t:ap?le	t:a*b	t:	t:	t:APPLE
+A	=REGEXREPLACE(D!D1:D8,"(a)|(b)","#")	8x1	t:#pple	t:Apple pie	t:##n#n#	t:#p?le	t:#*#	t:	t:	t:APPLE
+A	=REGEXREPLACE(D!D1:D8,"[a","#")	8x1	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!	e:#VALUE!
+A	=REGEXREPLACE(D!D1:D8,"x.y","#")	8x1	t:apple	t:Apple pie	t:banana	t:ap?le	t:a*b	t:	t:	t:APPLE
+A	=REGEXREPLACE(D!D1:D8,#N/A,"#")	8x1	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A	e:#N/A
+A	=REGEXREPLACE(D!D1:D8,"(?>a+)b","#")	8x1	t:apple	t:Apple pie	t:banana	t:ap?le	t:a*b	t:	t:	t:APPLE
+A	=REGEXREPLACE(D!D1:D8,"(?R)?a","#")	8x1	e:#VALUE!	t:Apple pie	e:#VALUE!	e:#VALUE!	e:#VALUE!	t:	t:	t:APPLE
+A	=REGEXREPLACE(D!I1,"(\d{4})-(\d{2})","#")	1x1	t:
+A	=REGEXREPLACE(D!I1,"[[:alpha:]]+","#")	1x1	t:
+A	=REGEXREPLACE(D!I1,"\s","#")	1x1	t:
+A	=REGEXREPLACE(D!I1,"","#")	1x1	t:#
+A	=REGEXREPLACE(D!I1,"\x41","#")	1x1	t:
+A	=REGEXREPLACE(D!I1,"(?m)^y","#")	1x1	t:
+A	=REGEXREPLACE(#N/A,"cat","#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,"\w+","#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,"(?<=c)\d","#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,"a{2}","#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,1,"#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,"(?=b)","#")	1x1	e:#N/A
+A	=REGEXREPLACE(#N/A,"\Qa.b\E","#")	1x1	e:#N/A
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","$","#")	1x1	t:ÄÖÜ äöü 中文#
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","a*","#")	1x1	t:#Ä#Ö#Ü# #ä#ö#ü# #中#文#
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","(","#")	1x1	e:#VALUE!
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","\d+?","#")	1x1	t:ÄÖÜ äöü 中文
+A	=REGEXREPLACE("ÄÖÜ äöü 中文",D!I1,"#")	1x1	t:#Ä#Ö#Ü# #ä#ö#ü# #中#文#
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","a++","#")	1x1	t:ÄÖÜ äöü 中文
+A	=REGEXREPLACE("ÄÖÜ äöü 中文","(?R)?a","#")	1x1	t:ÄÖÜ äöü 中文
+A	=REGEXREPLACE("aaa","(\d{4})-(\d{2})","#")	1x1	t:aaa
+A	=REGEXREPLACE("aaa","[[:alpha:]]+","#")	1x1	t:#
+A	=REGEXREPLACE("aaa","(?<y>\d+)","#")	1x1	t:aaa
+A	=REGEXREPLACE("aaa","^y","#")	1x1	t:aaa
+A	=REGEXREPLACE("aaa",{"a","b"},"#")	1x2	t:###	t:aaa
+A	=REGEXREPLACE("aaa","\Kb","#")	1x1	t:aaa
+A	=REGEXREPLACE("abc123def456","[0-9]+","")	1x1	t:abcdef
+A	=REGEXREPLACE("abc123def456","[0-9]+","\1")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","[0-9]+",TRUE)	1x1	t:abcTRUEdefTRUE
+A	=REGEXREPLACE("abc123def456","[0-9]+","$10")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","(\d{4})-(\d{2})","$$")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(\d{4})-(\d{2})","$")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(\d{4})-(\d{2})","\U$0")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(a)|(b)","$2")	1x1	t:bc123def456
+A	=REGEXREPLACE("abc123def456","(a)|(b)","\$")	1x1	t:$$c123def456
+A	=REGEXREPLACE("abc123def456","(a)|(b)",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("abc123def456","a*","[$0]")	1x1	t:[a][]b[]c[]1[]2[]3[]d[]e[]f[]4[]5[]6[]
+A	=REGEXREPLACE("abc123def456","a*","$&")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","a*",)	1x1	t:bc123def456
+A	=REGEXREPLACE("abc123def456","(?<y>\d+)","")	1x1	t:abcdef
+A	=REGEXREPLACE("abc123def456","(?<y>\d+)","\1")	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(?<y>\d+)",7)	1x1	t:abc7def7
+A	=REGEXREPLACE("abc123def456","(?<y>\d+)","$1x")	1x1	t:abc123xdef456x
+A	=REGEXREPLACE("abc123def456","$","$9")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","$","${y}")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","$","\n")	1x1	t:abc123def456\n
+A	=REGEXREPLACE("The cat sat on the mat","[0-9]+","$2")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","[0-9]+","\$")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","[0-9]+",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("The cat sat on the mat","(a)|(b)","$9")	1x1	e:#VALUE!
+A	=REGEXREPLACE("The cat sat on the mat","a*","$2")	1x1	e:#VALUE!
+A	=REGEXREPLACE("The cat sat on the mat","(?<y>\d+)","$2")	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","$",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","[0-9]+","$$")	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","[0-9]+",7)	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","[0-9]+","$1x")	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","(a)|(b)",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","a*",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("","[0-9]+","[$0]")	1x1	t:
+A	=REGEXREPLACE("","[0-9]+","${1}x")	1x1	t:
+A	=REGEXREPLACE("","[0-9]+",TRUE)	1x1	t:
+A	=REGEXREPLACE("","[0-9]+","$10")	1x1	t:
+A	=REGEXREPLACE("","(a)|(b)","$10")	1x1	t:
+A	=REGEXREPLACE("","a*","$")	1x1	e:#VALUE!
+A	=REGEXREPLACE("","$",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("AbcABC","[0-9]+","$$")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","[0-9]+","$")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","[0-9]+","\U$0")	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","(a)|(b)","$")	1x1	e:#VALUE!
+A	=REGEXREPLACE("AbcABC","a*","${1}x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+","")	1x1	t:-- and --
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+","\1")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+",TRUE)	1x1	t:TRUE-TRUE-TRUE and TRUE-TRUE-TRUE
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+","$10")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","(\d{4})-(\d{2})","${y}")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","(a)|(b)",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","$","$1-$2")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","[0-9]+","#",-2)	1x1	t:abc#def456
+A	=REGEXREPLACE("abc123def456","[0-9]+","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("abc123def456","cat","#",9)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","^a","#",1)	1x1	t:#bc123def456
+A	=REGEXREPLACE("abc123def456","^a","#",TRUE)	1x1	t:#bc123def456
+A	=REGEXREPLACE("abc123def456","$","#",2)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","$","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","c$","#",-1)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","c$","#",)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(\d{4})-(\d{2})","#",-2)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","(\d{4})-(\d{2})","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("abc123def456","(?i)ABC","#",9)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","\w+","#",1)	1x1	t:#
+A	=REGEXREPLACE("abc123def456","\w+","#",TRUE)	1x1	t:#
+A	=REGEXREPLACE("The cat sat on the mat","[0-9]+","#",2)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","[0-9]+","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("The cat sat on the mat","^a","#",0)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","c$","#",0)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","(?i)ABC","#",0)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("a.b*c","[0-9]+","#",0)	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","[0-9]+","#",1.9)	1x1	t:a.b*c
+A	=REGEXREPLACE("a.b*c","cat","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","$","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","(\d{4})-(\d{2})","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("a.b*c","\w+","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("","[0-9]+","#",9)	1x1	t:
+A	=REGEXREPLACE("","cat","#",0)	1x1	t:
+A	=REGEXREPLACE("","$","#",0)	1x1	t:#
+A	=REGEXREPLACE("","(\d{4})-(\d{2})","#",0)	1x1	t:
+A	=REGEXREPLACE("","\w+","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("AbcABC","[0-9]+","#",-2)	1x1	t:AbcABC
+A	=REGEXREPLACE("AbcABC","[0-9]+","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("AbcABC","^a","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("AbcABC","c$","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("AbcABC","(?i)ABC","#",#N/A)	1x1	e:#N/A
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+","#",2)	1x1	t:2021-#-04 and 2022-05-06
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","[0-9]+","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","^a","#",0)	1x1	t:2021-03-04 and 2022-05-06
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","c$","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("2021-03-04 and 2022-05-06","(?i)ABC","#","x")	1x1	e:#VALUE!
+A	=REGEXREPLACE("abcabc","b","a",2)	1x1	t:abcaac
+A	=REGEXREPLACE("abcabc","b","$9",-5)	1x1	t:abcabc
+A	=REGEXREPLACE("abc123def456","ABC","#",1,0)	1x1	t:abc123def456
+A	=REGEXREPLACE("abc123def456","ABC","#",,1)	1x1	t:#123def456
+A	=REGEXREPLACE("abc123def456","THE","#",0,2)	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","THE","#",,2)	1x1	e:#VALUE!
+A	=REGEXREPLACE("abc123def456","A","#",1,0)	1x1	t:abc123def456
+A	=REGEXREPLACE("The cat sat on the mat","ABC","#",0,)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("The cat sat on the mat","THE","#",0,0)	1x1	t:The cat sat on the mat
+A	=REGEXREPLACE("a.b*c","ABC","#",0,2)	1x1	e:#VALUE!
+A	=REGEXREPLACE("a.b*c","ABC","#",,2)	1x1	e:#VALUE!
+A	=REGEXREPLACE("","ABC","#",0,1)	1x1	t:
+A	=REGEXREPLACE("","ABC","#",,0)	1x1	t:
+A	=REGEXREPLACE("AbcABC","ABC","#",0,0)	1x1	t:Abc#
+A	=REGEXREPLACE("AbcABC","ABC","#",1,2)	1x1	e:#VALUE!

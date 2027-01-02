@@ -21,6 +21,9 @@ pub(super) struct Fib {
     pub header_len: usize,
     pub main: usize,
     pub total: usize,
+    /// Characters of the footnotes, headers, comments, endnotes, text boxes and text boxes in headers,
+    /// which follow the body in this order.
+    pub stories: [usize; 6],
     pairs: Vec<Range<usize>>,
     version: u16,
     flags: u16,
@@ -91,10 +94,10 @@ impl Fib {
         }
         let main = uint(prefix, 76)?;
         let mut total = main;
-        for offset in [80, 84, 92, 96, 100, 104] {
-            total = total
-                .checked_add(uint(prefix, offset)?)
-                .ok_or(Error::InvalidPackage)?;
+        let mut stories = [0; 6];
+        for (size, offset) in stories.iter_mut().zip([80, 84, 92, 96, 100, 104]) {
+            *size = uint(prefix, offset)?;
+            total = total.checked_add(*size).ok_or(Error::InvalidPackage)?;
         }
         if main == 0 || total >= i32::MAX as usize {
             return Err(Error::InvalidPackage);
@@ -122,6 +125,7 @@ impl Fib {
             header_len,
             main,
             total,
+            stories,
             pairs,
             version,
             flags,

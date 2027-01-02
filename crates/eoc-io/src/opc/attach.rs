@@ -217,6 +217,7 @@ pub(crate) fn attach_part(
     } else if book.input.app() == crate::DocumentApp::Table {
         match kind {
             "table" => "xl/tables",
+            "theme" => "xl/theme",
             "drawing" => "xl/drawings",
             "pivotTable" => "xl/pivotTables",
             "pivotCacheDefinition" | "pivotCacheRecords" => "xl/pivotCache",

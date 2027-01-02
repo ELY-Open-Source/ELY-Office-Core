@@ -234,6 +234,7 @@ struct Source {
 struct Parsed {
     path: String,
     unread: Vec<Found>,
+    undrawn: Vec<std::ops::Range<usize>>,
     root: &'static str,
     runs: Vec<HeaderRun>,
     sources: Vec<Source>,
@@ -287,6 +288,7 @@ impl<'a> Catalog<'a> {
                 pages,
                 &part.unread,
             )?;
+            crate::word::undrawn::name_all(model, &part.path, &part.undrawn)?;
         }
         Ok(())
     }
@@ -680,6 +682,7 @@ fn parse(
     Ok(Parsed {
         path: path.to_owned(),
         unread: scan(root, w, line, |_| false)?,
+        undrawn: crate::word::undrawn::running(root, w),
         root: tag,
         runs: parser.runs,
         sources: parser.sources,

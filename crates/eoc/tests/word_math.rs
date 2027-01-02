@@ -466,3 +466,47 @@ fn interleaved_equations_and_a_picture_keep_their_anchor_order_and_media() -> Re
     }
     Ok(())
 }
+
+/// The markup that Word 16 writes for a fraction, with its font settings in every part.
+#[test]
+fn the_font_settings_of_word_are_reported_and_stay_when_the_equation_changes() -> Result<()> {
+    let font = r#"<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>"#;
+    let control = r#"<q:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr></q:ctrlPr>"#;
+    let run = |text: &str| format!("<q:r>{font}<q:t>{text}</q:t></q:r>");
+    let body = format!(
+        r#"<w:p w:rsidR="002640FD"><q:oMathPara><q:oMath>{}{}<q:f><q:fPr>{control}</q:fPr><q:num>{}</q:num><q:den>{}</q:den></q:f></q:oMath></q:oMathPara></w:p>"#,
+        run("x"),
+        run("="),
+        run("1"),
+        run("2")
+    );
+    let bytes = fixture(Transitional, &body, false)?;
+    let mut session = Session::default();
+    let id = session.open_bytes(&bytes)?;
+    let document = session.document(id)?;
+    let before = document.snapshot()?;
+    let model = before.model();
+    let equations = model
+        .walk()
+        .filter(|&id| matches!(model.object(id), Ok(Object::Equation(_))));
+    let [equation] = equations.collect::<Vec<_>>()[..] else {
+        panic!("the equation was not read");
+    };
+    let expected =
+        |denominator| Equation::Row(vec![atom("x"), atom("="), fraction(atom(denominator))]);
+    assert_eq!(model.object(equation)?, &Object::Equation(expected("2")));
+    assert!(model.unread().is_empty());
+    let options = model
+        .diagnostics()
+        .filter(|d| d.kind == DiagnosticKind::UnknownLayoutOption);
+    assert_eq!(options.count(), 1);
+
+    let after = document.edit(before.version(), |tx| {
+        tx.replace(equation, Object::Equation(expected("3")))
+    })?;
+    let saved = session.encode(&after, SaveTarget::NewFile)?;
+    let (old, new) = (main_xml(&bytes)?, main_xml(&saved)?);
+    assert_eq!(new, old.replace("<q:t>2</q:t>", "<q:t>3</q:t>"));
+    reopen(&saved, Transitional, &after)?;
+    Ok(())
+}

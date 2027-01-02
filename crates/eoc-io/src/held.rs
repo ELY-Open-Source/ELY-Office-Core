@@ -1,9 +1,11 @@
-//! Which text properties each file format holds. Writers refuse a new edit that states another one.
+//! Which text properties and fills each file format holds. Writers refuse a new edit that states
+//! another one.
 //! Conversions and pastes remove it first and name it as a loss.
 use std::collections::BTreeSet;
 
 use eoc_model::FormatProperty::{self, *};
-use eoc_model::{Format, Model, ObjectId, Script, Snapshot};
+use eoc_model::Underline::{Accounting, Double, DoubleAccounting, Single};
+use eoc_model::{Fill, Format, Model, ObjectId, Script, Snapshot};
 
 use crate::{FileFormat, Result, odf};
 
@@ -63,6 +65,17 @@ pub(crate) fn refuses(format: &Format, target: FileFormat) -> bool {
 /// Changes the format to one that `target` holds and returns the names of what was lost.
 pub fn hold(format: &mut Format, target: FileFormat) -> Vec<FormatProperty> {
     let mut lost = Vec::new();
+    if !matches!(target, FileFormat::Xlsx(_)) && !missing(target).contains(&Underline) {
+        let plain = match format.underline {
+            Some(Accounting) => Some(Single),
+            Some(DoubleAccounting) => Some(Double),
+            _ => None,
+        };
+        if plain.is_some() {
+            format.underline = plain;
+            lost.push(Underline);
+        }
+    }
     match target {
         FileFormat::Pptx(_) => {
             if let Some(script) = format.script.take()
@@ -173,12 +186,89 @@ pub(crate) fn hold_all(model: &mut Model, target: FileFormat) {
     model.change_formats(holder(target, &mut false, &mut Losses::new()));
 }
 
-/// The document with text that `target` holds, or `None` if it already does.
+/// The mean color of a gradient or pattern, or `None` for a plain color.
+fn mean(fill: &Fill) -> Option<[u8; 4]> {
+    let parts: Vec<(f64, [u8; 4])> = match fill {
+        Fill::Solid(_) => return None,
+        Fill::Linear { stops, .. } | Fill::Radial { stops, .. } => {
+            let place = |i: usize| f64::from(stops[i].offset);
+            let last = stops.len().checked_sub(1)?;
+            (0..=last)
+                .map(|i| {
+                    // A stop shares the way to each neighbor and owns the way to an end.
+                    let from = if i == 0 {
+                        0.
+                    } else {
+                        (place(i - 1) + place(i)) / 2.
+                    };
+                    let to = if i == last {
+                        100_000.
+                    } else {
+                        (place(i) + place(i + 1)) / 2.
+                    };
+                    (to - from, stops[i].rgba)
+                })
+                .collect()
+        }
+        Fill::Pattern {
+            rows,
+            foreground,
+            background,
+            ..
+        } => {
+            let dots: u32 = rows.iter().map(|row| row.count_ones()).sum();
+            vec![
+                (f64::from(dots), *foreground),
+                (f64::from(64 - dots), *background),
+            ]
+        }
+    };
+    let whole: f64 = parts.iter().map(|(weight, _)| weight).sum();
+    let alpha: f64 = parts.iter().map(|(w, rgba)| w * f64::from(rgba[3])).sum();
+    let mut color = [0; 4];
+    if alpha > 0. {
+        for (i, value) in color.iter_mut().enumerate().take(3) {
+            let sum: f64 = parts
+                .iter()
+                .map(|(w, rgba)| w * f64::from(rgba[3]) * f64::from(rgba[i]))
+                .sum();
+            *value = (sum / alpha).round() as u8;
+        }
+        color[3] = (alpha / whole).round() as u8;
+    }
+    Some(color)
+}
+
+/// A color on white paper.
+fn on_paper([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    let mix =
+        |v: u8| ((u32::from(v) * u32::from(a) + 255 * (255 - u32::from(a)) + 127) / 255) as u8;
+    [mix(r), mix(g), mix(b), 255]
+}
+
+/// The document with text and fills that `target` holds, or `None` if it already does.
 pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(Snapshot, Losses)>> {
     let mut losses = Losses::new();
     let mut changed = false;
-    let output =
-        source.preview_edit(|tx| tx.change_formats(holder(target, &mut changed, &mut losses)))?;
+    let output = source.preview_edit(|tx| {
+        tx.change_formats(holder(target, &mut changed, &mut losses))?;
+        if matches!(target, FileFormat::Odp(_)) {
+            tx.change_fills(|object, fill| {
+                if let Some(color) = mean(fill) {
+                    // The writer knows a slide only with an opaque background.
+                    let color = if object.is_none() {
+                        on_paper(color)
+                    } else {
+                        color
+                    };
+                    *fill = Fill::Solid(color);
+                    changed = true;
+                    losses.insert((object, MixedFill));
+                }
+            })?;
+        }
+        Ok(())
+    })?;
     Ok(changed.then_some((output, losses)))
 }
 
@@ -186,10 +276,55 @@ pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(S
 mod tests {
     use std::num::NonZeroU32;
 
-    use eoc_model::Underline as Line;
+    use eoc_model::{ColorStop, Underline as Line};
 
     use super::*;
     use crate::{Conformance, OdfVersion};
+
+    #[test]
+    fn a_mixed_fill_becomes_its_mean_color() {
+        let stop = |offset, rgba| ColorStop { offset, rgba };
+        let linear = |stops: Vec<ColorStop>| Fill::Linear { angle: 0, stops };
+        let (black, white) = ([0, 0, 0, 255], [255; 4]);
+        let clear = [255, 0, 0, 0];
+        for (fill, expected) in [
+            (
+                linear(vec![stop(0, black), stop(100_000, white)]),
+                [128, 128, 128, 255],
+            ),
+            // Before the first and after the last stop the color stays.
+            (
+                linear(vec![stop(80_000, black), stop(80_000, white)]),
+                [51, 51, 51, 255],
+            ),
+            (
+                linear(vec![
+                    stop(0, black),
+                    stop(50_000, white),
+                    stop(100_000, black),
+                ]),
+                [128, 128, 128, 255],
+            ),
+            // What is clear has no say in the color.
+            (
+                linear(vec![stop(0, black), stop(100_000, clear)]),
+                [0, 0, 0, 128],
+            ),
+            (
+                Fill::Pattern {
+                    rows: [0x80, 0, 0x80, 0, 0x80, 0, 0x80, 0xF0],
+                    foreground: white,
+                    background: black,
+                    unit_emu: 1,
+                },
+                [32, 32, 32, 255],
+            ),
+        ] {
+            assert_eq!(mean(&fill), Some(expected), "{fill:?}");
+        }
+        assert_eq!(mean(&Fill::Solid(clear)), None);
+        assert_eq!(on_paper([0, 0, 0, 128]), [127, 127, 127, 255]);
+    }
 
     #[test]
     fn a_format_keeps_what_the_target_holds_and_names_the_rest() {

@@ -63,6 +63,7 @@ pub(super) fn revisions(
         let matched = by_key.remove(&key(i, a));
         if let Some(b) = matched
             && a.bytes == b.bytes
+            && a.end == b.end
             && same_removed(&a.removed, &b.removed)
             && a.author == b.author
             && a.created_unix_ms == b.created_unix_ms

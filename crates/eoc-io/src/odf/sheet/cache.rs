@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use eoc_model::{CalculatedValue, DateSystem, ObjectId, Snapshot};
+use eoc_model::{CalculatedValue, CellAddress, CellKind, DateSystem, Object, ObjectId, Snapshot};
 use roxmltree::Node;
 
 use super::{
@@ -332,11 +332,29 @@ pub(crate) fn write_values(
     snapshot: &Snapshot,
 ) -> Result<()> {
     let mut updates = BTreeMap::<ObjectId, Updates<'_>>::new();
+    // The cell writer leaves an unchanged formula alone, with the result of what stood there before.
+    let replaced: BTreeSet<_> = snapshot
+        .model()
+        .replaced_formula_caches(before)
+        .into_iter()
+        .collect();
+    let placed = snapshot.model().placed_formula_caches(before);
+    let placed: BTreeSet<_> = placed.into_keys().collect();
     for at in snapshot
         .pending_formulas()
         .chain(eoc_table::calculation::stale_caches(before, snapshot)?)
+        .chain(replaced.iter().copied())
     {
+        // Members of an array that moved are written anew and have no result to lose.
+        if placed.contains(&at)
+            && !replaced.contains(&at)
+            && matches!(snapshot.model().object(at.table)?, Object::Table(table)
+                if table.formula(at.row, at.column).is_none())
+        {
+            continue;
+        }
         if snapshot.model().formula_cache(at).is_some()
+            || replaced.contains(&at)
             || matches!(snapshot.model().object(at.table)?, eoc_model::Object::Table(table)
                 if table.formula_region(at.row,at.column).is_some()
                     || table.cell(at.row,at.column).is_some_and(|cell| !cell.text.is_empty()))
@@ -363,6 +381,34 @@ pub(crate) fn write_values(
             .entry(at.row)
             .or_default()
             .insert(at.column, value);
+    }
+    // A confirmed result that equals the stored one is not listed as calculated, but a cell that was
+    // written anew has lost it.
+    let model = snapshot.model();
+    let mut rewritten = placed;
+    for &id in model.order() {
+        let (Ok(Object::Table(new)), Ok(Object::Table(old))) =
+            (model.object(id), before.object(id))
+        else {
+            continue;
+        };
+        let cells = new.indexed_cells(CellKind::Formula);
+        let changed = cells.filter(|&(row, column)| old.cell(row, column) != new.cell(row, column));
+        rewritten.extend(changed.map(|(row, column)| CellAddress {
+            table: id,
+            row,
+            column,
+        }));
+    }
+    for at in rewritten {
+        if let Some(value) = snapshot.confirmed_result(at) {
+            updates
+                .entry(at.table)
+                .or_default()
+                .entry(at.row)
+                .or_default()
+                .insert(at.column, Some(value));
+        }
     }
     let mut remaining = MAX_EXPANDED_BYTES;
     let mut matrices = super::matrix::plans(before, snapshot, &mut updates, &mut remaining)

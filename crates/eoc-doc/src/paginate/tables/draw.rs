@@ -3,23 +3,26 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    BorderStyle, CellBorder, EMU_PER_PT, HorizontalOrigin, Object, ObjectId, PictureLayout,
+    BorderStyle, CellBorder, HorizontalOrigin, Object, ObjectId, PictureLayout, VerticalAlign,
     WrapMode,
 };
 
 use super::{
     BodyOverflow, CellBox, CellLine, Edges, Grid, Item, Measured, OverflowCause, Pager,
-    PaginationError, Result, Unfinished, UnfinishedCause, plus,
+    PaginationError, Result, Unfinished, UnfinishedCause,
+    place::pen,
+    plus,
     split::{Band, Plan},
 };
-use crate::paginate::{PrintedImage, PrintedRect, notes::CellNote};
+use crate::paginate::{PrintedImage, PrintedRect, body::Body, notes::CellNote, output::extent};
 
 #[derive(Clone, Copy)]
-struct Position {
-    x: i64,
-    y: i64,
-    full: i64,
-    repeated: bool,
+pub(super) struct Position<'c> {
+    pub x: i64,
+    pub y: i64,
+    pub full: i64,
+    pub repeated: bool,
+    pub context: &'c Body,
 }
 
 fn border(
@@ -80,7 +83,13 @@ impl Pager<'_> {
         y: i64,
         length: i64,
     ) -> Result<()> {
-        let thickness = (i64::from(line.width_eighth_pt) * EMU_PER_PT + 4) / 8;
+        let thickness = pen(line);
+        // Word centres a line between two columns and puts one between two rows below their edge.
+        let x = if horizontal || !self.words() {
+            x
+        } else {
+            x - super::place::thickness(line) / 2
+        };
         let (dash, gap) = match line.style {
             BorderStyle::Single | BorderStyle::Double => (length, 0),
             BorderStyle::Dashed => (thickness * 3, thickness * 2),
@@ -101,7 +110,7 @@ impl Pager<'_> {
                 } else {
                     (offset, at, thickness, n)
                 };
-                if x + dx + width > self.page().width || y + dy + height > self.page().height {
+                if y + dy + height > self.page().height {
                     return Err(PaginationError::Overflow(id));
                 }
                 self.rect(
@@ -164,7 +173,7 @@ impl Pager<'_> {
         cell: &CellBox,
         source: &CellLine,
         x: &Range<i64>,
-        pos: Position,
+        pos: Position<'_>,
         clipping: Option<i64>,
     ) -> Result<()> {
         let page = self.pages.len() - 1;
@@ -173,7 +182,10 @@ impl Pager<'_> {
         let images = self.pages[page].images.len();
         let equations = self.pages[page].equations.len();
         let mut line = Measured::clone(&source.measured);
-        let band = x.start + source.indent[0]..x.end - source.indent[1];
+        let mut band = x.start + source.indent[0]..x.end - source.indent[1];
+        // A character that is wider than its cell runs over the edge.
+        let widest = extent(&source.text.content.text, &line.line);
+        band.end = band.end.max(band.start + widest.end - widest.start);
         let shown = &source.measured.line.bytes;
         let marks = &source.text.content.note_marks;
         for mark in marks.iter().filter(|m| shown.contains(&m.display.start)) {
@@ -233,7 +245,7 @@ impl Pager<'_> {
         cell: &CellBox,
         source: &CellLine,
         x: &Range<i64>,
-        pos: Position,
+        pos: Position<'_>,
     ) -> Result<()> {
         let line = &source.measured.line;
         let end = source.text.content.text.len();
@@ -270,7 +282,7 @@ impl Pager<'_> {
         id: ObjectId,
         x: &Range<i64>,
         line: Range<i64>,
-        pos: Position,
+        pos: Position<'_>,
     ) -> Result<()> {
         let Object::Drawing(drawing) = self.model.object(id)? else {
             return Err(PaginationError::InvalidGeometry);
@@ -330,16 +342,29 @@ impl Pager<'_> {
         Ok(())
     }
 
-    fn draw_cell(
+    pub(super) fn draw_cell(
         &mut self,
         cell: &mut CellBox,
-        mut pos: Position,
+        mut pos: Position<'_>,
         right: i64,
         bottom: i64,
         closed: bool,
         cause: Option<OverflowCause>,
     ) -> Result<()> {
         let x = pos.x + cell.left..right - cell.right;
+        if let Some(turned) = cell.turned.take() {
+            self.draw_turned(cell, &turned, pos, (right, bottom), closed)?;
+        } else {
+            // Word aligns the text in the part of the cell that stands on this page.
+            let space = (bottom - pos.y - cell.remaining).max(0);
+            let space = match std::mem::take(&mut cell.align) {
+                VerticalAlign::Top => 0,
+                VerticalAlign::Center => space / 2,
+                VerticalAlign::Bottom => space,
+            };
+            cell.before = plus(cell.before, space)?;
+            cell.remaining = plus(cell.remaining, space)?;
+        }
         let skip = cell.before.min(bottom - pos.y);
         cell.before -= skip;
         cell.remaining -= skip;
@@ -394,6 +419,7 @@ impl Pager<'_> {
                 }
                 Item::Nested {
                     before: gap,
+                    start,
                     grid: child,
                 } => {
                     let pending = child.pending_height(pos.full)?;
@@ -405,7 +431,11 @@ impl Pager<'_> {
                     pos.y += *gap;
                     cell.remaining -= std::mem::take(gap);
                     let height = plan.height;
-                    self.draw_table(child, plan, x.start, pos.y, pos.full, pos.repeated)?;
+                    let at = Position {
+                        x: x.start + *start,
+                        ..pos
+                    };
+                    self.draw_table(child, plan, at)?;
                     pos.y += height;
                     cell.remaining =
                         plus(cell.remaining - pending, child.pending_height(pos.full)?)?;
@@ -431,7 +461,7 @@ impl Pager<'_> {
         &mut self,
         grid: &mut Grid,
         bands: &[Band],
-        pos: Position,
+        pos: Position<'_>,
         edges: &mut Edges,
     ) -> Result<()> {
         let first = grid.first;
@@ -440,6 +470,13 @@ impl Pager<'_> {
             y.push(plus(y[y.len() - 1], band.height)?);
         }
         let done = first + bands.iter().take_while(|b| b.complete).count();
+        // Rows of a header are followed by others on the same page.
+        let breaks = grid.word && !pos.repeated && done < grid.rows.len();
+        let extra = if breaks {
+            grid.closing_line(first + bands.len() - 1)
+        } else {
+            0
+        };
         let mut carry = Vec::new();
         for i in 0..bands.len() {
             let top = y[i];
@@ -479,23 +516,39 @@ impl Pager<'_> {
                         },
                     )?;
                 }
-                let [above, trailing, below, leading] = cell.borders;
+                let [mut above, trailing, mut below, leading] = cell.borders;
+                let (mut opens, mut ends) = (!cell.continued, closes);
+                let starts = i == 0 && !pos.repeated && first > 0;
+                if grid.word && (starts || cell.continued) {
+                    opens = true;
+                    if !grid.follows {
+                        above = cell.ends[0];
+                    }
+                }
+                if breaks && end == bands.len() {
+                    ends = true;
+                    below = cell.ends[1];
+                }
                 if above.is_some() || below.is_some() {
                     for col in cell.columns.clone() {
                         let x = pos.x + grid.x[col];
                         let length = grid.x[col + 1] - grid.x[col];
-                        if !cell.continued {
+                        if opens {
                             border(edges, true, x, top, length, above);
                         }
-                        if closes {
+                        if ends {
+                            let last = closes && cell.end == grid.rows.len();
+                            let bottom = bottom - if last { grid.closing } else { 0 };
                             border(edges, true, x, bottom, length, below);
                         }
                     }
                 }
                 if leading.is_some() || trailing.is_some() {
                     for r in i..end {
-                        border(edges, false, left, y[r], bands[r].height, leading);
-                        border(edges, false, right, y[r], bands[r].height, trailing);
+                        let more = if r + 1 == bands.len() { extra } else { 0 };
+                        let length = bands[r].height + more;
+                        border(edges, false, left, y[r], length, leading);
+                        border(edges, false, right, y[r], length, trailing);
                     }
                 }
                 self.draw_cell(
@@ -525,17 +578,8 @@ impl Pager<'_> {
         &mut self,
         grid: &mut Grid,
         plan: Plan,
-        x: i64,
-        y: i64,
-        full: i64,
-        repeated: bool,
+        mut pos: Position<'_>,
     ) -> Result<()> {
-        let mut pos = Position {
-            x,
-            y,
-            full,
-            repeated,
-        };
         let mut edges = BTreeMap::new();
         let id = grid.rows[grid.first]
             .cells
@@ -552,6 +596,9 @@ impl Pager<'_> {
                 header_height: 0,
                 first: 0,
                 remaining: grid.header_height,
+                closing: 0,
+                word: grid.word,
+                follows: false,
             };
             let top: Vec<_> = header
                 .rows
@@ -573,6 +620,7 @@ impl Pager<'_> {
             )?;
             pos.y += grid.header_height;
         }
+        grid.follows = plan.repeat;
         self.draw_bands(grid, &plan.bands, pos, &mut edges)?;
         for ((horizontal, x, y, length), line) in edges {
             self.edge(id, line, horizontal, x, y, length)?;

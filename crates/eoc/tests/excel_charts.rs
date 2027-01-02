@@ -669,6 +669,15 @@ fn a_chart_is_drawn_from_its_stored_points_when_its_pivot_is_not_understood() {
     assert_eq!(drawn, 15);
 }
 
+fn stale(state: &Snapshot) -> Vec<pivot::Outdated> {
+    let found = pivot::outdated(state).unwrap();
+    let changed = |pivot: &pivot::Outdated| {
+        matches!(pivot.status, Ok(pivot::Status::SourceChanged(_))) && pivot.charts.len() == 1
+    };
+    assert!(found.iter().all(changed), "{found:?}");
+    found
+}
+
 #[test]
 fn refreshed_pivots_change_their_charts_as_excel_does() {
     let mut session = Session::default();
@@ -678,6 +687,7 @@ fn refreshed_pivots_change_their_charts_as_excel_does() {
     assert_eq!(expected.len(), 15);
     let document = session.document(before).unwrap();
     let state = document.snapshot().unwrap();
+    assert!(stale(&state).is_empty());
     let first = pivot_charts(&state);
     let data = state.model().order()[0];
     let at = |row, column| CellAddress {
@@ -716,6 +726,14 @@ fn refreshed_pivots_change_their_charts_as_excel_does() {
         .filter(|sheet| !refreshed.contains(*sheet))
         .collect();
     assert_eq!(kept, ["no-rows", "values-in-rows"]);
+    // Their charts show old points, and EOC says so.
+    let named: Vec<_> = stale(&state)
+        .iter()
+        .flat_map(|pivot| &pivot.charts)
+        .map(|(id, _)| state.model().sheet(*id).unwrap().name.clone())
+        .collect();
+    // In the order of the sheet tabs.
+    assert_eq!(named, ["values-in-rows", "no-rows"]);
     let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
     let mut other = Session::default();
     let again = other.open_bytes(&saved).unwrap();

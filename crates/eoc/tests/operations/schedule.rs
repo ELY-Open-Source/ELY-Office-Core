@@ -248,6 +248,8 @@ fn closing_a_document_keeps_its_output_and_stops_its_layout() {
 
 #[test]
 fn a_quota_still_stops_a_task_that_lost_and_regained_its_slot() {
+    // The reader also takes this limit as its budget for cells, so the workbook has to fit in.
+    const LIMIT: u64 = 1 << 20;
     static MEMORY: AtomicU64 = AtomicU64::new(0);
     let engine = engine(1);
     let bytes = {
@@ -257,7 +259,7 @@ fn a_quota_still_stops_a_task_that_lost_and_regained_its_slot() {
         session.encode(&snapshot, SaveTarget::NewFile).unwrap()
     };
     let mut limits = quota::Limits::default();
-    limits.set(Quota::MemoryBytes, 100).unwrap();
+    limits.set(Quota::MemoryBytes, LIMIT).unwrap();
     let (entered, running) = mpsc::channel();
     let task = engine
         .submit::<_, ()>(Queue::Standard, move |_| {
@@ -277,7 +279,7 @@ fn a_quota_still_stops_a_task_that_lost_and_regained_its_slot() {
     scheduler.set_limit(0);
     scheduler.wait_within_limit().unwrap();
     assert_eq!(task.status().state, TaskState::Queued);
-    MEMORY.store(101, Ordering::SeqCst);
+    MEMORY.store(LIMIT + 1, Ordering::SeqCst);
     scheduler.set_limit(1);
     let (error, report) = task.wait().unwrap();
     assert_eq!(error, FileError::Limit);

@@ -309,12 +309,8 @@ pub(super) fn read(
     let mut read = Known::new();
     let model = snapshot.model();
     let background = model.slide_background(slide)?;
-    match &background {
-        Some(Fill::Pattern { .. }) => return Err(Error::UnsupportedSlide(slide)),
-        Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) => {
-            charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
-        }
-        _ => {}
+    if let Some(Fill::Linear { stops, .. } | Fill::Radial { stops, .. }) = &background {
+        charge(remaining, std::mem::size_of_val(stops.as_slice()))?;
     }
     let size = model.slide_size().ok_or(Error::MissingSize)?;
     let mut fields = Vec::new();

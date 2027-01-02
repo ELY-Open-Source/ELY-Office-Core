@@ -24,6 +24,7 @@ mod priority;
 #[cfg(feature = "isolation-probe")]
 mod probe;
 mod process;
+mod program;
 mod resident;
 mod resources;
 mod sandbox;
@@ -67,9 +68,9 @@ pub use persist::{FileStatus, Resumed};
 pub use playback::PlayCommand;
 #[cfg(feature = "isolation-probe")]
 pub use probe::{Attempt, Probe};
+pub use program::run;
 pub use resident::{IdlePool, IdleStart, Reclaim};
 pub use resources::{MAX_RESOURCE_BYTES, ResourceRef};
-pub use server::run;
 pub use surface::{FrameUpdate, Surface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

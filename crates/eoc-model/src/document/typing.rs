@@ -32,12 +32,18 @@ impl Input {
         edits: &mut text::Edits,
         apply: impl FnOnce(&mut Transaction<'_>) -> Result<(), ModelError>,
     ) -> Result<(), ModelError> {
-        if !self.generated() {
-            return apply(&mut Transaction(model, edits));
+        let (order, owners) = (model.order.clone(), model.owners.clone());
+        if self.generated() {
+            let locks = model.open_generated();
+            apply(&mut Transaction(model, edits))?;
+            model.close_generated(locks)?;
+        } else {
+            apply(&mut Transaction(model, edits))?;
         }
-        let locks = model.open_generated();
-        apply(&mut Transaction(model, edits))?;
-        model.close_generated(locks)
+        if model.order.ptr_eq(&order) && model.owners.ptr_eq(&owners) {
+            return Ok(());
+        }
+        model.part_changes()
     }
 }
 

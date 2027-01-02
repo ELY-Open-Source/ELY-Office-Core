@@ -3,22 +3,23 @@ use std::sync::Arc;
 
 use eoc_model::{
     Alignment, CellAddress, CellDirection, CellLayout, EMU_PER_TWIP, EditTarget, LineSpacing,
-    ObjectId, ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat, VerticalAlign,
+    ObjectId, ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat,
 };
 use eoc_text::LineEnding;
 
 use super::{
     CellBox, CellLine, CellText, Content, Grid, Item, Measured, Pager, PaginationError, Result,
-    Row, emu, plus, story::Block,
+    Row, emu, place, plus,
+    story::Block,
+    turned::{self, Turned},
 };
 use crate::ListLabel;
-use crate::paginate::{body::Body, spacing::line_pitch};
+use crate::paginate::{Turn, body::Body, spacing::line_pitch};
 
 type Widths = BTreeMap<(u32, u32), u32>;
 type Parent<'a> = (CellAddress, &'a [(usize, u32, u32)], usize);
 
 pub(super) struct Input<'a> {
-    id: ObjectId,
     table: &'a Table,
     cells: Vec<Vec<Entry<'a>>>,
     minimum: Widths,
@@ -26,7 +27,7 @@ pub(super) struct Input<'a> {
     natural: Widths,
 }
 
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     address: CellAddress,
     path: Vec<(usize, u32, u32)>,
     column: usize,
@@ -36,10 +37,11 @@ struct Entry<'a> {
     filling: Filling<'a>,
 }
 
-enum Filling<'a> {
+pub(super) enum Filling<'a> {
     /// Text of the cell itself, with each nested table before the paragraph it is counted from.
     Plain(Box<Content>, Vec<(u32, Input<'a>)>),
     Story(Vec<Block<'a>>),
+    Turned(Box<Turned>),
 }
 
 fn twips(width: i64) -> Result<u32> {
@@ -52,7 +54,37 @@ fn total(widths: &[u32]) -> Result<u32> {
     })
 }
 
-impl Input<'_> {
+/// Word keeps a little room for text in every column and takes it from the widest one.
+fn widen(widths: &mut [u32], rows: &[Vec<Entry<'_>>]) -> Result<()> {
+    let mut needed = vec![0; widths.len()];
+    for cell in rows.iter().flatten().filter(|c| c.stop == c.column + 1) {
+        let margins = twips(plus(cell.margins[1], cell.margins[3])?.max(1))?;
+        let needed = &mut needed[cell.column];
+        *needed = margins.saturating_add(place::NARROWEST).max(*needed);
+    }
+    for column in 0..widths.len() {
+        let Some(more) = needed[column]
+            .checked_sub(widths[column])
+            .filter(|&n| n > 0)
+        else {
+            continue;
+        };
+        widths[column] = needed[column];
+        let widest = (0..widths.len()).max_by_key(|&other| widths[other]);
+        if let Some(widest) = widest.filter(|&other| {
+            other != column && widths[other] - needed[other].min(widths[other]) >= more
+        }) {
+            widths[widest] -= more;
+        }
+    }
+    Ok(())
+}
+
+impl<'a> Input<'a> {
+    pub fn table(&self) -> &'a Table {
+        self.table
+    }
+
     /// Total width for each of the three limits.
     fn totals(&self) -> Result<[u32; 3]> {
         let mut widths = [1; 3];
@@ -154,7 +186,6 @@ impl<'m> Pager<'m> {
             return Err(PaginationError::Unsupported(id));
         }
         let mut input = Input {
-            id,
             table,
             cells: Vec::with_capacity(rows as usize),
             minimum: Widths::new(),
@@ -192,14 +223,8 @@ impl<'m> Pager<'m> {
                 let local = table.document_layout().and_then(|l| l.cells.get(&key));
                 let default = CellLayout::default();
                 let style = local.unwrap_or(&default);
-                if matches!(
-                    style.direction,
-                    CellDirection::TopToBottom | CellDirection::BottomToTop
-                ) {
-                    return Err(PaginationError::Unsupported(id));
-                }
                 let margins = if self.model.has_word_settings() {
-                    layout.word_cell_margins(row, column)
+                    place::margins(layout, row, column)
                 } else {
                     layout.cell_margins(row, column)
                 };
@@ -294,10 +319,24 @@ impl<'m> Pager<'m> {
                     }
                     (Filling::Story(blocks), widths)
                 };
+                let (filling, widths) = if turned::turn(style.direction) == Turn::None {
+                    (filling, widths)
+                } else {
+                    let cell = self.measure_turned(filling, style, address)?;
+                    let width = twips(cell.natural)?;
+                    (Filling::Turned(Box::new(cell)), [width; 3])
+                };
                 if !layout.fixed {
                     let padding = margins[1]
                         .checked_add(margins[3])
                         .ok_or(PaginationError::ResourceLimit)?;
+                    let mut widths = widths;
+                    if let Some(PreferredWidth::Twips(wish @ 1..)) = style.preferred_width
+                        && self.words()
+                    {
+                        // Word breaks lines at the width of the cell, but not inside a word.
+                        widths[2] = widths[1].max(wish.saturating_sub(padding));
+                    }
                     // Only the strongest constraint for an identical column span can affect a boundary.
                     let limits = strongest.entry((column, stop)).or_default();
                     for (limit, value) in limits.iter_mut().zip(widths) {
@@ -334,15 +373,22 @@ impl<'m> Pager<'m> {
         Ok(input)
     }
 
-    pub(super) fn child_grid(&mut self, input: Input<'m>, inner: i64) -> Result<Grid> {
-        let id = input.id;
+    pub(super) fn child_grid(&mut self, input: Input<'m>, inner: i64) -> Result<(Grid, i64)> {
+        let table = input.table;
         let width =
             u32::try_from(inner / EMU_PER_TWIP).map_err(|_| PaginationError::ResourceLimit)?;
         let grid = self.table_grid(input, width, width)?;
-        if grid.width() > inner {
-            return Err(PaginationError::Overflow(id));
-        }
-        Ok(grid)
+        let start = self.table_left(table, grid.width(), 0..inner, true)?;
+        Ok((grid, start))
+    }
+
+    pub(super) fn cell_spacing(&self, style: &CellLayout) -> Result<Option<LineSpacing>> {
+        Ok(match self.model.cell_line_spacing(style.line)? {
+            Some(LineSpacing::Exact(size)) if self.options.show_full_content => {
+                Some(LineSpacing::AtLeast(size))
+            }
+            spacing => spacing,
+        })
     }
 
     fn plain_items(
@@ -353,12 +399,7 @@ impl<'m> Pager<'m> {
         pitch: Option<i64>,
     ) -> Result<(VecDeque<Item>, i64)> {
         let align = style.horizontal.unwrap_or(Alignment::Start);
-        let spacing = match self.model.cell_line_spacing(style.line)? {
-            Some(LineSpacing::Exact(size)) if self.options.show_full_content => {
-                Some(LineSpacing::AtLeast(size))
-            }
-            spacing => spacing,
-        };
+        let spacing = self.cell_spacing(style)?;
         content.exact = matches!(spacing, Some(LineSpacing::Exact(_)));
         let (lines, mut height) = self.fixed_lines(&content, inner, align, pitch, spacing)?;
         self.charge(lines.len() * size_of::<Measured>())?;
@@ -371,9 +412,13 @@ impl<'m> Pager<'m> {
         let mut items = VecDeque::with_capacity(lines.len() + nested.len());
         let mut paragraph = 0;
         let mut insert = |child: Input<'m>, items: &mut VecDeque<Item>| -> Result<()> {
-            let grid = Box::new(self.child_grid(child, inner)?);
+            let (grid, start) = self.child_grid(child, inner)?;
             height = plus(height, grid.remaining)?;
-            items.push_back(Item::Nested { before: 0, grid });
+            items.push_back(Item::Nested {
+                before: 0,
+                start,
+                grid: Box::new(grid),
+            });
             Ok(())
         };
         for line in lines {
@@ -402,7 +447,10 @@ impl<'m> Pager<'m> {
         available: u32,
         basis: u32,
     ) -> Result<Grid> {
-        let widths = input.widths(available, basis)?;
+        let mut widths = input.widths(available, basis)?;
+        if self.words() {
+            widen(&mut widths, &input.cells)?;
+        }
         let mut x = Vec::with_capacity(widths.len() + 1);
         x.push(0);
         let mut width = 0;
@@ -422,13 +470,26 @@ impl<'m> Pager<'m> {
         } else {
             None
         };
-        let mut rows = Vec::with_capacity(input.cells.len());
+        let count = input.cells.len();
+        let gaps = if self.words() {
+            place::gaps(input.table, layout)
+        } else {
+            vec![0; count + 1]
+        };
+        let closing = gaps[count];
+        let mut rows = Vec::with_capacity(count);
         for (n, entries) in input.cells.into_iter().enumerate() {
             let rule = layout.rows.get(&(n as u32)).copied().unwrap_or_default();
+            let fixed = rule.exact && !self.options.show_full_content;
+            // An exact height contains the line above the row, a minimum does not.
+            let above = if fixed { 0 } else { gaps[n] };
+            let below = if n + 1 == count { closing } else { 0 };
             let mut row = Row {
-                height: rule.height.map(emu).unwrap_or(1),
-                exact: rule.exact && !self.options.show_full_content,
+                height: rule.height.map(emu).unwrap_or(1) + above + below,
+                exact: fixed,
                 keep: rule.keep_together,
+                least: rule.height.map_or(0, emu),
+                gap: gaps[n],
                 cells: Vec::with_capacity(entries.len()),
             };
             for entry in entries {
@@ -438,11 +499,20 @@ impl<'m> Pager<'m> {
                     .get(&(n as u32, entry.column as u32))
                     .unwrap_or(&empty);
                 let [top, right, bottom, left] = entry.margins;
+                let top = plus(top, gaps[n])?;
+                let margin = bottom;
+                let closing = if entry.end == count { closing } else { 0 };
+                let bottom = plus(margin, closing)?;
                 let inner = x[entry.stop] - x[entry.column] - left - right;
-                if inner <= 0 {
-                    return Err(PaginationError::Overflow(entry.address.table));
-                }
+                let inner = inner.max(emu(place::NARROWEST));
+                let mut turned = None;
                 let (items, needed) = match entry.filling {
+                    Filling::Turned(mut cell) => {
+                        (cell.below, cell.closing) = (margin, closing);
+                        let least = cell.least;
+                        turned = Some(cell);
+                        (VecDeque::new(), least)
+                    }
                     Filling::Story(blocks) => {
                         self.story_items(blocks, entry.address, inner, pitch)?
                     }
@@ -460,6 +530,8 @@ impl<'m> Pager<'m> {
                     columns: entry.column..entry.stop,
                     end: entry.end,
                     borders: style.borders,
+                    ends: place::ends(layout, style, (n, entry.end, count)),
+                    align: style.vertical,
                     fill: style.fill,
                     left,
                     right,
@@ -467,6 +539,7 @@ impl<'m> Pager<'m> {
                     remaining,
                     continued: false,
                     items,
+                    turned,
                 });
             }
             rows.push(row);
@@ -491,22 +564,6 @@ impl<'m> Pager<'m> {
         for r in &rows {
             y.push(plus(y[y.len() - 1], r.height)?);
         }
-        for (n, row) in rows.iter_mut().enumerate() {
-            for cell in &mut row.cells {
-                let space = (y[cell.end] - y[n] - cell.remaining).max(0);
-                let offset = match layout
-                    .cells
-                    .get(&(n as u32, cell.columns.start as u32))
-                    .map_or(VerticalAlign::Top, |style| style.vertical)
-                {
-                    VerticalAlign::Top => 0,
-                    VerticalAlign::Center => space / 2,
-                    VerticalAlign::Bottom => space,
-                };
-                cell.before = plus(cell.before, offset)?;
-                cell.remaining = plus(cell.remaining, offset)?;
-            }
-        }
         if header == rows.len() {
             header = 0;
         }
@@ -526,6 +583,9 @@ impl<'m> Pager<'m> {
             header_height,
             first: 0,
             remaining,
+            closing,
+            word: self.words(),
+            follows: false,
         })
     }
 }

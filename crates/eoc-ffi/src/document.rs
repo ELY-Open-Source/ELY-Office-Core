@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 
 use eoc::model::{
-    CellAddress, CellValue, DocumentId, EditTarget, Model, ModelError, Object, ObjectId, Snapshot,
-    Transaction, Version, tasks,
+    CellAddress, CellValue, DocumentId, EditTarget, Model, ModelError, ObjectId, ParagraphPlace,
+    Snapshot, Transaction, Version, tasks,
 };
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::eval::Context;
@@ -545,18 +545,22 @@ fn position(offset: u64) -> Result<usize, ModelError> {
     usize::try_from(offset).map_err(|_| ModelError::InvalidLocation)
 }
 
+fn none(target: &eoc_target) -> bool {
+    (
+        target.object,
+        target.row,
+        target.column,
+        target.kind,
+        target.reserved,
+    ) == (0, 0, 0, 0, 0)
+}
+
 /// Whether the fields this kind of edit does not use are zero.
 fn unused_fields_are_zero(edit: &eoc_edit) -> bool {
-    let none = |target: &eoc_target| {
-        (target.object, target.row, target.column, target.kind) == (0, 0, 0, 0)
-            && target.reserved == 0
-    };
     let text = edit.text_length == 0;
     let value = edit.value_kind == 0 && edit.number.to_bits() == 0;
     match edit.kind {
-        EOC_EDIT_INSERT_PARAGRAPH => {
-            none(&edit.target) && value && (edit.start, edit.end) == (0, 0)
-        }
+        EOC_EDIT_INSERT_PARAGRAPH => value && (edit.start, edit.end) == (0, 0),
         EOC_EDIT_REPLACE_TEXT => value,
         EOC_EDIT_SET_CELL => (edit.start, edit.end) == (0, 0),
         EOC_EDIT_MOVE_OBJECT => text && value && edit.end == 0,
@@ -574,7 +578,15 @@ fn apply(
         return Err(ModelError::InvalidLocation);
     }
     if edit.kind == EOC_EDIT_INSERT_PARAGRAPH {
-        return transaction.insert(Object::Paragraph(text.into()));
+        let place = if none(&edit.target) {
+            ParagraphPlace::End
+        } else {
+            match target(transaction.model(), edit.target)? {
+                EditTarget::Object(id) => ParagraphPlace::Before(id),
+                _ => return Err(ModelError::InvalidLocation),
+            }
+        };
+        return transaction.insert_paragraph(text.into(), place);
     }
     let target = target(transaction.model(), edit.target)?;
     match (edit.kind, target) {
@@ -1054,6 +1066,7 @@ pub(crate) fn table_size(model: &Model, id: ObjectId) -> Result<(u32, u32), Mode
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eoc::model::Object;
 
     #[test]
     fn a_panic_isolates_one_document_and_reports_whether_it_published() {

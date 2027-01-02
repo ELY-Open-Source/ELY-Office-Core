@@ -174,9 +174,33 @@ pub(super) struct Field {
     minor: [Vec<f64>; 2],
     labels: [Vec<(f64, String)>; 2],
     extents: [f64; 2],
+    /// How far the innermost labels reach, and how high the axis titles are.
+    inner: [f64; 2],
+    titles: [f64; 2],
     /// Labels above the categories with the places they span, the nearest level first.
     tiers: Vec<Vec<(Range<usize>, String)>>,
     pub category_series: usize,
+}
+
+/// The distance between an axis and its labels in ems. The same in Excel and PowerPoint 16.0.20625
+/// for sizes from 9 to 24 points.
+const BELOW: f64 = 0.635;
+const BESIDE: f64 = 0.928;
+/// How many points labels stick out of the space around the plot, and the ends of an upright axis.
+const OVERHANG: f64 = 4.5;
+const ENDS: f64 = 6.;
+/// The height of a level of categories in ems.
+const LEVEL: f64 = 1.9387;
+
+/// The space of tick labels from their axis outwards.
+struct Reach {
+    /// The end of the innermost labels and of all levels.
+    inner: f64,
+    end: f64,
+    /// The text lies level, so the outermost labels can stick out.
+    level: bool,
+    /// Places of the first and the last label and half their width, or height beside an axis.
+    halves: [(f64, f64); 2],
 }
 
 /// Space that an automatic axis leaves around its values.
@@ -613,6 +637,8 @@ impl Builder<'_> {
                 minor: [x.minor, y.minor],
                 labels: [Vec::new(), Vec::new()],
                 extents: [0.; 2],
+                inner: [0.; 2],
+                titles: [0.; 2],
                 tiers: Vec::new(),
                 category_series,
             });
@@ -669,6 +695,7 @@ impl Builder<'_> {
         let size = font.style.size_emu;
         let mut paragraph = Paragraph::new(MAX_EMU as i64, size);
         paragraph.compress = false;
+        paragraph.word_metrics = true;
         let shaped = self.fonts.layout(text, &font.style, &[], &paragraph)?;
         let line = shaped.lines.first().ok_or_else(invalid)?;
         let height = line.metrics.ascent + line.metrics.descent + line.metrics.line_gap;
@@ -679,9 +706,12 @@ impl Builder<'_> {
     }
 
     /// Takes the space for labels and titles from the plot. The result is the room for the steps.
+    /// Outer labels may stick out by a fixed distance, and the plot leaves room for the rest.
     fn surround(&mut self) -> Result<Rect> {
         let chart = self.chart;
-        let mut room = self.plot;
+        let outer = self.plot;
+        let mut room = outer;
+        let mut ends = Vec::new();
         for (i, axes) in self.axes.into_iter().enumerate() {
             let Some(axes) = axes else {
                 continue;
@@ -697,20 +727,30 @@ impl Builder<'_> {
                 }
                 let labels = self.tick_labels(i, axes, axis, x)?;
                 let tiers = self.tiers(i, axes, axis, x);
-                let extent = self.extent(axis, x, &labels) + tiers.len() as f64 * self.tier(axis);
+                let reach = self.reach(axis, x, &labels, tiers.len())?;
+                let out = if tiers.is_empty() { OVERHANG } else { 6. } * self.pt();
+                let extent = (reach.end - out).max(0.);
+                let title = if !axis.title.is_empty() && !axis.look.title.overlay {
+                    let font = self.font(&axis.look.title.text, self.em);
+                    self.title_height(&axis.title, &font)?
+                } else {
+                    0.
+                };
+                if reach.level {
+                    for (place, half) in reach.halves {
+                        ends.push((x, axes.fraction(x, place), half));
+                    }
+                }
                 if let Some(field) = &mut self.fields[i] {
+                    field.inner[usize::from(!x)] = reach.inner;
+                    field.titles[usize::from(!x)] = title;
                     if x != axes.horizontal {
                         field.tiers = tiers;
                     }
                     field.labels[usize::from(!x)] = labels;
-                    field.extents[usize::from(!x)] = extent;
+                    field.extents[usize::from(!x)] = reach.end;
                 }
                 let place = side(axes, axis, x, i != 0);
-                let title = if !axis.title.is_empty() && !axis.look.title.overlay {
-                    1.25 * self.font(&axis.look.title.text, self.em).em
-                } else {
-                    0.
-                };
                 // Labels inside the plot take no space, but Excel's steps count them.
                 let taken = place
                     .labels
@@ -724,6 +764,19 @@ impl Builder<'_> {
                         (false, false) => area.left += size + title,
                         (false, true) => area.right -= size + title,
                     }
+                }
+            }
+        }
+        let sticks = ENDS * self.pt();
+        for area in [&mut self.plot, &mut room] {
+            let (wide, high) = (area.right - area.left, area.bottom - area.top);
+            for &(x, at, half) in &ends {
+                if x {
+                    area.left = area.left.max(outer.left + half - at * wide);
+                    area.right = area.right.min(outer.right - half + (1. - at) * wide);
+                } else {
+                    area.top = area.top.max(outer.top - sticks + half - (1. - at) * high);
+                    area.bottom = area.bottom.min(outer.bottom + sticks - half + at * high);
                 }
             }
         }
@@ -797,28 +850,76 @@ impl Builder<'_> {
             .collect()
     }
 
-    fn tier(&self, axis: &Axis) -> f64 {
-        1.35 * self.font(&axis.look.text, self.em * 0.8).em / 0.8
+    /// The height of one level of categories below or beside the axis.
+    fn tier(&self, axis: &Axis, x: bool) -> f64 {
+        let font = self.font(&axis.look.text, self.em * 0.8);
+        if x { LEVEL * font.em } else { 2.231 * font.em }
     }
 
     /// How far tick labels reach away from the axis.
-    fn extent(&self, axis: &Axis, x: bool, labels: &[(f64, String)]) -> f64 {
+    fn reach(
+        &mut self,
+        axis: &Axis,
+        x: bool,
+        labels: &[(f64, String)],
+        tiers: usize,
+    ) -> Result<Reach> {
         let font = self.font(&axis.look.text, self.em * 0.8);
-        let em = font.em / 0.8;
-        let lines = labels.iter().flat_map(|(_, text)| text.split('\n'));
-        let longest = lines.map(|line| line.chars().count()).max();
-        let wide = longest.unwrap_or(0) as f64 * 0.55 * font.em + 0.6 * em;
-        let most = labels.iter().map(|(_, text)| text.split('\n').count());
-        let more = most.max().unwrap_or(1).saturating_sub(1) as f64 * 1.25 * font.em;
-        let turned = font.angle.is_some_and(|angle| angle.abs() > 20.);
-        if x && !turned {
-            1.35 * em + more
-        } else if x {
-            wide.clamp(1.35 * em, (self.plot.bottom - self.plot.top) * 0.35)
-        } else {
-            let most = (self.plot.right - self.plot.left) * 0.3;
-            wide.max(3.4 * em).min(most.max(3.4 * em))
+        let level = !font.angle.is_some_and(|angle| angle.abs() > 20.);
+        let (Some(first), Some(last)) = (labels.first(), labels.last()) else {
+            return Ok(Reach {
+                inner: 0.,
+                end: 0.,
+                level,
+                halves: [(0., 0.); 2],
+            });
+        };
+        // The longest texts by characters hold the widest one. Shaping all of them would be slow.
+        let mut order: Vec<_> = (0..labels.len()).collect();
+        order.sort_by_key(|&index| std::cmp::Reverse(labels[index].1.chars().count()));
+        order.truncate(16);
+        order.extend(labels.iter().position(|(_, text)| !text.is_ascii()));
+        let (mut wide, mut line) = (0_f64, 0_f64);
+        for index in order {
+            for text in labels[index].1.split('\n') {
+                let (width, height) = self.measure(text, &font)?;
+                wide = wide.max(width * font.em);
+                line = line.max(height * font.em);
+            }
         }
+        let rows = labels.iter().map(|(_, text)| text.split('\n').count());
+        let rows = rows.max().unwrap_or(1) as f64;
+        let size = if x && level {
+            rows * line
+        } else if x {
+            wide.min((self.plot.bottom - self.plot.top) * 0.35)
+        } else {
+            wide.min((self.plot.right - self.plot.left) * 0.35)
+        };
+        let gap = if x { BELOW } else { BESIDE } * font.em;
+        let tier = self.tier(axis, x);
+        let inner = if x && tiers > 0 { tier } else { gap + size };
+        // A label is never larger than its part of the axis.
+        let along = if x {
+            self.plot.right - self.plot.left
+        } else {
+            self.plot.bottom - self.plot.top
+        };
+        let most = along / labels.len() as f64;
+        let mut half = |(place, text): &(f64, String)| -> Result<(f64, f64)> {
+            let size = if x {
+                self.measure(text, &font)?.0 * font.em
+            } else {
+                line
+            };
+            Ok((*place, 0.5 * size.min(most)))
+        };
+        Ok(Reach {
+            inner,
+            end: inner + tiers as f64 * tier,
+            level,
+            halves: [half(first)?, half(last)?],
+        })
     }
 
     /// The labels of all levels, as Excel names a point in a legend.
@@ -1028,7 +1129,11 @@ impl Builder<'_> {
         let field = self.fields[slot].as_mut().ok_or_else(invalid)?;
         let index = usize::from(!x);
         let labels = std::mem::take(&mut field.labels[index]);
-        let extent = field.extents[index];
+        let (extent, inner, title) = (
+            field.extents[index],
+            field.inner[index],
+            field.titles[index],
+        );
         let tiers = if x == axes.horizontal {
             Vec::new()
         } else {
@@ -1079,19 +1184,21 @@ impl Builder<'_> {
         let base = place.labels.map_or(line, edge);
         if !axis.title.is_empty() {
             let mut font = self.font(&axis.look.title.text, self.em);
+            let out = if tiers.is_empty() { OVERHANG } else { 6. } * self.pt();
             let reach = if place.labels.is_some_and(at_edge) {
-                extent
+                (extent - out).max(0.)
             } else {
                 0.
             };
-            let center = at(from.midpoint(to), base + sign * (reach + 0.55 * font.em));
+            let high = if title > 0. { title } else { 1.5 * font.em };
+            let center = at(from.midpoint(to), base + sign * (reach + 0.5 * high));
             let turn = font.angle.take().unwrap_or(if x { 0. } else { -90. });
             let slot = if turn.abs() < 45. && !x {
-                (extent.max(font.em * 4.), font.em * 1.1)
+                (extent.max(font.em * 4.), 1.3 * high)
             } else if x {
-                (to - from, font.em * 1.1)
+                (to - from, 1.3 * high)
             } else {
-                (font.em * 1.1, to - from)
+                (1.3 * high, to - from)
             };
             let kind = LabelKind::AxisTitle { secondary, x };
             self.boxed(
@@ -1109,8 +1216,10 @@ impl Builder<'_> {
         }
         let mut font = self.font(&axis.look.text, self.em * 0.8);
         let em = font.em / 0.8;
-        let tier = self.tier(axis);
-        let extent = extent - tiers.len() as f64 * tier;
+        let tier = self.tier(axis, x);
+        let gap = if x { BELOW } else { BESIDE } * font.em;
+        let layered = !tiers.is_empty();
+        let extent = inner;
         let mut dividers = Vec::new();
         if !tiers.is_empty() && matches!(axis.look.major_tick, TickMark::Outside | TickMark::Cross)
         {
@@ -1133,7 +1242,8 @@ impl Builder<'_> {
             for (places, text) in level {
                 let ends = [places.start, places.end].map(|place| along(edge(place)));
                 let wide = (ends[1] - ends[0]).abs() * 0.96;
-                let center = at(ends[0].midpoint(ends[1]), base + sign * (near + 0.5 * tier));
+                let middle = if x { 0.66 } else { 0.5 } * tier;
+                let center = at(ends[0].midpoint(ends[1]), base + sign * (near + middle));
                 let (slot, turn) = if x {
                     ((wide, em), 0.)
                 } else {
@@ -1159,12 +1269,21 @@ impl Builder<'_> {
         };
         let spacing = (to - from) / labels.len().div_ceil(skip) as f64;
         for (value, label) in labels.into_iter().step_by(skip) {
+            let size = extent - gap;
             let slot = match (x, turned) {
-                (true, false) => (spacing * 0.96, em * label.split('\n').count() as f64),
-                (true, true) => (extent.max(spacing * 0.96), extent - 0.3 * em),
-                (false, _) => (extent - 0.4 * em, spacing * 0.96),
+                (true, false) => (spacing * 0.96, 1.5 * size),
+                (true, true) => (size.max(spacing * 0.96), size),
+                (false, _) => (size, spacing * 0.96),
             };
-            let center = at(along(value), base + sign * extent * 0.5);
+            // Labels beside an axis end at the same distance from it.
+            let out = if x && layered {
+                0.585 * tier
+            } else if x {
+                gap + 0.5 * size
+            } else {
+                gap + 0.5 * (self.measure(&label, &font)?.0 * font.em).min(size)
+            };
+            let center = at(along(value), base + sign * out);
             self.label(
                 LabelKind::Tick { secondary, x },
                 label,

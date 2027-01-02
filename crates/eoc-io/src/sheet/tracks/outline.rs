@@ -103,6 +103,8 @@ impl Outline {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 pub(super) struct Track {
     pub size: Option<u64>,
+    /// The size follows the content.
+    pub fitted: bool,
     pub hidden: bool,
     pub level: u32,
     pub collapsed: bool,
@@ -130,6 +132,10 @@ impl Bands {
             levels.entry(range.start).or_default();
             levels.entry(range.end).or_default();
         }
+        for range in tracks.fitted() {
+            levels.entry(range.start).or_default();
+            levels.entry(range.end).or_default();
+        }
         for range in tracks.hidden().chain(tracks.filtered()) {
             levels.entry(range.start).or_default().1 += 1;
             levels.entry(range.end).or_default().1 -= 1;
@@ -152,6 +158,7 @@ impl Bands {
             }
         }
         let mut explicit = tracks.sizes().peekable();
+        let mut fitted = tracks.fitted().peekable();
         let mut spans = BTreeMap::new();
         let (mut level, mut hidden, mut depth) = (0i32, 0i32, 0);
         for (at, (d, h)) in levels {
@@ -167,10 +174,14 @@ impl Bands {
             let size = explicit
                 .peek()
                 .and_then(|(s, v)| s.contains(&at).then_some(*v));
+            while fitted.peek().is_some_and(|s| s.end <= at) {
+                fitted.next();
+            }
             spans.insert(
                 at,
                 Track {
                     size,
+                    fitted: fitted.peek().is_some_and(|s| s.contains(&at)),
                     hidden: hidden > 0,
                     level: level as u32,
                     collapsed: markers.contains(&at),

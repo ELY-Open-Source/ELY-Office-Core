@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use eoc_model::{Model, PivotCache, PivotItem};
+use eoc_model::{CellRange, Model, PivotCache, PivotItem};
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
@@ -61,10 +61,48 @@ pub(super) fn items(
     Ok(result)
 }
 
+/// The cells a cache was made from, and the table or name that stands for them.
+pub(super) fn place(
+    reader: &Reader<'_, '_>,
+    model: &Model,
+    def: Node<'_, '_>,
+) -> Result<(CellRange, Option<String>)> {
+    let input = child(def, "cacheSource")?.ok_or(Error::InvalidXml)?;
+    if attr(input, "type")? != "worksheet" {
+        return Err(Error::Unsupported);
+    }
+    known(input, &["type"], &["worksheetSource"])?;
+    let sheet = child(input, "worksheetSource")?.ok_or(Error::InvalidXml)?;
+    let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
+    if let Some(name) = sheet.attribute("name") {
+        known(sheet, &["name"], &[])?;
+        let name = decode_name(name)?;
+        let mut source =
+            eoc_table::pivot::named_source(model, &name).ok_or(if reader.complete {
+                Error::Unsupported
+            } else {
+                Error::Incomplete
+            })?;
+        // The table may have got further columns since the report was refreshed.
+        let mut width = 0;
+        for field in children(list, "cacheField") {
+            width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
+        }
+        if width > source.column_count {
+            return Err(Error::Unsupported);
+        }
+        source.column_count = width;
+        Ok((source, Some(name)))
+    } else {
+        known(sheet, &["sheet", "ref"], &[])?;
+        let owner = decode_name(attr(sheet, "sheet")?)?;
+        let id = model.sheet_by_name(&owner).ok_or(Error::Incomplete)?;
+        Ok((range(id, sheet)?, None))
+    }
+}
+
 pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef) -> Result<Bound> {
     let (book, system) = (reader.book, reader.system);
-    let complete = reader.complete;
-    let budget = &mut *reader.remaining;
     let ns = book.class.sheet();
     let tree = xml::parse(book.xml(&parts.definition)?)?;
     let def = root(&tree, ns, "pivotCacheDefinition")?;
@@ -100,38 +138,10 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     if let Some(list) = child(def, "extLst")? {
         extension::check(list)?;
     }
-    let input = child(def, "cacheSource")?.ok_or(Error::InvalidXml)?;
-    if attr(input, "type")? != "worksheet" {
-        return Err(Error::Unsupported);
-    }
-    known(input, &["type"], &["worksheetSource"])?;
-    let sheet = child(input, "worksheetSource")?.ok_or(Error::InvalidXml)?;
+    let (source, source_name) = place(reader, model, def)?;
+    let budget = &mut *reader.remaining;
     let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
     known(list, &["count"], &["cacheField"])?;
-    let (source, source_name) = if let Some(name) = sheet.attribute("name") {
-        known(sheet, &["name"], &[])?;
-        let name = decode_name(name)?;
-        let mut source = eoc_table::pivot::named_source(model, &name).ok_or(if complete {
-            Error::Unsupported
-        } else {
-            Error::Incomplete
-        })?;
-        // The table may have got further columns since the report was refreshed.
-        let mut width = 0;
-        for field in children(list, "cacheField") {
-            width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
-        }
-        if width > source.column_count {
-            return Err(Error::Unsupported);
-        }
-        source.column_count = width;
-        (source, Some(name))
-    } else {
-        known(sheet, &["sheet", "ref"], &[])?;
-        let owner = decode_name(attr(sheet, "sheet")?)?;
-        let id = model.sheet_by_name(&owner).ok_or(Error::Incomplete)?;
-        (range(id, sheet)?, None)
-    };
     let width = source.column_count as usize;
     let mut names = Vec::new();
     let mut fields = Vec::new();

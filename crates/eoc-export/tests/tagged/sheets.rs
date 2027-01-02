@@ -108,6 +108,7 @@ fn outputs(state: &Snapshot, sheets: &[ObjectId]) -> Vec<SheetOutput> {
 
 pub fn options(families: &[&str]) -> SheetOptions {
     SheetOptions {
+        screen: 96,
         style: TextStyle {
             families: families.iter().map(|&name| name.to_owned()).collect(),
             ..TextStyle::default()

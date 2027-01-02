@@ -229,6 +229,7 @@ impl Pager<'_> {
                 index,
                 at,
                 display: byte..text.len(),
+                family: None,
             });
             previous = at;
         }
@@ -278,7 +279,7 @@ impl Pager<'_> {
         self.record_image(id, frame, placed)
     }
 
-    fn marked_box(&mut self, x: i64, y: i64, (width, height): (i64, i64)) -> Result<()> {
+    pub(super) fn marked_box(&mut self, x: i64, y: i64, (width, height): (i64, i64)) -> Result<()> {
         let pen = (EMU_PER_PT / 2).min(width).min(height);
         for (x, y, width, height) in [
             (x, y, width, pen),

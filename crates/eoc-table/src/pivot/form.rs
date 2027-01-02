@@ -253,6 +253,27 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Labels that share a column are set in by their level.
+    fn indent(&mut self, row: u32, frame: &Frame, level: usize) {
+        if self.layout.rows[level].form == PivotForm::Compact {
+            let column = frame.label_columns[level];
+            let above = frame.label_columns[..level].iter();
+            let step = above.filter(|other| **other == column).count() as u32;
+            self.out.indents.insert((row, column), step);
+        }
+    }
+
+    /// Labels that an earlier line has shown already.
+    fn repeat(&mut self, row: u32, frame: &Frame, path: &[PivotItem]) -> Result<()> {
+        let fields = self.layout.rows.iter().zip(&frame.label_columns);
+        for (key, (field, &column)) in path.iter().zip(fields) {
+            if field.repeat && field.form != PivotForm::Compact {
+                self.item(row, column, key)?;
+            }
+        }
+        Ok(())
+    }
+
     fn rows(&mut self, frame: &Frame, items: &[AxisItem], stop: &AtomicBool) -> Result<()> {
         for (i, item) in items.iter().enumerate() {
             if i.is_multiple_of(1024) {
@@ -264,6 +285,7 @@ impl Writer<'_> {
                     let text = self.grand_total().map(str::to_owned);
                     self.text(row, 0, text.as_deref())?;
                     self.format(row, 0, &self.layout.rows[0]);
+                    self.indent(row, frame, 0);
                 }
                 ItemKind::Subtotal => {
                     let level = item.path.len() - 1;
@@ -271,10 +293,14 @@ impl Writer<'_> {
                     let text = self.subtotal(&item.path[level], field);
                     self.text(row, frame.label_columns[level], Some(&text))?;
                     self.format(row, frame.label_columns[level], field);
+                    self.repeat(row, frame, &item.path[..level])?;
+                    self.indent(row, frame, level);
                 }
                 ItemKind::Detail | ItemKind::Heading => {
                     let labels = item.path.iter().zip(&frame.label_columns);
                     let labels = labels.zip(&self.layout.rows);
+                    self.indent(row, frame, item.path.len().saturating_sub(1));
+                    self.repeat(row, frame, &item.path[..repeated(items, i)])?;
                     for ((key, &column), field) in labels.skip(repeated(items, i)) {
                         self.item(row, column, key)?;
                         self.format(row, column, field);

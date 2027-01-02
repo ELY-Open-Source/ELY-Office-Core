@@ -535,3 +535,50 @@ fn malformed_hyphen_points_fail_before_any_page_is_exposed() -> Result<()> {
     }
     Ok(())
 }
+
+/// The contract of the Office comparison numbers its clauses in Chinese and Latin signs.
+#[test]
+fn a_list_number_takes_the_font_of_each_script_from_the_paragraph_mark() -> Result<()> {
+    let mut model = word(&[])?;
+    let id = paragraph(&mut model, "A", section(3, 3000))?;
+    let mut number = numbering();
+    let level = &mut std::sync::Arc::make_mut(&mut number.levels)[0];
+    level.pattern = "\u{6c49}%1".into();
+    level.format = Format::default();
+    properties(
+        &mut model,
+        id,
+        ParagraphFlow {
+            numbering: Some(number),
+            ..ParagraphFlow::default()
+        },
+    )?;
+    model.record_mark_fonts(
+        id,
+        eoc_model::WordFonts {
+            ascii: Some("Latin".into()),
+            ansi: Some("Latin".into()),
+            asian: Some("Chinese".into()),
+            ..eoc_model::WordFonts::default()
+        },
+    )?;
+    let mut fonts = Fonts::default();
+    for (name, data) in [("Latin", LATN), ("Chinese", HANS)] {
+        fonts.add_embedded_as(name, data.into()).unwrap();
+    }
+    let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &options())?;
+    let line = &output[0].lines[0];
+    let families = line.line.clusters.iter().filter_map(|cluster| {
+        let text = line.text.get(cluster.bytes.clone())?;
+        let names = &fonts.info(cluster.font).ok()?.names;
+        Some((text.to_owned(), names.last()?.clone()))
+    });
+    let families: Vec<_> = families.take(2).collect();
+    let expected = [("\u{6c49}", "Chinese"), ("9", "Latin")];
+    assert_eq!(
+        families,
+        expected.map(|(text, name)| (text.into(), name.into()))
+    );
+    assert!(line.issues.is_empty(), "{:?}", line.issues);
+    Ok(())
+}

@@ -113,7 +113,8 @@ impl Evaluator<'_> {
             }
             _ => {}
         }
-        let result = expression::evaluate(self.snapshot, at, body, self.context, Some(proposed))?;
+        let result =
+            expression::evaluate(self.snapshot, at, body, self.context, Some(proposed), false)?;
         if result.rows > 1 && result.columns > 1 {
             return Err(RuleError::InvalidRule);
         }

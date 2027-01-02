@@ -6,6 +6,36 @@ use super::{OutputPage, Pager, PaginationError, Result, columns::Begins, emu, ru
 use crate::pages::{Sections, Value, page_details, value};
 use crate::{PageContext, PageText, page_layout};
 
+impl OutputPage {
+    pub(super) fn blank(
+        physical: u32,
+        section: Option<ObjectId>,
+        [width, height]: [i64; 2],
+    ) -> Self {
+        Self {
+            physical,
+            section,
+            in_section: physical,
+            displayed: physical.to_string(),
+            parity_blank: false,
+            overflow: Shared::default(),
+            width,
+            height,
+            lines: Shared::default(),
+            flow: Shared::default(),
+            fragments: Shared::default(),
+            review_area: None,
+            balloons: Shared::default(),
+            rects: Shared::default(),
+            images: Shared::default(),
+            equations: Shared::default(),
+            unfinished: Shared::default(),
+            unread: Shared::default(),
+            marker_printer_fallbacks: Shared::default(),
+        }
+    }
+}
+
 impl Pager<'_> {
     pub(super) fn new_page(&mut self) -> Result<()> {
         eoc_model::tasks::checkpoint()?;
@@ -25,32 +55,15 @@ impl Pager<'_> {
             u32::try_from(self.pages.len() + 1).map_err(|_| PaginationError::ResourceLimit)?;
         let page = self.section.page;
         self.layout = page_layout(&self.section, physical)?;
-        self.pages.push(OutputPage {
+        let size = [emu(page.width), emu(page.height)];
+        let mut sheet = OutputPage::blank(physical, self.owner, size);
+        sheet.review_area = super::review::area(
+            &self.section,
             physical,
-            section: self.owner,
-            in_section: physical,
-            displayed: physical.to_string(),
-            parity_blank: false,
-            overflow: Shared::default(),
-            width: emu(page.width),
-            height: emu(page.height),
-            lines: Shared::default(),
-            flow: Shared::default(),
-            fragments: Shared::default(),
-            review_area: super::review::area(
-                &self.section,
-                physical,
-                self.comments,
-                self.options.review_view(),
-            ),
-            balloons: Shared::default(),
-            rects: Shared::default(),
-            images: Shared::default(),
-            equations: Shared::default(),
-            unfinished: Shared::default(),
-            unread: Shared::default(),
-            marker_printer_fallbacks: Shared::default(),
-        });
+            self.comments,
+            self.options.review_view(),
+        );
+        self.pages.push(sheet);
         Ok(())
     }
 

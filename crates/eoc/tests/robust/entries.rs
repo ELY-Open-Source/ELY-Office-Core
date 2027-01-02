@@ -196,6 +196,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-model/src/slide/media.rs::local",
         Exempt("calls from_link and then checks the kind"),
     ),
+    (
+        "eoc-model/src/table/annotations/drawn.rs::named",
+        Exempt("compares the whole name with a fixed list"),
+    ),
     ("eoc-model/src/table/pivot/cache.rs::from_fn", Exempt(TYPED)),
     ("eoc-model/src/table/pivot/cache.rs::new", Exempt(TYPED)),
     (

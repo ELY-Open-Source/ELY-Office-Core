@@ -2,6 +2,7 @@
 mod controls;
 mod destinations;
 pub(crate) mod encoding;
+mod lost;
 mod output;
 pub(crate) mod scan;
 pub(crate) mod tables;
@@ -48,7 +49,9 @@ pub(super) fn read(
                     .output
                     .note("deff", span, ConversionEffect::Discard)?;
             }
-            return reader.output.finish();
+            let (mut model, losses, count) = reader.output.finish()?;
+            lost::tell(&mut model, bytes, &losses)?;
+            return Ok((model, losses, count));
         }
         reader.process(span, token)?;
     }

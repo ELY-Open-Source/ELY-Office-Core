@@ -8,7 +8,9 @@ mod itemize;
 mod layout;
 mod memory;
 mod printer;
+mod rows;
 pub use printer::{PrinterFace, PrinterMetrics};
+pub use rows::PixelMetrics;
 pub mod search;
 mod shape;
 
@@ -16,7 +18,7 @@ pub use breaks::hard as is_hard_break;
 pub use face::{Axis, AxisRange, FaceInfo, FontStyle};
 pub use fonts::{
     ChartWord, DeclaredFont, Discovery, FontEnvironment, FontId, FontKind, Fonts, OfficeApp,
-    OfficeFonts,
+    OfficeFonts, UnlistedFonts,
 };
 pub use layout::{
     Baseline, Caps, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Glyphs, InlineBox,

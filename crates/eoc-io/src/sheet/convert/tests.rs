@@ -27,7 +27,7 @@ fn blank_ods_reopens_as_one_empty_worksheet() -> Result<()> {
     let snapshot = source.snapshot()?;
     let model = snapshot.model();
     for class in CLASSES {
-        let parts = build(model, class, &[tab("Sheet1", Visibility::Visible)])?;
+        let parts = build(model, class, &[tab("Sheet1", Visibility::Visible)], false)?;
         let (package, document) = Package::open(&parts.encode()?)?;
         assert_eq!(package.input(), Input::Document(FileFormat::Xlsx(class)));
         assert_eq!(package.parts().len(), 5);
@@ -61,7 +61,7 @@ fn sparse_tables_follow_model_order_with_decoded_names_and_visibility() -> Resul
         tab("Sheet3", Visibility::VeryHidden),
     ];
     for class in CLASSES {
-        let bytes = build(&model, class, &tabs)?.encode()?;
+        let bytes = build(&model, class, &tabs, false)?.encode()?;
         let (package, document) = Package::open(&bytes)?;
         assert_eq!(package.input(), Input::Document(FileFormat::Xlsx(class)));
         let opened = document.snapshot()?;
@@ -126,7 +126,7 @@ fn covered_cells_stay_reserved_when_the_anchor_is_edited_and_saved() -> Result<(
     let mut model = Model::default();
     model.insert(Object::Table(table))?;
     for class in CLASSES {
-        let bytes = build(&model, class, &[tab("Sheet1", Visibility::Visible)])?.encode()?;
+        let bytes = build(&model, class, &[tab("Sheet1", Visibility::Visible)], false)?.encode()?;
         let (package, document) = Package::open(&bytes)?;
         let opened = document.snapshot()?;
         let id = opened.model().order()[0];
@@ -202,7 +202,7 @@ fn smaller_grid_keeps_an_empty_merged_anchor() -> Result<()> {
     let mut model = Model::default();
     model.insert(Object::Table(table))?;
     let tabs = [tab("Sheet1", Visibility::Visible)];
-    let parts = build(&model, Conformance::Strict, &tabs)?;
+    let parts = build(&model, Conformance::Strict, &tabs, false)?;
     let (package, document) = Package::open(&parts.encode()?)?;
     let snapshot = document.snapshot()?;
     let Object::Table(sheet) = snapshot.model().object(snapshot.model().order()[0])? else {
@@ -221,12 +221,12 @@ fn invalid_workbooks_and_unrepresentable_content_are_rejected() -> Result<()> {
     let visible = |name: &str| tab(name, Visibility::Visible);
     let mut model = Model::default();
     assert_eq!(
-        build(&model, class, &[]).err(),
+        build(&model, class, &[], false).err(),
         Some(Error::Unrepresentable)
     );
     let id = model.insert(Object::Table(Table::new(ROWS, COLUMNS)?))?;
     assert_eq!(
-        build(&model, class, &[]).err(),
+        build(&model, class, &[], false).err(),
         Some(Error::Unrepresentable)
     );
     for name in ["", " ", "1:2", "'1", "1'", "1/2", "[1]", "1\0", "History"] {
@@ -259,7 +259,7 @@ fn invalid_workbooks_and_unrepresentable_content_are_rejected() -> Result<()> {
     ] {
         model.replace(id, object)?;
         assert_eq!(
-            build(&model, class, &tabs).err(),
+            build(&model, class, &tabs, false).err(),
             Some(Error::Unrepresentable)
         );
     }
@@ -267,7 +267,7 @@ fn invalid_workbooks_and_unrepresentable_content_are_rejected() -> Result<()> {
     let style = model.insert_style(Style::default())?;
     model.set_style(id, Some(style))?;
     assert_eq!(
-        build(&model, class, &tabs).err(),
+        build(&model, class, &tabs, false).err(),
         Some(Error::Unrepresentable)
     );
     Ok(())
@@ -392,7 +392,7 @@ fn fresh_opc_shares_a_differential_across_sheets_and_keeps_both_filter_owners() 
         tab("Sheet2", Visibility::Visible),
     ];
     for class in CLASSES {
-        let parts = build(&model, class, &tabs)?;
+        let parts = build(&model, class, &tabs, false)?;
         let book = opc::Opc::open(&parts)?;
         let styles = book.styles()?.unwrap();
         assert_eq!(
@@ -472,7 +472,7 @@ fn source_only_rules_and_detached_filters_never_become_plain_hidden_rows() -> Re
         model.replace(id, Object::Table(sheet))?;
         for class in CLASSES {
             assert_eq!(
-                build(&model, class, &tabs).err(),
+                build(&model, class, &tabs, false).err(),
                 Some(Error::Unrepresentable)
             );
         }

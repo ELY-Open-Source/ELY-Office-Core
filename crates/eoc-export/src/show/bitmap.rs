@@ -54,7 +54,7 @@ fn background(
     let columns = part.width as usize;
     ink.try_reserve_exact(columns).map_err(|_| Error::Limit)?;
     match (fill, &gradient) {
-        (_, Some(_)) => ink.resize(columns, [0; 4]),
+        (_, Some(_)) | (Fill::Pattern { .. }, _) => ink.resize(columns, [0; 4]),
         (Fill::Solid(value), None) => ink.resize(columns, premultiply(*value)),
         _ => return Err(Error::InvalidLayout),
     }
@@ -69,6 +69,13 @@ fn background(
             let y = f64::from(top + row) + 0.5;
             for (x, color) in (left..).zip(&mut ink) {
                 *color = g.sample((f64::from(x) + 0.5) * dx, y * dy)?;
+            }
+            kernels.premultiply(ink.as_flattened_mut());
+        } else if matches!(fill, Fill::Pattern { .. }) {
+            let y = f64::from(top + row);
+            for (x, color) in (left..).zip(&mut ink) {
+                let at = |[u, v]: [f64; 2]| [(f64::from(x) + u) * dx, (y + v) * dy];
+                *color = eoc_render::pattern_color(fill, at).ok_or(Error::InvalidLayout)?;
             }
             kernels.premultiply(ink.as_flattened_mut());
         }

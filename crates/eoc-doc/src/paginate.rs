@@ -2,8 +2,10 @@ mod affected;
 mod anchors;
 mod body;
 mod columns;
+mod decoration;
 mod finish;
 mod flow;
+mod frames;
 mod hyphens;
 mod incremental;
 pub use incremental::{Pagination, PaginationProgress};
@@ -95,9 +97,62 @@ pub struct PrintedLine {
     pub hyphens_missing: bool,
     /// Original body range corresponding byte-for-byte to line.bytes, when available.
     pub source: Option<Range<usize>>,
+    /// Where the line starts on its baseline, also when it is turned.
     pub x: i64,
     pub baseline: i64,
+    pub turn: Turn,
     pub color: [u8; 3],
+}
+
+/// The way a line runs on the page.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Turn {
+    #[default]
+    None,
+    /// Down the page, with the top of the letters to the right.
+    Clockwise,
+    /// Up the page, with the top of the letters to the left.
+    Counterclockwise,
+}
+
+impl PrintedLine {
+    /// The box of the line on the page.
+    pub fn bounds(&self) -> WrapRect {
+        let (x, y) = (self.x, self.baseline);
+        let (above, below) = (self.line.ascent, self.line.thickness - self.line.ascent);
+        let length = self.line.advance;
+        let (left, top, right, bottom) = match self.turn {
+            Turn::None => (x, y - above, x + length, y + below),
+            Turn::Clockwise => (x - below, y, x + above, y + length),
+            Turn::Counterclockwise => (x - above, y - length, x + below, y),
+        };
+        WrapRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// Where a point of the page lies when the line is turned back level about its start.
+    pub fn level(&self, x: i64, y: i64) -> (i64, i64) {
+        let (right, down) = (x - self.x, y - self.baseline);
+        match self.turn {
+            Turn::None => (x, y),
+            Turn::Clockwise => (self.x + down, self.baseline - right),
+            Turn::Counterclockwise => (self.x - down, self.baseline + right),
+        }
+    }
+
+    /// The point of the page that `level` takes to this one.
+    pub fn on_page(&self, x: i64, y: i64) -> (i64, i64) {
+        let (along, down) = (x - self.x, y - self.baseline);
+        match self.turn {
+            Turn::None => (x, y),
+            Turn::Clockwise => (self.x - down, self.baseline + along),
+            Turn::Counterclockwise => (self.x + down, self.baseline - along),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,10 +220,14 @@ pub struct Unfinished {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverflowCause {
+    /// The whole table, or what is left of it. A marked box stands in its place.
+    UndrawnTable,
     FixedRow,
     UnsplitRow,
     TextBox,
     ExactLine,
+    /// Beyond the left or right edge of the page.
+    BesidePage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -351,6 +410,7 @@ struct Pager<'a> {
     /// Notes of the table lines drawn since the last reservation.
     cell_notes: Vec<notes::CellNote>,
     previous: Option<spacing::Previous>,
+    open_box: Option<decoration::OpenBox>,
     unread: unread::Index,
     /// Absent when a layout starts from nothing and is not kept.
     shapes: Option<shapes::Shapes>,
@@ -470,6 +530,7 @@ impl<'a> Pager<'a> {
             notes: notes::Notes::default(),
             cell_notes: Vec::new(),
             previous: None,
+            open_box: None,
             unread: unread::index(model),
             shapes: None,
             budget: LAYOUT_BYTES,

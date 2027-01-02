@@ -17,7 +17,9 @@ use eoc::table::grid::GridView;
 use eoc::table::{edit, print::set_settings, remap::move_range, workbook};
 use eoc::text::{Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
-use eoc_io::{Conformance, DocumentApp, FileFormat, OdfVersion, Result};
+use eoc_io::{
+    Conformance, ConversionSubject, DocumentApp, FileFormat, OdfVersion, Package, Result,
+};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const PIXEL: u64 = 9525;
@@ -458,12 +460,13 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
         } else {
             state.clone()
         };
-        // Its page starts at the second row, the first one in use.
-        let [left, top] = if native { [0, 0] } else { [67, 72 - 20] };
+        // Without a print area the page starts at the first cell.
+        let [left, top] = if native { [0, 0] } else { [67, 72] };
         let output =
             [SheetOutput::new(&printed, id, Locale::EnUs, &CONTEXT, 8, &mut || false).unwrap()];
         let mut options = SheetOptions {
             style: style(),
+            allow_omissions: false,
             ..Default::default()
         };
         let all = PageSelection::default();
@@ -507,6 +510,111 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
                 "{format:?} {x},{y}"
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_drawing_moves_between_strict_and_transitional() -> Result<()> {
+    use Conformance::{Strict, Transitional};
+    let drawings = |bytes: &[u8]| -> Result<Vec<_>> {
+        let mut session = Session::default();
+        let file = session.open_bytes(bytes)?;
+        let state = session.document(file)?.snapshot()?;
+        let drawings = table(&state).drawings().iter();
+        // The ranges of a chart name the tables of their own document.
+        let shown = drawings.map(|drawing| match &drawing.graphic {
+            SheetGraphic::Shapes { extent, items } => (
+                drawing.name.clone(),
+                drawing.anchor,
+                Some((*extent, items.clone())),
+            ),
+            _ => (drawing.name.clone(), drawing.anchor, None),
+        });
+        Ok(shown.collect())
+    };
+    for (from, to) in [(Strict, Transitional), (Transitional, Strict)] {
+        let bytes = xlsx(from);
+        let (package, document) = Package::open(&bytes)?;
+        let plan = package.plan_conversion(&document.snapshot()?, DocumentApp::Table.ooxml(to))?;
+        let lost = plan.differences().iter().filter(|change| {
+            matches!(&change.subject, ConversionSubject::Part(path)
+                if ["drawings/", "charts/", "media/"].iter().any(|folder| path.contains(folder)))
+        });
+        assert_eq!(lost.count(), 0, "{from:?} {:?}", plan.differences());
+        let moved = plan.encode_confirmed()?;
+        let found = drawings(&moved)?;
+        assert!(found.len() > 3);
+        assert_eq!(found, drawings(&bytes)?, "{from:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn sparklines_keep_their_look_between_strict_and_transitional() -> Result<()> {
+    use Conformance::{Strict, Transitional};
+    const GROUP: &str = r#"<x14:sparklineGroup type="column" displayEmptyCellsAs="gap" high="1"><x14:colorSeries theme="4" tint="-0.25"/><x14:sparklines><x14:sparkline><xm:f>Data!$B$1:$B$3</xm:f><xm:sqref>E1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>"#;
+    let path = "xl/worksheets/sheet1.xml";
+    let lines = |bytes: &[u8]| -> Result<Vec<_>> {
+        let mut session = Session::default();
+        let file = session.open_bytes(bytes)?;
+        let state = session.document(file)?.snapshot()?;
+        let order = state.model().order().to_vec();
+        let lines = table(&state).annotations().sparklines.iter();
+        let places = lines.map(|line| {
+            let sheet = order.iter().position(|&id| id == line.source.table);
+            (
+                line.anchor.row,
+                line.anchor.column,
+                sheet,
+                line.source.row_count,
+            )
+        });
+        Ok(places.collect())
+    };
+    for (from, to) in [(Strict, Transitional), (Transitional, Strict)] {
+        let bytes = xlsx(from);
+        let sheet = part(&bytes, path).replace(
+            "</worksheet>",
+            &format!(
+                r#"<extLst><ext uri="{{05C60535-1F16-4fd2-B633-F4F36F0B64E0}}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">{GROUP}</x14:sparklineGroups></ext></extLst></worksheet>"#
+            ),
+        );
+        let bytes = with_parts(&bytes, &[(path, sheet.as_bytes())]);
+        assert_eq!(lines(&bytes)?, [(0, 4, Some(1), 3)]);
+        let (package, document) = Package::open(&bytes)?;
+        let plan = package.plan_conversion(&document.snapshot()?, DocumentApp::Table.ooxml(to))?;
+        let named = |change: &eoc_io::ConversionDifference| {
+            matches!(&change.subject, ConversionSubject::Markup { name, .. }
+                if name.contains("parkline") || name == "ext" || name == "extLst")
+        };
+        assert!(
+            !plan.differences().iter().any(named),
+            "{:?}",
+            plan.differences()
+        );
+        let moved = plan.encode_confirmed()?;
+        assert_eq!(lines(&moved)?, lines(&bytes)?, "{from:?}");
+        assert!(part(&moved, path).contains(GROUP), "{}", part(&moved, path));
+
+        // ODF has no place for them, so the plan names the cell and the rest is written.
+        let state = document.snapshot()?;
+        let plan = package.plan_conversion(&state, FileFormat::Ods(OdfVersion::V1_4))?;
+        let cell = ConversionSubject::Sparkline(CellAddress {
+            table: state.model().order()[0],
+            row: 0,
+            column: 4,
+        });
+        assert!(
+            plan.differences()
+                .iter()
+                .any(|change| change.subject == cell)
+        );
+        assert_eq!(
+            plan.encode().err(),
+            Some(eoc_io::Error::ConfirmationRequired)
+        );
+        assert_eq!(lines(&plan.encode_confirmed()?)?, []);
     }
     Ok(())
 }

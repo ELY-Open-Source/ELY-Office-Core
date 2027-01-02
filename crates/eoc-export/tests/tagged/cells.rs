@@ -3,12 +3,13 @@ use super::reader::File;
 use super::{
     cell, change, fonts, heading, matches_preview, numbering, options, paragraph, picture, section,
 };
+use eoc_doc::OverflowCause;
 use eoc_export::text::TextOptions;
-use eoc_export::{DocumentOutput, PageParity, PageSelection};
+use eoc_export::{DocumentOutput, OutputError, PageParity, PageSelection};
 use eoc_io::{DocumentContent, DocumentPart, SplitCell};
 use eoc_model::{
-    CellAddress, Document, Drawing, EMU_PER_PT, Model, Object, ObjectId, ParagraphFormat, Snapshot,
-    Table, TableLayout,
+    CellAddress, Document, Drawing, EMU_PER_PT, FloatingTable, Model, Object, ObjectId,
+    ParagraphFormat, Snapshot, Table, TableLayout,
 };
 use std::num::NonZeroU32;
 
@@ -210,4 +211,45 @@ fn pictures_in_a_cell_belong_to_their_paragraph_or_stand_beside_it() {
     let text = job.text(&TextOptions::default(), &mut || false).unwrap();
     assert_eq!(text.bytes, b"AB\r\n");
     assert_eq!(text.report.pictures, 2);
+}
+
+#[test]
+fn a_table_that_cannot_be_drawn_stops_the_output_until_it_may_be_left_out() {
+    let mut model = Model::default();
+    paragraph(&mut model, "Top");
+    let table = model
+        .insert(Object::Table(filled(1, &["Head", "One"])))
+        .unwrap();
+    model.adopt_cells(table).unwrap();
+    let mut inner = filled(1, &["Deep"]);
+    let layout = TableLayout {
+        floating: Some(FloatingTable::default()),
+        ..TableLayout::default()
+    };
+    inner.set_document_layout(layout).unwrap();
+    model
+        .insert_in_cell(at(table, 1, 0), 0, Object::Table(inner))
+        .unwrap();
+    paragraph(&mut model, "End");
+    let snapshot = finish(model);
+    let mut fonts = fonts();
+    let output = DocumentOutput::new(&snapshot, &mut fonts, &options()).unwrap();
+    let Err(OutputError::BodyOverflow { first, .. }) = output.select(&PageSelection::default())
+    else {
+        panic!("printed without the table");
+    };
+    let expected = (table, OverflowCause::UndrawnTable);
+    assert_eq!((first.object, first.cause), expected);
+    let allowed = PageSelection {
+        allow_clipping: true,
+        ..PageSelection::default()
+    };
+    let job = output.select(&allowed).unwrap();
+    let clipped: Vec<_> = job
+        .clipped()
+        .map(|(page, item)| (page, item.object))
+        .collect();
+    assert_eq!(clipped, [(1, table)]);
+    let bytes = job.pdf(&mut || false).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
 }

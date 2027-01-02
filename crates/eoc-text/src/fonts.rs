@@ -85,9 +85,20 @@ pub struct Fonts {
     aliases: Arc<HashMap<String, String>>,
     office: Option<Arc<OfficeFonts>>,
     substitutes: Arc<HashMap<String, String>>,
+    unlisted: UnlistedFonts,
     chart_words: [Arc<str>; 5],
     pub(crate) cache: Arc<Store>,
     pub(crate) home: OnceLock<Scope>,
+}
+
+/// Fonts whose files lie in the fonts folder although the system does not list them.
+#[derive(Clone, Debug, Default)]
+pub struct UnlistedFonts(Arc<BTreeMap<String, PathBuf>>);
+
+impl UnlistedFonts {
+    pub fn file(&self, family: &str) -> Option<&Path> {
+        self.0.get(&name_key(family)).map(PathBuf::as_path)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -241,6 +252,7 @@ impl Fonts {
             aliases: self.aliases.clone(),
             office: self.office.clone(),
             substitutes: self.substitutes.clone(),
+            unlisted: self.unlisted.clone(),
             chart_words: self.chart_words.clone(),
             cache: Arc::default(),
             home: OnceLock::new(),
@@ -474,6 +486,11 @@ impl Fonts {
         self.faces_changed();
     }
 
+    /// Office does not use these fonts, and neither does a layout.
+    pub fn unlisted(&self) -> &UnlistedFonts {
+        &self.unlisted
+    }
+
     /// The names that the system replaces by others, in place of those known so far.
     /// `discover_system` sets them on Windows.
     pub fn set_substitutes(&mut self, names: impl IntoIterator<Item = (String, String)>) {
@@ -484,9 +501,19 @@ impl Fonts {
         self.faces_changed();
     }
 
+    /// The rule for a text. A workbook has another one for its drawings than for its cells.
+    fn office(&self, drawing: bool) -> Option<&OfficeFonts> {
+        let office = self.office.as_deref()?;
+        Some(if drawing {
+            office.for_drawings()
+        } else {
+            office
+        })
+    }
+
     /// What stands in for a family, and whether it does so although the family is installed.
-    fn stand_in(&self, key: &str) -> Option<(String, bool)> {
-        let office = self.office.as_ref()?;
+    fn stand_in(&self, key: &str, drawing: bool) -> Option<(String, bool)> {
+        let office = self.office(drawing)?;
         let installed = |key: &str| self.records.values().any(|r| r.names.contains(key));
         let mut named = self.records.values().filter(|r| r.names.contains(key));
         let present = named.any(|r| office.finds(key, r.info.pages));
@@ -502,8 +529,14 @@ impl Fonts {
     }
 
     /// The faces that Office takes when the face of a text lacks characters of a script.
-    pub(crate) fn helpers(&self, font: FontId, script: [u8; 4], style: FontStyle) -> Vec<FontId> {
-        let (Some(office), Some(record)) = (&self.office, self.records.get(&font)) else {
+    pub(crate) fn helpers(
+        &self,
+        font: FontId,
+        script: [u8; 4],
+        style: FontStyle,
+        drawing: bool,
+    ) -> Vec<FontId> {
+        let (Some(office), Some(record)) = (self.office(drawing), self.records.get(&font)) else {
             return Vec::new();
         };
         let families = office.helpers(script, &record.names, record.info.panose);
@@ -536,13 +569,14 @@ impl Fonts {
         families: &[String],
         style: FontStyle,
     ) -> Vec<(FontId, Option<usize>)> {
-        self.ranked(families, style).to_vec()
+        self.ranked(families, style, false).to_vec()
     }
 
     pub(crate) fn rank(
         &self,
         families: &[String],
         style: FontStyle,
+        drawing: bool,
     ) -> Vec<(FontId, Option<usize>)> {
         let keys: Vec<_> = families
             .iter()
@@ -554,7 +588,7 @@ impl Fonts {
                 key
             })
             .collect();
-        let stand_in = keys.first().and_then(|key| self.stand_in(key));
+        let stand_in = keys.first().and_then(|key| self.stand_in(key, drawing));
         let mut matches: Vec<_> = self
             .records
             .iter()

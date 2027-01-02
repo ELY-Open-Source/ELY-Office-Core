@@ -82,7 +82,7 @@ impl Paints {
                 (3, format!("{x} {y} 0 {x} {y} {}", points(radius)))
             }
         };
-        let function = function(out, fill.stops, unsupported)?;
+        let function = function(out, &fill.stops, unsupported)?;
         let alpha = fill.stops.first().ok_or(unsupported)?.rgba[3];
         self.opacity(
             page,

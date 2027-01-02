@@ -1,13 +1,16 @@
 use super::{Id, PdfError, Result, Writer, points};
 use eoc_doc::{OutputPage, PrintedImage};
-use eoc_model::{Crop, DrawingStyle, Model, Object, Picture, Shape};
+use eoc_model::{Crop, DrawingStyle, Model, Object, Picture, PictureData, Shape};
 use eoc_render::{ImageError, ImagePage, Rotation, decode_image_with_fonts};
 use eoc_text::Fonts;
 use std::fmt::Write;
 use std::ops::Range;
 
+mod stored;
 #[cfg(test)]
 mod tests;
+
+pub(super) use stored::Stored;
 
 type Point = [f64; 2];
 
@@ -297,10 +300,58 @@ fn store(
     let mask = if opaque {
         String::new()
     } else {
-        let id = out.stream(&format!("{base} /ColorSpace /DeviceGray"), alpha)?;
+        let id = samples(
+            out,
+            &format!("{base} /ColorSpace /DeviceGray"),
+            alpha,
+            width,
+            1,
+        )?;
         format!(" /SMask {id} 0 R")
     };
-    out.stream(&format!("{base} /ColorSpace /DeviceRGB{mask}"), rgb)
+    samples(
+        out,
+        &format!("{base} /ColorSpace /DeviceRGB{mask}"),
+        rgb,
+        width,
+        3,
+    )
+}
+
+fn samples(
+    out: &mut Writer<'_>,
+    attrs: &str,
+    data: &[u8],
+    width: usize,
+    colors: usize,
+) -> Result<Id> {
+    match stored::packed(out, data, width, colors)? {
+        Some((filter, packed)) => out.stream(&format!("{attrs}{filter}"), &packed),
+        None => out.stream(attrs, data),
+    }
+}
+
+/// A photograph that is shown whole keeps its own data. A cut one would take its hidden part along.
+fn photograph(
+    out: &mut Writer<'_>,
+    data: &PictureData,
+    [x, y]: &[Range<usize>; 2],
+) -> Result<Option<(Id, Option<&'static str>)>> {
+    let whole =
+        (x.clone(), y.clone()) == (0..data.width_px() as usize, 0..data.height_px() as usize);
+    let Some(found) = whole.then(|| stored::photograph(data.bytes())).flatten() else {
+        return Ok(None);
+    };
+    let [width, height] = found.size;
+    let space = if found.gray {
+        "DeviceGray"
+    } else {
+        "DeviceRGB"
+    };
+    let attrs = format!(
+        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true /ColorSpace /{space} /Filter /DCTDecode"
+    );
+    Ok(Some((out.stream(&attrs, &found.data)?, found.turn)))
 }
 
 /// A finished surface as an image object.
@@ -436,6 +487,24 @@ pub(super) fn picture(
             );
         }
     }
+    let samples = [x.samples.clone(), y.samples.clone()];
+    let known = (visible.is_empty())
+        .then(|| {
+            out.pictures
+                .iter()
+                .find(|known| known.holds(data, &samples))
+        })
+        .flatten()
+        .map(|known| (known.id, known.turn));
+    let place = |(id, turn): (Id, Option<&str>)| {
+        let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
+        let turn = turn.map_or(String::new(), |turn| format!("{turn} cm\n"));
+        let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n{turn}/Im{id} Do\nQ\n");
+        Some(Placed { id, commands })
+    };
+    if let Some(known) = known {
+        return Ok(place(known));
+    }
     let decoded = decode_image_with_fonts(data.bytes(), 0, fonts)
         .map_err(|source| PdfError::Image { object, source })?;
     if (decoded.page.width, decoded.page.height) != (data.width_px(), data.height_px()) {
@@ -445,8 +514,17 @@ pub(super) fn picture(
         });
     }
     out.check()?;
-    let id = pixels(out, decoded.page, &x, &y, &visible)?;
-    let [a, b, c, d, e, f] = transform.matrix(&x, &y, extent[1]).map(points);
-    let commands = format!("q\n{clip}{a} {b} {c} {d} {e} {f} cm\n/Im{id} Do\nQ\n");
-    Ok(Some(Placed { id, commands }))
+    let made = match visible.is_empty() {
+        true => photograph(out, data, &samples)?,
+        false => None,
+    };
+    let made = match made {
+        Some(made) => made,
+        None => (pixels(out, decoded.page, &x, &y, &visible)?, None),
+    };
+    if visible.is_empty() {
+        let stored = Stored::new(data, samples, made.0, made.1);
+        out.pictures.push(stored);
+    }
+    Ok(place(made))
 }

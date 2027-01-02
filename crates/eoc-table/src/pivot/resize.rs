@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use crate::edit::{Axis, Resize};
 use crate::workbook::table;
-use eoc_model::{CellRange, EditTarget, Model, ModelError, Object, ObjectId, Table, TableError};
+use eoc_model::{
+    CellRange, EditTarget, KeptPivot, Model, ModelError, Object, ObjectId, Table, TableError,
+};
 
 #[derive(Clone, Copy)]
-struct Edit {
+pub(super) struct Edit {
     id: ObjectId,
     axis: Axis,
     at: u32,
@@ -15,7 +17,7 @@ struct Edit {
 }
 
 impl Edit {
-    fn project(self, area: CellRange, source: bool) -> Result<CellRange, ModelError> {
+    pub fn project(self, area: CellRange, source: bool) -> Result<CellRange, ModelError> {
         if area.table != self.id {
             return Ok(area);
         }
@@ -106,6 +108,7 @@ pub(crate) fn rename_source(
 }
 
 // Output cells move with their sheet. Only refresh may replace the existing cache or report values.
+// The result has the kept reports when their sources moved.
 pub(crate) fn resize(
     model: &Model,
     plans: &mut BTreeMap<ObjectId, Table>,
@@ -114,7 +117,7 @@ pub(crate) fn resize(
     at: u32,
     count: u32,
     op: Resize,
-) -> Result<(), ModelError> {
+) -> Result<Option<Vec<KeptPivot>>, ModelError> {
     let sheet = table(model, id)?;
     let length = if axis == Axis::Rows {
         sheet.rows()
@@ -129,6 +132,7 @@ pub(crate) fn resize(
         op,
         length,
     };
+    let kept = super::kept::resized(model, edit)?;
     for &owner in model.order() {
         let Object::Table(original) = model.object(owner)? else {
             continue;
@@ -156,5 +160,5 @@ pub(crate) fn resize(
             _ => ModelError::InvalidLocation,
         })?;
     }
-    Ok(())
+    Ok(kept)
 }

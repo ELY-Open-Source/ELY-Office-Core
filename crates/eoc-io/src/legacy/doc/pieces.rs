@@ -185,6 +185,8 @@ impl<'a> Pieces<'a> {
                 let character = char::from_u32(scalar).ok_or(Error::InvalidPackage)?;
                 if position.cp < fib.main {
                     reader.push(character, position, losses)?;
+                } else if !character.is_control() && !character.is_whitespace() {
+                    losses.story(fib, position);
                 }
             }
         }

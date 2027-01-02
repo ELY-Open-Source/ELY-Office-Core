@@ -1,29 +1,30 @@
+use super::metrics::fitted_padding;
 use super::{
     GridCell, GridLayout, GridView, Result,
     axis::{Axis, Window},
     panes::{Pane, intersect},
-    place::{TextFrame, centered_columns, place},
+    place::{TextFrame, centered_columns, line_rules, place},
 };
 use crate::drawings::{self, Artwork};
 use crate::format::{FormatError, Formatted, NumberFormat, ValueKind};
-use crate::surface::{self, Track, Tracks};
+use crate::surface::{self, CellOverlay, Track, Tracks};
 use eoc_model::{
-    CalculatedValue, CellAddress, CellDirection, CellHorizontal, CellValue, CellVertical,
-    ConditionalStyle, EditTarget, Format, Location, Model, ModelError, Object, SheetGraphic,
-    Snapshot, Table, TextFormat, Version,
+    CalculatedValue, CellAddress, CellDirection, CellHorizontal, CellRange, CellValue,
+    CellVertical, ConditionalStyle, EditTarget, Format, Location, Model, ModelError, Object,
+    SheetGraphic, Snapshot, Strike, Table, TextFormat, Underline, Version,
 };
 use eoc_render::chart::ChartForm;
 use eoc_render::{
-    CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, MAX_EMU,
-    Rect, RenderError, simd::Kernels, styled_ranges, text_style,
+    CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, GlyphCanvas,
+    MAX_EMU, Rect, RenderError, simd::Kernels, styled_ranges, text_style,
 };
-use eoc_text::{Fonts, Paragraph, StyledRange, TextLayout, TextStyle};
+use eoc_text::{Fonts, Paragraph, Shift, StyledRange, TextLayout, TextStyle};
 use std::ops::Range;
 use std::sync::{LazyLock, OnceLock};
 
 /// Padding between a cell edge and its text.
 pub const CELL_INSET: i64 = 2 * EMU_PER_LOGICAL_PX;
-const INK: [u8; 3] = [27, 33, 43];
+const INK: [u8; 3] = [0; 3];
 
 #[derive(Debug)]
 pub struct GridTile {
@@ -115,14 +116,32 @@ pub(super) struct GridDrawing {
 
 /// One cell's shaped text, independent of the view or page that asked for it.
 pub struct CellText {
+    /// The number format has no rendering yet, so the value is shown in the General format.
+    pub unformatted: bool,
     /// The displayed string, including measured fills.
     pub value: Formatted,
     pub layout: TextLayout,
     /// The cell's explicit color. None leaves the default ink to the surface.
     pub color: Option<[u8; 3]>,
     pub format: Format,
-    /// Character runs of the stored text. Empty when the displayed string differs from it.
+    /// Character runs of the stored text. When the displayed string differs from it, there is one run
+    /// for an underlined or struck cell and none for others.
     pub runs: Vec<TextFormat>,
+    /// For `TextFrame::insets`.
+    pub insets: [i64; 2],
+}
+
+impl CellText {
+    /// The runs as painted. A color of the number format covers those of the characters.
+    pub fn painted_runs(&self) -> Vec<TextFormat> {
+        let mut runs = self.runs.clone();
+        if self.value.color.and_then(|c| c.default_rgb()).is_some() {
+            for run in &mut runs {
+                run.format.color_rgb = None;
+            }
+        }
+        runs
+    }
 }
 
 /// The text of one visible cell as the grid paints it, in device pixels.
@@ -134,6 +153,8 @@ pub struct PlacedText {
     pub scale: f64,
     /// Clockwise turn in 1/60000 degree.
     pub angle: i32,
+    /// See `TextFrame::underline_space`.
+    pub space: Option<[i64; 2]>,
 }
 
 pub struct CellFrame<'a> {
@@ -149,6 +170,14 @@ fn format_error(error: FormatError) -> RenderError {
     } else {
         RenderError::InvalidGrid
     }
+}
+
+/// The margins of Excel 16.0.20625: a quarter of a digit on both sides and one point more on the left.
+/// See bench/office/excel_underline.ps1 and excel_icon_place.ps1.
+fn insets(fonts: &mut Fonts, style: &TextStyle) -> Result<[i64; 2]> {
+    let paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu);
+    let quarter = measured_width(fonts, "0", style, &paragraph)? as i64 / 4;
+    Ok([quarter + EMU_PER_PT, quarter])
 }
 
 fn measured_width(
@@ -203,27 +232,43 @@ fn padding_ranges(
     Ok(ranges)
 }
 
+/// The value without its number format.
+pub fn general(
+    value: &CalculatedValue,
+    locale: crate::format::Locale,
+    date_system: crate::format::DateSystem,
+) -> std::result::Result<Formatted, FormatError> {
+    static GENERAL: LazyLock<NumberFormat> =
+        LazyLock::new(|| NumberFormat::parse("General").unwrap());
+    GENERAL.render(value, locale, date_system)
+}
+
 fn display(
     table: &Table,
     at: CellAddress,
     value: &CalculatedValue,
     locale: crate::format::Locale,
     date_system: crate::format::DateSystem,
-) -> Result<Formatted> {
-    static GENERAL: LazyLock<NumberFormat> =
-        LazyLock::new(|| NumberFormat::parse("General").unwrap());
+) -> std::result::Result<Formatted, FormatError> {
     match table.number_format(at.row, at.column) {
-        None => GENERAL.render(value, locale, date_system),
+        None => general(value, locale, date_system),
         Some(code) => {
             NumberFormat::parse(code).and_then(|format| format.render(value, locale, date_system))
         }
     }
-    .map_err(format_error)
+}
+
+/// Excel 16.0.20625 shows raised and lowered text at two thirds of its size.
+fn sheet_style(style: &TextStyle) -> TextStyle {
+    const SIZE: u32 = 66_667;
+    TextStyle {
+        scripts: Some([50_000, -20_000].map(|rise| Shift { size: SIZE, rise })),
+        ..style.clone()
+    }
 }
 
 fn cell_styles(
     model: &Model,
-    table: &Table,
     at: CellAddress,
     conditional: Option<&ConditionalStyle>,
 ) -> Result<(Format, Vec<TextFormat>)> {
@@ -236,18 +281,7 @@ fn cell_styles(
         .map(|run| run.format.clone())
         .unwrap_or_default();
     if source.is_empty() {
-        if let Some(id) = model.object_style(at.table)? {
-            base = model.resolve_style(id)?;
-        }
-        if let Some(id) = table.cell(at.row, at.column).and_then(|c| c.style) {
-            base.overlay(&model.resolve_style(id)?);
-        }
-        if table
-            .grid()
-            .is_some_and(|grid| grid.is_bold(at.row, at.column))
-        {
-            base.bold = Some(true);
-        }
+        base = model.cell_format(at).map_err(RenderError::from)?;
     }
     if let Some(style) = conditional {
         base.overlay(&style.font);
@@ -258,6 +292,7 @@ fn cell_styles(
     Ok((base, formats))
 }
 
+/// The width that fits a column to one cell, before it is rounded up to whole logical pixels.
 pub(crate) fn natural_width(
     view: &GridView,
     model: &Model,
@@ -275,16 +310,23 @@ pub(crate) fn natural_width(
         view.locale,
         view.date_system_override
             .unwrap_or(model.calculation_settings().date_system),
-    )?;
+    )
+    .or_else(Formatted::hashed)
+    .map_err(format_error)?;
     if value.text.is_empty() {
         return Ok(0);
     }
-    let (base, formats) = cell_styles(model, table, at, Some(conditional))?;
+    let (base, formats) = cell_styles(model, at, Some(conditional))?;
+    let style = &sheet_style(style);
     let direction = table
         .grid()
         .map(|g| g.direction(at.row, at.column))
         .unwrap_or_default();
     let projected = text_style(style, &base);
+    let measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
+    let digit = measured_width(fonts, "0", &projected, &measure)?;
+    let digit = (digit + EMU_PER_LOGICAL_PX / 2) / EMU_PER_LOGICAL_PX;
+    let padding = fitted_padding(digit) * EMU_PER_LOGICAL_PX;
     let mut paragraph = Paragraph::new(
         MAX_EMU as i64,
         projected
@@ -321,7 +363,7 @@ pub(crate) fn natural_width(
     };
     u64::try_from(
         advance
-            .checked_add(2 * CELL_INSET)
+            .checked_add(padding)
             .ok_or(RenderError::InvalidGeometry)?,
     )
     .map_err(|_| RenderError::InvalidGeometry)
@@ -343,6 +385,20 @@ pub fn shown_text(snapshot: &Snapshot, at: CellAddress) -> std::result::Result<S
         })
 }
 
+/// The result, the cached result of the file or the input. None for an empty cell.
+fn held_value(snapshot: &Snapshot, table: &Table, at: CellAddress) -> Option<CalculatedValue> {
+    if let Some(value) = crate::workbook::last_value(snapshot, at) {
+        return Some(value);
+    }
+    match table.value(at.row, at.column) {
+        CellValue::Blank | CellValue::Formula(_) => None,
+        CellValue::Boolean(b) => Some(CalculatedValue::Boolean(b)),
+        CellValue::Error(e) => Some(CalculatedValue::Error(e)),
+        CellValue::Number(n) => Some(CalculatedValue::Number(n)),
+        CellValue::Text(text) => Some(CalculatedValue::Text(text)),
+    }
+}
+
 pub(crate) fn shown_value(
     snapshot: &Snapshot,
     table: &Table,
@@ -350,32 +406,15 @@ pub(crate) fn shown_value(
     locale: crate::format::Locale,
     date_system: crate::format::DateSystem,
 ) -> Result<Formatted> {
-    let (r, c) = (at.row, at.column);
-    let cached = snapshot.shown_result(at);
-    let input;
-    let value = if let Some(result) = cached {
-        result
-    } else {
-        input = match table.value(r, c) {
-            CellValue::Blank => return Ok(Formatted::new(ValueKind::Blank)),
-            CellValue::Boolean(b) => CalculatedValue::Boolean(b),
-            CellValue::Error(e) => CalculatedValue::Error(e),
-            CellValue::Number(n) => CalculatedValue::Number(n),
-            CellValue::Text(text) => CalculatedValue::Text(text),
-            CellValue::Formula(_) => match table.cell(r, c) {
-                Some(item) if !item.text.is_empty() => CalculatedValue::Text(item.text.clone()),
-                _ => return Ok(Formatted::new(ValueKind::Blank)),
-            },
-        };
-        &input
-    };
-    display(table, at, value, locale, date_system)
+    held_value(snapshot, table, at).map_or_else(
+        || Ok(Formatted::new(ValueKind::Blank)),
+        |value| display(table, at, &value, locale, date_system).map_err(format_error),
+    )
 }
 
-/// Shape a formatted value with the cell's fonts, fills and wrapping. The table owns the address.
+/// Shape a formatted value with the cell's fonts, fills and wrapping.
 pub fn shape_cell(
     model: &Model,
-    table: &Table,
     cell: &CellFrame<'_>,
     mut value: Formatted,
     fonts: &mut Fonts,
@@ -385,7 +424,8 @@ pub fn shape_cell(
         return Ok(None);
     }
     let source = EditTarget::Cell(cell.address).text(model)?;
-    let (base, formats) = cell_styles(model, table, cell.address, cell.conditional)?;
+    let (base, formats) = cell_styles(model, cell.address, cell.conditional)?;
+    let style = &sheet_style(style);
     let color = cell
         .conditional
         .and_then(|s| s.font.color_rgb)
@@ -416,8 +456,13 @@ pub fn shape_cell(
                 alignment.vertical,
                 CellVertical::Justify | CellVertical::Distributed
             ));
-    let width = cell.text.room().max(1);
     let rtl = cell.text.direction == CellDirection::RightToLeft;
+    let insets = insets(fonts, &text_style(style, &base))?;
+    let frame = TextFrame {
+        insets,
+        ..cell.text
+    };
+    let width = frame.room().max(1);
     // Original byte ranges are only valid when projection leaves the text unchanged.
     let projected;
     let mut runs = Vec::new();
@@ -463,7 +508,22 @@ pub fn shape_cell(
     let mut paragraph = Paragraph::new(if wrap { width } else { MAX_EMU as i64 }, line_height);
     paragraph.rtl = Some(rtl);
     let layout = fonts.layout(&value.text, style, &ranges, &paragraph)?;
+    let lined = base.underline.unwrap_or_default() != Underline::None
+        || base.strike.unwrap_or_default() != Strike::None;
+    if runs.is_empty() && lined {
+        runs.push(TextFormat {
+            bytes: 0..value.text.len(),
+            format: Format {
+                color_rgb: color,
+                underline: base.underline,
+                strike: base.strike,
+                ..Format::default()
+            },
+        });
+    }
     Ok(Some(CellText {
+        unformatted: false,
+        insets,
         layout,
         color,
         value,
@@ -474,13 +534,13 @@ pub fn shape_cell(
 
 impl GridLayout<'_> {
     fn value(&self, cell: &GridCell) -> Result<Formatted> {
-        shown_value(
-            self.snapshot,
-            self.table,
-            cell.address,
-            self.locale,
-            self.date_system,
-        )
+        let at = cell.address;
+        let Some(value) = held_value(self.snapshot, self.table, at) else {
+            return Ok(Formatted::new(ValueKind::Blank));
+        };
+        display(self.table, at, &value, self.locale, self.date_system)
+            .or_else(Formatted::hashed)
+            .map_err(format_error)
     }
 
     /// Width-independent text and its stored or calculated type. Includes unexpanded fill metadata.
@@ -494,21 +554,30 @@ impl GridLayout<'_> {
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Option<CellText>> {
-        let value = self.value(cell)?;
+        let at = cell.address;
+        let (value, unformatted) = match self.value(cell) {
+            Err(RenderError::InvalidGrid) => {
+                let value =
+                    held_value(self.snapshot, self.table, at).ok_or(RenderError::InvalidGrid)?;
+                let shown = general(&value, self.locale, self.date_system).map_err(format_error)?;
+                (shown, true)
+            }
+            value => (value?, false),
+        };
         let frame = CellFrame {
             address: cell.address,
             conditional: cell.conditional.as_deref(),
             wrap: cell.wrap,
             text: self.text_frame(cell, value.kind),
         };
-        shape_cell(
-            self.snapshot.model(),
-            self.table,
-            &frame,
-            value,
-            fonts,
-            style,
-        )
+        if cell.mark.as_ref().is_some_and(|mark| mark.mark.hides_value) {
+            return Ok(None);
+        }
+        let text = shape_cell(self.snapshot.model(), &frame, value, fonts, style)?;
+        Ok(text.map(|text| CellText {
+            unformatted,
+            ..text
+        }))
     }
 
     fn text_frame(&self, cell: &GridCell, kind: ValueKind) -> TextFrame {
@@ -520,6 +589,14 @@ impl GridLayout<'_> {
             ],
             direction: cell.direction,
             kind,
+            lead: cell.mark.as_ref().map_or(0, |mark| mark.lead()),
+            insets: [CELL_INSET; 2],
+            line: self.lines.as_ref().map(|lines| {
+                let at = cell.address;
+                let region = self.merges.region(at.row, at.column);
+                let last = region.map_or(at.row, |(rows, _)| rows.end - 1);
+                lines.place(self.table, [at.row, last], at.column)
+            }),
             alignment: self
                 .table
                 .grid()
@@ -580,14 +657,19 @@ impl GridLayout<'_> {
         let Some(mut text) = self.shape(cell, fonts, style)? else {
             return Ok(None);
         };
-        let frame = self.text_frame(cell, text.value.kind);
+        let frame = TextFrame {
+            insets: text.insets,
+            ..self.text_frame(cell, text.value.kind)
+        };
         let (corner, _) = self.panes[cell.pane].project(self.text_bounds(cell))?;
         let placed = place(&frame, &mut text.layout.lines, &text.value.text);
         let at = |[x, y]: [i64; 2]| DevicePoint {
             x: corner.x + x as f64 * self.scale,
             y: corner.y + y as f64 * self.scale,
         };
+        let space = frame.underline_space(&placed);
         Ok(Some(PlacedText {
+            space,
             lines: placed
                 .lines
                 .into_iter()
@@ -727,6 +809,10 @@ impl GridLayout<'_> {
                 .grid()
                 .and_then(|grid| grid.look(cell.address.row, cell.address.column))
                 .is_some_and(|look| look.fill.is_some())
+            || self
+                .tables
+                .fill(cell.address.row, cell.address.column)
+                .is_some()
     }
 
     /// Fills and borders of one pane, resolved the same way for every tile that shows it.
@@ -735,7 +821,13 @@ impl GridLayout<'_> {
             .table
             .grid()
             .is_none_or(|grid| grid.looks().next().is_none());
-        if plain && self.visible.iter().all(|cell| cell.conditional.is_none()) {
+        if plain
+            && self.tables.is_empty()
+            && self
+                .visible
+                .iter()
+                .all(|cell| cell.conditional.is_none() && cell.mark.is_none())
+        {
             return Ok(());
         }
         let area = tile.area;
@@ -751,13 +843,22 @@ impl GridLayout<'_> {
         let columns = tracks(&self.columns, &pane.columns, true)?;
         let mut rules = std::collections::BTreeMap::new();
         for cell in self.visible.iter().filter(|cell| cell.pane == index) {
-            if let Some(rgb) = cell.conditional.as_ref().and_then(|s| s.fill_rgb) {
-                rules.insert((cell.address.row, cell.address.column), rgb);
+            let fill = cell.conditional.as_ref().and_then(|s| s.fill_rgb);
+            if fill.is_some() || cell.mark.is_some() {
+                let mark = cell.mark.as_deref().cloned().unwrap_or_default();
+                let overlay = CellOverlay { fill, ..mark };
+                rules.insert((cell.address.row, cell.address.column), overlay);
             }
         }
-        let scene = surface::scene(self.table, &self.merges, &rows, &columns, None, |r, c| {
-            rules.get(&(r, c)).copied()
-        })?;
+        let scene = surface::scene(
+            self.table,
+            &self.tables,
+            &self.merges,
+            &rows,
+            &columns,
+            None,
+            |r, c| rules.remove(&(r, c)),
+        )?;
         let surface = CellSurface {
             scale: 1.,
             emu: self.scale,
@@ -875,6 +976,12 @@ impl GridLayout<'_> {
                 tile.frame(clip, false, a, b);
             }
         }
+        for table in self.tables.unknown() {
+            let range = table.range(self.sheet);
+            if shown().any(|(cell, _)| table.contains(cell.address.row, cell.address.column)) {
+                tile.undrawn.push(Location::Cells(range));
+            }
+        }
         for (index, pane) in self.panes.iter().enumerate() {
             self.decorate(index, pane, &mut tile)?;
         }
@@ -886,6 +993,19 @@ impl GridLayout<'_> {
             let Some(placed) = self.placed(cell, fonts, style)? else {
                 continue;
             };
+            if placed.text.unformatted {
+                let CellAddress { table, row, column } = cell.address;
+                let location = Location::Cells(CellRange {
+                    table,
+                    first_row: row,
+                    first_column: column,
+                    row_count: 1,
+                    column_count: 1,
+                });
+                if !tile.undrawn.contains(&location) {
+                    tile.undrawn.push(location);
+                }
+            }
             let bounds = self.text_bounds(cell);
             let pane = &self.panes[cell.pane];
             let (a, b) = pane.project(bounds)?;
@@ -899,19 +1019,22 @@ impl GridLayout<'_> {
             };
             let text = &placed.text;
             let [red, green, blue] = text.color.unwrap_or(INK);
+            let runs = text.painted_runs();
             let mut ink = GlyphCanvas::new(clip.width, clip.height, byte_limit)?;
-            for &(index, at) in &placed.lines {
+            for (number, &(index, at)) in placed.lines.iter().enumerate() {
+                ink.set_line_rules(line_rules(placed.space, number + 1 == placed.lines.len()));
                 let origin = DevicePoint {
                     x: at.x - f64::from(clip.x),
                     y: at.y - f64::from(clip.y),
                 };
-                ink.line(
+                ink.styled_line(
                     fonts,
                     &text.layout.lines[index],
                     origin,
-                    placed.scale,
+                    [placed.scale; 2],
                     placed.angle,
                     [red, green, blue, 255],
+                    &runs,
                 )?;
             }
             tile.composite(clip, &ink);

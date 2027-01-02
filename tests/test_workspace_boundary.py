@@ -17,7 +17,7 @@ sys.path.pop(0)
 
 CLIENT = "crates/eoc-worker/src/client.rs"
 LAUNCH = "crates/eoc-worker/src/launch.rs"
-WORKER_MAIN = "crates/eoc-worker/src/main.rs"
+WORKER_RUN = "crates/eoc-worker/src/program.rs"
 SPAWN = "crates/eoc-worker/src/spawn.rs"
 PROBE = "crates/eoc-worker/src/probe.rs"
 PROBE_GATE = '#[cfg(feature = "isolation-probe")]'
@@ -108,8 +108,8 @@ def ffi_issues(path, text):
     for signature, name in exports:
         if not name.startswith("eoc_"):
             yield "export_name", name or "unknown"
-    # Only the worker's own program may keep document text out of panic messages. No host links it.
-    hook = r"" if path == WORKER_MAIN else r"|\bpanic::set_hook\b"
+    # Only the worker's own process may keep document text out of panic messages. No host calls its entry.
+    hook = r"" if path == WORKER_RUN else r"|\bpanic::set_hook\b"
     if re.search(r"\bexport_name\b|\blink_section\b|\bglobal_allocator\b" + hook, code):
         yield "host_state", path
     if path.startswith(FFI):
@@ -251,7 +251,7 @@ class WorkspaceBoundary(unittest.TestCase):
                 self.assertTrue(list(source_issues(SPAWN, code)))
         self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", spawn)))
         hook = "std::panic::set_hook(hook);"
-        self.assertEqual(list(source_issues(WORKER_MAIN, hook)), [])
+        self.assertEqual(list(source_issues(WORKER_RUN, hook)), [])
         self.assertTrue(list(source_issues("crates/eoc-worker/src/server.rs", hook)))
         self.assertTrue(list(source_issues("crates/eoc/src/lib.rs", launch)))
         self.assertTrue(list(source_issues("build.rs", "launch::prepare(program)?;")))

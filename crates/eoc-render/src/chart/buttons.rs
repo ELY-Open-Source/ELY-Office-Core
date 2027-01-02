@@ -1,6 +1,5 @@
 //! Field buttons of the chart of a pivot table, with the sizes and colors of Excel 16.0.20625.
-use super::{Builder, ChartForm, Gradient, LabelKind, Point, Rect, Result, Shape, ink};
-use crate::EMU_PER_LOGICAL_PX;
+use super::{Builder, ChartForm, EDGE, Gradient, LabelKind, Point, Rect, Result, Shape, ink};
 use eoc_model::{
     Chart, ChartColor, ChartFill, ChartKind, ChartLine, ChartShape, ChartText, ColorStop, Model,
     Object, PivotAxis, PivotField,
@@ -8,7 +7,6 @@ use eoc_model::{
 
 // Points from the edges of the chart and sizes in points.
 const HEIGHT: f64 = 13.78;
-const EDGE: f64 = 6.;
 const ROW: f64 = HEIGHT + EDGE;
 /// Space behind the text, which holds the arrow of a list on the screen.
 const LIST: f64 = 13.;
@@ -94,12 +92,6 @@ impl Buttons {
 }
 
 impl Builder<'_> {
-    /// One point in pixels of the image. Small charts shrink their buttons with their text.
-    fn button_point(&self) -> f64 {
-        let usual = self.style.size_emu as f64 / EMU_PER_LOGICAL_PX as f64;
-        ink::PX_PER_PT * (self.em / usual).min(1.)
-    }
-
     fn sideways(&self) -> bool {
         self.chart.series.iter().any(|s| s.kind == ChartKind::Bar)
     }
@@ -107,7 +99,7 @@ impl Builder<'_> {
     fn button_font(&self) -> ink::Font {
         let round = self.chart.series.iter().any(|s| super::circular(s.kind));
         let mut font = self.font(&ChartText::default(), 0.);
-        font.em = if round { 9. } else { 10. } * self.button_point();
+        font.em = if round { 9. } else { 10. } * self.pt();
         font.rgba = [0, 0, 0, 255];
         font.angle = None;
         font
@@ -119,7 +111,7 @@ impl Builder<'_> {
     }
 
     fn button(&mut self, name: &Name, area: Rect, list: bool) -> Result<()> {
-        let pt = self.button_point();
+        let pt = self.pt();
         match self.form {
             ChartForm::Screen => self.shaded(area)?,
             ChartForm::Print => {
@@ -164,7 +156,7 @@ impl Builder<'_> {
 
     fn shaded(&mut self, area: Rect) -> Result<()> {
         let area = Rect {
-            right: area.right - GAP * self.button_point(),
+            right: area.right - GAP * self.pt(),
             ..area
         };
         let x = area.center().x;
@@ -188,7 +180,7 @@ impl Builder<'_> {
 
     /// Plus and minus, which Excel shows on the screen only.
     fn signs(&mut self) -> Result<()> {
-        let pt = self.button_point();
+        let pt = self.pt();
         let Rect { right, bottom, .. } = self.whole;
         // They stand below the buttons of the rows, which a bar chart has at its left.
         let left = if self.sideways() {
@@ -231,7 +223,7 @@ impl Builder<'_> {
     }
 
     fn button_row(&mut self, names: &[Name], left: f64, top: f64, list: bool) -> Result<()> {
-        let pt = self.button_point();
+        let pt = self.pt();
         let space = if list { LIST } else { PLAIN };
         let mut left = left * pt;
         for name in names {
@@ -253,12 +245,12 @@ impl Builder<'_> {
         for name in names {
             widest = widest.max(self.text_width(&name.text)?);
         }
-        Ok(widest + LIST * self.button_point())
+        Ok(widest + LIST * self.pt())
     }
 
     /// Buttons of one width below each other.
     fn button_column(&mut self, names: &[Name], area: Rect) -> Result<()> {
-        let height = HEIGHT * self.button_point();
+        let height = HEIGHT * self.pt();
         for (index, name) in names.iter().enumerate() {
             let top = area.top + index as f64 * height;
             let bottom = top + height;
@@ -277,7 +269,7 @@ impl Builder<'_> {
 
     /// The buttons at the edges, which take their space from everything else.
     pub(super) fn edge_buttons(&mut self, buttons: &Buttons) -> Result<()> {
-        let pt = self.button_point();
+        let pt = self.pt();
         let mut top = EDGE;
         for (names, left, list) in [(&buttons.filters, 4., true), (&buttons.values, 8., false)] {
             if !names.is_empty() {
@@ -286,7 +278,7 @@ impl Builder<'_> {
             }
         }
         if top > EDGE {
-            self.plot.top = self.plot.top.max((top - 4.) * pt);
+            self.free.top = (top - EDGE) * pt;
         }
         if buttons.signs && self.form == ChartForm::Screen {
             self.signs()?;
@@ -308,17 +300,17 @@ impl Builder<'_> {
                 bottom: middle + height / 2.,
             };
             self.button_column(&buttons.rows, area)?;
-            self.plot.left = self.plot.left.max(area.right + 7.6 * pt);
+            self.free.left = area.right;
         } else {
             let top = bottom / pt - ROW;
             self.button_row(&buttons.rows, 8., top, true)?;
-            self.plot.bottom = self.plot.bottom.min((top - 4.2) * pt);
+            self.free.bottom = top * pt;
         }
         Ok(())
     }
 
     pub(super) fn legend_buttons_height(&self, names: &[Name]) -> f64 {
-        names.len() as f64 * HEIGHT * self.button_point()
+        names.len() as f64 * HEIGHT * self.pt()
     }
 
     /// The buttons above the entries of the legend, from `area.top` on.

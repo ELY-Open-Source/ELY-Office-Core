@@ -53,7 +53,6 @@ fn nonportable_constructs_and_bad_offsets_are_reported() {
         "=[1]S!A1",
         "{=SUM(A1)}",
         "=_xlfn.UNKNOWN(A:A,B:B)",
-        "=LAMBDA(x,x+1)",
     ] {
         assert_eq!(
             to_open_formula(source).unwrap_err().kind,
@@ -102,6 +101,16 @@ fn extension_prefixes_and_bound_parameters_only_affect_their_tokens() {
             r#"=IFNA(STDEV(A:A),"COM.MICROSOFT.LET(")"#,
         ),
         ("=_xlfn.MUNIT(2)", "of:=MUNIT(2)", "=MUNIT(2)"),
+        (
+            "=_xlfn.MAP({1,2},_xlfn.LAMBDA(_xlpm.vx,_xlpm.vx+1))",
+            "of:=COM.MICROSOFT.MAP({1;2};COM.MICROSOFT.LAMBDA(_xlpm.vx;_xlpm.vx+1))",
+            "=MAP({1,2},LAMBDA(vx,vx+1))",
+        ),
+        (
+            "=_xlfn.BYCOL({1,2;3,4},_xleta.SUM)",
+            "of:=COM.MICROSOFT.BYCOL({1;2|3;4};_xleta.SUM)",
+            "=BYCOL({1,2;3,4},SUM)",
+        ),
         (
             "=COM.MICROSOFT.X_UNKNOWN(1)",
             "of:=COM.MICROSOFT.X_UNKNOWN(1)",

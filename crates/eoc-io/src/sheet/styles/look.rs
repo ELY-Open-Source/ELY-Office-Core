@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     BorderLine, CellAlignment, CellBorders, CellFill, CellHorizontal, CellLook, CellVertical,
-    EMU_PER_LOGICAL_PX, FillPattern, GradientStop, LineStyle,
+    EMU_PER_LOGICAL_PX, FillPattern, GradientStop, LineStyle, SheetPalette,
 };
 
 use super::*;
@@ -13,7 +13,7 @@ use crate::word::theme;
 use crate::xml::finite_number;
 
 mod write;
-pub(super) use write::{Lists, attributes, rotation};
+pub(super) use write::{Lists, attributes, color, rotation};
 
 type Rgb = [u8; 3];
 
@@ -32,11 +32,8 @@ const PALETTE: [u32; 56] = [
     0x333399, 0x333333,
 ];
 
-// The Office scheme, which a workbook without a theme part implies.
-const OFFICE: [u32; 12] = [
-    0x000000, 0xffffff, 0x1f497d, 0xeeece1, 0x4f81bd, 0xc0504d, 0x9bbb59, 0x8064a2, 0x4bacc6,
-    0xf79646, 0x0000ff, 0x800080,
-];
+// The theme that Excel gives a workbook without a theme part.
+const OFFICE_FONTS: [&str; 2] = ["Aptos Display", "Aptos Narrow"];
 
 fn unpack(value: u32) -> Rgb {
     let [_, r, g, b] = value.to_be_bytes();
@@ -47,6 +44,8 @@ fn unpack(value: u32) -> Rgb {
 struct Palettes {
     /// In the order of the theme part. A damaged part matters only to cells that refer to it.
     theme: Option<Result<[Option<Rgb>; 12]>>,
+    /// The major and the minor Latin font of the theme.
+    fonts: [Option<String>; 2],
     indexed: Vec<Rgb>,
 }
 
@@ -60,6 +59,7 @@ impl Colors {
         if let Some(path) = book.single_related(book.main, "theme")? {
             let doc = parse(book.xml(&path)?)?;
             palettes.theme = Some(theme::sheet_colors(doc.root_element(), book.class));
+            palettes.fonts = theme::sheet_fonts(doc.root_element(), book.class)?;
         }
         if let Some(root) = styles
             && let Some(colors) = child(root, "colors")?
@@ -75,7 +75,7 @@ impl Colors {
     }
 
     // `automatic` stands for the system color of this use of the element.
-    fn resolve(&self, node: Option<Node<'_, '_>>, automatic: Rgb) -> Result<Rgb> {
+    pub(super) fn resolve(&self, node: Option<Node<'_, '_>>, automatic: Rgb) -> Result<Rgb> {
         let Some(node) = node else {
             return Ok(automatic);
         };
@@ -107,7 +107,19 @@ impl Colors {
         tinted(self.slot(index)?, tint)
     }
 
+    pub(super) fn font(&self, major: bool) -> Option<&str> {
+        let slot = usize::from(!major);
+        match self.0.theme {
+            Some(_) => self.0.fonts[slot].as_deref(),
+            None => Some(OFFICE_FONTS[slot]),
+        }
+    }
+
     fn slot(&self, index: u32) -> Result<Rgb> {
+        let Some(theme) = &self.0.theme else {
+            let SheetPalette(colors) = SheetPalette::default();
+            return colors.get(index as usize).copied().ok_or(Error::InvalidXml);
+        };
         // Unlike the theme part, cell colors count each light color before its dark one.
         let slot = match index as usize {
             0 => 1,
@@ -116,15 +128,21 @@ impl Colors {
             3 => 2,
             n => n,
         };
-        match &self.0.theme {
-            Some(theme) => theme
-                .as_ref()
-                .map_err(|&error| error)?
-                .get(slot)
-                .ok_or(Error::InvalidXml)?
-                .ok_or(Error::Unsupported),
-            None => Ok(unpack(*OFFICE.get(slot).ok_or(Error::InvalidXml)?)),
+        theme
+            .as_ref()
+            .map_err(|&error| error)?
+            .get(slot)
+            .ok_or(Error::InvalidXml)?
+            .ok_or(Error::Unsupported)
+    }
+
+    /// The colors that table styles use. A damaged theme has none.
+    pub(in crate::sheet) fn palette(&self) -> Option<SheetPalette> {
+        let mut colors = [[0; 3]; 12];
+        for (index, color) in colors.iter_mut().enumerate() {
+            *color = self.slot(index as u32).ok()?;
         }
+        Some(SheetPalette(colors))
     }
 }
 
@@ -132,7 +150,7 @@ fn tinted(base: Rgb, tint: f64) -> Result<Rgb> {
     if !(-1.0..=1.0).contains(&tint) {
         return Err(Error::InvalidXml);
     }
-    Ok(theme::sheet_tint(base, tint))
+    Ok(eoc_model::sheet_tint(base, tint))
 }
 
 // Alpha has no effect on cells. Six digits occur in files written by other programs.
@@ -396,6 +414,7 @@ impl<'a> Looks<'a> {
         format: Node<'_, '_>,
         parent: Option<Node<'_, '_>>,
         aligned: Option<Node<'_, '_>>,
+        font: eoc_model::Format,
     ) -> Result<()> {
         let id = |name| -> Result<u32> {
             format
@@ -406,6 +425,7 @@ impl<'a> Looks<'a> {
         let [fill_id, border_id] = [id("fillId")?, id("borderId")?];
         self.borders_of[key as usize] = border_id;
         let look = CellLook {
+            font,
             fill: match self.fills.get(fill_id as usize) {
                 Some(&node) => fill(node, &self.colors)?,
                 None => None,

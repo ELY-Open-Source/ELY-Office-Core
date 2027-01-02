@@ -96,12 +96,12 @@ pub(super) fn collect<'a, 'i>(
         }
         let root = justified(node, omml_namespace(class)).unwrap_or(node);
         match read_omml_node(root, class) {
-            Ok(value) => {
+            Ok((value, look)) => {
                 *remaining = remaining
                     .checked_sub(size_of::<Object>())
                     .ok_or(Error::Limit)?;
                 charge(&value, remaining)?;
-                items.push(Inline::Equation(node, value));
+                items.push(Inline::Equation(node, value, look));
             }
             Err(Error::Unsupported) => {}
             Err(other) => return Err(other),
@@ -130,6 +130,30 @@ fn elements<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     node.children().filter(Node::is_element)
 }
 
+fn is_settings(node: Node<'_, '_>) -> bool {
+    node.tag_name().name().ends_with("Pr")
+}
+
+/// The parts of an equation that are not settings.
+fn arguments<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    elements(node).filter(|n| !is_settings(*n))
+}
+
+/// The new text of a run under the name that the element has in the file.
+fn same_element(source: Node<'_, '_>, new: Node<'_, '_>, ns: &str) -> Option<String> {
+    if !new.has_tag_name((ns, "t")) || source.tag_name() != new.tag_name() {
+        return None;
+    }
+    let name = raw(source).strip_prefix('<')?;
+    let name = &name[..name.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'))?];
+    let prefix = name.split_once(':').map(|(prefix, _)| prefix);
+    if source.parent_element()?.lookup_namespace_uri(prefix) != Some(ns) {
+        return None;
+    }
+    let rest = raw(new).strip_prefix("<m:t")?.strip_suffix("</m:t>")?;
+    Some(format!("<{name}{rest}</{name}>"))
+}
+
 // Follow matching argument slots so unrelated runs retain their original prefixes and spelling.
 fn update(
     source: Node<'_, '_>,
@@ -141,15 +165,17 @@ fn update(
         return Ok(());
     }
     if old.tag_name() == new.tag_name()
-        && old.first_element_child().is_some()
+        && arguments(old).next().is_some()
         && old.attributes().len() == 0
         && new.attributes().len() == 0
-        && elements(old)
+        && arguments(old)
             .map(|n| n.tag_name())
-            .eq(elements(source).map(|n| n.tag_name()))
-        && elements(old).count() == elements(new).count()
+            .eq(arguments(source).map(|n| n.tag_name()))
+        && arguments(old).count() == arguments(new).count()
+        && settings(old).eq(settings(new))
     {
-        for ((node, before), after) in elements(source).zip(elements(old)).zip(elements(new)) {
+        let before = arguments(old).zip(arguments(new));
+        for (node, (before, after)) in arguments(source).zip(before) {
             update(node, before, after, edits)?;
         }
         return Ok(());
@@ -157,8 +183,12 @@ fn update(
     if source.descendants().any(|n| n.is_comment()) {
         return Err(Error::Unrepresentable);
     }
-    let mut replacement = raw(new).to_owned();
     let ns = new.tag_name().namespace().ok_or(Error::InvalidXml)?;
+    if let Some(text) = same_element(source, new, ns) {
+        edits.replace(source.range(), text);
+        return Ok(());
+    }
+    let mut replacement = raw(new).to_owned();
     if new.parent_element().is_some()
         && source
             .parent_element()
@@ -172,6 +202,10 @@ fn update(
     }
     edits.replace(source.range(), replacement);
     Ok(())
+}
+
+fn settings<'i>(node: Node<'_, 'i>) -> impl Iterator<Item = &'i str> {
+    elements(node).filter(|n| is_settings(*n)).map(raw)
 }
 
 pub(super) fn patch(

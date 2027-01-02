@@ -1,4 +1,5 @@
 use super::*;
+use crate::sheet::Face;
 use crate::xml::Edits;
 use eoc_model::{ConditionalStyle, Format, RuleSettings};
 use std::collections::BTreeMap;
@@ -42,6 +43,14 @@ fn parse_style(node: Node<'_, '_>) -> Option<ConditionalStyle> {
                         "i" => &mut style.font.italic,
                         "color" if style.font.color_rgb.is_none() => {
                             style.font.color_rgb = Some(rgb(p)?);
+                            continue;
+                        }
+                        "u" if style.font.underline.is_none() => {
+                            style.font.underline = Some(Face::line(p).ok()?);
+                            continue;
+                        }
+                        "strike" if style.font.strike.is_none() => {
+                            style.font.strike = Some(Face::crossed(p).ok()?);
                             continue;
                         }
                         _ => return None,
@@ -98,6 +107,8 @@ fn encode(style: &ConditionalStyle, ns: &str) -> Result<String> {
             bold: font.bold,
             italic: font.italic,
             color_rgb: font.color_rgb,
+            underline: font.underline,
+            strike: font.strike,
             ..Format::default()
         })
     {
@@ -111,6 +122,7 @@ fn encode(style: &ConditionalStyle, ns: &str) -> Result<String> {
                 xml.push_str(&format!(r#"<{name} val="{}"/>"#, u8::from(value)));
             }
         }
+        xml.push_str(&Face::line_elements(font)?);
         if let Some(value) = font.color_rgb {
             xml.push_str(&format!(r#"<color rgb="{}"/>"#, color(value)));
         }

@@ -72,6 +72,8 @@ pub struct PlacedPicture {
     allow_overlap: bool,
     cell: Option<WrapRect>,
     edges: Arc<[contour::Edge]>,
+    /// A text frame, beside which older Word versions leave narrow places empty.
+    pub(crate) text_frame: bool,
 }
 
 fn emu(value: u32) -> i64 {
@@ -154,6 +156,14 @@ fn avoid(
 }
 
 impl PlacedPicture {
+    /// Whether a free part of a line ends at this frame.
+    pub(crate) fn frames(&self, part: &Range<i64>) -> bool {
+        let [_, right, _, left] = self.distances.map(i64::from);
+        self.text_frame
+            && (self.bounds.right.saturating_add(right) == part.start
+                || self.bounds.left.saturating_sub(left) == part.end)
+    }
+
     pub(crate) fn wrap_bottom(&self) -> i64 {
         self.bounds
             .bottom
@@ -187,6 +197,7 @@ impl PlacedPicture {
             descent: 0,
             cell: None,
             edges: Arc::default(),
+            text_frame: false,
         })
     }
 }
@@ -308,5 +319,6 @@ pub(crate) fn place_frame(
         allow_overlap: layout.allow_overlap,
         cell,
         edges: transform::edges(layout, context.style, [width, height], bounds)?,
+        text_frame: false,
     })
 }

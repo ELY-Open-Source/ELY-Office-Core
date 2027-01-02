@@ -1,12 +1,16 @@
 //! The definition of a report in the layout of Excel, ECMA-376 Part 1 §18.10.
 use std::collections::{HashMap, HashSet};
 
-use eoc_model::{PivotField, PivotForm, PivotItem, PivotReport, PivotSort, PivotTable};
+use eoc_model::{
+    PivotField, PivotForm, PivotItem, PivotRegion, PivotReport, PivotSort, PivotTable,
+};
 use eoc_table::pivot::{AxisItem, Frame, ItemKind, Report, arrange_keys, repeated};
 
 use super::notes::{Notes, carry, copy, prefixes};
 use super::{dictionary::Fields, filters, name, pair};
-use crate::sheet::pivot::{layout, limits, show, show::Formats};
+use crate::sheet::number;
+use crate::sheet::pivot::{child, children};
+use crate::sheet::pivot::{extension, layout, limits, painted, show, show::Formats};
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result};
 
 /// The place of each key in the item list of its field.
@@ -172,7 +176,11 @@ impl Writer<'_> {
                 None => {}
             }
             let Some(field) = shown else {
-                self.xml.push_str("/>");
+                self.xml.push('>');
+                if let Some(old) = old {
+                    copy(&mut self.xml, old, "extLst")?;
+                }
+                self.xml.push_str("</pivotField>");
                 continue;
             };
             if let Some(code) = &field.format {
@@ -222,6 +230,12 @@ impl Writer<'_> {
                     line.push((slot, *place));
                 }
                 self.xml.push_str(&limits::scope(by, &line));
+            }
+            if field.repeat {
+                let (uri, space) = (extension::FIELD, show::X14);
+                self.xml.push_str(&format!(
+                    r#"<extLst><ext uri="{uri}" xmlns:x14="{space}"><x14:pivotField fillDownLabels="1"/></ext></extLst>"#
+                ));
             }
             self.xml.push_str("</pivotField>");
             self.check()?;
@@ -361,6 +375,68 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// The looks given by hand. The file keeps them, and only the numbers of fields and items change.
+    fn painted(&mut self) -> Result<()> {
+        let painted = &self.pivot.layout.painted;
+        if painted.is_empty() {
+            return Ok(());
+        }
+        let list = match self.notes {
+            Some(notes) => child(notes.table, "formats")?,
+            None => None,
+        };
+        let list = list.ok_or(Error::Unrepresentable)?;
+        self.xml
+            .push_str(&format!(r#"<formats count="{}">"#, painted.len()));
+        for paint in painted {
+            let format = children(list, "format").nth(paint.place as usize);
+            let format = format.ok_or(Error::Unrepresentable)?;
+            let area = child(format, "pivotArea")?.ok_or(Error::InvalidXml)?;
+            self.xml.push_str("<format");
+            carry(&mut self.xml, format, &[]);
+            self.xml.push_str("><pivotArea");
+            carry(&mut self.xml, area, &["field"]);
+            if let PivotRegion::Button(key) = &paint.region {
+                let slot = self.maps.key(key)?;
+                self.put("field", &slot.to_string());
+            }
+            let count = paint.picks.len() + usize::from(!paint.measures.is_empty());
+            if count == 0 {
+                self.xml.push_str("/></format>");
+                continue;
+            }
+            self.xml
+                .push_str(&format!(r#"><references count="{count}">"#));
+            let mut picks = paint.picks.iter();
+            let stored = child(area, "references")?.ok_or(Error::InvalidXml)?;
+            for reference in children(stored, "reference") {
+                let values = reference.attribute("field").map(number).transpose()?;
+                let (slot, places) = if values == Some(painted::VALUES) {
+                    let places = paint.measures.iter().map(|place| *place as usize);
+                    (painted::VALUES as usize, places.collect())
+                } else {
+                    let (key, items) = picks.next().ok_or(Error::Unrepresentable)?;
+                    let slot = self.maps.key(key)?;
+                    let place = |item| self.places[slot].get(item).copied();
+                    let places: Option<Vec<_>> = items.iter().map(place).collect();
+                    (slot, places.ok_or(Error::Unrepresentable)?)
+                };
+                let count = places.len();
+                self.xml
+                    .push_str(&format!(r#"<reference field="{slot}" count="{count}""#));
+                carry(&mut self.xml, reference, &["field", "count"]);
+                self.xml.push('>');
+                for place in places {
+                    self.xml.push_str(&format!(r#"<x v="{place}"/>"#));
+                }
+                self.xml.push_str("</reference>");
+            }
+            self.xml.push_str("</references></pivotArea></format>");
+        }
+        self.xml.push_str("</formats>");
+        Ok(())
+    }
+
     fn values(&mut self) -> Result<()> {
         let spec = &self.pivot.layout;
         let notes = self
@@ -465,6 +541,7 @@ pub(super) fn definition<'a>(
     writer.axis("col", &spec.columns, &report.columns)?;
     writer.pages()?;
     writer.values()?;
+    writer.painted()?;
     let mut xml = writer.xml;
     let styled = match notes {
         Some(notes) => {

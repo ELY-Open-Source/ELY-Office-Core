@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Range;
+use std::sync::Arc;
 
 use eoc::desk::{
     Answer, Availability, Basis, CalculationReport, Command, Composing, CopyReport, Edit, Figure,
@@ -12,16 +13,18 @@ use eoc::desk::{
 };
 use eoc::doc::ReviewView;
 use eoc::model::{
-    AlignTo, Alignment, AnimationDirection, BLOCK_ROWS, CalculatedValue, CalculationState,
-    Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment, CommentId,
-    CommentReply, CommentTarget, CommentThread, Crop, CustomShow, ExternalId, Format, LayerOrder,
-    LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering,
-    ObjectId, PageMove, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedPart, RevealPattern,
-    ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, Script, Segment,
-    SheetVisibility, ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId,
-    SlideRect, SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style,
-    StyleId, TabAlignment, TabLeader, TabStop, TextFormat, TransitionEffect, TransitionSpeed,
-    Underline, VectorPath,
+    AlignTo, Alignment, AnchorAlign, AnimationDirection, BLOCK_ROWS, CalculatedValue,
+    CalculationState, Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment,
+    CommentId, CommentReply, CommentTarget, CommentThread, Crop, CustomShow, DropCap, ExternalId,
+    Format, FrameHeight, FrameWrap, HorizontalOrigin, LayerOrder, LineSpacing, ListLevel,
+    ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering, ObjectId, PageMove,
+    ParagraphBorder, ParagraphBorders, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedPart,
+    RevealPattern, ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, RuleStyle,
+    Script, Segment, ShadePattern, Shading, SheetVisibility, ShowAction, ShowKind, ShowPages,
+    ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup,
+    SlideSize, SlideTransition, Strike, Style, StyleId, TabAlignment, TabLeader, TabStop,
+    TextFormat, TextFrame, TransitionEffect, TransitionSpeed, Underline, VectorPath,
+    VerticalOrigin,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
@@ -258,6 +261,97 @@ impl<T: Wire> Wire for Box<T> {
 
     fn take(fields: &mut Fields<'_>) -> Result<Self> {
         T::take(fields).map(Self::new)
+    }
+}
+
+impl<T: Wire> Wire for Arc<T> {
+    fn put(&self, body: &mut Body) {
+        (**self).put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        T::take(fields).map(Self::new)
+    }
+}
+
+impl Wire for ParagraphBorder {
+    fn put(&self, body: &mut Body) {
+        let Self {
+            style,
+            width_eighth_pt,
+            space_pt,
+            color,
+            shadow,
+        } = self;
+        style.put(body);
+        width_eighth_pt.put(body);
+        u16::from(*space_pt).put(body);
+        color.put(body);
+        shadow.put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        Ok(Self {
+            style: Wire::take(fields)?,
+            width_eighth_pt: Wire::take(fields)?,
+            space_pt: level(Wire::take(fields)?)?,
+            color: Wire::take(fields)?,
+            shadow: Wire::take(fields)?,
+        })
+    }
+}
+
+impl Wire for TextFrame {
+    fn put(&self, body: &mut Body) {
+        let Self {
+            drop_cap,
+            lines,
+            width,
+            height,
+            horizontal_space,
+            vertical_space,
+            wrap,
+            horizontal,
+            vertical,
+            x,
+            y,
+            align_x,
+            align_y,
+            locked,
+        } = self;
+        drop_cap.put(body);
+        u16::from(*lines).put(body);
+        width.put(body);
+        height.put(body);
+        horizontal_space.put(body);
+        vertical_space.put(body);
+        wrap.put(body);
+        horizontal.put(body);
+        vertical.put(body);
+        x.put(body);
+        y.put(body);
+        align_x.put(body);
+        align_y.put(body);
+        locked.put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        Ok(Self {
+            drop_cap: Wire::take(fields)?,
+            lines: level(Wire::take(fields)?)?,
+            width: Wire::take(fields)?,
+            height: Wire::take(fields)?,
+            horizontal_space: Wire::take(fields)?,
+            vertical_space: Wire::take(fields)?,
+            wrap: Wire::take(fields)?,
+            horizontal: Wire::take(fields)?,
+            vertical: Wire::take(fields)?,
+            x: Wire::take(fields)?,
+            y: Wire::take(fields)?,
+            align_x: Wire::take(fields)?,
+            align_y: Wire::take(fields)?,
+            locked: Wire::take(fields)?,
+        })
     }
 }
 
@@ -570,7 +664,7 @@ records! {
     CommentReply { author, created_unix_ms, text, parent }
     CommentThread { resolved, replies }
     TextFormat { bytes, format }
-    TextRevision { id, bytes, removed, author, created_unix_ms, kind }
+    TextRevision { id, bytes, end, removed, author, created_unix_ms, kind }
     RemovedPart { revision, bytes, previous }
     PriorParagraph { style, format, flow }
     ParagraphFlow {
@@ -578,12 +672,14 @@ records! {
         contextual_spacing, snap_to_grid, kinsoku, word_wrap, overflow_punct, top_line_punct,
         auto_space_de, auto_space_dn, bidi, adjust_right_indent, suppress_auto_hyphens, line, tabs,
         numbering, suppress_numbering, page_break_before, column_break_before, keep_next,
-        keep_lines, widow_control
+        keep_lines, widow_control, borders, shading, frame
     }
     TabStop { position, alignment, leader }
     SortKey { column, descending }
     SlideSize { width_emu, height_emu }
     SlideRect { left_emu, top_emu, width_emu, height_emu }
+    ParagraphBorders { top, left, bottom, right, between, bar }
+    Shading { pattern, color, fill }
     SlideSection { name, first }
     CustomShow { name, slides }
     SlideSetup { first_number, notes_size }
@@ -612,7 +708,7 @@ choices! {
         0 => None, 1 => Single, 2 => Double, 3 => Words, 4 => Heavy, 5 => Dotted,
         6 => DottedHeavy, 7 => Dash, 8 => DashHeavy, 9 => DashLong, 10 => DashLongHeavy,
         11 => DotDash, 12 => DotDashHeavy, 13 => DotDotDash, 14 => DotDotDashHeavy, 15 => Wavy,
-        16 => WavyHeavy, 17 => WavyDouble
+        16 => WavyHeavy, 17 => WavyDouble, 18 => Accounting, 19 => DoubleAccounting
     }
     CellValue {
         0 => Blank,
@@ -637,6 +733,57 @@ choices! {
     }
     LineSpacing { 0 => Auto { 0: size }, 1 => AtLeast { 0: size }, 2 => Exact { 0: size } }
     TabAlignment { 0 => Start, 1 => Center, 2 => End, 3 => Decimal, 4 => Bar, 5 => Clear }
+    RuleStyle {
+        0 => None,
+        1 => Single,
+        2 => Thick,
+        3 => Double,
+        4 => Triple,
+        5 => Dotted,
+        6 => Dashed,
+        7 => DashSmallGap,
+        8 => DotDash,
+        9 => DotDotDash,
+        10 => DashDotStroked,
+        11 => ThinThickSmallGap,
+        12 => ThickThinSmallGap,
+        13 => ThinThickThinSmallGap,
+        14 => ThinThickMediumGap,
+        15 => ThickThinMediumGap,
+        16 => ThinThickThinMediumGap,
+        17 => ThinThickLargeGap,
+        18 => ThickThinLargeGap,
+        19 => ThinThickThinLargeGap,
+        20 => Wave,
+        21 => DoubleWave,
+        22 => Emboss,
+        23 => Engrave,
+        24 => Outset,
+        25 => Inset
+    }
+    ShadePattern {
+        0 => Clear,
+        1 => Solid,
+        2 => Percent { 0: share },
+        3 => HorizontalStripe,
+        4 => VerticalStripe,
+        5 => ReverseDiagonalStripe,
+        6 => DiagonalStripe,
+        7 => HorizontalCross,
+        8 => DiagonalCross,
+        9 => ThinHorizontalStripe,
+        10 => ThinVerticalStripe,
+        11 => ThinReverseDiagonalStripe,
+        12 => ThinDiagonalStripe,
+        13 => ThinHorizontalCross,
+        14 => ThinDiagonalCross
+    }
+    DropCap { 0 => None, 1 => Text, 2 => Margin }
+    FrameHeight { 0 => Content, 1 => AtLeast { 0: size }, 2 => Exact { 0: size } }
+    FrameWrap { 0 => Automatic, 1 => Around, 2 => Tight, 3 => Through, 4 => NotBeside, 5 => None }
+    HorizontalOrigin { 0 => Page, 1 => Margin, 2 => Column, 3 => Character }
+    VerticalOrigin { 0 => Page, 1 => Margin, 2 => Paragraph, 3 => Line }
+    AnchorAlign { 0 => Start, 1 => Center, 2 => End, 3 => Inside, 4 => Outside }
     TabLeader { 0 => None, 1 => Dots, 2 => Dashes, 3 => Line, 4 => Heavy, 5 => MiddleDot }
     NumberFormat {
         0 => Decimal,
@@ -777,7 +924,8 @@ choices! {
         63 => OrderObjects { selected: selected, order: order },
         64 => GroupObjects { 0: selected },
         65 => SplitGroups { 0: selected },
-        66 => ConnectObjects { start: start, end: end }
+        66 => ConnectObjects { start: start, end: end },
+        68 => InsertParagraphAfter { after: after, text: text }
     }
     Command {
         0 => AttachView { 0: layout },
@@ -1038,6 +1186,36 @@ mod tests {
             }),
             suppress_numbering: true,
             widow_control: Some(false),
+            borders: Some(
+                ParagraphBorders {
+                    left: Some(ParagraphBorder {
+                        style: RuleStyle::Wave,
+                        width_eighth_pt: 6,
+                        space_pt: 31,
+                        color: Some([1, 2, 3]),
+                        shadow: true,
+                    }),
+                    ..ParagraphBorders::default()
+                }
+                .into(),
+            ),
+            shading: Some(Shading {
+                pattern: ShadePattern::Percent(125),
+                color: None,
+                fill: Some([4, 5, 6]),
+            }),
+            frame: Some(
+                TextFrame {
+                    drop_cap: DropCap::Margin,
+                    lines: 3,
+                    height: FrameHeight::Exact(600),
+                    wrap: FrameWrap::NotBeside,
+                    y: -20,
+                    align_x: Some(AnchorAlign::Outside),
+                    ..TextFrame::default()
+                }
+                .into(),
+            ),
             ..ParagraphFlow::default()
         };
         let previous = vec![TextFormat {
@@ -1062,6 +1240,7 @@ mod tests {
             .map(|kind| TextRevision {
                 id: RevisionId::from_value(4),
                 bytes: 0..2,
+                end: true,
                 removed: vec![RemovedPart {
                     revision: RevisionId::from_value(3),
                     bytes: 1..4,

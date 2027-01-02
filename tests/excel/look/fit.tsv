@@ -1,0 +1,602 @@
+build 16.0.20625
+default	size	font	size	bold	text	width
+Arial	10	Arial	8	False	00123	27
+Arial	10	Arial	8	False	2	9
+Arial	10	Arial	8	False	7	9
+Arial	10	Arial	8	False	HHHHHHHHHH	59.5
+Arial	10	Arial	8	True	00123	27
+Arial	10	Arial	8	True	2	9
+Arial	10	Arial	8	True	7	9
+Arial	10	Arial	8	True	HHHHHHHHHH	64.5
+Arial	10	Arial	10	False	00123	32
+Arial	10	Arial	10	False	2	10
+Arial	10	Arial	10	False	7	10
+Arial	10	Arial	10	False	HHHHHHHHHH	69.5
+Arial	10	Arial	10	True	00123	32
+Arial	10	Arial	10	True	2	10
+Arial	10	Arial	10	True	7	10
+Arial	10	Arial	10	True	HHHHHHHHHH	75
+Arial	10	Arial	11	False	00123	34.5
+Arial	10	Arial	11	False	2	10.5
+Arial	10	Arial	11	False	7	10.5
+Arial	10	Arial	11	False	HHHHHHHHHH	85
+Arial	10	Arial	11	True	00123	34.5
+Arial	10	Arial	11	True	2	10.5
+Arial	10	Arial	11	True	7	10.5
+Arial	10	Arial	11	True	HHHHHHHHHH	85
+Arial	10	Arial	14	False	00123	45.5
+Arial	10	Arial	14	False	2	13.5
+Arial	10	Arial	14	False	7	13.5
+Arial	10	Arial	14	False	HHHHHHHHHH	106.5
+Arial	10	Arial	14	True	00123	45.5
+Arial	10	Arial	14	True	2	13.5
+Arial	10	Arial	14	True	7	13.5
+Arial	10	Arial	14	True	HHHHHHHHHH	106.5
+Arial	10	Arial	20	False	00123	62.5
+Arial	10	Arial	20	False	2	18.5
+Arial	10	Arial	20	False	7	18.5
+Arial	10	Arial	20	False	HHHHHHHHHH	154.5
+Arial	10	Arial	20	True	00123	62.5
+Arial	10	Arial	20	True	2	18.5
+Arial	10	Arial	20	True	7	18.5
+Arial	10	Arial	20	True	HHHHHHHHHH	154.5
+Arial	10	Calibri	8	False	00123	23.5
+Arial	10	Calibri	8	False	2	7.5
+Arial	10	Calibri	8	False	7	7.5
+Arial	10	Calibri	8	False	HHHHHHHHHH	53.5
+Arial	10	Calibri	8	True	00123	23.5
+Arial	10	Calibri	8	True	2	7.5
+Arial	10	Calibri	8	True	7	7.5
+Arial	10	Calibri	8	True	HHHHHHHHHH	53.5
+Arial	10	Calibri	10	False	00123	29.5
+Arial	10	Calibri	10	False	2	9.5
+Arial	10	Calibri	10	False	7	9.5
+Arial	10	Calibri	10	False	HHHHHHHHHH	64.5
+Arial	10	Calibri	10	True	00123	29.5
+Arial	10	Calibri	10	True	2	9.5
+Arial	10	Calibri	10	True	7	9.5
+Arial	10	Calibri	10	True	HHHHHHHHHH	69.5
+Arial	10	Calibri	11	False	00123	32
+Arial	10	Calibri	11	False	2	10
+Arial	10	Calibri	11	False	7	10
+Arial	10	Calibri	11	False	HHHHHHHHHH	75
+Arial	10	Calibri	11	True	00123	32
+Arial	10	Calibri	11	True	2	10
+Arial	10	Calibri	11	True	7	10
+Arial	10	Calibri	11	True	HHHHHHHHHH	75
+Arial	10	Calibri	14	False	00123	40.5
+Arial	10	Calibri	14	False	2	12.5
+Arial	10	Calibri	14	False	7	12.5
+Arial	10	Calibri	14	False	HHHHHHHHHH	91
+Arial	10	Calibri	14	True	00123	40.5
+Arial	10	Calibri	14	True	2	12.5
+Arial	10	Calibri	14	True	7	12.5
+Arial	10	Calibri	14	True	HHHHHHHHHH	96.5
+Arial	10	Calibri	20	False	00123	56.5
+Arial	10	Calibri	20	False	2	16.5
+Arial	10	Calibri	20	False	7	16.5
+Arial	10	Calibri	20	False	HHHHHHHHHH	133
+Arial	10	Calibri	20	True	00123	56.5
+Arial	10	Calibri	20	True	2	16.5
+Arial	10	Calibri	20	True	7	16.5
+Arial	10	Calibri	20	True	HHHHHHHHHH	133
+Arial	10	Times New Roman	8	False	00123	23.5
+Arial	10	Times New Roman	8	False	2	7.5
+Arial	10	Times New Roman	8	False	7	7.5
+Arial	10	Times New Roman	8	False	HHHHHHHHHH	58.5
+Arial	10	Times New Roman	8	True	00123	23.5
+Arial	10	Times New Roman	8	True	2	7.5
+Arial	10	Times New Roman	8	True	7	7.5
+Arial	10	Times New Roman	8	True	HHHHHHHHHH	63.5
+Arial	10	Times New Roman	10	False	00123	29.5
+Arial	10	Times New Roman	10	False	2	9.5
+Arial	10	Times New Roman	10	False	7	9.5
+Arial	10	Times New Roman	10	False	HHHHHHHHHH	75
+Arial	10	Times New Roman	10	True	00123	29.5
+Arial	10	Times New Roman	10	True	2	9.5
+Arial	10	Times New Roman	10	True	7	9.5
+Arial	10	Times New Roman	10	True	HHHHHHHHHH	80
+Arial	10	Times New Roman	11	False	00123	32
+Arial	10	Times New Roman	11	False	2	10
+Arial	10	Times New Roman	11	False	7	10
+Arial	10	Times New Roman	11	False	HHHHHHHHHH	80
+Arial	10	Times New Roman	11	True	00123	32
+Arial	10	Times New Roman	11	True	2	10
+Arial	10	Times New Roman	11	True	7	10
+Arial	10	Times New Roman	11	True	HHHHHHHHHH	90
+Arial	10	Times New Roman	14	False	00123	40.5
+Arial	10	Times New Roman	14	False	2	12.5
+Arial	10	Times New Roman	14	False	7	12.5
+Arial	10	Times New Roman	14	False	HHHHHHHHHH	101.5
+Arial	10	Times New Roman	14	True	00123	40.5
+Arial	10	Times New Roman	14	True	2	12.5
+Arial	10	Times New Roman	14	True	7	12.5
+Arial	10	Times New Roman	14	True	HHHHHHHHHH	117
+Arial	10	Times New Roman	20	False	00123	56.5
+Arial	10	Times New Roman	20	False	2	16.5
+Arial	10	Times New Roman	20	False	7	16.5
+Arial	10	Times New Roman	20	False	HHHHHHHHHH	148.5
+Arial	10	Times New Roman	20	True	00123	56.5
+Arial	10	Times New Roman	20	True	2	16.5
+Arial	10	Times New Roman	20	True	7	16.5
+Arial	10	Times New Roman	20	True	HHHHHHHHHH	164
+Arial	10	Verdana	8	False	00123	29.5
+Arial	10	Verdana	8	False	2	9.5
+Arial	10	Verdana	8	False	7	9.5
+Arial	10	Verdana	8	False	HHHHHHHHHH	64.5
+Arial	10	Verdana	8	True	00123	32
+Arial	10	Verdana	8	True	2	10
+Arial	10	Verdana	8	True	7	10
+Arial	10	Verdana	8	True	HHHHHHHHHH	69.5
+Arial	10	Verdana	10	False	00123	38
+Arial	10	Verdana	10	False	2	12
+Arial	10	Verdana	10	False	7	12
+Arial	10	Verdana	10	False	HHHHHHHHHH	81
+Arial	10	Verdana	10	True	00123	40.5
+Arial	10	Verdana	10	True	2	12.5
+Arial	10	Verdana	10	True	7	12.5
+Arial	10	Verdana	10	True	HHHHHHHHHH	91
+Arial	10	Verdana	11	False	00123	40.5
+Arial	10	Verdana	11	False	2	12.5
+Arial	10	Verdana	11	False	7	12.5
+Arial	10	Verdana	11	False	HHHHHHHHHH	91
+Arial	10	Verdana	11	True	00123	45.5
+Arial	10	Verdana	11	True	2	13.5
+Arial	10	Verdana	11	True	7	13.5
+Arial	10	Verdana	11	True	HHHHHHHHHH	96.5
+Arial	10	Verdana	14	False	00123	51.5
+Arial	10	Verdana	14	False	2	15.5
+Arial	10	Verdana	14	False	7	15.5
+Arial	10	Verdana	14	False	HHHHHHHHHH	112.5
+Arial	10	Verdana	14	True	00123	56.5
+Arial	10	Verdana	14	True	2	16.5
+Arial	10	Verdana	14	True	7	16.5
+Arial	10	Verdana	14	True	HHHHHHHHHH	123
+Arial	10	Verdana	20	False	00123	71
+Arial	10	Verdana	20	False	2	21
+Arial	10	Verdana	20	False	7	21
+Arial	10	Verdana	20	False	HHHHHHHHHH	160.5
+Arial	10	Verdana	20	True	00123	79
+Arial	10	Verdana	20	True	2	22.5
+Arial	10	Verdana	20	True	7	22.5
+Arial	10	Verdana	20	True	HHHHHHHHHH	181
+Arial	10	Courier New	8	False	00123	29.5
+Arial	10	Courier New	8	False	2	9.5
+Arial	10	Courier New	8	False	7	9.5
+Arial	10	Courier New	8	False	HHHHHHHHHH	54.5
+Arial	10	Courier New	8	True	00123	29.5
+Arial	10	Courier New	8	True	2	9.5
+Arial	10	Courier New	8	True	7	9.5
+Arial	10	Courier New	8	True	HHHHHHHHHH	54.5
+Arial	10	Courier New	10	False	00123	34.5
+Arial	10	Courier New	10	False	2	10.5
+Arial	10	Courier New	10	False	7	10.5
+Arial	10	Courier New	10	False	HHHHHHHHHH	64.5
+Arial	10	Courier New	10	True	00123	34.5
+Arial	10	Courier New	10	True	2	10.5
+Arial	10	Courier New	10	True	7	10.5
+Arial	10	Courier New	10	True	HHHHHHHHHH	64.5
+Arial	10	Courier New	11	False	00123	38
+Arial	10	Courier New	11	False	2	12
+Arial	10	Courier New	11	False	7	12
+Arial	10	Courier New	11	False	HHHHHHHHHH	70.5
+Arial	10	Courier New	11	True	00123	38
+Arial	10	Courier New	11	True	2	12
+Arial	10	Courier New	11	True	7	12
+Arial	10	Courier New	11	True	HHHHHHHHHH	70.5
+Arial	10	Courier New	14	False	00123	49
+Arial	10	Courier New	14	False	2	15
+Arial	10	Courier New	14	False	7	15
+Arial	10	Courier New	14	False	HHHHHHHHHH	92
+Arial	10	Courier New	14	True	00123	49
+Arial	10	Courier New	14	True	2	15
+Arial	10	Courier New	14	True	7	15
+Arial	10	Courier New	14	True	HHHHHHHHHH	92
+Arial	10	Courier New	20	False	00123	67.5
+Arial	10	Courier New	20	False	2	19.5
+Arial	10	Courier New	20	False	7	19.5
+Arial	10	Courier New	20	False	HHHHHHHHHH	129
+Arial	10	Courier New	20	True	00123	67.5
+Arial	10	Courier New	20	True	2	19.5
+Arial	10	Courier New	20	True	7	19.5
+Arial	10	Courier New	20	True	HHHHHHHHHH	129
+Calibri	11	Arial	8	False	00123	27
+Calibri	11	Arial	8	False	2	9
+Calibri	11	Arial	8	False	7	9
+Calibri	11	Arial	8	False	HHHHHHHHHH	59.5
+Calibri	11	Arial	8	True	00123	27
+Calibri	11	Arial	8	True	2	9
+Calibri	11	Arial	8	True	7	9
+Calibri	11	Arial	8	True	HHHHHHHHHH	64.5
+Calibri	11	Arial	10	False	00123	32
+Calibri	11	Arial	10	False	2	10
+Calibri	11	Arial	10	False	7	10
+Calibri	11	Arial	10	False	HHHHHHHHHH	69.5
+Calibri	11	Arial	10	True	00123	32
+Calibri	11	Arial	10	True	2	10
+Calibri	11	Arial	10	True	7	10
+Calibri	11	Arial	10	True	HHHHHHHHHH	75
+Calibri	11	Arial	11	False	00123	34.5
+Calibri	11	Arial	11	False	2	10.5
+Calibri	11	Arial	11	False	7	10.5
+Calibri	11	Arial	11	False	HHHHHHHHHH	85
+Calibri	11	Arial	11	True	00123	34.5
+Calibri	11	Arial	11	True	2	10.5
+Calibri	11	Arial	11	True	7	10.5
+Calibri	11	Arial	11	True	HHHHHHHHHH	85
+Calibri	11	Arial	14	False	00123	45.5
+Calibri	11	Arial	14	False	2	13.5
+Calibri	11	Arial	14	False	7	13.5
+Calibri	11	Arial	14	False	HHHHHHHHHH	106.5
+Calibri	11	Arial	14	True	00123	45.5
+Calibri	11	Arial	14	True	2	13.5
+Calibri	11	Arial	14	True	7	13.5
+Calibri	11	Arial	14	True	HHHHHHHHHH	106.5
+Calibri	11	Arial	20	False	00123	62.5
+Calibri	11	Arial	20	False	2	18.5
+Calibri	11	Arial	20	False	7	18.5
+Calibri	11	Arial	20	False	HHHHHHHHHH	154.5
+Calibri	11	Arial	20	True	00123	62.5
+Calibri	11	Arial	20	True	2	18.5
+Calibri	11	Arial	20	True	7	18.5
+Calibri	11	Arial	20	True	HHHHHHHHHH	154.5
+Calibri	11	Calibri	8	False	00123	23.5
+Calibri	11	Calibri	8	False	2	7.5
+Calibri	11	Calibri	8	False	7	7.5
+Calibri	11	Calibri	8	False	HHHHHHHHHH	53.5
+Calibri	11	Calibri	8	True	00123	23.5
+Calibri	11	Calibri	8	True	2	7.5
+Calibri	11	Calibri	8	True	7	7.5
+Calibri	11	Calibri	8	True	HHHHHHHHHH	53.5
+Calibri	11	Calibri	10	False	00123	29.5
+Calibri	11	Calibri	10	False	2	9.5
+Calibri	11	Calibri	10	False	7	9.5
+Calibri	11	Calibri	10	False	HHHHHHHHHH	64.5
+Calibri	11	Calibri	10	True	00123	29.5
+Calibri	11	Calibri	10	True	2	9.5
+Calibri	11	Calibri	10	True	7	9.5
+Calibri	11	Calibri	10	True	HHHHHHHHHH	69.5
+Calibri	11	Calibri	11	False	00123	32
+Calibri	11	Calibri	11	False	2	10
+Calibri	11	Calibri	11	False	7	10
+Calibri	11	Calibri	11	False	HHHHHHHHHH	75
+Calibri	11	Calibri	11	True	00123	32
+Calibri	11	Calibri	11	True	2	10
+Calibri	11	Calibri	11	True	7	10
+Calibri	11	Calibri	11	True	HHHHHHHHHH	75
+Calibri	11	Calibri	14	False	00123	40.5
+Calibri	11	Calibri	14	False	2	12.5
+Calibri	11	Calibri	14	False	7	12.5
+Calibri	11	Calibri	14	False	HHHHHHHHHH	91
+Calibri	11	Calibri	14	True	00123	40.5
+Calibri	11	Calibri	14	True	2	12.5
+Calibri	11	Calibri	14	True	7	12.5
+Calibri	11	Calibri	14	True	HHHHHHHHHH	96.5
+Calibri	11	Calibri	20	False	00123	56.5
+Calibri	11	Calibri	20	False	2	16.5
+Calibri	11	Calibri	20	False	7	16.5
+Calibri	11	Calibri	20	False	HHHHHHHHHH	133
+Calibri	11	Calibri	20	True	00123	56.5
+Calibri	11	Calibri	20	True	2	16.5
+Calibri	11	Calibri	20	True	7	16.5
+Calibri	11	Calibri	20	True	HHHHHHHHHH	133
+Calibri	11	Times New Roman	8	False	00123	23.5
+Calibri	11	Times New Roman	8	False	2	7.5
+Calibri	11	Times New Roman	8	False	7	7.5
+Calibri	11	Times New Roman	8	False	HHHHHHHHHH	58.5
+Calibri	11	Times New Roman	8	True	00123	23.5
+Calibri	11	Times New Roman	8	True	2	7.5
+Calibri	11	Times New Roman	8	True	7	7.5
+Calibri	11	Times New Roman	8	True	HHHHHHHHHH	63.5
+Calibri	11	Times New Roman	10	False	00123	29.5
+Calibri	11	Times New Roman	10	False	2	9.5
+Calibri	11	Times New Roman	10	False	7	9.5
+Calibri	11	Times New Roman	10	False	HHHHHHHHHH	75
+Calibri	11	Times New Roman	10	True	00123	29.5
+Calibri	11	Times New Roman	10	True	2	9.5
+Calibri	11	Times New Roman	10	True	7	9.5
+Calibri	11	Times New Roman	10	True	HHHHHHHHHH	80
+Calibri	11	Times New Roman	11	False	00123	32
+Calibri	11	Times New Roman	11	False	2	10
+Calibri	11	Times New Roman	11	False	7	10
+Calibri	11	Times New Roman	11	False	HHHHHHHHHH	80
+Calibri	11	Times New Roman	11	True	00123	32
+Calibri	11	Times New Roman	11	True	2	10
+Calibri	11	Times New Roman	11	True	7	10
+Calibri	11	Times New Roman	11	True	HHHHHHHHHH	90
+Calibri	11	Times New Roman	14	False	00123	40.5
+Calibri	11	Times New Roman	14	False	2	12.5
+Calibri	11	Times New Roman	14	False	7	12.5
+Calibri	11	Times New Roman	14	False	HHHHHHHHHH	101.5
+Calibri	11	Times New Roman	14	True	00123	40.5
+Calibri	11	Times New Roman	14	True	2	12.5
+Calibri	11	Times New Roman	14	True	7	12.5
+Calibri	11	Times New Roman	14	True	HHHHHHHHHH	117
+Calibri	11	Times New Roman	20	False	00123	56.5
+Calibri	11	Times New Roman	20	False	2	16.5
+Calibri	11	Times New Roman	20	False	7	16.5
+Calibri	11	Times New Roman	20	False	HHHHHHHHHH	148.5
+Calibri	11	Times New Roman	20	True	00123	56.5
+Calibri	11	Times New Roman	20	True	2	16.5
+Calibri	11	Times New Roman	20	True	7	16.5
+Calibri	11	Times New Roman	20	True	HHHHHHHHHH	164
+Calibri	11	Verdana	8	False	00123	29.5
+Calibri	11	Verdana	8	False	2	9.5
+Calibri	11	Verdana	8	False	7	9.5
+Calibri	11	Verdana	8	False	HHHHHHHHHH	64.5
+Calibri	11	Verdana	8	True	00123	32
+Calibri	11	Verdana	8	True	2	10
+Calibri	11	Verdana	8	True	7	10
+Calibri	11	Verdana	8	True	HHHHHHHHHH	69.5
+Calibri	11	Verdana	10	False	00123	38
+Calibri	11	Verdana	10	False	2	12
+Calibri	11	Verdana	10	False	7	12
+Calibri	11	Verdana	10	False	HHHHHHHHHH	81
+Calibri	11	Verdana	10	True	00123	40.5
+Calibri	11	Verdana	10	True	2	12.5
+Calibri	11	Verdana	10	True	7	12.5
+Calibri	11	Verdana	10	True	HHHHHHHHHH	91
+Calibri	11	Verdana	11	False	00123	40.5
+Calibri	11	Verdana	11	False	2	12.5
+Calibri	11	Verdana	11	False	7	12.5
+Calibri	11	Verdana	11	False	HHHHHHHHHH	91
+Calibri	11	Verdana	11	True	00123	45.5
+Calibri	11	Verdana	11	True	2	13.5
+Calibri	11	Verdana	11	True	7	13.5
+Calibri	11	Verdana	11	True	HHHHHHHHHH	96.5
+Calibri	11	Verdana	14	False	00123	51.5
+Calibri	11	Verdana	14	False	2	15.5
+Calibri	11	Verdana	14	False	7	15.5
+Calibri	11	Verdana	14	False	HHHHHHHHHH	112.5
+Calibri	11	Verdana	14	True	00123	56.5
+Calibri	11	Verdana	14	True	2	16.5
+Calibri	11	Verdana	14	True	7	16.5
+Calibri	11	Verdana	14	True	HHHHHHHHHH	123
+Calibri	11	Verdana	20	False	00123	71
+Calibri	11	Verdana	20	False	2	21
+Calibri	11	Verdana	20	False	7	21
+Calibri	11	Verdana	20	False	HHHHHHHHHH	160.5
+Calibri	11	Verdana	20	True	00123	79
+Calibri	11	Verdana	20	True	2	22.5
+Calibri	11	Verdana	20	True	7	22.5
+Calibri	11	Verdana	20	True	HHHHHHHHHH	181
+Calibri	11	Courier New	8	False	00123	29.5
+Calibri	11	Courier New	8	False	2	9.5
+Calibri	11	Courier New	8	False	7	9.5
+Calibri	11	Courier New	8	False	HHHHHHHHHH	54.5
+Calibri	11	Courier New	8	True	00123	29.5
+Calibri	11	Courier New	8	True	2	9.5
+Calibri	11	Courier New	8	True	7	9.5
+Calibri	11	Courier New	8	True	HHHHHHHHHH	54.5
+Calibri	11	Courier New	10	False	00123	34.5
+Calibri	11	Courier New	10	False	2	10.5
+Calibri	11	Courier New	10	False	7	10.5
+Calibri	11	Courier New	10	False	HHHHHHHHHH	64.5
+Calibri	11	Courier New	10	True	00123	34.5
+Calibri	11	Courier New	10	True	2	10.5
+Calibri	11	Courier New	10	True	7	10.5
+Calibri	11	Courier New	10	True	HHHHHHHHHH	64.5
+Calibri	11	Courier New	11	False	00123	38
+Calibri	11	Courier New	11	False	2	12
+Calibri	11	Courier New	11	False	7	12
+Calibri	11	Courier New	11	False	HHHHHHHHHH	70.5
+Calibri	11	Courier New	11	True	00123	38
+Calibri	11	Courier New	11	True	2	12
+Calibri	11	Courier New	11	True	7	12
+Calibri	11	Courier New	11	True	HHHHHHHHHH	70.5
+Calibri	11	Courier New	14	False	00123	49
+Calibri	11	Courier New	14	False	2	15
+Calibri	11	Courier New	14	False	7	15
+Calibri	11	Courier New	14	False	HHHHHHHHHH	92
+Calibri	11	Courier New	14	True	00123	49
+Calibri	11	Courier New	14	True	2	15
+Calibri	11	Courier New	14	True	7	15
+Calibri	11	Courier New	14	True	HHHHHHHHHH	92
+Calibri	11	Courier New	20	False	00123	67.5
+Calibri	11	Courier New	20	False	2	19.5
+Calibri	11	Courier New	20	False	7	19.5
+Calibri	11	Courier New	20	False	HHHHHHHHHH	129
+Calibri	11	Courier New	20	True	00123	67.5
+Calibri	11	Courier New	20	True	2	19.5
+Calibri	11	Courier New	20	True	7	19.5
+Calibri	11	Courier New	20	True	HHHHHHHHHH	129
+Verdana	14	Arial	8	False	00123	27
+Verdana	14	Arial	8	False	2	9
+Verdana	14	Arial	8	False	7	9
+Verdana	14	Arial	8	False	HHHHHHHHHH	59.5
+Verdana	14	Arial	8	True	00123	27
+Verdana	14	Arial	8	True	2	9
+Verdana	14	Arial	8	True	7	9
+Verdana	14	Arial	8	True	HHHHHHHHHH	64.5
+Verdana	14	Arial	10	False	00123	32
+Verdana	14	Arial	10	False	2	10
+Verdana	14	Arial	10	False	7	10
+Verdana	14	Arial	10	False	HHHHHHHHHH	69.5
+Verdana	14	Arial	10	True	00123	32
+Verdana	14	Arial	10	True	2	10
+Verdana	14	Arial	10	True	7	10
+Verdana	14	Arial	10	True	HHHHHHHHHH	74.5
+Verdana	14	Arial	11	False	00123	34.5
+Verdana	14	Arial	11	False	2	10.5
+Verdana	14	Arial	11	False	7	10.5
+Verdana	14	Arial	11	False	HHHHHHHHHH	84.5
+Verdana	14	Arial	11	True	00123	34.5
+Verdana	14	Arial	11	True	2	10.5
+Verdana	14	Arial	11	True	7	10.5
+Verdana	14	Arial	11	True	HHHHHHHHHH	84.5
+Verdana	14	Arial	14	False	00123	45.5
+Verdana	14	Arial	14	False	2	13.5
+Verdana	14	Arial	14	False	7	13.5
+Verdana	14	Arial	14	False	HHHHHHHHHH	105.5
+Verdana	14	Arial	14	True	00123	45.5
+Verdana	14	Arial	14	True	2	13.5
+Verdana	14	Arial	14	True	7	13.5
+Verdana	14	Arial	14	True	HHHHHHHHHH	105.5
+Verdana	14	Arial	20	False	00123	62.5
+Verdana	14	Arial	20	False	2	18.5
+Verdana	14	Arial	20	False	7	18.5
+Verdana	14	Arial	20	False	HHHHHHHHHH	153.5
+Verdana	14	Arial	20	True	00123	62.5
+Verdana	14	Arial	20	True	2	18.5
+Verdana	14	Arial	20	True	7	18.5
+Verdana	14	Arial	20	True	HHHHHHHHHH	153.5
+Verdana	14	Calibri	8	False	00123	23.5
+Verdana	14	Calibri	8	False	2	7.5
+Verdana	14	Calibri	8	False	7	7.5
+Verdana	14	Calibri	8	False	HHHHHHHHHH	53.5
+Verdana	14	Calibri	8	True	00123	23.5
+Verdana	14	Calibri	8	True	2	7.5
+Verdana	14	Calibri	8	True	7	7.5
+Verdana	14	Calibri	8	True	HHHHHHHHHH	53.5
+Verdana	14	Calibri	10	False	00123	29.5
+Verdana	14	Calibri	10	False	2	9.5
+Verdana	14	Calibri	10	False	7	9.5
+Verdana	14	Calibri	10	False	HHHHHHHHHH	64.5
+Verdana	14	Calibri	10	True	00123	29.5
+Verdana	14	Calibri	10	True	2	9.5
+Verdana	14	Calibri	10	True	7	9.5
+Verdana	14	Calibri	10	True	HHHHHHHHHH	69.5
+Verdana	14	Calibri	11	False	00123	32
+Verdana	14	Calibri	11	False	2	10
+Verdana	14	Calibri	11	False	7	10
+Verdana	14	Calibri	11	False	HHHHHHHHHH	74.5
+Verdana	14	Calibri	11	True	00123	32
+Verdana	14	Calibri	11	True	2	10
+Verdana	14	Calibri	11	True	7	10
+Verdana	14	Calibri	11	True	HHHHHHHHHH	74.5
+Verdana	14	Calibri	14	False	00123	40.5
+Verdana	14	Calibri	14	False	2	12.5
+Verdana	14	Calibri	14	False	7	12.5
+Verdana	14	Calibri	14	False	HHHHHHHHHH	90.5
+Verdana	14	Calibri	14	True	00123	40.5
+Verdana	14	Calibri	14	True	2	12.5
+Verdana	14	Calibri	14	True	7	12.5
+Verdana	14	Calibri	14	True	HHHHHHHHHH	95.5
+Verdana	14	Calibri	20	False	00123	56.5
+Verdana	14	Calibri	20	False	2	16.5
+Verdana	14	Calibri	20	False	7	16.5
+Verdana	14	Calibri	20	False	HHHHHHHHHH	132
+Verdana	14	Calibri	20	True	00123	56.5
+Verdana	14	Calibri	20	True	2	16.5
+Verdana	14	Calibri	20	True	7	16.5
+Verdana	14	Calibri	20	True	HHHHHHHHHH	132
+Verdana	14	Times New Roman	8	False	00123	23.5
+Verdana	14	Times New Roman	8	False	2	7.5
+Verdana	14	Times New Roman	8	False	7	7.5
+Verdana	14	Times New Roman	8	False	HHHHHHHHHH	58.5
+Verdana	14	Times New Roman	8	True	00123	23.5
+Verdana	14	Times New Roman	8	True	2	7.5
+Verdana	14	Times New Roman	8	True	7	7.5
+Verdana	14	Times New Roman	8	True	HHHHHHHHHH	63.5
+Verdana	14	Times New Roman	10	False	00123	29.5
+Verdana	14	Times New Roman	10	False	2	9.5
+Verdana	14	Times New Roman	10	False	7	9.5
+Verdana	14	Times New Roman	10	False	HHHHHHHHHH	74.5
+Verdana	14	Times New Roman	10	True	00123	29.5
+Verdana	14	Times New Roman	10	True	2	9.5
+Verdana	14	Times New Roman	10	True	7	9.5
+Verdana	14	Times New Roman	10	True	HHHHHHHHHH	79.5
+Verdana	14	Times New Roman	11	False	00123	32
+Verdana	14	Times New Roman	11	False	2	10
+Verdana	14	Times New Roman	11	False	7	10
+Verdana	14	Times New Roman	11	False	HHHHHHHHHH	79.5
+Verdana	14	Times New Roman	11	True	00123	32
+Verdana	14	Times New Roman	11	True	2	10
+Verdana	14	Times New Roman	11	True	7	10
+Verdana	14	Times New Roman	11	True	HHHHHHHHHH	89.5
+Verdana	14	Times New Roman	14	False	00123	40.5
+Verdana	14	Times New Roman	14	False	2	12.5
+Verdana	14	Times New Roman	14	False	7	12.5
+Verdana	14	Times New Roman	14	False	HHHHHHHHHH	100.5
+Verdana	14	Times New Roman	14	True	00123	40.5
+Verdana	14	Times New Roman	14	True	2	12.5
+Verdana	14	Times New Roman	14	True	7	12.5
+Verdana	14	Times New Roman	14	True	HHHHHHHHHH	116
+Verdana	14	Times New Roman	20	False	00123	56.5
+Verdana	14	Times New Roman	20	False	2	16.5
+Verdana	14	Times New Roman	20	False	7	16.5
+Verdana	14	Times New Roman	20	False	HHHHHHHHHH	147
+Verdana	14	Times New Roman	20	True	00123	56.5
+Verdana	14	Times New Roman	20	True	2	16.5
+Verdana	14	Times New Roman	20	True	7	16.5
+Verdana	14	Times New Roman	20	True	HHHHHHHHHH	162.5
+Verdana	14	Verdana	8	False	00123	29.5
+Verdana	14	Verdana	8	False	2	9.5
+Verdana	14	Verdana	8	False	7	9.5
+Verdana	14	Verdana	8	False	HHHHHHHHHH	64.5
+Verdana	14	Verdana	8	True	00123	32
+Verdana	14	Verdana	8	True	2	10
+Verdana	14	Verdana	8	True	7	10
+Verdana	14	Verdana	8	True	HHHHHHHHHH	69.5
+Verdana	14	Verdana	10	False	00123	38
+Verdana	14	Verdana	10	False	2	12
+Verdana	14	Verdana	10	False	7	12
+Verdana	14	Verdana	10	False	HHHHHHHHHH	80.5
+Verdana	14	Verdana	10	True	00123	40.5
+Verdana	14	Verdana	10	True	2	12.5
+Verdana	14	Verdana	10	True	7	12.5
+Verdana	14	Verdana	10	True	HHHHHHHHHH	90.5
+Verdana	14	Verdana	11	False	00123	40.5
+Verdana	14	Verdana	11	False	2	12.5
+Verdana	14	Verdana	11	False	7	12.5
+Verdana	14	Verdana	11	False	HHHHHHHHHH	90.5
+Verdana	14	Verdana	11	True	00123	45.5
+Verdana	14	Verdana	11	True	2	13.5
+Verdana	14	Verdana	11	True	7	13.5
+Verdana	14	Verdana	11	True	HHHHHHHHHH	95.5
+Verdana	14	Verdana	14	False	00123	51.5
+Verdana	14	Verdana	14	False	2	15.5
+Verdana	14	Verdana	14	False	7	15.5
+Verdana	14	Verdana	14	False	HHHHHHHHHH	111.5
+Verdana	14	Verdana	14	True	00123	56.5
+Verdana	14	Verdana	14	True	2	16.5
+Verdana	14	Verdana	14	True	7	16.5
+Verdana	14	Verdana	14	True	HHHHHHHHHH	122
+Verdana	14	Verdana	20	False	00123	71
+Verdana	14	Verdana	20	False	2	21
+Verdana	14	Verdana	20	False	7	21
+Verdana	14	Verdana	20	False	HHHHHHHHHH	159.5
+Verdana	14	Verdana	20	True	00123	78.5
+Verdana	14	Verdana	20	True	2	22.5
+Verdana	14	Verdana	20	True	7	22.5
+Verdana	14	Verdana	20	True	HHHHHHHHHH	179.5
+Verdana	14	Courier New	8	False	00123	29.5
+Verdana	14	Courier New	8	False	2	9.5
+Verdana	14	Courier New	8	False	7	9.5
+Verdana	14	Courier New	8	False	HHHHHHHHHH	54.5
+Verdana	14	Courier New	8	True	00123	29.5
+Verdana	14	Courier New	8	True	2	9.5
+Verdana	14	Courier New	8	True	7	9.5
+Verdana	14	Courier New	8	True	HHHHHHHHHH	54.5
+Verdana	14	Courier New	10	False	00123	34.5
+Verdana	14	Courier New	10	False	2	10.5
+Verdana	14	Courier New	10	False	7	10.5
+Verdana	14	Courier New	10	False	HHHHHHHHHH	64.5
+Verdana	14	Courier New	10	True	00123	34.5
+Verdana	14	Courier New	10	True	2	10.5
+Verdana	14	Courier New	10	True	7	10.5
+Verdana	14	Courier New	10	True	HHHHHHHHHH	64.5
+Verdana	14	Courier New	11	False	00123	38
+Verdana	14	Courier New	11	False	2	12
+Verdana	14	Courier New	11	False	7	12
+Verdana	14	Courier New	11	False	HHHHHHHHHH	70.5
+Verdana	14	Courier New	11	True	00123	38
+Verdana	14	Courier New	11	True	2	12
+Verdana	14	Courier New	11	True	7	12
+Verdana	14	Courier New	11	True	HHHHHHHHHH	70.5
+Verdana	14	Courier New	14	False	00123	49
+Verdana	14	Courier New	14	False	2	15
+Verdana	14	Courier New	14	False	7	15
+Verdana	14	Courier New	14	False	HHHHHHHHHH	91.5
+Verdana	14	Courier New	14	True	00123	49
+Verdana	14	Courier New	14	True	2	15
+Verdana	14	Courier New	14	True	7	15
+Verdana	14	Courier New	14	True	HHHHHHHHHH	91.5
+Verdana	14	Courier New	20	False	00123	67.5
+Verdana	14	Courier New	20	False	2	19.5
+Verdana	14	Courier New	20	False	7	19.5
+Verdana	14	Courier New	20	False	HHHHHHHHHH	128
+Verdana	14	Courier New	20	True	00123	67.5
+Verdana	14	Courier New	20	True	2	19.5
+Verdana	14	Courier New	20	True	7	19.5
+Verdana	14	Courier New	20	True	HHHHHHHHHH	128

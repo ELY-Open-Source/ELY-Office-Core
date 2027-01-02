@@ -109,6 +109,7 @@ fn decode(
     Ok((result, unknown))
 }
 
+/// Whether some setting could not be read, and the part with the settings of a printer and its size.
 pub(super) fn read(
     book: &crate::opc::Opc<'_>,
     path: &str,
@@ -116,17 +117,21 @@ pub(super) fn read(
     table: &mut Table,
     colors: &Colors,
     remaining: &mut usize,
-) -> Result<bool> {
+) -> Result<(bool, Option<(String, usize)>)> {
     let driver = child(sheet, SETUP)?.and_then(|n| n.attribute((book.class.rel(), "id")));
-    if let Some(id) = driver {
-        // Check the package binding without opening a printer or interpreting its driver data.
-        book.related(path, id, "printerSettings")?;
-    }
+    // Check the package binding without opening a printer or interpreting its driver data.
+    let printer = driver
+        .map(|id| {
+            let part = book.related(path, id, "printerSettings")?;
+            let size = book.parts.size(&part)?;
+            Ok::<_, Error>((part, size))
+        })
+        .transpose()?;
     let (settings, unknown) = decode(sheet, colors, remaining)?;
     table
         .set_print_settings(settings)
         .map_err(|_| Error::InvalidXml)?;
-    Ok(unknown || driver.is_some())
+    Ok((unknown, printer))
 }
 
 fn direct(parent: Node<'_, '_>, node: Node<'_, '_>) -> Result<()> {

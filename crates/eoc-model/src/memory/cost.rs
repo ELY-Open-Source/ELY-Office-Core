@@ -101,6 +101,9 @@ impl Cost {
         if let Some(decided) = &entry.decided {
             self.slice(decided);
         }
+        if let Some(joined) = &entry.joined {
+            self.slice(joined);
+        }
         if let Some(formats) = &entry.formats {
             self.slice(formats);
         }
@@ -125,6 +128,11 @@ impl Model {
             + self
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())
+                .sum::<usize>()
+            + self
+                .kept_pivots()
+                .iter()
+                .map(|kept| kept.bytes() + kept.cache.as_ref().map_or(0, |cache| cache.bytes()))
                 .sum::<usize>()
             + self
                 .workbook_links()

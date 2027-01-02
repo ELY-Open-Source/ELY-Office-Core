@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::{
     Endpoint, ErrorKind, Reference, Result, Structured, Target, error, name_char, name_start,
-    valid_name, valid_sheet_name,
+    parameter_name, valid_name, valid_sheet_name,
 };
 use crate::formula::lexer::quoted;
 
@@ -159,7 +159,7 @@ pub(in crate::formula) fn read(source: &str, start: usize) -> Result<Read> {
         area
     } else if plain && word.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
         return Ok(Read::Other);
-    } else if valid_name(word) && prefix.end_sheet.is_none() {
+    } else if prefix.end_sheet.is_none() && (valid_name(word) || plain && parameter_name(word)) {
         (Target::Name(word.to_owned()), end)
     } else {
         let kind = if word.contains('$') || word.is_empty() {

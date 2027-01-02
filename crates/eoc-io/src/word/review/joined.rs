@@ -1,0 +1,110 @@
+//! Joins paragraphs of the source whose ends went away, so that everything else is written in place.
+
+use eoc_model::Kept;
+
+use super::*;
+
+/// Markup between two paragraphs that can stand between the runs of one as well.
+pub(super) fn may_go_between(node: Node<'_, '_>, w: &str) -> bool {
+    node.tag_name().namespace() == Some(w)
+        && matches!(
+            node.tag_name().name(),
+            "bookmarkStart"
+                | "bookmarkEnd"
+                | "commentRangeStart"
+                | "commentRangeEnd"
+                | "permStart"
+                | "permEnd"
+                | "proofErr"
+        )
+}
+
+fn raw<'a>(node: Node<'a, '_>) -> &'a str {
+    &node.document().input_text()[node.range()]
+}
+
+/// The properties of a paragraph and the markup behind them.
+fn halves<'a, 'i>(p: Node<'a, 'i>, w: &str) -> Result<(Option<Node<'a, 'i>>, &'a str)> {
+    let pr = child(p, w, "pPr")?;
+    let start = match pr {
+        Some(pr) => pr.range().end,
+        None => match p.first_child() {
+            Some(first) => first.range().start,
+            None => return Ok((None, "")),
+        },
+    };
+    let end = p.last_child().map_or(start, |last| last.range().end);
+    Ok((pr, &p.document().input_text()[start..end]))
+}
+
+/// What stands between two paragraphs of the same parent.
+fn between<'a>(first: Node<'a, '_>, next: Node<'a, '_>, w: &str) -> Result<&'a str> {
+    let mut node = first;
+    loop {
+        node = node.next_sibling().ok_or(Error::Unrepresentable)?;
+        if node == next {
+            break;
+        }
+        if !whitespace(node) && !may_go_between(node, w) {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(&first.document().input_text()[first.range().end..next.range().start])
+}
+
+/// The source and its model with the paragraphs joined that decisions have joined since then.
+pub(crate) fn join_source(
+    parts: &Parts,
+    before: &Model,
+    after: &Model,
+) -> Result<Option<(Parts, Model)>> {
+    let Some(model) = before.with_joins_of(after)? else {
+        return Ok(None);
+    };
+    let book = Opc::open(parts)?;
+    let w = book.class.word();
+    let source = parts.text(book.main)?;
+    let doc = xml::parse(source)?;
+    let body = crate::word::body(doc.root_element(), book.class)?;
+    let places = crate::word::paragraph_places(body, book.class, before)?;
+    let places: BTreeMap<_, _> = places.into_iter().map(|(p, id)| (id, p)).collect();
+    let mut edits = Edits::default();
+    for id in after.walk() {
+        if !matches!(after.object(id)?, Object::Paragraph(_)) || before.object(id).is_err() {
+            continue;
+        }
+        let pieces = after.joined_paragraphs(id)?.iter();
+        let mut pieces = pieces
+            .filter(|piece| before.object(piece.id).is_ok())
+            .peekable();
+        if pieces.peek().is_none() {
+            continue;
+        }
+        let p = *places.get(&id).ok_or(Error::Unrepresentable)?;
+        let (mut properties, content) = halves(p, w)?;
+        let (mut last, mut content) = (p, content.to_owned());
+        for piece in pieces {
+            let next = *places.get(&piece.id).ok_or(Error::Unrepresentable)?;
+            // A declaration on the paragraph would be lost for its runs.
+            let declared = next.parent_element().ok_or(Error::Unrepresentable)?;
+            if next.namespaces().count() != declared.namespaces().count() {
+                return Err(Error::Unrepresentable);
+            }
+            let (own, more) = halves(next, w)?;
+            content.push_str(between(last, next, w)?);
+            content.push_str(more);
+            if piece.kept == Kept::Nothing {
+                properties = own;
+            }
+            last = next;
+        }
+        let mut joined = Edits::default();
+        joined.set_inner(p, [properties.map_or("", raw), &content].concat())?;
+        let range = p.range().start..last.range().end;
+        edits.replace(range, joined.apply_node(p)?);
+    }
+    let text = edits.apply(source)?;
+    let mut out = parts.clone();
+    out.set(book.main, text)?;
+    Ok(Some((out, model)))
+}

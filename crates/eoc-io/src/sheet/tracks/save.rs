@@ -1,4 +1,4 @@
-use eoc_model::{EMU_PER_LOGICAL_PX, EMU_PER_PT, WorksheetGrid};
+use eoc_model::{EMU_PER_PT, WorksheetGrid, digits_from_width};
 use roxmltree::Node;
 
 use super::outline::{Bands, Track, summary_after};
@@ -12,11 +12,11 @@ use crate::xml::blocks::{Blocks, List};
 use crate::{Error, MAX_PACKAGE_BYTES, Result};
 
 fn width(size: u64) -> Result<String> {
-    let pixel = EMU_PER_LOGICAL_PX as u64;
-    if !size.is_multiple_of(pixel) || size == 0 || size > 1792 * pixel {
-        return Err(Error::Unrepresentable);
-    }
-    let value = (((size / pixel) * 256) / 7) as f64 / 256.;
+    const PARTS: u64 = 256;
+    let parts = digits_from_width(size)
+        .filter(|parts| (1..=PARTS * PARTS).contains(parts))
+        .ok_or(Error::Unrepresentable)?;
+    let value = parts as f64 / PARTS as f64;
     if column_emu(value)? != size {
         return Err(Error::Unrepresentable);
     }
@@ -57,7 +57,10 @@ fn attributes(track: Track, row: bool) -> Result<String> {
     let mut out = String::new();
     if let Some(size) = track.size {
         let value = measure(size, row)?;
-        out.push_str(&format!(r#" {key}="{value}" {custom}="1""#));
+        out.push_str(&format!(r#" {key}="{value}""#));
+        if !track.fitted {
+            out.push_str(&format!(r#" {custom}="1""#));
+        }
     }
     if track.hidden {
         out.push_str(r#" hidden="1""#);
@@ -74,10 +77,14 @@ fn attributes(track: Track, row: bool) -> Result<String> {
 fn update(node: Node<'_, '_>, row: bool, old: Track, new: Track, edits: &mut Edits) -> Result<()> {
     let (key, custom) = keys(row);
     let reveal_zero = old.hidden && !new.hidden && old.size.is_none() && node.has_attribute(key);
-    if old.size != new.size || reveal_zero {
+    if (old.size, old.fitted) != (new.size, new.fitted) || reveal_zero {
         if let Some(size) = new.size {
             set_attribute(node, key, &measure(size, row)?, edits)?;
-            set_attribute(node, custom, "1", edits)?;
+            if new.fitted {
+                clear(node, custom, edits);
+            } else {
+                set_attribute(node, custom, "1", edits)?;
+            }
         } else {
             clear(node, key, edits);
             clear(node, custom, edits);

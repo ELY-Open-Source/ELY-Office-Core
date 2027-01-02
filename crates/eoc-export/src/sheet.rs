@@ -8,15 +8,19 @@ pub use text::{
     FormulaOutput, Newline, PrefixPolicy, TextExport, TextOptions, TextReport, export_text,
 };
 
+use std::collections::BTreeMap;
+
 use eoc_model::{
-    BannerItem, CalculatedValue, CellAddress, CellKind, CellValue, ConditionalStyle, Location,
-    ModelError, ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
+    BannerItem, CalculatedValue, CellAddress, CellKind, CellRange, CellValue, ConditionalStyle,
+    Location, ModelError, ObjectId, SheetVisibility, Snapshot, StyleId, Table, Version,
 };
+use eoc_table::CellOverlay;
 use eoc_table::eval::Context;
 use eoc_table::format::{DateSystem, FormatError, Formatted, Locale, NumberFormat};
-use eoc_table::print::{PrintPage, PrintPlan, PrintRect, paginate};
+use eoc_table::grid::general;
+use eoc_table::print::{PrintPage, PrintPlan, PrintRect, Ruler, paginate, paginate_measured};
 use eoc_table::rules::{Evaluator, RuleError, SkippedRule};
-use eoc_table::workbook::table;
+use eoc_table::workbook::{last_value, table};
 
 use crate::{OutputError, PageSelection};
 
@@ -70,6 +74,23 @@ pub(crate) fn value(snapshot: &Snapshot, data: &Table, at: CellAddress) -> Resul
     })
 }
 
+/// What a page shows for the cell. A formula without a confirmed result has its last value, or
+/// nothing when the second part is false.
+fn shown(
+    snapshot: &Snapshot,
+    data: &Table,
+    at: CellAddress,
+) -> Result<(CalculatedValue, Option<bool>)> {
+    match value(snapshot, data, at) {
+        Err(SheetError::Model(ModelError::UnconfirmedCell(_))) => {
+            let last = last_value(snapshot, at);
+            let held = last.is_some();
+            Ok((last.unwrap_or(CalculatedValue::Blank), Some(held)))
+        }
+        value => Ok((value?, None)),
+    }
+}
+
 pub(crate) fn format(
     data: &Table,
     at: CellAddress,
@@ -83,6 +104,43 @@ pub(crate) fn format(
         .map_err(|error| SheetError::Format(at, error))
 }
 
+/// Formula cells without a confirmed result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitingCells {
+    pub range: CellRange,
+    /// They show the last value of the file, which can be out of date. Otherwise they are empty.
+    pub last_value: bool,
+}
+
+/// Joins cells below each other, so a filled column takes one entry.
+fn waiting(cells: impl Iterator<Item = (CellAddress, bool)>) -> Vec<WaitingCells> {
+    let mut cells: Vec<_> = cells.collect();
+    cells.sort_unstable_by_key(|(at, _)| (at.column, at.row));
+    let mut found: Vec<WaitingCells> = Vec::new();
+    for (at, last_value) in cells {
+        if let Some(WaitingCells {
+            range,
+            last_value: same,
+        }) = found.last_mut()
+            && *same == last_value
+            && (range.table, range.first_column) == (at.table, at.column)
+            && range.first_row + range.row_count == at.row
+        {
+            range.row_count += 1;
+            continue;
+        }
+        let range = CellRange {
+            table: at.table,
+            first_row: at.row,
+            first_column: at.column,
+            row_count: 1,
+            column_count: 1,
+        };
+        found.push(WaitingCells { range, last_value });
+    }
+    found
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PrintedCell {
     pub address: CellAddress,
@@ -90,6 +148,8 @@ pub struct PrintedCell {
     pub style: Option<StyleId>,
     pub bold: bool,
     pub conditional: ConditionalStyle,
+    /// A data bar or an icon.
+    pub mark: Option<CellOverlay>,
     pub value: Formatted,
 }
 
@@ -98,6 +158,17 @@ pub struct PrintedPage {
     pub physical: u32,
     pub page: PrintPage,
     pub cells: Vec<PrintedCell>,
+    /// Cells of other pages whose text goes on here.
+    pub passing: Vec<PassingCell>,
+}
+
+/// The area of the cell is the part of this page that its text covers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PassingCell {
+    pub cell: PrintedCell,
+    /// Left edge of the cell itself on this page, which lies outside the area.
+    pub x: i64,
+    pub width: u64,
 }
 
 pub struct SheetOutput {
@@ -107,6 +178,10 @@ pub struct SheetOutput {
     layout: PrintPlan,
     pages: Vec<PrintedPage>,
     skipped: Vec<SkippedRule>,
+    /// Cells shown in the General format, because theirs has no rendering yet.
+    unformatted: Vec<CellAddress>,
+    /// Formula cells without a confirmed result, and whether they show their last value.
+    waiting: BTreeMap<CellAddress, bool>,
 }
 
 fn checkpoint(cancelled: &mut dyn FnMut() -> bool) -> Result<()> {
@@ -129,9 +204,38 @@ impl SheetOutput {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Self> {
         checkpoint(cancelled)?;
+        let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
+        Self::filled(snapshot, locale, context, layout, cancelled)
+    }
+
+    /// Columns get the widths of the workbook's default font on paper, and long texts go on over the
+    /// next pages.
+    pub fn measured(
+        snapshot: &Snapshot,
+        sheet: ObjectId,
+        locale: Locale,
+        context: &Context,
+        ruler: &mut Ruler<'_>,
+        page_limit: usize,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self> {
+        checkpoint(cancelled)?;
+        let layout = paginate_measured(snapshot, sheet, page_limit, locale, ruler)
+            .map_err(SheetError::Geometry)?;
+        Self::filled(snapshot, locale, context, layout, cancelled)
+    }
+
+    fn filled(
+        snapshot: &Snapshot,
+        locale: Locale,
+        context: &Context,
+        layout: PrintPlan,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Self> {
+        let sheet = layout.sheet();
         let data = table(snapshot.model(), sheet)?;
         let system = snapshot.model().calculation_settings().date_system;
-        let layout = paginate(snapshot, sheet, page_limit).map_err(SheetError::Geometry)?;
+        let mut arrays = Vec::new();
         if data.print_settings().areas.is_empty()
             && data.print_settings().print
             && snapshot
@@ -139,17 +243,48 @@ impl SheetOutput {
                 .sheet(sheet)
                 .is_some_and(|s| s.visibility == SheetVisibility::Visible)
         {
-            text::check_arrays(snapshot, sheet, data, None)?;
+            arrays = text::waiting_arrays(snapshot, sheet, data, None)?;
         }
-        let mut evaluator = Evaluator::new(snapshot, context);
+        let mut evaluator = Evaluator::new(snapshot, context).with_last_values();
+        let mut unformatted = Vec::new();
+        let mut waiting = BTreeMap::new();
         let mut remaining = context.cell_limit;
         let mut pages = Vec::new();
+        let mut print = |address: CellAddress, rect, style| -> Result<PrintedCell> {
+            remaining = remaining.checked_sub(1).ok_or(SheetError::Limit)?;
+            let (raw, unconfirmed) = shown(snapshot, data, address)?;
+            if let Some(last) = unconfirmed {
+                waiting.insert(address, last);
+            }
+            let value = match format(data, address, &raw, locale, system) {
+                Err(SheetError::Format(at, error)) => Formatted::hashed(error).or_else(|error| {
+                    eprintln!("stage=number_format at={at:?} code={error:?}");
+                    unformatted.push(at);
+                    general(&raw, locale, system).map_err(|e| SheetError::Format(at, e))
+                }),
+                value => value,
+            }?;
+            let (conditional, mark) = evaluator
+                .cell(address)
+                .map_err(|e| SheetError::Rule(address, e))?;
+            let mark = CellOverlay::new(snapshot.model(), address, mark)?;
+            let grid = data.grid();
+            Ok(PrintedCell {
+                address,
+                rect,
+                style,
+                bold: grid.is_some_and(|g| g.is_bold(address.row, address.column)),
+                conditional,
+                mark,
+                value,
+            })
+        };
         for (i, page) in layout.pages().iter().enumerate() {
             checkpoint(cancelled)?;
             let mut cells = Vec::new();
             for region in page.regions() {
                 if !data.print_settings().areas.is_empty() {
-                    text::check_arrays(snapshot, sheet, data, Some(&region))?;
+                    arrays.extend(text::waiting_arrays(snapshot, sheet, data, Some(&region))?);
                 }
                 let mut push = |row, column, height: u32, width: u32, style| -> Result<()> {
                     checkpoint(cancelled)?;
@@ -160,26 +295,13 @@ impl SheetOutput {
                     ) else {
                         return Ok(());
                     };
-                    remaining = remaining.checked_sub(1).ok_or(SheetError::Limit)?;
                     let address = CellAddress {
                         table: sheet,
                         row,
                         column,
                     };
-                    let raw = value(snapshot, data, address)?;
-                    let value = format(data, address, &raw, locale, system)?;
-                    let conditional = evaluator
-                        .style(address)
-                        .map_err(|e| SheetError::Rule(address, e))?;
                     cells.try_reserve(1).map_err(|_| SheetError::Limit)?;
-                    cells.push(PrintedCell {
-                        address,
-                        rect,
-                        style,
-                        bold: data.grid().is_some_and(|g| g.is_bold(row, column)),
-                        conditional,
-                        value,
-                    });
+                    cells.push(print(address, rect, style)?);
                     Ok(())
                 };
                 for ((r, c), cell) in data.cells_in(region.rows.clone(), region.columns.clone()) {
@@ -192,13 +314,38 @@ impl SheetOutput {
                         push(at.row, at.column, 1, 1, None)?;
                     }
                 }
+                let caches = snapshot
+                    .model()
+                    .formula_caches_in(sheet, region.rows.clone());
+                for (at, _) in caches.filter(|(at, _)| region.columns.contains(&at.column)) {
+                    if snapshot.result(at).is_none() && data.cell(at.row, at.column).is_none() {
+                        push(at.row, at.column, 1, 1, None)?;
+                    }
+                }
             }
             cells.sort_unstable_by_key(|cell| (cell.address.row, cell.address.column));
+            let mut passing = Vec::new();
+            for text in layout.overhangs() {
+                for part in layout.passing(i, text) {
+                    checkpoint(cancelled)?;
+                    passing.push(PassingCell {
+                        cell: print(text.cell, part.area, None)?,
+                        x: part.x,
+                        width: part.width,
+                    });
+                }
+            }
             pages.push(PrintedPage {
                 physical: i as u32 + 1,
                 page: page.clone(),
                 cells,
+                passing,
             });
+        }
+        for at in arrays {
+            waiting
+                .entry(at)
+                .or_insert_with(|| last_value(snapshot, at).is_some());
         }
         eprintln!(
             "stage=sheet_print version={:?} sheet={sheet:?} pages={} cells={}",
@@ -213,6 +360,8 @@ impl SheetOutput {
             layout,
             pages,
             skipped: evaluator.skipped().cloned().collect(),
+            unformatted,
+            waiting,
         })
     }
 
@@ -227,6 +376,11 @@ impl SheetOutput {
     /// Conditional formats that the printed cells are shown without.
     pub fn skipped_rules(&self) -> &[SkippedRule] {
         &self.skipped
+    }
+
+    /// Cells that show the last value of the file or nothing, because their formula has no result.
+    pub fn waiting(&self) -> Vec<WaitingCells> {
+        waiting(self.waiting.iter().map(|(&at, &last)| (at, last)))
     }
 
     pub fn preview(&self) -> &[PrintedPage] {

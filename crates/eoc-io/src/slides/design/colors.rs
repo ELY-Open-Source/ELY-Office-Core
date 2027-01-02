@@ -172,7 +172,7 @@ fn font_scheme<'a, 'i>(root: Node<'a, 'i>, a: &str) -> Result<Node<'a, 'i>> {
     required(elements, a, "fontScheme")
 }
 
-pub(super) fn read_fonts(root: Node<'_, '_>, class: Conformance) -> Result<SlideFonts> {
+pub(crate) fn read_fonts(root: Node<'_, '_>, class: Conformance) -> Result<SlideFonts> {
     let a = class.drawing();
     let scheme = font_scheme(root, a)?;
     let mut fonts = SlideFonts::default();

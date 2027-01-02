@@ -154,6 +154,7 @@ fn workbook(target: Target) -> Item {
             context: super::sheets::CONTEXT,
             page_limit: 8,
             options: eoc_export::sheet::SheetOptions {
+                screen: 96,
                 style: style(),
                 allow_omissions: false,
                 values: Default::default(),

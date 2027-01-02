@@ -6,6 +6,7 @@ use eoc_model::{
     LineStyle,
 };
 
+use super::font::Face;
 use super::styles::{Catalog, Change};
 use super::*;
 use crate::odf::STYLE;
@@ -108,7 +109,7 @@ fn flag(value: Option<&str>) -> Result<bool> {
 }
 
 /// An unreadable value stays in the file and counts as absent.
-fn known<T>(value: Result<T>, absent: T, unread: &Cell<bool>) -> Result<T> {
+pub(super) fn known<T>(value: Result<T>, absent: T, unread: &Cell<bool>) -> Result<T> {
     match value {
         Err(Error::Limit) => Err(Error::Limit),
         Err(_) => {
@@ -198,6 +199,7 @@ pub(super) fn read(catalog: &Catalog<'_, '_>, name: Option<&str>) -> Result<(Cel
         known(value.map_or(Ok(None), line), None, &unread)
     };
     let look = CellLook {
+        font: super::font::read(catalog, name, &unread)?.against(&catalog.plain),
         fill,
         borders: CellBorders {
             left: side("border-left")?,
@@ -226,8 +228,8 @@ fn encode_line(line: Option<BorderLine>) -> Result<String> {
 }
 
 /// Attributes that turn the old look into the new one. Everything else in the style stays.
-pub(super) fn changes(old: &CellLook, new: &CellLook) -> Result<Vec<Change>> {
-    let mut out: Vec<Change> = Vec::new();
+pub(super) fn changes(plain: &Face, old: &CellLook, new: &CellLook) -> Result<Vec<Change>> {
+    let mut out = super::font::changes(&plain.with(&old.font)?, &plain.with(&new.font)?)?;
     if old.fill != new.fill {
         let value = match &new.fill {
             None => "transparent".to_owned(),

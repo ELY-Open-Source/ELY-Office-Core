@@ -1,3 +1,4 @@
+mod drawn;
 mod encode;
 pub(super) use encode::{add, duplicable, update};
 
@@ -5,7 +6,8 @@ use super::*;
 use crate::sheet::{constraints::flag, strings};
 use eoc_model::{
     Condition, ConditionKind, ConditionalRule, ConditionalStyle, RuleOperator, RulePrompt,
-    ScaleStop, ScaleValue, ValidationKind, ValidationRule, ValidationSeverity,
+    ScaleStop, ScaleValue, TextTest, TimePeriod, ValidationKind, ValidationRule,
+    ValidationSeverity,
 };
 
 const OPERATORS: [(RuleOperator, &str); 8] = [
@@ -28,6 +30,27 @@ const VALIDATIONS: [(ValidationKind, &str); 8] = [
     (ValidationKind::List, "list"),
     (ValidationKind::TextLength, "textLength"),
     (ValidationKind::Custom, "custom"),
+];
+
+/// The type of a rule and its operator.
+const TEXTS: [(TextTest, &str, &str); 4] = [
+    (TextTest::Contains, "containsText", "containsText"),
+    (TextTest::NotContains, "notContainsText", "notContains"),
+    (TextTest::BeginsWith, "beginsWith", "beginsWith"),
+    (TextTest::EndsWith, "endsWith", "endsWith"),
+];
+
+const PERIODS: [(TimePeriod, &str); 10] = [
+    (TimePeriod::Today, "today"),
+    (TimePeriod::Yesterday, "yesterday"),
+    (TimePeriod::Tomorrow, "tomorrow"),
+    (TimePeriod::Last7Days, "last7Days"),
+    (TimePeriod::LastWeek, "lastWeek"),
+    (TimePeriod::ThisWeek, "thisWeek"),
+    (TimePeriod::NextWeek, "nextWeek"),
+    (TimePeriod::LastMonth, "lastMonth"),
+    (TimePeriod::ThisMonth, "thisMonth"),
+    (TimePeriod::NextMonth, "nextMonth"),
 ];
 
 const SEVERITIES: [(ValidationSeverity, &str); 3] = [
@@ -61,6 +84,10 @@ pub(super) fn heap(settings: &RuleSettings) -> usize {
                     })
                     .sum::<usize>()
         }
+        RuleSettings::Conditional(ConditionalRule {
+            condition: Condition::Text(_, text),
+            ..
+        }) => text.len(),
         _ => 0,
     }
 }
@@ -104,6 +131,10 @@ fn stop(node: Node<'_, '_>) -> Result<ScaleValue> {
     if !flag(node, "gte")?.unwrap_or(true) {
         return Err(Error::Unsupported);
     }
+    limit(node)
+}
+
+fn limit(node: Node<'_, '_>) -> Result<ScaleValue> {
     let value = || {
         if node.tag_name().namespace() == Some(X14) {
             node.children()
@@ -119,6 +150,7 @@ fn stop(node: Node<'_, '_>) -> Result<ScaleValue> {
         Some("max") => Ok(ScaleValue::Maximum),
         Some("num") => Ok(ScaleValue::Number(value()?.to_owned())),
         Some("formula") => Ok(ScaleValue::Formula),
+        Some("autoMin" | "autoMax") => Ok(ScaleValue::Automatic),
         Some("percent" | "percentile") => {
             let n = value()?.parse::<f64>().map_err(|_| Error::Unsupported)?;
             if !(0.0..=100.0).contains(&n) || n.fract() != 0.0 {
@@ -167,6 +199,11 @@ fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSetting
     {
         return Err(Error::Unsupported);
     }
+    let set = |key| -> Result<bool> { Ok(flag(node, key)?.unwrap_or(false)) };
+    let count = |key: &str| -> Result<Option<u32>> {
+        let value = node.attribute(key).map(str::parse::<u32>).transpose();
+        value.map_err(|_| Error::Unsupported)
+    };
     let condition = match node.attribute("type") {
         Some("cellIs") => Condition::CellIs(find(
             &OPERATORS,
@@ -174,7 +211,34 @@ fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSetting
         )?),
         Some("expression") => Condition::Expression,
         Some("colorScale") => scale(node)?,
-        _ => return Err(Error::Unsupported),
+        Some("containsBlanks") => Condition::Blanks(true),
+        Some("notContainsBlanks") => Condition::Blanks(false),
+        Some("containsErrors") => Condition::Errors(true),
+        Some("notContainsErrors") => Condition::Errors(false),
+        Some("timePeriod") => Condition::TimePeriod(find(
+            &PERIODS,
+            node.attribute("timePeriod").ok_or(Error::Unsupported)?,
+        )?),
+        Some("aboveAverage") => Condition::Average {
+            above: flag(node, "aboveAverage")?.unwrap_or(true),
+            equal: set("equalAverage")?,
+            deviations: u8::try_from(count("stdDev")?.unwrap_or(0))
+                .map_err(|_| Error::Unsupported)?,
+        },
+        Some("top10") => Condition::Top {
+            rank: count("rank")?.ok_or(Error::Unsupported)?,
+            percent: set("percent")?,
+            bottom: set("bottom")?,
+        },
+        Some("duplicateValues") => Condition::Duplicates { unique: false },
+        Some("uniqueValues") => Condition::Duplicates { unique: true },
+        Some(kind) => {
+            let known = TEXTS.iter().find(|entry| entry.1 == kind);
+            let (test, ..) = known.ok_or(Error::Unsupported)?;
+            let text = node.attribute("text").ok_or(Error::Unsupported)?;
+            Condition::Text(*test, strings::decode(text)?)
+        }
+        None => return Err(Error::Unsupported),
     };
     let style = match node.attribute("dxfId") {
         Some(id) => styles
@@ -223,7 +287,10 @@ pub(super) fn settings(
 ) -> Result<RuleSettings> {
     match match kind {
         RuleKind::Validation => validation(node),
-        RuleKind::ConditionalFormat => conditional(node, styles),
+        RuleKind::ConditionalFormat => match node.attribute("type") {
+            Some("dataBar" | "iconSet") => drawn::read(node),
+            _ => conditional(node, styles),
+        },
     } {
         Err(Error::Unsupported) => Ok(RuleSettings::Preserved(condition_kind(node, kind))),
         result => result,

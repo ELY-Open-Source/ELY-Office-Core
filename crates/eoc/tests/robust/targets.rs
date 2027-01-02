@@ -443,8 +443,8 @@ fn round_trip(case: &Case, package: &Package, document: &Document) {
     }
 }
 
-/// No other format stores a repeated sheet name, and no conversion carries sparklines. ODF before
-/// 1.4 has no error value without a formula.
+/// No other format stores a repeated sheet name. Before ODF 1.4 there is no error value without a
+/// formula.
 fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
     let model = snapshot.model();
     let old = matches!(format, FileFormat::Ods(OdfVersion::V1_2 | OdfVersion::V1_3));
@@ -454,14 +454,10 @@ fn exceeds(snapshot: &Snapshot, format: FileFormat) -> bool {
     if model.order().iter().any(|&id| model.sheet(id).is_none()) {
         return true;
     }
-    model.order().iter().any(|&id| match model.object(id) {
-        Ok(Object::Table(table)) => {
-            !table.annotations().sparklines.is_empty()
-                || old
-                    && table.cells().any(|((row, column), _)| {
-                        matches!(table.value(row, column), CellValue::Error(_))
-                    })
-        }
+    old && model.order().iter().any(|&id| match model.object(id) {
+        Ok(Object::Table(table)) => table
+            .cells()
+            .any(|((row, column), _)| matches!(table.value(row, column), CellValue::Error(_))),
         _ => false,
     })
 }
@@ -1076,6 +1072,13 @@ fn font(case: &Case) -> Verdict {
         assert_eq!(loaded.len(), ids.len());
     }
     let mut out = String::new();
+    // Row heights of worksheets read the metrics tables by themselves.
+    let families = ["Robust".to_owned()];
+    for size in [1, 1100, 40_900] {
+        let style = TextStyle::default().style;
+        let metrics = fonts.pixel_metrics(&families, style, size, 600);
+        out.push_str(&format!("{metrics:?}"));
+    }
     for id in ids {
         out.push_str(&format!(
             "{:?} {:?}",

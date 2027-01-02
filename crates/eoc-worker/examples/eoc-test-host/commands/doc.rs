@@ -1276,6 +1276,7 @@ impl Stage for Doc {
                 marks.push(Revision {
                     id,
                     bytes: start..content.len(),
+                    end: false,
                     removed: Vec::new(),
                     author: "A".into(),
                     created_unix_ms: Some(TIME),

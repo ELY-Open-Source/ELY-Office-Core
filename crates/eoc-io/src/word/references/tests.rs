@@ -507,3 +507,61 @@ fn note_formatting_and_separators_are_read_kept_and_copied_with_the_note() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn a_note_goes_with_the_last_paragraph_that_refers_to_it() -> Result<()> {
+    let reference = |kind: &str, id: u32| {
+        format!(
+            r#"<w:p><w:r><w:t>{OLD}</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#
+        )
+    };
+    let body = [
+        reference("footnote", 1),
+        reference("footnote", 2),
+        reference("footnote", 2),
+        reference("endnote", 1),
+    ]
+    .concat();
+    let note = |kind: &str, id: u32| {
+        format!(
+            r#"<w:{kind} w:id="{id}"><w:p w:rsidR="00A1"><w:pPr><w:pStyle w:val="N"/></w:pPr><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {NEW}</w:t></w:r></w:p></w:{kind}>"#
+        )
+    };
+    for class in [Strict, Transitional] {
+        let mut parts = fixture(class, &body)?;
+        for (kind, ids) in [("footnote", &[1, 2][..]), ("endnote", &[1])] {
+            let base = parts.clone();
+            let notes: String = ids.iter().map(|&id| note(kind, id)).collect();
+            let xml = format!(
+                r#"<w:{kind}s xmlns:w="{}"><w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:{kind}>{notes}</w:{kind}s>"#,
+                class.word()
+            );
+            crate::opc::attach_word_xml(&Opc::open(&base)?, &mut parts, &format!("{kind}s"), xml)?;
+        }
+        let (package, doc) = Package::open(&parts.encode()?)?;
+        let base = doc.snapshot()?;
+        let ids = base.model().order().to_vec();
+        for (gone, foot, end) in [
+            (&[0][..], &[2][..], &[1][..]),
+            (&[1], &[1, 2], &[1]),
+            (&[1, 2], &[1], &[1]),
+            (&[3], &[1, 2], &[]),
+        ] {
+            let changed = doc.edit(doc.snapshot()?.version(), |tx| {
+                gone.iter().try_for_each(|&i| tx.remove(ids[i]).map(drop))
+            })?;
+            let (copy, reopened) = Package::open(&package.encode(&changed)?)?;
+            assert_eq!(reopened.snapshot()?.model().order().len(), 4 - gone.len());
+            for (kind, left) in [("footnote", foot), ("endnote", end)] {
+                let xml = markup(&copy, &format!("word/{kind}s1.xml"))?;
+                assert!(xml.contains(r#"w:type="separator""#));
+                assert_eq!(xml.matches(NEW).count(), left.len());
+                for &id in left {
+                    assert!(xml.contains(&note(kind, id)));
+                }
+            }
+            doc.undo(changed.version())?;
+        }
+    }
+    Ok(())
+}

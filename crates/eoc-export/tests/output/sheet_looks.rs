@@ -211,6 +211,7 @@ fn the_grid_and_the_printed_page_draw_the_same_cells() {
             .paint(&mut fonts, &style(), area, 1 << 24)
             .unwrap();
         let options = SheetOptions {
+            screen: 96,
             style: style(),
             allow_omissions: false,
             values: Default::default(),

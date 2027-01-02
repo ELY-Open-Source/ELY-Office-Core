@@ -1,5 +1,5 @@
 use eoc_model::{
-    AnimationBuild, AnimationEffect, AnimationStart, ChartKind, DiagnosticKind, Location,
+    AnimationBuild, AnimationEffect, AnimationStart, ChartKind, DiagnosticKind, Impact, Location,
     MediaCall, MediaSource, Model, MotionOrigin, Object, ObjectId, ShowAction, ShowKind, ShowPages,
     SlideAnimation, SlideId, SlideTransition, Snapshot, TransitionEffect,
 };
@@ -270,7 +270,8 @@ impl Package {
                 if matches!(
                     issue.kind,
                     DiagnosticKind::UnknownLayoutOption | DiagnosticKind::UnresolvedDependency
-                ) {
+                ) && issue.impact != Impact::PaintIncomplete
+                {
                     let object = issue.location.object();
                     let owner = object.map(|id| model.slide_of(id)).transpose()?.flatten();
                     found.push(ShowConflict {

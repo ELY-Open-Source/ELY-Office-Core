@@ -280,6 +280,27 @@ impl Model {
         Ok(())
     }
 
+    /// Replaces all direct overrides of a text.
+    pub(crate) fn install_formats(
+        &mut self,
+        id: ObjectId,
+        formats: Vec<TextFormat>,
+    ) -> Result<(), ModelError> {
+        let old = self
+            .objects
+            .get_mut(&id)
+            .ok_or(ModelError::MissingObject(id))?
+            .formats
+            .take();
+        let result = self.record_text_formats(id, &formats);
+        if result.is_err()
+            && let Some(entry) = self.objects.get_mut(&id)
+        {
+            entry.formats = old;
+        }
+        result
+    }
+
     /// Set the supplied fields, or clear all direct overrides with an empty format.
     pub fn set_text_format(
         &mut self,

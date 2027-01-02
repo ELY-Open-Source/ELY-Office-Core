@@ -19,6 +19,7 @@ use roxmltree::Node;
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
 use properties::{Defaults, Merge, Piece};
+pub(super) use properties::{theme_rgb, themed};
 pub(super) use styles::Styles;
 pub(super) use update::{bound, same_grid, update};
 pub(super) use write::encode as write;
@@ -191,8 +192,15 @@ impl Reader<'_, '_, '_> {
             .styles
             .resolve(pr, height, columns, &mut self.remaining)?;
         let defaults = Defaults::read(pr, self.class, rules, self.styles.theme())?;
+        // Word takes the place of the whole table from its first row.
+        let first = rows(node, w).next();
+        let first = first.map(|row| one(row, w, "trPr")).transpose()?.flatten();
+        let first = first.map(|pr| properties::table_alignment(pr, self.class));
         let mut builder = Builder {
             layout: TableLayout {
+                alignment: first.transpose()?.flatten().or(defaults.rules.alignment),
+                indent: defaults.rules.indent,
+                lines: defaults.lines(),
                 fixed: defaults.fixed,
                 preferred_width: pr
                     .map(|n| geometry::width(n, w, "tblW"))

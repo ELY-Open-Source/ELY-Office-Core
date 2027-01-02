@@ -18,7 +18,7 @@ fn substitute(parts: &mut Parts, path: &str, token: &str, new: &str) -> Result<(
 fn inspect(parts: &Parts) -> Result<Vec<ConversionDifference>> {
     let (package, _) = Package::open(&parts.encode()?)?;
     let mut changes = Vec::new();
-    check(&package, &mut changes, false)?;
+    check(&package, &mut changes, false, None)?;
     Ok(changes)
 }
 
@@ -153,7 +153,10 @@ fn names_and_ordinary_hidden_states_are_retained_in_both_encodings() -> Result<(
             visibility: Visibility::Visible,
         },
     ];
-    assert_eq!(inspect(&sheet::convert::build(&model, Strict, &tabs)?)?, []);
+    assert_eq!(
+        inspect(&sheet::convert::build(&model, Strict, &tabs, false)?)?,
+        []
+    );
     assert_eq!(
         inspect(&odf::sheet::convert::build(&model, V1_4Extended, &tabs)?)?,
         []

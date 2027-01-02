@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{
-    BorderStyle, Cell, CellDirection, CellLayout, RowLayout, Table, TableLayout, VerticalAlign,
+    BorderStyle, Cell, CellBorder, CellDirection, CellLayout, RowLayout, Table, TableLayout,
+    VerticalAlign,
 };
 
 use super::{MAX_EXPANDED_BYTES, geometry, grid};
@@ -43,6 +44,8 @@ struct Slot<'a> {
     style: &'a CellLayout,
     first: u32,
     last: u32,
+    /// Whether the table has lines of its own.
+    ruled: bool,
 }
 
 impl Writer<'_> {
@@ -106,6 +109,7 @@ impl Writer<'_> {
                             style,
                             first: row,
                             last: row + (cell.row_span - 1),
+                            ruled: layout.lines != [None; 3],
                         }
                     }
                 };
@@ -132,6 +136,21 @@ impl Writer<'_> {
         }
         if let Some(preferred) = layout.preferred_width {
             self.add(&geometry::render_width(w, "tblW", preferred))?;
+        }
+        if let Some(alignment) = layout.alignment {
+            self.add(&geometry::render_alignment(w, alignment)?)?;
+        }
+        if let Some(indent) = layout.indent {
+            self.add(&geometry::render_indent(w, indent))?;
+        }
+        if layout.lines != [None; 3] {
+            self.add("<w:tblBorders>")?;
+            for (tag, line) in ["top", "bottom", "insideH"].into_iter().zip(layout.lines) {
+                if let Some(line) = line {
+                    self.add(&border(tag, line)?)?;
+                }
+            }
+            self.add("</w:tblBorders>")?;
         }
         self.add(&format!(r#"<w:tblLayout w:type="{algorithm}"/>"#))?;
         if let Some(value) = geometry::render_margins(w, "tblCellMar", layout.margins) {
@@ -181,6 +200,7 @@ impl Writer<'_> {
             || style.margins.iter().any(Option::is_some)
             || span > 1
             || slot.first != slot.last
+            || slot.ruled
             || style.borders.iter().any(Option::is_some)
             || style.fill.is_some()
             || style.vertical != VerticalAlign::Top
@@ -221,30 +241,20 @@ impl Writer<'_> {
         let style = slot.style;
         let mut open = false;
         for (i, tag) in [(0, "top"), (3, "start"), (2, "bottom"), (1, "end")] {
-            let Some(edge) = style.borders[i] else {
-                continue;
-            };
             if (i == 0 && row != slot.first) || (i == 2 && row != slot.last) {
                 continue;
             }
+            let line = match style.borders[i] {
+                Some(edge) => border(tag, edge)?,
+                // The lines of the table itself would show here.
+                None if i % 2 == 0 && slot.ruled => format!(r#"<w:{tag} w:val="nil"/>"#),
+                None => continue,
+            };
             if !open {
                 self.add("<w:tcBorders>")?;
                 open = true;
             }
-            let kind = match edge.style {
-                BorderStyle::Single => "single",
-                BorderStyle::Double => "double",
-                BorderStyle::Dotted => "dotted",
-                BorderStyle::Dashed => "dashed",
-            };
-            let [r, g, b] = edge.color;
-            let size = edge.width_eighth_pt;
-            if !(2..=96).contains(&size) {
-                return Err(Error::Unrepresentable);
-            }
-            self.add(&format!(
-                r#"<w:{tag} w:val="{kind}" w:sz="{size}" w:color="{r:02X}{g:02X}{b:02X}"/>"#
-            ))?;
+            self.add(&line)?;
         }
         if open {
             self.add("</w:tcBorders>")?;
@@ -273,4 +283,21 @@ impl Writer<'_> {
             VerticalAlign::Top => Ok(()),
         }
     }
+}
+
+fn border(tag: &str, edge: CellBorder) -> Result<String> {
+    let kind = match edge.style {
+        BorderStyle::Single => "single",
+        BorderStyle::Double => "double",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Dashed => "dashed",
+    };
+    let [r, g, b] = edge.color;
+    let size = edge.width_eighth_pt;
+    if !(2..=96).contains(&size) {
+        return Err(Error::Unrepresentable);
+    }
+    Ok(format!(
+        r#"<w:{tag} w:val="{kind}" w:sz="{size}" w:color="{r:02X}{g:02X}{b:02X}"/>"#
+    ))
 }

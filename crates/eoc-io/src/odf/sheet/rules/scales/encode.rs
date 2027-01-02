@@ -92,6 +92,7 @@ fn serialize(model: &Model, rule: &SheetRule) -> Result<String> {
             ScaleValue::Number(s) => ("number", s.to_owned()),
             ScaleValue::Percent(p) => ("percent", p.to_string()),
             ScaleValue::Percentile(p) => ("percentile", p.to_string()),
+            ScaleValue::Automatic => return Err(Error::Unrepresentable),
             ScaleValue::Formula => {
                 let text = formulas.next().ok_or(Error::Unrepresentable)?;
                 if !formula_supported(text) {

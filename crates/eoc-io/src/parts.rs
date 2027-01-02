@@ -548,6 +548,14 @@ impl Parts {
         }
     }
 
+    /// The size of a part, without reading it.
+    pub(crate) fn size(&self, name: &str) -> Result<usize> {
+        match self.files.get(name).ok_or(Error::InvalidPackage)?.as_ref() {
+            Entry::Memory(data) => Ok(data.len()),
+            Entry::Source { size, .. } => Ok(*size),
+        }
+    }
+
     pub(crate) fn bytes(&self, name: &str) -> Result<&[u8]> {
         self.payload(self.files.get(name))
     }

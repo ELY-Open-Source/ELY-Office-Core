@@ -285,6 +285,9 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
         return false;
     }
     layout.report = Some(texts.clone());
+    for (saved, expected) in layout.painted.iter_mut().zip(&report.layout.painted) {
+        saved.place = expected.place;
+    }
     let fields =
         |l: &eoc_model::PivotLayout| [&l.rows, &l.columns, &l.pages, &l.filters].map(Vec::len);
     if fields(layout) != fields(&report.layout) {
@@ -359,12 +362,53 @@ fn verify(
     Ok(())
 }
 
+/// Writes the new place of their source into the cache parts of reports that are only kept.
+fn follow(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+    let ns = book.class.sheet();
+    let mut done = BTreeSet::new();
+    for pivot in after.kept_pivots() {
+        let title = |model: &Model| {
+            model
+                .sheet(pivot.source.table)
+                .map(|sheet| sheet.name.clone())
+        };
+        let same = |old: &eoc_model::KeptPivot| {
+            old.part == pivot.part
+                && old.source_name == pivot.source_name
+                && (pivot.source_name.is_some()
+                    || old.source == pivot.source && title(before) == title(after))
+        };
+        // Excel keeps the name of a deleted sheet too.
+        let Some(sheet) = title(after) else { continue };
+        if before.kept_pivots().iter().any(same)
+            || !out.contains(&pivot.part)
+            || !done.insert(&pivot.part)
+        {
+            continue;
+        }
+        let source = match &pivot.source_name {
+            Some(own) => format!(r#"name="{}""#, name(own)?),
+            None => format!(r#"ref="{}" sheet="{}""#, pair(pivot.source), name(&sheet)?),
+        };
+        let doc = xml::parse(out.text(&pivot.part)?)?;
+        let input = super::child(doc.root_element(), "cacheSource")?.ok_or(Error::InvalidXml)?;
+        let node = super::child(input, "worksheetSource")?.ok_or(Error::InvalidXml)?;
+        let mut edits = xml::Edits::default();
+        let text = format!(r#"<worksheetSource xmlns="{ns}" {source}/>"#);
+        edits.replace(node.range(), text);
+        let next = edits.apply(doc.input_text())?;
+        out.set(&pivot.part, next)?;
+    }
+    Ok(())
+}
+
 pub(in crate::sheet) fn write(
     book: &Opc<'_>,
     before: &Model,
     after: &Model,
     out: &mut Parts,
 ) -> Result<()> {
+    follow(book, before, after, out)?;
     let current = ids(after);
     let original = ids(before);
     if !current

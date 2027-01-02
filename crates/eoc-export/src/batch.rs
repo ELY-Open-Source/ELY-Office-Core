@@ -9,13 +9,15 @@ use eoc_model::{
 };
 use eoc_table::eval::Context;
 use eoc_table::format::Locale;
+use eoc_table::grid::ColumnMetrics;
+use eoc_table::print::Ruler;
 use eoc_table::rules::SkippedRule;
 use eoc_text::{FontIssue, Fonts};
 
 use crate::embedding::{Failure, Rounds, Trace, embed};
 use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
 use crate::print::{PrintPlan, Ticket};
-use crate::sheet::{SheetOptions, SheetOutput, SheetPages};
+use crate::sheet::{SheetError, SheetOptions, SheetOutput, SheetPages, WaitingCells};
 use crate::{DocumentOutput, EmbeddingReport, PageSelection, PaginationMetrics, PdfFile, show};
 
 /// Pages laid out between two cancellation checks.
@@ -138,8 +140,15 @@ pub enum Notice {
         cell: CellAddress,
     },
     Omitted(Location),
+    /// Text of a document that a cell, a line or the paper cuts off on this page.
+    Clipped {
+        physical: u32,
+        text: eoc_doc::BodyOverflow,
+    },
     /// The cells of this conditional format are shown without it.
     SkippedRule(SkippedRule),
+    /// Formulas without a confirmed result, shown with their last value or empty.
+    WaitingCells(WaitingCells),
     CellFont(CellAddress, FontIssue),
     SlideFont(FontIssue),
     ChartFont {
@@ -410,7 +419,10 @@ impl<S: Sink> Job<'_, '_, S> {
     ) -> Result<Option<Written>, Fault<S::Error>> {
         match content {
             Content::Document { options } => {
-                let output = self.document(snapshot, fonts, options)?;
+                let shown = eoc_doc::Shown::new(snapshot, options)
+                    .map_err(|error| crate::OutputError::Pagination(error.into()))
+                    .map_err(PageError::from)?;
+                let output = self.document(&shown.snapshot, fonts, &shown.options)?;
                 if output.metrics() != &PaginationMetrics::Document {
                     self.receipt
                         .notices
@@ -421,7 +433,13 @@ impl<S: Sink> Job<'_, '_, S> {
                 self.receipt
                     .notices
                     .extend(unread.map(|item| Notice::Omitted(item.location())));
-                self.document_fonts(output.preview(), &pages.pages());
+                let clipped = pages.clipped().map(|(physical, text)| {
+                    let mut text = text.clone();
+                    (text.object, text.bytes) = shown.origin(text.object, text.bytes);
+                    Notice::Clipped { physical, text }
+                });
+                self.receipt.notices.extend(clipped);
+                self.document_fonts(output.preview(), &pages.pages(), &shown);
                 let trace = (target == &Target::Pdf).then(|| Trace::document(&output));
                 self.pages(pages, target, rounds, trace)
             }
@@ -443,15 +461,23 @@ impl<S: Sink> Job<'_, '_, S> {
                 } else {
                     sheets.clone()
                 };
+                let model = snapshot.model();
+                let metrics = ColumnMetrics::paper(model, fonts, &options.style, options.screen)
+                    .map_err(|error| PageError::Sheet(SheetError::Geometry(error)))?;
                 let mut outputs = Vec::new();
                 let mut count = 0;
                 for sheet in sheets {
                     self.monitor.enter(Stage::Layout { pages: count })?;
-                    let output = SheetOutput::new(
+                    let output = SheetOutput::measured(
                         snapshot,
                         sheet,
                         *locale,
                         context,
+                        &mut Ruler {
+                            metrics: &metrics,
+                            fonts,
+                            style: &options.style,
+                        },
                         page_limit.saturating_sub(count as usize),
                         &mut || self.monitor.stopped(),
                     )?;
@@ -469,6 +495,7 @@ impl<S: Sink> Job<'_, '_, S> {
                 notices.extend(pages.omissions().iter().cloned().map(Notice::Omitted));
                 let rules = pages.skipped_rules().iter().cloned();
                 notices.extend(rules.map(Notice::SkippedRule));
+                notices.extend(pages.waiting().iter().copied().map(Notice::WaitingCells));
                 notices.extend(
                     pages
                         .truncated()
@@ -547,7 +574,12 @@ impl<S: Sink> Job<'_, '_, S> {
         )?)
     }
 
-    fn document_fonts(&mut self, pages: &[OutputPage], selected: &[PageInfo]) {
+    fn document_fonts(
+        &mut self,
+        pages: &[OutputPage],
+        selected: &[PageInfo],
+        shown: &eoc_doc::Shown,
+    ) {
         let mut selected = selected.iter().map(|info| info.physical).peekable();
         for page in pages {
             if selected.next_if_eq(&page.physical).is_none() {
@@ -555,14 +587,25 @@ impl<S: Sink> Job<'_, '_, S> {
             }
             for line in page.lines.iter().filter(|line| !line.repeated) {
                 let start = line.line.bytes.start;
-                let notices = line.issues.iter().map(|issue| Notice::DocumentFont {
-                    physical: page.physical,
-                    object: line.object,
-                    bytes: line.source.as_ref().map(|source| {
+                let notices = line.issues.iter().map(|issue| {
+                    let bytes = line.source.as_ref().map(|source| {
                         source.start + issue.bytes.start - start
                             ..source.start + issue.bytes.end - start
-                    }),
-                    issue: issue.clone(),
+                    });
+                    // The host knows the paragraphs of its document only.
+                    let (object, bytes) = match bytes {
+                        Some(bytes) => {
+                            let (object, bytes) = shown.origin(line.object, bytes);
+                            (object, Some(bytes))
+                        }
+                        None => (line.object, None),
+                    };
+                    Notice::DocumentFont {
+                        physical: page.physical,
+                        object,
+                        bytes,
+                        issue: issue.clone(),
+                    }
                 });
                 self.receipt.notices.extend(notices);
             }

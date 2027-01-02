@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod body;
 mod capability;
 mod cells;
 mod changes;
@@ -14,6 +15,7 @@ pub mod format;
 mod formatting;
 mod graphic;
 pub mod memory;
+mod new_paragraph;
 mod notes;
 mod numbers;
 mod object;
@@ -57,14 +59,15 @@ pub use diagnostics::{
 };
 pub use document::{
     Affinity, BatchEdit, CalculatedValue, Calculation, CalculationState, ChangeKind, ContentId,
-    Document, DocumentId, EditTarget, LinkedSheet, Loader, SaveState, SettledTable, Settlement,
-    Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version,
+    Document, DocumentId, EditTarget, LastResult, LinkedSheet, Loader, SaveState, SettledTable,
+    Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version,
 };
 pub use equation::{Equation, MathOperator};
 pub use format::DateSystem;
 pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
+pub use new_paragraph::ParagraphPlace;
 pub use notes::*;
 pub use numbers::{NumberFormat, format_number};
 pub use object::{CellRange, Drawing, Object, Relation, Shape};
@@ -232,6 +235,7 @@ struct Entry {
     properties: Option<Arc<ParagraphProperties>>,
     revisions: Option<Arc<[Revision]>>,
     decided: Option<Arc<[(RevisionId, ReviewDecision)]>>,
+    joined: Option<Arc<[review::JoinedParagraph]>>,
     formats: Option<Arc<[TextFormat]>>,
     slide: Option<SlideId>,
     slide_object: Option<Arc<SlideObjectSettings>>,
@@ -267,6 +271,9 @@ pub struct Model {
     word_settings: Option<Arc<WordSettings>>,
     document_language: Option<Arc<str>>,
     document_format: Option<Arc<Format>>,
+    character_widths: bool,
+    plain_bold: bool,
+    sheet_palette: Option<Arc<SheetPalette>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
@@ -291,6 +298,9 @@ impl Model {
             && self.word_settings == other.word_settings
             && self.document_language == other.document_language
             && self.document_format == other.document_format
+            && self.character_widths == other.character_widths
+            && self.plain_bold == other.plain_bold
+            && self.sheet_palette == other.sheet_palette
             && self.external == other.external
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
@@ -314,6 +324,9 @@ impl Model {
             word_settings: self.word_settings.clone(),
             document_language: self.document_language.clone(),
             document_format: self.document_format.clone(),
+            character_widths: self.character_widths,
+            plain_bold: self.plain_bold,
+            sheet_palette: self.sheet_palette.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -567,6 +580,7 @@ impl Model {
                 properties: None,
                 revisions: None,
                 decided: None,
+                joined: None,
                 formats: None,
                 slide,
                 slide_object: None,
@@ -801,7 +815,7 @@ impl Model {
         }
         match (diagnostics::text(&entry.object), diagnostics::text(&object)) {
             (Some(old), Some(new)) if old != new => {
-                entry.runs = runs::Runs::default();
+                entry.runs = entry.runs.replaced(old.len());
                 if entry.formats.is_some() {
                     formatting::rebase(&mut entry.formats, &[text_change(old, new)], old);
                 }
@@ -855,8 +869,12 @@ impl Model {
         entry.properties = properties;
         entry.revisions = revisions;
         entry.object = Arc::new(object);
+        let tracked = entry.revisions.is_some();
         for (block, cell) in blocks {
             self.owners.insert(block, story::Owner::Cell(cell));
+        }
+        if tracked {
+            self.relink_changes(id)?;
         }
         Ok(())
     }
@@ -868,6 +886,21 @@ impl Model {
         {
             return self.remove_tree(id);
         }
+        let index = self.check_remove(id)?;
+        self.release_section(id, index)?;
+        self.take_out(id, index)
+    }
+
+    /// Removes an object and leaves the sections alone, because the end of its text stands elsewhere.
+    pub(crate) fn remove_shell(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        if self.owners.contains_key(&id) {
+            return self.remove_tree(id);
+        }
+        let index = self.check_remove(id)?;
+        self.take_out(id, index)
+    }
+
+    fn check_remove(&self, id: ObjectId) -> Result<usize, ModelError> {
         self.check_slide_movement(id)?;
         if matches!(self.object(id)?, Object::Table(_)) {
             self.check_sheet_sources(id, None)?;
@@ -875,12 +908,12 @@ impl Model {
         if let Some(source) = self.dependents(id)?.next() {
             return Err(ModelError::ObjectInUse { target: id, source });
         }
-        let index = self
-            .order
-            .index_of(&id)
-            .ok_or(ModelError::MissingObject(id))?;
+        let index = self.index(id)?;
         self.check_detach(id)?;
-        self.release_section(id, index)?;
+        Ok(index)
+    }
+
+    fn take_out(&mut self, id: ObjectId, index: usize) -> Result<Object, ModelError> {
         let object = self.detach(id)?;
         self.edit_order().remove(index);
         self.release_unread(id, index, true);

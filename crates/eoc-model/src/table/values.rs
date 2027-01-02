@@ -9,6 +9,7 @@ use perennial::OrdMap;
 use perennial::ordmap::DiffItem;
 
 use super::{Cell, Table, TableError};
+use crate::TextFormat;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CellValue {
@@ -63,6 +64,7 @@ struct Entry {
     cell: Cell,
     data: Data,
     number_format: Option<Arc<str>>,
+    runs: Option<Arc<Vec<TextFormat>>>,
 }
 
 impl crate::Table {
@@ -220,6 +222,7 @@ impl Cells {
             + entry.cell.text.len()
             + formula
             + entry.number_format.as_ref().map_or(0, |code| code.len())
+            + entry.runs.as_ref().map_or(0, |r| size_of_val(r.as_slice()))
     }
 
     pub(super) fn total_bytes(&self) -> usize {
@@ -256,13 +259,18 @@ impl Cells {
     }
 
     pub(super) fn insert(&mut self, key: Key, cell: Cell, data: Data) {
-        let number_format = self.entry(&key).and_then(|e| e.number_format.clone());
+        let old = self.entry(&key);
+        let number_format = old.and_then(|e| e.number_format.clone());
+        let runs = old
+            .filter(|e| data == Data::Text && e.data == data && e.cell.text == cell.text)
+            .and_then(|e| e.runs.clone());
         self.put(
             key,
             Entry {
                 cell,
                 data,
                 number_format,
+                runs,
             },
         );
     }
@@ -284,6 +292,7 @@ impl Cells {
                 cell,
                 data: old.data.clone(),
                 number_format: old.number_format.clone(),
+                runs: old.runs.clone(),
             },
         );
         Ok(())
@@ -532,6 +541,37 @@ impl Table {
             .map(crate::changes::changed_key)
     }
 
+    /// Fonts of single characters. Each run replaces the font of the cell for its bytes.
+    pub fn rich_text(&self, row: u32, column: u32) -> &[TextFormat] {
+        self.cells
+            .entry(&(row, column))
+            .and_then(|entry| entry.runs.as_deref())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Any change of the text removes the runs again.
+    pub fn set_rich_text(
+        &mut self,
+        row: u32,
+        column: u32,
+        runs: Vec<TextFormat>,
+    ) -> Result<(), TableError> {
+        if self.rich_text(row, column) == runs {
+            return Ok(());
+        }
+        let invalid = TableError::InvalidCell { row, column };
+        let mut entry = self.cells.entry(&(row, column)).ok_or(invalid)?.clone();
+        if !runs.is_empty()
+            && (entry.data != Data::Text
+                || crate::formatting::validate_formats(&entry.cell.text, &runs).is_err())
+        {
+            return Err(invalid);
+        }
+        entry.runs = (!runs.is_empty()).then(|| Arc::new(runs));
+        self.cells.put((row, column), entry);
+        Ok(())
+    }
+
     pub fn same_value(&self, other: &Self, row: u32, column: u32) -> bool {
         let key = (row, column);
         fn input(t: &Table, key: (u32, u32)) -> (&Data, &str, u32, u32) {
@@ -768,6 +808,7 @@ impl Table {
                     cell: Cell::default(),
                     data: Data::Blank,
                     number_format: code.map(Arc::from),
+                    runs: None,
                 },
             );
         }
@@ -778,6 +819,12 @@ impl Table {
         self.cells
             .data(&(row, column))
             .map_or(CellKind::Blank, Data::kind)
+    }
+
+    /// Whether the cell holds text, not a formula, with a line feed.
+    pub fn has_line_break(&self, row: u32, column: u32) -> bool {
+        let entry = self.cells.entry(&(row, column));
+        entry.is_some_and(|e| e.data == Data::Text && e.cell.text.contains('\n'))
     }
 
     pub fn formula(&self, row: u32, column: u32) -> Option<&str> {

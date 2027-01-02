@@ -296,6 +296,7 @@ fn look(layout: &CellLayout, value: &CellValue) -> CellLook {
             },
             ..CellAlignment::default()
         },
+        ..CellLook::default()
     }
 }
 

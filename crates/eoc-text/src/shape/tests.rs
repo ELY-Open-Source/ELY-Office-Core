@@ -295,35 +295,35 @@ fn faces_are_ranked_once_per_style_until_a_face_or_alias_changes() {
     let mut fonts = Fonts::default();
     let latin = add(&mut fonts, fixture!("Latn"));
     let names = ["EOC-Latn".to_owned(), "Other".to_owned()];
-    let first = fonts.ranked(&names, Default::default());
+    let first = fonts.ranked(&names, Default::default(), false);
     assert_eq!(*first, [(latin, Some(0))]);
     assert!(Arc::ptr_eq(
         &first,
-        &fonts.ranked(&names, Default::default())
+        &fonts.ranked(&names, Default::default(), false)
     ));
     let bold = crate::FontStyle {
         weight: 700,
         ..Default::default()
     };
-    assert!(!Arc::ptr_eq(&first, &fonts.ranked(&names, bold)));
+    assert!(!Arc::ptr_eq(&first, &fonts.ranked(&names, bold, false)));
     assert!(!Arc::ptr_eq(
         &first,
-        &fonts.ranked(&names[..1], Default::default())
+        &fonts.ranked(&names[..1], Default::default(), false)
     ));
 
     let hebrew = add(&mut fonts, fixture!("Hebr"));
     assert_eq!(
-        *fonts.ranked(&names, Default::default()),
+        *fonts.ranked(&names, Default::default(), false),
         [(latin, Some(0)), (hebrew, None)]
     );
     fonts.alias("Other", "EOC-Hebr").unwrap();
     assert_eq!(
-        *fonts.ranked(&names, Default::default()),
+        *fonts.ranked(&names, Default::default(), false),
         [(latin, Some(0)), (hebrew, Some(1))]
     );
     assert!(fonts.remove(latin));
     assert_eq!(
-        *fonts.ranked(&names, Default::default()),
+        *fonts.ranked(&names, Default::default(), false),
         [(hebrew, Some(1))]
     );
     for weight in 1..=1000 {
@@ -332,8 +332,8 @@ fn faces_are_ranked_once_per_style_until_a_face_or_alias_changes() {
             ..Default::default()
         };
         assert_eq!(
-            fonts.ranked(&names, style).to_vec(),
-            fonts.rank(&names, style)
+            fonts.ranked(&names, style, false).to_vec(),
+            fonts.rank(&names, style, false)
         );
     }
 }

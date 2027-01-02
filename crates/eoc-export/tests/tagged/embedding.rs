@@ -10,7 +10,7 @@ use eoc_model::{
     Snapshot,
 };
 use eoc_table::format::Locale;
-use eoc_text::{FontId, Fonts};
+use eoc_text::{FontId, Fonts, OfficeApp, OfficeFonts};
 
 #[derive(Default)]
 struct Shelf {
@@ -268,4 +268,58 @@ fn without_any_other_font_the_error_names_the_one_in_the_way() {
     assert_eq!(names.len(), 1);
     assert_eq!(names[0].font, id);
     assert!(!names[0].names.is_empty());
+}
+
+/// The same font as another file, which a collection keeps apart.
+fn copy(font: &[u8], mark: &str) -> std::sync::Arc<[u8]> {
+    [font, mark.as_bytes()].concat().into()
+}
+
+/// A letter in the font "Locked", with the choice of fonts that Word makes.
+fn as_in_word(fonts: &mut Fonts) -> Receipt {
+    fonts.follow_office(OfficeFonts::new(OfficeApp::Word, []));
+    let mut options = options();
+    options.default_style.families = vec!["Locked".into()];
+    let (bytes, receipt) = export(&letter(), fonts, Content::Document { options }).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    receipt
+}
+
+#[test]
+fn the_replacement_is_the_one_that_word_takes_for_a_missing_font() {
+    // Word takes Cambria. Either file can come first by its digest, so each has the name once.
+    for (cambria, other) in [("a", "b"), ("b", "a")] {
+        let mut fonts = Fonts::default();
+        let id = locked(&mut fonts);
+        let expected = fonts
+            .add_embedded_as("Cambria", copy(LATIN, cambria))
+            .unwrap()[0];
+        fonts.add_embedded_as("Other", copy(LATIN, other)).unwrap();
+        let receipt = as_in_word(&mut fonts);
+        assert_eq!(
+            replaced(&receipt),
+            (id, vec!["Locked"], vec![expected], &[1][..])
+        );
+    }
+}
+
+#[test]
+fn a_stand_in_that_forbids_embedding_too_is_passed_over() {
+    let wide = |name: &str| -> Vec<u8> { name.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+    let mut data = restricted().to_vec();
+    let (old, new) = (wide("EOC-Lock"), wide("EOC-Camb"));
+    let at = data
+        .windows(old.len())
+        .position(|part| part == old)
+        .unwrap();
+    data[at..at + new.len()].copy_from_slice(&new);
+    let mut fonts = Fonts::default();
+    let id = locked(&mut fonts);
+    fonts.add_embedded_as("Cambria", data.into()).unwrap();
+    let free = fonts.add_embedded_as("Other", LATIN.into()).unwrap()[0];
+    let receipt = as_in_word(&mut fonts);
+    assert_eq!(
+        replaced(&receipt),
+        (id, vec!["Locked"], vec![free], &[1][..])
+    );
 }

@@ -1,12 +1,12 @@
 //! Text functions. Positions count characters or UTF-16 units, as the compatibility version of the workbook says.
 use super::signature::Signature;
-use super::{Engine, EvalError, Grid, Operand, Result, Shape, Value, scalar, start};
+use super::{Engine, EvalError, Operand, Result, Shape, Value, scalar, start};
 use crate::format::{Culture, Locale, display, general, round_number};
 use crate::formula::Parameter;
 use crate::formula::Parameter::{
     DecimalSeparator, Delimiter, Digits, GroupSeparator, IfMissing, IgnoreEmpty, Length, MatchEnd,
-    MatchMode, NoSeparators, Number, Occurrence, Padding, Range, Replacement, RowDelimiter,
-    Searched, Start, Strict, Text, Times,
+    MatchMode, NoSeparators, Number, Occurrence, Range, Replacement, Searched, Start, Strict, Text,
+    Times,
 };
 use scalar::{Scalar, error, number};
 
@@ -54,20 +54,6 @@ pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("TEXTJOIN", &[Delimiter, IgnoreEmpty, Text], 3)
         .repeating(1, 255)
         .lifting(0b10),
-    Signature::new(
-        "TEXTSPLIT",
-        &[
-            Text,
-            Delimiter,
-            RowDelimiter,
-            IgnoreEmpty,
-            MatchMode,
-            Padding,
-        ],
-        2,
-    )
-    .lifting(1)
-    .array(),
     Signature::new("TRIM", &[Text], 1),
     Signature::new("UNICHAR", &[Number], 1),
     Signature::new("UNICODE", &[Text], 1),
@@ -598,7 +584,6 @@ impl Engine<'_> {
             "CONCATENATE" => self.concatenate(args),
             "TEXTJOIN" => self.text_join(args),
             "TEXTBEFORE" | "TEXTAFTER" => self.text_beside(name == "TEXTBEFORE", args),
-            "TEXTSPLIT" => self.text_split(args),
             "ARRAYTOTEXT" => self.array_to_text(args),
             // T looks at the first cell only of a range.
             "T" => {

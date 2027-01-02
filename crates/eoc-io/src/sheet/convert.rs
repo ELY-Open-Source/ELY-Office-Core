@@ -294,7 +294,13 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
     Ok(())
 }
 
-pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Result<Parts> {
+/// `carried` says that the caller adds the sparklines, which the model holds without their look.
+pub(crate) fn build(
+    model: &Model,
+    class: Conformance,
+    sheets: &[Sheet],
+    carried: bool,
+) -> Result<Parts> {
     if model.has_styles()
         || model.workbook_links().next().is_some()
         || !model.slides().is_empty()
@@ -314,6 +320,9 @@ pub(crate) fn build(model: &Model, class: Conformance, sheets: &[Sheet]) -> Resu
             let Object::Table(table) = model.object(id)? else {
                 return Err(Error::Unrepresentable);
             };
+            if !carried && !table.annotations().sparklines.is_empty() {
+                return Err(Error::Unrepresentable);
+            }
             structured |= !table.structured_tables().is_empty();
             let n = index + 1;
             let path = format!("xl/worksheets/sheet{n}.xml");

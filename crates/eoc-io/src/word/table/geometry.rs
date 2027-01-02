@@ -1,5 +1,7 @@
 //! ECMA-376-1 §§17.4.43, 17.4.54–57, 17.4.64 and 17.4.72. Width preferences are independent of the grid.
-use eoc_model::{AnchorAlign, FloatingTable, HorizontalOrigin, PreferredWidth, VerticalOrigin};
+use eoc_model::{
+    Alignment, AnchorAlign, FloatingTable, HorizontalOrigin, PreferredWidth, VerticalOrigin,
+};
 use roxmltree::Node;
 
 use crate::word::sections::{measure, one};
@@ -56,6 +58,53 @@ fn preferred(node: Node<'_, '_>, w: &str) -> Result<PreferredWidth> {
 
 pub(super) fn width(pr: Node<'_, '_>, w: &str, key: &str) -> Result<Option<PreferredWidth>> {
     one(pr, w, key)?.map(|node| preferred(node, w)).transpose()
+}
+
+/// Word leaves an indent out of account unless it is a length.
+pub(super) fn indent(pr: Node<'_, '_>, w: &str) -> Result<Option<i32>> {
+    let Some(node) = one(pr, w, "tblInd")? else {
+        return Ok(None);
+    };
+    if !indent_type(node, w) {
+        return Ok(None);
+    }
+    let value = measure(node.attribute((w, "w")), 0i32)?;
+    Ok(Some(value.clamp(-31680, 31680)))
+}
+
+pub(super) fn indent_type(node: Node<'_, '_>, w: &str) -> bool {
+    let share = |raw: &str| raw.trim_ascii().ends_with('%');
+    matches!(node.attribute((w, "type")), None | Some("dxa"))
+        && !node.attribute((w, "w")).is_some_and(share)
+}
+
+pub(super) fn render_indent(w: &str, indent: i32) -> String {
+    format!(r#"<w:tblInd xmlns:w="{w}" w:w="{indent}" w:type="dxa"/>"#)
+}
+
+/// None also stands for the values that only paragraphs have.
+pub(super) fn table_alignment(raw: &str, class: Conformance) -> Option<Alignment> {
+    match raw {
+        "center" => Some(Alignment::Center),
+        "start" => Some(Alignment::Start),
+        "end" => Some(Alignment::End),
+        "left" if class == Conformance::Transitional => Some(Alignment::Start),
+        "right" if class == Conformance::Transitional => Some(Alignment::End),
+        _ => None,
+    }
+}
+
+pub(super) fn render_alignment(w: &str, alignment: Alignment) -> Result<String> {
+    let transitional = w == Conformance::Transitional.word();
+    let value = match (alignment, transitional) {
+        (Alignment::Center, _) => "center",
+        (Alignment::Start, true) => "left",
+        (Alignment::End, true) => "right",
+        (Alignment::Start, false) => "start",
+        (Alignment::End, false) => "end",
+        (Alignment::Justify | Alignment::Distribute, _) => return Err(Error::Unrepresentable),
+    };
+    Ok(format!(r#"<w:jc xmlns:w="{w}" w:val="{value}"/>"#))
 }
 
 pub(super) fn margins(

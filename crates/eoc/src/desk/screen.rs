@@ -17,7 +17,7 @@ use crate::render::{
     DevicePoint, DeviceRect, GlyphCanvas, RenderError, Rotation, SlideHitMap, SlideTextLine,
     Viewport, layout_slide_text,
 };
-use crate::table::grid::{GridLayout, GridView, Selection};
+use crate::table::grid::{ColumnMetrics, GridLayout, GridView, Selection};
 use crate::text::{Fonts, TextStyle, boundary};
 use crate::{Boundary, EditTarget, FileError, Position, SelectMode, Session, View};
 
@@ -220,11 +220,13 @@ pub(super) fn grid(
     model: &Model,
     seat: &Seat,
     viewport: Viewport,
+    columns: ColumnMetrics,
     sheet: ObjectId,
 ) -> Result<GridView> {
     let (width, height) = (viewport.width(), viewport.height());
     let mut grid = GridView::new(width, height, viewport.zoom(), viewport.system_scale())?;
     grid.scroll = viewport.scroll();
+    grid.columns = columns;
     let targets = seat.view.selected_targets();
     let mut cells = targets.iter().filter_map(|target| match target {
         EditTarget::Cell(at) if at.table == sheet => Some((at.row, at.column)),
@@ -236,6 +238,17 @@ pub(super) fn grid(
         grid.selection = Some(Selection::new(table, first, last)?);
     }
     Ok(grid)
+}
+
+/// Columns count digits of the workbook's default font.
+pub(super) fn columns(
+    model: &Model,
+    fonts: &mut Fonts,
+    viewport: Viewport,
+) -> Result<ColumnMetrics> {
+    let resolution = (96. * viewport.system_scale()).round() as u32;
+    let style = TextStyle::default();
+    Ok(ColumnMetrics::screen(model, fonts, &style, resolution)?)
 }
 
 /// The lines of a visible cell, unless it shows something else than its stored text.
@@ -474,7 +487,9 @@ impl Desk {
         pixels: &mut [u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Result<bool> {
-        let (seat, viewport) = self.seat(number)?;
+        let viewport = self.seat(number)?.1;
+        let columns = columns(snapshot.model(), &mut self.fonts, viewport)?;
+        let (seat, _) = self.seat(number)?;
         let window = [viewport.width(), viewport.height()];
         if pixels.len() as u64 != u64::from(window[0]) * u64::from(window[1]) * 4 {
             return Err(RenderError::InvalidGeometry.into());
@@ -482,7 +497,7 @@ impl Desk {
         let scale = scale(viewport);
         match shown(snapshot.model(), seat) {
             Some(Shown::Sheet(sheet)) => {
-                let grid = grid(snapshot.model(), seat, viewport, sheet)?;
+                let grid = grid(snapshot.model(), seat, viewport, columns, sheet)?;
                 let layout = grid.layout(snapshot, sheet)?;
                 let whole = DeviceRect {
                     x: 0,
@@ -594,7 +609,9 @@ impl Desk {
         self.turn_to(number)?;
         let snapshot = session.document(id)?.snapshot()?;
         let model = snapshot.model();
-        let (seat, viewport) = self.seat(number)?;
+        let viewport = self.seat(number)?.1;
+        let columns = columns(snapshot.model(), &mut self.fonts, viewport)?;
+        let (seat, _) = self.seat(number)?;
         if !on_view(viewport, point) {
             return Ok(None);
         }
@@ -608,7 +625,7 @@ impl Desk {
         };
         match shown(model, seat) {
             Some(Shown::Sheet(sheet)) => {
-                let grid = grid(model, seat, viewport, sheet)?;
+                let grid = grid(model, seat, viewport, columns, sheet)?;
                 let layout = grid.layout(&snapshot, sheet)?;
                 let Some(cell) = layout.hit(point)? else {
                     return Ok(None);
@@ -771,9 +788,11 @@ impl Desk {
                 }
                 let shown = visible.iter().find(|(physical, _)| *physical == stop.page);
                 let Some(&(_, at)) = shown else { continue };
-                let line = &self.pages.page(snapshot, stop.page)?.lines[stop.line].line;
-                let start = place(at, stop.x, stop.y);
-                let end = place(at, stop.x + EMU_PER_LOGICAL_PX, stop.y + line.thickness);
+                let item = &self.pages.page(snapshot, stop.page)?.lines[stop.line];
+                let (x, y) = item.level(stop.x, stop.y);
+                let far = item.on_page(x + EMU_PER_LOGICAL_PX, y + item.line.thickness);
+                let start = place(at, stop.x.min(far.0), stop.y.min(far.1));
+                let end = place(at, stop.x.max(far.0), stop.y.max(far.1));
                 if composing {
                     found.composition = Some(upright(start, end));
                 } else {
@@ -829,8 +848,9 @@ impl Desk {
         sheet: ObjectId,
     ) -> Result<Geometry> {
         let model = snapshot.model();
+        let columns = columns(model, &mut self.fonts, viewport)?;
         let (seat, _) = self.seat(number)?;
-        let layout = grid(model, seat, viewport, sheet)?;
+        let layout = grid(model, seat, viewport, columns, sheet)?;
         let layout = layout.layout(snapshot, sheet)?;
         let ranges = session.text_ranges(&seat.view)?;
         let composing = seat.view.preedit().is_some();
@@ -942,10 +962,10 @@ fn beside(page: &OutputPage, x: i64, y: i64) -> impl Iterator<Item = (i64, i64)>
         .iter()
         .filter(|item| item.line.thickness > 0)
         .map(|item| {
-            let top = item.baseline - item.line.ascent;
+            let b = item.bounds();
             let on = (
-                x.clamp(item.x, item.x + (item.line.advance - 1).max(0)),
-                y.clamp(top, top + item.line.thickness - 1),
+                x.clamp(b.left, (b.right - 1).max(b.left)),
+                y.clamp(b.top, (b.bottom - 1).max(b.top)),
             );
             ((on.1.abs_diff(y), on.0.abs_diff(x)), on)
         })

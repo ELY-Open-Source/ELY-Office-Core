@@ -11,7 +11,7 @@ use crate::CalculatedValue;
 
 pub use calendar::DateSystem;
 pub use decimal::round_number;
-pub use decimal::{general, number_text, parse_number};
+pub use decimal::{general, number_text, parse_number, plain_text};
 pub use entry::{Culture, text_number};
 pub use locale::Locale;
 pub use parse::Token;
@@ -105,6 +105,17 @@ impl Formatted {
             fill: None,
             padding: Vec::new(),
         }
+    }
+
+    /// A number that a date format cannot show fills its cell with hash signs, as in Excel.
+    pub fn hashed(error: FormatError) -> Result<Self> {
+        if error != FormatError::InvalidDate {
+            return Err(error);
+        }
+        Ok(Self {
+            fill: Some((0, '#')),
+            ..Self::new(ValueKind::Number)
+        })
     }
 
     fn append(&mut self, s: &str) -> Result<()> {

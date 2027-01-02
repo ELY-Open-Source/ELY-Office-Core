@@ -8,6 +8,7 @@ use super::ConversionEffect::{Discard, Flatten, LoseEditability};
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
 use crate::odf::{self, DRAW, MANIFEST, OFFICE, STYLE, SVG, TABLE, TEXT};
 use crate::opc::{self, Opc, relationship};
+use crate::sheet::drawings::Carried;
 use crate::xml::blocks::{Blocks, List};
 use crate::{
     Conformance, DocumentApp, Error, FileFormat, Input, MAX_EXPANDED_BYTES, Package, Parts, Result,
@@ -21,6 +22,7 @@ pub(super) fn check(
     package: &Package,
     changes: &mut Vec<ConversionDifference>,
     to_ods: bool,
+    taken: Option<&Carried>,
 ) -> Result<()> {
     let mut report = Report {
         changes,
@@ -46,7 +48,7 @@ pub(super) fn check(
     let app = format.app();
     match format {
         FileFormat::Docx(class) | FileFormat::Xlsx(class) | FileFormat::Pptx(class) => {
-            ooxml(parts, &opc::blank(app, class)?, app, &mut report)
+            ooxml(parts, &opc::blank(app, class)?, app, taken, &mut report)
         }
         FileFormat::Odt(v) | FileFormat::Ods(v) | FileFormat::Odp(v) => {
             opendocument(parts, &odf::blank(app, v)?, app, &mut report)
@@ -636,7 +638,12 @@ const STRINGS: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml";
 const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 
-fn types(report: &mut Report<'_>, parts: &Parts, expected: &BTreeMap<String, &str>) -> Result<()> {
+fn types(
+    report: &mut Report<'_>,
+    parts: &Parts,
+    expected: &BTreeMap<String, &str>,
+    taken: &BTreeSet<String>,
+) -> Result<()> {
     report.scan(opc::TYPES, parts.text(opc::TYPES)?, |part, node| {
         if node.tag_name().namespace() != Some(opc::NS) {
             return part.lost(node, Discard);
@@ -653,6 +660,7 @@ fn types(report: &mut Report<'_>, parts: &Parts, expected: &BTreeMap<String, &st
                 {
                     "Extension"
                 }
+                Some(extension) if taken.contains(&extension.to_ascii_lowercase()) => "Extension",
                 _ => return part.lost(node, Discard),
             },
             ("Types", "Override") => {
@@ -716,7 +724,13 @@ fn default_link(node: Node<'_, '_>, kind: &str, app: DocumentApp) -> bool {
         )
 }
 
-fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>) -> Result<()> {
+fn ooxml(
+    parts: &Parts,
+    blank: &Parts,
+    app: DocumentApp,
+    taken: Option<&Carried>,
+    report: &mut Report<'_>,
+) -> Result<()> {
     let book = Opc::open(parts)?;
     let class = book.class;
     let paths = match app {
@@ -770,16 +784,39 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
     }
     let mut used = BTreeSet::new();
     let mut slide_links = BTreeSet::new();
-    let mut note_links = BTreeSet::new();
+    let mut sheet_links = BTreeMap::new();
+    let nothing = Carried::default();
+    let taken = taken.unwrap_or(&nothing);
     for (index, path) in paths.into_iter().enumerate() {
         let source = book.xml(&path)?;
         if app == DocumentApp::Table {
+            let drawn = book
+                .single_related(&path, "drawing")?
+                .is_some_and(|drawing| taken.parts.contains_key(&drawing));
+            let sparks = taken.sparklines.get(index).is_some_and(Option::is_some);
             report.scan_blocks(&path, source, List::Rows, |part, node| {
+                if sparks && node.ancestors().any(sheet::holds_sparklines) {
+                    return Ok(());
+                }
+                if sparks
+                    && node.has_tag_name((class.sheet(), "extLst"))
+                    && node.children().any(sheet::holds_sparklines)
+                {
+                    return part.plain(node);
+                }
+                if drawn && node.has_tag_name((class.sheet(), "drawing")) {
+                    return part.attributes(node, |a| {
+                        a.namespace() == Some(class.rel()) && a.name() == "id"
+                    });
+                }
                 worksheet(part, node, class, &mut used)
             })?;
-            if let Some(notes) = book.single_related(&path, "comments")? {
+            let notes = book.single_related(&path, "comments")?;
+            if notes.is_some() || drawn {
+                sheet_links.insert(relationship::path(&path), (notes.is_some(), drawn));
+            }
+            if let Some(notes) = notes {
                 comments(report, &notes, book.xml(&notes)?, class)?;
-                note_links.insert(relationship::path(&path));
                 expected.insert(notes, sheet::notes::COMMENTS);
             }
             expected.insert(path, sheet::WORKSHEET);
@@ -814,13 +851,22 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
             links(report, parts, path, class, |node, kind| {
                 default_link(node, kind, app)
                     || !used.is_empty() && kind == "/sharedStrings"
+                    || taken.theme.is_some() && kind == "/theme"
                     || matches!(
                         (app, kind),
                         (DocumentApp::Table, "/worksheet") | (DocumentApp::Show, "/slide")
                     ) && node.attribute("Id").is_some_and(|id| ids.contains(id))
             })?;
-        } else if note_links.contains(path) {
-            links(report, parts, path, class, |_, kind| kind == "/comments")?;
+        } else if let Some(&(notes, drawn)) = sheet_links.get(path) {
+            links(report, parts, path, class, |_, kind| {
+                notes && kind == "/comments" || drawn && kind == "/drawing"
+            })?;
+        } else if let Some(content) = taken.parts.get(path) {
+            expected.insert(path.into(), content);
+            continue;
+        } else if relationship::source(path).is_some_and(|from| taken.parts.contains_key(&from)) {
+            expected.insert(path.into(), RELS);
+            continue;
         } else if slide_links.contains(path) {
             links(report, parts, path, class, |node, kind| {
                 kind == "/slideLayout"
@@ -854,7 +900,13 @@ fn ooxml(parts: &Parts, blank: &Parts, app: DocumentApp, report: &mut Report<'_>
         }
         expected.insert(path.into(), RELS);
     }
-    types(report, parts, &expected)
+    let extensions: BTreeSet<_> = taken
+        .parts
+        .keys()
+        .filter_map(|path| path.rsplit_once('.'))
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .collect();
+    types(report, parts, &expected, &extensions)
 }
 
 fn manifest(part: &mut Markup<'_, '_>, node: Node<'_, '_>) -> Result<()> {

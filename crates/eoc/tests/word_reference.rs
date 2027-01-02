@@ -311,6 +311,39 @@ fn aligned_lines_stand_where_word_prints_them() {
     assert!(report.is_empty(), "\n{report}");
 }
 
+/// A style with a border is named when the body uses it, and not when it is only defined.
+#[test]
+fn a_border_of_a_used_style_is_named() {
+    let border = r#"<w:pBdr><w:bottom w:val="dashDotStroked" w:sz="6"/></w:pBdr>"#;
+    for (used, count) in [(true, 1), (false, 0)] {
+        let mut case = read(&folder().join("contextual_spacing.txt"));
+        for (name, body) in &mut case.parts {
+            match name.as_str() {
+                "word/styles.xml" => {
+                    let at = body.find(r#"w:styleId="Item""#).unwrap();
+                    let at = at + body[at..].find("<w:pPr>").unwrap() + "<w:pPr>".len();
+                    body.insert_str(at, border);
+                }
+                "word/document.xml" if !used => {
+                    *body = body.replace(r#"<w:pStyle w:val="Item"/>"#, "");
+                }
+                _ => {}
+            }
+        }
+        let styles = case
+            .parts
+            .iter()
+            .find(|(name, _)| name == "word/styles.xml");
+        let styles = styles.unwrap().1.clone();
+        let (_, _, snapshot, _) = open(&package(&case));
+        let named = snapshot.model().diagnostics().filter(|issue| {
+            matches!(&issue.location, eoc::model::Location::Source { part, bytes, .. }
+                if part.as_ref() == "word/styles.xml" && styles[bytes.clone()] == *border)
+        });
+        assert_eq!(named.count(), count);
+    }
+}
+
 /// Hebrew letters have no rule yet. Their labels must not vanish from the pages without a word.
 #[test]
 fn output_refuses_lists_whose_numbers_it_cannot_write() {

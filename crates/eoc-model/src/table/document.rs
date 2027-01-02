@@ -173,6 +173,13 @@ pub struct TableLayout {
     /// Top, right, bottom and left default inner margins in twips.
     pub margins: [Option<u32>; 4],
     pub floating: Option<FloatingTable>,
+    /// Start, centre or end of the text area. None leaves it to the indent.
+    pub alignment: Option<Alignment>,
+    /// Distance from the start of the text area in twips, also negative.
+    pub indent: Option<i32>,
+    /// Lines of the table itself at its top, its bottom and between its rows, also where a cell has
+    /// its own. Word closes the part of a table on each page with the outer two.
+    pub lines: [Option<CellBorder>; 3],
     /// Grid widths in twips. Zero means unspecified, an empty vector leaves every column unspecified.
     pub widths: Vec<u32>,
     pub header_rows: u32,
@@ -216,9 +223,10 @@ impl TableLayout {
         self.margins_or(row, column, [0; 4])
     }
 
-    /// ECMA-376-1 §§17.4.11 and 17.4.35 give the default Word trailing and leading margins.
+    /// Word 16 leaves half a point at both sides of a cell when neither the table nor its style has
+    /// margins. ECMA-376-1 §§17.4.11 and 17.4.35 state 115 twips, which Word does not use.
     pub fn word_cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
-        self.margins_or(row, column, [0, 115, 0, 115])
+        self.margins_or(row, column, [0, 10, 0, 10])
     }
 
     // Layouts already attached to child tables are immutable and may be shared by many siblings.
@@ -432,6 +440,10 @@ impl Table {
 
     pub fn set_document_layout(&mut self, mut layout: TableLayout) -> Result<(), TableError> {
         if layout.header_rows > self.rows
+            || matches!(
+                layout.alignment,
+                Some(Alignment::Justify | Alignment::Distribute)
+            )
             || (!layout.widths.is_empty() && layout.widths.len() != self.columns as usize)
             || layout.floating.is_some_and(|p| {
                 p.horizontal == HorizontalOrigin::Character
@@ -439,6 +451,11 @@ impl Table {
                     || p.align_x.is_some() && p.x != 0
                     || p.align_y.is_some() && p.y != 0
             })
+            || layout
+                .lines
+                .iter()
+                .flatten()
+                .any(|line| line.width_eighth_pt == 0)
             || layout.rows.iter().any(|(&row, properties)| {
                 row >= self.rows
                     || u64::from(properties.before) + u64::from(properties.after)

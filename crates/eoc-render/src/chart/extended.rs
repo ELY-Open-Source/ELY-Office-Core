@@ -2,9 +2,9 @@
 //! pictures of Excel 16.0.20625.
 use eoc_model::format::{DateSystem, Locale};
 use eoc_model::{
-    Chart, ChartColor, ChartData, ChartKind, ChartLine, ChartShape, ChartText, DockAlign, Docking,
-    ExtendedChart, ExtendedData, ExtendedKind, ExtendedLabels, ExtendedTitle, LabelPosition,
-    LegendPosition, SeriesData, Snapshot, StyledMark, StyledPart, Theme,
+    Chart, ChartColor, ChartData, ChartKind, ChartLine, ChartShape, ChartText, ChartTheme,
+    DockAlign, Docking, ExtendedChart, ExtendedData, ExtendedKind, ExtendedLabels, ExtendedTitle,
+    LabelPosition, LegendPosition, SeriesData, Snapshot, StyledMark, StyledPart,
 };
 use eoc_text::{ChartWord, Fonts, Paragraph, TextStyle};
 
@@ -607,12 +607,14 @@ fn with_line(own: &ChartLine, style: Option<&ChartLine>) -> ChartLine {
 pub fn extended_layout(
     snapshot: &Snapshot,
     chart: &ExtendedChart,
-    theme: Option<&Theme>,
+    theme: Option<&ChartTheme>,
     fonts: &mut Fonts,
     style: &TextStyle,
     width: u32,
     height: u32,
 ) -> Result<ChartLayout> {
+    let scripts = theme.map(|t| &t.scripts);
+    let theme = theme.map(|t| &t.theme);
     if width == 0 || height == 0 {
         return Err(RenderError::InvalidGeometry);
     }
@@ -647,10 +649,12 @@ pub fn extended_layout(
         style: style.clone(),
         color: [89, 89, 89, 255],
         theme,
+        scripts,
         locale: Locale::EnUs,
         system: DateSystem::Excel1900,
         em: style.size_emu as f64 / EMU_PER_LOGICAL_PX as f64,
         whole,
+        free: whole,
         colors: Vec::new(),
         plot: whole,
         fields: [None, None],

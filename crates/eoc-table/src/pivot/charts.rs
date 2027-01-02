@@ -13,7 +13,8 @@ pub(super) struct Change {
     pub report: Report,
 }
 
-fn shows(chart: &Chart, old: CellRange) -> bool {
+/// Whether all series of a chart lie in a report.
+pub(super) fn shows(chart: &Chart, old: CellRange) -> bool {
     let inside = |range: CellRange| {
         range.table == old.table
             && range.first_row.wrapping_sub(old.first_row) < old.row_count

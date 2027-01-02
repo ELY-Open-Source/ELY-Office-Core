@@ -263,13 +263,17 @@ fn confirmation_cannot_discard_disabled_printing_or_approximate_a_page_limit() -
 }
 
 fn check_layout_guard(source: &Session<'_>, state: &Snapshot, target: FileFormat) -> Result<()> {
-    use eoc::model::{DiagnosticKind, Location};
+    use eoc::model::DiagnosticKind;
     let id = state.model().order()[0];
-    assert!(state.model().diagnostics().any(
-        |d| d.kind == DiagnosticKind::UnknownLayoutOption && d.location == Location::Object(id)
-    ));
-    assert!(matches!(eoc::table::print::paginate(state,id,8),
-        Err(eoc::render::RenderError::UnsupportedObject(sheet)) if sheet==id));
+    assert!(
+        state
+            .model()
+            .diagnostics()
+            .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption
+                && d.location.object() == Some(id))
+    );
+    // The sheet still prints, without the settings that could not be read.
+    eoc::table::print::paginate(state, id, 64).unwrap();
     assert_eq!(
         source.plan_conversion(state, target).err(),
         Some(Error::ReadOnly)

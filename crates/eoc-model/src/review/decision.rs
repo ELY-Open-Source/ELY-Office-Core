@@ -8,12 +8,13 @@ use super::sequence::Sequence;
 use super::track::publish;
 use super::{ReviewDecision, RevisionId, RevisionKind};
 
+/// Returns whether the end of the paragraph goes away.
 fn decide_paragraph(
     tx: &mut Transaction<'_>,
     id: ObjectId,
     selected: Option<&HashSet<RevisionId>>,
     decision: ReviewDecision,
-) -> Result<(), ModelError> {
+) -> Result<bool, ModelError> {
     let target = EditTarget::Object(id);
     let model = tx.model();
     model.check_edit_target(target)?;
@@ -28,7 +29,7 @@ fn decide_paragraph(
     }
     let reject = decision == ReviewDecision::Reject;
     let mut sequence = Sequence::new(text, model.text_formats(id)?, &revisions);
-    sequence.decide(!reject, chosen);
+    let end_goes = sequence.decide(!reject, chosen);
     let paragraph = sequence
         .paragraph
         .take_if(|r| chosen(r.id))
@@ -103,7 +104,7 @@ fn decide_paragraph(
         .get_mut(&id)
         .ok_or(ModelError::MissingObject(id))?
         .decided = Some(decided.into());
-    Ok(())
+    Ok(end_goes)
 }
 
 impl Document {
@@ -163,8 +164,15 @@ impl Document {
             {
                 return Err(ModelError::InvalidLocation);
             }
+            let mut ends = Vec::new();
             for id in affected {
-                decide_paragraph(tx, id, selected.as_ref(), decision)?;
+                if decide_paragraph(tx, id, selected.as_ref(), decision)? {
+                    ends.push(id);
+                }
+            }
+            // From the last to the first, so that the format of the last paragraph reaches them all.
+            for id in ends.into_iter().rev() {
+                tx.close_end(id)?;
             }
             tx.model().validate_revisions()
         })

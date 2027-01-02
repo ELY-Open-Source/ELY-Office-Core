@@ -33,7 +33,7 @@ fn compare_references(old: &Opc<'_>, new: &Opc<'_>, name: &str) -> Result<()> {
         name: &str,
     ) -> Result<Vec<Reference<'a>>> {
         let mut list = Vec::new();
-        for reference in references(doc, book, &BTreeSet::new(), &BTreeSet::new()) {
+        for reference in references(doc, book, &BTreeSet::new(), &BTreeSet::new(), &[]) {
             if name == book.main
                 && reference.namespace == Some(book.class.word())
                 && reference.element == "hyperlink"

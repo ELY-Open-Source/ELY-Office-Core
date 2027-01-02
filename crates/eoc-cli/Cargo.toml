@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 eoc = { path = "../eoc" }
+eoc-worker = { path = "../eoc-worker" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

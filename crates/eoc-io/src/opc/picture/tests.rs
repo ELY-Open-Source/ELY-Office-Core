@@ -77,7 +77,7 @@ fn append_reserves_existing_identifiers_missing_targets_and_unbound_references()
     let next = Opc::open(&out)?;
     assert_eq!(next.related(SLIDE, &id, "image")?, "ppt/media/image3.gif");
     assert_eq!(read(&next, SLIDE, &id)?, data);
-    assert_eq!(verify::check(&book, &out), Err(Error::Unrepresentable));
+    assert_eq!(verify::check(&book, &out, &[]), Err(Error::Unrepresentable));
     let fragment = format!(
         r#"<p:pic xmlns:a="{}" xmlns:r="{}"><p:nvPicPr><p:cNvPr id="2" name="2"/>
 <p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{id}"/></p:blipFill>
@@ -91,7 +91,7 @@ fn append_reserves_existing_identifiers_missing_targets_and_unbound_references()
             .text(SLIDE)?
             .replace("<p:extLst ", &format!("{fragment}<p:extLst ")),
     )?;
-    verify::check(&book, &out)?;
+    verify::check(&book, &out, &[])?;
     for (path, from, to) in [
         (RELS, "example.invalid", "test.invalid"),
         (RELS, "/image\"", "/hyperlink\""),
@@ -104,11 +104,17 @@ fn append_reserves_existing_identifiers_missing_targets_and_unbound_references()
         let changed = out.text(path)?.replace(from, to);
         assert_ne!(changed, out.text(path)?);
         invalid.set(path, changed)?;
-        assert_eq!(verify::check(&book, &invalid), Err(Error::Unrepresentable));
+        assert_eq!(
+            verify::check(&book, &invalid, &[]),
+            Err(Error::Unrepresentable)
+        );
     }
     let mut invalid = out.clone();
     invalid.set_bytes("ppt/media/image3.gif", GIF[..10].to_vec())?;
-    assert_eq!(verify::check(&book, &invalid), Err(Error::Unrepresentable));
+    assert_eq!(
+        verify::check(&book, &invalid, &[]),
+        Err(Error::Unrepresentable)
+    );
     Ok(())
 }
 
@@ -134,7 +140,7 @@ fn first_docx_picture_creates_only_the_required_relationship_part() -> Result<()
             book.main,
             parts.text(book.main)?.replace("<w:p/>", &drawing),
         )?;
-        verify::check(&book, &out)?;
+        verify::check(&book, &out, &[])?;
         assert_eq!(out.entries().len(), parts.entries().len() + 2);
         let next = Opc::open(&out)?;
         assert_eq!(
@@ -146,7 +152,10 @@ fn first_docx_picture_creates_only_the_required_relationship_part() -> Result<()
             book.main,
             out.text(book.main)?.replace("pic:pic", "pic:other"),
         )?;
-        assert_eq!(verify::check(&book, &invalid), Err(Error::Unrepresentable));
+        assert_eq!(
+            verify::check(&book, &invalid, &[]),
+            Err(Error::Unrepresentable)
+        );
     }
     Ok(())
 }

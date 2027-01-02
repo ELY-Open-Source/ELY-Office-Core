@@ -65,6 +65,7 @@ impl<'a> Trial<'a> {
             formula,
             self.context,
             replacement,
+            false,
             |point| {
                 let (value, changed) = self.read(point, depth + 1)?;
                 dependent |= changed;

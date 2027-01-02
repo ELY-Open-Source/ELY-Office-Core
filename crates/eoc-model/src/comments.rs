@@ -201,6 +201,34 @@ impl Model {
         self.comments.by_id = updated;
         Ok(())
     }
+
+    /// Moves comments of a paragraph to the place that `to` gives for their text. `None` leaves one alone.
+    /// The same text has to be there already.
+    pub(super) fn move_comments(
+        &mut self,
+        from: ObjectId,
+        to: impl Fn(&Range<usize>) -> Option<(ObjectId, Range<usize>)>,
+    ) -> Result<(), ModelError> {
+        let keys: Vec<_> = self.comments.paragraph_comments(from).collect();
+        for key in keys {
+            let CommentTarget::Text { bytes, .. } = &self.comment(key)?.target else {
+                return Err(ModelError::InternalError);
+            };
+            let Some((paragraph, bytes)) = to(bytes) else {
+                continue;
+            };
+            if !matches!(self.object(paragraph)?, Object::Paragraph(text) if valid_range(text, &bytes))
+            {
+                return Err(ModelError::CommentInUse(key));
+            }
+            let value =
+                (self.comments.by_id.get_mut(&key)).ok_or(ModelError::MissingComment(key))?;
+            Arc::make_mut(value).target = CommentTarget::Text { paragraph, bytes };
+            self.comments.paragraphs.remove(&(from, key));
+            self.comments.paragraphs.insert((paragraph, key));
+        }
+        Ok(())
+    }
 }
 
 fn validate(author: &str, created: i64, text: &str, cell: bool) -> Result<(), ModelError> {

@@ -180,6 +180,60 @@ fn split_text_cdata_entities_and_significant_spaces_survive_escaping() -> Result
 }
 
 #[test]
+fn font_settings_leave_an_equation_readable_and_the_first_one_is_returned() -> Result<()> {
+    let class = Transitional;
+    let word = class.word();
+    let cambria = r#"<w:rPr><w:rFonts w:ascii="Cambria Math"/><w:i/></w:rPr>"#;
+    let expected = Fraction {
+        numerator: Box::new(atom("1")),
+        denominator: Box::new(atom("2")),
+    };
+    for (control, run, first) in [
+        ("", "", None),
+        ("", r#"<rPr><sty q:val="i"/></rPr>"#, None),
+        (cambria, "", Some("<w:rPr>")),
+        ("", cambria, Some("<w:rPr>")),
+        ("", r#"<rPr><sty q:val="bi"/></rPr>"#, Some("<rPr>")),
+        ("", r#"<rPr><nor/></rPr>"#, Some("<rPr>")),
+    ] {
+        let content = format!(
+            "<f><fPr><ctrlPr>{control}</ctrlPr></fPr><num><r>{run}<t>1</t></r></num><den><r><t>2</t></r></den></f>"
+        );
+        let xml = expr(TRANSITIONAL, &content).replacen(
+            "<oMath ",
+            &format!(r#"<oMath xmlns:w="{word}" "#),
+            1,
+        );
+        let doc = parse(&xml)?;
+        let (equation, look) = read_omml_node(doc.root_element(), class)?;
+        assert_eq!(equation, expected);
+        assert!(
+            look.map(|n| &xml[n.range()])
+                .map(|s| s.split_inclusive('>').next())
+                == first.map(Some)
+        );
+        assert_eq!(read_omml(&xml).is_ok(), first.is_none());
+    }
+    // Anywhere else, or around other content, it stays unread.
+    for content in [
+        format!("<f>{cambria}<num/><den/></f>"),
+        "<r><w:br/><t>1</t></r>".to_owned(),
+    ] {
+        let xml = expr(TRANSITIONAL, &content).replacen(
+            "<oMath ",
+            &format!(r#"<oMath xmlns:w="{word}" "#),
+            1,
+        );
+        let doc = parse(&xml)?;
+        assert!(matches!(
+            read_omml_node(doc.root_element(), class),
+            Err(Error::Unsupported)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn unsupported_properties_foreign_markup_and_hidden_content_never_disappear() {
     for content in [
         "<phant><e/></phant>",

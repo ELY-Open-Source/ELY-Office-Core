@@ -1013,7 +1013,7 @@ fn new_validation_and_conditional_formats_reopen_with_reused_differentials_and_l
 #[test]
 fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attributes() -> Result<()> {
     let source = r#"<dataValidations count="1" disablePrompts="0"><!--1--><dataValidation type="list" showDropDown="1" imeMode="on" promptTitle="EOC" prompt="1&#10;2" showInputMessage="1" sqref="B2:B4"><formula1>$A2:$A4</formula1></dataValidation></dataValidations>"#;
-    let other = r#"<conditionalFormatting sqref="D1"><cfRule type="top10" priority="1" rank="2"/></conditionalFormatting>"#;
+    let other = r#"<conditionalFormatting sqref="D1"><cfRule type="novel" priority="1" rank="2"/></conditionalFormatting>"#;
     for class in [Strict, Transitional] {
         let bytes = input(class, &format!("{other}{source}"), PRESERVE, false)?;
         let mut session = Session::default();
@@ -1024,7 +1024,7 @@ fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attribut
         let rows = &workbook::table(before.model(), owner)?.annotations().rules;
         assert_eq!(
             rows[0].settings,
-            RuleSettings::Preserved(ConditionKind::TopBottom)
+            RuleSettings::Preserved(ConditionKind::Unknown)
         );
         assert_eq!(
             rules::style(&before, at(owner, 0, 3), &CONTEXT),

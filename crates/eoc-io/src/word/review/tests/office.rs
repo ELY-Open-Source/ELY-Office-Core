@@ -78,9 +78,18 @@ macro_rules! case {
 #[test]
 fn accepting_and_rejecting_everything_gives_what_word_gives() -> Result<()> {
     for (name, source, accepted, rejected) in [
+        case!("empty-first"),
         case!("format-and-text"),
+        case!("last"),
+        case!("mark"),
+        case!("mark-and-head"),
         case!("mark-and-tail"),
+        case!("new-paragraph"),
         case!("paragraph-format"),
+        case!("split"),
+        case!("two-marks"),
+        case!("whole-first"),
+        case!("whole-second"),
     ] {
         for (decision, answer) in [
             (ReviewDecision::Accept, accepted),

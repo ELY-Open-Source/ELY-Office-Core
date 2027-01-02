@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::track::copy_formats;
-use super::{RemovedPart, Revision, RevisionId, RevisionKind};
+use super::{Kept, RemovedPart, Revision, RevisionId, RevisionKind};
 use crate::{Format, ModelError, TextFormat, formatting::update};
 
 /// Who changed a part. Parts that belong to one entry share the id.
@@ -27,7 +27,12 @@ impl ReviewMark {
         })
     }
 
-    fn of(revision: &Revision) -> Self {
+    /// Whether a change that touches this one belongs to the same entry.
+    fn joins(&self, next: &Self) -> bool {
+        self.author == next.author && !self.moved && !next.moved
+    }
+
+    pub fn of(revision: &Revision) -> Self {
         Self {
             id: revision.id,
             author: revision.author.clone(),
@@ -39,16 +44,24 @@ impl ReviewMark {
         }
     }
 
-    fn revision(&self, id: RevisionId, at: usize, kind: RevisionKind) -> Revision {
+    pub(super) fn revision(&self, id: RevisionId, at: usize, kind: RevisionKind) -> Revision {
         Revision {
             id,
             bytes: at..at,
+            end: false,
             removed: Vec::new(),
             author: self.author.clone(),
             created_unix_ms: self.time,
             kind,
         }
     }
+}
+
+/// Who inserted and who removed the end of a paragraph.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReviewEnd {
+    pub inserted: Option<ReviewMark>,
+    pub removed: Option<ReviewMark>,
 }
 
 /// Text of a paragraph on which the same changes lie.
@@ -119,25 +132,45 @@ pub fn review_parts(text: &str, formats: &[TextFormat], revisions: &[Revision]) 
     parts
 }
 
-/// The list of changes that these parts show. Touching insertions, and touching removals, of one
-/// author become one entry with the time of the first, as in Word.
-pub fn review_list(mut parts: Vec<ReviewPart>) -> Result<Vec<Revision>, ModelError> {
+/// The changes that the end of the paragraph belongs to.
+pub fn review_end(revisions: &[Revision]) -> ReviewEnd {
+    let mut end = ReviewEnd::default();
+    for revision in revisions.iter().filter(|r| r.end) {
+        let mark = Some(ReviewMark::of(revision));
+        match revision.kind {
+            RevisionKind::Insertion | RevisionKind::MoveTo => end.inserted = mark,
+            _ => end.removed = mark,
+        }
+    }
+    end
+}
+
+/// The list of changes that these parts and the end of their paragraph show. Touching insertions,
+/// and touching removals, of one author become one entry with the time of the first, as in Word.
+pub fn review_list(
+    mut parts: Vec<ReviewPart>,
+    mut end: ReviewEnd,
+) -> Result<Vec<Revision>, ModelError> {
     for layer in [Layer::Inserted, Layer::Removed] {
         for index in 1..parts.len() {
             let Some(last) = layer.of(&mut parts[index - 1]).clone() else {
                 continue;
             };
             let mark = layer.of(&mut parts[index]);
-            if mark
-                .as_ref()
-                .is_some_and(|mark| mark.author == last.author && !mark.moved && !last.moved)
-            {
+            if mark.as_ref().is_some_and(|mark| last.joins(mark)) {
                 *mark = Some(last);
             }
+        }
+        if let Some(part) = parts.last_mut()
+            && let (Some(last), Some(mark)) = (layer.of(part), layer.end(&mut end))
+            && last.joins(mark)
+        {
+            *mark = last.clone();
         }
     }
     let sequence = Sequence {
         parts,
+        end,
         ..Sequence::default()
     };
     sequence.revisions()
@@ -156,6 +189,13 @@ impl Layer {
             Self::Removed => &mut part.removed,
         }
     }
+
+    fn end(self, end: &mut ReviewEnd) -> &mut Option<ReviewMark> {
+        match self {
+            Self::Inserted => &mut end.inserted,
+            Self::Removed => &mut end.removed,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,6 +205,12 @@ pub(super) struct Sequence {
     pub paragraph: Option<Revision>,
     /// The change that the paragraph mark belongs to, with the earlier format of the mark.
     pub mark: Option<(ReviewMark, Format)>,
+    pub end: ReviewEnd,
+}
+
+/// The ids of the changes of one paragraph.
+pub(super) fn ids(revisions: &[Revision]) -> HashSet<RevisionId> {
+    revisions.iter().map(|r| r.id).collect()
 }
 
 fn covering(
@@ -185,7 +231,10 @@ fn covering(
 impl Sequence {
     /// Formats can be left out when only the places of the changes matter.
     pub fn new(text: &str, formats: &[TextFormat], revisions: &[Revision]) -> Self {
-        let mut found = Self::default();
+        let mut found = Self {
+            end: review_end(revisions),
+            ..Self::default()
+        };
         let mut stops = vec![0, text.len()];
         for revision in revisions {
             stops.extend([revision.bytes.start, revision.bytes.end]);
@@ -317,10 +366,13 @@ impl Sequence {
         if self.parts[range.clone()].iter().any(ReviewPart::moved) {
             return Err(ModelError::InvalidLocation);
         }
+        let right = match self.parts.get(range.end) {
+            Some(part) => &part.inserted,
+            None => &self.end.inserted,
+        };
         if range.start > 0
-            && let (Some(left), Some(right)) =
-                (self.parts.get(range.start - 1), self.parts.get(range.end))
-            && let (Some(left), Some(right)) = (&left.inserted, &right.inserted)
+            && let Some(left) = self.parts.get(range.start - 1)
+            && let (Some(left), Some(right)) = (&left.inserted, right)
             && left.moved
             && left.id == right.id
         {
@@ -455,8 +507,134 @@ impl Sequence {
         Ok(())
     }
 
-    /// Decides the chosen changes. What is left keeps waiting.
-    pub fn decide(&mut self, accept: bool, chosen: impl Fn(RevisionId) -> bool) {
+    /// Puts the text of the next paragraph behind this one, which is `at` bytes long.
+    pub fn append(&mut self, mut next: Self, at: usize, kept: Kept) {
+        for source in next.parts.iter_mut().filter_map(|p| p.source.as_mut()) {
+            *source = source.start + at..source.end + at;
+        }
+        self.parts.append(&mut next.parts);
+        if kept == Kept::Nothing {
+            self.paragraph = next.paragraph;
+            self.mark = next.mark;
+            self.end = next.end;
+        }
+    }
+
+    /// Divides the paragraph at a byte of its final text and returns the rear part. The changes of
+    /// the paragraph's own format and of its end go with that.
+    pub fn divide(&mut self, at: usize) -> Result<Self, ModelError> {
+        let index = self.cut(at)?;
+        self.check_moves(&(index..index))?;
+        let moved = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| m.moved);
+        if moved(&self.end.inserted) || moved(&self.end.removed) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let mut rear = Self {
+            parts: self.parts.split_off(index),
+            paragraph: self.paragraph.take(),
+            mark: self.mark.take(),
+            end: std::mem::take(&mut self.end),
+        };
+        for source in rear.parts.iter_mut().filter_map(|p| p.source.as_mut()) {
+            *source = source.start - at..source.end - at;
+        }
+        Ok(rear)
+    }
+
+    /// Whether text stands before a byte of the final text, removed text included.
+    pub fn has_text_before(&mut self, at: usize) -> Result<bool, ModelError> {
+        let index = self.cut(at)?;
+        Ok(self.parts[..index].iter().any(|p| !p.text.is_empty()))
+    }
+
+    /// Marks the end as inserted or removed, together with a change of the same author before it.
+    pub fn mark_end(&mut self, mut mark: ReviewMark, removed: bool) {
+        let layer = if removed {
+            Layer::Removed
+        } else {
+            Layer::Inserted
+        };
+        self.parts.retain(|part| !part.text.is_empty());
+        if let Some(part) = self.parts.last_mut()
+            && let Some(last) = layer.of(part)
+            && last.joins(&mark)
+        {
+            mark = last.clone();
+        }
+        *layer.end(&mut self.end) = Some(mark);
+    }
+
+    /// Goes on with the changes that reach the end of the paragraph before, which holds these ids.
+    /// A change that no longer touches it becomes an entry of its own.
+    pub fn follow(
+        &mut self,
+        above: &ReviewEnd,
+        used: &HashSet<RevisionId>,
+    ) -> Result<bool, ModelError> {
+        self.parts.retain(|part| !part.text.is_empty());
+        let mut above = above.clone();
+        let mut changed = false;
+        for layer in [Layer::Inserted, Layer::Removed] {
+            let before = layer.end(&mut above).take();
+            let first = match self.parts.first_mut() {
+                Some(part) => layer.of(part),
+                None => layer.end(&mut self.end),
+            };
+            let first = first.clone();
+            let linked = first.filter(|first| {
+                let before = before.as_ref();
+                before.is_some_and(|b| b.joins(first) || b.moved && b.id == first.id)
+            });
+            let mut renamed = Vec::new();
+            if let (Some(first), Some(before)) = (&linked, before) {
+                renamed.push((first.id, before));
+            }
+            let parts = self.parts.iter_mut().map(|part| layer.of(part));
+            for mark in parts.chain([layer.end(&mut self.end)]) {
+                let Some(mark) = mark else { continue };
+                let known = renamed.iter().find(|(old, _)| *old == mark.id);
+                let new = match known {
+                    Some((_, new)) => new.clone(),
+                    None if used.contains(&mark.id) && !mark.moved => {
+                        let new = Self::renumbered(mark)?;
+                        renamed.push((mark.id, new.clone()));
+                        new
+                    }
+                    None => continue,
+                };
+                changed |= *mark != new;
+                *mark = new;
+            }
+        }
+        // A change of format stays in its paragraph.
+        let mut renamed: Vec<(RevisionId, ReviewMark)> = Vec::new();
+        let parts = self.parts.iter_mut().filter_map(|p| p.changed.as_mut());
+        let marks = parts.map(|(mark, _)| mark);
+        for mark in marks.chain(self.mark.as_mut().map(|(mark, _)| mark)) {
+            if !used.contains(&mark.id) {
+                continue;
+            }
+            let known = renamed.iter().find(|(old, _)| *old == mark.id);
+            let new = match known {
+                Some((_, new)) => new.clone(),
+                None => Self::renumbered(mark)?,
+            };
+            renamed.push((mark.id, new.clone()));
+            *mark = new;
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    fn renumbered(mark: &ReviewMark) -> Result<ReviewMark, ModelError> {
+        Ok(ReviewMark {
+            id: RevisionId::new()?,
+            ..mark.clone()
+        })
+    }
+
+    /// Decides the chosen changes. What is left keeps waiting. Returns whether the end goes.
+    pub fn decide(&mut self, accept: bool, chosen: impl Fn(RevisionId) -> bool) -> bool {
         let hit = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| chosen(m.id));
         self.parts.retain(|part| {
             let gone = if accept {
@@ -485,6 +663,14 @@ impl Sequence {
                 part.patched = true;
             }
         }
+        let gone = if accept {
+            hit(&self.end.removed)
+        } else {
+            hit(&self.end.inserted)
+        };
+        self.end.inserted.take_if(|mark| gone || chosen(mark.id));
+        self.end.removed.take_if(|mark| gone || chosen(mark.id));
+        gone
     }
 
     /// Gives touching changes of one author one entry. An entry that was there before keeps its id.
@@ -498,10 +684,10 @@ impl Sequence {
         };
         let left = range.start.checked_sub(1);
         let left = left.and_then(|at| fits(layer.of(&mut self.parts[at])));
-        let right = self
-            .parts
-            .get_mut(range.end)
-            .and_then(|part| fits(layer.of(part)));
+        let right = match self.parts.get_mut(range.end) {
+            Some(part) => fits(layer.of(part)),
+            None => fits(layer.end(&mut self.end)),
+        };
         let Some(mark) = left.or_else(|| right.clone()) else {
             return;
         };
@@ -509,8 +695,9 @@ impl Sequence {
             *layer.of(part) = Some(mark.clone());
         }
         if let Some(right) = right.filter(|right| right.id != mark.id) {
-            for part in &mut self.parts[range.end..] {
-                let found = layer.of(part);
+            let parts = self.parts[range.end..].iter_mut();
+            let marks = parts.map(|part| layer.of(part));
+            for found in marks.chain([layer.end(&mut self.end)]) {
                 if found.as_ref().is_none_or(|m| m.id != right.id) {
                     break;
                 }
@@ -570,6 +757,7 @@ impl Sequence {
             builder.changed(part, &bytes, removed.as_ref(), &mut found)?;
             at = bytes.end;
         }
+        builder.end(&self.end, at, &mut found)?;
         if let Some((mark, format)) = &self.mark {
             let last = builder
                 .changed
@@ -623,6 +811,23 @@ struct Builder {
     removed: Option<Open>,
     inserted: Option<Open>,
     changed: Option<Open>,
+}
+
+fn removal(moved: bool) -> RevisionKind {
+    let (text, formats) = (String::new(), Vec::new());
+    if moved {
+        RevisionKind::MoveFrom { text, formats }
+    } else {
+        RevisionKind::Deletion { text, formats }
+    }
+}
+
+fn insertion(moved: bool) -> RevisionKind {
+    if moved {
+        RevisionKind::MoveTo
+    } else {
+        RevisionKind::Insertion
+    }
 }
 
 /// Continues an entry or starts a new one.
@@ -680,6 +885,22 @@ fn cover(revision: &mut Revision, held: Option<&Held>, bytes: &Range<usize>) -> 
 }
 
 impl Builder {
+    fn end(
+        &mut self,
+        end: &ReviewEnd,
+        at: usize,
+        found: &mut Vec<Revision>,
+    ) -> Result<(), ModelError> {
+        let (open, ids) = (&mut self.removed, &mut self.removals);
+        let removed = entry(open, ids, end.removed.as_ref(), found, at, removal)?;
+        let (open, ids) = (&mut self.inserted, &mut self.insertions);
+        let inserted = entry(open, ids, end.inserted.as_ref(), found, at, insertion)?;
+        for index in [removed, inserted].into_iter().flatten() {
+            found[index].end = true;
+        }
+        Ok(())
+    }
+
     fn removed(
         &mut self,
         part: &ReviewPart,
@@ -692,14 +913,7 @@ impl Builder {
             part.removed.as_ref(),
             found,
             at,
-            |moved| {
-                let (text, formats) = (String::new(), Vec::new());
-                if moved {
-                    RevisionKind::MoveFrom { text, formats }
-                } else {
-                    RevisionKind::Deletion { text, formats }
-                }
-            },
+            removal,
         )?;
         let Some(index) = index else { return Ok(None) };
         let id = found[index].id;
@@ -730,13 +944,7 @@ impl Builder {
             part.inserted.as_ref(),
             found,
             bytes.start,
-            |moved| {
-                if moved {
-                    RevisionKind::MoveTo
-                } else {
-                    RevisionKind::Insertion
-                }
-            },
+            insertion,
         )?;
         if let Some(index) = index {
             cover(&mut found[index], held, bytes);

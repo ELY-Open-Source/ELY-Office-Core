@@ -2,6 +2,10 @@
 use super::{Font, Painter, Result};
 
 const ELLIPSIS: char = '\u{2026}';
+/// The share of the height below title and legend that names may take.
+const ROOM: f64 = 0.35;
+/// How many bars a turned name may reach across.
+const REACH: f64 = 1.56;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Arrangement {
@@ -57,9 +61,11 @@ impl Painter<'_, '_> {
         Ok(best)
     }
 
+    /// `height` is what title and legend leave to the chart.
     pub(super) fn arrange(
         &mut self,
         names: &[&str],
+        height: f64,
         slot: f64,
         line: f64,
         font: &Font,
@@ -68,7 +74,7 @@ impl Painter<'_, '_> {
         for name in names {
             widest = widest.max(self.measure(name, font)?);
         }
-        let most = self.builder.whole.bottom * 0.264;
+        let most = height * ROOM;
         let pair = (slot * 1.3).min(most).max(slot);
         let (arrangement, limit) = if widest <= slot - 2. {
             (Arrangement::Rows(1), slot)
@@ -76,14 +82,11 @@ impl Painter<'_, '_> {
             (Arrangement::Rows(2), pair)
         } else {
             // Turned as little as possible while neighbours stay a line apart.
-            let long = widest.min(most) / slot;
-            let angle = if slot * 0.5 >= line && long <= 1.51 {
-                30.
-            } else if slot * 0.866 >= line && long <= 2.43 {
-                60.
-            } else {
-                90.
+            let fits = |angle: &f64| {
+                let (sin, cos) = angle.to_radians().sin_cos();
+                slot * sin >= line && widest.min(most) * cos + line * sin <= REACH * slot
             };
+            let angle = [30., 60.].into_iter().find(fits).unwrap_or(90.);
             (Arrangement::Turned(angle), most)
         };
         let mut texts = Vec::with_capacity(names.len());
@@ -96,9 +99,9 @@ impl Painter<'_, '_> {
         let height = match arrangement {
             Arrangement::Rows(rows) => rows as f64 * line,
             Arrangement::Turned(angle) => {
-                let longest = widths.iter().copied().fold(0., f64::max);
+                // Excel leaves the whole room when it cuts a name.
                 let (sin, cos) = angle.to_radians().sin_cos();
-                longest * sin + line * cos
+                widest.min(most) * sin + line * cos
             }
         };
         Ok(Names {

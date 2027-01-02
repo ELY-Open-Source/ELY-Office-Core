@@ -27,8 +27,8 @@ use std::num::NonZeroU64;
 
 pub use caret::{CaretLine, Flow};
 pub use cell::{
-    CellArea, CellLine, CellScene, CellSurface, CellTarget, LineRun, dash_lengths, pattern_bits,
-    relief,
+    CellArea, CellLine, CellScene, CellShape, CellSurface, CellTarget, LineRun, dash_lengths,
+    pattern_bits, relief,
 };
 pub use cpu::{CpuTile, Layer};
 pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Part, Target};
@@ -38,8 +38,8 @@ pub use geometry::{
 };
 pub use graphic::{
     GlyphCanvas, LineRules, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
-    SlideTextLine, TextRule, gradient_color, layout_slide_text, styled_ranges, text_rules,
-    text_style,
+    SlideTextLine, TextRule, blended, gradient_color, layout_slide_text, pattern_color,
+    styled_ranges, text_rules, text_style,
 };
 pub use grid::{Grid, MergeIndex};
 pub use image::{

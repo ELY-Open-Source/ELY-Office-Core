@@ -51,9 +51,7 @@ impl Page {
         (node, key): (Node, Key),
     ) -> Result<()> {
         let layout = &item.layout;
-        if item.x < 0
-            || item.y < 0
-            || layout.width_emu() > source.width - item.x
+        if item.y < 0
             || layout.height_emu() > source.height - item.y
             || item.baseline != item.y + layout.baseline_emu()
         {

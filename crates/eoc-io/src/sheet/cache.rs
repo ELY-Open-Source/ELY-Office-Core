@@ -24,6 +24,16 @@ pub(crate) fn error_code(text: &str) -> bool {
     )
 }
 
+/// Whether a plain cell has a stored form for the result.
+fn storable(value: &CalculatedValue) -> bool {
+    match value {
+        CalculatedValue::Number(n) => n.is_finite(),
+        CalculatedValue::Error(code) => error_code(code),
+        CalculatedValue::Boolean(_) | CalculatedValue::Text(_) => true,
+        CalculatedValue::Blank => false,
+    }
+}
+
 pub(crate) fn ordinary(cell: Node<'_, '_>) -> Result<bool> {
     let Some(f) = child(cell, "f")? else {
         return Ok(false);
@@ -219,6 +229,7 @@ fn set_sheet(
                     let f = child(cell, "f")?;
                     let grouped = grouped(r, c);
                     if marked {
+                        marks.withdraw((r, c), cell, edits)?;
                         marks.patch((r, c), cell, f, grouped, edits)?;
                     }
                     if let Some(value) = updates.get(&(r, c)) {
@@ -324,14 +335,11 @@ pub(crate) fn write(
             .insert((at.row, at.column), value);
     }
     let model = snapshot.model();
-    for (at, stored) in model.new_formula_caches(before) {
+    for (at, stored) in model.placed_formula_caches(before) {
         // A confirmed result that equals the stored one is not listed as calculated.
-        let value = match snapshot.confirmed_result(at) {
-            Some(value) => value,
-            None if linked_only(model, at) => stored,
-            None => continue,
-        };
-        if *value != CalculatedValue::Blank {
+        let confirmed = snapshot.confirmed_result(at);
+        let value = confirmed.unwrap_or(stored);
+        if storable(value) || confirmed.is_some() && *value != CalculatedValue::Blank {
             updates
                 .entry(at.table)
                 .or_default()
@@ -348,8 +356,14 @@ pub(crate) fn write(
     let mut cm = None;
     let mut remaining = MAX_PACKAGE_BYTES;
     for (path, id) in paths.iter().zip(order) {
-        let layout = Layout::plan(before, snapshot, *id, spills.remove(id).unwrap_or_default())?;
+        let mut layout =
+            Layout::plan(before, snapshot, *id, spills.remove(id).unwrap_or_default())?;
         let mut changes = updates.remove(id).unwrap_or_default();
+        // Cells of an array that moved bring their last results along, but have no formula of their own.
+        let members = changes.keys().copied().filter(|&(r, c)| {
+            layout.sheet.formula(r, c).is_none() && layout.sheet.formula_region(r, c).is_some()
+        });
+        layout.followers.extend(members);
         let marks = deferred.sheet(*id);
         for pos in &layout.clear {
             changes.remove(pos);

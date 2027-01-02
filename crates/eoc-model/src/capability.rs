@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::diagnostics::Output;
 use crate::{
-    CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Location, Model, ModelError,
-    Object, ObjectId,
+    CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Impact, Location, Model,
+    ModelError, Object, ObjectId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -61,13 +61,15 @@ impl ChangeSet {
                             };
                             a.rows() != b.rows()
                                 || a.columns() != b.columns()
-                                || !a.same_sheet_settings(b)
+                                || !self.same_settings(*id, a, b)
                                 || a.document_layout() != b.document_layout()
                                 || self.table_cells(*id).any(|at| {
                                     layout(a.cell(at.row, at.column))
                                         != layout(b.cell(at.row, at.column))
                                         || a.number_format(at.row, at.column)
                                             != b.number_format(at.row, at.column)
+                                        || a.rich_text(at.row, at.column)
+                                            != b.rich_text(at.row, at.column)
                                 })
                         }
                         (Object::Drawing(a), Object::Drawing(b)) => {
@@ -87,6 +89,12 @@ impl ChangeSet {
             })
     }
 
+    /// An entry with a line break may also switch on wrapping in its cell.
+    pub(super) fn same_settings(&self, id: ObjectId, a: &crate::Table, b: &crate::Table) -> bool {
+        let cells = self.table_cells(id).map(|at| (at.row, at.column));
+        a.same_sheet_settings(b) || a.same_but_line_breaks(b, cells)
+    }
+
     fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = CellAddress> {
         self.cells.table(id)
     }
@@ -98,7 +106,7 @@ impl ChangeSet {
         if let (Object::Table(a), Object::Table(b)) = (
             before.objects[&id].object.as_ref(),
             after.objects[&id].object.as_ref(),
-        ) && (a.document_layout() != b.document_layout() || !a.same_sheet_settings(b))
+        ) && (a.document_layout() != b.document_layout() || !self.same_settings(id, a, b))
         {
             return false;
         }
@@ -147,12 +155,9 @@ impl Model {
     // A slide object carries its own frame, so other opaque parts of the deck do not depend on it.
     fn slide_place_is_exact(&self, id: ObjectId) -> bool {
         self.objects.get(&id).is_some_and(|e| e.slide.is_some())
-            && !self
-                .issues
-                .get(&Some(id))
-                .into_iter()
-                .flatten()
-                .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption)
+            && !self.issues.get(&Some(id)).into_iter().flatten().any(|d| {
+                d.kind == DiagnosticKind::UnknownLayoutOption && d.impact != Impact::PaintIncomplete
+            })
     }
 
     fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {

@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::row::{self, Quad};
 use super::screen::{
-    Seat, Shown, box_rows, cell_rows, corner, grid, place_on_page, scale, shown, upright,
+    Seat, Shown, box_rows, cell_rows, columns, corner, grid, place_on_page, scale, shown, upright,
 };
 use super::{Cause, Desk, Result};
 use crate::model::{
@@ -168,10 +168,12 @@ impl Desk {
     ) -> Result<Placed> {
         let model = preview.model();
         let text = composed.target.text(model)?;
-        let (seat, viewport) = self.seat(number)?;
+        let viewport = self.seat(number)?.1;
+        let columns = columns(preview.model(), &mut self.fonts, viewport)?;
+        let (seat, _) = self.seat(number)?;
         let rows = match (shown(model, seat), composed.target) {
             (Some(Shown::Sheet(sheet)), EditTarget::Cell(cell)) if cell.table == sheet => {
-                let grid = grid(model, seat, viewport, sheet)?;
+                let grid = grid(model, seat, viewport, columns, sheet)?;
                 let layout = grid.layout(preview, sheet)?;
                 let index = layout.visible().iter().position(|c| c.address == cell);
                 match index {

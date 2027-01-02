@@ -435,7 +435,10 @@ typedef struct eoc_document_info {
 } eoc_document_info;
 
 /*
- * INSERT_PARAGRAPH appends text. REPLACE_TEXT replaces the bytes start to end of target. SET_CELL writes
+ * INSERT_PARAGRAPH puts text before the paragraph target and gives it the format of that paragraph. A
+ * target of zeros puts it at the end, as Enter there does: with the format of the last paragraph, or with
+ * the style that follows its style. Workers also offer InsertParagraphAfter, operation 68, which does so
+ * behind any paragraph. REPLACE_TEXT replaces the bytes start to end of target. SET_CELL writes
  * value_kind with text, or number for numbers and booleans. MOVE_OBJECT moves target to position start.
  * REMOVE_OBJECT removes target. Fields an edit does not use must be zero.
  */

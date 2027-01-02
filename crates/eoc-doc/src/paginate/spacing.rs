@@ -13,6 +13,9 @@ pub(super) struct Previous {
     pub style: Option<StyleId>,
     pub after: i64,
     pub contextual: bool,
+    /// An entry of a list, and whether its spacing after is automatic.
+    pub numbered: bool,
+    pub automatic: bool,
 }
 
 fn scale(value: i64, factor: i64, divisor: i64) -> Result<i64> {
@@ -119,13 +122,7 @@ pub(super) fn set_height(line: &mut LineBox, dimensions: (i64, i64)) {
 }
 
 impl Pager<'_> {
-    pub(super) fn space(
-        &self,
-        flow: &ParagraphFlow,
-        before: bool,
-        single: i64,
-        font_size: i64,
-    ) -> Result<i64> {
+    pub(super) fn space(&self, flow: &ParagraphFlow, before: bool, single: i64) -> Result<i64> {
         let (auto, lines, twips) = if before {
             (flow.before_auto, flow.before_lines, flow.before)
         } else {
@@ -139,13 +136,38 @@ impl Pager<'_> {
             {
                 return Ok(emu(if before { 100 } else { 200 }));
             }
-            // The default HTML paragraph margin is one em.
-            return Ok(font_size);
+            // Measured in Word for fonts from 8 to 20 points in every mode.
+            return Ok(emu(280));
         }
         if let Some(n) = lines.filter(|n| *n != 0) {
             return scale(single, i64::from(n.max(0)), 100);
         }
         Ok(emu(twips.unwrap_or(0)))
+    }
+
+    /// The distance of a paragraph from the one before it.
+    pub(super) fn gap_before(
+        &self,
+        mut previous: Option<Previous>,
+        style: Option<StyleId>,
+        flow: &ParagraphFlow,
+        single: i64,
+    ) -> Result<i64> {
+        let mut before = self.space(flow, true, single)?;
+        // Word leaves no automatic spacing between two entries of a list.
+        if let Some(entry) = &mut previous
+            && entry.numbered
+            && flow.numbering.is_some()
+        {
+            if entry.automatic {
+                entry.after = 0;
+            }
+            if flow.before_auto == Some(true) {
+                before = 0;
+            }
+        }
+        let contextual = flow.contextual_spacing == Some(true);
+        Ok(self.gap(previous, style, contextual, before))
     }
 
     /// The larger of the two spacings. Word adds it to the full height of the lines around it,

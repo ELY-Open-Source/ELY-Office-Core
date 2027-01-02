@@ -34,16 +34,16 @@ fn sheet_delta_requires_a_matching_edge_type_and_part() -> Result<()> {
     let parts = blank(DocumentApp::Table, Strict)?;
     let book = Opc::open(&parts)?;
     let copy = with_copy(&parts)?;
-    check(&book, &copy)?;
-    check(&Opc::open(&copy)?, &parts)?;
+    check(&book, &copy, &[])?;
+    check(&Opc::open(&copy)?, &parts, &[])?;
     for path in [TYPES, MAIN, &relationship::path(MAIN)] {
         let mut altered = copy.clone();
         altered.set(path, parts.text(path)?.into())?;
-        assert_eq!(check(&book, &altered), Err(Error::Unrepresentable));
+        assert_eq!(check(&book, &altered, &[]), Err(Error::Unrepresentable));
     }
     let mut dangling = copy.clone();
     dangling.remove(SECOND)?;
-    assert_eq!(check(&book, &dangling), Err(Error::Unrepresentable));
+    assert_eq!(check(&book, &dangling, &[]), Err(Error::Unrepresentable));
     Ok(())
 }
 
@@ -56,11 +56,11 @@ fn secondary_incoming_edge_blocks_sheet_deletion_even_with_fragment() -> Result<
         relationship::NS))?;
     let copy = with_copy(&parts)?;
     assert_eq!(
-        check(&Opc::open(&copy)?, &parts),
+        check(&Opc::open(&copy)?, &parts, &[]),
         Err(Error::Unrepresentable)
     );
     assert_eq!(
-        check(&Opc::open(&parts)?, &copy),
+        check(&Opc::open(&parts)?, &copy, &[]),
         Err(Error::Unrepresentable)
     );
     Ok(())
@@ -82,11 +82,11 @@ fn preserve_undeclared_binary_properties_and_existing_bad_links() -> Result<()> 
         book.main,
         book.xml(book.main)?.replace("<w:p/>", "<w:p/><w:p/>"),
     )?;
-    check(&book, &out)?;
+    check(&book, &out, &[])?;
     for path in ["word/embeddings/a.bin", "docProps/custom.xml", &rels] {
         let mut changed = out.clone();
         changed.remove(path)?;
-        assert_eq!(check(&book, &changed), Err(Error::Unrepresentable));
+        assert_eq!(check(&book, &changed, &[]), Err(Error::Unrepresentable));
     }
     out.set(
         &rels,
@@ -94,7 +94,7 @@ fn preserve_undeclared_binary_properties_and_existing_bad_links() -> Result<()> 
             .text(&rels)?
             .replace("example.invalid", "test.invalid"),
     )?;
-    assert_eq!(check(&book, &out), Err(Error::Unrepresentable));
+    assert_eq!(check(&book, &out, &[]), Err(Error::Unrepresentable));
     Ok(())
 }
 
@@ -119,9 +119,9 @@ fn default_template_keeps_the_original_default() -> Result<()> {
             &format!("{}</Types>", override_xml(path, native)?),
         ),
     )?;
-    check(&book, &out)?;
+    check(&book, &out, &[])?;
     out.set(TYPES, parts.text(TYPES)?.replace(template, native))?;
-    assert_eq!(check(&book, &out), Err(Error::Unrepresentable));
+    assert_eq!(check(&book, &out, &[]), Err(Error::Unrepresentable));
     Ok(())
 }
 
@@ -132,7 +132,7 @@ fn template_conversion_is_limited_to_the_main_declaration() -> Result<()> {
         let mut parts = original.clone();
         parts.set(TYPES, original.text(TYPES)?.replace(native, template))?;
         let book = Opc::open(&parts)?;
-        check(&book, &original)?;
+        check(&book, &original, &[])?;
         let mut altered = original.clone();
         altered.set(
             TYPES,
@@ -141,7 +141,7 @@ fn template_conversion_is_limited_to_the_main_declaration() -> Result<()> {
                 r#"<Default Extension="bin" ContentType="application/octet-stream"/></Types>"#,
             ),
         )?;
-        assert_eq!(check(&book, &altered), Err(Error::Unrepresentable));
+        assert_eq!(check(&book, &altered, &[]), Err(Error::Unrepresentable));
     }
     Ok(())
 }

@@ -24,6 +24,7 @@ mod validate;
 
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::process::ExitCode;
 
 use args::{Args, COMMANDS, Command, Request};
@@ -142,12 +143,52 @@ fn run() -> io::Result<u8> {
     }
 }
 
+/// Releases ship this program under a second name for the worker. No argument and no setting can choose it.
+fn named_worker(program: &Path) -> bool {
+    program.file_stem().is_some_and(|name| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case("eoc-worker")
+        } else {
+            name == "eoc-worker"
+        }
+    })
+}
+
 fn main() -> ExitCode {
+    if std::env::current_exe().is_ok_and(|program| named_worker(&program)) {
+        return eoc_worker::run();
+    }
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("stage=result code={:?}", error.kind());
             ExitCode::from(Code::IoError.exit())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_whole_name_of_the_program_makes_it_the_worker() {
+        let folder = Path::new("eoc-worker");
+        for (name, expected) in [
+            (format!("eoc-worker{}", std::env::consts::EXE_SUFFIX), true),
+            ("EOC-Worker.exe".into(), cfg!(windows)),
+            ("eoc".into(), false),
+            ("eoc.exe".into(), false),
+            ("my-eoc-worker".into(), false),
+            ("eoc-worker2".into(), false),
+            ("eoc-worker (deleted)".into(), false),
+            (String::new(), false),
+        ] {
+            let program = match name.as_str() {
+                "" => Path::new("/").to_owned(),
+                name => folder.join(name),
+            };
+            assert_eq!(named_worker(&program), expected, "{name}");
         }
     }
 }

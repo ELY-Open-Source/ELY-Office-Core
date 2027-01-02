@@ -1,8 +1,9 @@
 //! Fill, line and text color that a shape takes from the theme through its style.
 //! ECMA-376 Part 1 §20.1.4.1 and §20.1.4.2. What the shape states itself comes first.
-use eoc_model::{ChartColor, ColorChange, ColorSource, Stroke};
+use eoc_model::{ChartColor, ColorChange, ColorSource, ColorStop, Stroke};
 
 use super::{decode::Decoder, *};
+use crate::slides::art::patterns::{DOT_EMU, PATTERNS};
 use crate::word::theme::explicit;
 
 const FILLS: [&str; 6] = [
@@ -22,6 +23,74 @@ enum Recipe {
     None,
     Supplied(Vec<ColorChange>),
     Own(ChartColor),
+    /// Stops in thousandths of a percent, each with a color.
+    Linear {
+        angle: i32,
+        scaled: bool,
+        stops: Vec<(u32, Recipe)>,
+    },
+    Pattern {
+        rows: [u8; 8],
+        /// The dots, then what lies between them.
+        colors: Box<[Recipe; 2]>,
+    },
+}
+
+/// The direction of a gradient whose angle counts on a square that is stretched to the shape.
+fn stretched(angle: i32, [width, height]: [u64; 2]) -> i32 {
+    let (sin, cos) = (f64::from(angle) / 60_000.).to_radians().sin_cos();
+    let turned = (width as f64 * sin).atan2(height as f64 * cos);
+    (turned.to_degrees().rem_euclid(360.) * 60_000.).round() as i32
+}
+
+impl Recipe {
+    fn color(&self, theme: Option<&Theme>, supplied: Option<&ChartColor>) -> Option<[u8; 4]> {
+        match self {
+            Self::Own(color) => color.resolve(theme),
+            Self::Supplied(changes) => supplied?.clone().with(changes).resolve(theme),
+            Self::None | Self::Linear { .. } | Self::Pattern { .. } => None,
+        }
+    }
+
+    /// The fill of an area of this size. The outer None stands for a color that is not known.
+    fn fill(
+        &self,
+        theme: Option<&Theme>,
+        supplied: Option<&ChartColor>,
+        size: [u64; 2],
+    ) -> Option<Option<Fill>> {
+        Some(match self {
+            Self::None => None,
+            Self::Own(_) | Self::Supplied(_) => Some(Fill::Solid(self.color(theme, supplied)?)),
+            Self::Linear {
+                angle,
+                scaled,
+                stops,
+            } => {
+                let stops = stops.iter().map(|(offset, color)| {
+                    let rgba = color.color(theme, supplied)?;
+                    Some(ColorStop {
+                        offset: *offset,
+                        rgba,
+                    })
+                });
+                Some(Fill::Linear {
+                    angle: if *scaled {
+                        stretched(*angle, size)
+                    } else {
+                        *angle
+                    },
+                    stops: stops.collect::<Option<_>>()?,
+                })
+            }
+            Self::Pattern { rows, colors } => Some(Fill::Pattern {
+                rows: *rows,
+                foreground: colors[0].color(theme, supplied)?,
+                background: colors[1].color(theme, supplied)?,
+                unit_emu: DOT_EMU,
+            }),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -88,7 +157,60 @@ fn fill_node<'a, 'i>(parent: Node<'a, 'i>, a: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.tag_name().namespace() == Some(a) && FILLS.contains(&n.tag_name().name()))
 }
 
+/// None for a gradient that is not linear, repeats or does not turn with its shape.
+fn linear(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+    let a = class.drawing();
+    let (Some(list), Some(line)) = (child(fill, a, "gsLst")?, child(fill, a, "lin")?) else {
+        return Ok(None);
+    };
+    let tiled = child(fill, a, "tileRect")?.is_some_and(|n| n.attributes().len() > 0);
+    if tiled || boolean(fill, "rotWithShape")? == Some(false) {
+        return Ok(None);
+    }
+    let mut stops = Vec::new();
+    for stop in xml::children(list).filter(Node::is_element) {
+        let place = percentage(stop.attribute("pos").ok_or(Error::InvalidXml)?);
+        let (Ok(place @ 0..=100_000), Some(color)) = (place, recipe(stop, class)?) else {
+            return Ok(None);
+        };
+        stops.push((place, color));
+    }
+    stops.sort_by_key(|stop| stop.0);
+    Ok((stops.len() >= 2).then_some(Recipe::Linear {
+        angle: numeric(line, "ang")?.unwrap_or(0),
+        scaled: boolean(line, "scaled")?.unwrap_or(false),
+        stops,
+    }))
+}
+
+fn pattern(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+    let a = class.drawing();
+    let color = |tag| -> Result<Option<Recipe>> {
+        let node = child(fill, a, tag)?;
+        Ok(node.map(|node| recipe(node, class)).transpose()?.flatten())
+    };
+    let known = PATTERNS
+        .iter()
+        .find(|(name, _)| fill.attribute("prst") == Some(*name));
+    Ok(match (known, color("fgClr")?, color("bgClr")?) {
+        (Some(&(_, rows)), Some(ink), Some(paper)) => Some(Recipe::Pattern {
+            rows,
+            colors: Box::new([ink, paper]),
+        }),
+        _ => None,
+    })
+}
+
 /// None for a fill that is not drawn yet.
+fn area(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+    match fill.tag_name().name() {
+        "gradFill" => linear(fill, class),
+        "pattFill" => pattern(fill, class),
+        _ => solid(fill, class),
+    }
+}
+
+/// None for a line color that is not drawn yet.
 fn solid(fill: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
     match fill.tag_name().name() {
         "noFill" => Ok(Some(Recipe::None)),
@@ -112,7 +234,7 @@ impl Styles {
         };
         for (tag, before) in [("fillStyleLst", 0), ("bgFillStyleLst", 1000)] {
             for (node, index) in listed(tag)? {
-                if let Some(fill) = solid(node, class)? {
+                if let Some(fill) = area(node, class)? {
                     styles.fills.insert(before + index, fill);
                 }
             }
@@ -138,30 +260,36 @@ impl Decoder {
         })
     }
 
+    /// What the background or a placeholder of this size states, as read by `paint` or mixed.
+    pub(super) fn cover(
+        &mut self,
+        props: Node<'_, '_>,
+        size: [u64; 2],
+    ) -> Result<Option<SlidePaint>> {
+        let mixed = fill_node(props, self.class.drawing())
+            .filter(|n| matches!(n.tag_name().name(), "gradFill" | "pattFill"));
+        let Some(fill) = mixed else {
+            return self.paint(props);
+        };
+        let theme = self.mapped_theme();
+        let paint = area(fill, self.class)?.and_then(|r| r.fill(theme.as_ref(), None, size));
+        self.complete &= paint.is_some();
+        Ok(paint.flatten().map(SlidePaint::Fill))
+    }
+
     /// The fill of the theme's list with the color that the reference supplies.
     pub(super) fn listed(&self, index: u32, reference: Node<'_, '_>) -> Result<Option<SlidePaint>> {
         let theme = self.mapped_theme();
-        Ok(
-            match (
-                self.styles.fills.get(&index),
-                recipe(reference, self.class)?,
-            ) {
-                (Some(Recipe::None), _) => Some(SlidePaint::None),
-                (Some(Recipe::Own(color)), _) => color
-                    .resolve(theme.as_ref())
-                    .map(Fill::Solid)
-                    .map(SlidePaint::Fill),
-                (Some(Recipe::Supplied(changes)), Some(Recipe::Own(color))) => color
-                    .with(changes)
-                    .resolve(theme.as_ref())
-                    .map(Fill::Solid)
-                    .map(SlidePaint::Fill),
-                _ => None,
-            },
-        )
+        let supplied = match recipe(reference, self.class)? {
+            Some(Recipe::Own(color)) => Some(color),
+            _ => None,
+        };
+        let paint = self.styles.fills.get(&index);
+        let paint = paint.and_then(|r| r.fill(theme.as_ref(), supplied.as_ref(), self.page));
+        Ok(paint.map(|fill| fill.map_or(SlidePaint::None, SlidePaint::Fill)))
     }
 
-    pub(super) fn look(&self, shape: Node<'_, '_>) -> Result<Look> {
+    pub(super) fn look(&self, shape: Node<'_, '_>, size: [u64; 2]) -> Result<Look> {
         let (p, a) = (self.class.presentation(), self.class.drawing());
         let mut look = Look::default();
         let Some(props) = child(shape, p, "spPr")? else {
@@ -179,11 +307,10 @@ impl Decoder {
         };
         let paint = |recipe: &Recipe, color: Option<&ChartColor>| match recipe {
             Recipe::None => Some(None),
-            Recipe::Own(color) => resolve(color).map(Some),
-            Recipe::Supplied(changes) => {
-                color.and_then(|color| resolve(&color.clone().with(changes)).map(Some))
-            }
+            _ => recipe.color(theme.as_ref(), color).map(Some),
         };
+        let cover =
+            |recipe: &Recipe, color: Option<&ChartColor>| recipe.fill(theme.as_ref(), color, size);
         let mut missed = |node: Node<'_, '_>| {
             look.unread.get_or_insert(node.range());
         };
@@ -197,20 +324,20 @@ impl Decoder {
         };
 
         // A connector encloses nothing.
-        let area = !shape.has_tag_name((p, "cxnSp"));
+        let encloses = !shape.has_tag_name((p, "cxnSp"));
         let mut fill = None;
-        if let Some(node) = fill_node(props, a).filter(|_| area) {
-            match solid(node, self.class)?.and_then(|recipe| paint(&recipe, None)) {
+        if let Some(node) = fill_node(props, a).filter(|_| encloses) {
+            match area(node, self.class)?.and_then(|recipe| cover(&recipe, None)) {
                 Some(color) => fill = color,
                 None => missed(node),
             }
         } else if let Some((node, index)) = reference("fillRef")?
-            && area
+            && encloses
             && !matches!(index, 0 | 1000)
         {
             let color = supplied(node)?;
             let recipe = self.styles.fills.get(&index);
-            match recipe.and_then(|recipe| paint(recipe, color.as_ref())) {
+            match recipe.and_then(|recipe| cover(recipe, color.as_ref())) {
                 Some(color) => fill = color,
                 None => missed(node),
             }
@@ -242,7 +369,7 @@ impl Decoder {
         {
             look.text = resolve(&color).map(|[r, g, b, _]| [r, g, b]);
         }
-        look.fill = fill.map(Fill::Solid);
+        look.fill = fill;
         look.stroke = stroke
             .map(|rgba| Stroke {
                 width_emu: width.unwrap_or(THIN),
@@ -269,11 +396,13 @@ pub(super) fn apply(
         if !["sp", "cxnSp", "pic"]
             .iter()
             .any(|tag| shape.has_tag_name((p, *tag)))
-            || !matches!(model.object(id)?, Object::Drawing(_))
         {
             continue;
         }
-        let look = decoder.look(shape)?;
+        let Object::Drawing(drawing) = model.object(id)? else {
+            continue;
+        };
+        let look = decoder.look(shape, [drawing.width_emu, drawing.height_emu])?;
         let mut style = model.drawing_style(id)?.cloned().unwrap_or_default();
         let design = model.box_design(id)?;
         let placeholder = design.is_some_and(|d| d.placeholder.is_some());
@@ -290,14 +419,11 @@ pub(super) fn apply(
             model.record_style_color(id, color)?;
         }
         if let Some(bytes) = look.unread {
-            model.report(
-                DiagnosticKind::UnknownLayoutOption,
-                Location::Source {
-                    part: Arc::from(path),
-                    bytes,
-                    object: Some(id),
-                },
-            )?;
+            model.report_paint(Location::Source {
+                part: Arc::from(path),
+                bytes,
+                object: Some(id),
+            })?;
         }
     }
     Ok(())

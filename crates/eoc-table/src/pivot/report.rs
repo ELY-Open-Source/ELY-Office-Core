@@ -40,6 +40,8 @@ pub struct Report {
     cells: Vec<Value>,
     /// Number formats of labels by row and column.
     pub(super) labels: HashMap<(u32, u32), String>,
+    /// Steps by which the labels of a shared column are set in, by row and column.
+    pub(super) indents: HashMap<(u32, u32), u32>,
     /// Number formats of the values.
     formats: Vec<Option<String>>,
 }
@@ -309,6 +311,7 @@ pub fn summarize_until(
         first_data_column: first_data_column as u32,
         cells: vec![Value::Blank; length],
         labels: HashMap::new(),
+        indents: HashMap::new(),
         formats: layout.values.iter().map(|v| v.format.clone()).collect(),
     };
     match &layout.report {

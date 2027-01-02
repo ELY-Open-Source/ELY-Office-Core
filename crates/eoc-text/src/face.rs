@@ -99,13 +99,21 @@ fn word_line(face: &Face<'_>) -> [i32; 2] {
     if east_asian(face) {
         return east_asian_line(above, below);
     }
-    if os2.use_typographic_metrics() {
+    if typographic(face) {
         return [100 * (plain[0] + plain[2].max(0)), -100 * plain[1]];
     }
     // Only the part of the gap that the Windows height does not hold already is added.
     let hhea = tables.hhea;
     let full = i32::from(hhea.ascender) - i32::from(hhea.descender) + i32::from(hhea.line_gap);
     [100 * (above + (full - above - below).max(0)), 100 * below]
+}
+
+/// The flag USE_TYPO_METRICS. Word follows it in tables of every version, so also in version 3 of
+/// Cambria Math, whose Windows height is five times its type size.
+fn typographic(face: &Face<'_>) -> bool {
+    let table = face.raw_face().table(Tag::from_bytes(b"OS/2"));
+    let flags = table.and_then(|os2| os2.get(62..64)?.first_chunk::<2>());
+    flags.is_some_and(|bytes| u16::from_be_bytes(*bytes) & 0x80 != 0)
 }
 
 /// Whether OS/2 names one of the code pages 932, 936, 949, 950 or 1361.

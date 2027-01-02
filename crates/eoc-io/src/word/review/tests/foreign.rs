@@ -463,3 +463,65 @@ fn touching_format_changes_of_one_author_are_one_entry_whatever_their_time() -> 
     }
     Ok(())
 }
+
+#[test]
+fn changes_in_a_cell_and_behind_the_table_are_written_into_their_own_paragraph() -> Result<()> {
+    let run = |text: &str| format!(r#"<w:r>{KEPT}<w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let cell = format!(
+        r#"<w:p xmlns:w16du="urn:utc">{}{}</w:p><w:p>{}</w:p>"#,
+        run("same"),
+        insertion(),
+        run("U")
+    );
+    let body = format!(
+        r#"<w:p>{}</w:p><w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl><w:p>{}</w:p><w:p xmlns:w16du="urn:utc">{}{}</w:p>"#,
+        run("first"),
+        run("U"),
+        run("last "),
+        deletion()
+    );
+    let (book, doc) = Package::open(&fixture(Transitional, &body)?.encode()?)?;
+    let texts = |model: &Model| -> Result<Vec<String>> {
+        let paragraphs = model
+            .walk()
+            .filter(|&id| matches!(model.object(id), Ok(Object::Paragraph(_))));
+        paragraphs
+            .map(|id| Ok(model_text(model, id)?.to_owned()))
+            .collect()
+    };
+    let start = doc.snapshot()?;
+    let count = start
+        .model()
+        .walk()
+        .map(|id| start.model().revisions(id).map(<[_]>::len));
+    assert_eq!(count.sum::<std::result::Result<usize, _>>()?, 2);
+    for (decision, expected) in [
+        (
+            ReviewDecision::Accept,
+            ["first", "same新增 new ", "U", "U", "last "],
+        ),
+        (
+            ReviewDecision::Reject,
+            ["first", "same", "U", "U", "last brown "],
+        ),
+    ] {
+        let now = doc.snapshot()?;
+        let decided = doc.review(now.version(), None, decision)?;
+        let (copy, again) = Package::open(&book.encode(&decided)?)?;
+        assert_eq!(texts(again.snapshot()?.model())?, expected);
+        let xml = part(&copy, MAIN)?;
+        assert!(
+            !xml.contains("<w:ins ") && !xml.contains("<w:del "),
+            "{xml}"
+        );
+        // No run was written anew, so each keeps what the model does not know.
+        let kept = if decision == ReviewDecision::Accept {
+            5
+        } else {
+            6
+        };
+        assert_eq!(xml.matches("shimmer").count(), kept, "{xml}");
+        doc.undo(decided.version())?;
+    }
+    Ok(())
+}

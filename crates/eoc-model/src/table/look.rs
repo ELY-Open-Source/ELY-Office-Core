@@ -1,8 +1,9 @@
-//! Static cell fills, borders and alignment. One record is shared by every cell that uses it.
+//! Static cell fonts, fills, borders and alignment. One record is shared by every cell that uses it.
 use std::ops::Range;
 use std::sync::Arc;
 
 use super::{Table, TableError, WorksheetGrid};
+use crate::Format;
 
 type Rgb = [u8; 3];
 
@@ -142,6 +143,8 @@ pub struct CellAlignment {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct CellLook {
+    /// What differs from the default text of the workbook. The grid keeps the weight.
+    pub font: Format,
     pub fill: Option<CellFill>,
     pub borders: CellBorders,
     pub alignment: CellAlignment,
@@ -183,6 +186,12 @@ impl CellLook {
             || !(-179..=180).contains(&self.alignment.rotation)
             || matches!(self.alignment.rotation, -90 | 90)
             || self.alignment.stacked && self.alignment.rotation != 0
+            || self.font.bold.is_some()
+            || self
+                .font
+                .font_family
+                .as_ref()
+                .is_some_and(|name| name.trim().is_empty())
         {
             return Err(TableError::InvalidLayout);
         }

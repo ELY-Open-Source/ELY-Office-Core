@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use eoc::doc::ReferenceIndex;
 use eoc::model::{
-    CellAddress, CellRange, CellValue, Format, Model, ModelError, Object, ObjectId, Place, SlideId,
-    Snapshot, Transaction, Version,
+    CellAddress, CellRange, CellValue, Format, Model, ModelError, ObjectId, ParagraphPlace,
+    SlideId, Snapshot, Transaction, Version,
 };
 use eoc::table::formula::{self, ExpressionKind};
 use eoc::table::{edit as sheet_edit, workbook};
@@ -225,24 +225,15 @@ impl Editor<'_> {
                 tx.set_text_format(id, range, text_format(format)?)?;
             }
             Operation::InsertParagraph { before, path, text } => {
-                let paragraph = Object::Paragraph(text.clone());
                 let Some(before) = before else {
                     if !path.is_empty() {
                         return Err(Failure::argument("MissingObject"));
                     }
-                    tx.insert(paragraph)?;
+                    tx.insert_paragraph(text.clone(), ParagraphPlace::End)?;
                     return Ok(());
                 };
-                match tx.model().place(self.object(*before, path)?)? {
-                    Place::Body(at) => {
-                        let id = tx.insert(paragraph)?;
-                        tx.move_to(id, at)?;
-                    }
-                    Place::Cell { cell, index } => {
-                        tx.insert_in_cell(cell, index, paragraph)?;
-                    }
-                    Place::ChartData(_) => return Err(ModelError::InvalidLocation.into()),
-                }
+                let next = self.object(*before, path)?;
+                tx.insert_paragraph(text.clone(), ParagraphPlace::Before(next))?;
             }
             Operation::RemoveObject { object, path } => {
                 tx.remove(self.object(*object, path)?)?;
@@ -579,7 +570,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eoc::model::{Document, Table};
+    use eoc::model::{Document, Object, Table};
 
     /// "0", a table of one row with "AB" and "C" as blocks, and "1".
     fn sample() -> (Document, ObjectId) {

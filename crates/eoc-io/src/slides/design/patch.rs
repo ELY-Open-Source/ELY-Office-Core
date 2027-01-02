@@ -166,6 +166,19 @@ pub(super) fn insert(
     }
 }
 
+/// Replaced as one piece, because their members have no names of their own.
+const WHOLE: [&str; 3] = ["tabLst", "gradFill", "pattFill"];
+
+/// A gradient or pattern that the model holds was read in full, so nothing is lost with it.
+fn mixed(old: Node<'_, '_>, target: Node<'_, '_>, class: Conformance) -> bool {
+    let name = old.tag_name();
+    name == target.tag_name()
+        && matches!(name.name(), "gradFill" | "pattFill")
+        && !target
+            .descendants()
+            .any(|n| n.has_tag_name((class.drawing(), "extLst")))
+}
+
 fn update(
     node: Node<'_, '_>,
     old: Node<'_, '_>,
@@ -214,11 +227,13 @@ fn update(
             (Some(a), Some(b), Some(target))
                 if a.tag_name() == b.tag_name()
                     && target.tag_name() == a.tag_name()
-                    && key != "tabLst" =>
+                    && !WHOLE.contains(&key) =>
             {
                 update(target, a, b, class, edits)?;
             }
-            (Some(_), replacement, Some(target)) if decode::safe(target, class) => {
+            (Some(a), replacement, Some(target))
+                if decode::safe(target, class) || mixed(a, target, class) =>
+            {
                 let text = replacement
                     .map(|v| fragment(class, raw(v)))
                     .transpose()?
@@ -234,7 +249,7 @@ fn update(
                 }
             }
             (None, Some(b), Some(target))
-                if target.tag_name() == b.tag_name() && key != "tabLst" =>
+                if target.tag_name() == b.tag_name() && !WHOLE.contains(&key) =>
             {
                 update(target, parse("<x/>")?.root_element(), b, class, edits)?;
             }

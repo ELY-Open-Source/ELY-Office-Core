@@ -187,6 +187,39 @@ fn numbering<'a>(
     Ok(values)
 }
 
+/// Paragraphs of one model that the other does not have.
+fn other<'a>(
+    book: &Opc<'_>,
+    parts: &'a Parts,
+    body: Node<'a, 'a>,
+    [model, without]: [&Model; 2],
+) -> Result<Vec<Range<usize>>> {
+    if model.order() == without.order() {
+        return Ok(Vec::new());
+    }
+    let mut ids = word::paragraph_ids(book, parts, model)?
+        .into_iter()
+        .peekable();
+    let w = book.class.word();
+    let paragraphs = word::blocks(body, w).filter(|p| p.has_tag_name((w, "p")));
+    let mut found = Vec::new();
+    for (i, p) in paragraphs.enumerate() {
+        if let Some((_, id)) = ids.next_if(|(at, _)| *at == i)
+            && without.object(id).is_err()
+        {
+            found.push(p.range());
+        }
+    }
+    Ok(found)
+}
+
+/// The paragraphs of the file that the edit deleted.
+pub(super) fn deleted(book: &Opc<'_>, before: &Model, after: &Model) -> Result<Vec<Range<usize>>> {
+    let source = parse(book.xml(book.main)?)?;
+    let body = word::body(source.root_element(), book.class)?;
+    other(book, book.parts, body, [before, after])
+}
+
 pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model) -> Result<()> {
     let w = book.class.word();
     let before = parse(book.xml(book.main)?)?;
@@ -231,14 +264,30 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model)
         Ok(collect(before.root_element(), w, &old, left)?
             == collect(after.root_element(), w, &new, right)?)
     };
-    if same(&[], &[])? {
+    let gone = other(
+        book,
+        book.parts,
+        word::body(before.root_element(), book.class)?,
+        [source, target],
+    )?;
+    let new_ones = other(
+        book,
+        out,
+        word::body(after.root_element(), book.class)?,
+        [target, source],
+    )?;
+    if same(&gone, &new_ones)? {
         return Ok(());
     }
     // A rebuilt contents list has other entries. They are compared with the model once written.
     let left = word::Lists::new(word::body(before.root_element(), book.class)?, w)?;
     let right = word::Lists::new(word::body(after.root_element(), book.class)?, w)?;
-    let (left, right) = (left.ranges(), right.ranges());
-    if left.is_empty() || !same(left, right)? {
+    if left.ranges().is_empty()
+        || !same(
+            &[left.ranges(), &gone].concat(),
+            &[right.ranges(), &new_ones].concat(),
+        )?
+    {
         return Err(Error::Unrepresentable);
     }
     Ok(())

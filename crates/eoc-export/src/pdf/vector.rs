@@ -16,6 +16,9 @@ use std::sync::Arc;
 pub(super) struct Paints {
     alpha: BTreeSet<u8>,
     pub(super) shadings: String,
+    pub(super) patterns: String,
+    /// Scale of the current slide along both axes, then its top left corner in page points.
+    pub(super) slide: [f64; 4],
 }
 
 impl Paints {
@@ -31,6 +34,10 @@ impl Paints {
         if !self.shadings.is_empty() {
             write!(page.graphics, " /Shading <<{} >>", self.shadings)?;
             self.shadings.clear();
+        }
+        if !self.patterns.is_empty() {
+            write!(page.graphics, " /Pattern <<{} >>", self.patterns)?;
+            self.patterns.clear();
         }
         if !self.alpha.is_empty() {
             page.graphics.push_str(" /ExtGState <<");
@@ -308,7 +315,7 @@ impl Brush<'_, '_, '_> {
                     start: at(gradient.start),
                     end: at(gradient.end),
                 },
-                stops: &gradient.stops,
+                stops: gradient.stops.as_slice().into(),
             };
             let unsupported = PdfError::InvalidStructure;
             self.paints

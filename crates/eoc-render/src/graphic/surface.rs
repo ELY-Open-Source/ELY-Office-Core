@@ -185,7 +185,7 @@ impl GlyphCanvas {
         };
         let shape = Shape::Path(path.clone());
         if let Some(rgba) = fill {
-            paths::fill(&mut self.0, &shape, None, unit, rgba)?;
+            paths::fill(&mut self.0, &shape, None, unit, rgba, None)?;
         }
         if let Some(stroke) = stroke {
             paths::outline(&mut self.0, &shape, unit, stroke)?;

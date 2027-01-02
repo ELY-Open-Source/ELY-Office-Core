@@ -262,8 +262,13 @@ impl Engine<'_> {
         if matches!(op, Binary::Union | Binary::Intersection | Binary::Range) {
             return self.combine(op, a, b);
         }
-        let left = self.materialize(a)?;
-        let right = self.materialize(b)?;
+        // A parameter without a value acts like an empty cell.
+        let given = |operand| match operand {
+            Operand::Missing => Operand::Scalar(Value::Blank),
+            operand => operand,
+        };
+        let left = self.materialize(given(a))?;
+        let right = self.materialize(given(b))?;
         let culture = self.culture;
         self.generate(left.shape.join(right.shape), |row, col| {
             match (left.get(row, col), right.get(row, col)) {

@@ -252,7 +252,10 @@ pub(super) fn local(
             return Err(Error::Unrepresentable);
         }
         let tag = |fill: Option<&SlidePaint>| -> Result<String> {
-            Ok(fill.map(encode::paint).transpose()?.unwrap_or_default())
+            Ok(fill
+                .map(|fill| encode::paint(fill, class))
+                .transpose()?
+                .unwrap_or_default())
         };
         patch::children(
             props,

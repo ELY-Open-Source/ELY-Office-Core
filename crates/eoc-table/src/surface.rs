@@ -1,10 +1,13 @@
 //! Resolved fills and borders of the shown cells. The grid and the printed page both use this.
 use std::collections::BTreeSet;
 
-use eoc_model::{BorderLine, CellBorders, CellFill, Table, WorksheetGrid};
+use eoc_model::{BorderLine, CellBorders, CellFill, Table, TableLooks, WorksheetGrid};
 use eoc_render::{CellArea, CellLine, CellScene, LineRun, MergeIndex, Rect, RenderError};
 
 use crate::grid::Axis;
+use crate::rules::CellMark;
+
+mod marks;
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -67,8 +70,19 @@ impl Tracks<'_> {
     }
 }
 
+/// What conditional formats add to one cell.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellOverlay {
+    /// Covers the cell's own fill.
+    pub fill: Option<[u8; 3]>,
+    pub mark: CellMark,
+    /// Type size of the cell in EMU, which icons follow.
+    pub size: i64,
+}
+
 struct Lines<'a> {
     grid: &'a WorksheetGrid,
+    tables: &'a TableLooks<'a>,
     merges: &'a MergeIndex,
 }
 
@@ -128,6 +142,10 @@ impl Lines<'_> {
             first.and_then(|(r, c)| self.side(r, c, sides[0])),
             second.and_then(|(r, c)| self.side(r, c, sides[1])),
         )
+        .or_else(|| {
+            self.tables
+                .line(first, second, matches!(sides[0], Side::Bottom))
+        })
     }
 }
 
@@ -141,14 +159,14 @@ fn wider(lines: [Option<BorderLine>; 2]) -> u32 {
 }
 
 /// `gridline` separates the cells without a fill where no border does.
-/// `conditional` gives the fill of a rule, which covers the cell's own fill.
 pub(crate) fn scene(
     table: &Table,
+    tables: &TableLooks<'_>,
     merges: &MergeIndex,
     rows: &Tracks<'_>,
     columns: &Tracks<'_>,
     gridline: Option<BorderLine>,
-    mut conditional: impl FnMut(u32, u32) -> Option<[u8; 3]>,
+    mut conditional: impl FnMut(u32, u32) -> Option<CellOverlay>,
 ) -> Result<CellScene> {
     let (height, width) = (rows.shown.len(), columns.shown.len());
     if height == 0 || width == 0 {
@@ -185,11 +203,16 @@ pub(crate) fn scene(
             let (merged_rows, merged_columns) = region.unwrap_or((r..r + 1, c..c + 1));
             let (r, c) = (merged_rows.start, merged_columns.start);
             let look = grid.look(r, c);
-            let fill = conditional(r, c)
+            let overlay = conditional(r, c).unwrap_or_default();
+            let marked = overlay.mark != CellMark::default();
+            let fill = overlay
+                .fill
                 .map(CellFill::Solid)
-                .or_else(|| look.and_then(|look| look.fill.clone()));
+                .or_else(|| look.and_then(|look| look.fill.clone()))
+                .or_else(|| tables.fill(r, c).map(CellFill::Solid));
             let borders = look.map(|look| look.borders).unwrap_or_default();
-            if fill.is_none() && borders.down.is_none() && borders.up.is_none() {
+            let crossed = borders.down.is_some() || borders.up.is_some();
+            if fill.is_none() && !marked && !crossed {
                 continue;
             }
             let [x0, x1] = columns.frame(column, merged_columns.start, merged_columns.end);
@@ -214,6 +237,11 @@ pub(crate) fn scene(
                     fill,
                 });
             }
+            if marked {
+                let alignment = look.map(|look| look.alignment).unwrap_or_default();
+                let scale = rows.scale.abs();
+                marks::draw(&overlay, &alignment, [frame, clip], scale, &mut scene);
+            }
             for (run, line) in [(LineRun::Down, borders.down), (LineRun::Up, borders.up)] {
                 if let Some(line) = line {
                     diagonals.push(CellLine {
@@ -229,13 +257,18 @@ pub(crate) fn scene(
         }
     }
     if gridline.is_none()
+        && tables.is_empty()
         && !grid
             .looks()
             .any(|(_, _, look)| look.borders != CellBorders::default())
     {
         return Ok(scene);
     }
-    let lines = Lines { grid, merges };
+    let lines = Lines {
+        grid,
+        tables,
+        merges,
+    };
     // The cell before an edge owns its grid line, as on screen.
     let plain = |first: Option<(u32, u32)>, second: Option<(u32, u32)>| {
         let anchors = [first, second].map(|at| at.map(|(r, c)| merges.anchor(r, c)));

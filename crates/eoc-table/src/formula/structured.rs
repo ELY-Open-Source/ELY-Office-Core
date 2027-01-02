@@ -18,6 +18,12 @@ pub struct Structured {
 }
 
 impl Structured {
+    /// The name in plain brackets, as in `[name]`.
+    pub(crate) fn bracketed(&self) -> Option<&str> {
+        let plain = self.table.is_none() && self.items.is_empty() && self.last_column.is_none();
+        self.first_column.as_deref().filter(|_| plain)
+    }
+
     pub(super) fn read(source: &str, start: usize, table: Option<String>) -> Result<(Self, usize)> {
         let mut result = Self {
             table,

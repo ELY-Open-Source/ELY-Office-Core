@@ -797,7 +797,9 @@ impl Transaction<'_> {
         index: usize,
         object: Object,
     ) -> Result<ObjectId, ModelError> {
-        self.0.insert_in_cell(cell, index, object)
+        let id = self.0.insert_in_cell(cell, index, object)?;
+        self.mark_added(id);
+        Ok(id)
     }
 
     /// Turns the text and nested tables of plain cells into blocks. Other tables stay as they are.

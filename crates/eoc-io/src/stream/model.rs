@@ -39,6 +39,7 @@ impl Count {
         self.add(size_of_val(grid))?;
         for axis in [&grid.rows, &grid.columns] {
             self.records(axis.sizes())?;
+            self.records(axis.fitted())?;
             self.records(axis.hidden())?;
             self.records(axis.filtered())?;
             self.records(axis.groups())?;

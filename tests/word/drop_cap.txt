@@ -1,0 +1,27 @@
+A drop cap takes the width of its letter and the lines it states. The first line is indented from its edge. ECMA-376-1 17.3.1.11, measured.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="900" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="80"/></w:rPr><w:t>T</w:t></w:r></w:p>
+<w:p><w:pPr><w:ind w:firstLine="200"/></w:pPr><w:r><w:t xml:space="preserve">One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty. </w:t></w:r></w:p>
+<w:p><w:pPr></w:pPr><w:r><w:t xml:space="preserve">One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty. </w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:T
+1 | 36.00 | 68.24:One  | 94.92:two  | 119.06:three  | 152.42:four  | 179.30:five  | 202.51:six  | 220.82:seven 
+1 | 52.34 | 58.24:eight  | 90.35:nine  | 118.17:ten  | 139.80:eleven  | 179.84:twelve 
+1 | 68.69 | 58.24:thirteen  | 106.44:fourteen  | 158.61:fifteen  | 198.36:sixteen 
+1 | 85.03 | 36.00:seventeen  | 97.20:eighteen  | 150.26:nineteen  | 203.36:twenty. 
+1 | 101.38 | 36.00:One  | 62.68:two  | 86.82:three  | 120.18:four  | 147.06:five  | 170.27:six  | 188.58:seven  | 224.50:eight 
+1 | 117.72 | 36.00:nine  | 63.82:ten  | 85.45:eleven  | 125.48:twelve  | 165.10:thirteen  | 213.30:fourteen 
+1 | 134.06 | 36.00:fifteen  | 75.76:sixteen  | 119.35:seventeen  | 180.55:eighteen 
+1 | 150.41 | 36.00:nineteen  | 89.10:twenty. 
+=== word 16.0.20625
+1 | 36.00 | 36.02:T
+1 | 36.00 | 68.30:One  | 94.94:two  | 119.17:three  | 152.41:four  | 179.29:five  | 202.57:six  | 220.88:seven 
+1 | 52.50 | 58.34:eight  | 90.48:nine  | 118.31:ten  | 139.88:eleven  | 179.87:twelve 
+1 | 68.50 | 58.34:thirteen  | 106.43:fourteen  | 158.60:fifteen  | 198.31:sixteen 
+1 | 85.00 | 36.02:seventeen  | 97.08:eighteen  | 150.11:nineteen  | 203.24:twenty.  | 248.00:
+1 | 101.50 | 36.02:One  | 62.66:two  | 86.89:three  | 120.13:four  | 147.01:five  | 170.29:six  | 188.60:seven  | 224.48:eight 
+1 | 118.00 | 36.02:nine  | 63.88:ten  | 85.43:eleven  | 125.41:twelve  | 165.02:thirteen  | 213.24:fourteen 
+1 | 134.00 | 36.02:fifteen  | 75.71:sixteen  | 119.24:seventeen  | 180.42:eighteen 
+1 | 150.50 | 36.02:nineteen  | 89.03:twenty.  | 134.00:

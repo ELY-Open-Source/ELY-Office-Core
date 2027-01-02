@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eoc_model::{
     Alignment, CellAddress, CellDirection, CellLayout, LineSpacing, Object, ObjectId,
-    ParagraphFlow, Place, Shape, StyleId, WrapMode,
+    ParagraphFlow, Place, Shape, StyleId, Table, WrapMode,
 };
 
 use super::{
@@ -32,7 +32,6 @@ pub(super) struct Text {
     unfinished: Vec<(usize, ObjectId, UnfinishedCause)>,
     align: Alignment,
     style: Option<StyleId>,
-    mark_size: i64,
     start: i64,
     first: i64,
     end: i64,
@@ -122,7 +121,6 @@ impl<'m> Pager<'m> {
             unfinished,
             align: cell.horizontal.unwrap_or(Alignment::Start),
             style: None,
-            mark_size: 0,
             start: 0,
             first: 0,
             end: 0,
@@ -172,7 +170,6 @@ impl<'m> Pager<'m> {
             .mark_style
             .as_ref()
             .unwrap_or(&self.options.default_style);
-        let mark_size = mark.size_emu;
         content.marker = Some(self.mark_metrics(mark)?);
         let listed = |value: fn(&ListLabel) -> i32| label.as_ref().map(value);
         Ok(Text {
@@ -184,7 +181,6 @@ impl<'m> Pager<'m> {
                 .or(cell.horizontal)
                 .unwrap_or(Alignment::Start),
             style: self.paragraph_style(id)?,
-            mark_size,
             unfinished,
             label,
             flow,
@@ -267,6 +263,18 @@ impl<'m> Pager<'m> {
         Ok(self.model.object_style(id)?.or(self.model.normal_style()))
     }
 
+    /// The space below a paragraph that a table follows. Contextual spacing compares it with the
+    /// first paragraph of the first cell.
+    pub(super) fn space_above(&self, table: &Table, previous: Previous) -> Result<i64> {
+        let first = table.story(0, table.cell_columns(0).start).first();
+        let Some(&first) = first.filter(|_| previous.contextual) else {
+            return Ok(previous.after);
+        };
+        let same = matches!(self.model.object(first)?, Object::Paragraph(_))
+            && self.paragraph_style(first)? == previous.style.or(self.model.normal_style());
+        Ok(if same { 0 } else { previous.after })
+    }
+
     /// Styles of the paragraphs before and after a cell in the order of the document. Word counts
     /// the end of a row and a covered cell as a paragraph in the default style.
     fn styles_beside(&self, cell: CellAddress) -> Result<[Option<Option<StyleId>>; 2]> {
@@ -341,11 +349,15 @@ impl<'m> Pager<'m> {
             let mut text = match block {
                 Block::Text(text) => *text,
                 Block::Table(table) => {
-                    let before = previous.take().map_or(0, |p| p.after);
-                    let grid = self.child_grid(table, inner)?;
+                    let before = match previous.take() {
+                        Some(previous) => self.space_above(table.table(), previous)?,
+                        None => 0,
+                    };
+                    let (grid, start) = self.child_grid(table, inner)?;
                     total = plus(total, plus(before, grid.remaining)?)?;
                     items.push_back(Item::Nested {
                         before,
+                        start,
                         grid: Box::new(grid),
                     });
                     continue;
@@ -371,15 +383,16 @@ impl<'m> Pager<'m> {
                 if first && drops(text.flow.before_auto, contextual, above == Some(text.style)) {
                     0
                 } else {
-                    let space = self.space(&text.flow, true, single, text.mark_size)?;
-                    self.gap(previous, text.style, contextual, space)
+                    self.gap_before(previous, text.style, &text.flow, single)?
                 };
             let (bottom, _) = lines.last().ok_or(PaginationError::InvalidGeometry)?;
             let single = natural(bottom.line.metrics)?;
             previous = Some(Previous {
                 style: text.style,
-                after: self.space(&text.flow, false, single, text.mark_size)?,
+                after: self.space(&text.flow, false, single)?,
                 contextual,
+                numbered: text.flow.numbering.is_some(),
+                automatic: text.flow.after_auto == Some(true),
             });
             last = drops(text.flow.after_auto, contextual, below == Some(text.style));
             let object = text.content.object;

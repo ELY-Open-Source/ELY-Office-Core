@@ -14,7 +14,7 @@ use crate::{Conformance, Error, Result, xml};
 const BORDERS: [&str; 6] = ["nil", "none", "single", "dotted", "dashed", "double"];
 
 /// Whether this option is read with the meaning it has in Word.
-fn honoured(node: Node<'_, '_>, w: &str) -> bool {
+fn honoured(node: Node<'_, '_>, w: &'static str) -> bool {
     if node.tag_name().namespace() != Some(w) {
         return false;
     }
@@ -71,10 +71,28 @@ fn honoured(node: Node<'_, '_>, w: &str) -> bool {
                 && !(inside && parent == "tcBorders")
         }
         "shd" => is(&["clear", "solid", "nil"]),
+        "jc" if parent == "tblPr" => is(&["left", "center", "right", "start", "end"]),
+        // Older documents align each row on its own. We read one alignment for the whole table.
+        "jc" if parent == "trPr" => {
+            is(&["left", "center", "right", "start", "end"]) && rows_agree(node, w)
+        }
+        "tblInd" => geometry::indent_type(node, w),
         "vAlign" => is(&["top", "center", "bottom"]),
         "textDirection" => is(&["tb", "rl", "lr", "lrTb", "tbRl", "btLr"]),
         _ => false,
     }
+}
+
+fn rows_agree(node: Node<'_, '_>, w: &'static str) -> bool {
+    let own = node.attribute((w, "val"));
+    let Some(table) = node.ancestors().find(|n| n.has_tag_name((w, "tbl"))) else {
+        return false;
+    };
+    super::rows(table, w).all(|row| {
+        let pr = xml::children(row).find(|n| n.has_tag_name((w, "trPr")));
+        let jc = pr.and_then(|pr| xml::children(pr).find(|n| n.has_tag_name((w, "jc"))));
+        jc.is_some_and(|jc| jc.attribute((w, "val")) == own)
+    })
 }
 
 /// The first property element of a table that changes its look in a way we do not show.
@@ -132,8 +150,9 @@ pub(super) fn row(
         header = flag(pr, w, "tblHeader")?;
     }
     if let Some(height) = one(pr, w, "trHeight")? {
+        // Word itself leaves the rule out for a minimum, against ECMA-376-1 §17.4.81.
         let n = measure(height.attribute((w, "val")), 0u32)?;
-        match height.attribute((w, "hRule")).unwrap_or("auto") {
+        match height.attribute((w, "hRule")).unwrap_or("atLeast") {
             "auto" => {}
             "exact" | "atLeast" if n == 0 => {}
             rule @ ("exact" | "atLeast") => {
@@ -160,12 +179,17 @@ fn color(raw: &str) -> Result<[u8; 3]> {
 }
 
 /// The colour of the theme that this attribute names, if the document has it.
-fn themed(node: Node<'_, '_>, w: &str, name: &str, theme: Option<&Theme>) -> Option<[u8; 3]> {
+pub(in crate::word) fn themed(
+    node: Node<'_, '_>,
+    w: &str,
+    name: &str,
+    theme: Option<&Theme>,
+) -> Option<[u8; 3]> {
     let slot = crate::word::theme::color(node.attribute((w, name))?)?;
     theme?.colors.get(&slot).copied()
 }
 
-pub(super) fn theme_rgb(
+pub(in crate::word) fn theme_rgb(
     node: Node<'_, '_>,
     w: &str,
     key: &str,
@@ -384,6 +408,12 @@ impl Defaults {
         Ok(result)
     }
 
+    /// Lines of the table itself at the top, the bottom and between rows.
+    pub fn lines(&self) -> [Option<CellBorder>; 3] {
+        let style = self.rules.lines();
+        [0, 2, 4].map(|side| self.direct.borders[side].or(style[side]).flatten())
+    }
+
     pub fn cell(
         &self,
         node: Node<'_, '_>,
@@ -441,6 +471,11 @@ pub(super) fn vertical(pr: Node<'_, '_>, w: &str) -> Result<Option<VerticalAlign
         Some("bottom") => Some(VerticalAlign::Bottom),
         Some(_) => None,
     })
+}
+
+pub(super) fn table_alignment(pr: Node<'_, '_>, class: Conformance) -> Result<Option<Alignment>> {
+    let raw = value(pr, class.word(), "jc")?;
+    Ok(raw.and_then(|raw| geometry::table_alignment(raw, class)))
 }
 
 pub(super) fn alignment(pr: Node<'_, '_>, class: Conformance) -> Result<Option<Alignment>> {

@@ -51,6 +51,8 @@ pub enum Fill {
         radius_emu: u64,
         stops: Vec<ColorStop>,
     },
+    /// Eight by eight dots. On a slide they start at its corner and keep their size and direction
+    /// when the shape is moved, turned or stretched, as in PowerPoint.
     Pattern {
         rows: [u8; 8],
         foreground: [u8; 4],

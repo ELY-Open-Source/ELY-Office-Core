@@ -2,17 +2,15 @@
 use std::io::{Cursor, Read, Write};
 
 use eoc::model::{
-    BinRule, CellAddress, CellValue, ChartColor, ChartFill, ExtendedChart, ExtendedKind,
-    ExtendedScale, GroupLabels, LegendPosition, ModelError, Object, ObjectId, Quartiles, Scalar,
-    SheetGraphic, Snapshot, Table, Transaction,
+    BinRule, CellAddress, CellValue, ChartColor, ChartFill, Comment, CommentTarget, ExtendedChart,
+    ExtendedKind, ExtendedScale, GroupLabels, LegendPosition, ModelError, Object, ObjectId,
+    Quartiles, Scalar, SheetGraphic, Snapshot, Table, Transaction,
 };
 use eoc::render::chart::{ChartLayout, LabelKind, extended_layout};
 use eoc::table::{edit, workbook};
 use eoc::text::{ChartWord, Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
-use eoc_io::{
-    Conformance, ConversionDifference, ConversionSubject, DocumentApp, Error, Package, Result,
-};
+use eoc_io::{Conformance, ConversionSubject, DocumentApp, Error, Package, Result};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const WATERFALL: &str = include_str!("../../../tests/fixtures/charts/excel-waterfall.xml");
@@ -597,18 +595,90 @@ fn a_chart_on_a_renamed_sheet_shows_its_cells_and_no_file_gets_the_old_name() ->
     Ok(())
 }
 
+/// The workbook in the other conformance class, and the parts that the plan names as lost.
+fn converted(bytes: &[u8], class: Conformance) -> Result<(Vec<u8>, Vec<String>)> {
+    let (package, document) = Package::open(bytes)?;
+    let plan = package.plan_conversion(&document.snapshot()?, DocumentApp::Table.ooxml(class))?;
+    let parts = plan
+        .differences()
+        .iter()
+        .filter_map(|change| match &change.subject {
+            ConversionSubject::Part(path) => Some(path.clone()),
+            _ => None,
+        });
+    Ok((plan.encode_confirmed()?, parts.collect()))
+}
+
 #[test]
-fn a_conversion_names_the_chart_that_it_leaves_out() -> Result<()> {
-    let (package, document) = Package::open(&waterfall())?;
-    let strict = DocumentApp::Table.ooxml(Conformance::Strict);
-    let plan = package.plan_conversion(&document.snapshot()?, strict)?;
-    for path in [CHART, DRAWING] {
-        let named = |change: &ConversionDifference| matches!(&change.subject, ConversionSubject::Part(part) if part == path);
-        assert!(plan.differences().iter().any(named), "{path}");
+fn a_chart_moves_between_strict_and_transitional() -> Result<()> {
+    let bytes = waterfall();
+    let source = open(&bytes)?;
+    let (strict, lost) = converted(&bytes, Conformance::Strict)?;
+    assert!(
+        !lost.iter().any(|path| path == CHART || path == DRAWING),
+        "{lost:?}"
+    );
+    let drawing = part(&strict, DRAWING);
+    assert!(drawing.contains("http://purl.oclc.org/ooxml/drawingml/spreadsheetDrawing"));
+    assert!(!drawing.contains("drawingml/2006/"), "{drawing}");
+    let (back, lost) = converted(&strict, Conformance::Transitional)?;
+    assert!(
+        !lost.iter().any(|path| path == CHART || path == DRAWING),
+        "{lost:?}"
+    );
+    assert_eq!(part(&back, CHART), part(&bytes, CHART));
+    for bytes in [&strict, &back] {
+        let state = open(bytes)?;
+        assert_eq!(chart(&state), on(chart(&source), sheet(&state)));
+        assert_eq!(labels(&state), labels(&source));
     }
-    assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
-    let converted = open(&plan.encode_confirmed()?)?;
-    assert!(table(&converted).drawings().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_strict_sheet_with_a_note_goes_without_its_chart_and_the_plan_names_it() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(&waterfall())?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let note = Comment {
+        target: CommentTarget::Cell(CellAddress {
+            table: sheet(&state),
+            row: 8,
+            column: 0,
+        }),
+        author: "EOC".into(),
+        created_unix_ms: 0,
+        text: "A note".into(),
+    };
+    let next = doc.edit(state.version(), |tx| tx.insert_comment(note).map(drop))?;
+    let bytes = session.encode(&next, SaveTarget::NewFile)?;
+    assert_eq!(labels(&open(&bytes)?), labels(&state));
+    let (strict, lost) = converted(&bytes, Conformance::Strict)?;
+    for path in [CHART, DRAWING] {
+        assert!(lost.iter().any(|part| part == path), "{path} {lost:?}");
+    }
+    let strict = open(&strict)?;
+    assert!(table(&strict).drawings().is_empty());
+    assert_eq!(strict.model().comments().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_drawing_that_needs_other_parts_stays_out_and_is_named() -> Result<()> {
+    let bytes = waterfall();
+    let slicer = part(&bytes, DRAWING).replace(
+        "</xdr:wsDr>",
+        r#"<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="9" cy="9"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="9" name="Slicer"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2010/slicer"/></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:absoluteAnchor></xdr:wsDr>"#,
+    );
+    let (strict, lost) = converted(
+        &with_parts(&bytes, &[(DRAWING, slicer)]),
+        Conformance::Strict,
+    )?;
+    for path in [CHART, DRAWING] {
+        assert!(lost.iter().any(|part| part == path), "{path} {lost:?}");
+    }
+    assert!(table(&open(&strict)?).drawings().is_empty());
     Ok(())
 }
 

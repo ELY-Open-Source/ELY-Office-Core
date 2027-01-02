@@ -56,6 +56,7 @@ fn sheet(model: Model, fonts: &mut Fonts, text: &str) -> (Snapshot, OutputPage) 
         line,
         x: 12 * PT,
         baseline: 22 * PT,
+        turn: Turn::None,
         color: [0, 0, 255],
     };
     let page = OutputPage {
@@ -334,14 +335,16 @@ fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order()
         });
     }
     let data = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
-    assert_eq!(occurrences(&data, b"/Width 2 /Height 1"), 4);
-    assert_eq!(occurrences(&data, b"/SMask "), 2);
+    // Drawn behind and before the text, but stored once: its samples and their mask.
+    assert_eq!(occurrences(&data, b" Do\n"), 2);
+    assert_eq!(occurrences(&data, b"/Width 2 /Height 1"), 2);
+    assert_eq!(occurrences(&data, b"/SMask "), 1);
     assert_eq!(occurrences(&data, b"/Alt <FEFF0045004F0043>"), 2);
     assert_eq!(
         occurrences(&data, b"stream\n\x00\x00\xff\x00\x00\x00\nendstream"),
-        2
+        1
     );
-    assert_eq!(occurrences(&data, b"stream\n\xff\x00\nendstream"), 2);
+    assert_eq!(occurrences(&data, b"stream\n\xff\x00\nendstream"), 1);
     assert_eq!(occurrences(&data, b"<svg"), 0);
     let content = String::from_utf8_lossy(&data);
     let rect = content.find(" re f\n").unwrap();

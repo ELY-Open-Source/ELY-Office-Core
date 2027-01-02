@@ -1,9 +1,11 @@
 //! A frame borrows exactly one worksheet snapshot. Scroll offsets and sizes are in EMUs.
 mod axis;
 mod damage;
+mod metrics;
 mod paint;
 mod panes;
 mod place;
+mod rows;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -17,10 +19,15 @@ use eoc_model::{
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, MergeIndex, Point, Rect, RenderError, Viewport,
 };
-pub use paint::{CELL_INSET, CellFrame, CellText, GridTile, PlacedText, shape_cell, shown_text};
+pub use metrics::ColumnMetrics;
+pub use paint::{
+    CELL_INSET, CellFrame, CellText, GridTile, PlacedText, general, shape_cell, shown_text,
+};
 pub(crate) use paint::{natural_width, shown_value};
 use panes::Pane;
-pub use place::{Placement, TextFrame, centered_columns, is_empty, place};
+pub use place::{Placement, TextFrame, centered_columns, is_empty, line_rules, place};
+pub use rows::{LinePlace, RowMetrics};
+pub(crate) use rows::{RowLines, typed_lines};
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -98,6 +105,8 @@ pub struct GridView {
     system_scale: f64,
     pub row_height_emu: u64,
     pub column_width_emu: u64,
+    /// Turns stored widths into shown ones. The default takes them as they are.
+    pub columns: ColumnMetrics,
     pub locale: Locale,
     pub date_system_override: Option<DateSystem>,
     pub calculation: crate::eval::Context,
@@ -122,6 +131,7 @@ impl GridView {
             system_scale,
             row_height_emu: DEFAULT_ROW_HEIGHT,
             column_width_emu: DEFAULT_COLUMN_WIDTH,
+            columns: ColumnMetrics::default(),
             locale: Locale::default(),
             date_system_override: None,
             calculation: crate::eval::Context {
@@ -148,8 +158,26 @@ impl GridView {
         let default = WorksheetGrid::default();
         // Model insertion and replacement validate the snapshot's ranges once, before scrolling.
         let grid = table.grid().unwrap_or(&default);
-        let rows = Axis::new(table.rows(), &grid.rows, self.row_height_emu)?;
-        let columns = Axis::new(table.columns(), &grid.columns, self.column_width_emu)?;
+        let metrics = self.columns.rows.as_ref();
+        let lines = metrics
+            .map(|metrics| {
+                // Without fonts at hand only typed breaks count.
+                metrics.rows(table, &mut |t, r, c| Ok(rows::typed_lines(t, r, c)))
+            })
+            .transpose()?;
+        let rows = Axis::rows(
+            table.rows(),
+            &grid.rows,
+            self.row_height_emu,
+            lines.as_ref(),
+        )?;
+        let standard = if self.columns == ColumnMetrics::default() {
+            self.column_width_emu
+        } else {
+            self.columns.standard()
+        };
+        let model = snapshot.model();
+        let columns = Axis::columns(model, table, &grid.columns, standard, &self.columns)?;
         let panes = panes::build(self, grid, &rows, &columns)?;
         let mut viewport = Viewport::new(self.width, self.height, self.zoom, self.system_scale)?
             .with_rtl(grid.rtl)
@@ -184,6 +212,8 @@ impl GridView {
             prefetched: Vec::new(),
             drawings: Vec::new(),
             skipped: Vec::new(),
+            tables: snapshot.model().table_looks(table),
+            lines,
         };
         let selection = self
             .selection
@@ -202,9 +232,9 @@ impl GridView {
             .any(|r| r.kind == eoc_model::RuleKind::ConditionalFormat)
         {
             let mut rules =
-                crate::rules::Evaluator::new(snapshot, &self.calculation).with_pending();
+                crate::rules::Evaluator::new(snapshot, &self.calculation).with_last_values();
             for cell in &mut layout.visible {
-                let style = rules.style(cell.address).map_err(|error| {
+                let (style, mark) = rules.cell(cell.address).map_err(|error| {
                     eprintln!(
                         "stage=conditional_style at={:?} code={error:?}",
                         cell.address
@@ -217,6 +247,8 @@ impl GridView {
                 if style != eoc_model::ConditionalStyle::default() {
                     cell.conditional = Some(Box::new(style));
                 }
+                cell.mark = crate::surface::CellOverlay::new(snapshot.model(), cell.address, mark)?
+                    .map(Box::new);
             }
             layout.skipped = rules.skipped().cloned().collect();
         }
@@ -237,6 +269,8 @@ pub struct GridCell {
     pub wrap: bool,
     pub direction: CellDirection,
     pub conditional: Option<Box<eoc_model::ConditionalStyle>>,
+    /// A data bar or an icon.
+    pub mark: Option<Box<crate::surface::CellOverlay>>,
 }
 
 pub struct GridLayout<'a> {
@@ -257,6 +291,8 @@ pub struct GridLayout<'a> {
     prefetched: Vec<CellAddress>,
     drawings: Vec<paint::GridDrawing>,
     skipped: Vec<crate::rules::SkippedRule>,
+    tables: eoc_model::TableLooks<'a>,
+    lines: Option<RowLines>,
 }
 
 impl GridLayout<'_> {
@@ -416,6 +452,7 @@ impl GridLayout<'_> {
                         wrap: grid.is_wrapped(ar, ac),
                         direction: grid.direction(ar, ac),
                         conditional: None,
+                        mark: None,
                     });
                 }
             }

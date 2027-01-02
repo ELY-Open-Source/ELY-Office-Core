@@ -1,8 +1,10 @@
 //! Worksheet coordinates are zero-based, with half-open row and column ranges.
+mod digits;
 mod regions;
 mod tracks;
 
 use super::{CellDirection, CellLook, LookPart, TableError};
+pub use digits::{digits_from_width, width_from_digits};
 use regions::Regions;
 use std::ops::Range;
 use std::sync::Arc;

@@ -40,6 +40,8 @@ fn changes_across_mark(
     Ok(false)
 }
 
+/// Whether the review writer writes the text of this paragraph. It tells then whether the paragraph
+/// has another style or format, which is written like any other.
 pub(in crate::word) fn defer(
     before: &Model,
     source: ObjectId,
@@ -47,14 +49,14 @@ pub(in crate::word) fn defer(
     id: ObjectId,
     p: Node<'_, '_>,
     w: &str,
-) -> Result<bool> {
+) -> Result<Option<bool>> {
     let old = before.revisions(source)?;
     let new = after.revisions(id)?;
     if old.is_empty()
         && new.is_empty()
         && (source != id || !changes_across_mark(before, after, id, p, w)?)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let rejected = |key| {
         after
@@ -65,17 +67,24 @@ pub(in crate::word) fn defer(
         RevisionKind::Paragraph { previous } if rejected(r.id) => Some(previous),
         _ => None,
     });
-    let expected = match restored {
-        Some(previous) => (previous.style, previous.format),
-        None => (
-            before.object_style(source)?,
-            before.paragraph_format(source)?,
-        ),
-    };
-    if source != id || expected != (after.object_style(id)?, after.paragraph_format(id)?) {
+    if source != id {
         return Err(Error::Unrepresentable);
     }
-    Ok(true)
+    let found = (after.object_style(id)?, after.paragraph_format(id)?);
+    let settled = old.iter().any(|r| {
+        rejected(r.id) && matches!(r.kind, RevisionKind::Formatting { mark: Some(_), .. })
+    });
+    let mark = |model: &Model| Ok::<_, Error>(model.paragraph_properties(id)?.mark.clone());
+    let remarked = !settled && mark(before)? != mark(after)?;
+    if let Some(previous) = restored {
+        return if (previous.style, previous.format) == found && !remarked {
+            Ok(Some(false))
+        } else {
+            Err(Error::Unrepresentable)
+        };
+    }
+    let old = (before.object_style(id)?, before.paragraph_format(id)?);
+    Ok(Some(old != found || remarked))
 }
 
 fn changed(before: &Model, after: &Model, id: ObjectId) -> Result<bool> {
@@ -114,10 +123,7 @@ fn in_place(
     let mut batch = render::Batch::new(book, root)?;
     let mut budget = MAX_EXPANDED_BYTES;
     let mut edits = Edits::default();
-    for (index, p) in crate::word::blocks(body, w)
-        .filter(|p| p.has_tag_name((w, "p")))
-        .enumerate()
-    {
+    for (index, p) in crate::word::paragraphs(body, w).enumerate() {
         let Some(&id) = ids.get(&index) else { continue };
         let parsed = collect(p, w)?;
         if !before

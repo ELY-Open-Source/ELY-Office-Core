@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use eoc_model::{ColorStop, Fill};
 use eoc_render::Rotation;
 
@@ -8,7 +10,7 @@ pub(crate) enum Axis {
 
 pub(crate) struct Gradient<'a> {
     pub axis: Axis,
-    pub stops: &'a [ColorStop],
+    pub stops: Cow<'a, [ColorStop]>,
 }
 
 impl<'a> Gradient<'a> {
@@ -21,7 +23,7 @@ impl<'a> Gradient<'a> {
                 let span = dx.abs() * w + dy.abs() * h;
                 let start = [(w - dx * span) / 2., (h - dy * span) / 2.];
                 let end = [(w + dx * span) / 2., (h + dy * span) / 2.];
-                (Axis::Linear { start, end }, stops)
+                (Axis::Linear { start, end }, eoc_render::blended(stops))
             }
             Fill::Radial {
                 center,
@@ -32,7 +34,7 @@ impl<'a> Gradient<'a> {
                     center: center.map(|v| v as f64),
                     radius: *radius_emu as f64,
                 },
-                stops,
+                Cow::Borrowed(stops.as_slice()),
             ),
             _ => return None,
         };
@@ -53,6 +55,6 @@ impl<'a> Gradient<'a> {
                 radius,
             } => (x - u).hypot(y - v) / radius,
         };
-        eoc_render::gradient_color(self.stops, amount.clamp(0., 1.))
+        eoc_render::gradient_color(&self.stops, amount.clamp(0., 1.))
     }
 }

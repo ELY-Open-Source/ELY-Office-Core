@@ -11,6 +11,13 @@ fn name<T: Copy + Eq>(values: &[(T, &'static str)], value: T) -> Result<&'static
         .ok_or(Error::Unrepresentable)
 }
 
+/// Text in an attribute, where plain breaks and tabs would read as spaces.
+fn line(text: &str) -> Result<String> {
+    Ok(strings::encode(text)?
+        .replace('\n', "&#10;")
+        .replace('\t', "&#9;"))
+}
+
 fn properties(
     settings: &RuleSettings,
     styles: &Differentials,
@@ -18,7 +25,7 @@ fn properties(
 ) -> Result<Attributes> {
     let mut attrs = Attributes::new();
     match settings {
-        RuleSettings::Preserved(_) => return Err(Error::Unrepresentable),
+        RuleSettings::Preserved(_) | RuleSettings::Drawn(_) => return Err(Error::Unrepresentable),
         RuleSettings::Validation(rule) => {
             attrs.insert("type", name(&VALIDATIONS, rule.kind)?.to_owned());
             attrs.insert("operator", name(&OPERATORS, rule.operator)?.to_owned());
@@ -45,12 +52,7 @@ fn properties(
                 ("error", &rule.error.text),
             ] {
                 if !text.is_empty() {
-                    attrs.insert(
-                        key,
-                        strings::encode(text)?
-                            .replace('\n', "&#10;")
-                            .replace('\t', "&#9;"),
-                    );
+                    attrs.insert(key, line(text)?);
                 }
             }
         }
@@ -64,6 +66,52 @@ fn properties(
                     "cellIs"
                 }
                 Condition::ColorScale(_) => "colorScale",
+                Condition::Text(test, text) => {
+                    let known = TEXTS.iter().find(|entry| entry.0 == *test);
+                    let (_, kind, operator) = known.ok_or(Error::Unrepresentable)?;
+                    attrs.insert("operator", (*operator).to_owned());
+                    attrs.insert("text", line(text)?);
+                    *kind
+                }
+                Condition::Blanks(true) => "containsBlanks",
+                Condition::Blanks(false) => "notContainsBlanks",
+                Condition::Errors(true) => "containsErrors",
+                Condition::Errors(false) => "notContainsErrors",
+                Condition::TimePeriod(period) => {
+                    attrs.insert("timePeriod", name(&PERIODS, *period)?.to_owned());
+                    "timePeriod"
+                }
+                Condition::Average {
+                    above,
+                    equal,
+                    deviations,
+                } => {
+                    if !above {
+                        attrs.insert("aboveAverage", "0".to_owned());
+                    }
+                    if *equal {
+                        attrs.insert("equalAverage", "1".to_owned());
+                    }
+                    if *deviations != 0 {
+                        attrs.insert("stdDev", deviations.to_string());
+                    }
+                    "aboveAverage"
+                }
+                Condition::Top {
+                    rank,
+                    percent,
+                    bottom,
+                } => {
+                    attrs.insert("rank", rank.to_string());
+                    for (key, set) in [("percent", percent), ("bottom", bottom)] {
+                        if *set {
+                            attrs.insert(key, "1".to_owned());
+                        }
+                    }
+                    "top10"
+                }
+                Condition::Duplicates { unique: false } => "duplicateValues",
+                Condition::Duplicates { unique: true } => "uniqueValues",
             };
             attrs.insert("type", kind.to_owned());
             if rule.style != ConditionalStyle::default() {
@@ -119,6 +167,7 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
                             .replace('\t', "&#9;"),
                     ),
                 ),
+                ScaleValue::Automatic => return Err(Error::Unrepresentable),
             };
             out.push_str(&format!(r#"<cfvo type="{kind}""#));
             if let Some(value) = value {
@@ -179,7 +228,19 @@ pub(in crate::sheet::annotations) fn duplicable(node: Node<'_, '_>) -> bool {
             a.namespace().is_none()
                 && matches!(
                     a.name(),
-                    "type" | "priority" | "operator" | "stopIfTrue" | "dxfId"
+                    "type"
+                        | "priority"
+                        | "operator"
+                        | "stopIfTrue"
+                        | "dxfId"
+                        | "text"
+                        | "timePeriod"
+                        | "aboveAverage"
+                        | "equalAverage"
+                        | "stdDev"
+                        | "rank"
+                        | "percent"
+                        | "bottom"
                 )
         })
         && simple(node)

@@ -231,6 +231,7 @@ fn measure(
     let flow = &paragraph.flow;
     let plain = TextStyle {
         size_emu: i64::from(SLIDE_TEXT_SIZE) * EMU_PER_PT / 100,
+        drawing: true,
         // PowerPoint forms no optional ligatures.
         features: [*b"liga", *b"clig"]
             .map(|tag| Feature { tag, value: 0 })

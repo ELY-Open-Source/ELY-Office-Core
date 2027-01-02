@@ -14,7 +14,8 @@ fn same(left: &SheetRule, right: &SheetRule, open: bool, last: bool) -> Result<b
     }
     let setting = match (&left.settings, &right.settings) {
         (RuleSettings::Conditional(a), RuleSettings::Conditional(b)) => {
-            a.condition == b.condition
+            (a.condition == b.condition
+                || open && a.condition.is_formula() && b.condition.is_formula())
                 && a.style == b.style
                 && (last || a.stop_if_true == b.stop_if_true)
                 && (!matches!(a.condition, Condition::ColorScale(_))

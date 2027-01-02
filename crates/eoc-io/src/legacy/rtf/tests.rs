@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use eoc_model::{Alignment, Format, Object, Script, TextFormat};
+use eoc_model::{Alignment, DiagnosticKind, Format, Object, Script, TextFormat, UnreadKind};
 
 use super::*;
 use crate::ConversionSubject;
@@ -242,6 +242,25 @@ fn destination_ranges_exclude_field_instructions_and_raw_payloads() -> Result<()
             "info", "xyz", "header", "pict", "field", "object", "v", "deleted", "abc"
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn skipped_text_is_recorded_and_skipped_form_is_named() -> Result<()> {
+    let source = concat!(
+        r"{\rtf1{\header Top\par}{\footer \pard\par}A{\footnote \chftn Note}",
+        r"{\shp{\*\shpinst{\shptxt Box\par}}}{\*\annotation Remark}\par}",
+    );
+    let (model, _, _) = read(source.as_bytes(), 0..1)?;
+    assert_eq!(paragraph(&model, 0)?, "A");
+    let kinds = model.unread().iter().map(|unread| unread.kind);
+    assert_eq!(
+        kinds.collect::<Vec<_>>(),
+        [UnreadKind::Block, UnreadKind::Note, UnreadKind::TextBox]
+    );
+    let named = model.diagnostics();
+    let named = named.filter(|d| d.kind == DiagnosticKind::UnknownLayoutOption);
+    assert_eq!(named.count(), 1);
     Ok(())
 }
 

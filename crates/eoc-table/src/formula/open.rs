@@ -4,9 +4,10 @@ use std::ops::Range;
 use super::lexer::{Kind, Syntax, quoted, scan};
 use super::operators::{self, Operators};
 use super::reference::{Read, name_char};
+use super::storage::bare_name;
 use super::{
     Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
-    parser, quote_sheet, valid_name, valid_sheet_name,
+    parameter_name, parser, quote_sheet, valid_sheet_name,
 };
 
 fn single(source: &str, start: usize) -> Result<(String, usize)> {
@@ -117,12 +118,13 @@ pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
         (source[pos..end].to_owned(), end)
     };
     if pos == start && source[end..].starts_with('(') {
-        if !name.starts_with(char::is_alphabetic) {
+        if !name.starts_with(char::is_alphabetic) && bare_name(&name).is_none() {
             return Err(error(ErrorKind::InvalidName, start..end));
         }
         return Ok(Read::Other);
     }
-    if !valid_name(&name) || (!escaped && !identifier(&name)) {
+    let plain = identifier(&name) || bare_name(&name).is_some();
+    if !parameter_name(&name) || (!escaped && !plain) {
         return Err(error(ErrorKind::InvalidName, pos..end));
     }
     Ok(Read::Reference(Reference {
@@ -282,8 +284,10 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
     if !excel {
         if let Some(name) = upper
             .strip_prefix("COM.MICROSOFT.")
-            .filter(|name| super::microsoft_extension(name))
+            .filter(|name| *name == "LAMBDA" || super::microsoft_extension(name))
         {
+            out.push_str(name);
+        } else if let Some(name) = bare_name(text) {
             out.push_str(name);
         } else {
             out.push_str(super::names::from_open(&upper).unwrap_or(text));
@@ -300,7 +304,7 @@ fn function(text: &str, excel: bool, bytes: Range<usize>, out: &mut String) -> R
         return Ok(());
     }
     match name {
-        "LAMBDA" => return Err(error(ErrorKind::Unrepresentable, bytes)),
+        "LAMBDA" => out.push_str("COM.MICROSOFT.LAMBDA"),
         "STDEV.S" => out.push_str("STDEV"),
         "IFNA" | "MUNIT" => out.push_str(name),
         _ if super::microsoft_extension(name) => {
@@ -385,8 +389,8 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
     {
         return Err(error(ErrorKind::Unrepresentable, invoke.bytes.clone()));
     }
-    let tagged = if excel && source.to_ascii_lowercase().contains("_xlpm.") {
-        super::storage::tagged_parameters(&formula)?
+    let prefixes = if excel {
+        super::storage::open_prefixes(&formula, source)?
     } else {
         Default::default()
     };
@@ -414,19 +418,20 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
         }
         if let Some(replacement) = operators.begin(token.bytes.start, &mut out) {
             out.push_str(replacement);
+        } else if let Some(prefix) = prefixes.get(&token.bytes.start) {
+            let name = bare_name(text).unwrap_or(text);
+            if prefix.is_empty() && !identifier(name) {
+                return Err(error(ErrorKind::Unrepresentable, token.bytes));
+            }
+            out.push_str(prefix);
+            out.push_str(name);
         } else {
             match token.kind {
-                Kind::Reference(_) if tagged.contains(&token.bytes.start) => {
-                    let (_, name) = text
-                        .split_once('.')
-                        .ok_or_else(|| error(ErrorKind::InvalidName, token.bytes.clone()))?;
-                    if !identifier(name) {
-                        return Err(error(ErrorKind::Unrepresentable, token.bytes));
-                    }
-                    out.push_str(name);
-                }
                 Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,
-                Kind::Reference(id) => excel_address(&formula.references()[id], &mut out),
+                Kind::Reference(id) => match bare_name(text) {
+                    Some(name) => out.push_str(name),
+                    None => excel_address(&formula.references()[id], &mut out),
+                },
                 Kind::Binary(Binary::Intersection) => out.push(if excel { '!' } else { ' ' }),
                 Kind::Binary(Binary::Union) => out.push(if excel { '~' } else { ',' }),
                 Kind::Separator => out.push(if excel { ';' } else { ',' }),

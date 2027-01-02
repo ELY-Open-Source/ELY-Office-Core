@@ -98,9 +98,10 @@ pub(super) fn layer(root: Node<'_, '_>, reader: &mut Decoder) -> Result<SlideLay
             }
         }
         if let Some(appearance) = child(shape, p, "spPr")? {
-            props.fill = reader.paint(appearance)?;
-            if let Some((left_emu, top_emu, width_emu, height_emu)) =
-                super::super::bounds(shape, reader.class)?
+            let frame = super::super::bounds(shape, reader.class)?;
+            let size = frame.map_or(reader.page, |(.., width, height)| [width, height]);
+            props.fill = reader.cover(appearance, size)?;
+            if let Some((left_emu, top_emu, width_emu, height_emu)) = frame
                 && width_emu != 0
                 && height_emu != 0
             {
@@ -140,6 +141,13 @@ impl Catalog {
                 result.incomplete.insert(book.main.to_owned());
             }
         }
+        let page = match child(root, book.class.presentation(), "sldSz")? {
+            Some(size) => [
+                numeric(size, "cx")?.ok_or(Error::InvalidXml)?,
+                numeric(size, "cy")?.ok_or(Error::InvalidXml)?,
+            ],
+            None => [9_144_000, 6_858_000],
+        };
         let mut masters = BTreeSet::new();
         let mut layouts = BTreeMap::new();
         for path in links(book, book.main, root, "sldMasterId", "slideMaster")? {
@@ -185,6 +193,7 @@ impl Catalog {
             } else {
                 (Decoder::new(book.class), SlideFonts::default())
             };
+            reader.page = page;
             reader.mapping(root)?;
             let mut layer = layer(root, &mut reader)?;
             layer.theme_fonts = fonts;

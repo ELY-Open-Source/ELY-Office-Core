@@ -49,6 +49,7 @@ fn outputs(state: &Snapshot, sheets: &[ObjectId]) -> Vec<SheetOutput> {
 
 fn sheet_options() -> SheetOptions {
     SheetOptions {
+        screen: 96,
         style: style(),
         allow_omissions: false,
         values: Default::default(),
@@ -104,9 +105,10 @@ fn text_runs_over_empty_cells_and_numbers_never_lose_digits_silently() {
         pages.truncated(),
         [(1, cell(id, 0, 0)), (1, cell(id, 2, 0))]
     );
-    // Numbers end at the trailing inset, logical values are centered and all sit at the bottom.
+    // Numbers end a quarter of a digit before the edge, logical values are centered and all sit at the
+    // bottom.
     let seven = &placed(&pages, 2, 2).lines[0];
-    let inset = eoc_table::grid::CELL_INSET;
+    let inset = seven.1.advance / 4;
     assert_eq!(seven.0[0] + seven.1.advance, 3 * W as i64 - inset);
     let flag = &placed(&pages, 3, 0).lines[0];
     assert!((2 * flag.0[0] + flag.1.advance - W as i64).abs() <= 1);

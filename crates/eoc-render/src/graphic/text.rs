@@ -186,7 +186,10 @@ pub(super) fn draw(
     if value.is_empty() {
         return Ok(());
     }
-    let style = TextStyle::default();
+    let style = TextStyle {
+        drawing: true,
+        ..TextStyle::default()
+    };
     let formats = model.layout_formats(EditTarget::Object(id))?;
     let ranges = styled_ranges(&style, formats.clone());
     let max_size = ranges
@@ -278,6 +281,10 @@ impl GlyphCanvas {
     pub fn with_line_rules(mut self, rules: LineRules) -> Self {
         self.3 = rules;
         self
+    }
+
+    pub fn set_line_rules(&mut self, rules: LineRules) {
+        self.3 = rules;
     }
 
     /// The baseline is in device pixels, the scale in pixels per EMU and the angle in 1/60000 degrees.

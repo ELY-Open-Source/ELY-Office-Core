@@ -1,0 +1,61 @@
+case	kind	text	family	size	bold	italic	color
+arial	header	plain	Arial	11	False	False	000000
+arial	header	small	Arial	8	False	False	000000
+arial	header	named	Verdana	11	True	False	000000
+arial	heading	1	Arial	11	False	False	000000
+arial	heading	2	Arial	11	False	False	000000
+arial	heading	A	Arial	11	False	False	000000
+arial	heading	B	Arial	11	False	False	000000
+arial	footer	foot	Arial	11	False	False	000000
+arial	footer	bold	Arial	11	True	False	000000
+arial	footer	dash	Arial	11	False	True	000000
+courier	header	plain	Courier New	16	False	False	000000
+courier	header	small	Courier New	8	False	False	000000
+courier	header	named	Verdana	16	True	False	000000
+courier	heading	1	Courier New	16	False	False	000000
+courier	heading	2	Courier New	16	False	False	000000
+courier	heading	A	Courier New	16	False	False	000000
+courier	heading	B	Courier New	16	False	False	000000
+courier	footer	foot	Courier New	16	False	False	000000
+courier	footer	bold	Courier New	16	True	False	000000
+courier	footer	dash	Courier New	16	False	True	000000
+fixed	header	plain	Arial	16	False	False	000000
+fixed	header	small	Arial	8	False	False	000000
+fixed	header	named	Verdana	16	True	False	000000
+fixed	heading	1	Arial	8	False	False	000000
+fixed	heading	2	Arial	8	False	False	000000
+fixed	heading	A	Arial	8	False	False	000000
+fixed	heading	B	Arial	8	False	False	000000
+fixed	footer	foot	Arial	16	False	False	000000
+fixed	footer	bold	Arial	16	True	False	000000
+fixed	footer	dash	Arial	16	False	True	000000
+half	header	plain	Arial	8	False	False	000000
+half	header	small	Arial	4	False	False	000000
+half	header	named	Verdana	8	True	False	000000
+half	heading	1	Arial	8	False	False	000000
+half	heading	2	Arial	8	False	False	000000
+half	heading	A	Arial	8	False	False	000000
+half	heading	B	Arial	8	False	False	000000
+half	footer	foot	Arial	8	False	False	000000
+half	footer	bold	Arial	8	True	False	000000
+half	footer	dash	Arial	8	False	True	000000
+large	header	plain	Arial	24	True	False	000000
+large	header	small	Arial	8	True	False	000000
+large	header	named	Verdana	24	True	False	000000
+large	heading	1	Arial	24	False	False	000000
+large	heading	2	Arial	24	False	False	000000
+large	heading	A	Arial	24	False	False	000000
+large	heading	B	Arial	24	False	False	000000
+large	footer	foot	Arial	24	True	False	000000
+large	footer	bold	Arial	24	False	False	000000
+large	footer	dash	Arial	24	False	True	000000
+times	header	plain	Times New Roman	9	True	True	FF0000
+times	header	small	Times New Roman	8	True	True	FF0000
+times	header	named	Verdana	9	True	False	FF0000
+times	heading	1	Times New Roman	9	False	False	000000
+times	heading	2	Times New Roman	9	False	False	000000
+times	heading	A	Times New Roman	9	False	False	000000
+times	heading	B	Times New Roman	9	False	False	000000
+times	footer	foot	Times New Roman	9	True	True	FF0000
+times	footer	bold	Times New Roman	9	False	True	FF0000
+times	footer	dash	Times New Roman	9	False	True	FF0000

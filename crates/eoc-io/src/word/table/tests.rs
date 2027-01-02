@@ -368,10 +368,15 @@ fn inside_edges_do_not_escape_the_last_merged_row_or_column() -> Result<()> {
         <w:insideV w:val="single" w:color="16345A" w:sz="8"/></w:tblBorders></w:tblPr>"#;
     let rows = r#"<w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
         <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>"#;
+    // The table keeps its line between rows, and nothing else. No cell shows it.
+    let own = TableLayout {
+        lines: [None, None, Some(edge(BorderStyle::Single, 8))],
+        ..TableLayout::default()
+    };
     for class in CLASSES {
         let merged = decode(&document(&format!("{borders}{rows}"), class), class)?;
         assert_eq!(merged.cell(0, 0).unwrap().row_span, 2);
-        assert_eq!(merged.document_layout(), None);
+        assert_eq!(merged.document_layout(), Some(&own));
         let bottom=rows.replace("<w:vMerge/>", r#"<w:vMerge/><w:tcBorders><w:bottom w:val="double" w:color="16345A" w:sz="12"/></w:tcBorders>"#);
         let framed = decode(&document(&format!("{borders}{bottom}"), class), class)?;
         assert_eq!(
@@ -386,7 +391,7 @@ fn inside_edges_do_not_escape_the_last_merged_row_or_column() -> Result<()> {
         Transitional,
     )?;
     assert_eq!(merged.cell(0, 0).unwrap().column_span, 2);
-    assert_eq!(merged.document_layout(), None);
+    assert_eq!(merged.document_layout(), Some(&own));
     Ok(())
 }
 
@@ -465,6 +470,174 @@ fn text_and_options_we_do_not_model_leave_the_table_readable_and_its_source_inta
     );
     assert_eq!(layout(7)?.header_rows, 0);
     assert_eq!(layout(8)?.widths, [100]);
+    Ok(())
+}
+
+#[test]
+fn the_place_of_a_table_is_read_from_style_table_and_first_row_and_written_back() -> Result<()> {
+    let class = Transitional;
+    let w = class.word();
+    let styles = format!(
+        r#"<w:styles xmlns:w="{w}"><w:style w:type="table" w:default="1" w:styleId="N"><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style><w:style w:type="table" w:styleId="C"><w:basedOn w:val="N"/><w:tblPr><w:jc w:val="center"/><w:tblInd w:w="700" w:type="dxa"/></w:tblPr></w:style></w:styles>"#
+    );
+    let centred = r#"<w:tblStyle w:val="C"/>"#;
+    let unknown = |model: &Model| {
+        let all = model.diagnostics();
+        all.filter(|d| d.kind == DiagnosticKind::UnknownLayoutOption)
+            .count()
+    };
+    for (properties, first, second, alignment, indent, named) in [
+        ("", "", "", None, Some(0), 0),
+        (centred, "", "", Some(Alignment::Center), Some(700), 0),
+        (
+            r#"<w:jc w:val="right"/>"#,
+            "",
+            "",
+            Some(Alignment::End),
+            Some(0),
+            0,
+        ),
+        (
+            r#"<w:tblInd w:w="-300" w:type="dxa"/>"#,
+            "",
+            "",
+            None,
+            Some(-300),
+            0,
+        ),
+        (r#"<w:tblInd w:w="900"/>"#, "", "", None, Some(900), 0),
+        (
+            r#"<w:tblInd w:w="900" w:type="pct"/>"#,
+            "",
+            "",
+            None,
+            Some(0),
+            1,
+        ),
+        ("", "center", "center", Some(Alignment::Center), Some(0), 0),
+        ("", "center", "", Some(Alignment::Center), Some(0), 1),
+        (r#"<w:jc w:val="both"/>"#, "", "", None, Some(0), 1),
+    ] {
+        let row = |jc: &str| {
+            let jc = if jc.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<w:trPr><w:jc w:val="{jc}"/></w:trPr>"#)
+            };
+            format!("<w:tr>{jc}<w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>")
+        };
+        let inner = format!(
+            "<w:tblPr>{properties}</w:tblPr>{}{}",
+            row(first),
+            row(second)
+        );
+        let source = document(&inner, class);
+        let parts = package(&source, class, &[("styles", &styles)])?;
+        let model = load(&parts, &mut MAX_EXPANDED_BYTES.clone())?;
+        let layout = plain(&model)?
+            .document_layout()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            (layout.alignment, layout.indent),
+            (alignment, indent),
+            "{inner}"
+        );
+        assert_eq!(unknown(&model), named, "{inner}");
+    }
+    for class in CLASSES {
+        let mut table = single("1")?;
+        table.set_document_layout(TableLayout {
+            alignment: Some(Alignment::End),
+            indent: Some(-40),
+            lines: [
+                Some(edge(BorderStyle::Single, 4)),
+                None,
+                Some(edge(BorderStyle::Double, 6)),
+            ],
+            widths: vec![900],
+            ..TableLayout::default()
+        })?;
+        let written = write(&table, class)?;
+        assert_eq!(decode(&written, class)?, table);
+        let parts = package(&written, class, &[])?;
+        let (after, saved) = edit(&parts, |tx, model| {
+            let id = model.order()[0];
+            let Object::Table(table) = model.object(id)? else {
+                return Err(ModelError::InvalidLocation);
+            };
+            let mut table = table.clone();
+            let mut layout = table.document_layout().cloned().unwrap_or_default();
+            layout.alignment = Some(Alignment::Center);
+            layout.indent = Some(60);
+            table.set_document_layout(layout)?;
+            tx.replace(id, Object::Table(table))
+        })?;
+        assert_eq!(open(&saved)?, plain(after.model())?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_row_height_without_a_rule_is_a_minimum_as_in_word() -> Result<()> {
+    for class in CLASSES {
+        for (rule, expected) in [
+            ("", Some((1200, false))),
+            (r#" w:hRule="atLeast""#, Some((1200, false))),
+            (r#" w:hRule="exact""#, Some((1200, true))),
+            (r#" w:hRule="auto""#, None),
+        ] {
+            let row = format!(
+                r#"<w:tr><w:trPr><w:trHeight w:val="1200"{rule}/></w:trPr><w:tc><w:p/></w:tc></w:tr>"#
+            );
+            let table = decode(&document(&row, class), class)?;
+            let rows = table.document_layout().map(|layout| &layout.rows);
+            let height = rows.and_then(|rows| rows.get(&0));
+            let found = height.and_then(|row| Some((row.height?, row.exact)));
+            assert_eq!(found, expected, "{rule}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_built_in_table_style_has_the_cell_margins_of_word_whatever_it_states() -> Result<()> {
+    let class = Transitional;
+    let w = class.word();
+    let margins = r#"<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="300" w:type="dxa"/><w:right w:w="200" w:type="dxa"/></w:tblCellMar>"#;
+    let row = "<w:tr><w:tc><w:p/></w:tc></w:tr>";
+    let own = r#"<w:tblCellMar><w:left w:w="5" w:type="dxa"/></w:tblCellMar>"#;
+    for (name, style, direct, expected) in [
+        ("Normal Table", margins, "", [0, 108, 0, 108]),
+        ("Normal Table", "", "", [0, 108, 0, 108]),
+        ("Normal Table", margins, own, [0, 108, 0, 5]),
+        ("Mine", margins, "", [40, 200, 0, 300]),
+        ("", "", "", [0, 10, 0, 10]),
+    ] {
+        let used = if name.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="{name}"/><w:tblPr>{style}</w:tblPr></w:style>"#
+            )
+        };
+        let other = r#"<w:style w:type="table" w:styleId="O"><w:name w:val="O"/></w:style>"#;
+        let styles = format!(r#"<w:styles xmlns:w="{w}">{used}{other}</w:styles>"#);
+        let source = document(&format!("<w:tblPr>{direct}</w:tblPr>{row}"), class);
+        let table = open(&package(&source, class, &[("styles", &styles)])?)?;
+        let layout = table.document_layout().cloned().unwrap_or_default();
+        assert_eq!(
+            layout.word_cell_margins(0, 0),
+            expected,
+            "{name} {style} {direct}"
+        );
+        // A style without margins that is not based on the built-in one.
+        let bound = r#"<w:tblPr><w:tblStyle w:val="O"/></w:tblPr>"#;
+        let source = document(&format!("{bound}{row}"), class);
+        let table = open(&package(&source, class, &[("styles", &styles)])?)?;
+        let layout = table.document_layout().cloned().unwrap_or_default();
+        assert_eq!(layout.word_cell_margins(0, 0), [0; 4]);
+    }
     Ok(())
 }
 

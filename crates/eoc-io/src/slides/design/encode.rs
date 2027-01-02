@@ -13,12 +13,18 @@ fn emu(twips: i32) -> i64 {
     i64::from(twips) * eoc_model::EMU_PER_TWIP
 }
 
-pub(super) fn paint(value: &SlidePaint) -> Result<String> {
+pub(super) fn paint(value: &SlidePaint, class: Conformance) -> Result<String> {
     match value {
         SlidePaint::None => Ok("<a:noFill/>".into()),
         SlidePaint::Fill(Fill::Solid([r, g, b, 255])) => Ok(format!(
             r#"<a:solidFill><a:srgbClr val="{r:02X}{g:02X}{b:02X}"/></a:solidFill>"#
         )),
+        SlidePaint::Fill(Fill::Linear { angle, stops }) => Ok(
+            crate::slides::art::attributes::gradient(class, *angle, stops),
+        ),
+        SlidePaint::Fill(fill @ Fill::Pattern { .. }) => {
+            crate::slides::art::attributes::patterned(class, fill)
+        }
         SlidePaint::Theme(slot) => Ok(format!(
             r#"<a:solidFill><a:schemeClr val="{}"/></a:solidFill>"#,
             drawing_name(*slot)
@@ -108,9 +114,12 @@ fn run_properties(
     }
     let mut inner = String::new();
     if let Some([r, g, b]) = format.color_rgb {
-        inner.push_str(&paint(&SlidePaint::Fill(Fill::Solid([r, g, b, 255])))?);
+        inner.push_str(&paint(
+            &SlidePaint::Fill(Fill::Solid([r, g, b, 255])),
+            class,
+        )?);
     } else if let Some(key) = color {
-        inner.push_str(&paint(&SlidePaint::Theme(key))?);
+        inner.push_str(&paint(&SlidePaint::Theme(key), class)?);
     }
     if let Some([r, g, b]) = format.highlight_rgb {
         inner.push_str(&format!(

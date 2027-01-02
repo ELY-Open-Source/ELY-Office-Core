@@ -1,5 +1,6 @@
 use eoc_model::{
-    CellRange, PivotField, PivotFunction as Function, PivotLayout, PivotMeasure, PivotReport, Table,
+    CellRange, PivotField, PivotForm, PivotFunction as Function, PivotLayout, PivotMeasure,
+    PivotReport, Table,
 };
 use eoc_table::format::DateSystem;
 use eoc_table::pivot::Frame;
@@ -7,7 +8,7 @@ use roxmltree::Node;
 
 use super::{
     Bound, attr, child, children, count, decode_name, excel, extension, fields, filters, flag,
-    harvest, index, known, limits, number, origin, show, spend,
+    harvest, index, known, limits, number, origin, painted, show, spend,
 };
 use crate::{Error, Result};
 
@@ -306,6 +307,7 @@ pub(super) fn read(
             "colItems",
             "pageFields",
             "dataFields",
+            "formats",
             "chartFormats",
             "pivotTableStyleInfo",
             "filters",
@@ -352,7 +354,7 @@ pub(super) fn read(
             ],
             FIELD_NOTES,
             FIELD_RULES,
-            &["items", "autoSortScope"],
+            &["items", "autoSortScope", "extLst"],
         )?;
     }
     if let Some(list) = child(node, "dataFields")? {
@@ -372,7 +374,8 @@ pub(super) fn read(
     filters::read(node, &pivots, bound, style, &mut layout, budget)?;
     for (slot, &pivot) in pivots.iter().enumerate() {
         let by = limits::sorted(pivot, bound, &pivots)?;
-        if by.is_some() {
+        let repeat = extension::repeats(pivot)?;
+        if by.is_some() || repeat {
             let key = limits::key(bound, slot)?;
             let axes = layout.rows.iter_mut().chain(&mut layout.columns);
             let own = |field: &&mut PivotField| {
@@ -380,9 +383,17 @@ pub(super) fn read(
             };
             // Without an axis there is nothing to sort.
             if let Some(field) = axes.into_iter().find(own) {
-                field.by = by;
+                (field.by, field.repeat) = (by, repeat);
             }
         }
+    }
+    // Whether the labels of columns repeat in the same way is not known.
+    let repeated = |f: &PivotField| f.repeat && f.form != PivotForm::Compact;
+    if layout.columns.len() > 1 && layout.columns.iter().any(repeated) {
+        return Err(Error::Unsupported);
+    }
+    if let Some(list) = child(node, "formats")? {
+        layout.painted = painted::read(list, bound, &pivots, &layout)?;
     }
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
     known(

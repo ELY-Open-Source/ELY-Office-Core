@@ -1,4 +1,4 @@
-use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect};
+use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect, Turn};
 use eoc_model::{DrawingStyle, Object, ObjectId, Shape};
 use eoc_render::{DevicePoint, DeviceRect, GlyphCanvas, ImagePage, Rect, RenderError};
 
@@ -136,19 +136,25 @@ impl Page<'_> {
         }
         let [r, g, b] = item.color;
         let origin = self.at(item.x, item.baseline);
+        let angle = match item.turn {
+            Turn::None => 0,
+            Turn::Clockwise => 90 * 60_000,
+            Turn::Counterclockwise => 270 * 60_000,
+        };
         let fonts = self.job.fonts();
         if !item.clip {
             return self
                 .canvas
-                .line(fonts, line, origin, self.scale, 0, [r, g, b, 255])
+                .line(fonts, line, origin, self.scale, angle, [r, g, b, 255])
                 .map_err(|source| self.failed(item.object, source));
         }
-        let band = [
-            0.,
-            (item.baseline - line.ascent) as f64,
-            self.source.width as f64,
-            line.thickness as f64,
-        ];
+        let bounds = item.bounds();
+        let (width, height) = (self.source.width, self.source.height);
+        let band = match item.turn {
+            Turn::None => [0, bounds.top, width, line.thickness],
+            Turn::Clockwise | Turn::Counterclockwise => [bounds.left, 0, line.thickness, height],
+        };
+        let band = band.map(|v| v as f64);
         let Some(band) = snap_in(&self.canvas, self.scale, self.origin, band) else {
             return Ok(());
         };
@@ -156,7 +162,7 @@ impl Page<'_> {
         let corner = [left + i64::from(band.x), top + i64::from(band.y)];
         let mut strip = GlyphCanvas::window(band.width, band.height, [0; 4], corner)?;
         strip
-            .line(fonts, line, origin, self.scale, 0, [r, g, b, 255])
+            .line(fonts, line, origin, self.scale, angle, [r, g, b, 255])
             .map_err(|source| self.failed(item.object, source))?;
         self.canvas.place(&strip, band.x, band.y)?;
         Ok(())

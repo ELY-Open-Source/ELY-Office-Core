@@ -1,0 +1,630 @@
+# Microsoft Excel 16.0.20625 on paper, 1/600 inch: bench/office/excel_rows.ps1. Height, then the baseline from the upper edge
+default font	size	font of the cell	size	second font	size	vertical	fixed height	height	baseline
+Calibri	11	Calibri	6	-	0	bottom	0	121	93
+Calibri	11	Calibri	8	-	0	bottom	0	121	93
+Calibri	11	Calibri	9	-	0	bottom	0	121	93
+Calibri	11	Calibri	10	-	0	bottom	0	121	93
+Calibri	11	Calibri	11	-	0	bottom	0	121	93
+Calibri	11	Calibri	12	-	0	bottom	0	129	101
+Calibri	11	Calibri	14	-	0	bottom	0	154	116
+Calibri	11	Calibri	16	-	0	bottom	0	175	133
+Calibri	11	Calibri	18	-	0	bottom	0	196	149
+Calibri	11	Calibri	20	-	0	bottom	0	217	165
+Calibri	11	Calibri	24	-	0	bottom	0	258	197
+Calibri	11	Calibri	28	-	0	bottom	0	300	229
+Calibri	11	Calibri	36	-	0	bottom	0	383	293
+Calibri	11	Calibri	48	-	0	bottom	0	513	390
+Calibri	11	Arial	6	-	0	bottom	0	121	93
+Calibri	11	Arial	8	-	0	bottom	0	121	93
+Calibri	11	Arial	9	-	0	bottom	0	121	93
+Calibri	11	Arial	10	-	0	bottom	0	121	93
+Calibri	11	Arial	11	-	0	bottom	0	121	93
+Calibri	11	Arial	12	-	0	bottom	0	129	101
+Calibri	11	Arial	14	-	0	bottom	0	146	118
+Calibri	11	Arial	16	-	0	bottom	0	167	134
+Calibri	11	Arial	18	-	0	bottom	0	187	149
+Calibri	11	Arial	20	-	0	bottom	0	208	166
+Calibri	11	Arial	24	-	0	bottom	0	246	199
+Calibri	11	Arial	28	-	0	bottom	0	292	231
+Calibri	11	Arial	36	-	0	bottom	0	371	296
+Calibri	11	Arial	48	-	0	bottom	0	500	396
+Calibri	11	Times New Roman	6	-	0	bottom	0	121	93
+Calibri	11	Times New Roman	8	-	0	bottom	0	121	93
+Calibri	11	Times New Roman	9	-	0	bottom	0	121	93
+Calibri	11	Times New Roman	10	-	0	bottom	0	121	93
+Calibri	11	Times New Roman	11	-	0	bottom	0	121	93
+Calibri	11	Times New Roman	12	-	0	bottom	0	129	101
+Calibri	11	Times New Roman	14	-	0	bottom	0	150	117
+Calibri	11	Times New Roman	16	-	0	bottom	0	171	133
+Calibri	11	Times New Roman	18	-	0	bottom	0	192	150
+Calibri	11	Times New Roman	20	-	0	bottom	0	212	165
+Calibri	11	Times New Roman	24	-	0	bottom	0	254	197
+Calibri	11	Times New Roman	28	-	0	bottom	0	296	230
+Calibri	11	Times New Roman	36	-	0	bottom	0	383	298
+Calibri	11	Times New Roman	48	-	0	bottom	0	509	396
+Calibri	11	Courier New	6	-	0	bottom	0	121	93
+Calibri	11	Courier New	8	-	0	bottom	0	121	93
+Calibri	11	Courier New	9	-	0	bottom	0	121	93
+Calibri	11	Courier New	10	-	0	bottom	0	121	93
+Calibri	11	Courier New	11	-	0	bottom	0	121	93
+Calibri	11	Courier New	12	-	0	bottom	0	133	100
+Calibri	11	Courier New	14	-	0	bottom	0	154	116
+Calibri	11	Courier New	16	-	0	bottom	0	175	133
+Calibri	11	Courier New	18	-	0	bottom	0	196	149
+Calibri	11	Courier New	20	-	0	bottom	0	217	165
+Calibri	11	Courier New	24	-	0	bottom	0	258	197
+Calibri	11	Courier New	28	-	0	bottom	0	300	229
+Calibri	11	Courier New	36	-	0	bottom	0	388	294
+Calibri	11	Courier New	48	-	0	bottom	0	513	390
+Calibri	11	Cambria	6	-	0	bottom	0	121	93
+Calibri	11	Cambria	8	-	0	bottom	0	121	93
+Calibri	11	Cambria	9	-	0	bottom	0	121	93
+Calibri	11	Cambria	10	-	0	bottom	0	121	93
+Calibri	11	Cambria	11	-	0	bottom	0	121	93
+Calibri	11	Cambria	12	-	0	bottom	0	129	101
+Calibri	11	Cambria	14	-	0	bottom	0	146	118
+Calibri	11	Cambria	16	-	0	bottom	0	167	134
+Calibri	11	Cambria	18	-	0	bottom	0	187	149
+Calibri	11	Cambria	20	-	0	bottom	0	208	166
+Calibri	11	Cambria	24	-	0	bottom	0	250	198
+Calibri	11	Cambria	28	-	0	bottom	0	288	231
+Calibri	11	Cambria	36	-	0	bottom	0	371	296
+Calibri	11	Cambria	48	-	0	bottom	0	492	393
+Calibri	11	Verdana	6	-	0	bottom	0	121	93
+Calibri	11	Verdana	8	-	0	bottom	0	121	93
+Calibri	11	Verdana	9	-	0	bottom	0	121	93
+Calibri	11	Verdana	10	-	0	bottom	0	121	93
+Calibri	11	Verdana	11	-	0	bottom	0	121	93
+Calibri	11	Verdana	12	-	0	bottom	0	129	101
+Calibri	11	Verdana	14	-	0	bottom	0	146	118
+Calibri	11	Verdana	16	-	0	bottom	0	162	134
+Calibri	11	Verdana	18	-	0	bottom	0	192	154
+Calibri	11	Verdana	20	-	0	bottom	0	204	166
+Calibri	11	Verdana	24	-	0	bottom	0	254	202
+Calibri	11	Verdana	28	-	0	bottom	0	283	231
+Calibri	11	Verdana	36	-	0	bottom	0	363	297
+Calibri	11	Verdana	48	-	0	bottom	0	488	394
+Calibri	11	Microsoft YaHei	6	-	0	bottom	0	121	93
+Calibri	11	Microsoft YaHei	8	-	0	bottom	0	121	93
+Calibri	11	Microsoft YaHei	9	-	0	bottom	0	121	93
+Calibri	11	Microsoft YaHei	10	-	0	bottom	0	125	92
+Calibri	11	Microsoft YaHei	11	-	0	bottom	0	137	99
+Calibri	11	Microsoft YaHei	12	-	0	bottom	0	137	104
+Calibri	11	Microsoft YaHei	14	-	0	bottom	0	158	120
+Calibri	11	Microsoft YaHei	16	-	0	bottom	0	179	137
+Calibri	11	Microsoft YaHei	18	-	0	bottom	0	200	153
+Calibri	11	Microsoft YaHei	20	-	0	bottom	0	229	172
+Calibri	11	Microsoft YaHei	24	-	0	bottom	0	271	205
+Calibri	11	Microsoft YaHei	28	-	0	bottom	0	333	243
+Calibri	11	Microsoft YaHei	36	-	0	bottom	0	409	305
+Calibri	11	Microsoft YaHei	48	-	0	bottom	0	534	402
+Calibri	11	SimSun	6	-	0	bottom	0	121	93
+Calibri	11	SimSun	8	-	0	bottom	0	121	93
+Calibri	11	SimSun	9	-	0	bottom	0	121	93
+Calibri	11	SimSun	10	-	0	bottom	0	121	93
+Calibri	11	SimSun	11	-	0	bottom	0	125	97
+Calibri	11	SimSun	12	-	0	bottom	0	133	105
+Calibri	11	SimSun	14	-	0	bottom	0	150	122
+Calibri	11	SimSun	16	-	0	bottom	0	175	142
+Calibri	11	SimSun	18	-	0	bottom	0	192	159
+Calibri	11	SimSun	20	-	0	bottom	0	212	174
+Calibri	11	SimSun	24	-	0	bottom	0	258	211
+Calibri	11	SimSun	28	-	0	bottom	0	296	244
+Calibri	11	SimSun	36	-	0	bottom	0	379	313
+Calibri	11	SimSun	48	-	0	bottom	0	513	419
+Calibri	11	DengXian	6	-	0	bottom	0	121	93
+Calibri	11	DengXian	8	-	0	bottom	0	121	93
+Calibri	11	DengXian	9	-	0	bottom	0	121	93
+Calibri	11	DengXian	10	-	0	bottom	0	121	93
+Calibri	11	DengXian	11	-	0	bottom	0	121	93
+Calibri	11	DengXian	12	-	0	bottom	0	129	101
+Calibri	11	DengXian	14	-	0	bottom	0	146	118
+Calibri	11	DengXian	16	-	0	bottom	0	167	134
+Calibri	11	DengXian	18	-	0	bottom	0	187	149
+Calibri	11	DengXian	20	-	0	bottom	0	208	166
+Calibri	11	DengXian	24	-	0	bottom	0	250	198
+Calibri	11	DengXian	28	-	0	bottom	0	292	231
+Calibri	11	DengXian	36	-	0	bottom	0	375	295
+Calibri	11	DengXian	48	-	0	bottom	0	496	392
+Calibri	11	Tahoma	6	-	0	bottom	0	121	93
+Calibri	11	Tahoma	8	-	0	bottom	0	121	93
+Calibri	11	Tahoma	9	-	0	bottom	0	121	93
+Calibri	11	Tahoma	10	-	0	bottom	0	121	93
+Calibri	11	Tahoma	11	-	0	bottom	0	121	93
+Calibri	11	Tahoma	12	-	0	bottom	0	129	101
+Calibri	11	Tahoma	14	-	0	bottom	0	146	118
+Calibri	11	Tahoma	16	-	0	bottom	0	167	134
+Calibri	11	Tahoma	18	-	0	bottom	0	183	150
+Calibri	11	Tahoma	20	-	0	bottom	0	204	166
+Calibri	11	Tahoma	24	-	0	bottom	0	246	199
+Calibri	11	Tahoma	28	-	0	bottom	0	288	231
+Calibri	11	Tahoma	36	-	0	bottom	0	367	296
+Calibri	11	Tahoma	48	-	0	bottom	0	488	394
+Calibri	11	Calibri	8	Courier New	20	bottom	0	217	165
+Calibri	11	SimSun	16	Calibri	16	bottom	0	183	141
+Calibri	11	Microsoft YaHei	10	Arial	14	bottom	0	150	117
+Calibri	11	Calibri	11	-	0	top	30	250	96
+Calibri	11	Calibri	24	-	0	top	30	250	198
+Calibri	11	Calibri	11	-	0	top	60	500	96
+Calibri	11	Calibri	24	-	0	top	60	500	198
+Calibri	11	Calibri	11	-	0	center	30	250	160
+Calibri	11	Calibri	24	-	0	center	30	250	197
+Calibri	11	Calibri	11	-	0	center	60	500	285
+Calibri	11	Calibri	24	-	0	center	60	500	322
+Calibri	11	Calibri	11	-	0	bottom	10	83	55
+Calibri	11	Calibri	24	-	0	bottom	10	83	22
+Calibri	11	Calibri	11	-	0	bottom	30	250	222
+Calibri	11	Calibri	24	-	0	bottom	30	250	189
+Calibri	11	Calibri	11	-	0	bottom	60	500	472
+Calibri	11	Calibri	24	-	0	bottom	60	500	439
+Arial	10	Calibri	6	-	0	bottom	0	103	82
+Arial	10	Calibri	8	-	0	bottom	0	103	82
+Arial	10	Calibri	9	-	0	bottom	0	107	81
+Arial	10	Calibri	10	-	0	bottom	0	107	81
+Arial	10	Calibri	11	-	0	bottom	0	119	88
+Arial	10	Calibri	12	-	0	bottom	0	127	96
+Arial	10	Calibri	14	-	0	bottom	0	152	110
+Arial	10	Calibri	16	-	0	bottom	0	173	126
+Arial	10	Calibri	18	-	0	bottom	0	193	141
+Arial	10	Calibri	20	-	0	bottom	0	214	157
+Arial	10	Calibri	24	-	0	bottom	0	255	187
+Arial	10	Calibri	28	-	0	bottom	0	296	218
+Arial	10	Calibri	36	-	0	bottom	0	379	280
+Arial	10	Calibri	48	-	0	bottom	0	506	371
+Arial	10	Arial	6	-	0	bottom	0	103	82
+Arial	10	Arial	8	-	0	bottom	0	103	82
+Arial	10	Arial	9	-	0	bottom	0	103	82
+Arial	10	Arial	10	-	0	bottom	0	103	82
+Arial	10	Arial	11	-	0	bottom	0	115	89
+Arial	10	Arial	12	-	0	bottom	0	127	96
+Arial	10	Arial	14	-	0	bottom	0	144	113
+Arial	10	Arial	16	-	0	bottom	0	164	128
+Arial	10	Arial	18	-	0	bottom	0	185	143
+Arial	10	Arial	20	-	0	bottom	0	206	159
+Arial	10	Arial	24	-	0	bottom	0	243	191
+Arial	10	Arial	28	-	0	bottom	0	288	220
+Arial	10	Arial	36	-	0	bottom	0	366	283
+Arial	10	Arial	48	-	0	bottom	0	494	380
+Arial	10	Times New Roman	6	-	0	bottom	0	103	82
+Arial	10	Times New Roman	8	-	0	bottom	0	103	82
+Arial	10	Times New Roman	9	-	0	bottom	0	103	82
+Arial	10	Times New Roman	10	-	0	bottom	0	107	81
+Arial	10	Times New Roman	11	-	0	bottom	0	115	89
+Arial	10	Times New Roman	12	-	0	bottom	0	127	96
+Arial	10	Times New Roman	14	-	0	bottom	0	148	112
+Arial	10	Times New Roman	16	-	0	bottom	0	169	127
+Arial	10	Times New Roman	18	-	0	bottom	0	189	142
+Arial	10	Times New Roman	20	-	0	bottom	0	210	158
+Arial	10	Times New Roman	24	-	0	bottom	0	251	189
+Arial	10	Times New Roman	28	-	0	bottom	0	292	219
+Arial	10	Times New Roman	36	-	0	bottom	0	379	285
+Arial	10	Times New Roman	48	-	0	bottom	0	502	377
+Arial	10	Courier New	6	-	0	bottom	0	103	82
+Arial	10	Courier New	8	-	0	bottom	0	103	82
+Arial	10	Courier New	9	-	0	bottom	0	107	81
+Arial	10	Courier New	10	-	0	bottom	0	107	81
+Arial	10	Courier New	11	-	0	bottom	0	119	88
+Arial	10	Courier New	12	-	0	bottom	0	131	95
+Arial	10	Courier New	14	-	0	bottom	0	152	110
+Arial	10	Courier New	16	-	0	bottom	0	173	126
+Arial	10	Courier New	18	-	0	bottom	0	193	141
+Arial	10	Courier New	20	-	0	bottom	0	214	157
+Arial	10	Courier New	24	-	0	bottom	0	255	187
+Arial	10	Courier New	28	-	0	bottom	0	296	218
+Arial	10	Courier New	36	-	0	bottom	0	383	279
+Arial	10	Courier New	48	-	0	bottom	0	506	371
+Arial	10	Cambria	6	-	0	bottom	0	103	82
+Arial	10	Cambria	8	-	0	bottom	0	103	82
+Arial	10	Cambria	9	-	0	bottom	0	103	82
+Arial	10	Cambria	10	-	0	bottom	0	103	82
+Arial	10	Cambria	11	-	0	bottom	0	115	89
+Arial	10	Cambria	12	-	0	bottom	0	123	97
+Arial	10	Cambria	14	-	0	bottom	0	144	113
+Arial	10	Cambria	16	-	0	bottom	0	164	128
+Arial	10	Cambria	18	-	0	bottom	0	185	143
+Arial	10	Cambria	20	-	0	bottom	0	206	159
+Arial	10	Cambria	24	-	0	bottom	0	247	190
+Arial	10	Cambria	28	-	0	bottom	0	284	222
+Arial	10	Cambria	36	-	0	bottom	0	366	283
+Arial	10	Cambria	48	-	0	bottom	0	486	377
+Arial	10	Verdana	6	-	0	bottom	0	103	82
+Arial	10	Verdana	8	-	0	bottom	0	103	82
+Arial	10	Verdana	9	-	0	bottom	0	103	82
+Arial	10	Verdana	10	-	0	bottom	0	111	85
+Arial	10	Verdana	11	-	0	bottom	0	111	90
+Arial	10	Verdana	12	-	0	bottom	0	123	97
+Arial	10	Verdana	14	-	0	bottom	0	144	113
+Arial	10	Verdana	16	-	0	bottom	0	160	129
+Arial	10	Verdana	18	-	0	bottom	0	189	147
+Arial	10	Verdana	20	-	0	bottom	0	202	160
+Arial	10	Verdana	24	-	0	bottom	0	251	194
+Arial	10	Verdana	28	-	0	bottom	0	280	223
+Arial	10	Verdana	36	-	0	bottom	0	358	285
+Arial	10	Verdana	48	-	0	bottom	0	482	378
+Arial	10	Microsoft YaHei	6	-	0	bottom	0	107	81
+Arial	10	Microsoft YaHei	8	-	0	bottom	0	107	81
+Arial	10	Microsoft YaHei	9	-	0	bottom	0	111	80
+Arial	10	Microsoft YaHei	10	-	0	bottom	0	119	83
+Arial	10	Microsoft YaHei	11	-	0	bottom	0	136	94
+Arial	10	Microsoft YaHei	12	-	0	bottom	0	136	100
+Arial	10	Microsoft YaHei	14	-	0	bottom	0	156	114
+Arial	10	Microsoft YaHei	16	-	0	bottom	0	177	130
+Arial	10	Microsoft YaHei	18	-	0	bottom	0	197	145
+Arial	10	Microsoft YaHei	20	-	0	bottom	0	226	164
+Arial	10	Microsoft YaHei	24	-	0	bottom	0	267	194
+Arial	10	Microsoft YaHei	28	-	0	bottom	0	329	230
+Arial	10	Microsoft YaHei	36	-	0	bottom	0	403	289
+Arial	10	Microsoft YaHei	48	-	0	bottom	0	527	381
+Arial	10	SimSun	6	-	0	bottom	0	103	82
+Arial	10	SimSun	8	-	0	bottom	0	103	82
+Arial	10	SimSun	9	-	0	bottom	0	103	82
+Arial	10	SimSun	10	-	0	bottom	0	107	86
+Arial	10	SimSun	11	-	0	bottom	0	115	94
+Arial	10	SimSun	12	-	0	bottom	0	123	102
+Arial	10	SimSun	14	-	0	bottom	0	144	118
+Arial	10	SimSun	16	-	0	bottom	0	173	137
+Arial	10	SimSun	18	-	0	bottom	0	189	153
+Arial	10	SimSun	20	-	0	bottom	0	210	168
+Arial	10	SimSun	24	-	0	bottom	0	255	203
+Arial	10	SimSun	28	-	0	bottom	0	292	235
+Arial	10	SimSun	36	-	0	bottom	0	375	302
+Arial	10	SimSun	48	-	0	bottom	0	506	402
+Arial	10	DengXian	6	-	0	bottom	0	103	82
+Arial	10	DengXian	8	-	0	bottom	0	103	82
+Arial	10	DengXian	9	-	0	bottom	0	103	82
+Arial	10	DengXian	10	-	0	bottom	0	107	81
+Arial	10	DengXian	11	-	0	bottom	0	115	89
+Arial	10	DengXian	12	-	0	bottom	0	127	96
+Arial	10	DengXian	14	-	0	bottom	0	144	113
+Arial	10	DengXian	16	-	0	bottom	0	164	128
+Arial	10	DengXian	18	-	0	bottom	0	185	143
+Arial	10	DengXian	20	-	0	bottom	0	206	159
+Arial	10	DengXian	24	-	0	bottom	0	247	190
+Arial	10	DengXian	28	-	0	bottom	0	288	220
+Arial	10	DengXian	36	-	0	bottom	0	370	282
+Arial	10	DengXian	48	-	0	bottom	0	490	376
+Arial	10	Tahoma	6	-	0	bottom	0	103	82
+Arial	10	Tahoma	8	-	0	bottom	0	103	82
+Arial	10	Tahoma	9	-	0	bottom	0	103	82
+Arial	10	Tahoma	10	-	0	bottom	0	103	82
+Arial	10	Tahoma	11	-	0	bottom	0	115	89
+Arial	10	Tahoma	12	-	0	bottom	0	123	97
+Arial	10	Tahoma	14	-	0	bottom	0	144	113
+Arial	10	Tahoma	16	-	0	bottom	0	164	128
+Arial	10	Tahoma	18	-	0	bottom	0	181	145
+Arial	10	Tahoma	20	-	0	bottom	0	202	160
+Arial	10	Tahoma	24	-	0	bottom	0	243	191
+Arial	10	Tahoma	28	-	0	bottom	0	284	222
+Arial	10	Tahoma	36	-	0	bottom	0	362	284
+Arial	10	Tahoma	48	-	0	bottom	0	482	378
+Arial	10	Calibri	8	Courier New	20	bottom	0	214	157
+Arial	10	SimSun	16	Calibri	16	bottom	0	181	134
+Arial	10	Microsoft YaHei	10	Arial	14	bottom	0	148	112
+Arial	10	Calibri	11	-	0	top	30	247	96
+Arial	10	Calibri	24	-	0	top	30	247	198
+Arial	10	Calibri	11	-	0	top	60	494	96
+Arial	10	Calibri	24	-	0	top	60	494	198
+Arial	10	Calibri	11	-	0	center	30	247	159
+Arial	10	Calibri	24	-	0	center	30	247	195
+Arial	10	Calibri	11	-	0	center	60	494	282
+Arial	10	Calibri	24	-	0	center	60	494	319
+Arial	10	Calibri	11	-	0	bottom	10	82	51
+Arial	10	Calibri	24	-	0	bottom	10	82	14
+Arial	10	Calibri	11	-	0	bottom	30	247	216
+Arial	10	Calibri	24	-	0	bottom	30	247	179
+Arial	10	Calibri	11	-	0	bottom	60	494	463
+Arial	10	Calibri	24	-	0	bottom	60	494	426
+SimSun	11	Calibri	6	-	0	bottom	0	113	96
+SimSun	11	Calibri	8	-	0	bottom	0	113	96
+SimSun	11	Calibri	9	-	0	bottom	0	117	96
+SimSun	11	Calibri	10	-	0	bottom	0	117	96
+SimSun	11	Calibri	11	-	0	bottom	0	121	96
+SimSun	11	Calibri	12	-	0	bottom	0	125	100
+SimSun	11	Calibri	14	-	0	bottom	0	149	115
+SimSun	11	Calibri	16	-	0	bottom	0	169	131
+SimSun	11	Calibri	18	-	0	bottom	0	189	147
+SimSun	11	Calibri	20	-	0	bottom	0	209	163
+SimSun	11	Calibri	24	-	0	bottom	0	250	195
+SimSun	11	Calibri	28	-	0	bottom	0	290	227
+SimSun	11	Calibri	36	-	0	bottom	0	371	291
+SimSun	11	Calibri	48	-	0	bottom	0	496	387
+SimSun	11	Arial	6	-	0	bottom	0	113	96
+SimSun	11	Arial	8	-	0	bottom	0	113	96
+SimSun	11	Arial	9	-	0	bottom	0	113	96
+SimSun	11	Arial	10	-	0	bottom	0	113	96
+SimSun	11	Arial	11	-	0	bottom	0	117	96
+SimSun	11	Arial	12	-	0	bottom	0	125	100
+SimSun	11	Arial	14	-	0	bottom	0	141	116
+SimSun	11	Arial	16	-	0	bottom	0	161	132
+SimSun	11	Arial	18	-	0	bottom	0	181	147
+SimSun	11	Arial	20	-	0	bottom	0	201	163
+SimSun	11	Arial	24	-	0	bottom	0	238	196
+SimSun	11	Arial	28	-	0	bottom	0	282	227
+SimSun	11	Arial	36	-	0	bottom	0	359	292
+SimSun	11	Arial	48	-	0	bottom	0	484	392
+SimSun	11	Times New Roman	6	-	0	bottom	0	113	96
+SimSun	11	Times New Roman	8	-	0	bottom	0	113	96
+SimSun	11	Times New Roman	9	-	0	bottom	0	113	96
+SimSun	11	Times New Roman	10	-	0	bottom	0	117	96
+SimSun	11	Times New Roman	11	-	0	bottom	0	117	96
+SimSun	11	Times New Roman	12	-	0	bottom	0	125	100
+SimSun	11	Times New Roman	14	-	0	bottom	0	145	116
+SimSun	11	Times New Roman	16	-	0	bottom	0	165	131
+SimSun	11	Times New Roman	18	-	0	bottom	0	185	147
+SimSun	11	Times New Roman	20	-	0	bottom	0	205	163
+SimSun	11	Times New Roman	24	-	0	bottom	0	246	196
+SimSun	11	Times New Roman	28	-	0	bottom	0	286	227
+SimSun	11	Times New Roman	36	-	0	bottom	0	371	295
+SimSun	11	Times New Roman	48	-	0	bottom	0	492	391
+SimSun	11	Courier New	6	-	0	bottom	0	113	96
+SimSun	11	Courier New	8	-	0	bottom	0	113	96
+SimSun	11	Courier New	9	-	0	bottom	0	117	96
+SimSun	11	Courier New	10	-	0	bottom	0	117	96
+SimSun	11	Courier New	11	-	0	bottom	0	121	96
+SimSun	11	Courier New	12	-	0	bottom	0	129	100
+SimSun	11	Courier New	14	-	0	bottom	0	149	115
+SimSun	11	Courier New	16	-	0	bottom	0	169	131
+SimSun	11	Courier New	18	-	0	bottom	0	189	147
+SimSun	11	Courier New	20	-	0	bottom	0	209	163
+SimSun	11	Courier New	24	-	0	bottom	0	250	195
+SimSun	11	Courier New	28	-	0	bottom	0	290	227
+SimSun	11	Courier New	36	-	0	bottom	0	375	291
+SimSun	11	Courier New	48	-	0	bottom	0	496	387
+SimSun	11	Cambria	6	-	0	bottom	0	113	96
+SimSun	11	Cambria	8	-	0	bottom	0	113	96
+SimSun	11	Cambria	9	-	0	bottom	0	113	96
+SimSun	11	Cambria	10	-	0	bottom	0	113	96
+SimSun	11	Cambria	11	-	0	bottom	0	117	96
+SimSun	11	Cambria	12	-	0	bottom	0	121	100
+SimSun	11	Cambria	14	-	0	bottom	0	141	116
+SimSun	11	Cambria	16	-	0	bottom	0	161	132
+SimSun	11	Cambria	18	-	0	bottom	0	181	147
+SimSun	11	Cambria	20	-	0	bottom	0	201	163
+SimSun	11	Cambria	24	-	0	bottom	0	242	196
+SimSun	11	Cambria	28	-	0	bottom	0	278	228
+SimSun	11	Cambria	36	-	0	bottom	0	359	292
+SimSun	11	Cambria	48	-	0	bottom	0	476	388
+SimSun	11	Verdana	6	-	0	bottom	0	113	96
+SimSun	11	Verdana	8	-	0	bottom	0	113	96
+SimSun	11	Verdana	9	-	0	bottom	0	113	96
+SimSun	11	Verdana	10	-	0	bottom	0	117	96
+SimSun	11	Verdana	11	-	0	bottom	0	113	96
+SimSun	11	Verdana	12	-	0	bottom	0	121	100
+SimSun	11	Verdana	14	-	0	bottom	0	141	116
+SimSun	11	Verdana	16	-	0	bottom	0	157	132
+SimSun	11	Verdana	18	-	0	bottom	0	185	151
+SimSun	11	Verdana	20	-	0	bottom	0	197	163
+SimSun	11	Verdana	24	-	0	bottom	0	246	200
+SimSun	11	Verdana	28	-	0	bottom	0	274	228
+SimSun	11	Verdana	36	-	0	bottom	0	351	292
+SimSun	11	Verdana	48	-	0	bottom	0	472	388
+SimSun	11	Microsoft YaHei	6	-	0	bottom	0	117	96
+SimSun	11	Microsoft YaHei	8	-	0	bottom	0	117	96
+SimSun	11	Microsoft YaHei	9	-	0	bottom	0	121	96
+SimSun	11	Microsoft YaHei	10	-	0	bottom	0	125	96
+SimSun	11	Microsoft YaHei	11	-	0	bottom	0	133	99
+SimSun	11	Microsoft YaHei	12	-	0	bottom	0	133	104
+SimSun	11	Microsoft YaHei	14	-	0	bottom	0	153	119
+SimSun	11	Microsoft YaHei	16	-	0	bottom	0	173	135
+SimSun	11	Microsoft YaHei	18	-	0	bottom	0	193	151
+SimSun	11	Microsoft YaHei	20	-	0	bottom	0	222	172
+SimSun	11	Microsoft YaHei	24	-	0	bottom	0	262	203
+SimSun	11	Microsoft YaHei	28	-	0	bottom	0	322	242
+SimSun	11	Microsoft YaHei	36	-	0	bottom	0	395	303
+SimSun	11	Microsoft YaHei	48	-	0	bottom	0	516	398
+SimSun	11	SimSun	6	-	0	bottom	0	113	96
+SimSun	11	SimSun	8	-	0	bottom	0	113	96
+SimSun	11	SimSun	9	-	0	bottom	0	113	96
+SimSun	11	SimSun	10	-	0	bottom	0	113	96
+SimSun	11	SimSun	11	-	0	bottom	0	113	96
+SimSun	11	SimSun	12	-	0	bottom	0	121	104
+SimSun	11	SimSun	14	-	0	bottom	0	141	120
+SimSun	11	SimSun	16	-	0	bottom	0	169	140
+SimSun	11	SimSun	18	-	0	bottom	0	185	156
+SimSun	11	SimSun	20	-	0	bottom	0	205	171
+SimSun	11	SimSun	24	-	0	bottom	0	250	208
+SimSun	11	SimSun	28	-	0	bottom	0	286	240
+SimSun	11	SimSun	36	-	0	bottom	0	367	308
+SimSun	11	SimSun	48	-	0	bottom	0	496	412
+SimSun	11	DengXian	6	-	0	bottom	0	113	96
+SimSun	11	DengXian	8	-	0	bottom	0	113	96
+SimSun	11	DengXian	9	-	0	bottom	0	113	96
+SimSun	11	DengXian	10	-	0	bottom	0	117	96
+SimSun	11	DengXian	11	-	0	bottom	0	117	96
+SimSun	11	DengXian	12	-	0	bottom	0	125	100
+SimSun	11	DengXian	14	-	0	bottom	0	141	116
+SimSun	11	DengXian	16	-	0	bottom	0	161	132
+SimSun	11	DengXian	18	-	0	bottom	0	181	147
+SimSun	11	DengXian	20	-	0	bottom	0	201	163
+SimSun	11	DengXian	24	-	0	bottom	0	242	196
+SimSun	11	DengXian	28	-	0	bottom	0	282	227
+SimSun	11	DengXian	36	-	0	bottom	0	363	292
+SimSun	11	DengXian	48	-	0	bottom	0	480	388
+SimSun	11	Tahoma	6	-	0	bottom	0	113	96
+SimSun	11	Tahoma	8	-	0	bottom	0	113	96
+SimSun	11	Tahoma	9	-	0	bottom	0	113	96
+SimSun	11	Tahoma	10	-	0	bottom	0	113	96
+SimSun	11	Tahoma	11	-	0	bottom	0	117	96
+SimSun	11	Tahoma	12	-	0	bottom	0	121	100
+SimSun	11	Tahoma	14	-	0	bottom	0	141	116
+SimSun	11	Tahoma	16	-	0	bottom	0	161	132
+SimSun	11	Tahoma	18	-	0	bottom	0	177	148
+SimSun	11	Tahoma	20	-	0	bottom	0	197	163
+SimSun	11	Tahoma	24	-	0	bottom	0	238	196
+SimSun	11	Tahoma	28	-	0	bottom	0	278	228
+SimSun	11	Tahoma	36	-	0	bottom	0	355	292
+SimSun	11	Tahoma	48	-	0	bottom	0	472	388
+SimSun	11	Calibri	8	Courier New	20	bottom	0	209	163
+SimSun	11	SimSun	16	Calibri	16	bottom	0	177	139
+SimSun	11	Microsoft YaHei	10	Arial	14	bottom	0	145	116
+SimSun	11	Calibri	11	-	0	top	30	242	96
+SimSun	11	Calibri	24	-	0	top	30	242	198
+SimSun	11	Calibri	11	-	0	top	60	484	96
+SimSun	11	Calibri	24	-	0	top	60	484	198
+SimSun	11	Calibri	11	-	0	center	30	242	156
+SimSun	11	Calibri	24	-	0	center	30	242	193
+SimSun	11	Calibri	11	-	0	center	60	484	277
+SimSun	11	Calibri	24	-	0	center	60	484	314
+SimSun	11	Calibri	11	-	0	bottom	10	80	55
+SimSun	11	Calibri	24	-	0	bottom	10	80	25
+SimSun	11	Calibri	11	-	0	bottom	30	242	217
+SimSun	11	Calibri	24	-	0	bottom	30	242	187
+SimSun	11	Calibri	11	-	0	bottom	60	484	459
+SimSun	11	Calibri	24	-	0	bottom	60	484	429
+DengXian	11	Calibri	6	-	0	bottom	0	104	80
+DengXian	11	Calibri	8	-	0	bottom	0	104	80
+DengXian	11	Calibri	9	-	0	bottom	0	104	80
+DengXian	11	Calibri	10	-	0	bottom	0	104	80
+DengXian	11	Calibri	11	-	0	bottom	0	107	78
+DengXian	11	Calibri	12	-	0	bottom	0	115	86
+DengXian	11	Calibri	14	-	0	bottom	0	137	98
+DengXian	11	Calibri	16	-	0	bottom	0	156	112
+DengXian	11	Calibri	18	-	0	bottom	0	174	126
+DengXian	11	Calibri	20	-	0	bottom	0	193	140
+DengXian	11	Calibri	24	-	0	bottom	0	230	167
+DengXian	11	Calibri	28	-	0	bottom	0	267	194
+DengXian	11	Calibri	36	-	0	bottom	0	341	249
+DengXian	11	Calibri	48	-	0	bottom	0	456	330
+DengXian	11	Arial	6	-	0	bottom	0	104	80
+DengXian	11	Arial	8	-	0	bottom	0	104	80
+DengXian	11	Arial	9	-	0	bottom	0	104	80
+DengXian	11	Arial	10	-	0	bottom	0	104	80
+DengXian	11	Arial	11	-	0	bottom	0	104	80
+DengXian	11	Arial	12	-	0	bottom	0	115	86
+DengXian	11	Arial	14	-	0	bottom	0	130	101
+DengXian	11	Arial	16	-	0	bottom	0	148	114
+DengXian	11	Arial	18	-	0	bottom	0	167	128
+DengXian	11	Arial	20	-	0	bottom	0	185	141
+DengXian	11	Arial	24	-	0	bottom	0	219	171
+DengXian	11	Arial	28	-	0	bottom	0	260	197
+DengXian	11	Arial	36	-	0	bottom	0	330	253
+DengXian	11	Arial	48	-	0	bottom	0	445	339
+DengXian	11	Times New Roman	6	-	0	bottom	0	104	80
+DengXian	11	Times New Roman	8	-	0	bottom	0	104	80
+DengXian	11	Times New Roman	9	-	0	bottom	0	104	80
+DengXian	11	Times New Roman	10	-	0	bottom	0	104	80
+DengXian	11	Times New Roman	11	-	0	bottom	0	104	80
+DengXian	11	Times New Roman	12	-	0	bottom	0	115	86
+DengXian	11	Times New Roman	14	-	0	bottom	0	133	99
+DengXian	11	Times New Roman	16	-	0	bottom	0	152	113
+DengXian	11	Times New Roman	18	-	0	bottom	0	170	126
+DengXian	11	Times New Roman	20	-	0	bottom	0	189	141
+DengXian	11	Times New Roman	24	-	0	bottom	0	226	168
+DengXian	11	Times New Roman	28	-	0	bottom	0	263	195
+DengXian	11	Times New Roman	36	-	0	bottom	0	341	254
+DengXian	11	Times New Roman	48	-	0	bottom	0	453	337
+DengXian	11	Courier New	6	-	0	bottom	0	104	80
+DengXian	11	Courier New	8	-	0	bottom	0	104	80
+DengXian	11	Courier New	9	-	0	bottom	0	104	80
+DengXian	11	Courier New	10	-	0	bottom	0	104	80
+DengXian	11	Courier New	11	-	0	bottom	0	107	78
+DengXian	11	Courier New	12	-	0	bottom	0	118	84
+DengXian	11	Courier New	14	-	0	bottom	0	137	98
+DengXian	11	Courier New	16	-	0	bottom	0	156	112
+DengXian	11	Courier New	18	-	0	bottom	0	174	126
+DengXian	11	Courier New	20	-	0	bottom	0	193	140
+DengXian	11	Courier New	24	-	0	bottom	0	230	167
+DengXian	11	Courier New	28	-	0	bottom	0	267	194
+DengXian	11	Courier New	36	-	0	bottom	0	345	248
+DengXian	11	Courier New	48	-	0	bottom	0	456	330
+DengXian	11	Cambria	6	-	0	bottom	0	104	80
+DengXian	11	Cambria	8	-	0	bottom	0	104	80
+DengXian	11	Cambria	9	-	0	bottom	0	104	80
+DengXian	11	Cambria	10	-	0	bottom	0	104	80
+DengXian	11	Cambria	11	-	0	bottom	0	104	80
+DengXian	11	Cambria	12	-	0	bottom	0	111	87
+DengXian	11	Cambria	14	-	0	bottom	0	130	101
+DengXian	11	Cambria	16	-	0	bottom	0	148	114
+DengXian	11	Cambria	18	-	0	bottom	0	167	128
+DengXian	11	Cambria	20	-	0	bottom	0	185	141
+DengXian	11	Cambria	24	-	0	bottom	0	222	169
+DengXian	11	Cambria	28	-	0	bottom	0	256	198
+DengXian	11	Cambria	36	-	0	bottom	0	330	253
+DengXian	11	Cambria	48	-	0	bottom	0	438	336
+DengXian	11	Verdana	6	-	0	bottom	0	104	80
+DengXian	11	Verdana	8	-	0	bottom	0	104	80
+DengXian	11	Verdana	9	-	0	bottom	0	104	80
+DengXian	11	Verdana	10	-	0	bottom	0	104	80
+DengXian	11	Verdana	11	-	0	bottom	0	104	80
+DengXian	11	Verdana	12	-	0	bottom	0	111	87
+DengXian	11	Verdana	14	-	0	bottom	0	130	101
+DengXian	11	Verdana	16	-	0	bottom	0	144	115
+DengXian	11	Verdana	18	-	0	bottom	0	170	131
+DengXian	11	Verdana	20	-	0	bottom	0	182	143
+DengXian	11	Verdana	24	-	0	bottom	0	226	173
+DengXian	11	Verdana	28	-	0	bottom	0	252	199
+DengXian	11	Verdana	36	-	0	bottom	0	323	255
+DengXian	11	Verdana	48	-	0	bottom	0	434	337
+DengXian	11	Microsoft YaHei	6	-	0	bottom	0	104	80
+DengXian	11	Microsoft YaHei	8	-	0	bottom	0	104	80
+DengXian	11	Microsoft YaHei	9	-	0	bottom	0	107	78
+DengXian	11	Microsoft YaHei	10	-	0	bottom	0	111	77
+DengXian	11	Microsoft YaHei	11	-	0	bottom	0	122	83
+DengXian	11	Microsoft YaHei	12	-	0	bottom	0	122	88
+DengXian	11	Microsoft YaHei	14	-	0	bottom	0	141	102
+DengXian	11	Microsoft YaHei	16	-	0	bottom	0	159	115
+DengXian	11	Microsoft YaHei	18	-	0	bottom	0	178	130
+DengXian	11	Microsoft YaHei	20	-	0	bottom	0	204	146
+DengXian	11	Microsoft YaHei	24	-	0	bottom	0	241	173
+DengXian	11	Microsoft YaHei	28	-	0	bottom	0	297	205
+DengXian	11	Microsoft YaHei	36	-	0	bottom	0	364	258
+DengXian	11	Microsoft YaHei	48	-	0	bottom	0	475	340
+DengXian	11	SimSun	6	-	0	bottom	0	104	80
+DengXian	11	SimSun	8	-	0	bottom	0	104	80
+DengXian	11	SimSun	9	-	0	bottom	0	104	80
+DengXian	11	SimSun	10	-	0	bottom	0	104	80
+DengXian	11	SimSun	11	-	0	bottom	0	107	83
+DengXian	11	SimSun	12	-	0	bottom	0	115	91
+DengXian	11	SimSun	14	-	0	bottom	0	130	106
+DengXian	11	SimSun	16	-	0	bottom	0	156	122
+DengXian	11	SimSun	18	-	0	bottom	0	170	136
+DengXian	11	SimSun	20	-	0	bottom	0	189	150
+DengXian	11	SimSun	24	-	0	bottom	0	230	182
+DengXian	11	SimSun	28	-	0	bottom	0	263	210
+DengXian	11	SimSun	36	-	0	bottom	0	338	270
+DengXian	11	SimSun	48	-	0	bottom	0	456	359
+DengXian	11	DengXian	6	-	0	bottom	0	104	80
+DengXian	11	DengXian	8	-	0	bottom	0	104	80
+DengXian	11	DengXian	9	-	0	bottom	0	104	80
+DengXian	11	DengXian	10	-	0	bottom	0	104	80
+DengXian	11	DengXian	11	-	0	bottom	0	104	80
+DengXian	11	DengXian	12	-	0	bottom	0	115	86
+DengXian	11	DengXian	14	-	0	bottom	0	130	101
+DengXian	11	DengXian	16	-	0	bottom	0	148	114
+DengXian	11	DengXian	18	-	0	bottom	0	167	128
+DengXian	11	DengXian	20	-	0	bottom	0	185	141
+DengXian	11	DengXian	24	-	0	bottom	0	222	169
+DengXian	11	DengXian	28	-	0	bottom	0	260	197
+DengXian	11	DengXian	36	-	0	bottom	0	334	252
+DengXian	11	DengXian	48	-	0	bottom	0	442	336
+DengXian	11	Tahoma	6	-	0	bottom	0	104	80
+DengXian	11	Tahoma	8	-	0	bottom	0	104	80
+DengXian	11	Tahoma	9	-	0	bottom	0	104	80
+DengXian	11	Tahoma	10	-	0	bottom	0	104	80
+DengXian	11	Tahoma	11	-	0	bottom	0	104	80
+DengXian	11	Tahoma	12	-	0	bottom	0	111	87
+DengXian	11	Tahoma	14	-	0	bottom	0	130	101
+DengXian	11	Tahoma	16	-	0	bottom	0	148	114
+DengXian	11	Tahoma	18	-	0	bottom	0	163	129
+DengXian	11	Tahoma	20	-	0	bottom	0	182	143
+DengXian	11	Tahoma	24	-	0	bottom	0	219	171
+DengXian	11	Tahoma	28	-	0	bottom	0	256	198
+DengXian	11	Tahoma	36	-	0	bottom	0	326	253
+DengXian	11	Tahoma	48	-	0	bottom	0	434	337
+DengXian	11	Calibri	8	Courier New	20	bottom	0	193	140
+DengXian	11	SimSun	16	Calibri	16	bottom	0	163	119
+DengXian	11	Microsoft YaHei	10	Arial	14	bottom	0	133	99
+DengXian	11	Calibri	11	-	0	top	30	222	96
+DengXian	11	Calibri	24	-	0	top	30	222	198
+DengXian	11	Calibri	11	-	0	top	60	445	96
+DengXian	11	Calibri	24	-	0	top	60	445	198
+DengXian	11	Calibri	11	-	0	center	30	222	146
+DengXian	11	Calibri	24	-	0	center	30	222	183
+DengXian	11	Calibri	11	-	0	center	60	445	258
+DengXian	11	Calibri	24	-	0	center	60	445	294
+DengXian	11	Calibri	11	-	0	bottom	10	74	45
+DengXian	11	Calibri	24	-	0	bottom	10	74	11
+DengXian	11	Calibri	11	-	0	bottom	30	222	193
+DengXian	11	Calibri	24	-	0	bottom	30	222	159
+DengXian	11	Calibri	11	-	0	bottom	60	445	416
+DengXian	11	Calibri	24	-	0	bottom	60	445	382

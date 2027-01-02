@@ -335,3 +335,47 @@ fn measured_fill_spacing_color_and_clipping_use_real_glyphs() -> Result<(), Rend
     );
     Ok(())
 }
+
+#[test]
+fn a_number_without_a_date_fills_its_cell_with_hash_signs_and_leaves_the_sheet()
+-> Result<(), RenderError> {
+    let doc = new_workbook()?;
+    let blank = doc.snapshot()?;
+    let id = blank.model().order()[0];
+    let state = doc.edit(blank.version(), |tx| {
+        for (row, number) in [(0, -0.4321), (1, 3e6), (2, 45_678.)] {
+            edit::set_value(tx, at(id, row, 0), eoc_model::CellValue::Number(number))?;
+            edit::set_number_format(tx, at(id, row, 0), Some("yyyy-mm-dd".into()))?;
+        }
+        Ok(())
+    })?;
+    let view = GridView::new(128, 80, 1., 1.)?;
+    let layout = view.layout(&state, id)?;
+    for row in 0..2 {
+        let value = layout.formatted(index(&layout, at(id, row, 0)))?;
+        assert_eq!((value.text.as_str(), value.fill), ("", Some((0, '#'))));
+    }
+    let date = layout.formatted(index(&layout, at(id, 2, 0)))?;
+    assert_eq!(date.text, "2025-01-21");
+    let mut fonts = Fonts::default();
+    let data = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+    fonts.add_embedded(data.as_slice().into())?;
+    let style = TextStyle {
+        families: vec!["EOC-Latn".into()],
+        ..TextStyle::default()
+    };
+    let area = DeviceRect {
+        x: 0,
+        y: 0,
+        width: 128,
+        height: 80,
+    };
+    let tile = layout.paint(&mut fonts, &style, area, 1 << 20)?;
+    let inked = |rows: std::ops::Range<usize>| {
+        let pixels = tile.pixels().as_chunks::<4>().0;
+        let cell = rows.flat_map(|y| &pixels[y * 128 + 2..][..60]);
+        cell.filter(|pixel| pixel[0] < 100).count()
+    };
+    assert!(inked(2..18) > 20 && inked(22..38) > 20);
+    Ok(())
+}

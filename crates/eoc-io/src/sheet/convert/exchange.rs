@@ -155,7 +155,7 @@ fn inconsistent_display_text_cannot_turn_a_scalar_into_a_string_or_formula() -> 
         visibility: Visibility::Visible,
     }];
     for class in CLASSES {
-        let out = build(&source, class, &sheets)?;
+        let out = build(&source, class, &sheets, false)?;
         let (_, doc) = Package::open(&out.encode()?)?;
         let snapshot = doc.snapshot()?;
         let model = snapshot.model();
@@ -175,7 +175,7 @@ fn inconsistent_display_text_cannot_turn_a_scalar_into_a_string_or_formula() -> 
     )?;
     source.replace(id, Object::Table(grid))?;
     assert_eq!(
-        build(&source, Conformance::Strict, &sheets).err(),
+        build(&source, Conformance::Strict, &sheets, false).err(),
         Some(Error::Unrepresentable)
     );
     Ok(())

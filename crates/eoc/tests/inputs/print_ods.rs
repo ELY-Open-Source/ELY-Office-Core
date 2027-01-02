@@ -577,7 +577,6 @@ fn grouped_titles_may_cross_adjacent_owners_once_and_cannot_split_one_owners_spa
 #[test]
 fn unsupported_layout_cannot_expand_known_ranges_or_overwrite_original_settings() -> Result<()> {
     use eoc::model::{CellAddress, CellValue, DiagnosticKind, Location};
-    use eoc::render::RenderError;
     let bytes = fixture(Ods(OdfVersion::V1_4))?;
     for (path, original, other) in [
         (STYLES, r#"fo:margin="1cm""#, r#"fo:margin="10%""#),
@@ -613,9 +612,8 @@ fn unsupported_layout_cannot_expand_known_ranges_or_overwrite_original_settings(
                 .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption
                     && d.location == Location::Object(sheet))
         );
-        assert!(
-            matches!(print::paginate(&before,sheet,64),Err(RenderError::UnsupportedObject(id)) if id==sheet)
-        );
+        // The sheet still prints, without the settings that could not be read.
+        assert!(print::paginate(&before, sheet, 64).is_ok());
         let changed = doc.edit(before.version(), |tx| {
             eoc::table::edit::set_value(
                 tx,
@@ -651,9 +649,7 @@ fn unsupported_layout_cannot_expand_known_ranges_or_overwrite_original_settings(
             "11"
         );
         assert_eq!(settings(&copy, 0)?, settings(&before, 0)?);
-        assert!(
-            matches!(print::paginate(&copy,table,64),Err(RenderError::UnsupportedObject(id)) if id==table)
-        );
+        assert!(print::paginate(&copy, table, 64).is_ok());
     }
     Ok(())
 }

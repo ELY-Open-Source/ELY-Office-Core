@@ -13,7 +13,7 @@ fn paragraph(p: Node<'_, '_>, w: &str, start: usize) -> Result<NoteParagraph> {
         ..NoteParagraph::default()
     };
     if let Some(pr) = one(p, w, "pPr")? {
-        result.flow = flow::read_style(pr, w)?;
+        result.flow = flow::read_style(pr, w, None)?;
         result.style = one(pr, w, "pStyle")?
             .and_then(|node| node.attribute((w, "val")))
             .filter(|key| !key.trim().is_empty())

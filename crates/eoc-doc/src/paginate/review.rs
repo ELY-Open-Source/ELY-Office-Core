@@ -135,8 +135,8 @@ impl Pager<'_> {
                     if item.revision.is_none() {
                         continue;
                     }
-                    let y = item.baseline - item.line.ascent;
-                    let height = item.line.thickness;
+                    let bounds = item.bounds();
+                    let (y, height) = (bounds.top, bounds.bottom - bounds.top);
                     if last != Some((y, height)) {
                         last = Some((y, height));
                         self.rect(
