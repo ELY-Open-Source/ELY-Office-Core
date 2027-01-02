@@ -3,12 +3,13 @@ use super::{
     MAX_PIXEL_BYTES, Result, multiply, paths,
     paths::color,
     picture,
+    scaling::Medium,
     text::{GlyphCanvas, paste, surface},
 };
 use crate::math::MathLayout;
 use crate::{DevicePoint, DeviceRect, ImagePage, Rect, RenderError, Rotation};
 use eoc_model::memory::pledge;
-use eoc_model::{Picture, Shape, Stroke, VectorPath};
+use eoc_model::{LineJoin, Picture, Shape, Stroke, VectorPath};
 use eoc_text::Fonts;
 use tiny_skia::{Color, FilterQuality, Paint, Pattern, PixmapPaint, SpreadMode, Transform};
 
@@ -75,6 +76,7 @@ impl GlyphCanvas {
         angle: i32,
         flips: [bool; 2],
         fonts: &Fonts,
+        medium: Medium,
     ) -> Result<()> {
         frame.validate()?;
         let size = [frame.right - frame.left, frame.bottom - frame.top];
@@ -122,7 +124,7 @@ impl GlyphCanvas {
         origin = std::array::from_fn(|i| origin[i] - corner[i]);
         let [width, height] = placed.map(|v| v.ceil() as u32);
         let mut source = Self::new(width, height, MAX_PIXEL_BYTES)?;
-        picture::draw(&mut source.0, picture, 0, fonts)?;
+        picture::draw(&mut source.0, picture, 0, fonts, medium)?;
         let sx = placed[0] / f64::from(width) * if flips[0] { -1. } else { 1. };
         let sy = placed[1] / f64::from(height) * if flips[1] { -1. } else { 1. };
         let right = [cos * sx, sin * sx];
@@ -185,10 +187,18 @@ impl GlyphCanvas {
         };
         let shape = Shape::Path(path.clone());
         if let Some(rgba) = fill {
-            paths::fill(&mut self.0, &shape, None, unit, rgba, None)?;
+            paths::fill(
+                &mut self.0,
+                &shape,
+                None,
+                unit,
+                rgba,
+                None,
+                (&Fonts::default(), Medium::Window),
+            )?;
         }
         if let Some(stroke) = stroke {
-            paths::outline(&mut self.0, &shape, unit, stroke)?;
+            paths::outline(&mut self.0, &shape, unit, stroke, LineJoin::default())?;
         }
         Ok(())
     }

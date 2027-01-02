@@ -5,7 +5,7 @@ use super::lexer::{self, Kind, Syntax};
 use super::operators::Operators;
 use super::{
     ErrorKind, ExpressionKind as Expr, Formula, NodeId, Result, Target, error, microsoft_extension,
-    names, parameter_name, parser, valid_name,
+    names, parameter_name, parser, quote_sheet, quoted_sheet, valid_name,
 };
 
 const PARAM: &str = "_xlpm.";
@@ -323,6 +323,9 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
     }
     let mut scan = lexer::scan(source, Syntax::A1)?;
     let formula = parser::build(source, &mut scan, Syntax::A1)?;
+    if let Some(quoted) = quoted_spans(source, &formula) {
+        return to_excel_formula(&quoted);
+    }
     let mut storage = Storage::default();
     storage.collect(&formula)?;
     storage.rewritten.extend(own_rows(&formula, false));
@@ -353,6 +356,29 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
         super::parse(&result).map_err(|e| error(e.kind, 0..source.len()))?;
     }
     Ok(result)
+}
+
+/// Quotes around spans of sheets such as Q1:Q4, whose names look like cells. Excel 16.0.20625 refuses a workbook with a
+/// defined name that lacks them.
+fn quoted_spans(source: &str, formula: &Formula) -> Option<String> {
+    let mut quoted: Option<String> = None;
+    for reference in formula.references().iter().rev() {
+        let (Some(first), Some(last), Some(place)) = (
+            reference.sheet.as_deref(),
+            reference.end_sheet.as_deref(),
+            reference.qualifier.clone(),
+        ) else {
+            continue;
+        };
+        let plain = [first, last].iter().all(|name| quote_sheet(name) == *name);
+        if !plain && !source[place.clone()].starts_with('\'') {
+            let span = quoted_sheet(&source[place.clone()]);
+            quoted
+                .get_or_insert_with(|| source.to_owned())
+                .replace_range(place, &span);
+        }
+    }
+    quoted
 }
 
 /// The references to the own row that are written in the other of their two forms.

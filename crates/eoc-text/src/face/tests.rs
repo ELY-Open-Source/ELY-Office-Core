@@ -24,6 +24,24 @@ fn face(style: FontStyle, axes: &[AxisRange]) -> FaceInfo {
         raised: [0, 0, 0, 0, 0, 0, 1],
         word_line: [0, 0],
         east_asian: false,
+        kerns: false,
+        uneven: false,
+    }
+}
+
+/// Word 16.0.20625: units of a whole line, from 30 lines each in 16 sizes and 3 line spacings. They agree within
+/// 0.3 units.
+#[test]
+fn east_asian_lines_grow_by_whole_units() {
+    for (font, above, below, line) in [
+        ("SimSun, SimHei, KaiTi, FangSong", 220, 36, 332),
+        ("Microsoft YaHei", 2167, 536, 3513),
+        ("DengXian", 1659, 475, 2774),
+        ("Malgun Gothic", 2229, 495, 3542),
+        ("Yu Gothic", 2017, 619, 3426),
+    ] {
+        let found: i32 = east_asian_line(above, below).iter().sum();
+        assert_eq!(found, 100 * line, "{font}");
     }
 }
 

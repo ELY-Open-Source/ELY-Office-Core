@@ -80,6 +80,7 @@ impl Cost {
                 Shape::Path(path) => self.slice(&path.segments),
                 Shape::Group(members) => self.slice(members),
                 Shape::TextBox(text) => self.add(text.len()),
+                Shape::StoryBox(frame) => self.slice(&frame.blocks),
                 Shape::Picture(picture) => {
                     self.add(picture.alt_text.len());
                     self.data(picture.data.bytes());
@@ -131,6 +132,10 @@ impl Model {
             + self.fonts.len()
                 * size_of::<(crate::diagnostics::FontKey, crate::diagnostics::FontRuns)>()
             + self.cell_fonts.len() * size_of::<std::sync::Arc<str>>()
+            + self
+                .guarded_parts()
+                .map(|(_, part)| size_of_val(part) + size_of_val(part.members.as_slice()))
+                .sum::<usize>()
             + self
                 .defined_names()
                 .map(|n| size_of_val(n) + n.name.len() + n.formula.len())

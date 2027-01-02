@@ -1,3 +1,4 @@
+use super::query::Query;
 use super::*;
 use crate::sheet::pivot::revision;
 
@@ -58,7 +59,10 @@ fn known(node: Node<'_, '_>, ns: &str) -> bool {
             "headerRowCellStyle",
             "dataCellStyle",
             "totalsRowCellStyle",
+            "uniqueName",
+            "queryTableFieldId",
         ],
+        "xmlColumnPr" => &["mapId", "xpath", "denormalized", "xmlDataType"],
         "calculatedColumnFormula" | "totalsRowFormula" => &["array"],
         "tableStyleInfo" => &[
             "name",
@@ -180,25 +184,41 @@ fn update_column(
 fn columns(
     node: Node<'_, '_>,
     [old, next]: [&StructuredTable; 2],
-    fields: Option<&BTreeMap<u32, u32>>,
+    query: Option<&Query>,
     ns: &str,
     edits: &mut Edits,
 ) -> Result<()> {
+    let list = child(node, "tableColumns")?.ok_or(Error::InvalidXml)?;
+    let mut mapped = false;
+    for entry in children(list, "tableColumn") {
+        let key = id(entry)?;
+        mapped |=
+            child(entry, "xmlColumnPr")?.is_some() && next.columns.iter().any(|c| c.id == key);
+    }
+    let kind = node.attribute("tableType");
+    // As in Excel, a table that has no column of its source any more is a plain one.
+    let released = match kind {
+        Some("queryTable") => query.is_some_and(|query| query.text.is_none()),
+        Some("xml") => !mapped,
+        _ => false,
+    };
+    if released {
+        attribute(node, "tableType", None, edits);
+    }
     // Excel does not open a bound table with a column that lacks its unique name.
-    let bound = node
-        .attribute("tableType")
-        .is_some_and(|kind| kind != "worksheet");
+    let bound = !released && kind.is_some_and(|kind| kind != "worksheet");
     let fresh = |c: &StructuredColumn| {
         let mut link = String::new();
         if bound {
             link.push_str(&format!(r#" uniqueName="{}""#, c.id));
         }
-        if let Some(field) = fields.and_then(|fields| fields.get(&c.id)) {
+        if let Some(field) = query.and_then(|query| query.fields.get(&c.id))
+            && !released
+        {
             link.push_str(&format!(r#" queryTableFieldId="{field}""#));
         }
         column(c, &link, ns)
     };
-    let list = child(node, "tableColumns")?.ok_or(Error::InvalidXml)?;
     let previous = old
         .columns
         .iter()
@@ -231,6 +251,10 @@ fn columns(
         if key != new.id {
             return Err(Error::Unrepresentable);
         }
+        if released {
+            attribute(entry, "uniqueName", None, edits);
+            attribute(entry, "queryTableFieldId", None, edits);
+        }
         let old = previous.get(&key).ok_or(Error::Unrepresentable)?;
         if *old != new {
             update_column(entry, old, new, ns, edits)?;
@@ -257,7 +281,7 @@ pub(super) fn update(
     [old, next]: [&StructuredTable; 2],
     [before, sheet]: [&Table; 2],
     changed_filter: bool,
-    fields: Option<&BTreeMap<u32, u32>>,
+    query: Option<&Query>,
     ns: &str,
 ) -> Result<String> {
     let mut edits = Edits::default();
@@ -309,7 +333,7 @@ pub(super) fn update(
         }
     }
     if old.columns != next.columns {
-        columns(node, [old, next], fields, ns, &mut edits)?;
+        columns(node, [old, next], query, ns, &mut edits)?;
     }
     if old.appearance != next.appearance {
         let xml = next

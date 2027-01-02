@@ -534,7 +534,7 @@ impl Writer<'_> {
         );
         escape(&picture.alt_text, &mut self.html);
         let _ = write!(self.html, "\" src=\"data:image/{kind};base64,");
-        base64(bytes, &mut self.html);
+        crate::base64::encode(bytes, &mut self.html);
         self.html.push_str("\">");
         Ok(())
     }
@@ -662,21 +662,4 @@ fn cell_style(look: &CellLayout) -> String {
         line_height(line, &mut out);
     }
     out
-}
-
-fn base64(bytes: &[u8], out: &mut String) {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    out.reserve(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let mut word = [0; 4];
-        word[1..=chunk.len()].copy_from_slice(chunk);
-        let bits = u32::from_be_bytes(word);
-        for index in 0..4 {
-            out.push(if index <= chunk.len() {
-                char::from(DIGITS[(bits >> (18 - 6 * index) & 63) as usize])
-            } else {
-                '='
-            });
-        }
-    }
 }

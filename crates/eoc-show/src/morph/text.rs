@@ -141,6 +141,7 @@ impl Runs {
                         clusters: vec![cluster].into(),
                         ruby: Vec::new(),
                         hyphenated: false,
+                        marks: row.line.marks,
                     },
                 });
             }

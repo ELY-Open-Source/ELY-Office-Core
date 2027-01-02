@@ -78,6 +78,7 @@ impl View {
             fields: &scene.fields,
             roots: &scene.roots,
             items: &scene.items,
+            medium: Medium::Window,
         };
         let base = last.as_ref().map_or(&[][..], |last| last.lists.as_slice());
         let lists = whole.lists(fonts, area, (base, changed), cancelled)?;

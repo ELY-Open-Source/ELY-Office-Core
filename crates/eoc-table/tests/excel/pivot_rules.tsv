@@ -1,0 +1,649 @@
+# Excel 16.0.20625: workbook | cells of the rules | row | columns from A, each text with #fill
+cells_cell	B6:C8	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+cells_cell	B6:C8	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+cells_cell	B6:C8	5	East|41|61|50|152||
+cells_cell	B6:C8	6	Cap|4|21#FF0000|7|32||
+cells_cell	B6:C8	7	Ink|24#FF0000|10|27|61||
+cells_cell	B6:C8	8	Pen|13|30#FF0000|16|59||
+cells_cell	B6:C8	9	North|35|55|44|134||
+cells_cell	B6:C8	10	Cap|2|19|5|26||
+cells_cell	B6:C8	11	Ink|22|8|25|55||
+cells_cell	B6:C8	12	Pen|11|28|14|53||
+cells_cell	B6:C8	13	West|60|49|38|147||
+cells_cell	B6:C8	14	Cap|31|17|3|51||
+cells_cell	B6:C8	15	Ink|20|6|23|49||
+cells_cell	B6:C8	16	Pen|9|26|12|47||
+cells_cell	B6:C8	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+cells_cell	B6:C8	18	||||||
+cells_cell	B6:C8	19	||||||
+cells_cell	B6:C8	20	||||||
+cells_above	B6:D8	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+cells_above	B6:D8	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+cells_above	B6:D8	5	East|41|61|50|152||
+cells_above	B6:D8	6	Cap|4|21#FF0000|7|32||
+cells_above	B6:D8	7	Ink|24#FF0000|10|27#FF0000|61||
+cells_above	B6:D8	8	Pen|13|30#FF0000|16|59||
+cells_above	B6:D8	9	North|35|55|44|134||
+cells_above	B6:D8	10	Cap|2|19|5|26||
+cells_above	B6:D8	11	Ink|22|8|25|55||
+cells_above	B6:D8	12	Pen|11|28|14|53||
+cells_above	B6:D8	13	West|60|49|38|147||
+cells_above	B6:D8	14	Cap|31|17|3|51||
+cells_above	B6:D8	15	Ink|20|6|23|49||
+cells_above	B6:D8	16	Pen|9|26|12|47||
+cells_above	B6:D8	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+cells_above	B6:D8	18	||||||
+cells_above	B6:D8	19	||||||
+cells_above	B6:D8	20	||||||
+cells_formula	B6:D8	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+cells_formula	B6:D8	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+cells_formula	B6:D8	5	East|41|61|50|152||
+cells_formula	B6:D8	6	Cap|4#FF0000|21#FF0000|7#FF0000|32||
+cells_formula	B6:D8	7	Ink|24|10|27|61||
+cells_formula	B6:D8	8	Pen|13#FF0000|30#FF0000|16#FF0000|59||
+cells_formula	B6:D8	9	North|35|55|44|134||
+cells_formula	B6:D8	10	Cap|2|19|5|26||
+cells_formula	B6:D8	11	Ink|22|8|25|55||
+cells_formula	B6:D8	12	Pen|11|28|14|53||
+cells_formula	B6:D8	13	West|60|49|38|147||
+cells_formula	B6:D8	14	Cap|31|17|3|51||
+cells_formula	B6:D8	15	Ink|20|6|23|49||
+cells_formula	B6:D8	16	Pen|9|26|12|47||
+cells_formula	B6:D8	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+cells_formula	B6:D8	18	||||||
+cells_formula	B6:D8	19	||||||
+cells_formula	B6:D8	20	||||||
+field_cell	B5:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+field_cell	B5:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+field_cell	B5:E17	5	East|41#FF0000|61#FF0000|50#FF0000|152#FF0000||
+field_cell	B5:E17	6	Cap|4|21#FF0000|7|32#FF0000||
+field_cell	B5:E17	7	Ink|24#FF0000|10|27#FF0000|61#FF0000||
+field_cell	B5:E17	8	Pen|13|30#FF0000|16|59#FF0000||
+field_cell	B5:E17	9	North|35#FF0000|55#FF0000|44#FF0000|134#FF0000||
+field_cell	B5:E17	10	Cap|2|19|5|26#FF0000||
+field_cell	B5:E17	11	Ink|22#FF0000|8|25#FF0000|55#FF0000||
+field_cell	B5:E17	12	Pen|11|28#FF0000|14|53#FF0000||
+field_cell	B5:E17	13	West|60#FF0000|49#FF0000|38#FF0000|147#FF0000||
+field_cell	B5:E17	14	Cap|31#FF0000|17|3|51#FF0000||
+field_cell	B5:E17	15	Ink|20|6|23#FF0000|49#FF0000||
+field_cell	B5:E17	16	Pen|9|26#FF0000|12|47#FF0000||
+field_cell	B5:E17	17	Grand Total#C0E6F5|136#FF0000|165#FF0000|132#FF0000|433#FF0000||
+field_cell	B5:E17	18	||||||
+field_cell	B5:E17	19	||||||
+field_cell	B5:E17	20	||||||
+field_above	B5:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+field_above	B5:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+field_above	B5:E17	5	East|41|61#FF0000|50#FF0000|152#FF0000||
+field_above	B5:E17	6	Cap|4|21|7|32||
+field_above	B5:E17	7	Ink|24|10|27|61#FF0000||
+field_above	B5:E17	8	Pen|13|30|16|59#FF0000||
+field_above	B5:E17	9	North|35|55#FF0000|44|134#FF0000||
+field_above	B5:E17	10	Cap|2|19|5|26||
+field_above	B5:E17	11	Ink|22|8|25|55#FF0000||
+field_above	B5:E17	12	Pen|11|28|14|53#FF0000||
+field_above	B5:E17	13	West|60#FF0000|49|38|147#FF0000||
+field_above	B5:E17	14	Cap|31|17|3|51#FF0000||
+field_above	B5:E17	15	Ink|20|6|23|49||
+field_above	B5:E17	16	Pen|9|26|12|47||
+field_above	B5:E17	17	Grand Total#C0E6F5|136#FF0000|165#FF0000|132#FF0000|433#FF0000||
+field_above	B5:E17	18	||||||
+field_above	B5:E17	19	||||||
+field_above	B5:E17	20	||||||
+field_bar	B5:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+field_bar	B5:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+field_bar	B5:E17	5	East|41|61|50|152||
+field_bar	B5:E17	6	Cap|4|21|7|32||
+field_bar	B5:E17	7	Ink|24|10|27|61||
+field_bar	B5:E17	8	Pen|13|30|16|59||
+field_bar	B5:E17	9	North|35|55|44|134||
+field_bar	B5:E17	10	Cap|2|19|5|26||
+field_bar	B5:E17	11	Ink|22|8|25|55||
+field_bar	B5:E17	12	Pen|11|28|14|53||
+field_bar	B5:E17	13	West|60|49|38|147||
+field_bar	B5:E17	14	Cap|31|17|3|51||
+field_bar	B5:E17	15	Ink|20|6|23|49||
+field_bar	B5:E17	16	Pen|9|26|12|47||
+field_bar	B5:E17	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+field_bar	B5:E17	18	||||||
+field_bar	B5:E17	19	||||||
+field_bar	B5:E17	20	||||||
+corner_above_rows	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_above_rows	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_above_rows	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_above_rows	B6:D8,B10:D12,B14:D16	6	Cap|4|21#FF0000|7|32||
+corner_above_rows	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||
+corner_above_rows	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16|59||
+corner_above_rows	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_above_rows	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||
+corner_above_rows	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||
+corner_above_rows	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14|53||
+corner_above_rows	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_above_rows	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||
+corner_above_rows	B6:D8,B10:D12,B14:D16	15	Ink|20|6|23#FF0000|49||
+corner_above_rows	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12|47||
+corner_above_rows	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_above_rows	B6:D8,B10:D12,B14:D16	18	||||||
+corner_above_rows	B6:D8,B10:D12,B14:D16	19	||||||
+corner_above_rows	B6:D8,B10:D12,B14:D16	20	||||||
+corner_above_columns	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_above_columns	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_above_columns	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_above_columns	B6:D8,B10:D12,B14:D16	6	Cap|4|21#FF0000|7|32||
+corner_above_columns	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||
+corner_above_columns	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16|59||
+corner_above_columns	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_above_columns	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||
+corner_above_columns	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||
+corner_above_columns	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14|53||
+corner_above_columns	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_above_columns	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17|3|51||
+corner_above_columns	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||
+corner_above_columns	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12|47||
+corner_above_columns	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_above_columns	B6:D8,B10:D12,B14:D16	18	||||||
+corner_above_columns	B6:D8,B10:D12,B14:D16	19	||||||
+corner_above_columns	B6:D8,B10:D12,B14:D16	20	||||||
+corner_top	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_top	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_top	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_top	B6:D8,B10:D12,B14:D16	6	Cap|4|21|7|32||
+corner_top	B6:D8,B10:D12,B14:D16	7	Ink|24|10|27|61||
+corner_top	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16|59||
+corner_top	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_top	B6:D8,B10:D12,B14:D16	10	Cap|2|19|5|26||
+corner_top	B6:D8,B10:D12,B14:D16	11	Ink|22|8|25|55||
+corner_top	B6:D8,B10:D12,B14:D16	12	Pen|11|28|14|53||
+corner_top	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_top	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17|3|51||
+corner_top	B6:D8,B10:D12,B14:D16	15	Ink|20|6|23|49||
+corner_top	B6:D8,B10:D12,B14:D16	16	Pen|9|26|12|47||
+corner_top	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_top	B6:D8,B10:D12,B14:D16	18	||||||
+corner_top	B6:D8,B10:D12,B14:D16	19	||||||
+corner_top	B6:D8,B10:D12,B14:D16	20	||||||
+corner_top_rows	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_top_rows	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_top_rows	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_top_rows	B6:D8,B10:D12,B14:D16	6	Cap|4|21#FF0000|7|32||
+corner_top_rows	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||
+corner_top_rows	B6:D8,B10:D12,B14:D16	8	Pen|13#FF0000|30#FF0000|16#FF0000|59||
+corner_top_rows	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_top_rows	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||
+corner_top_rows	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||
+corner_top_rows	B6:D8,B10:D12,B14:D16	12	Pen|11#FF0000|28#FF0000|14#FF0000|53||
+corner_top_rows	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_top_rows	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||
+corner_top_rows	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||
+corner_top_rows	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12#FF0000|47||
+corner_top_rows	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_top_rows	B6:D8,B10:D12,B14:D16	18	||||||
+corner_top_rows	B6:D8,B10:D12,B14:D16	19	||||||
+corner_top_rows	B6:D8,B10:D12,B14:D16	20	||||||
+corner_top_columns	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_top_columns	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_top_columns	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_top_columns	B6:D8,B10:D12,B14:D16	6	Cap|4|21#FF0000|7#FF0000|32||
+corner_top_columns	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||
+corner_top_columns	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16#FF0000|59||
+corner_top_columns	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_top_columns	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5#FF0000|26||
+corner_top_columns	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||
+corner_top_columns	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14#FF0000|53||
+corner_top_columns	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_top_columns	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||
+corner_top_columns	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||
+corner_top_columns	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12#FF0000|47||
+corner_top_columns	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_top_columns	B6:D8,B10:D12,B14:D16	18	||||||
+corner_top_columns	B6:D8,B10:D12,B14:D16	19	||||||
+corner_top_columns	B6:D8,B10:D12,B14:D16	20	||||||
+corner_scale	B6:D8,B10:D12,B14:D16	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+corner_scale	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+corner_scale	B6:D8,B10:D12,B14:D16	5	East|41|61|50|152||
+corner_scale	B6:D8,B10:D12,B14:D16	6	Cap|4#FFEEEE|21#FF5858|7#FFD4D4|32||
+corner_scale	B6:D8,B10:D12,B14:D16	7	Ink|24#FF3E3E|10#FFB9B9|27#FF2424|61||
+corner_scale	B6:D8,B10:D12,B14:D16	8	Pen|13#FF9F9F|30#FF0909|16#FF8484|59||
+corner_scale	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||
+corner_scale	B6:D8,B10:D12,B14:D16	10	Cap|2#FFFFFF|19#FF6A6A|5#FFE5E5|26||
+corner_scale	B6:D8,B10:D12,B14:D16	11	Ink|22#FF5050|8#FFCBCB|25#FF3535|55||
+corner_scale	B6:D8,B10:D12,B14:D16	12	Pen|11#FFB0B0|28#FF1B1B|14#FF9696|53||
+corner_scale	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||
+corner_scale	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF7C7C|3#FFF7F7|51||
+corner_scale	B6:D8,B10:D12,B14:D16	15	Ink|20#FF6161|6#FFDCDC|23#FF4747|49||
+corner_scale	B6:D8,B10:D12,B14:D16	16	Pen|9#FFC2C2|26#FF2C2C|12#FFA8A8|47||
+corner_scale	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+corner_scale	B6:D8,B10:D12,B14:D16	18	||||||
+corner_scale	B6:D8,B10:D12,B14:D16	19	||||||
+corner_scale	B6:D8,B10:D12,B14:D16	20	||||||
+group_above	B5:D5,B9:D9,B13:D13	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+group_above	B5:D5,B9:D9,B13:D13	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+group_above	B5:D5,B9:D9,B13:D13	5	East|41|61#FF0000|50#FF0000|152||
+group_above	B5:D5,B9:D9,B13:D13	6	Cap|4|21|7|32||
+group_above	B5:D5,B9:D9,B13:D13	7	Ink|24|10|27|61||
+group_above	B5:D5,B9:D9,B13:D13	8	Pen|13|30|16|59||
+group_above	B5:D5,B9:D9,B13:D13	9	North|35|55#FF0000|44|134||
+group_above	B5:D5,B9:D9,B13:D13	10	Cap|2|19|5|26||
+group_above	B5:D5,B9:D9,B13:D13	11	Ink|22|8|25|55||
+group_above	B5:D5,B9:D9,B13:D13	12	Pen|11|28|14|53||
+group_above	B5:D5,B9:D9,B13:D13	13	West|60#FF0000|49#FF0000|38|147||
+group_above	B5:D5,B9:D9,B13:D13	14	Cap|31|17|3|51||
+group_above	B5:D5,B9:D9,B13:D13	15	Ink|20|6|23|49||
+group_above	B5:D5,B9:D9,B13:D13	16	Pen|9|26|12|47||
+group_above	B5:D5,B9:D9,B13:D13	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+group_above	B5:D5,B9:D9,B13:D13	18	||||||
+group_above	B5:D5,B9:D9,B13:D13	19	||||||
+group_above	B5:D5,B9:D9,B13:D13	20	||||||
+grand_scale	B5:D5,B9:D9,B13:D13	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||
+grand_scale	B5:D5,B9:D9,B13:D13	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||
+grand_scale	B5:D5,B9:D9,B13:D13	5	East|41#FFC5C5|61#FF0000|50#FF6C6C|152||
+grand_scale	B5:D5,B9:D9,B13:D13	6	Cap|4|21|7|32||
+grand_scale	B5:D5,B9:D9,B13:D13	7	Ink|24|10|27|61||
+grand_scale	B5:D5,B9:D9,B13:D13	8	Pen|13|30|16|59||
+grand_scale	B5:D5,B9:D9,B13:D13	9	North|35#FFFFFF|55#FF3B3B|44#FFA7A7|134||
+grand_scale	B5:D5,B9:D9,B13:D13	10	Cap|2|19|5|26||
+grand_scale	B5:D5,B9:D9,B13:D13	11	Ink|22|8|25|55||
+grand_scale	B5:D5,B9:D9,B13:D13	12	Pen|11|28|14|53||
+grand_scale	B5:D5,B9:D9,B13:D13	13	West|60#FF0A0A|49#FF7676|38#FFE2E2|147||
+grand_scale	B5:D5,B9:D9,B13:D13	14	Cap|31|17|3|51||
+grand_scale	B5:D5,B9:D9,B13:D13	15	Ink|20|6|23|49||
+grand_scale	B5:D5,B9:D9,B13:D13	16	Pen|9|26|12|47||
+grand_scale	B5:D5,B9:D9,B13:D13	17	Grand Total#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5||
+grand_scale	B5:D5,B9:D9,B13:D13	18	||||||
+grand_scale	B5:D5,B9:D9,B13:D13	19	||||||
+grand_scale	B5:D5,B9:D9,B13:D13	20	||||||
+cells_above-refreshed	B6:D7	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+cells_above-refreshed	B6:D7	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+cells_above-refreshed	B6:D7	5	East|37|40|43||120|
+cells_above-refreshed	B6:D7	6	Ink|24#FF0000|10|27#FF0000||61|
+cells_above-refreshed	B6:D7	7	Pen|13|30#FF0000|16||59|
+cells_above-refreshed	B6:D7	8	North|35|55|44||134|
+cells_above-refreshed	B6:D7	9	Cap|2|19|5||26|
+cells_above-refreshed	B6:D7	10	Ink|22|8|25||55|
+cells_above-refreshed	B6:D7	11	Pen|11|28|14||53|
+cells_above-refreshed	B6:D7	12	West|29|49|38|31|147|
+cells_above-refreshed	B6:D7	13	Cap||17|3|31|51|
+cells_above-refreshed	B6:D7	14	Ink|20|6|23||49|
+cells_above-refreshed	B6:D7	15	Pen|9|26|12||47|
+cells_above-refreshed	B6:D7	16	South|4|21|7||32|
+cells_above-refreshed	B6:D7	17	Cap|4|21|7||32|
+cells_above-refreshed	B6:D7	18	Grand Total#C0E6F5|105#C0E6F5|165#C0E6F5|132#C0E6F5|31#C0E6F5|433#C0E6F5|
+cells_above-refreshed	B6:D7	19	||||||
+cells_above-refreshed	B6:D7	20	||||||
+field_above-refreshed	B5:F18	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+field_above-refreshed	B5:F18	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+field_above-refreshed	B5:F18	5	East|37|40|43||120#FF0000|
+field_above-refreshed	B5:F18	6	Ink|24|10|27||61#FF0000|
+field_above-refreshed	B5:F18	7	Pen|13|30|16||59#FF0000|
+field_above-refreshed	B5:F18	8	North|35|55#FF0000|44||134#FF0000|
+field_above-refreshed	B5:F18	9	Cap|2|19|5||26|
+field_above-refreshed	B5:F18	10	Ink|22|8|25||55#FF0000|
+field_above-refreshed	B5:F18	11	Pen|11|28|14||53#FF0000|
+field_above-refreshed	B5:F18	12	West|29|49#FF0000|38|31|147#FF0000|
+field_above-refreshed	B5:F18	13	Cap||17|3|31|51#FF0000|
+field_above-refreshed	B5:F18	14	Ink|20|6|23||49#FF0000|
+field_above-refreshed	B5:F18	15	Pen|9|26|12||47#FF0000|
+field_above-refreshed	B5:F18	16	South|4|21|7||32|
+field_above-refreshed	B5:F18	17	Cap|4|21|7||32|
+field_above-refreshed	B5:F18	18	Grand Total#C0E6F5|105#FF0000|165#FF0000|132#FF0000|31#C0E6F5|433#FF0000|
+field_above-refreshed	B5:F18	19	||||||
+field_above-refreshed	B5:F18	20	||||||
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	5	East|37|40|43||120|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	6	Ink|24#FF0000|10|27#FF0000||61|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	7	Pen|13|30#FF0000|16||59|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	8	North|35|55|44||134|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	9	Cap|2|19#FF0000|5||26|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	10	Ink|22#FF0000|8|25#FF0000||55|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	11	Pen|11|28#FF0000|14||53|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	12	West|29|49|38|31|147|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	13	Cap||17#FF0000|3|31|51|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	14	Ink|20|6|23#FF0000||49|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	15	Pen|9|26#FF0000|12||47|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	16	South|4|21|7||32|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	17	Cap|4|21|7||32|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	18	Grand Total#C0E6F5|105#C0E6F5|165#C0E6F5|132#C0E6F5|31#C0E6F5|433#C0E6F5|
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	19	||||||
+corner_above_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	20	||||||
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	5	East|37|40|43||120|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	6	Ink|24|10|27||61|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	7	Pen|13|30|16||59|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	8	North|35|55|44||134|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	9	Cap|2|19|5||26|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	10	Ink|22|8|25||55|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	11	Pen|11|28|14||53|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	12	West|29|49|38|31|147|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	13	Cap||17|3|31|51|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	14	Ink|20|6|23||49|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	15	Pen|9|26|12||47|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	16	South|4|21|7||32|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	17	Cap|4|21|7||32|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	18	Grand Total#C0E6F5|105#C0E6F5|165#C0E6F5|132#C0E6F5|31#C0E6F5|433#C0E6F5|
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	19	||||||
+corner_above_columns-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	20	||||||
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	5	East|37|40|43||120|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	6	Ink|24#FF0000|10#FF0000|27#FF0000||61|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	7	Pen|13#FF0000|30#FF0000|16#FF0000||59|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	8	North|35|55|44||134|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	9	Cap|2|19#FF0000|5||26|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	10	Ink|22#FF0000|8|25#FF0000||55|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	11	Pen|11#FF0000|28#FF0000|14#FF0000||53|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	12	West|29|49|38|31|147|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	13	Cap||17#FF0000|3|31#FF0000|51|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	14	Ink|20#FF0000|6|23#FF0000||49|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	15	Pen|9#FF0000|26#FF0000|12#FF0000||47|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	16	South|4|21|7||32|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	17	Cap|4#FF0000|21#FF0000|7#FF0000||32|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	18	Grand Total#C0E6F5|105#C0E6F5|165#C0E6F5|132#C0E6F5|31#C0E6F5|433#C0E6F5|
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	19	||||||
+corner_top_rows-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	20	||||||
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	3	Sum of units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y4#C0E6F5|Grand Total#C0E6F5|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	5	East|37|40|43||120|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	6	Ink|24#FF3E3E|10#FFB9B9|27#FF2424||61|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	7	Pen|13#FF9F9F|30#FF0909|16#FF8484||59|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	8	North|35|55|44||134|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	9	Cap|2#FFFFFF|19#FF6A6A|5#FFE5E5||26|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	10	Ink|22#FF5050|8#FFCBCB|25#FF3535||55|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	11	Pen|11#FFB0B0|28#FF1B1B|14#FF9696||53|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	12	West|29|49|38|31|147|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	13	Cap||17#FF7C7C|3#FFF7F7|31#FF0000|51|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	14	Ink|20#FF6161|6#FFDCDC|23#FF4747||49|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	15	Pen|9#FFC2C2|26#FF2C2C|12#FFA8A8||47|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	16	South|4|21|7||32|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	17	Cap|4#FFEEEE|21#FF5858|7#FFD4D4||32|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	18	Grand Total#C0E6F5|105#C0E6F5|165#C0E6F5|132#C0E6F5|31#C0E6F5|433#C0E6F5|
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	19	||||||
+corner_scale-refreshed	B6:E7,B9:E11,B13:E15,B17:E17	20	||||||
+tabular_above_1	C5:E13	3	Sum of Units#C0E6F5|#C0E6F5|Year#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|||||||||
+tabular_above_1	C5:E13	4	Region#C0E6F5|Product#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5|||||||||
+tabular_above_1	C5:E13	5	East|Cap|4|21#FF0000|7|32|||||||||
+tabular_above_1	C5:E13	6	|Ink|24#FF0000|10|27#FF0000|61|||||||||
+tabular_above_1	C5:E13	7	|Pen|13|30#FF0000|16|59|||||||||
+tabular_above_1	C5:E13	8	North|Cap|2|19#FF0000|5|26|||||||||
+tabular_above_1	C5:E13	9	|Ink|22#FF0000|8|25#FF0000|55|||||||||
+tabular_above_1	C5:E13	10	|Pen|11|28#FF0000|14|53|||||||||
+tabular_above_1	C5:E13	11	West|Cap|31#FF0000|17#FF0000|3|51|||||||||
+tabular_above_1	C5:E13	12	|Ink|20|6|23#FF0000|49|||||||||
+tabular_above_1	C5:E13	13	|Pen|9|26#FF0000|12|47|||||||||
+tabular_above_1	C5:E13	14	Grand Total#C0E6F5|#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5|||||||||
+tabular_above_1	C5:E13	15	||||||||||||||
+tabular_above_1	C5:E13	16	||||||||||||||
+tabular_above_1	C5:E13	17	||||||||||||||
+tabular_above_1	C5:E13	18	||||||||||||||
+tabular_above_1	C5:E13	19	||||||||||||||
+tabular_above_1	C5:E13	20	||||||||||||||
+tabular_above_2	C5:E13	3	Sum of Units#C0E6F5|#C0E6F5|Year#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|||||||||
+tabular_above_2	C5:E13	4	Region#C0E6F5|Product#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5|||||||||
+tabular_above_2	C5:E13	5	East|Cap|4|21#FF0000|7|32|||||||||
+tabular_above_2	C5:E13	6	|Ink|24#FF0000|10|27#FF0000|61|||||||||
+tabular_above_2	C5:E13	7	|Pen|13|30#FF0000|16|59|||||||||
+tabular_above_2	C5:E13	8	North|Cap|2|19#FF0000|5|26|||||||||
+tabular_above_2	C5:E13	9	|Ink|22#FF0000|8|25#FF0000|55|||||||||
+tabular_above_2	C5:E13	10	|Pen|11|28#FF0000|14|53|||||||||
+tabular_above_2	C5:E13	11	West|Cap|31#FF0000|17|3|51|||||||||
+tabular_above_2	C5:E13	12	|Ink|20#FF0000|6|23#FF0000|49|||||||||
+tabular_above_2	C5:E13	13	|Pen|9|26#FF0000|12|47|||||||||
+tabular_above_2	C5:E13	14	Grand Total#C0E6F5|#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5|||||||||
+tabular_above_2	C5:E13	15	||||||||||||||
+tabular_above_2	C5:E13	16	||||||||||||||
+tabular_above_2	C5:E13	17	||||||||||||||
+tabular_above_2	C5:E13	18	||||||||||||||
+tabular_above_2	C5:E13	19	||||||||||||||
+tabular_above_2	C5:E13	20	||||||||||||||
+tabular_top_1	C5:E13	3	Sum of Units#C0E6F5|#C0E6F5|Year#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|||||||||
+tabular_top_1	C5:E13	4	Region#C0E6F5|Product#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5|||||||||
+tabular_top_1	C5:E13	5	East|Cap|4|21#FF0000|7|32|||||||||
+tabular_top_1	C5:E13	6	|Ink|24#FF0000|10|27#FF0000|61|||||||||
+tabular_top_1	C5:E13	7	|Pen|13#FF0000|30#FF0000|16#FF0000|59|||||||||
+tabular_top_1	C5:E13	8	North|Cap|2|19#FF0000|5|26|||||||||
+tabular_top_1	C5:E13	9	|Ink|22#FF0000|8|25#FF0000|55|||||||||
+tabular_top_1	C5:E13	10	|Pen|11#FF0000|28#FF0000|14#FF0000|53|||||||||
+tabular_top_1	C5:E13	11	West|Cap|31#FF0000|17#FF0000|3|51|||||||||
+tabular_top_1	C5:E13	12	|Ink|20#FF0000|6|23#FF0000|49|||||||||
+tabular_top_1	C5:E13	13	|Pen|9|26#FF0000|12#FF0000|47|||||||||
+tabular_top_1	C5:E13	14	Grand Total#C0E6F5|#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5|||||||||
+tabular_top_1	C5:E13	15	||||||||||||||
+tabular_top_1	C5:E13	16	||||||||||||||
+tabular_top_1	C5:E13	17	||||||||||||||
+tabular_top_1	C5:E13	18	||||||||||||||
+tabular_top_1	C5:E13	19	||||||||||||||
+tabular_top_1	C5:E13	20	||||||||||||||
+tabular_top_2	C5:E13	3	Sum of Units#C0E6F5|#C0E6F5|Year#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|||||||||
+tabular_top_2	C5:E13	4	Region#C0E6F5|Product#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5|||||||||
+tabular_top_2	C5:E13	5	East|Cap|4|21#FF0000|7#FF0000|32|||||||||
+tabular_top_2	C5:E13	6	|Ink|24#FF0000|10|27#FF0000|61|||||||||
+tabular_top_2	C5:E13	7	|Pen|13|30#FF0000|16#FF0000|59|||||||||
+tabular_top_2	C5:E13	8	North|Cap|2|19#FF0000|5#FF0000|26|||||||||
+tabular_top_2	C5:E13	9	|Ink|22#FF0000|8|25#FF0000|55|||||||||
+tabular_top_2	C5:E13	10	|Pen|11|28#FF0000|14#FF0000|53|||||||||
+tabular_top_2	C5:E13	11	West|Cap|31#FF0000|17#FF0000|3|51|||||||||
+tabular_top_2	C5:E13	12	|Ink|20#FF0000|6|23#FF0000|49|||||||||
+tabular_top_2	C5:E13	13	|Pen|9|26#FF0000|12#FF0000|47|||||||||
+tabular_top_2	C5:E13	14	Grand Total#C0E6F5|#C0E6F5|136#C0E6F5|165#C0E6F5|132#C0E6F5|433#C0E6F5|||||||||
+tabular_top_2	C5:E13	15	||||||||||||||
+tabular_top_2	C5:E13	16	||||||||||||||
+tabular_top_2	C5:E13	17	||||||||||||||
+tabular_top_2	C5:E13	18	||||||||||||||
+tabular_top_2	C5:E13	19	||||||||||||||
+tabular_top_2	C5:E13	20	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+deep_above_1	B6:D8,F6:H8,J6:L8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Cap Total#D9D9D9|Ink#C0E6F5|#C0E6F5|#C0E6F5|Ink Total#D9D9D9|Pen#C0E6F5|#C0E6F5|#C0E6F5|Pen Total#D9D9D9|Grand Total#C0E6F5|
+deep_above_1	B6:D8,F6:H8,J6:L8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|#C0E6F5|
+deep_above_1	B6:D8,F6:H8,J6:L8	6	East|4|21#FF0000|7#FF0000|32#D9D9D9|24#FF0000|10#FF0000|27#FF0000|61#D9D9D9|13#FF0000|30#FF0000|16#FF0000|59#D9D9D9|152|
+deep_above_1	B6:D8,F6:H8,J6:L8	7	North|2|19|5|26#D9D9D9|22|8|25|55#D9D9D9|11|28|14|53#D9D9D9|134|
+deep_above_1	B6:D8,F6:H8,J6:L8	8	West|31#FF0000|17|3|51#D9D9D9|20|6|23|49#D9D9D9|9|26|12|47#D9D9D9|147|
+deep_above_1	B6:D8,F6:H8,J6:L8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|109#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|165#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|159#C0E6F5|433#C0E6F5|
+deep_above_1	B6:D8,F6:H8,J6:L8	10	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	11	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	12	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	13	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	14	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	15	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	16	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	17	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	18	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	19	||||||||||||||
+deep_above_1	B6:D8,F6:H8,J6:L8	20	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+deep_above_2	B6:D8,F6:H8,J6:L8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Cap Total#D9D9D9|Ink#C0E6F5|#C0E6F5|#C0E6F5|Ink Total#D9D9D9|Pen#C0E6F5|#C0E6F5|#C0E6F5|Pen Total#D9D9D9|Grand Total#C0E6F5|
+deep_above_2	B6:D8,F6:H8,J6:L8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|#C0E6F5|
+deep_above_2	B6:D8,F6:H8,J6:L8	6	East|4|21#FF0000|7|32#D9D9D9|24#FF0000|10|27#FF0000|61#D9D9D9|13|30#FF0000|16|59#D9D9D9|152|
+deep_above_2	B6:D8,F6:H8,J6:L8	7	North|2|19#FF0000|5|26#D9D9D9|22#FF0000|8|25#FF0000|55#D9D9D9|11|28#FF0000|14|53#D9D9D9|134|
+deep_above_2	B6:D8,F6:H8,J6:L8	8	West|31#FF0000|17|3|51#D9D9D9|20#FF0000|6|23#FF0000|49#D9D9D9|9|26#FF0000|12|47#D9D9D9|147|
+deep_above_2	B6:D8,F6:H8,J6:L8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|109#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|165#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|159#C0E6F5|433#C0E6F5|
+deep_above_2	B6:D8,F6:H8,J6:L8	10	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	11	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	12	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	13	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	14	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	15	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	16	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	17	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	18	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	19	||||||||||||||
+deep_above_2	B6:D8,F6:H8,J6:L8	20	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+deep_top_1	B6:D8,F6:H8,J6:L8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Cap Total#D9D9D9|Ink#C0E6F5|#C0E6F5|#C0E6F5|Ink Total#D9D9D9|Pen#C0E6F5|#C0E6F5|#C0E6F5|Pen Total#D9D9D9|Grand Total#C0E6F5|
+deep_top_1	B6:D8,F6:H8,J6:L8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|#C0E6F5|
+deep_top_1	B6:D8,F6:H8,J6:L8	6	East|4#FF0000|21#FF0000|7#FF0000|32#D9D9D9|24#FF0000|10#FF0000|27#FF0000|61#D9D9D9|13#FF0000|30#FF0000|16#FF0000|59#D9D9D9|152|
+deep_top_1	B6:D8,F6:H8,J6:L8	7	North|2|19#FF0000|5#FF0000|26#D9D9D9|22#FF0000|8#FF0000|25#FF0000|55#D9D9D9|11#FF0000|28#FF0000|14#FF0000|53#D9D9D9|134|
+deep_top_1	B6:D8,F6:H8,J6:L8	8	West|31#FF0000|17|3|51#D9D9D9|20|6|23|49#D9D9D9|9|26|12|47#D9D9D9|147|
+deep_top_1	B6:D8,F6:H8,J6:L8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|109#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|165#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|159#C0E6F5|433#C0E6F5|
+deep_top_1	B6:D8,F6:H8,J6:L8	10	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	11	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	12	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	13	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	14	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	15	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	16	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	17	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	18	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	19	||||||||||||||
+deep_top_1	B6:D8,F6:H8,J6:L8	20	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|
+deep_top_2	B6:D8,F6:H8,J6:L8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Cap Total#D9D9D9|Ink#C0E6F5|#C0E6F5|#C0E6F5|Ink Total#D9D9D9|Pen#C0E6F5|#C0E6F5|#C0E6F5|Pen Total#D9D9D9|Grand Total#C0E6F5|
+deep_top_2	B6:D8,F6:H8,J6:L8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#D9D9D9|#C0E6F5|
+deep_top_2	B6:D8,F6:H8,J6:L8	6	East|4|21#FF0000|7#FF0000|32#D9D9D9|24#FF0000|10|27#FF0000|61#D9D9D9|13|30#FF0000|16#FF0000|59#D9D9D9|152|
+deep_top_2	B6:D8,F6:H8,J6:L8	7	North|2|19#FF0000|5#FF0000|26#D9D9D9|22#FF0000|8|25#FF0000|55#D9D9D9|11|28#FF0000|14#FF0000|53#D9D9D9|134|
+deep_top_2	B6:D8,F6:H8,J6:L8	8	West|31#FF0000|17#FF0000|3|51#D9D9D9|20#FF0000|6|23#FF0000|49#D9D9D9|9|26#FF0000|12#FF0000|47#D9D9D9|147|
+deep_top_2	B6:D8,F6:H8,J6:L8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|109#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|165#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|159#C0E6F5|433#C0E6F5|
+deep_top_2	B6:D8,F6:H8,J6:L8	10	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	11	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	12	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	13	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	14	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	15	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	16	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	17	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	18	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	19	||||||||||||||
+deep_top_2	B6:D8,F6:H8,J6:L8	20	||||||||||||||
+deepflat_above_1	B6:J8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||
+deepflat_above_1	B6:J8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Ink#C0E6F5|#C0E6F5|#C0E6F5|Pen#C0E6F5|#C0E6F5|#C0E6F5|Grand Total#C0E6F5||||
+deepflat_above_1	B6:J8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#C0E6F5||||
+deepflat_above_1	B6:J8	6	East|4|21#FF0000|7#FF0000|24#FF0000|10#FF0000|27#FF0000|13#FF0000|30#FF0000|16#FF0000|152||||
+deepflat_above_1	B6:J8	7	North|2|19|5|22|8|25|11|28|14|134||||
+deepflat_above_1	B6:J8	8	West|31#FF0000|17|3|20|6|23|9|26|12|147||||
+deepflat_above_1	B6:J8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|433#C0E6F5||||
+deepflat_above_1	B6:J8	10	||||||||||||||
+deepflat_above_1	B6:J8	11	||||||||||||||
+deepflat_above_1	B6:J8	12	||||||||||||||
+deepflat_above_1	B6:J8	13	||||||||||||||
+deepflat_above_1	B6:J8	14	||||||||||||||
+deepflat_above_1	B6:J8	15	||||||||||||||
+deepflat_above_1	B6:J8	16	||||||||||||||
+deepflat_above_1	B6:J8	17	||||||||||||||
+deepflat_above_1	B6:J8	18	||||||||||||||
+deepflat_above_1	B6:J8	19	||||||||||||||
+deepflat_above_1	B6:J8	20	||||||||||||||
+deepflat_above_2	B6:J8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||
+deepflat_above_2	B6:J8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Ink#C0E6F5|#C0E6F5|#C0E6F5|Pen#C0E6F5|#C0E6F5|#C0E6F5|Grand Total#C0E6F5||||
+deepflat_above_2	B6:J8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#C0E6F5||||
+deepflat_above_2	B6:J8	6	East|4|21#FF0000|7|24#FF0000|10|27#FF0000|13|30#FF0000|16|152||||
+deepflat_above_2	B6:J8	7	North|2|19#FF0000|5|22#FF0000|8|25#FF0000|11|28#FF0000|14|134||||
+deepflat_above_2	B6:J8	8	West|31#FF0000|17|3|20#FF0000|6|23#FF0000|9|26#FF0000|12|147||||
+deepflat_above_2	B6:J8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|433#C0E6F5||||
+deepflat_above_2	B6:J8	10	||||||||||||||
+deepflat_above_2	B6:J8	11	||||||||||||||
+deepflat_above_2	B6:J8	12	||||||||||||||
+deepflat_above_2	B6:J8	13	||||||||||||||
+deepflat_above_2	B6:J8	14	||||||||||||||
+deepflat_above_2	B6:J8	15	||||||||||||||
+deepflat_above_2	B6:J8	16	||||||||||||||
+deepflat_above_2	B6:J8	17	||||||||||||||
+deepflat_above_2	B6:J8	18	||||||||||||||
+deepflat_above_2	B6:J8	19	||||||||||||||
+deepflat_above_2	B6:J8	20	||||||||||||||
+deepflat_top_1	B6:J8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||
+deepflat_top_1	B6:J8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Ink#C0E6F5|#C0E6F5|#C0E6F5|Pen#C0E6F5|#C0E6F5|#C0E6F5|Grand Total#C0E6F5||||
+deepflat_top_1	B6:J8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#C0E6F5||||
+deepflat_top_1	B6:J8	6	East|4#FF0000|21#FF0000|7#FF0000|24#FF0000|10#FF0000|27#FF0000|13#FF0000|30#FF0000|16#FF0000|152||||
+deepflat_top_1	B6:J8	7	North|2|19#FF0000|5#FF0000|22#FF0000|8#FF0000|25#FF0000|11#FF0000|28#FF0000|14#FF0000|134||||
+deepflat_top_1	B6:J8	8	West|31#FF0000|17|3|20|6|23|9|26|12|147||||
+deepflat_top_1	B6:J8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|433#C0E6F5||||
+deepflat_top_1	B6:J8	10	||||||||||||||
+deepflat_top_1	B6:J8	11	||||||||||||||
+deepflat_top_1	B6:J8	12	||||||||||||||
+deepflat_top_1	B6:J8	13	||||||||||||||
+deepflat_top_1	B6:J8	14	||||||||||||||
+deepflat_top_1	B6:J8	15	||||||||||||||
+deepflat_top_1	B6:J8	16	||||||||||||||
+deepflat_top_1	B6:J8	17	||||||||||||||
+deepflat_top_1	B6:J8	18	||||||||||||||
+deepflat_top_1	B6:J8	19	||||||||||||||
+deepflat_top_1	B6:J8	20	||||||||||||||
+deepflat_top_2	B6:J8	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||
+deepflat_top_2	B6:J8	4	#C0E6F5|Cap#C0E6F5|#C0E6F5|#C0E6F5|Ink#C0E6F5|#C0E6F5|#C0E6F5|Pen#C0E6F5|#C0E6F5|#C0E6F5|Grand Total#C0E6F5||||
+deepflat_top_2	B6:J8	5	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|#C0E6F5||||
+deepflat_top_2	B6:J8	6	East|4|21#FF0000|7#FF0000|24#FF0000|10|27#FF0000|13|30#FF0000|16#FF0000|152||||
+deepflat_top_2	B6:J8	7	North|2|19#FF0000|5#FF0000|22#FF0000|8|25#FF0000|11|28#FF0000|14#FF0000|134||||
+deepflat_top_2	B6:J8	8	West|31#FF0000|17#FF0000|3|20#FF0000|6|23#FF0000|9|26#FF0000|12#FF0000|147||||
+deepflat_top_2	B6:J8	9	Grand Total#C0E6F5|37#C0E6F5|57#C0E6F5|15#C0E6F5|66#C0E6F5|24#C0E6F5|75#C0E6F5|33#C0E6F5|84#C0E6F5|42#C0E6F5|433#C0E6F5||||
+deepflat_top_2	B6:J8	10	||||||||||||||
+deepflat_top_2	B6:J8	11	||||||||||||||
+deepflat_top_2	B6:J8	12	||||||||||||||
+deepflat_top_2	B6:J8	13	||||||||||||||
+deepflat_top_2	B6:J8	14	||||||||||||||
+deepflat_top_2	B6:J8	15	||||||||||||||
+deepflat_top_2	B6:J8	16	||||||||||||||
+deepflat_top_2	B6:J8	17	||||||||||||||
+deepflat_top_2	B6:J8	18	||||||||||||||
+deepflat_top_2	B6:J8	19	||||||||||||||
+deepflat_top_2	B6:J8	20	||||||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	5	East|41|40|50|131||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	6	Cap|4||7|11||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	8	Pen|13|30|16|59||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14|53||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	15	Ink|20|6|23#FF0000|49||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12|47||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|144#C0E6F5|132#C0E6F5|412#C0E6F5||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	18	||||||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	19	||||||||||||||
+gap_above_1	B6:D8,B10:D12,B14:D16	20	||||||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	5	East|41|40|50|131||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	6	Cap|4||7|11||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16|59||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14|53||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17|3|51||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12|47||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|144#C0E6F5|132#C0E6F5|412#C0E6F5||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	18	||||||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	19	||||||||||||||
+gap_above_2	B6:D8,B10:D12,B14:D16	20	||||||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	5	East|41|40|50|131||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	6	Cap|4||7|11||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10#FF0000|27#FF0000|61||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	8	Pen|13#FF0000|30#FF0000|16#FF0000|59||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5|26||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	12	Pen|11#FF0000|28#FF0000|14#FF0000|53||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12#FF0000|47||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|144#C0E6F5|132#C0E6F5|412#C0E6F5||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	18	||||||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	19	||||||||||||||
+gap_top_1	B6:D8,B10:D12,B14:D16	20	||||||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	3	Sum of Units#C0E6F5|Column Labels#C0E6F5|#C0E6F5|#C0E6F5|#C0E6F5||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	4	Row Labels#C0E6F5|Y1#C0E6F5|Y2#C0E6F5|Y3#C0E6F5|Grand Total#C0E6F5||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	5	East|41|40|50|131||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	6	Cap|4#FF0000||7#FF0000|11||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	7	Ink|24#FF0000|10|27#FF0000|61||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	8	Pen|13|30#FF0000|16#FF0000|59||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	9	North|35|55|44|134||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	10	Cap|2|19#FF0000|5#FF0000|26||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	11	Ink|22#FF0000|8|25#FF0000|55||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	12	Pen|11|28#FF0000|14#FF0000|53||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	13	West|60|49|38|147||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	14	Cap|31#FF0000|17#FF0000|3|51||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	15	Ink|20#FF0000|6|23#FF0000|49||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	16	Pen|9|26#FF0000|12#FF0000|47||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	17	Grand Total#C0E6F5|136#C0E6F5|144#C0E6F5|132#C0E6F5|412#C0E6F5||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	18	||||||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	19	||||||||||||||
+gap_top_2	B6:D8,B10:D12,B14:D16	20	||||||||||||||

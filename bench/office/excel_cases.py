@@ -17,7 +17,8 @@ EXCLUDED = {
     "_TRO_ALL": "stored form of an operator", "_TRO_LEADING": "stored form of an operator",
     "_TRO_TRAILING": "stored form of an operator", "TRANSLATE": "needs a server", "WEBSERVICE": "needs a server",
 }
-MODULES = ("excel_numeric", "excel_money", "excel_engineering", "excel_arrays", "excel_words", "excel_places", "excel_values", "excel_forecasts", "excel_web")
+MODULES = ("excel_numeric", "excel_money", "excel_engineering", "excel_arrays", "excel_words", "excel_places", "excel_values", "excel_forecasts", "excel_web",
+           "excel_calendar")
 ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A")
 
 # Input sheet D, by column from row 1. None leaves the cell empty.
@@ -625,7 +626,7 @@ def build(seed=20625):
 def dated(cases):
     """Cases whose answer depends on the date system."""
     pattern = re.compile(r"\b(DATE|EDATE|DATEDIF|TEXT|XNPV|XIRR)\(|\d/\d|D!N|\d:\d|\d-\d\d")
-    return [case for case in cases if case[0] in ("coupons", "bonds", "odd_periods", "discounts") or case[0] in ("dates", "operators", "text")
+    return [case for case in cases if case[0] in ("coupons", "bonds", "odd_periods", "discounts", "epochs", "first_days", "empty_or_text", "zero_or_negative", "free_days") or case[0] in ("dates", "operators", "text")
             and pattern.search(case[2]) and not re.search(r'"(0|#)[^"]*"\)$', case[2])]
 
 

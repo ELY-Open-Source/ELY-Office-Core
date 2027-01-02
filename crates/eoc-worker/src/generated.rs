@@ -767,7 +767,7 @@ fn every_accepted_request_and_answer_survives_another_trip() {
             // Mostly zeros and ones, which are absent options, empty lists and first variants.
             _ => {
                 let mut body = Body::default();
-                for _ in 0..1 + rng.below(14) {
+                for _ in 0..1 + rng.below(16) {
                     let top = [1, 2, 30][rng.below(3)];
                     body = body.u64(rng.below(top) as u64);
                 }

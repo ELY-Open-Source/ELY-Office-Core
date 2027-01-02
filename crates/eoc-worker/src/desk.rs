@@ -6,9 +6,11 @@ use std::sync::Arc;
 use eoc::desk::{Answer, Cause, Clipboard, Desk, Question, Refused, Request, Site, Update};
 use eoc::model::quota::{self, Limits, Quota, Report};
 use eoc::model::tasks::Watch;
-use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot};
+use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot, TableError};
 use eoc::render::RenderError;
+use eoc::table::pivot;
 use eoc::{Credential, EditTarget, FileError, SaveTarget, Session};
+use zeroize::Zeroizing;
 
 use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::codec::{Body, Fields};
@@ -64,6 +66,14 @@ fn refusal(refused: Refused, model: &Model) -> Refusal {
         Cause::Render(_) | Cause::InvalidPattern | Cause::ViewInUse => Error::Conflict.into(),
         Cause::MissingView | Cause::MissingClip => Error::InvalidHandle.into(),
         Cause::Calculation => Error::CalculationFailed.into(),
+        Cause::Pivot(pivot::Error::Table(TableError::ResourceLimit)) => Error::ResourceLimit.into(),
+        Cause::Pivot(pivot::Error::CacheUnavailable | pivot::Error::Kept { .. }) => {
+            Error::Unsupported.into()
+        }
+        Cause::Pivot(error) => {
+            eprintln!("stage=refresh_pivot error={error:?}");
+            Error::Conflict.into()
+        }
     };
     let place = || match site? {
         Site::Object(id) => object_place(model, id),
@@ -75,7 +85,7 @@ fn refusal(refused: Refused, model: &Model) -> Refusal {
     };
     Refusal {
         place: refusal.place.or_else(place),
-        step: step.map(|step| step as u64),
+        step: step.map(|step| step as u32),
         ..refusal
     }
 }
@@ -281,13 +291,13 @@ impl Worker {
     pub(super) fn message(
         &mut self,
         session: SessionHandle,
-        data: Vec<u8>,
+        data: Zeroizing<Vec<u8>>,
     ) -> Result<(Vec<u8>, Option<ResourceRef>), Error> {
         if data.len() <= INLINE_BYTES {
-            return Ok((Body::default().u64(0).bytes(&data).finish(), None));
+            return Ok((Body::cleared().u64(0).bytes(&data).finish(), None));
         }
         self.messages = self.messages.checked_add(1).ok_or(Error::ResourceLimit)?;
-        let shared = self.share(session, MESSAGE_NUMBER, self.messages, &data.into())?;
+        let shared = self.upload(session, MESSAGE_NUMBER, self.messages, Arc::new(data))?;
         let payload = shared.encode(Body::default().u64(1)).finish();
         Ok((payload, Some(shared)))
     }
@@ -348,7 +358,7 @@ impl Worker {
     ) -> Result<Update, Failure> {
         let (token, number) = self.target(session, document)?;
         let revision = Some(request.basis.revision);
-        let (payload, shared) = self.message(session, typed::encode(request))?;
+        let (payload, shared) = self.message(session, typed::encode_cleared(request))?;
         let reply = self.write(self.frame(Op::Apply, token, number, payload));
         self.drop_message(session, shared);
         let reply = reply.map_err(|refusal| locate(refusal, Some(number), revision))?;
@@ -365,7 +375,7 @@ impl Worker {
     ) -> Result<Answer, Failure> {
         let (token, number) = self.target(session, document)?;
         let revision = Some(question.basis.revision);
-        let (payload, shared) = self.message(session, typed::encode(question))?;
+        let (payload, shared) = self.message(session, typed::encode_cleared(question))?;
         let reply = self.read(self.frame(Op::Ask, token, number, payload), Bulk::Download);
         self.forget(session, shared)?;
         let reply = reply.map_err(|refusal| locate(refusal, Some(number), revision))?;

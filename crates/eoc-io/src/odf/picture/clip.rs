@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use eoc_model::{Crop, Drawing};
+use eoc_model::{Crop, Drawing, PictureData, Shape};
 use roxmltree::Node;
 
 use super::{DRAW, GraphicStyles, OFFICE, PRESENTATION, placement::Attributes, slides};
@@ -55,6 +55,69 @@ fn inherited<'a>(graphics: &GraphicStyles<'a, '_>, family: &str, name: &str) -> 
     }
 }
 
+/// How many EMU one pixel has across and down, as a fraction. Pictures without a density have 96
+/// pixels to the inch.
+fn density(data: &[u8]) -> Option<[(u64, u64); 2]> {
+    const METRE: u64 = 36_000_000;
+    let pair =
+        |unit, x: u32, y: u32| (x > 0 && y > 0).then(|| [(unit, x.into()), (unit, y.into())]);
+    if let Some(mut rest) = data.strip_prefix(b"\x89PNG\r\n\x1a\n") {
+        loop {
+            let len = u32::from_be_bytes(*rest.split_off(..4)?.first_chunk()?) as usize;
+            let kind = rest.split_off(..4)?;
+            let body = rest.split_off(..len)?;
+            rest.split_off(..4)?;
+            match (kind, body) {
+                (b"pHYs", [x @ .., 1]) => {
+                    let (x, y) = x.split_first_chunk()?;
+                    let y = u32::from_be_bytes(y.try_into().ok()?);
+                    return pair(METRE, u32::from_be_bytes(*x), y);
+                }
+                (b"IDAT" | b"IEND" | b"pHYs", _) => return None,
+                _ => {}
+            }
+        }
+    }
+    if let Some(mut rest) = data.strip_prefix(b"\xff\xd8") {
+        loop {
+            let [255, kind, a, b] = *rest.split_off(..4)?.first_chunk()? else {
+                return None;
+            };
+            let body = rest.split_off(..usize::from(u16::from_be_bytes([a, b])).checked_sub(2)?)?;
+            if kind == 0xda {
+                return None;
+            }
+            if let Some([_, _, unit, x1, x2, y1, y2, ..]) = body.strip_prefix(b"JFIF\0") {
+                let (x, y) = (
+                    u16::from_be_bytes([*x1, *x2]),
+                    u16::from_be_bytes([*y1, *y2]),
+                );
+                return match unit {
+                    1 => pair(914_400, x.into(), y.into()),
+                    2 => pair(METRE / 100, x.into(), y.into()),
+                    _ => None,
+                };
+            }
+        }
+    }
+    if data.starts_with(b"BM") {
+        let value = |at: usize| Some(u32::from_le_bytes(*data.get(at..)?.first_chunk()?));
+        return pair(METRE, value(38)?, value(42)?);
+    }
+    None
+}
+
+/// The size of a picture on its own. Word and PowerPoint count the distances of a crop in it and
+/// not in the frame. Measured in 16.0.20625.
+pub(super) fn natural(picture: &PictureData) -> [u64; 2] {
+    let pixels = [picture.width_px(), picture.height_px()];
+    let density = density(picture.bytes()).unwrap_or([(914_400, 96); 2]);
+    std::array::from_fn(|i| {
+        let (unit, per) = density[i];
+        ((u64::from(pixels[i]) * unit + per / 2) / per).max(1)
+    })
+}
+
 fn inset(value: &str, extent: u64) -> Result<u32> {
     if matches!(value, "auto" | "0") {
         return Ok(0);
@@ -73,8 +136,7 @@ fn inset(value: &str, extent: u64) -> Result<u32> {
 pub(super) fn read(
     frame: Node<'_, '_>,
     graphics: &GraphicStyles<'_, '_>,
-    width: u64,
-    height: u64,
+    [width, height]: [u64; 2],
 ) -> Result<Crop> {
     let (family, name) = style_key(frame);
     let value = inherited(graphics, family, name)?;
@@ -105,7 +167,7 @@ pub(super) fn read(
 }
 
 fn distance(inset: u32, extent: u64) -> String {
-    // Keep sub-EMU offsets so a small frame can round-trip all five digits of a crop.
+    // Keep sub-EMU offsets so a small picture can round-trip all five digits of a crop.
     const DECIMALS: u128 = 100_000_000_000;
     let divisor = u128::from(Crop::SCALE) * 360_000;
     let n = (u128::from(inset) * u128::from(extent) * DECIMALS + divisor / 2) / divisor;
@@ -113,15 +175,19 @@ fn distance(inset: u32, extent: u64) -> String {
 }
 
 fn rectangle(drawing: &Drawing, crop: Crop) -> String {
+    let Shape::Picture(picture) = &drawing.shape else {
+        return "auto".to_owned();
+    };
     if crop == Crop::default() {
         return "auto".to_owned();
     }
+    let [width, height] = natural(&picture.data);
     format!(
         "rect({}, {}, {}, {})",
-        distance(crop.top(), drawing.height_emu),
-        distance(crop.right(), drawing.width_emu),
-        distance(crop.bottom(), drawing.height_emu),
-        distance(crop.left(), drawing.width_emu),
+        distance(crop.top(), height),
+        distance(crop.right(), width),
+        distance(crop.bottom(), height),
+        distance(crop.left(), width),
     )
 }
 
@@ -278,4 +344,51 @@ pub(super) fn assign(frame: Node<'_, '_>, name: &str, edits: &mut Edits) -> Resu
         DRAW
     };
     attribute(frame, ns, "style-name", name, edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(per_metre: u32) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\0IHDR\0\0\0\0\0\0\0\x09pHYs".to_vec();
+        data.extend(per_metre.to_be_bytes());
+        data.extend(per_metre.to_be_bytes());
+        data.extend(b"\x01\0\0\0\0");
+        data
+    }
+
+    fn size(data: &[u8]) -> Result<[u64; 2]> {
+        Ok(natural(&PictureData::new(data.into(), 60, 40)?))
+    }
+
+    #[test]
+    fn crops_count_in_the_size_that_word_and_powerpoint_give_the_picture() -> Result<()> {
+        let [width, height] = size(&png(3779))?;
+        assert_eq!([width, height], [571_580, 381_053]);
+        // What Word wrote for 33.329 and PowerPoint for 22.219 and 26.663 percent.
+        for (value, extent, expected) in [
+            ("0.20833in", width, 33_329),
+            ("0.13889in", width, 22_219),
+            ("0.11111in", height, 26_663),
+        ] {
+            assert!(inset(value, extent)?.abs_diff(expected) <= 2, "{value}");
+        }
+        let jpeg = |unit: u8| {
+            let mut data = b"\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x02".to_vec();
+            data.extend([unit, 0, 150, 0, 75, 0, 0]);
+            data
+        };
+        assert_eq!(size(&jpeg(1))?, [365_760, 487_680]);
+        assert_eq!(size(&jpeg(2))?, [144_000, 192_000]);
+        for data in [
+            jpeg(0),
+            png(0),
+            b"GIF89a".to_vec(),
+            b"\xff\xd8\xff".to_vec(),
+        ] {
+            assert_eq!(size(&data)?, [571_500, 381_000]);
+        }
+        Ok(())
+    }
 }

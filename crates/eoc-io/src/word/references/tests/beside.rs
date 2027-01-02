@@ -144,6 +144,24 @@ fn text_goes_behind_a_control_of_an_unknown_kind() -> Result<()> {
 }
 
 #[test]
+fn a_list_or_a_date_picker_takes_no_typed_text() -> Result<()> {
+    let item = r#"<w:listItem w:displayText="B" w:value="b"/>"#;
+    for kind in [
+        format!("<w:dropDownList>{item}</w:dropDownList>"),
+        format!("<w:comboBox>{item}</w:comboBox>"),
+        r#"<w:date w:fullDate="2026-01-01T00:00:00Z"><w:dateFormat w:val="yyyy"/></w:date>"#.into(),
+    ] {
+        let control = format!(
+            r#"<w:sdt><w:sdtPr><w:tag w:val="T"/><w:id w:val="8"/>{kind}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>"#,
+            run("B")
+        );
+        let body = format!("<w:p>{}{control}</w:p>", run("A"));
+        types(&body, 0, 2, &control, &format!("{control}{TYPED}"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn text_beside_a_known_field_stays_out_of_its_result() -> Result<()> {
     let page = format!("{BEGIN}{}{SEPARATE}{}{END}", code(" PAGE "), run("7"));
     let body = format!("<w:p>{page}{}</w:p>", run(" of 9"));

@@ -364,12 +364,9 @@ impl Transaction<'_> {
         } else {
             None
         };
-        self.0.rebase_comments(id, &object, |byte, affinity| {
-            splices
-                .iter()
-                .rev()
-                .fold(byte, |at, splice| splice.transform(at, affinity, false))
-        })?;
+        if let Object::Paragraph(after) = &object {
+            self.0.rebase_comments(id, after, edits)?;
+        }
         self.0.move_pictures(moved)?;
         if self.0.fonts.contains_key(&key) {
             let old = target.text(self.0)?;

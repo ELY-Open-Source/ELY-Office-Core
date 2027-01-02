@@ -9,7 +9,7 @@ use std::sync::Arc;
 use perennial::{OrdMap, OrdSet};
 
 use crate::{
-    Affinity, CellAddress, EditTarget, Model, ModelError, NEXT_ID, Object, ObjectId, SlideId,
+    CellAddress, EditTarget, Model, ModelError, NEXT_ID, NewContent, Object, ObjectId, SlideId,
     Snapshot, TextAnchor, Transaction, allocate, document::text::boundaries,
 };
 
@@ -188,42 +188,62 @@ impl Model {
             .ok_or(ModelError::MissingComment(id))
     }
 
+    /// Word leaves a comment on what an edit leaves of its letters, and without any it goes. New text at
+    /// its edges stays outside. The edits are in order and refer to the text before.
     pub(super) fn rebase_comments(
         &mut self,
         id: ObjectId,
-        object: &Object,
-        transform: impl Fn(usize, Affinity) -> usize,
+        next: &str,
+        edits: &[(Range<usize>, &str)],
     ) -> Result<(), ModelError> {
-        let Object::Paragraph(next) = object else {
-            return Ok(());
-        };
         if self.comments.paragraphs.is_empty() {
             return Ok(());
         }
         let Object::Paragraph(previous) = self.object(id)? else {
             return Err(ModelError::InvalidLocation);
         };
+        let new = |(range, text): &&(Range<usize>, &str)| previous.get(range.clone()) != Some(text);
+        let edits: Vec<_> = edits.iter().filter(new).collect();
         let mut updated = self.comments.by_id.clone();
+        let mut gone = Vec::new();
         for key in self.comments.paragraph_comments(id) {
             let CommentTarget::Text { bytes, .. } = &self.comment(key)?.target else {
                 return Err(ModelError::InternalError);
             };
-            // Insertions exactly at either boundary stay outside the selected text.
-            let moved =
-                transform(bytes.start, Affinity::After)..transform(bytes.end, Affinity::Before);
-            let spot = self.comments.spots.contains_key(&key);
             // Removed text has no letters that could tell where an edit beside it belongs.
-            let apart = |byte: usize| {
-                let at = transform(byte, Affinity::Before);
-                at == transform(byte, Affinity::After)
-                    && (byte == 0 || transform(byte - 1, Affinity::After) + 1 == at)
-                    && (byte == previous.len() || transform(byte + 1, Affinity::Before) == at + 1)
+            let beside = |range: &Range<usize>| {
+                range.start <= bytes.end
+                    && range.end >= bytes.start
+                    && !(bytes.start < range.start && range.end < bytes.end)
             };
-            let fits = match spot {
-                true => apart(bytes.start) && apart(bytes.end) && valid_edges(next, &moved),
-                false => valid_range(next, &moved),
-            };
-            if !fits || next.get(moved.clone()) != previous.get(bytes.clone()) {
+            if self.comments.spots.contains_key(&key)
+                && edits.iter().any(|(range, _)| beside(range))
+            {
+                return Err(ModelError::CommentInUse(key));
+            }
+            let (mut first, mut end) = (bytes.start, bytes.end);
+            let (mut before, mut within) = ([0, 0], [0, 0]);
+            for (range, text) in &edits {
+                let grow = |sum: &mut [usize; 2]| {
+                    sum[0] += text.len();
+                    sum[1] += range.len();
+                };
+                if range.start <= first {
+                    first = first.max(range.end);
+                    grow(&mut before);
+                }
+                if range.end < end {
+                    grow(&mut within);
+                } else if range.start < end {
+                    end = range.start;
+                }
+            }
+            if first >= end && !self.comments.spots.contains_key(&key) {
+                gone.push(key);
+                continue;
+            }
+            let moved = first + before[0] - before[1]..end + within[0] - within[1];
+            if !valid_edges(next, &moved) {
                 return Err(ModelError::CommentInUse(key));
             }
             if moved != *bytes {
@@ -237,6 +257,9 @@ impl Model {
             }
         }
         self.comments.by_id = updated;
+        for key in gone {
+            self.comments.forget(key);
+        }
         Ok(())
     }
 
@@ -487,6 +510,7 @@ impl Model {
 impl Transaction<'_> {
     pub fn insert_comment(&mut self, comment: Comment) -> Result<CommentId, ModelError> {
         comment.target.check_permission(self.model())?;
+        self.model().admits(NewContent::Comment(&comment.target))?;
         if !matches!(comment.target, CommentTarget::Cell(_)) {
             check_written(&comment.author, &comment.text)?;
         }
@@ -538,6 +562,7 @@ impl Transaction<'_> {
         id: CommentId,
         mut reply: CommentReply,
     ) -> Result<usize, ModelError> {
+        self.model().admits(NewContent::Reply)?;
         let cell = self.check_thread(id)?;
         let current = self.model().comment_thread(id)?;
         let index = current.replies.len();
@@ -569,6 +594,9 @@ impl Transaction<'_> {
         let current = self.model().comment_thread(id)?;
         if current.resolved == resolved {
             return Ok(());
+        }
+        if resolved {
+            self.model().admits(NewContent::Resolved)?;
         }
         if !cell && !resolved && current.replies.is_empty() {
             self.0.comments.threads.remove(&id);

@@ -19,6 +19,55 @@ pub(super) struct Calculated {
     sheet: ObjectId,
 }
 
+/// The next name, text, number or sign of a formula, and what follows it.
+pub(super) fn token(rest: &str) -> Option<(&str, &str)> {
+    let first = rest.chars().next()?;
+    let length = if matches!(first, '"' | '\'') {
+        // A doubled quote stands for one and does not end the text.
+        let mut end = rest.len();
+        let mut chars = rest.char_indices().skip(1).peekable();
+        while let Some((at, c)) = chars.next() {
+            if c == first {
+                if chars.peek().is_some_and(|(_, next)| *next == first) {
+                    chars.next();
+                } else {
+                    end = at + 1;
+                    break;
+                }
+            }
+        }
+        end
+    } else {
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?');
+        let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+        end.max(first.len_utf8())
+    };
+    Some(rest.split_at(length))
+}
+
+/// What a token names, when it is no text and no function.
+pub(super) fn named(token: &str, after: &str) -> Option<String> {
+    if token.starts_with('"') {
+        None
+    } else if let Some(inner) = token.strip_prefix('\'') {
+        Some(inner.strip_suffix('\'')?.replace("''", "'"))
+    } else {
+        (!after.trim_start().starts_with('(')).then(|| token.to_owned())
+    }
+}
+
+/// The formula after fields have left the source. Excel puts the error in place of their names.
+pub(super) fn without(formula: &str, gone: &[&str]) -> String {
+    let gone: Vec<_> = gone.iter().map(|name| name.to_uppercase()).collect();
+    let (mut out, mut rest) = (String::new(), formula);
+    while let Some((token, after)) = token(rest) {
+        let lost = named(token, after).is_some_and(|name| gone.contains(&name.to_uppercase()));
+        out.push_str(if lost { "#NAME?" } else { token });
+        rest = after;
+    }
+    out
+}
+
 /// Writes the names of fields as cells, so that the formula can be evaluated like any other.
 /// Also returns the fields that it names.
 fn cells(formula: &str, names: &[&str]) -> (String, Vec<usize>) {
@@ -30,39 +79,8 @@ fn cells(formula: &str, names: &[&str]) -> (String, Vec<usize>) {
     let mut out = String::from("=");
     let mut used = Vec::new();
     let mut rest = formula;
-    while let Some(first) = rest.chars().next() {
-        let quoted = matches!(first, '"' | '\'');
-        let length = if quoted {
-            // A doubled quote stands for one and does not end the text.
-            let mut end = rest.len();
-            let mut chars = rest.char_indices().skip(1).peekable();
-            while let Some((at, c)) = chars.next() {
-                if c == first {
-                    if chars.peek().is_some_and(|(_, next)| *next == first) {
-                        chars.next();
-                    } else {
-                        end = at + 1;
-                        break;
-                    }
-                }
-            }
-            end
-        } else {
-            let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\' | '?');
-            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
-            end.max(first.len_utf8())
-        };
-        let (token, after) = rest.split_at(length);
-        let name = match first {
-            '"' => None,
-            '\'' => {
-                let inner = token.strip_prefix('\'').and_then(|t| t.strip_suffix('\''));
-                inner.map(|inner| inner.replace("''", "'"))
-            }
-            _ if after.trim_start().starts_with('(') => None,
-            _ => Some(token.to_owned()),
-        };
-        match name.and_then(|name| place(&name)) {
+    while let Some((token, after)) = token(rest) {
+        match named(token, after).and_then(|name| place(&name)) {
             Some(place) => {
                 used.push(place);
                 out.push_str(&cell(place));
@@ -209,7 +227,19 @@ impl Calculated {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, order};
+    use super::{cells, order, without};
+
+    #[test]
+    fn a_field_that_has_left_is_an_error_in_the_formula() {
+        for (formula, expected) in [
+            ("Units*'Unit Cost'^2", "#NAME?*#NAME?^2"),
+            (r#"MAX(units,Max)&"Units""#, r#"MAX(#NAME?,Max)&"Units""#),
+            ("#NAME?*Price", "#NAME?*Price"),
+        ] {
+            let gone = ["Units", "Unit Cost"];
+            assert_eq!(without(formula, &gone), expected);
+        }
+    }
 
     #[test]
     fn names_of_fields_become_cells_and_functions_and_texts_stay() {

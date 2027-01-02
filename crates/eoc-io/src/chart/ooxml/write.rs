@@ -1,8 +1,8 @@
 use eoc_model::{
     Axis, BarShape, Blanks, CellRange, Chart, ChartKind, ChartMarker, Crossing, DataLabels,
-    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LabelLook, LabelPosition, LegendPosition,
-    MarkerSymbol, Object, ObjectId, PointLook, Series, SeriesData, Snapshot, Stacking, TickLabels,
-    TickMark, TimeUnit, TitleLook, Trendline, View3d,
+    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LOST_REFERENCE, LabelLook, LabelPosition,
+    LegendPosition, MarkerSymbol, Object, ObjectId, PointLook, Series, SeriesData, Snapshot,
+    Stacking, TickLabels, TickMark, TimeUnit, TitleLook, Trendline, View3d,
 };
 
 use super::super::reference;
@@ -538,7 +538,21 @@ impl Xml {
             .filter(|&i| !data.is_hidden(i))
             .collect();
         if let Some(range) = series.name_range() {
-            self.source("tx", range, (Points::Name(&data.name), None), &[0], sheets)?;
+            self.source(
+                "tx",
+                Some(range),
+                (Points::Name(&data.name), None),
+                &[0],
+                sheets,
+            )?;
+        } else if series.name == LOST_REFERENCE {
+            self.source(
+                "tx",
+                None,
+                (Points::Name(LOST_REFERENCE), None),
+                &[0],
+                sheets,
+            )?;
         } else if !series.name.is_empty() {
             self.add("<c:tx><c:v>")?;
             self.add(&encode_name(&series.name)?)?;
@@ -577,7 +591,9 @@ impl Xml {
                 (None, None) => return Err(Error::Unrepresentable),
             };
             let tag = if scatter { "xVal" } else { "cat" };
-            self.source(tag, range, (points, format), &shown, sheets)?;
+            // Their count can differ from that of the values when cells went to another sheet.
+            let named: Vec<_> = (0..points.len()).filter(|&i| !data.is_hidden(i)).collect();
+            self.source(tag, Some(range), (points, format), &named, sheets)?;
         }
         let tag = if scatter { "yVal" } else { "val" };
         let values = (Points::Numbers(&data.values), data.value_format.as_deref());
@@ -731,8 +747,12 @@ impl Xml {
         {
             let (open, close) = match source {
                 None => continue,
-                Some(ErrorSource::Cells(range)) => {
-                    let formula = escape(&reference(*range, sheets, false)?)?;
+                Some(source @ (ErrorSource::Cells(_) | ErrorSource::Lost)) => {
+                    let range = match source {
+                        ErrorSource::Cells(range) => Some(*range),
+                        _ => None,
+                    };
+                    let formula = formula(range, sheets)?;
                     (
                         format!("<c:numRef><c:f>{formula}</c:f><c:numCache>"),
                         "</c:numCache></c:numRef>",
@@ -795,12 +815,12 @@ impl Xml {
     fn source(
         &mut self,
         tag: &str,
-        range: CellRange,
+        range: Option<CellRange>,
         (values, format): (Points<'_>, Option<&str>),
         shown: &[usize],
         sheets: &[(ObjectId, &str)],
     ) -> Result<()> {
-        let formula = escape(&reference(range, sheets, false)?)?;
+        let formula = formula(range, sheets)?;
         let numeric = matches!(values, Points::Numbers(_));
         let kind = if numeric { "num" } else { "str" };
         self.add(&format!(
@@ -819,6 +839,13 @@ impl Xml {
             }
         }
         self.add(&format!("</c:{kind}Cache></c:{kind}Ref></c:{tag}>"))
+    }
+}
+
+fn formula(range: Option<CellRange>, sheets: &[(ObjectId, &str)]) -> Result<String> {
+    match range {
+        Some(range) => escape(&reference(range, sheets, false)?),
+        None => Ok(LOST_REFERENCE.into()),
     }
 }
 

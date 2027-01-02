@@ -192,13 +192,14 @@ pub fn change(
     let mut new = old.clone();
     edit(&mut new);
     let fixed = |t: &Timeline| (t.name.clone(), t.cache.clone(), t.source.clone());
-    let known = old.style == new.style || draws_style(&new.style);
+    let drawn = draws_style(&new.style) || tx.model().timeline_look(&new.style).is_some();
+    let known = old.style == new.style || drawn;
     if fixed(old) != fixed(&new) || !known {
         return Err(ModelError::InvalidLocation);
     }
     let mut next = table(tx.model(), sheet)?.clone();
     let mut drawings = next.drawings().to_vec();
-    drawings[index].partial = !draws_style(&new.style);
+    drawings[index].partial = !drawn;
     drawings[index].graphic = SheetGraphic::Timeline(Box::new(new));
     next.set_drawings(drawings)
         .map_err(|_| ModelError::InvalidLocation)?;

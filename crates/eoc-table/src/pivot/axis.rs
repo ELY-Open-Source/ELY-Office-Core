@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use eoc_model::{
     CalculatedValue, PivotCache, PivotField, PivotForm, PivotFunction, PivotGroup, PivotItem,
-    PivotPeriod, PivotSort,
+    PivotPeriod, PivotSort, collation,
 };
 
 use super::grouping::Grouping;
@@ -26,7 +26,7 @@ struct Rank<'a> {
     /// Totals decide before the keys do.
     weighed: bool,
     order: HashMap<&'a PivotItem, usize>,
-    /// Places of group labels, whose texts do not sort.
+    /// Places of group labels by their limits.
     places: HashMap<PivotItem, usize>,
     /// Items sort by the label that they show.
     captions: HashMap<&'a PivotItem, PivotItem>,
@@ -38,7 +38,11 @@ impl<'a> Rank<'a> {
             descending: field.sort == PivotSort::Descending,
             weighed: field.by.is_some() && field.sort != PivotSort::Manual,
             order: field.order.iter().zip(0..).collect(),
-            places: labels.iter().cloned().zip(0..).collect(),
+            places: if field.sort != PivotSort::Manual && sorts_as_text(field) {
+                HashMap::new()
+            } else {
+                labels.iter().cloned().zip(0..).collect()
+            },
             captions: field
                 .captions
                 .iter()
@@ -52,7 +56,11 @@ impl<'a> Rank<'a> {
             (Some(a), Some(b)) => a.cmp(b),
             _ => {
                 let shown = |item| self.captions.get(item).unwrap_or(item);
-                shown(a).cmp(shown(b))
+                let (a, b) = (shown(a), shown(b));
+                match (a.text(), b.text()) {
+                    (Some(x), Some(y)) => collation::compare(x, y).then_with(|| a.cmp(b)),
+                    _ => a.cmp(b),
+                }
             }
         }
     }
@@ -94,6 +102,20 @@ impl<'a> Rank<'a> {
             .find(|order| order.is_ne())
             .unwrap_or(Ordering::Equal)
     }
+}
+
+/// Excel sorts the labels of months, quarters and years by their meaning, and these as any text.
+fn sorts_as_text(field: &PivotField) -> bool {
+    matches!(
+        field.group,
+        Some(
+            PivotGroup::Numbers { .. }
+                | PivotGroup::Date {
+                    period: PivotPeriod::Day,
+                    ..
+                }
+        )
+    )
 }
 
 /// Puts the keys of a field into the order the report shows them. Group labels come in the order of their limits.
@@ -415,6 +437,15 @@ impl<'a> Axis<'a> {
             (self.chosen.get(&item.path)?, &self.fields[level].totals)
         };
         Some(first + totals.iter().position(|own| *own == function)?)
+    }
+
+    /// Whether each total belongs to an innermost line. Those of closed items do.
+    pub fn innermost(&self) -> Vec<bool> {
+        let mut inner = vec![false; self.functions.len()];
+        for (path, id) in &self.ids {
+            inner[*id] = self.leaf(path);
+        }
+        inner
     }
 
     /// The innermost lines, and those of closed items.

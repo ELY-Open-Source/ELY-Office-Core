@@ -23,6 +23,7 @@ pub(crate) mod design;
 mod foreign;
 pub(crate) use foreign::{decorated, unmodelled};
 pub(super) mod objects;
+pub(crate) use objects::numbered;
 pub(super) mod pictures;
 mod structured;
 pub(super) use pictures::{duplicate_frames, new_frames};

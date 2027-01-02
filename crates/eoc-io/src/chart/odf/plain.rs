@@ -148,7 +148,7 @@ fn paint(chart: &mut Chart) {
             continue;
         }
         if varied {
-            let count = series.values.row_count.max(series.values.column_count);
+            let count = u32::try_from(series.point_count()).unwrap_or(u32::MAX);
             for point in 0..count.min(POINTS) {
                 set(
                     &mut series.look.points.entry(point).or_default().shape,
@@ -177,7 +177,8 @@ pub(crate) fn listed_or_several(bars: &ErrorBars) -> bool {
             let sources = bars.sources().into_iter().zip(shown);
             let mut sources = sources.filter_map(|(source, shown)| source.filter(|_| shown));
             let first = sources.next();
-            let listed = |source: &ErrorSource| matches!(source, ErrorSource::List(_));
+            let listed =
+                |source: &ErrorSource| matches!(source, ErrorSource::List(_) | ErrorSource::Lost);
             first.is_none_or(listed) || sources.any(listed)
         }
         _ => false,

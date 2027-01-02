@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use crate::diagnostics::Output;
 use crate::{
     CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Location, Model, ModelError,
-    Object, ObjectId,
+    Object, ObjectId, SheetProtection,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -258,6 +258,21 @@ impl Model {
         self.restriction_where(other, changes, calculation, &permits)
     }
 
+    /// Whether the protection of the structure is lifted, or a change concerns protections only.
+    fn keeps_structure(&self, other: &Model, changes: &ChangeSet) -> bool {
+        if self.structure_protection() == SheetProtection::Locked
+            && other.structure_protection() == SheetProtection::None
+        {
+            return true;
+        }
+        if !changes.workbook || !self.workbook.same_but_protection(&other.workbook) {
+            return false;
+        }
+        let mut before = self.fork();
+        before.workbook = other.workbook.clone();
+        !ChangeSet::between(&before, other).structural(&before, other)
+    }
+
     /// `permits` tells whether the protection of a worksheet allows its part of the change.
     fn restriction_where(
         &self,
@@ -298,13 +313,20 @@ impl Model {
                     {
                         false
                     }
+                    (DiagnosticKind::ProtectedStructure, _) => {
+                        structural && !self.keeps_structure(other, changes)
+                    }
                     (DiagnosticKind::Loading, _)
-                    | (DiagnosticKind::ProtectedStructure, _)
                     | (DiagnosticKind::UnsupportedObject, Location::Source { .. }) => structural,
                     _ => true,
                 }
             })
             .max_by_key(|issue| issue.level);
+        // One step may lift a protection and change what it closed.
+        let closed = std::cell::LazyCell::new(|| self.closed_after(other));
+        let lifted = |issue: &Diagnostic, id| {
+            changes.protection && issue.output == Some(Output::Author) && !closed.contains(&id)
+        };
         // A lock stops typing. The formula in a locked cell still follows its inputs.
         let passes = |issue: &Diagnostic| {
             issue.output == Some(Output::Formula) || issue.kind == DiagnosticKind::ProtectedRegion
@@ -326,6 +348,7 @@ impl Model {
                 let beside = changes.beside_cells(id, self, other);
                 for issue in issues {
                     if untouched(issue)
+                        || lifted(issue, id)
                         || (calculation && passes(issue) && local)
                         || permitted && issue.kind == DiagnosticKind::ProtectedRegion
                     {
@@ -434,8 +457,8 @@ impl Model {
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
         let [mut before, mut next] = [self.fork(), after.fork()];
-        before.open_sheets();
-        next.open_sheets();
+        before.open_sheets(&self.keyless_sheets());
+        next.open_sheets(&after.keyless_sheets());
         before.check_changes(&next, changes)
     }
 
@@ -456,8 +479,16 @@ impl Model {
         after: &Model,
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
+        // One step may lift the protection of a worksheet and change what it closed.
+        let lifted = self.lifted_sheets(after);
+        if !lifted.is_empty() {
+            let mut before = self.fork();
+            before.open_sheets(&lifted);
+            return before.check_changes(after, changes);
+        }
         self.check_sheet_changes(after, changes)?;
         self.check_field_ends(after, changes)?;
+        self.check_charts(after, changes)?;
         after.check_animation_edits(self, changes)?;
         for &id in changes.inserted.iter().chain(&changes.updated) {
             if after.objects.contains_key(&id) {

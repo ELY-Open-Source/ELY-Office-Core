@@ -10,7 +10,7 @@ mod view;
 
 use std::ops::Range;
 
-use eoc_model::{SheetPermissions, SheetProtection, Table, WorksheetGrid};
+use eoc_model::{SheetPermissions, SheetProtection, StoredKey, Table, WorksheetGrid};
 use roxmltree::Node;
 
 use super::constraints::{self, Formats, flag};
@@ -55,6 +55,10 @@ pub(super) fn inherited_style(
 
 pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
     locks::protection(sheet)
+}
+
+pub(super) fn key(sheet: Node<'_, '_>) -> Result<Option<StoredKey>> {
+    locks::key(sheet)
 }
 
 pub(super) fn permissions(sheet: Node<'_, '_>) -> Result<SheetPermissions> {
@@ -166,7 +170,12 @@ fn clear(node: Node<'_, '_>, key: &str, edits: &mut Edits) {
     }
 }
 
-fn after(root: Node<'_, '_>, preceding: &[&str], text: String, edits: &mut Edits) -> Result<()> {
+pub(super) fn after(
+    root: Node<'_, '_>,
+    preceding: &[&str],
+    text: String,
+    edits: &mut Edits,
+) -> Result<()> {
     let mut pos = None;
     for n in root.children().filter(Node::is_element) {
         if n.tag_name().namespace() == root.tag_name().namespace()

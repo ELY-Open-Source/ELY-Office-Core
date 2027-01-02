@@ -14,6 +14,9 @@ pub(super) enum Basis {
 
 impl Basis {
     pub(super) fn new(value: f64) -> Scalar<Self> {
+        if value < 0.0 {
+            return Err(invalid());
+        }
         Ok(match value.trunc() {
             0.0 => Self::American30,
             1.0 => Self::Actual,
@@ -195,12 +198,12 @@ impl Days {
         found.map(|day| day.max(least)).map_err(|_| invalid())
     }
 
-    /// The serial of a date that the calendar must hold.
+    /// The serial of a date that the calendar must hold. Day zero is none.
     fn strict(self, date: Date) -> Scalar<i64> {
         let found = CALENDAR.serial(date.year, date.month, date.day);
         found
             .ok()
-            .filter(|day| *day >= self.first)
+            .filter(|day| *day >= self.first.max(1))
             .ok_or_else(invalid)
     }
 
@@ -208,6 +211,15 @@ impl Days {
     pub(super) fn regular(self, day: i64, months: i32) -> Scalar<i64> {
         let date = self.date(day)?;
         self.strict(date.moved(months, date.last()))
+    }
+
+    pub(super) fn ends_month(self, day: i64) -> Scalar<bool> {
+        Ok(self.date(day)?.last())
+    }
+
+    /// The date some months away, in a row of payments that keeps to month ends or to a day.
+    pub(super) fn following(self, day: i64, months: i32, end: bool) -> Scalar<i64> {
+        self.strict(self.date(day)?.moved(months, end))
     }
 
     /// The date some months away. A day that a short month lacks is lost.
@@ -249,17 +261,18 @@ impl Days {
 
     /// The part of a year that the first use of an asset covers, for AMORDEGRC and AMORLINC.
     pub(super) fn first_year(self, bought: i64, end: i64, basis: Basis) -> Scalar<f64> {
-        if basis != Basis::Actual {
+        if !matches!(basis, Basis::Actual | Basis::Actual365) {
             return Ok(self.between(bought, end, basis)? / self.year(bought, end, basis)?);
         }
         let date = self.date(bought)?;
-        let early = if (date.month, date.day) == (2, 29) {
-            1
+        // The 29th of February counts as the 28th.
+        let counted = |day: i64, date: Date| day - i64::from((date.month, date.day) == (2, 29));
+        let size = if basis == Basis::Actual && leap(date.year) {
+            366.0
         } else {
-            0
+            365.0
         };
-        let size = if leap(date.year) { 366.0 } else { 365.0 };
-        Ok((end - bought + early) as f64 / size)
+        Ok((counted(end, self.date(end)?) - counted(bought, date)) as f64 / size)
     }
 
     pub(super) fn between(self, start: i64, end: i64, basis: Basis) -> Scalar<f64> {
@@ -292,6 +305,11 @@ impl Days {
                 || leap(b.year) && (b.month, b.day) >= (2, 29)
         };
         Ok(if long { 366.0 } else { 365.0 })
+    }
+
+    /// How many days too late this function sees every date.
+    pub(super) fn late(self) -> i64 {
+        self.shift - epoch(self.system)
     }
 
     /// The same day one year later. The 29th of February becomes the first of March.
@@ -384,13 +402,25 @@ impl Coupon {
         nominal(self.basis, self.frequency, self.next - self.previous)
     }
 
-    /// COUPDAYS moves the start of the period on and forgets that it was the end of a month.
+    /// COUPDAYS looks for its own period. Going back from the maturity, a day that a short month cut stays cut. From the
+    /// payment after the settlement it goes back again, where the end of a month stays one.
     fn length(&self) -> f64 {
-        let after = self.before.moved(12 / self.frequency, false);
-        if self.basis == Basis::Actual && after > self.settled {
-            return (after.ordinal() - self.before.ordinal()) as f64;
+        if self.basis != Basis::Actual {
+            return self.size();
         }
-        self.size()
+        let step = -12 / self.frequency;
+        let mut next = self.due;
+        let mut start = next.moved(step, false);
+        while start > self.settled {
+            next = start;
+            start = next.moved(step, false);
+        }
+        start = next.moved(step, next.last());
+        while start > self.settled {
+            next = start;
+            start = next.moved(step, next.last());
+        }
+        (next.ordinal() - start.ordinal()) as f64
     }
 
     /// Days from the start of the period to the settlement.
@@ -417,14 +447,19 @@ impl Coupon {
         if self.basis != Basis::American30 {
             return self.days.between(self.settlement, self.next, self.basis);
         }
-        let next = self.days.date(self.next)?;
-        Ok(if next.end_of_february() {
-            -thirty(next, self.settled, true)
-        } else if self.before.day < self.due.day && !self.due.last() {
-            thirty(self.settled, next, true)
+        // The next payment counts as a month end. The settlement only does so beside the start of its period.
+        let (start, settled, next) = (self.before, self.settled, self.days.date(self.next)?);
+        let last = if next.end_of_february() {
+            30
         } else {
-            self.size() - thirty(self.before, self.settled, true)
-        })
+            next.day.min(30)
+        };
+        let closes = settled.day == 31 && start.day >= 30
+            || settled.end_of_february() && start.end_of_february();
+        let first = if closes { 30 } else { settled.day };
+        let months =
+            (next.year - settled.year) * 12 + i32::from(next.month) - i32::from(settled.month);
+        Ok(f64::from(months * 30 + i32::from(last) - i32::from(first)))
     }
 }
 

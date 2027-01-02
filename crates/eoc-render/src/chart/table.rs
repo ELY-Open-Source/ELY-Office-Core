@@ -267,7 +267,7 @@ impl Builder<'_> {
         let places = |row: &eoc_model::SeriesData| {
             let shown = (0..row.values.len()).filter(|&i| !row.is_hidden(i));
             let place = |(rank, i): (usize, usize)| {
-                let number = row.category_numbers.as_ref().and_then(|v| v[i]);
+                let number = row.category_numbers.as_ref().and_then(|v| *v.get(i)?);
                 let at = match domain {
                     Domain::Numbers => None,
                     _ => domain.place(rank, number),

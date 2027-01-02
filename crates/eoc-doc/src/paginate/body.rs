@@ -149,7 +149,13 @@ impl Pager<'_> {
             )?;
             self.show_fields(&mut content)?;
             if let Some(pictures) = context.inline.get(&id) {
-                self.prepare_inline(&mut content, pictures)?;
+                // How a list label and a divided equation share a line is not measured.
+                let width = label.is_none().then(|| {
+                    let column = self.horizontal();
+                    let indents = [flow.start, flow.end].map(|n| emu(n.unwrap_or(0)));
+                    column.end - column.start - indents[0] - indents[1]
+                });
+                self.prepare_inline(&mut content, pictures, width)?;
             }
             content.decoration = context.decoration(self.model, id, &flow)?;
             Some(content)
@@ -392,12 +398,12 @@ impl Body {
     }
 
     pub(super) fn new(model: &eoc_model::Model, owner: Option<ObjectId>) -> Result<Self> {
-        Self::collect(model, owner, model.walk())
+        Self::collect(model, owner, model.walk_text())
     }
 
     /// The same for the blocks of one header or footer.
     pub(super) fn of_story(model: &eoc_model::Model, blocks: &[ObjectId]) -> Result<Self> {
-        Self::collect(model, None, model.walk_blocks(blocks))
+        Self::collect(model, None, model.walk_blocks(blocks).without_boxes())
     }
 
     fn collect(

@@ -382,11 +382,15 @@ impl<'a, 'i> Patch<'a, 'i> {
             let block = section
                 .borders
                 .as_ref()
-                .map(|new| crate::word::flow::page_border_block(previous, new, source, self.w));
+                .map(|new| crate::word::flow::page_border_block(previous, new, source, self.w))
+                .transpose()?;
             self.replace("pgBorders", source, block)?;
         }
         if old.and_then(|s| s.line_numbers) != section.line_numbers {
             if let Some(new) = section.line_numbers {
+                if !page::holds(new) {
+                    return Err(Error::Unrepresentable);
+                }
                 self.leaf(
                     "lnNumType",
                     &[

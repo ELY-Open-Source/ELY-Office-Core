@@ -1,5 +1,5 @@
 use super::*;
-use eoc_model::{DefinedName, ObjectId};
+use eoc_model::{DefinedName, ObjectId, Tab};
 use std::collections::HashSet;
 
 // Keep the same traversal budget as evaluation, including recursive names.
@@ -16,6 +16,8 @@ pub(in crate::calculation) struct Binding<'a> {
     pub visibility: Vec<(Option<CellRange>, bool)>,
     pub unknown_visibility: bool,
     pub uncertain: Option<Expansion>,
+    /// All sheets in their order, for a formula that asks for their number.
+    sheets: Vec<&'a str>,
 }
 
 impl<'a> Binding<'a> {
@@ -64,6 +66,7 @@ impl<'a> Binding<'a> {
             && !self.indirect
             && self.visibility.is_empty()
             && self.uncertain.is_none()
+            && self.sheets.is_empty()
     }
 
     fn collect(&mut self, model: &'a Model, at: Address, local: ObjectId, tree: &Formula) {
@@ -167,6 +170,12 @@ impl<'a> Binding<'a> {
                     } else {
                         self.indirect = true;
                     }
+                }
+                "SHEET" | "SHEETS" if self.sheets.is_empty() => {
+                    self.sheets.extend(model.tabs().filter_map(|tab| match tab {
+                        Tab::Sheet(id) => model.sheet(id).map(|sheet| sheet.name.as_str()),
+                        Tab::Other(tab) => Some(tab.name.as_str()),
+                    }));
                 }
                 "SUBTOTAL" | "AGGREGATE" => {
                     let aggregate = function == "AGGREGATE";

@@ -9,8 +9,9 @@ use eoc::model::{
     Snapshot, Transaction, Version, tasks,
 };
 use eoc::table::calculation::{Calculator, Command};
+use eoc::table::edit;
 use eoc::table::eval::Context;
-use eoc::table::{edit, workbook};
+use eoc::table::pivot;
 use eoc::text::{ChartWord, Fonts};
 use eoc::{
     Conformance, DocumentApp, FileError, FileFormat, ImportFormat, Input, OdfVersion, SavePlan,
@@ -194,6 +195,17 @@ impl DocumentCell {
             *fonts = Some(session.document_fonts(self.id)?);
         }
         work(fonts.get_or_insert_default())
+    }
+
+    /// The fonts a program added or a frame loaded. An edit does not wait for those of the file.
+    pub(crate) fn with_loaded_fonts<R>(
+        &self,
+        work: impl FnOnce(&Fonts) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
+        match &*self.fonts.lock().map_err(Failure::poisoned)? {
+            Some(fonts) => work(fonts),
+            None => work(&Fonts::default()),
+        }
     }
 
     pub(crate) fn track(&self, task: &Arc<Task>) -> Result<(), Failure> {
@@ -860,6 +872,61 @@ pub unsafe extern "C" fn eoc_document_redo(
     unsafe { travel(document, expected, result, eoc::model::Document::redo) }
 }
 
+/// Names of fields, each followed by a zero byte, which no name contains.
+pub(crate) fn name_buffer<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<eoc_buffer, Failure> {
+    let mut bytes = Vec::new();
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(0);
+    }
+    // The refresh is done, and only the names of the lost fields are missing.
+    registry::insert_buffer(Buffer::Bytes(bytes)).map_err(|_| Failure::unknown("pivot.names"))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_document_refresh_pivot(
+    document: eoc_document,
+    expected: *const eoc_revision,
+    report: *const eoc_target,
+    result: *mut eoc_revision,
+    names: *mut eoc_buffer,
+    more: *mut u64,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires two readable values and three writable ones.
+        let (expected, report, output, holder, rest) = unsafe {
+            (
+                value(expected)?,
+                value(report)?,
+                Place::new(result)?,
+                Place::new(names)?,
+                Place::new(more)?,
+            )
+        };
+        let cell = registry::get::<DocumentCell>(document)?;
+        let expected = cell.version(expected);
+        let (version, lost) = cell.write(expected, |session| {
+            let document = session.document(cell.id)?;
+            let base = document.checked_snapshot(expected)?;
+            let EditTarget::Cell(at) = target(base.model(), report)? else {
+                return Err(Failure::argument("pivot.report"));
+            };
+            let anchor = pivot::at(base.model(), at)?.layout.anchor;
+            let next = pivot::refresh(document, &base, anchor)?;
+            Ok((
+                next.version(),
+                pivot::lost_fields(base.model(), next.model())?,
+            ))
+        })?;
+        holder.write(name_buffer(pivot::lost_names(&lost))?);
+        rest.write(0);
+        output.write(revision(version));
+        Ok(())
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eoc_document_add_font(
     document: eoc_document,
@@ -1058,12 +1125,6 @@ pub unsafe extern "C" fn eoc_document_snapshot(
         output.write(registry::insert(cell.engine().handle(), 0, shared)?);
         Ok(())
     })
-}
-
-/// The table behind an object, for its size.
-pub(crate) fn table_size(model: &Model, id: ObjectId) -> Result<(u32, u32), ModelError> {
-    let table = workbook::table(model, id)?;
-    Ok((table.rows(), table.columns()))
 }
 
 #[cfg(test)]

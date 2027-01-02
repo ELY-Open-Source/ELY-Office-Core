@@ -195,7 +195,7 @@ fn presentation_packages_reopen_with_merged_cells_chart_labels_and_no_data_table
         let Object::Chart(spec) = model.object(chart).unwrap() else {
             unreachable!()
         };
-        let source = spec.series[0].values.table;
+        let source = spec.series[0].values.unwrap().table;
         assert!(model.slide_frame(source).unwrap().is_none());
         let Object::Table(table) = model.object(source).unwrap() else {
             unreachable!()

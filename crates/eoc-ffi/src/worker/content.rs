@@ -12,7 +12,7 @@ use super::{Host, WorkerCell, basis, credential, numbers};
 use crate::abi::*;
 use crate::buffer::Buffer;
 use crate::document::{
-    cell_value, chart_word, file_format, none, place, position, unused_fields_are_zero,
+    cell_value, chart_word, file_format, name_buffer, none, place, position, unused_fields_are_zero,
 };
 use crate::failure::{Failure, guard};
 use crate::raw::{Output, Place, bytes, check_array, fill, input, inputs, text, value};
@@ -297,6 +297,43 @@ pub unsafe extern "C" fn eoc_worker_edit(
         // SAFETY: eoc.h requires null or room for one object per edit, and null got no numbers.
         unsafe { fill(objects, &changed) };
         output.write(numbers(version));
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_refresh_pivot(
+    worker: eoc_worker,
+    document: u64,
+    expected: *const eoc_revision,
+    report: *const eoc_target,
+    result: *mut eoc_revision,
+    names: *mut eoc_buffer,
+    more: *mut u64,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires two readable values and three writable ones.
+        let (expected, report, output, holder, rest) = unsafe {
+            (
+                value(expected)?,
+                value(report)?,
+                Place::new(result)?,
+                Place::new(names)?,
+                Place::new(more)?,
+            )
+        };
+        let EditTarget::Cell(at) = self::target(report)? else {
+            return Err(Failure::argument("pivot.report"));
+        };
+        let cell = registry::get::<WorkerCell>(worker)?;
+        let update = cell.call(move |host| {
+            let command = Command::RefreshPivot(at);
+            host.run(document, (basis(expected), None), command)
+        })?;
+        let lost = &update.lost_fields;
+        holder.write(name_buffer(lost.names.iter().map(String::as_str))?);
+        rest.write(lost.more as u64);
+        output.write(numbers(update.version));
         Ok(())
     })
 }

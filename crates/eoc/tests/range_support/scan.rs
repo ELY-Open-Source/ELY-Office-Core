@@ -108,6 +108,29 @@ pub fn absent(bytes: &[u8], values: &[&str]) {
     }
 }
 
+/// PowerPoint refuses a presentation in which two masters or layouts share a number.
+#[allow(dead_code)]
+pub fn own_numbers(bytes: &[u8]) {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut text = String::new();
+        if !name.ends_with(".xml") || file.read_to_string(&mut text).is_err() {
+            continue;
+        }
+        for tag in ["sldMasterId ", "sldLayoutId "] {
+            for entry in text.split(tag).skip(1) {
+                let entry = format!(" {}", entry.split('>').next().unwrap());
+                let id = entry.split(" id=\"").nth(1).unwrap();
+                let id = id.split('"').next().unwrap();
+                assert!(seen.insert(id.to_owned()), "{name} repeats {id}");
+            }
+        }
+    }
+}
+
 /// A PNG with a text chunk, built from stored blocks so its pixels stay readable in the file.
 #[allow(dead_code)]
 pub fn png(width: u32, height: u32, pixels: &[[u8; 4]], secret: &str) -> Vec<u8> {

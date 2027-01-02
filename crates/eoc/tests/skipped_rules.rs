@@ -188,7 +188,7 @@ fn pages_and_pdf_are_written_and_name_the_rules_they_lack() -> Result<()> {
     let fills: Vec<_> = output[0].preview()[0]
         .cells
         .iter()
-        .map(|cell| cell.conditional.fill_rgb)
+        .map(|cell| cell.conditional.fill_rgb())
         .collect();
     assert_eq!(fills, [Some(GREEN), Some(GREEN), Some(RED), Some(RED)]);
     let mut fonts = fonts();
@@ -210,13 +210,13 @@ fn a_rule_over_the_cell_limit_is_tried_once_and_the_next_one_applies() -> Result
     let file = session.open_bytes(&book(Conformance::Transitional)?)?;
     let doc = session.document(file)?;
     let id = doc.snapshot()?.model().order()[0];
-    let rule = |priority, text: &str, rgb| {
+    let rule = |priority, text: &str, rgb: [u8; 3]| {
         let options = eoc::model::ConditionalRule {
             priority,
             stop_if_true: false,
             condition: eoc::model::Condition::Expression,
             style: eoc::model::ConditionalStyle {
-                fill_rgb: Some(rgb),
+                fill: Some(rgb.into()),
                 ..Default::default()
             },
         };
@@ -244,7 +244,7 @@ fn a_rule_over_the_cell_limit_is_tried_once_and_the_next_one_applies() -> Result
             row,
             column: 4,
         };
-        assert_eq!(evaluator.style(at).unwrap().fill_rgb, Some(GREEN));
+        assert_eq!(evaluator.style(at).unwrap().fill_rgb(), Some(GREEN));
     }
     let skipped: Vec<_> = evaluator.skipped().collect();
     assert_eq!(skipped.len(), 1);

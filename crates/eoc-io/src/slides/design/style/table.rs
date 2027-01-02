@@ -410,7 +410,11 @@ impl Brush<'_> {
         size: [u64; 2],
     ) -> Option<Fill> {
         let fill = recipe.fill(self.theme.as_ref(), supplied, size, Outline::Rectangle);
-        let known = !matches!(fill, None | Some(Some(Fill::Pattern { .. })));
+        // How PowerPoint lays a pattern or picture behind a whole table is not measured.
+        let known = !matches!(
+            fill,
+            None | Some(Some(Fill::Pattern { .. } | Fill::Picture(_)))
+        );
         self.unread |= !known;
         fill.flatten().filter(|_| known)
     }
@@ -420,7 +424,7 @@ impl Brush<'_> {
             Paint::None => return None,
             Paint::Own(color) => (edge.width, self.color(color)?),
             Paint::Listed(index, color) => {
-                let Some((width, recipe)) = self.styles.lines.get(index) else {
+                let Some((width, recipe, _)) = self.styles.lines.get(index) else {
                     self.unread = true;
                     return None;
                 };
@@ -640,7 +644,7 @@ fn dress(
             .is_some_and(|cast| cast.as_ref().is_none_or(|cast| !cast.is_empty()));
     let size = crate::slides::structured::extent(table).unwrap_or(decoder.page);
     let ground = match props.and_then(|n| fill_node(n, a)) {
-        Some(node) => match area(node, class)? {
+        Some(node) => match area(node, class, &decoder.media)? {
             Some(recipe) => brush.ground(&recipe, None, size),
             None => {
                 brush.unread = true;

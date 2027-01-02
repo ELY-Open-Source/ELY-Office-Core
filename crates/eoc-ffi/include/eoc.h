@@ -109,7 +109,8 @@ enum {
     EOC_FEATURE_QUOTAS = 32,
     EOC_FEATURE_FIND = 64,
     EOC_FEATURE_COMPOSITION = 128,
-    EOC_FEATURE_CLIPBOARD = 256
+    EOC_FEATURE_CLIPBOARD = 256,
+    EOC_FEATURE_OPERATIONS = 512
 };
 
 enum { EOC_BACKEND_CPU = 1 };
@@ -542,8 +543,8 @@ typedef struct eoc_document_info {
 /*
  * INSERT_PARAGRAPH puts text before the paragraph target and gives it the format of that paragraph. A
  * target of zeros puts it at the end, as Enter there does: with the format of the last paragraph, or with
- * the style that follows its style. Workers also offer InsertParagraphAfter, operation 68, which does so
- * behind any paragraph. REPLACE_TEXT replaces the bytes start to end of target. SET_CELL writes
+ * the style that follows its style. The operation insert_paragraph_after does so behind any paragraph.
+ * REPLACE_TEXT replaces the bytes start to end of target. SET_CELL writes
  * value_kind with text, or number for numbers and booleans. MOVE_OBJECT moves target to position start.
  * REMOVE_OBJECT removes target. Fields an edit does not use must be zero.
  */
@@ -559,6 +560,216 @@ typedef struct eoc_edit {
     uint64_t text_length;
     double number;
 } eoc_edit;
+
+/* What an eoc_field holds. Since 1.1. */
+enum {
+    EOC_FIELD_NOTHING = 0,
+    EOC_FIELD_BOOLEAN = 1,
+    EOC_FIELD_INTEGER = 2,
+    EOC_FIELD_NUMBER = 3,
+    EOC_FIELD_TEXT = 4,
+    EOC_FIELD_BYTES = 5,
+    EOC_FIELD_LIST = 6,
+    EOC_FIELD_RECORD = 7
+};
+
+/*
+ * One named value of an operation. BOOLEAN and INTEGER use integer, which is 0 or 1 for a boolean. NUMBER uses
+ * number. TEXT and BYTES use data with length bytes, and text is UTF-8. LIST and RECORD use data as length
+ * eoc_field: the items of a list have no name, the fields of a record have one. Members a kind does not use must be
+ * zero. At most 8 lists and records lie inside each other. Since 1.1.
+ */
+typedef struct eoc_field {
+    const char *name;
+    uint64_t name_length;
+    uint32_t kind;
+    uint32_t reserved;
+    int64_t integer;
+    double number;
+    const void *data;
+    uint64_t length;
+} eoc_field;
+
+/*
+ * One change by its name with its fields, as in the manifests of the command eoc edit. An unknown, missing, repeated
+ * or mistyped field is refused, and the key of the error names it: operation.field.NAME. A field marked ? may be left
+ * out or be NOTHING.
+ *
+ * OBJECT, SLIDE, STYLE and COMMENT are the numbers that eoc_snapshot_object, eoc_worker_object, eoc_document_items and
+ * eoc_worker_items give. Rows, columns and positions of objects count from 0, positions of sheets and slides from 1.
+ * EMU are integers, 914400 to an inch. A choice is its name as text, or a record with its name as kind where it has
+ * fields of its own.
+ *
+ * TEXT:       record of object: OBJECT, bytes: list of start and end; for a cell of sheet: OBJECT, cell, bytes
+ * cell:       text such as "B2", or a list of row and column
+ * range:      text such as "B2:C9", or a list of first row, first column, rows and columns
+ * CELL:       record of sheet: OBJECT, cell; RANGE: record of sheet: OBJECT, range. A table of a text document is
+ *             named by object instead of sheet
+ * VALUE:      NOTHING, BOOLEAN, INTEGER, NUMBER, TEXT, or a record of formula or error, both text
+ * COLOR:      text RRGGBB
+ * FORMAT:     record of bold?, italic?, hidden?, caps?, small_caps?, rtl?, snap_to_grid?: booleans; font?, language?,
+ *             alt_language?: text; size_pt?: number; color?, highlight?, underline_color?: COLOR; spacing?, position?,
+ *             kern?, width_percent?, baseline?: integers; script?: baseline, subscript, superscript; strike?: none,
+ *             single, double; emphasis?: none, dot, comma, circle, under_dot; ligatures?: record of standard,
+ *             contextual, historical, discretional: booleans; underline?: none, single, double,
+ *             words, heavy, dotted, dotted_heavy, dash, dash_heavy,
+ *             dash_long, dash_long_heavy, dot_dash, dot_dash_heavy, dot_dot_dash, dot_dot_dash_heavy, wavy, wavy_heavy,
+ *             wavy_double, accounting, double_accounting
+ * FRAME:      record of left_emu, top_emu, width_emu, height_emu; SIZE: record of width_emu, height_emu
+ * CROP:       record of left, top, right, bottom in 100000ths of the picture
+ * POINT:      list of two EMU, across and down
+ *
+ * Text and objects
+ *   replace_text            target: TEXT, to: text
+ *   format_text             target: TEXT of an object, format: FORMAT
+ *   insert_paragraph        before?: OBJECT, text; without before at the end
+ *   insert_paragraph_after  after: OBJECT, text
+ *   remove_object           object: OBJECT
+ *   duplicate               object: OBJECT
+ *   move_object             object: OBJECT, to: position
+ *   protect_part            object: OBJECT, protect: boolean, key?: KEY. A table of an OpenDocument text, or the innermost section
+ *                           that holds this block. Only parts that the file has, and only sections take a key
+ *   set_paragraph_format    object: OBJECT, format: record of heading_level?: from 1, alignment?: start, center, end,
+ *                           justify, distribute
+ *   set_style               object: OBJECT, style?: STYLE
+ *   insert_style            parent?: STYLE, format: FORMAT
+ *   update_style            style: STYLE, parent?: STYLE, format: FORMAT
+ *   remove_style            style: STYLE
+ *   insert_table            before?: OBJECT, rows, columns
+ *   insert_drawing          slide?: SLIDE, frame: FRAME, figure: record of kind: rectangle; ellipse; text_box with text;
+ *                           path with even_odd: boolean and segments: list of close, or records of kind move or line with
+ *                           to: POINT, quadratic with control, to, cubic with first, second, to; picture with data: bytes
+ *                           of its file, crop?: CROP, alt_text: text
+ * Comments. created_unix_ms is an integer, and author and text are texts
+ *   insert_comment          target: TEXT, or CELL for a note, or record of slide: SLIDE, x_emu, y_emu; author,
+ *                           created_unix_ms, text
+ *   insert_thread           target: CELL, author, created_unix_ms, text
+ *   reply_to_comment        comment: COMMENT, author, created_unix_ms, text, parent?: number of an earlier reply from 0
+ *   resolve_comment         comment: COMMENT, resolved: boolean
+ *   edit_comment            comment: COMMENT of a slide or of a thread, text
+ *   edit_note               comment: COMMENT of a note, text
+ *   show_note               comment: COMMENT of a note, visible: boolean
+ *   remove_comment          comment: COMMENT
+ * Sheets. CELL and RANGE in their own fields, such as sheet, cell, value
+ *   set_cell                CELL, value: VALUE
+ *   set_range               RANGE, values: list of rows, each a list of VALUE
+ *   set_number_format       RANGE, code: text
+ *   merge_cells             RANGE
+ *   split_cells             CELL
+ *   fill_cells              source: RANGE, destination: RANGE
+ *   copy_range, move_range  source: RANGE, to: CELL
+ *   insert_cut              source: RANGE, before: CELL, axis: rows, columns
+ *   sort_rows               RANGE, keys: list of records of column, descending: boolean
+ *   set_array_formula       RANGE, formula: text
+ *   clear_array_formula     RANGE
+ *   resize_sheet            sheet: OBJECT, axis: rows, columns, at, count, change: insert, delete
+ *   add_sheet               name: text
+ *   rename_sheet            sheet: OBJECT, name: text
+ *   copy_sheet              sheet: OBJECT, name: text
+ *   move_sheet              sheet: OBJECT, to: position
+ *   set_sheet_visibility    sheet: OBJECT, visibility: visible, hidden, very_hidden
+ *   protect_sheet           sheet: OBJECT, protect: boolean, key?: KEY
+ *   protect_structure       protect: boolean, key?: KEY. The list of sheets, so that none is added, moved or renamed
+ *                           KEY is text or bytes of UTF-8. A protection with a key is lifted with that key alone
+ *                           (EOC_PASSWORD_REQUIRED, EOC_INVALID_PASSWORD), and a new one takes the key that is given.
+ *                           Nothing of a key is kept but what the file format stores. It does not encrypt the file
+ *   define_name             sheet?: OBJECT, name: text, source: text of a formula
+ *   remove_defined_name     sheet?: OBJECT, name: text
+ * Slides. objects is a list of OBJECT on slide: SLIDE
+ *   insert_slide            at: position
+ *   duplicate_slide         slide: SLIDE
+ *   move_slide              slide: SLIDE, to: position
+ *   remove_slide            slide: SLIDE
+ *   hide_slide              slide: SLIDE, hidden: boolean
+ *   set_notes               slide: SLIDE, text
+ *   set_slide_size          size: SIZE
+ *   resize_slides           size: SIZE, how: fit, fill
+ *   set_slide_setup         first_number: integer, notes_size?: SIZE
+ *   set_sections            sections: list of records of name: text, first: SLIDE
+ *   set_custom_shows        shows: list of records of name: text, slides: list of SLIDE
+ *   set_show_setup          kind: presenter, window with scrollbar: boolean, kiosk with restart_ms; pages: all, range
+ *                           with first, last?, custom with name; repeat, timings, animations, narration: booleans;
+ *                           pause_ms: integer
+ *   set_show_action         object: OBJECT, action?: next, previous, first, last, last_viewed, end, custom with name,
+ *                           returns: boolean
+ *   set_slide_link          object: OBJECT, slide?: SLIDE
+ *   set_transition          slide: SLIDE, transition: TRANSITION
+ *   set_all_transitions     transition: TRANSITION
+ *   set_slide_frame         object: OBJECT that is a table or chart, frame: FRAME
+ *   move_objects            slide, objects, by_emu: POINT
+ *   align_objects           slide, objects, align: left, center, right, top, middle, bottom, to: selection, slide, first
+ *   distribute_objects      slide, objects, axis: horizontal, vertical
+ *   match_object_size       slide, objects, size: width, height, both
+ *   rotate_objects          slide, objects, angle in 60000ths of a degree, center_emu?: POINT
+ *   crop_objects            slide, objects, crop: CROP
+ *   order_objects           slide, objects, order: back, backward, forward, front
+ *   group_objects           slide, objects
+ *   split_groups            slide, objects
+ *   connect_objects         start: OBJECT, end: OBJECT
+ *
+ * TRANSITION: record of effect, duration_ms?, speed?: slow, medium, fast, advance_click?: boolean, advance_after_ms?.
+ *             effect: none, fade_smoothly, fade_through_black, cut_through_black, push_left, push_up, cover_left,
+ *             uncover_left, wipe_right, split_vertical_out, dissolve, morph with mode: object, word, character, move with
+ *             page: push, cover, uncover and direction, reveal with pattern: dissolve, wedge, wipe with edge: direction,
+ *             strips with corner: direction, barn with vertical, out, blinds or random_bars with vertical, box, circle,
+ *             diamond or plus with out, checkerboard with down, wheel with spokes. direction: left, right, up, down,
+ *             up_left, up_right, down_left, down_right
+ *
+ * What the format of the open document cannot hold is refused with EOC_UNSUPPORTED and the key model.format_loss.NAME,
+ * and nothing changes. Documents opened from DOC, XLS, PPT, RTF and text take everything, because they are saved in
+ * another format. NAME and where it is refused:
+ *   style                                                insert_style, in every format: such a style has no name
+ *   drawing                                              DOCX, ODT: every figure except picture
+ *   path                                                 PPTX, ODP: every path except one straight line of move and line
+ *   position, width_percent, snap_to_grid, emphasis,     PPTX, ODT, ODP: text formats
+ *   ligatures
+ *   hidden, script                                       PPTX: text formats; baseline raises and lowers text there
+ *   baseline                                             DOCX, ODT, ODP: text formats; script raises and lowers it there
+ *   right_to_left                                        PPTX, ODT, ODP: text formats
+ *   underline_color                                      PPTX: text formats
+ *   spacing, kern                                        ODT, ODP: text formats
+ *   alt_language                                         DOCX, ODT: text formats
+ *   underline                                            DOCX, PPTX, ODT, ODP: accounting, double_accounting
+ *   font_size                                            DOCX: sizes that are not half points
+ *   font_name, language                                  names that the format cannot write
+ *   heading_level                                        DOCX: above 9
+ *   alignment                                            ODT: distribute
+ *   comment                                              ODP before EOC_VARIANT_DEFAULT: comments on slides
+ *   error_value                                          ODS before EOC_VARIANT_DEFAULT: errors entered into a cell
+ *   reply, resolved                                      ODT, ODP: comments, except in EOC_VARIANT_ODF_1_4_EXTENDED
+ *   very_hidden, number_format                           ODS: visibility, codes with conditions or several sections
+ *   transition, advance_click, sections                  ODP: cut_through_black, morph, strips, random_bars, plus and
+ *                                                        diagonal moves; slides that differ in advance_click after the
+ *                                                        whole step; sections
+ *   show_kind, show_pages, show_flags                    ODP: kiosk and scrollbar, an end before the last slide, a show
+ *                                                        without animations or narration
+ *   show_pause, notes_size, first_number                 PPTX: pause_ms, leaving out notes_size, numbers over 9999
+ *
+ * Manifests also take bookmark and path in a target and from in replace_text. They need the text of the document before
+ * the call, which a worker holds, so they are refused here. Since 1.1.
+ */
+typedef struct eoc_operation {
+    uint32_t size;
+    uint32_t version;
+    const char *name;
+    uint64_t name_length;
+    const eoc_field *fields;
+    uint64_t count;
+} eoc_operation;
+
+/*
+ * Lists of numbers for operations. SLIDES are all slides in their order, COMMENTS all comments in the order of their
+ * numbers. The others belong to the step that led to this revision, in the order of their numbers, which grow:
+ * NEW_OBJECTS were inserted, and CHANGED slides, styles and comments were inserted, changed or removed. Since 1.1.
+ */
+enum {
+    EOC_ITEMS_SLIDES = 1,
+    EOC_ITEMS_COMMENTS = 2,
+    EOC_ITEMS_NEW_OBJECTS = 3,
+    EOC_ITEMS_CHANGED_SLIDES = 4,
+    EOC_ITEMS_CHANGED_STYLES = 5,
+    EOC_ITEMS_CHANGED_COMMENTS = 6
+};
 
 typedef struct eoc_snapshot_info {
     uint32_t size;
@@ -985,6 +1196,25 @@ EOC_API eoc_status EOC_CALL eoc_document_info_get(eoc_document document, eoc_doc
  * error names the first edit that failed.
  */
 EOC_API eoc_status EOC_CALL eoc_document_edit(eoc_document document, const eoc_revision *expected, const eoc_edit *edits, uint64_t count, uint64_t *objects, eoc_revision *result);
+/*
+ * Apply count operations as one undoable step, or none of them. See eoc_operation. The size of the first one is the
+ * distance between them. Everything they point to may be freed when it returns. The error names the first operation
+ * that failed as edit_index. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_document_apply(eoc_document document, const eoc_revision *expected, const eoc_operation *operations, uint64_t count, eoc_revision *result);
+/*
+ * List numbers of one EOC_ITEMS_*. count receives how many there are, and ids the first capacity of them. ids may be
+ * null when capacity is 0. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_document_items(eoc_document document, const eoc_revision *expected, uint32_t kind, uint64_t *ids, uint64_t capacity, uint64_t *count);
+/*
+ * Read the source of a pivot table again, as one undoable step. report is any of its cells. All reports on the same
+ * records are refreshed together. Fields whose columns are gone or have another heading leave the reports, with their
+ * slicers and timelines, and nobody is asked. names receives a buffer with the names of those fields in UTF-8, each
+ * followed by a zero byte, so that the caller can tell its user. more counts names that did not fit, which only
+ * happens in a worker. EOC_CONFLICT when a report would be left without rows or values. Since 1.1.
+ */
+EOC_API eoc_status EOC_CALL eoc_document_refresh_pivot(eoc_document document, const eoc_revision *expected, const eoc_target *report, eoc_revision *result, eoc_buffer *names, uint64_t *more);
 /* Undo one step. */
 EOC_API eoc_status EOC_CALL eoc_document_undo(eoc_document document, const eoc_revision *expected, eoc_revision *result);
 /* Redo one step. */
@@ -1185,6 +1415,12 @@ EOC_API eoc_status EOC_CALL eoc_worker_open_bytes(eoc_worker worker, const uint8
  */
 /* Apply count edits as one undoable step, or none of them. See eoc_document_edit. Since 1.1. */
 EOC_API eoc_status EOC_CALL eoc_worker_edit(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_edit *edits, uint64_t count, uint64_t *objects, eoc_revision *result);
+/* Apply count operations as one undoable step, or none of them. See eoc_document_apply. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_apply(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_operation *operations, uint64_t count, eoc_revision *result);
+/* List numbers of one EOC_ITEMS_*. See eoc_document_items. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_items(eoc_worker worker, uint64_t document, const eoc_revision *expected, uint32_t kind, uint64_t *ids, uint64_t capacity, uint64_t *count);
+/* Read the source of a pivot table again. See eoc_document_refresh_pivot. Since 1.1. */
+EOC_API eoc_status EOC_CALL eoc_worker_refresh_pivot(eoc_worker worker, uint64_t document, const eoc_revision *expected, const eoc_target *report, eoc_revision *result, eoc_buffer *names, uint64_t *more);
 /* Describe the object at a position in document order. Since 1.1. */
 EOC_API eoc_status EOC_CALL eoc_worker_object(eoc_worker worker, uint64_t document, const eoc_revision *expected, uint64_t index, eoc_object_info *info);
 /* Copy the text of a paragraph, text box or cell into a buffer. A formula reads as its source. Since 1.1. */

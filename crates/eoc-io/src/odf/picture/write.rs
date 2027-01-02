@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use eoc_model::{Drawing, Picture, PictureData, PictureLayout, Shape};
+use eoc_model::{Crop, Drawing, Picture, PictureData, PictureLayout, Shape};
 use eoc_render::{ImageFormat, check_picture};
 use roxmltree::Node;
 
@@ -145,7 +145,9 @@ impl<'a, 'i> Writer<'a, 'i> {
         old: Option<Node<'_, '_>>,
     ) -> Result<String> {
         if self.tables.is_none() {
-            self.tables = Some(crate::odf::word::table::Writer::new(self.root)?);
+            let mut writer = crate::odf::word::table::Writer::new(self.root)?;
+            writer.slides = true;
+            self.tables = Some(writer);
         }
         self.tables
             .as_mut()
@@ -332,7 +334,6 @@ impl<'a, 'i> Writer<'a, 'i> {
         word: Option<(&PictureLayout, &PictureLayout)>,
         edits: &mut Edits,
     ) -> Result<()> {
-        let resized = (drawing.width_emu, drawing.height_emu) != (new.width_emu, new.height_emu);
         let old = picture(drawing)?;
         let next = picture(new)?;
         let node = image(frame)?;
@@ -343,7 +344,10 @@ impl<'a, 'i> Writer<'a, 'i> {
             .filter(|(a, b)| a != b)
             .map(|(_, layout)| placement::graphic(layout, self.root))
             .transpose()?;
-        let name = if old.crop != next.crop || resized || layout.is_some() {
+        // The distances of a crop count in the size of the picture.
+        let moved =
+            next.crop != Crop::default() && clip::natural(&old.data) != clip::natural(&next.data);
+        let name = if old.crop != next.crop || moved || layout.is_some() {
             Some(
                 self.styles
                     .define(&self.reader.graphics, Some(frame), new, next.crop, layout)?,

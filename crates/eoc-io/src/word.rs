@@ -1,3 +1,4 @@
+pub(crate) mod boxes;
 pub(crate) mod diagnostics;
 mod divide;
 mod equations;
@@ -17,8 +18,8 @@ pub(crate) use references::Lists;
 mod review;
 mod runs;
 mod sections;
-pub(crate) use properties::write_defaults;
-pub(crate) use sections::{RunningText, running_texts};
+pub(crate) use properties::{write_defaults, writes};
+pub(crate) use sections::{RunningLine, RunningText, running_texts, write_running_lines};
 mod table;
 mod undrawn;
 mod unread;
@@ -276,6 +277,7 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
         } = self;
         let w = *w;
         book.load_images(book.main, top)?;
+        let mut framed = Vec::new();
         let mut pending: Vec<(Node<'_, '_>, Option<StoryId>)> = vec![(top, story)];
         while let Some((p, story)) = pending.pop() {
             if p.has_tag_name((w, "tbl")) {
@@ -325,6 +327,11 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
                 continue;
             }
             let objects = inline(p, book.class, fields, remaining)?;
+            // A box in the text of another one stays in the source.
+            let boxes = match story {
+                Some(StoryId::Box(_)) => Vec::new(),
+                _ => boxes::collect(p, book.class, fields)?,
+            };
             let mut owner = None;
             if !standalone(p, &objects) {
                 let Paragraph { text, segments } = collect(p, w)?;
@@ -373,9 +380,10 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
                         }
                         index.picture(book, model, frame.node, id)?;
                     }
-                    Inline::Equation(node, value, sizes, look) => {
+                    Inline::Equation(node, value, (sizes, side), look) => {
                         let id = append(model, story, Object::Equation(value.clone()))?;
                         model.set_equation_sizes(id, sizes.clone())?;
+                        model.set_equation_alignment(id, *side)?;
                         if let Some((paragraph, segments)) = &owner {
                             let byte = picture::byte_at(segments, *node);
                             model.set_picture_anchor(id, *paragraph, byte)?;
@@ -388,6 +396,23 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
                 }
             }
             if let Some((id, segments)) = owner {
+                for item in boxes_of(&boxes, &segments) {
+                    let (text_box, byte) = item;
+                    *remaining = remaining
+                        .checked_sub(size_of::<Object>() + size_of::<eoc_model::PictureLayout>())
+                        .ok_or(Error::Limit)?;
+                    let object = Object::Drawing(text_box.drawing.clone());
+                    let frame = append(model, story, object)?;
+                    model.set_picture_layout(frame, text_box.layout.clone())?;
+                    if let Some(layer) = text_box.layer {
+                        model.set_picture_layer(frame, layer)?;
+                    }
+                    if let Some(style) = &text_box.style {
+                        model.record_drawing_style(frame, style.clone())?;
+                    }
+                    model.set_picture_anchor(frame, id, byte)?;
+                    framed.extend(text_box.content.map(|content| (frame, content)));
+                }
                 // Content locks reject later reference changes, including those of the source itself.
                 refs.read(book, p, &segments, id, model, remaining)?;
                 controls::read(p, &segments, w, id, model)?;
@@ -401,7 +426,7 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
                         )
                         .ok_or(Error::Limit)?;
                 }
-                index.paragraph(book, model, p, id, &objects)?;
+                index.paragraph(book, model, p, id, &objects, &boxes)?;
                 undrawn::paragraph(model, main, p, w, (id, model.cell_of(id).is_some()))?;
                 unread.paragraph(model, p, w, id, &objects)?;
                 shared.undrawn.read(model, main, p, w, Some(id))?;
@@ -410,8 +435,41 @@ impl<'b, 'a, 'i> Part<'b, 'a, 'i> {
             seen.index += 1;
             seen.body += usize::from(story.is_none());
         }
+        for (frame, content) in framed {
+            self.frame(shared, content, frame, unread, model, remaining)?;
+        }
         Ok(())
     }
+
+    /// Reads the text of a box. Its paragraphs are numbered by themselves.
+    fn frame(
+        &mut self,
+        shared: &Shared<'_, '_, '_>,
+        content: Node<'i, '_>,
+        frame: ObjectId,
+        unread: &mut unread::Recorder<'_, '_>,
+        model: &mut Model,
+        remaining: &mut usize,
+    ) -> Result<()> {
+        let outer = std::mem::take(&mut self.seen);
+        for top in blocks(content, self.w) {
+            if top.has_tag_name((self.w, "p")) || top.has_tag_name((self.w, "tbl")) {
+                let story = Some(StoryId::Box(frame));
+                self.block(shared, top, story, unread, model, remaining)?;
+            }
+        }
+        let inner = std::mem::replace(&mut self.seen, outer);
+        flow::read(self.book, content, self.w, &inner.paragraphs, model, None)
+    }
+}
+
+/// Each box with its place in the text.
+fn boxes_of<'s, 'a, 'i>(
+    boxes: &'s [boxes::TextBox<'a, 'i>],
+    segments: &[Segment<'_, '_>],
+) -> Vec<(&'s boxes::TextBox<'a, 'i>, usize)> {
+    let place = |item: &'s boxes::TextBox<'a, 'i>| (item, picture::byte_at(segments, item.node));
+    boxes.iter().map(place).collect()
 }
 
 /// Reads a header or footer part into the story of its section. Nothing of it is counted in the body.
@@ -486,7 +544,10 @@ enum Inline<'a, 'i> {
     Equation(
         Node<'a, 'i>,
         Equation,
-        Vec<Option<std::num::NonZeroU32>>,
+        (
+            Vec<Option<std::num::NonZeroU32>>,
+            Option<eoc_model::EquationAlignment>,
+        ),
         Option<Node<'a, 'i>>,
     ),
 }
@@ -578,7 +639,7 @@ pub(crate) fn write(
     out: &mut Parts,
 ) -> Result<Late> {
     // Their plain text can be changed, but single blocks of headers and footers are not written yet.
-    if !after.keeps_running_blocks(before) {
+    if !after.keeps_running_blocks(before) || !after.keeps_boxes(before) {
         return Err(Error::Unrepresentable);
     }
     let original = book.xml(book.main)?;
@@ -1197,15 +1258,23 @@ fn repeatable(p: Node<'_, '_>, w: &str) -> bool {
     })
 }
 
-/// Whether nothing outside the paragraph depends on it. Links that point at it stay, and sections and notes follow it later.
+/// Whether nothing outside the paragraph depends on it. Links that point at it stay, and sections, notes and comments follow it
+/// later. Its open changes go with it.
 fn removable(p: Node<'_, '_>, w: &str) -> bool {
-    !p.descendants().any(|n| {
-        n.tag_name().namespace() == Some(w)
-            && matches!(
-                n.tag_name().name(),
-                "commentReference" | "ins" | "del" | "moveFrom" | "moveTo"
-            )
-    })
+    let mut open = BTreeSet::new();
+    let whole = p.descendants().all(|n| {
+        if n.tag_name().namespace() != Some(w) {
+            return true;
+        }
+        let id = n.attribute((w, "id"));
+        match n.tag_name().name() {
+            "moveFrom" => false,
+            "commentRangeStart" | "moveToRangeStart" => open.insert(id),
+            "commentRangeEnd" | "moveToRangeEnd" => open.remove(&id),
+            _ => true,
+        }
+    });
+    whole && open.is_empty()
 }
 
 /// Word numbers paragraphs for itself. A copy gets new numbers when Word saves it.
@@ -1322,7 +1391,7 @@ fn touched(
     layout: &picture::Layout<'_, '_>,
 ) -> Result<BTreeSet<ObjectId>> {
     let mut result = layout.changed().clone();
-    for id in after.walk() {
+    for id in after.walk_text() {
         if before.object(id).is_ok()
             && !layout.changed().contains(&id)
             && !order::differs(before, after, id)?
@@ -1379,7 +1448,11 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
                 && (node.has_tag_name((w, "tbl"))
                     || old.get(index).is_some_and(|&id| layout.repeatable(id))
                     || repeatable(node, w)),
-            removable: structural && node.has_tag_name((w, "p")) && removable(node, w),
+            removable: structural
+                && match node.has_tag_name((w, "p")) {
+                    true => removable(node, w),
+                    false => review::closed(&[node], w),
+                },
             entry: match lists.role(node).filter(|_| structural) {
                 Some(role @ (references::Role::Middle | references::Role::Last)) => {
                     Some(order::Entry {
@@ -1433,7 +1506,7 @@ impl<'a, 'i> Encoder<'_, 'a, 'i, '_> {
         }
         let value = model_text(after, id)?;
         if let Some((source, node)) = origin
-            && let Some(reformatted) = review::defer(before, source, after, id, node, w)?
+            && let Some(reformatted) = review::defer(before, source, after, id)?
         {
             if reformatted {
                 let change = properties::paragraph_difference(before, after, id)?;

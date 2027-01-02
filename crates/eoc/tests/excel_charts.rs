@@ -247,7 +247,10 @@ fn own(state: &Snapshot, source: &Chart, layout: &ChartLayout) -> Facts {
         facts.insert(format!("series {at} kind"), kind);
         let axes = if series.secondary { "2" } else { "1" };
         facts.insert(format!("series {at} axes"), axes.into());
-        facts.insert(format!("series {at} values"), place(state, series.values));
+        facts.insert(
+            format!("series {at} values"),
+            place(state, series.values.unwrap()),
+        );
         let categories = series.categories.map(|range| place(state, range));
         let categories = categories.unwrap_or_default();
         facts.insert(format!("series {at} categories"), categories);
@@ -412,7 +415,7 @@ fn pivot_charts_show_the_points_of_excel_without_totals() {
             ]
         );
         assert_eq!(
-            (chart.series[0].values.row_count, row.name.as_str()),
+            (chart.series[0].values.unwrap().row_count, row.name.as_str()),
             (16, "Total")
         );
         let texts = |wanted: &dyn Fn(LabelKind) -> bool| -> Vec<&str> {
@@ -653,7 +656,7 @@ fn pivot_charts(state: &Snapshot) -> BTreeMap<String, Vec<Shown>> {
                 let pivot = series.pivot.as_deref().unwrap();
                 Shown {
                     name: series.name.clone(),
-                    cells: [Some(series.values), series.categories, pivot.name_cells]
+                    cells: [series.values, series.categories, pivot.name_cells]
                         .map(|range| range.map(area)),
                     points: PivotSeries {
                         name_cells: None,
@@ -828,6 +831,77 @@ fn charts_follow_groups_closed_items_and_reports_on_one_cache() {
     let undone = document.undo(state.version()).unwrap();
     assert_ne!(pivot_charts(&undone)["to-close"], shown["to-close"]);
     assert_ne!(open, state.version());
+}
+
+/// Items without records and values without columns take their series out of the charts. The others keep
+/// their color and their labels.
+#[test]
+fn a_pivot_chart_that_loses_several_series_keeps_the_look_of_the_others() {
+    let mut session = Session::default();
+    let before = open(&mut session, "pivot-series-before.xlsx");
+    let after = open(&mut session, "pivot-series-after.xlsx");
+    let looks = |state: &Snapshot| {
+        let mut found = BTreeMap::new();
+        for &id in state.model().order() {
+            for drawing in workbook::table(state.model(), id).unwrap().drawings() {
+                let SheetGraphic::Chart(chart) = &drawing.graphic else {
+                    panic!("a chart")
+                };
+                let all = chart.series.iter();
+                let all =
+                    all.map(|one| (one.look.shape.clone(), one.look.marker.clone(), one.labels));
+                let name = state.model().sheet(id).unwrap().name.clone();
+                found.insert(name, all.collect::<Vec<_>>());
+            }
+        }
+        found
+    };
+    let wanted = session.document(after).unwrap().snapshot().unwrap();
+    let mut expected = pivot_charts(&wanted);
+    assert_eq!(expected.len(), 6);
+    // Excel calls an only series "Total" in its own language. The stored chart had several and does not
+    // tell that word, so the name of the value stays.
+    for (sheet, series) in &mut expected {
+        if sheet.starts_with("Values") {
+            assert_eq!(series[0].name, "Total");
+            series[0].name = "Sum Cost".into();
+        }
+    }
+    let document = session.document(before).unwrap();
+    let start = document.snapshot().unwrap();
+    let [items, values] =
+        ["Items", "Values"].map(|name| start.model().sheet_by_name(name).unwrap());
+    let mut state = document
+        .edit(start.version(), |tx| {
+            for row in [2, 3, 6] {
+                let at = CellAddress {
+                    table: items,
+                    row,
+                    column: 1,
+                };
+                edit::set_value(tx, at, CellValue::Text("Pen".into()))?;
+            }
+            edit::resize(tx, values, edit::Axis::Columns, 2, 2, edit::Resize::Delete)
+        })
+        .unwrap();
+    for name in expected.keys() {
+        let id = state.model().sheet_by_name(name).unwrap();
+        let anchor = workbook::table(state.model(), id).unwrap().pivots()[0]
+            .layout
+            .anchor;
+        state = pivot::refresh(document, &state, anchor).unwrap();
+    }
+    let saved = session.encode(&state, SaveTarget::NewFile).unwrap();
+    let mut other = Session::default();
+    let again = other.open_bytes(&saved).unwrap();
+    let again = other.document(again).unwrap().snapshot().unwrap();
+    for state in [&state, &again] {
+        let (shown, drawn) = (pivot_charts(state), looks(state));
+        for (sheet, expected) in &expected {
+            assert_eq!(&shown[sheet], expected, "{sheet}");
+            assert_eq!(drawn[sheet], looks(&wanted)[sheet], "{sheet}");
+        }
+    }
 }
 
 #[test]

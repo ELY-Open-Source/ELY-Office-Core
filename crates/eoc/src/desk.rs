@@ -3,6 +3,7 @@
 mod areas;
 mod clipboard;
 mod compose;
+pub mod form;
 mod operation;
 mod query;
 mod row;
@@ -26,10 +27,11 @@ use crate::render::{DevicePoint, DeviceRect, Layout, Rect, RenderError, Viewport
 use crate::table::calculation::{self, Calculator};
 use crate::table::eval::Context;
 use crate::table::format::{Culture, Locale};
+use crate::table::pivot;
 use crate::text::{ChartWord, Fonts, LayoutError};
 use crate::{
     Action, ActionState, CompositionId, DeleteDirection, DisabledReason, DropAction, EditTarget,
-    FileError, FindError, FindScope, Input, Movement, Position, Search, SearchError, SearchOptions,
+    FileError, FindError, FindScope, Movement, Position, Search, SearchError, SearchOptions,
     SelectMode, Session, TextRange, View,
 };
 
@@ -46,6 +48,8 @@ pub use query::{Answer, Info, ObjectInfo, ObjectKind, PageCount, Query, Question
 pub const MAX_VIEWS: usize = 8;
 /// Changed items or selected places an update names itself. A query returns longer lists.
 pub const UPDATE_ITEMS: usize = 512;
+/// Bytes of field names and their lengths that an update holds, so that it stays one message.
+const NAME_BYTES: usize = 2 * 1024;
 /// Cells one formula may read and one array may hold.
 const CALCULATION_CELLS: usize = 16 * 1024 * 1024;
 /// Composition text an update repeats. A query returns longer text.
@@ -282,6 +286,9 @@ pub enum Command {
         now: f64,
         seed: u64,
     },
+    /// Reads the source of the pivot table that shows this cell again, for every report on the same
+    /// records. As in Excel, fields whose columns are gone leave the reports; the update names them.
+    RefreshPivot(CellAddress),
     /// Accepts or rejects these revisions as one step, or all of them without a list.
     Review {
         revisions: Option<Vec<RevisionId>>,
@@ -323,6 +330,7 @@ impl Command {
                 | Self::PasteClip(_)
                 | Self::Batch(_)
                 | Self::Transaction(_)
+                | Self::RefreshPivot(_)
                 | Self::Review { .. }
                 | Self::Track { .. }
                 | Self::Undo
@@ -436,6 +444,33 @@ pub struct Update {
     /// read other cells on their new sheet, or ended under the validation of their new place.
     pub changed_rules: usize,
     pub calculated: Option<CalculationReport>,
+    /// Fields that a refresh took out of pivot tables, for the host to tell its user.
+    pub lost_fields: LostFields,
+}
+
+/// The names of fields that left, in the order of the source.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LostFields {
+    pub names: Vec<String>,
+    /// How many more there are than an update has room for.
+    pub more: usize,
+}
+
+impl LostFields {
+    fn of(lost: &[pivot::LostField]) -> Self {
+        let all = pivot::lost_names(lost);
+        let mut left = NAME_BYTES;
+        let fits = |name: &&&str| {
+            let rest = left.checked_sub(name.len() + size_of::<u64>());
+            left = rest.unwrap_or(left);
+            rest.is_some()
+        };
+        let names: Vec<_> = all.iter().take(UPDATE_ITEMS).take_while(fits).collect();
+        Self {
+            more: all.len() - names.len(),
+            names: names.into_iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -475,6 +510,7 @@ pub enum Cause {
     MissingClip,
     /// The calculation could not run or found no stable result.
     Calculation,
+    Pivot(pivot::Error),
 }
 
 /// The part of the document an operation was meant for.
@@ -525,6 +561,26 @@ impl From<ModelError> for Refused {
     }
 }
 
+impl From<pivot::Error> for Refused {
+    fn from(error: pivot::Error) -> Self {
+        use pivot::Error as E;
+        let at = match error {
+            E::Model(error) => return error.into(),
+            E::Missing(at)
+            | E::Kept { anchor: at, .. }
+            | E::MissingSource(at)
+            | E::Conflict(at)
+            | E::InvalidHeader(at)
+            | E::HeaderChanged(at) => Some(at),
+            E::Table(_) | E::Grouping(_) | E::Formula(_) | E::CacheUnavailable => None,
+        };
+        Self {
+            site: at.map(Site::Cell),
+            ..Cause::Pivot(error).into()
+        }
+    }
+}
+
 impl From<RenderError> for Refused {
     fn from(error: RenderError) -> Self {
         Cause::Render(error).into()
@@ -565,6 +621,7 @@ fn listed(changes: &ChangeSet) -> usize {
         styles,
         theme: _,
         workbook: _,
+        protection: _,
         slides,
         comments,
         external,
@@ -581,6 +638,22 @@ fn listed(changes: &ChangeSet) -> usize {
         + cells.len()
 }
 
+/// Runs operations as one edit of a document that no desk shows.
+pub fn apply(
+    (session, fonts): (&Session<'_>, &Fonts),
+    expected: Version,
+    operations: &[Operation],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Snapshot> {
+    transact(
+        (session, fonts),
+        expected,
+        operations,
+        &Cell::new(0),
+        cancelled,
+    )
+}
+
 /// Runs operations as one edit and names the one that stopped it.
 fn transact(
     (session, fonts): (&Session<'_>, &Fonts),
@@ -592,7 +665,7 @@ fn transact(
     if operations.is_empty() {
         return Err(ModelError::InvalidLocation.into());
     }
-    let app = session.input(expected.document).ok().map(Input::app);
+    let input = session.input(expected.document).ok();
     let failed = Cell::new(None);
     let result = session.document(expected.document)?.edit(expected, |tx| {
         for (step, operation) in operations.iter().enumerate() {
@@ -600,10 +673,12 @@ fn transact(
                 Err(ModelError::Cancelled.into())
             } else {
                 let count = operation.changed_rules(tx.model());
-                operation.apply(tx, (app, fonts), cancelled).and_then(|()| {
-                    changed_rules.set(changed_rules.get() + count?);
-                    Ok(())
-                })
+                operation
+                    .apply(tx, (input, fonts), cancelled)
+                    .and_then(|()| {
+                        changed_rules.set(changed_rules.get() + count?);
+                        Ok(())
+                    })
             };
             if let Err(cause) = applied {
                 failed.set(Some(Refused {
@@ -731,6 +806,7 @@ impl Desk {
         }
         let (mut copied, mut calculated, mut left_out) = (None, None, 0);
         let (mut lost_changes, changed_rules) = (0, Cell::new(0));
+        let mut lost_fields = LostFields::default();
         let (snapshot, replaced) = match request.command {
             Command::Copy | Command::Cut => {
                 let number = request.view.ok_or(Cause::MissingView)?;
@@ -837,6 +913,14 @@ impl Desk {
                 let next = report.snapshot;
                 ((next.version() != current).then_some(next), 0)
             }
+            Command::RefreshPivot(cell) => {
+                let base = document.checked_snapshot(expected)?;
+                let anchor = pivot::at(base.model(), cell)?.layout.anchor;
+                let flag = self.watch.cancel_flag();
+                let next = pivot::refresh_until(document, &base, anchor, flag)?;
+                lost_fields = LostFields::of(&pivot::lost_fields(base.model(), next.model())?);
+                ((next.version() != current).then_some(next), 0)
+            }
             _ => self.run(session, id, expected, request, (&changed_rules, cancelled))?,
         };
         self.recent = request.view.or(self.recent);
@@ -847,6 +931,7 @@ impl Desk {
             left_out,
             lost_changes,
             changed_rules: changed_rules.get(),
+            lost_fields,
             ..self.update(session, request.view, version, snapshot.as_ref(), replaced)
         })
     }
@@ -1070,6 +1155,7 @@ impl Desk {
             lost_changes: 0,
             changed_rules: 0,
             calculated: None,
+            lost_fields: LostFields::default(),
         };
         let Some((number, view)) =
             number.and_then(|number| Some((number, &mut self.views.get_mut(&number)?.view)))
@@ -1226,6 +1312,7 @@ fn change_view(
         | Command::SetWords(_)
         | Command::PasteClip(_)
         | Command::Calculate { .. }
+        | Command::RefreshPivot(_)
         | Command::Batch(_)
         | Command::Transaction(_)
         | Command::Review { .. }

@@ -123,7 +123,7 @@ pub(crate) fn build(
 ) -> Result<Tagged> {
     let mut positions = BTreeMap::new();
     let mut next = 0;
-    for id in model.walk() {
+    for id in model.walk_text() {
         if model.picture_anchor(id)?.is_none() {
             positions.insert(id, next);
             next += 1;
@@ -310,7 +310,16 @@ impl Builder<'_> {
         for image in &page.images {
             tags.images.push(self.image(image)?);
         }
+        let mut previous = None;
         for item in &page.equations {
+            // The lines of a divided equation are one formula.
+            if let Some((object, node)) = previous
+                && object == item.object
+                && !item.repeated
+            {
+                tags.equations.push((node, (0, 0)));
+                continue;
+            }
             let Object::Equation(value) = self.model.object(item.object)? else {
                 return Err(ModelError::InvalidLocation.into());
             };
@@ -329,6 +338,7 @@ impl Builder<'_> {
             let node = self.out.tree.add(parent, Role::Formula, key)?;
             self.out.tree.get_mut(node).alt = Some(alt);
             tags.equations.push((node, (0, 0)));
+            previous = Some((item.object, node));
         }
         self.out.pages.push(tags);
         Ok(())

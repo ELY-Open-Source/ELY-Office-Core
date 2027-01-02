@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use eoc_model::{
     AutoFilter, CalculatedValue, CellAddress, CellPoint, CellValue, DateSpan, DefinedName,
     Document, DrawingAnchor, DrawingFollow, FilterColumn, FilterCondition, Model, ModelError,
-    Object, ObjectId, PivotItem, SheetDrawing, SheetGraphic, Slicer, SlicerMarks, SlicerSource,
-    Snapshot, StructuredTable, Table, Transaction, collation,
+    Object, ObjectId, PivotItem, PivotSource, PivotTable, SheetDrawing, SheetGraphic, Slicer,
+    SlicerMarks, SlicerSource, Snapshot, StructuredTable, Table, Transaction, collation,
 };
 
 use crate::grid::shown_value;
@@ -23,9 +23,9 @@ pub(crate) use links::{
 };
 pub use look::{SlicerButton, draws_style};
 pub(crate) use look::{button_at, item_at, look};
-pub use pivots::{PivotChoice, pivot_choices, pivot_days, pivot_order};
+pub use pivots::{PivotChoice, drop_sorted_orders, pivot_choices, pivot_days, pivot_order};
 pub(crate) use pivots::{
-    Recheck, check_gaps, controlled, dated, filter, gaps, join, release, settle, span,
+    Recheck, check_gaps, controlled, dated, filter, gaps, join, release, settle, span, unsorted,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -176,17 +176,82 @@ pub(crate) fn drop_orphans(model: &Model, plans: &mut Plans) -> Result<Vec<Strin
     Ok(unused(model, gone, sheets))
 }
 
+/// The pivot tables and the field that a slicer or timeline controls.
+fn pivot_source(drawing: &SheetDrawing) -> Option<&PivotSource> {
+    match &drawing.graphic {
+        SheetGraphic::Slicer(slicer) => match &slicer.source {
+            SlicerSource::Pivots(source) => Some(source),
+            SlicerSource::Table { .. } => None,
+        },
+        SheetGraphic::Timeline(timeline) => Some(&timeline.source),
+        _ => None,
+    }
+}
+
+/// Whether a slicer or timeline controls this field of a report.
+pub(crate) fn control(model: &Model, report: &PivotTable, field: &str) -> bool {
+    let sheets = model.order().iter().filter_map(|&id| table(model, id).ok());
+    let mut sources = sheets
+        .flat_map(|sheet| sheet.drawings())
+        .filter_map(pivot_source);
+    let anchor = report.layout.anchor;
+    sources.any(|source| {
+        source.field.to_lowercase() == field.to_lowercase()
+            && pivots::reports(model, source)
+                .iter()
+                .any(|own| own.layout.anchor == anchor)
+    })
+}
+
+/// Removes the slicers and timelines whose field has left all of their reports, as Excel does when it
+/// refreshes one.
+pub(crate) fn drop_fieldless(tx: &mut Transaction<'_>) -> Result<()> {
+    let model = tx.model();
+    let orphan = |drawing: &SheetDrawing| {
+        let Some(source) = pivot_source(drawing) else {
+            return false;
+        };
+        let reports = pivots::reports(model, source);
+        // The field can be a group too, which is no column of the source.
+        let lost = |report: &&PivotTable| pivots::own(report, source).is_err();
+        !reports.is_empty() && reports.iter().all(lost)
+    };
+    let (mut plans, mut gone) = (Plans::new(), BTreeSet::new());
+    for &id in model.order() {
+        if model.sheet(id).is_none() || !table(model, id)?.drawings().iter().any(orphan) {
+            continue;
+        }
+        let mut next = table(model, id)?.clone();
+        let drawings = next.drawings().iter().cloned();
+        let (lost, left): (Vec<_>, Vec<_>) = drawings.partition(|drawing| orphan(drawing));
+        let caches = lost.iter().filter_map(|drawing| drawing.graphic.cached());
+        gone.extend(caches.map(|(_, cache)| cache.to_owned()));
+        next.set_drawings(left)
+            .map_err(|_| ModelError::InvalidLocation)?;
+        plans.insert(id, next);
+    }
+    if plans.is_empty() {
+        return Ok(());
+    }
+    let sheets = model.order().iter();
+    let names = unused(
+        model,
+        gone,
+        sheets.filter_map(|id| planned(model, &plans, *id)),
+    );
+    for (id, sheet) in plans {
+        tx.replace(id, Object::Table(sheet))?;
+    }
+    for name in names {
+        tx.remove_defined_name(None, &name)?;
+    }
+    Ok(())
+}
+
 /// Whether a slicer or timeline filters a pivot table of this worksheet.
 pub(crate) fn shows_pivot_of(drawing: &SheetDrawing, other: ObjectId) -> bool {
-    let source = match &drawing.graphic {
-        SheetGraphic::Slicer(slicer) => match &slicer.source {
-            SlicerSource::Pivots(source) => source,
-            SlicerSource::Table { .. } => return false,
-        },
-        SheetGraphic::Timeline(timeline) => &timeline.source,
-        _ => return false,
-    };
-    source.pivots.iter().any(|(sheet, _)| *sheet == other)
+    pivot_source(drawing)
+        .is_some_and(|source| source.pivots.iter().any(|(sheet, _)| *sheet == other))
 }
 
 /// Whether a slicer filters a table of this worksheet.
@@ -324,7 +389,7 @@ pub fn insert_for_pivot(
         })?;
         let cache = slicer(tx.model(), sheet, index)?.cache.clone();
         if tx.model().slicer_gaps(&cache).is_none() {
-            check_gaps(tx, &[], Recheck::Only(&cache));
+            check_gaps(tx, &[], Recheck::Only(&cache))?;
         }
         Ok(())
     })
@@ -453,7 +518,7 @@ pub fn change(
         if let Some(source) = pivots::resorted(tx.model(), &new)? {
             links::relink(tx, &new.cache, &source)?;
         }
-        check_gaps(tx, &[], Recheck::Only(&new.cache));
+        check_gaps(tx, &[], Recheck::Only(&new.cache))?;
     }
     Ok(())
 }

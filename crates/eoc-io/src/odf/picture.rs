@@ -190,7 +190,6 @@ impl<'a, 'i> Reader<'a, 'i> {
     fn drawing(&mut self, frame: Node<'_, '_>, remaining: &mut usize) -> Result<Drawing> {
         let image = image(frame)?;
         let (left_emu, top_emu, width_emu, height_emu) = slides::geometry(frame)?;
-        let crop = clip::read(frame, &self.graphics, width_emu, height_emu)?;
         let alt_text = alt_text(frame)?;
         let mut budget = remaining
             .checked_sub(size_of::<Object>())
@@ -230,6 +229,7 @@ impl<'a, 'i> Reader<'a, 'i> {
                 check_type(ImageFormat::detect(data.bytes())?, attr.value())?;
             }
         }
+        let crop = clip::read(frame, &self.graphics, clip::natural(&data))?;
         let mut drawing = Drawing {
             left_emu,
             top_emu,

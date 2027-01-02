@@ -32,6 +32,7 @@ const WORKER: Cover = Suite("eoc-worker/src/generated.rs");
 const CLI: Cover = Suite("eoc-cli/src/generated.rs");
 const FFI: Cover = Suite("eoc-ffi/tests/generated.rs");
 const KERNELS: Cover = Suite("eoc-render/src/simd/tests.rs");
+const KEYS: Cover = Suite("eoc-io/src/keys.rs");
 const VAULT: Cover = Suite("eoc-io/src/recovery/vault.rs");
 const STORE: Cover = Suite("eoc/src/recovery/generated.rs");
 const RECORDS: Cover = Suite("eoc/src/storage/generated.rs");
@@ -45,6 +46,7 @@ const LENT: &str = "lends an open file without reading it";
 const PROBE: &str = "exists only in builds that test the isolation, and does what its input says";
 const HANDED: &str = "hands the bytes to the worker, which opens them in process.rs";
 const PIXELS: &str = "takes pixels that this process rendered";
+const WIPED: &str = "overwrites bytes without reading them";
 const OPTIONS: &str = "reads a fixed structure through raw::input, which the edit test damages";
 const SOURCE: &str = "compares the source file with the bytes already read";
 
@@ -105,6 +107,9 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-io/src/external.rs::update",
         Targets(&["external-cache"]),
     ),
+    ("eoc-io/src/keys.rs::new_digest", KEYS),
+    ("eoc-io/src/keys.rs::new_key", KEYS),
+    ("eoc-io/src/keys.rs::opens", KEYS),
     ("eoc-io/src/legacy/doc/binary.rs::new", Targets(&["doc"])),
     ("eoc-io/src/legacy/doc/fib.rs::parse", Targets(&["doc"])),
     ("eoc-io/src/legacy/doc/format.rs::read", Targets(&["doc"])),
@@ -138,6 +143,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     (
         "eoc-io/src/slides/design/keep.rs::read",
         Exempt("reads a text body of an opened package again when an edit of it is saved"),
+    ),
+    (
+        "eoc-io/src/slides/design/pictured.rs::open",
+        Targets(&["pptx", "potx", "ppsx", "pptm"]),
     ),
     (
         "eoc-io/src/slides/media/assets.rs::load",
@@ -216,6 +225,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-render/src/image.rs::picture_data", Targets(IMAGES)),
     ("eoc-render/src/image.rs::stored_picture", Targets(IMAGES)),
     (
+        "eoc-render/src/image/density.rs::picture_density",
+        Targets(IMAGES),
+    ),
+    (
         "eoc-show/src/media.rs::authorize",
         Exempt("keeps media bytes for the host decoder. Captions have their own target"),
     ),
@@ -283,6 +296,8 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-worker/src/client.rs::start", Exempt(PROGRAM)),
     ("eoc-worker/src/host.rs::give_clip", WORKER),
     ("eoc/src/clip/package.rs::unpack_clip", Targets(&["clip"])),
+    ("eoc/src/desk/form.rs::check", CLI),
+    ("eoc/src/desk/form.rs::read", FFI),
     ("eoc-worker/src/launch.rs::prepare", Exempt(PROGRAM)),
     ("eoc-worker/src/resident.rs::new", Exempt(PROGRAM)),
     (
@@ -368,6 +383,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-worker/src/frames.rs::decode", WORKER),
     ("eoc-worker/src/frames.rs::damage", Exempt(PIXELS)),
     ("eoc-worker/src/resources.rs::store", WORKER),
+    ("eoc-worker/src/resources.rs::wipe", Exempt(WIPED)),
     ("eoc-worker/src/unix.rs::read", Exempt(PIPE)),
     ("eoc-worker/src/unix.rs::write", Exempt(PIPE)),
     ("eoc-worker/src/windows.rs::complete", Exempt(PIPE)),
@@ -389,6 +405,9 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ("eoc-ffi/src/document.rs::eoc_probe", FFI),
     ("eoc-ffi/src/document.rs::eoc_document_open", FFI),
     ("eoc-ffi/src/document.rs::eoc_document_edit", FFI),
+    ("eoc-ffi/src/operation.rs::eoc_document_apply", FFI),
+    ("eoc-ffi/src/operation.rs::eoc_document_items", FFI),
+    ("eoc-ffi/src/document.rs::eoc_document_refresh_pivot", FFI),
     ("eoc-ffi/src/document.rs::eoc_document_undo", FFI),
     ("eoc-ffi/src/document.rs::eoc_document_redo", FFI),
     ("eoc-ffi/src/snapshot.rs::eoc_snapshot_text", FFI),
@@ -493,6 +512,12 @@ pub const ENTRIES: &[(&str, Cover)] = &[
     ),
     ("eoc-ffi/src/worker/content.rs::eoc_worker_open_bytes", FFI),
     ("eoc-ffi/src/worker/content.rs::eoc_worker_edit", FFI),
+    ("eoc-ffi/src/worker/operation.rs::eoc_worker_apply", FFI),
+    ("eoc-ffi/src/worker/operation.rs::eoc_worker_items", FFI),
+    (
+        "eoc-ffi/src/worker/content.rs::eoc_worker_refresh_pivot",
+        FFI,
+    ),
     ("eoc-ffi/src/worker/content.rs::eoc_worker_object", FFI),
     ("eoc-ffi/src/worker/content.rs::eoc_worker_text", FFI),
     ("eoc-ffi/src/worker/content.rs::eoc_worker_cell", FFI),

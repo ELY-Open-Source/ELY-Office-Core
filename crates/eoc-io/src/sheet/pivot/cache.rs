@@ -101,14 +101,13 @@ pub(super) fn place(reader: &Reader<'_, '_>, model: &Model, def: Node<'_, '_>) -
     if let Some(name) = sheet.attribute("name") {
         known(sheet, &["name"], &[])?;
         let name = decode_name(name)?;
-        // The table may have got further columns since the report was refreshed.
-        let mut width = 0;
-        for field in children(list, "cacheField") {
-            width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
-        }
-        let Some(mut source) = eoc_table::pivot::named_source(model, &name) else {
+        let Some(source) = eoc_table::pivot::named_source(model, &name) else {
             if !reader.complete {
                 return Err(Error::Incomplete);
+            }
+            let mut width = 0;
+            for field in children(list, "cacheField") {
+                width += u32::from(flag(field, "databaseField")?.unwrap_or(true));
             }
             if !gone(model, &name) || width == 0 {
                 return Err(Error::Unsupported);
@@ -123,10 +122,6 @@ pub(super) fn place(reader: &Reader<'_, '_>, model: &Model, def: Node<'_, '_>) -
                 }),
             });
         };
-        if width > source.column_count {
-            return Err(Error::Unsupported);
-        }
-        source.column_count = width;
         Ok(Place {
             source,
             name: Some(name),
@@ -208,7 +203,11 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     let budget = &mut *reader.remaining;
     let list = child(def, "cacheFields")?.ok_or(Error::InvalidXml)?;
     known(list, &["count"], &["cacheField"])?;
-    let width = source.column_count as usize;
+    // The source can have got other columns since the last refresh. The records tell their own.
+    let mut width = 0;
+    for field in children(list, "cacheField") {
+        width += usize::from(flag(field, "databaseField")?.unwrap_or(true));
+    }
     let mut names = Vec::new();
     let mut fields = Vec::new();
     for (i, node) in children(list, "cacheField").enumerate() {

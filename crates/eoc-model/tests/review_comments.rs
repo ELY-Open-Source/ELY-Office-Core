@@ -2,9 +2,9 @@
 use std::ops::Range;
 
 use eoc_model::{
-    Comment, CommentReply, CommentSpot, CommentTarget, CommentThread, ContentControl, Document,
-    Model, ModelError, Object, ObjectId, ParagraphProperties, ReviewDecision, Revision, RevisionId,
-    RevisionKind, Snapshot,
+    Comment, CommentReply, CommentSpot, CommentTarget, CommentThread, ContentControl,
+    DiagnosticKind, Document, EditTarget, Location, Model, ModelError, Object, ObjectId,
+    ParagraphProperties, ReviewDecision, Revision, RevisionId, RevisionKind, Snapshot,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -260,5 +260,106 @@ fn a_comment_goes_with_a_removed_paragraph_and_comes_back_with_it() -> Result<()
         assert_eq!(under(&decided)?.as_deref(), expected, "{decision:?}");
         doc.undo(decided.version())?;
     }
+    Ok(())
+}
+
+#[test]
+fn a_paragraph_goes_with_its_open_changes_and_comments() -> Result<()> {
+    let mut model = Model::default();
+    let front = model.insert(Object::Paragraph("Front".into()))?;
+    let id = model.insert(Object::Paragraph(TEXT.into()))?;
+    let next = model.insert(Object::Paragraph("Next".into()))?;
+    model.record_comment(comment(id, 2..6), thread())?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let open = doc.track_text(start.version(), id, 2..8, "new", "me", None)?;
+    // One entry reaches from the end of this paragraph into the next one.
+    let open = doc.track_removal(open.version(), (id, 6), (next, 2), "me", None)?;
+    let gone = doc.edit(open.version(), |tx| tx.remove(id).map(drop))?;
+    assert_eq!(gone.model().order(), [front, next]);
+    assert_eq!(gone.model().comments().count(), 0);
+    gone.model().validate_revisions()?;
+    assert_eq!(gone.model().revisions(next)?.len(), 1);
+    let back = doc.undo(gone.version())?;
+    assert_eq!(back.model().order(), open.model().order());
+    assert_eq!(back.model().revisions(id)?, open.model().revisions(id)?);
+    assert_eq!(under(&back)?, under(&open)?);
+    // Text that arrived here leaves a plain removal at the place that it came from.
+    let moved = doc.track_move(back.version(), front, 0..5, (next, 0), "me", None)?;
+    let gone = doc.edit(moved.version(), |tx| tx.remove(next).map(drop))?;
+    gone.model().validate_revisions()?;
+    let left = gone.model().revisions(front)?;
+    assert!(matches!(&left[0].kind, RevisionKind::Deletion { text, .. } if text == "Front"));
+    let back = doc.undo(gone.version())?;
+    let refused = doc.edit(back.version(), |tx| tx.remove(front).map(drop));
+    assert_eq!(refused.err(), Some(ModelError::InvalidLocation));
+    Ok(())
+}
+
+#[test]
+fn plain_edits_leave_a_comment_on_what_is_left_of_its_letters() -> Result<()> {
+    // The comment, the replaced text, the new text, and what is under the comment then.
+    for (bytes, replaced, value, left) in [
+        (2..6, 2..6, "", None),
+        (2..8, 2..6, "", Some("KK")),
+        (0..6, 2..6, "", Some("AA")),
+        (2..6, 0..8, "", None),
+        (2..6, 2..6, "new", None),
+        (0..8, 2..6, "new", Some("AAnewKK")),
+        // New text at an edge stays outside.
+        (0..6, 2..6, "new", Some("AA")),
+        (2..8, 2..6, "new", Some("KK")),
+        (0..6, 4..8, "new", Some("AAxx")),
+        (0..6, 2..2, "new", Some("AAnewxxxx")),
+    ] {
+        let name = format!("{bytes:?} with {value:?} for {replaced:?}");
+        let mut model = Model::default();
+        let id = model.insert(Object::Paragraph(TEXT.into()))?;
+        let key = model.record_comment(comment(id, bytes.clone()), thread())?;
+        let doc = Document::new(model)?;
+        let start = doc.snapshot()?;
+        let edited = doc.edit(start.version(), |tx| {
+            tx.replace_utf8(EditTarget::Object(id), &[(replaced.clone(), value)])
+        })?;
+        assert_eq!(under(&edited)?.as_deref(), left, "{name}");
+        // The caller is told about every comment that moved or went.
+        let changed = left != Some(&TEXT[bytes.clone()]);
+        assert_eq!(edited.changes().comments.contains(&key), changed, "{name}");
+        let back = doc.undo(edited.version())?;
+        assert_eq!(
+            under(&back)?.as_deref(),
+            Some(&TEXT[bytes.clone()]),
+            "{name}"
+        );
+        assert_eq!(back.model().comment(key)?, start.model().comment(key)?);
+        let again = doc.redo(back.version())?;
+        assert_eq!(under(&again)?.as_deref(), left, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn comments_of_protected_text_stay_with_it() -> Result<()> {
+    let mut model = Model::default();
+    let id = model.insert(Object::Paragraph(TEXT.into()))?;
+    model.insert(Object::Paragraph("Next".into()))?;
+    let key = model.record_comment(comment(id, 2..6), thread())?;
+    model.report(DiagnosticKind::ProtectedRegion, Location::Object(id))?;
+    let doc = Document::new(model)?;
+    let start = doc.snapshot()?;
+    let target = EditTarget::Object(id);
+    for attempt in [
+        doc.edit(start.version(), |tx| tx.remove(id).map(drop)),
+        doc.edit(start.version(), |tx| tx.replace_utf8(target, &[(2..6, "")])),
+        doc.edit(start.version(), |tx| tx.remove_comment(key).map(drop)),
+        doc.track_text(start.version(), id, 2..6, "", "me", None),
+    ] {
+        let error = attempt.err();
+        assert!(
+            matches!(error, Some(ModelError::Restricted { .. })),
+            "{error:?}"
+        );
+    }
+    assert_eq!(under(&doc.snapshot()?)?.as_deref(), Some("xxxx"));
     Ok(())
 }

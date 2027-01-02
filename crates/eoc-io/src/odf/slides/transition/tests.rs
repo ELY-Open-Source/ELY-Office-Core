@@ -1,5 +1,6 @@
 use super::*;
 use crate::{FileFormat, OdfVersion, Package};
+use eoc_model::FormatLoss;
 
 pub(crate) const VERSIONS: [OdfVersion; 4] = [
     OdfVersion::V1_2,
@@ -185,16 +186,12 @@ fn unknown_filter_remains_on_its_original_slide_and_mixed_click_policies_never_c
                     ..target
                 },
             )
-        })?;
-        assert!(matches!(
-            package.encode(&mixed),
-            Err(Error::Unrepresentable)
-        ));
-        assert_eq!(doc.snapshot()?.version(), mixed.version());
+        });
+        assert_eq!(mixed.err(), Some(FormatLoss::AdvanceClick.into()));
+        let kept = doc.snapshot()?;
+        assert_eq!(kept.version(), changed.version());
         assert_eq!(package.part(CONTENT)?, parts.bytes(CONTENT)?);
-        let undo = doc.undo(mixed.version())?;
-        assert_eq!(undo.content_id(), changed.content_id());
-        assert_eq!(values(undo.model())?, [unknown, target]);
+        assert_eq!(values(kept.model())?, [unknown, target]);
     }
     Ok(())
 }

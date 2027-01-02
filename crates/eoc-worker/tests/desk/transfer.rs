@@ -727,3 +727,23 @@ fn a_chinese_font_chosen_on_a_slide_is_stored_for_chinese_letters() {
         Ok(())
     });
 }
+
+/// Text from elsewhere takes the fonts of the slide for every script and keeps what stands out in it.
+#[test]
+fn chinese_text_pasted_on_a_slide_takes_the_fonts_of_the_slide() {
+    apart(|mut target, _| {
+        start(&mut target, PPTX)?;
+        let source = r#"<p style="font-family: KaiTi"><b>中文</b> text</p>"#;
+        let held = target.run(html(source, None, Locale::EnUs))?;
+        target.run(Command::PasteClip(held.copied.unwrap().clip))?;
+        let pasted = on_slide(&mut target)?.last().unwrap().id.into_target();
+        assert!(target.text(pasted)?.starts_with("中文 text"));
+        target.run(Command::SelectTargets(vec![pasted]))?;
+        let report = target.run(Command::Copy)?.copied.unwrap();
+        let file = content(&target.host.take_clip(target.document, report.clip)?);
+        let file = String::from_utf8_lossy(&file);
+        assert!(file.contains("中文") && file.contains(r#" b="1""#));
+        assert!(!file.contains("KaiTi"));
+        Ok(())
+    });
+}
