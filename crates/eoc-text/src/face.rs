@@ -86,11 +86,37 @@ pub struct FaceInfo {
     /// Ascent and descent of a line in Word, in hundredths of font units.
     word_line: [i32; 2],
     east_asian: bool,
+    /// Whether the font kerns by its GPOS table, not only by an old kern table.
+    pub(crate) kerns: bool,
+    /// Whether the font says that its instructions change the widths of letters, and not from which size on
+    /// they no longer do. Excel and PowerPoint draw the missing bold of such fonts narrower.
+    pub(crate) uneven: bool,
+    /// Mean width of the letters that the OS/2 table states, and the units of the em.
+    mean: [i32; 2],
+}
+
+/// The widths of letters in a drawn bold of an uneven font: 1/1.02 of the plain ones. Excel and PowerPoint
+/// 16.0.20625, 37 of 213 fonts, all with one of two bits in their head table and without an LTSH table.
+pub(crate) const UNEVEN_BOLD: [i64; 2] = [50, 51];
+
+fn uneven(face: &Face<'_>) -> bool {
+    const SIZE_OR_WIDTH_CHANGES: u16 = 1 << 2 | 1 << 4;
+    let table = |tag| face.raw_face().table(Tag::from_bytes(tag));
+    let flags = table(b"head").and_then(|head| head.get(16..18));
+    flags.is_some_and(|flags| u16::from_be_bytes([flags[0], flags[1]]) & SIZE_OR_WIDTH_CHANGES != 0)
+        && table(b"LTSH").is_none()
 }
 
 impl FaceInfo {
     const KOREAN: u32 = 1 << 19 | 1 << 21;
     const CHINESE_OR_JAPANESE: u32 = 1 << 17 | 1 << 18 | 1 << 20;
+
+    /// Word leaves half the mean letter of the font between a letter and an East Asian one after it.
+    /// Measured for seven fonts at several sizes.
+    pub(crate) fn gap_after(&self, size_emu: i64) -> Option<i64> {
+        let [mean, units] = self.mean.map(i64::from);
+        (mean > 0 && units > 0).then(|| size_emu.saturating_mul(mean) / (2 * units))
+    }
 
     pub(crate) fn is_korean_only(&self) -> bool {
         self.pages & Self::KOREAN != 0 && self.pages & Self::CHINESE_OR_JAPANESE == 0
@@ -98,9 +124,10 @@ impl FaceInfo {
 }
 
 /// Ascent and descent of a line in Word for an East Asian font, in hundredths of font units.
-/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt.
+/// Measured for 13 fonts, see tests/word/fonts/line_heights.txt. Word adds 30 percent, each half in whole
+/// units. That shows in fonts of 256 units such as SimSun: a line is 1.297 times their size and not 1.3.
 fn east_asian_line(above: i32, below: i32) -> [i32; 2] {
-    let half = 15 * (above + below);
+    let half = (15 * (above + below) + 50) / 100 * 100;
     [100 * above + half, 100 * below + half]
 }
 
@@ -312,6 +339,11 @@ impl FaceInfo {
             width,
             oblique,
             revision,
+            mean: [
+                os2.and_then(|table| table.get(2..4)?.try_into().ok())
+                    .map_or(0, |bytes| i32::from(i16::from_be_bytes(bytes))),
+                i32::from(face.units_per_em()),
+            ],
             pictures: [b"SVG ", b"sbix", b"CBDT"]
                 .iter()
                 .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some()),
@@ -338,6 +370,11 @@ impl FaceInfo {
                 [above, below, size, rise, low_size, fall, units]
             },
             east_asian: east_asian(face),
+            uneven: uneven(face),
+            kerns: face.tables().gpos.is_some_and(|table| {
+                let kern = ttf_parser::Tag::from_bytes(b"kern");
+                table.features.find(kern).is_some()
+            }),
         })
     }
 
@@ -432,6 +469,7 @@ impl FaceInfo {
         Synthesis {
             bold: requested.weight >= BOLD && weight < f32::from(BOLD),
             italic: requested.italic && self.slope(true).value == 0.0,
+            black: false,
         }
     }
 

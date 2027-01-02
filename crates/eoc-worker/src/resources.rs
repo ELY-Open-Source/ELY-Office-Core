@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc::model::memory::{self, Category, Charge, Scope, Shared};
+use zeroize::Zeroize;
 
 use crate::Error;
 use crate::codec::{Body, Fields};
@@ -17,6 +18,13 @@ pub struct ResourceRef {
     pub id: u64,
     pub generation: u64,
     pub range: Range<u64>,
+}
+
+/// The last holder clears the bytes, since a large message may hold a key.
+fn wipe(data: &mut Arc<[u8]>) {
+    if let Some(data) = Arc::get_mut(data) {
+        data.zeroize();
+    }
 }
 
 impl ResourceRef {
@@ -42,12 +50,24 @@ struct Resource {
     held: Option<Shared>,
 }
 
+impl Drop for Resource {
+    fn drop(&mut self) {
+        wipe(&mut self.data);
+    }
+}
+
 /// The bytes one reference names, charged for as long as they are read.
 #[derive(Debug)]
 pub(super) struct Part {
     pub data: Arc<[u8]>,
     _held: Option<Shared>,
     _copy: Charge,
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        wipe(&mut self.data);
+    }
 }
 
 impl std::ops::Deref for Part {

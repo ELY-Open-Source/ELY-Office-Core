@@ -67,7 +67,9 @@ fn count_points(
     series: &Series,
     data: &SeriesData,
 ) -> Result<Option<CellRange>> {
-    let values = series.values;
+    let Some(values) = series.values else {
+        return Ok(None);
+    };
     let upright = values.row_count >= values.column_count;
     let used = table
         .cells()

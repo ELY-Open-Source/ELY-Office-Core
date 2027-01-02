@@ -1,13 +1,35 @@
 //! Reports that are only kept: their sources follow edits, and a changed source is named.
 use eoc_model::{
-    Capability, CellRange, DiagnosticKind, KeptPivot, Model, ModelError, Object, ObjectId,
-    SheetGraphic, Snapshot,
+    Capability, CellAddress, CellRange, DiagnosticKind, KeptPivot, Model, ModelError, Object,
+    ObjectId, RuleSettings, SheetGraphic, Snapshot,
 };
 
 use super::charts::shows;
 use super::resize::Edit;
 use super::source::{Status, compare};
-use super::{Result, named_source};
+use super::{Error, Result, named_source};
+use crate::remap::intersection;
+
+/// Why there is no layout for a report at this cell.
+pub(super) fn refusal(model: &Model, anchor: CellAddress) -> Error {
+    let first = |area: CellRange| (area.table, area.first_row, area.first_column);
+    let here = (anchor.table, anchor.row, anchor.column);
+    let mut kept = model.kept_pivots().iter().map(|pivot| pivot.output);
+    let Some(output) = kept.find(|output| first(*output) == here) else {
+        return Error::Missing(anchor);
+    };
+    let rules = match model.object(anchor.table) {
+        Ok(Object::Table(sheet)) => sheet.annotations().rules.iter().any(|rule| {
+            let owned = matches!(
+                rule.settings,
+                RuleSettings::Preserved { shown: Some(_), .. }
+            );
+            owned && intersection(rule.range, output).is_some()
+        }),
+        _ => false,
+    };
+    Error::Kept { anchor, rules }
+}
 
 /// A kept report whose cells may differ from what Excel would show after a refresh.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,7 +59,7 @@ pub fn outdated(snapshot: &Snapshot) -> Result<Vec<Outdated>> {
             None => pivot.source,
         };
         let status = match &pivot.cache {
-            _ if pivot.lost => Err(super::Error::MissingSource(eoc_model::CellAddress {
+            _ if pivot.lost => Err(Error::MissingSource(CellAddress {
                 table: pivot.output.table,
                 row: pivot.output.first_row,
                 column: pivot.output.first_column,

@@ -25,6 +25,8 @@ pub struct ChangeSet {
     pub comments: BTreeSet<CommentId>,
     pub external: BTreeSet<ExternalId>,
     pub cells: CellSet,
+    /// The protection of a section or table of a text document.
+    pub protection: bool,
 }
 
 pub(super) fn changed_key<K: Copy, V>(change: DiffItem<'_, K, V>) -> K {
@@ -151,6 +153,7 @@ impl ChangeSet {
         }
         changes.invalidated.extend(after.changed_gaps(before));
         changes.theme = before.theme != after.theme;
+        changes.protection = before.guards != after.guards;
         let mut style_update = changes.theme;
         for change in before.names.diff(&after.names) {
             style_update = true;

@@ -32,14 +32,7 @@ fn remap(
     let mut targets = BTreeMap::new();
     let mut origins = BTreeMap::new();
     for node in page.descendants().filter(Node::is_element) {
-        let xml = node.attribute((XML, "id"));
-        let draw = if node.has_tag_name((DRAW, "glue-point")) {
-            None
-        } else {
-            node.attribute((DRAW, "id"))
-        };
-        require(xml.zip(draw).is_none_or(|(a, b)| a == b))?;
-        let id = xml.or(draw);
+        let id = slides::anchors::id(node)?;
         let label = name(node).filter(|key| {
             node == page || node.tag_name().namespace() != Some(DRAW) || refs.referenced(key)
         });
@@ -63,7 +56,10 @@ fn remap(
         for attr in node.attributes() {
             let value = attr.value();
             let replacement = match (attr.namespace(), attr.name()) {
-                (Some(DRAW), "id") if node.has_tag_name((DRAW, "glue-point")) => continue,
+                (Some(space), "id") if slides::anchors::names(node, space) => {
+                    targets.get(value).cloned()
+                }
+                (Some(DRAW), "id") => continue,
                 (Some(DRAW), "page-number")
                     if notes_thumbnail(node)
                         && value.trim().parse::<usize>().ok() == Some(slots.0 + 1) =>
@@ -75,8 +71,7 @@ fn remap(
                 {
                     Some(targets.get(value).ok_or(Error::Unrepresentable)?.clone())
                 }
-                (Some(XML | DRAW), "id")
-                | (Some(DRAW), "start-shape" | "end-shape" | "copy-of" | "chain-next-name")
+                (Some(DRAW), "start-shape" | "end-shape" | "copy-of" | "chain-next-name")
                 | (Some(PRESENTATION), "shape-id")
                 | (Some(SMIL), "targetElement")
                 | (Some(TEXT), "ref-name" | "continue-list" | "change-id")

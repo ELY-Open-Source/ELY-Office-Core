@@ -226,7 +226,7 @@ pub(crate) fn check_anchors(
         return Ok(());
     }
     let mut positions = BTreeMap::new();
-    for id in after.walk() {
+    for id in after.walk_text() {
         if after.picture_anchor(id)?.is_some() && before.object(id).is_err() {
             continue;
         }

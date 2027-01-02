@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use eoc::model::{CellAddress, Comment, CommentTarget, ModelError, Object, Snapshot};
+use eoc::model::{CellAddress, Comment, CommentTarget, FormatLoss, ModelError, Object, Snapshot};
 use eoc::{
     Affinity, Conformance, DocumentApp, EditTarget, FileError, FileFormat, Input, OdfVersion,
     SavePlan, SaveTarget, Session, Source,
@@ -93,17 +93,16 @@ fn create(session: &mut Session<'_>, format: FileFormat) -> Result<Sample> {
         blank
     };
     let target = target(&seeded, format.app())?;
-    let draft = session.insert_comment(seeded.version(), comment(target.clone()))?;
-    assert_eq!(draft.model().comments().count(), 1);
-    if writable(format) {
+    let inserted = session.insert_comment(seeded.version(), comment(target.clone()));
+    let original = if writable(format) {
+        let draft = inserted?;
+        assert_eq!(draft.model().comments().count(), 1);
         check_document_copy(&session.encode(&draft, SaveTarget::NewFile)?, format)?;
+        doc.undo(draft.version())?
     } else {
-        assert_eq!(
-            session.encode(&draft, SaveTarget::NewFile),
-            Err(FileError::Unrepresentable)
-        );
-    }
-    let original = doc.undo(draft.version())?;
+        assert_eq!(inserted.err(), Some(FormatLoss::Comment.into()));
+        doc.snapshot()?
+    };
     assert_eq!(original.content_id(), seeded.content_id());
     assert_eq!(original.model().comments().count(), 0);
     let bytes = session.encode(&original, SaveTarget::NewFile)?;
@@ -137,22 +136,11 @@ fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
 
 fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) -> Result<()> {
     for output in [SaveTarget::Original, SaveTarget::NewFile] {
-        if writable(format) {
-            let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
-                panic!()
-            };
-            check_document_copy(&proposed, format)?;
-            check_document_copy(&session.encode(snapshot, output)?, format)?;
-            continue;
-        }
-        assert_eq!(
-            session.prepare_save(snapshot, output),
-            Err(FileError::Unrepresentable)
-        );
-        assert_eq!(
-            session.encode(snapshot, output),
-            Err(FileError::Unrepresentable)
-        );
+        let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
+            panic!()
+        };
+        check_document_copy(&proposed, format)?;
+        check_document_copy(&session.encode(snapshot, output)?, format)?;
     }
     let app = format.app();
     let other = if format == app.default_format() {
@@ -211,6 +199,7 @@ fn exercise(owner: &Session<'_>, sample: &Sample, profiles: &[Sample]) -> Result
     let missing = match sample.target {
         CommentTarget::Text { paragraph, .. } => ModelError::MissingObject(paragraph),
         CommentTarget::Cell(cell) => ModelError::MissingObject(cell.table),
+        CommentTarget::Slide { .. } if !writable(sample.format) => FormatLoss::Comment.into(),
         CommentTarget::Slide { slide, .. } => ModelError::MissingSlide(slide),
     };
     assert_eq!(
@@ -222,6 +211,13 @@ fn exercise(owner: &Session<'_>, sample: &Sample, profiles: &[Sample]) -> Result
     assert_eq!(doc.snapshot()?.version(), version);
     assert!(!doc.can_undo(version)?);
 
+    if !writable(sample.format) {
+        // ODF has comments on slides since 1.4. The edit says so, and nothing is lost later.
+        let refused = session.insert_comment(version, value);
+        assert_eq!(refused.err(), Some(FormatLoss::Comment.into()));
+        assert_eq!(doc.snapshot()?.version(), version);
+        return Ok(());
+    }
     let changed = session.insert_comment(version, value.clone())?;
     assert_eq!(changed.previous_version(), version);
     assert_eq!(changed.version().revision, version.revision + 1);

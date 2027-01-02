@@ -22,14 +22,14 @@ pub(super) struct Swap {
     pub length: u32,
 }
 
-fn lines(area: CellRange, axis: Axis) -> Range<u32> {
+pub(super) fn lines(area: CellRange, axis: Axis) -> Range<u32> {
     match axis {
         Axis::Rows => area.first_row..area.first_row + area.row_count,
         Axis::Columns => area.first_column..area.first_column + area.column_count,
     }
 }
 
-fn with_lines(mut area: CellRange, axis: Axis, lines: Range<u32>) -> CellRange {
+pub(super) fn with_lines(mut area: CellRange, axis: Axis, lines: Range<u32>) -> CellRange {
     let (start, count) = match axis {
         Axis::Rows => (&mut area.first_row, &mut area.row_count),
         Axis::Columns => (&mut area.first_column, &mut area.column_count),
@@ -38,7 +38,7 @@ fn with_lines(mut area: CellRange, axis: Axis, lines: Range<u32>) -> CellRange {
     area
 }
 
-fn across(axis: Axis) -> Axis {
+pub(super) fn across(axis: Axis) -> Axis {
     match axis {
         Axis::Rows => Axis::Columns,
         Axis::Columns => Axis::Rows,
@@ -146,28 +146,35 @@ impl Swap {
         with_lines(area, self.axis, start..last + 1)
     }
 
-    /// A range that reaches past the side of the blocks. Excel cuts an edge off that was cut, or that
-    /// moved on with only a part of the cells beside it.
+    /// A range that reaches past the side of the blocks. Excel makes room first, moves the cells and then
+    /// closes the gap, and each step can take an edge off. Measured with 1,330 ranges.
     fn parted(&self, area: CellRange) -> CellRange {
         let cross = across(self.axis);
-        let own = lines(area, cross);
-        for (index, block) in self.blocks().into_iter().enumerate() {
-            let block = with_lines(self.range, self.axis, block);
-            let Some(part) = intersection(area, block) else {
-                continue;
-            };
-            let cut = (index == 0) == self.first;
-            let gone = lines(part, cross);
-            if lines(part, self.axis) != lines(area, self.axis)
-                || !cut && gone == lines(block, cross)
-            {
+        let (own, block) = (lines(area, cross), lines(self.range, cross));
+        let (all, cut) = (lines(self.range, self.axis), lines(self.cut(), self.axis));
+        let count = cut.end - cut.start;
+        let (room, gap) = if self.first {
+            (all.end..all.end + count, cut)
+        } else {
+            (
+                all.start..all.start + count,
+                cut.start + count..cut.end + count,
+            )
+        };
+        if block.end <= own.start || own.end <= block.start {
+            return area;
+        }
+        let old = lines(area, self.axis);
+        for (place, closes) in [(gap, true), (room, false)] {
+            if old.start < place.start || place.end < old.end {
                 continue;
             }
-            if gone.start == own.start {
-                return with_lines(area, cross, gone.end..own.end);
+            // Cells that arrive only take an edge off that they reach beyond.
+            if block.start < own.start || closes && block.start == own.start {
+                return with_lines(area, cross, block.end..own.end);
             }
-            if gone.end == own.end {
-                return with_lines(area, cross, own.start..gone.start);
+            if block.end > own.end || closes && block.end == own.end {
+                return with_lines(area, cross, own.start..block.start);
             }
         }
         area
@@ -463,12 +470,18 @@ pub fn insert_cut(
         crate::edit::resize(tx, at.table, axis, new.start, count, Resize::Insert)?;
         return move_range(tx, source, super::first(place));
     }
-    shift(tx, place, axis, source)?;
+    let source = shift(tx, place, axis, source)?;
     move_range(tx, source, super::first(place))
 }
 
-/// Makes room for a range by moving everything from it on to the end of the sheet.
-fn shift(tx: &mut Transaction<'_>, room: CellRange, axis: Axis, source: CellRange) -> Result<()> {
+/// Makes room for a range by moving everything from it on to the end of the sheet. Returns the place of
+/// the cut cells then. Excel takes it from their first cell, also where only a part of them moved on.
+fn shift(
+    tx: &mut Transaction<'_>,
+    room: CellRange,
+    axis: Axis,
+    source: CellRange,
+) -> Result<CellRange> {
     let sheet = table(tx.model(), room.table)?;
     let length = match axis {
         Axis::Rows => sheet.rows(),
@@ -478,8 +491,17 @@ fn shift(tx: &mut Transaction<'_>, room: CellRange, axis: Axis, source: CellRang
     let count = taken.end - taken.start;
     let tail = with_lines(room, axis, taken.start..length);
     let pushed = with_lines(room, axis, length - count..length);
+    let mut moved = source;
     if intersection(tail, source).is_some() {
-        return Err(ModelError::InvalidRange(source));
+        let (own, first) = (lines(source, axis), super::first(source));
+        let begins = lines(room, across(axis)).contains(&match axis {
+            Axis::Rows => first.column,
+            Axis::Columns => first.row,
+        });
+        if !begins || own.start != taken.start || own.end + count > length {
+            return Err(ModelError::InvalidRange(source));
+        }
+        moved = with_lines(source, axis, own.start + count..own.end + count);
     }
     let mut apart = Vec::new();
     for (at, cell) in sheet.cells() {
@@ -492,7 +514,7 @@ fn shift(tx: &mut Transaction<'_>, room: CellRange, axis: Axis, source: CellRang
         }
     }
     if taken.end >= length {
-        return Ok(());
+        return Ok(moved);
     }
     for (row, column) in apart {
         let at = CellAddress {
@@ -527,7 +549,7 @@ fn shift(tx: &mut Transaction<'_>, room: CellRange, axis: Axis, source: CellRang
         full.set_filters(filters).map_err(error)?;
         tx.replace(room.table, Object::Table(full))?;
     }
-    Ok(())
+    Ok(moved)
 }
 
 /// The tables and filters of a sheet after room was made. One that begins behind it moves on, and

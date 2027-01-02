@@ -2,7 +2,9 @@ pub(crate) mod attach;
 pub(crate) mod chain;
 pub(crate) mod class;
 mod table;
-pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
+pub(crate) use table::{
+    attach_sheet_table, remove_sheet_table, remove_table_query, unlink as unlink_part,
+};
 pub(crate) mod pivot;
 pub(crate) use attach::{
     attach_part, attach_sheet_hyperlinks, attach_word_hyperlinks, attach_word_xml,
@@ -622,11 +624,11 @@ impl<'a> Opc<'a> {
         if self.input.app() == DocumentApp::Show {
             slide_refs::check(self, out)?;
         }
-        let structural = !before.walk().eq(after.walk())
+        let structural = !before.walk_text().eq(after.walk_text())
             || (self.input.app() == DocumentApp::Table && sheet::metadata_changed(before, after));
         let mut verify_assets = structural;
         if !structural && self.input.app() != DocumentApp::Table {
-            for id in after.walk() {
+            for id in after.walk_text() {
                 if self.input.app() == DocumentApp::Show
                     && matches!(
                         after.object(id)?,

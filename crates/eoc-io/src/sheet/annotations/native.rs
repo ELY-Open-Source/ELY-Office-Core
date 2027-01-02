@@ -3,7 +3,7 @@ mod encode;
 pub(super) use encode::{add, completed, duplicable, update};
 
 use super::*;
-use crate::sheet::{constraints::flag, strings};
+use crate::sheet::{constraints::flag, strings, styles::Colors};
 use eoc_model::{
     Condition, ConditionKind, ConditionalRule, ConditionalStyle, RuleOperator, RulePrompt,
     ScaleStop, ScaleValue, TextTest, TimePeriod, ValidationKind, ValidationRule,
@@ -68,6 +68,9 @@ fn find<T: Copy>(values: &[(T, &str)], key: &str) -> Result<T> {
 
 pub(super) fn heap(settings: &RuleSettings) -> usize {
     match settings {
+        RuleSettings::Preserved {
+            shown: Some(shown), ..
+        } => size_of::<RuleSettings>() + heap(shown),
         RuleSettings::Validation(v) => {
             v.input.title.len() + v.input.text.len() + v.error.title.len() + v.error.text.len()
         }
@@ -166,7 +169,7 @@ fn limit(node: Node<'_, '_>) -> Result<ScaleValue> {
     }
 }
 
-fn scale(node: Node<'_, '_>) -> Result<Condition> {
+fn scale(node: Node<'_, '_>, palette: &Colors) -> Result<Condition> {
     let scale = child(node, "colorScale")?.ok_or(Error::Unsupported)?;
     let mut stops = Vec::new();
     let mut colors = children(scale, "color");
@@ -174,7 +177,7 @@ fn scale(node: Node<'_, '_>) -> Result<Condition> {
         if stops.len() >= 3 {
             return Err(Error::Unsupported);
         }
-        let color = spark::stated(colors.next().ok_or(Error::Unsupported)?)?;
+        let color = palette.stated(colors.next().ok_or(Error::Unsupported)?, [0; 3])?;
         stops.push(ScaleStop {
             value: stop(cfvo)?,
             color,
@@ -189,13 +192,6 @@ fn scale(node: Node<'_, '_>) -> Result<Condition> {
 }
 
 fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSettings> {
-    if child(node, "dxf")?.is_some()
-        || node
-            .parent_element()
-            .is_some_and(|n| matches!(n.attribute("pivot"), Some("1" | "true")))
-    {
-        return Err(Error::Unsupported);
-    }
     let set = |key| -> Result<bool> { Ok(flag(node, key)?.unwrap_or(false)) };
     let count = |key: &str| -> Result<Option<u32>> {
         let value = node.attribute(key).map(str::parse::<u32>).transpose();
@@ -207,7 +203,7 @@ fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSetting
             node.attribute("operator").ok_or(Error::Unsupported)?,
         )?),
         Some("expression") => Condition::Expression,
-        Some("colorScale") => scale(node)?,
+        Some("colorScale") => scale(node, styles.colors())?,
         Some("containsBlanks") => Condition::Blanks(true),
         Some("notContainsBlanks") => Condition::Blanks(false),
         Some("containsErrors") => Condition::Errors(true),
@@ -237,11 +233,13 @@ fn conditional(node: Node<'_, '_>, styles: &Differentials) -> Result<RuleSetting
         }
         None => return Err(Error::Unsupported),
     };
-    let style = match node.attribute("dxfId") {
-        Some(id) => styles
+    // A rule in the extension of 2009 states its look itself.
+    let style = match (child(node, "dxf")?, node.attribute("dxfId")) {
+        (Some(own), _) => styles.stated(own)?,
+        (None, Some(id)) => styles
             .style(id.parse().map_err(|_| Error::Unsupported)?)?
             .clone(),
-        None => ConditionalStyle::default(),
+        (None, None) => ConditionalStyle::default(),
     };
     let priority = node
         .attribute("priority")
@@ -281,6 +279,7 @@ pub(super) fn preserved(
     condition: ConditionKind,
     node: Node<'_, '_>,
     kind: RuleKind,
+    shown: Option<Box<RuleSettings>>,
 ) -> RuleSettings {
     let place = node
         .attribute("priority")
@@ -288,6 +287,7 @@ pub(super) fn preserved(
     RuleSettings::Preserved {
         kind: condition,
         priority: place.and_then(|text| text.parse().ok()),
+        shown,
     }
 }
 
@@ -296,14 +296,20 @@ pub(super) fn settings(
     kind: RuleKind,
     styles: &Differentials,
 ) -> Result<RuleSettings> {
+    let pivoted = |n: Node<'_, '_>| matches!(n.attribute("pivot"), Some("1" | "true"));
+    let owned = node.parent_element().is_some_and(pivoted);
     match match kind {
         RuleKind::Validation => validation(node),
         RuleKind::ConditionalFormat => match node.attribute("type") {
-            Some("dataBar" | "iconSet") => drawn::read(node),
+            Some("dataBar" | "iconSet") => drawn::read(node, styles.colors()),
             _ => conditional(node, styles),
         },
     } {
-        Err(Error::Unsupported) => Ok(preserved(condition_kind(node, kind), node, kind)),
+        Err(Error::Unsupported) => Ok(preserved(condition_kind(node, kind), node, kind, None)),
+        Ok(found) if owned && !found.is_extension() => {
+            let shown = Some(Box::new(found));
+            Ok(preserved(condition_kind(node, kind), node, kind, shown))
+        }
         result => result,
     }
 }

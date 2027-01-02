@@ -328,7 +328,7 @@ fn transfer(source: FileFormat, target: FileFormat) -> Result {
     let Object::Chart(value) = saved.model().object(chart_copy)? else {
         panic!("{what}")
     };
-    let cells = value.series[0].values;
+    let cells = value.series[0].values.unwrap();
     let changed = doc.edit(saved.version(), |tx| {
         let Object::Table(mut table) = tx.model().object(cells.table)?.clone() else {
             return Err(ModelError::InvalidLocation);

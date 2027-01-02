@@ -1,0 +1,39 @@
+ECMA-376-1 17.3.2.12: a line with signs of emphasis has room for them, a quarter of its height. From 1.25 lines on they stand in the room between the lines.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== body
+<w:p><w:r><w:t xml:space="preserve">a</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">b </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="278" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">c </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="300" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">d </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">e </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="180" w:lineRule="auto"/></w:pPr><w:r><w:t xml:space="preserve">f </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">g </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r><w:r><w:rPr><w:position w:val="24"/></w:rPr><w:t xml:space="preserve"> up</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">h </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:line="480" w:lineRule="atLeast"/></w:pPr><w:r><w:t xml:space="preserve">i </w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve">dots</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">j</w:t></w:r><w:r><w:rPr><w:em w:val="dot"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">k</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:a
+1 | 52.34 | 36.00:b dots
+1 | 72.77 | 36.00:c dots
+1 | 95.79 | 36.00:d dots
+1 | 116.22 | 36.00:e dots
+1 | 148.91 | 36.00:f dots
+1 | 164.23 | 36.00:g dots up
+1 | 199.66 | 36.00:h dots
+1 | 219.66 | 36.00:i dots
+2 | 36.00 | 36.00:j 
+2 | 56.43 | 36.00:k
+=== word 16.0.20625
+1 | 36.00 | 36.02:a
+1 | 52.50 | 36.02:b  | 46.58:dots
+1 | 73.00 | 36.02:c  | 44.90:dots
+1 | 96.00 | 36.02:d  | 46.58:dots
+1 | 116.00 | 36.02:e  | 45.86:dots
+1 | 149.00 | 36.02:f  | 43.22:dots
+1 | 164.00 | 36.02:g  | 46.58:dots  | 74.42:up
+1 | 199.50 | 36.02:h  | 46.58:dots
+1 | 223.00 | 36.02:i  | 42.26:dots
+2 | 36.00 | 36.02:j  | 42.00:
+2 | 56.50 | 36.02:k

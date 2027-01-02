@@ -1038,7 +1038,9 @@ fn embedded_chart(case: &Case) -> Verdict {
 }
 
 fn picture(case: &Case) -> Verdict {
-    use eoc::render::{decode_image, picture_data, stored_picture};
+    use eoc::render::{decode_image, picture_data, picture_density, stored_picture};
+    let density = picture_density(&case.bytes);
+    assert!(density.iter().all(|side| side.is_finite() && *side >= 1.));
     let decoded = decode_image(&case.bytes, 0);
     let data = picture_data(Arc::from(&case.bytes[..]));
     let stored = stored_picture(Arc::from(&case.bytes[..]));

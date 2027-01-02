@@ -5,7 +5,7 @@ use eoc_model::{CellLayout, Table};
 use roxmltree::Node;
 
 use super::{grid, one};
-use crate::word::{prefix, whitespace};
+use crate::word::{prefix, review::closed, whitespace};
 use crate::xml::{self, Edits};
 use crate::{Error, Result};
 
@@ -75,43 +75,6 @@ pub(super) fn plan(before: &Table, after: &Table) -> Option<Plan> {
         plan[source as usize] = Some(row);
     }
     plan.iter().any(Option::is_some).then_some(plan)
-}
-
-/// Whether nothing outside of these rows depends on what is in them.
-fn closed(rows: &[Node<'_, '_>], w: &str) -> bool {
-    let mut open = BTreeSet::new();
-    let mut fields = 0usize;
-    for node in rows.iter().flat_map(Node::descendants) {
-        if node.tag_name().namespace() != Some(w) {
-            continue;
-        }
-        let name = node.tag_name().name();
-        let id = node.attribute((w, "id")).unwrap_or_default();
-        let fine = match name {
-            "commentReference" | "ins" | "del" | "moveFrom" | "moveTo" => false,
-            "fldChar" => match node.attribute((w, "fldCharType")) {
-                Some("begin") => {
-                    fields += 1;
-                    true
-                }
-                Some("end") => {
-                    let inside = fields > 0;
-                    fields = fields.saturating_sub(1);
-                    inside
-                }
-                _ => fields > 0,
-            },
-            _ => match (name.strip_suffix("Start"), name.strip_suffix("End")) {
-                (Some(key), _) => open.insert((key, id)),
-                (_, Some(key)) => open.remove(&(key, id)),
-                _ => true,
-            },
-        };
-        if !fine {
-            return false;
-        }
-    }
-    open.is_empty() && fields == 0
 }
 
 fn named(node: Node<'_, '_>, w: &str, names: &[&str]) -> bool {

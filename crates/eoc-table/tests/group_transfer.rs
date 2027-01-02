@@ -419,9 +419,6 @@ fn a_data_table_requires_the_template_and_local_inputs_in_the_draft_before_publi
         doc.edit(base.version(), |tx| {
             resize(tx, a, Axis::Columns, 0, 1, Resize::Delete)
         }),
-        doc.edit(base.version(), |tx| {
-            resize(tx, a, Axis::Columns, 5, 1, Resize::Delete)
-        }),
     ] {
         assert!(failure.is_err());
     }

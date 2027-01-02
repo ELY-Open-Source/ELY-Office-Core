@@ -111,7 +111,7 @@ fn filtered_rows_match_a_test_of_every_cell_and_each_text_is_matched_once() {
 }
 
 #[test]
-fn a_filter_with_a_long_text_changes_nothing_and_an_empty_text_means_empty_cells() {
+fn a_filter_finds_a_long_text_and_an_empty_one_means_empty_cells() {
     let doc = new_workbook().unwrap();
     let start = doc.snapshot().unwrap();
     let id = start.model().order()[0];
@@ -133,21 +133,22 @@ fn a_filter_with_a_long_text_changes_nothing_and_an_empty_text_means_empty_cells
         row_count: 5,
         column_count: 1,
     };
-    let apply = |condition| {
+    let apply = |base: &Snapshot, condition| {
         let column = FilterColumn {
             column: 0,
             condition,
         };
-        apply_filter(&doc, &before, range, vec![column])
+        apply_filter(&doc, base, range, vec![column])
     };
     let listed = |text: &str| FilterCondition::Values {
         items: vec![text.into()],
         blank: false,
     };
-    let refused = apply(listed(&long)).err();
-    assert_eq!(refused, Some(ModelError::LongFilterText));
-    assert_eq!(doc.snapshot().unwrap().version(), before.version());
-    let after = apply(listed("")).unwrap();
+    let after = apply(&before, listed(&long)).unwrap();
+    let filter = &table(after.model(), id).unwrap().filters()[0];
+    assert_eq!(filter.excluded, [1..3, 4..5]);
+    let before = doc.undo(after.version()).unwrap();
+    let after = apply(&before, listed("")).unwrap();
     let filter = &table(after.model(), id).unwrap().filters()[0];
     let blank = FilterCondition::Values {
         items: Vec::new(),

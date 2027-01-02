@@ -58,7 +58,7 @@ impl<'a, 'i> Layout<'a, 'i> {
         let mut layout = Self::default();
         let w = class.word();
         let mut ids = before
-            .walk()
+            .walk_text()
             .filter(|&id| !matches!(before.object(id), Ok(Object::Table(_))));
         let mut inline = BTreeSet::new();
         let mut remaining = crate::MAX_EXPANDED_BYTES;
@@ -95,9 +95,15 @@ impl<'a, 'i> Layout<'a, 'i> {
         if ids.next().is_some() {
             return Err(Error::InvalidPackage);
         }
-        layout.original = before.walk().filter(|id| !inline.contains(id)).collect();
+        layout.original = before
+            .walk_text()
+            .filter(|id| !inline.contains(id))
+            .collect();
         layout.plan_anchors(before, after, &mut inline)?;
-        layout.target = after.walk().filter(|id| !inline.contains(id)).collect();
+        layout.target = after
+            .walk_text()
+            .filter(|id| !inline.contains(id))
+            .collect();
         order::check_anchors(
             before,
             after,
@@ -114,7 +120,7 @@ impl<'a, 'i> Layout<'a, 'i> {
             eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
             other => Error::from(other),
         })?;
-        for id in model.walk() {
+        for id in model.walk_text() {
             if !matches!(model.object(id)?, Object::Drawing(_)) {
                 continue;
             }
@@ -230,7 +236,20 @@ impl<'a, 'b> Writer<'a, 'b> {
         for &id in items {
             if let Some(&node) = layout.equations.get(&id) {
                 if layout.removed.contains(&id) {
-                    edits.replace(node.range(), String::new());
+                    // A display paragraph goes with the last of its equations.
+                    let around = equations::around(node);
+                    let mut others = items.iter().filter(|other| {
+                        let other = layout.equations.get(other).copied();
+                        around.is_some() && other.and_then(equations::around) == around
+                    });
+                    match around {
+                        Some(around) if others.clone().all(|id| layout.removed.contains(id)) => {
+                            if others.next() == Some(&id) {
+                                edits.replace(around.range(), String::new());
+                            }
+                        }
+                        _ => edits.replace(node.range(), String::new()),
+                    }
                 } else {
                     let Object::Equation(value) = self.after.object(id)? else {
                         return Err(Error::Unrepresentable);

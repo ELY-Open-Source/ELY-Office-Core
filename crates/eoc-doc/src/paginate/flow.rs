@@ -9,13 +9,13 @@ use eoc_model::{
 
 use super::{
     Pager, PaginationError, PrintedEquation, PrintedImage, PrintedRect, Result,
-    anchors::{Anchors, framed},
+    anchors::{Anchors, framed, side},
     columns::Begins,
     decoration::Row,
     emu,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, line_pitch, natural, set_height, sizes},
+    spacing::{Previous, height, line_pitch, natural, reserve_marks, set_height, sizes},
 };
 use crate::wrap::place_frame;
 use crate::{ListLabel, PlacedPicture, WrapContext, text_intervals};
@@ -222,6 +222,7 @@ impl Pager<'_> {
             // Word gives a wide equation a line of its own and lets it run over the edge.
             if matches!(self.model.object(*id)?, Object::Equation(_)) {
                 item.advance = item.advance.min(room.max(1));
+                item.gap = item.gap.min(item.advance - 1);
             }
         }
         let style = self.model.object_style(id)?;
@@ -419,6 +420,7 @@ impl Pager<'_> {
                 state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
+                    reserve_marks(self.model, line, flow.line, grid)?;
                     let dimensions = height(self.model, sizes(line), flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }
@@ -766,6 +768,17 @@ impl Pager<'_> {
             style
         };
         let (text, fallback) = self.mark_metrics(&line)?;
+        let metrics = self.around(&layout, text);
+        let color = format.color_rgb.unwrap_or([0; 3]);
+        Ok(((Arc::new(layout), color), (metrics, text), fallback))
+    }
+
+    /// What a line needs with this equation in it.
+    pub(super) fn around(
+        &self,
+        layout: &eoc_render::math::MathLayout,
+        text: eoc_text::LineMetrics,
+    ) -> eoc_text::LineMetrics {
         let mut metrics = text;
         metrics.include(eoc_text::LineMetrics {
             ascent: if self.model.has_word_settings() {
@@ -776,8 +789,7 @@ impl Pager<'_> {
             descent: layout.height_emu() - layout.baseline_emu(),
             line_gap: 0,
         });
-        let color = format.color_rgb.unwrap_or([0; 3]);
-        Ok(((Arc::new(layout), color), (metrics, text), fallback))
+        metrics
     }
 
     pub(super) fn print_math(
@@ -807,6 +819,21 @@ impl Pager<'_> {
         let (formula, metrics, fallback) = self.math(object, equation)?;
         let width = formula.0.width_emu();
         let defaults = &self.model.word_settings().default_flow;
+        let [left, right] = self.model.word_settings().equation_margins.map(emu);
+        let column = self.horizontal();
+        let room = column.end - column.start - left - right;
+        if let Some(lines) = self.equation_lines(object, room)? {
+            for (formula, offset, line) in lines {
+                let pitch = line_pitch(&self.section);
+                let metrics = (line, metrics.1);
+                let (h, ascent) = height(self.model, metrics, defaults.line, pitch, false)?;
+                self.fit(object, h)?;
+                let x = self.horizontal().start + left + offset;
+                self.print_math(object, formula, x, self.y + ascent)?;
+                self.y += h;
+            }
+            return self.marker_fallback(self.pages.len() - 1, object, fallback);
+        }
         let (h, ascent) = height(
             self.model,
             metrics,
@@ -834,7 +861,14 @@ impl Pager<'_> {
             self.y += h;
         };
         self.marker_fallback(self.pages.len() - 1, object, fallback)?;
-        let x = band.start + (band.end - band.start - width).max(0) / 2;
+        let spare = (band.end - band.start - width - left - right).max(0);
+        let x = band.start
+            + left
+            + match side(self.model.equation_alignment(object)?) {
+                Alignment::Start => 0,
+                Alignment::End => spare,
+                _ => spare / 2,
+            };
         self.print_math(object, formula, x, self.y + ascent)?;
         self.y += h;
         Ok(())
@@ -938,7 +972,7 @@ impl Pager<'_> {
             y: placed.origin.1,
             width: i64::try_from(frame.width_emu).map_err(|_| PaginationError::ResourceLimit)?,
             height: i64::try_from(frame.height_emu).map_err(|_| PaginationError::ResourceLimit)?,
-            behind: placed.wrap == WrapMode::Behind,
+            behind: placed.behind,
             repeated: false,
             bounds,
         });

@@ -210,9 +210,10 @@ impl Steps {
                             |rows: u32, columns: u32| rows.checked_mul(columns).ok_or(Error::Limit);
                         let mut categories = 0;
                         for series in &chart.series {
-                            let values = series.values;
-                            categories =
-                                categories.max(count(values.row_count, values.column_count)?);
+                            let points = series.values.map_or(Ok(1), |values| {
+                                count(values.row_count, values.column_count)
+                            });
+                            categories = categories.max(points?);
                         }
                         chart_parts((chart.series.len() as u32, categories), &used, remaining)?
                     }

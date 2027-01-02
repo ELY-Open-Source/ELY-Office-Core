@@ -87,6 +87,7 @@ fn drawing(look: &Look, [left, top]: [f64; 2], size: [f64; 2], factor: f64) -> O
             width_emu: ((s.width_emu as f64 * factor).round() as u64).max(1),
             ..s
         }),
+        join: look.join,
         clip: look.clip.as_ref().map(|c| c.vector(area)),
         ..DrawingStyle::default()
     };

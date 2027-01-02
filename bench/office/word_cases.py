@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests" / "word"
 PAGE = ('<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" '
         'w:footer="360" w:gutter="0"/>')
-KEYS = ("body", "section", "styles", "settings", "defaults", "numbering")
+KEYS = ("body", "section", "styles", "settings", "defaults", "numbering", "asian")
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 FONTS = {"EOC-Latn": "Latn", "EOC-Hans": "Hans"}
@@ -31,7 +31,7 @@ def sections(path):
 
 def layouts():
     """The cases themselves, not the answers in other folders."""
-    return sorted(path for folder in (".", "aligned", "unread") for path in (CASES / folder).glob("*.txt"))
+    return sorted(path for folder in (".", "aligned", "filled", "unread") for path in (CASES / folder).glob("*.txt"))
 
 
 def parts(case):
@@ -39,7 +39,7 @@ def parts(case):
         name, _, body = part.partition("\n")
         body = body.strip()
         for key in KEYS:
-            body = body.replace("{" + key + "}", case.get(key) or (PAGE if key == "section" else ""))
+            body = body.replace("{" + key + "}", case.get(key) or {"section": PAGE, "asian": "EOC-Hans"}.get(key, ""))
         yield name.strip(), body
 
 
@@ -47,8 +47,10 @@ def static(script):
     from fontTools.ttLib import TTFont
     from fontTools.varLib import instancer
     font = TTFont(ROOT / f"tests/fixtures/fonts/{script}/font.ttf", recalcTimestamp=False)
+    mean = font["OS/2"].xAvgCharWidth  # Word leaves half of it between Latin and Chinese text.
     font = instancer.instantiateVariableFont(font, {axis.axisTag: axis.defaultValue if axis.axisTag != "wght" else 400
                                                     for axis in font["fvar"].axes})
+    font["OS/2"].xAvgCharWidth = mean
     out = BytesIO()
     font.save(out)
     return out.getvalue()

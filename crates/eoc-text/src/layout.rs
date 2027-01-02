@@ -66,6 +66,15 @@ pub enum Caps {
     Small,
 }
 
+/// Signs of emphasis at the letters, which need room beside their line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Marks {
+    /// Below the letters in every language.
+    pub under: bool,
+    /// On the side that the language of the text has for them.
+    pub beside: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub families: Vec<String>,
@@ -87,10 +96,13 @@ pub struct TextStyle {
     pub script: Option<[u8; 4]>,
     /// Text of a shape or a chart. Excel replaces missing fonts there as PowerPoint does.
     pub drawing: bool,
+    pub marks: Marks,
     /// The direction that Word orders this run in. None leaves the order to UAX #9 alone.
     pub rtl: Option<bool>,
     /// Pair kerning is on as Word understands it, whatever the font features say.
     pub pair_kerning: bool,
+    /// Word shapes the text by the OpenType tables of the font alone. An old kern table then does not count.
+    pub opentype: bool,
     pub axes: Vec<Axis>,
     pub features: Vec<Feature>,
 }
@@ -111,8 +123,10 @@ impl Default for TextStyle {
             language: "und".into(),
             script: None,
             drawing: false,
+            marks: Marks::default(),
             rtl: None,
             pair_kerning: false,
+            opentype: false,
             axes: Vec::new(),
             features: Vec::new(),
         }
@@ -214,12 +228,28 @@ pub enum Justification {
     Distribute,
 }
 
+/// What gives way when a line is too long by little.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Squeeze {
+    /// Marks with an empty half and kana, as far as the line needs it.
+    #[default]
+    Marks,
+    /// Nothing, as in Word from mode 15 on in lines that are not justified.
+    Never,
+    /// As in Word before mode 15: marks, spaces and gaps, if that is less than the line would leave empty.
+    Half,
+    /// As in Word from mode 15 on: weighed against how far the line would be spread without it.
+    Balanced,
+}
+
 /// Metrics in EMU for one object replacement character (U+FFFC).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InlineBox {
     /// UTF-8 start in the text passed to Fonts::layout.
     pub byte: usize,
     pub advance: i64,
+    /// The end of the advance that is left out where a line ends behind the object.
+    pub gap: i64,
     pub ascent: i64,
     pub descent: i64,
 }
@@ -262,8 +292,11 @@ pub struct Paragraph {
     pub top_line_punct: bool,
     pub printer: Option<std::sync::Arc<crate::PrinterMetrics>>,
     pub justify: Justification,
-    /// Narrow the spaces of a justified line for one more word, as Word does from mode 15 on.
-    pub squeeze_spaces: bool,
+    pub squeeze: Squeeze,
+    /// East Asian letters take their share when Word fills a justified line.
+    pub letters_fill: bool,
+    /// A line may end between East Asian letters. Otherwise they are broken like a word that is too long.
+    pub letters_break: bool,
     /// Justify lines that end in a manual break, except the last line.
     pub justify_hard_breaks: bool,
     pub kinsoku: bool,
@@ -302,7 +335,9 @@ impl Paragraph {
             top_line_punct: false,
             printer: None,
             justify: Justification::None,
-            squeeze_spaces: false,
+            squeeze: Squeeze::Marks,
+            letters_fill: true,
+            letters_break: true,
             justify_hard_breaks: false,
             kinsoku: true,
             hanging: false,
@@ -415,6 +450,8 @@ pub struct LineBox {
     pub clusters: Shared<Cluster>,
     pub ruby: Vec<RubyBox>,
     pub hyphenated: bool,
+    /// The signs of emphasis in this line, whose room is not part of its metrics yet.
+    pub marks: Marks,
 }
 
 impl LineBox {

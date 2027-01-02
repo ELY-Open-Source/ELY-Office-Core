@@ -1,7 +1,9 @@
+mod complex;
 mod language;
 
 use eoc_model::{
-    DiagnosticKind, Document, EditTarget, LineSpacing, Location, ModelError, Object, ParagraphFlow,
+    DiagnosticKind, Document, EditTarget, FormatLoss, LineSpacing, Location, ModelError, Object,
+    ParagraphFlow,
 };
 
 use super::*;
@@ -423,15 +425,14 @@ fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() 
         updated.model().text_formats(id)?
     );
     let source = xml_document(Transitional, "<w:p><w:r><w:t>1</w:t></w:r></w:p>");
-    let (package, doc) = open(Transitional, source)?;
+    let (_, doc) = open(Transitional, source)?;
     let before = doc.snapshot()?;
     let id = before.model().order()[0];
     let updated = doc.edit(before.version(), |tx| {
         tx.set_paragraph_format(id, heading(10, Alignment::Center))
-    })?;
-    assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
-    let restored = doc.undo(updated.version())?;
-    let updated = doc.edit(restored.version(), |tx| {
+    });
+    assert_eq!(updated.err(), Some(FormatLoss::HeadingLevel.into()));
+    let updated = doc.edit(before.version(), |tx| {
         tx.set_text_format(
             id,
             0..1,
@@ -440,8 +441,9 @@ fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() 
                 ..Default::default()
             },
         )
-    })?;
-    assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
+    });
+    assert_eq!(updated.err(), Some(FormatLoss::FontSize.into()));
+    assert_eq!(doc.snapshot()?.version(), before.version());
     Ok(())
 }
 
@@ -503,7 +505,6 @@ fn the_direction_of_a_run_is_read_kept_and_written() -> Result<()> {
     Ok(())
 }
 
-/// Word 16.0.20625.20254 has a second font, size, weight and slant for `w:cs` and `w:rtl`.
 /// Word 16.0.20625.20254, twelve fonts with Hebrew and Arabic text: without a name for complex scripts
 /// these runs are in Times New Roman, whatever their other fonts are.
 #[test]
@@ -531,6 +532,7 @@ fn a_complex_run_that_names_no_font_is_in_times_new_roman() -> Result<()> {
     Ok(())
 }
 
+/// Word 16.0.20625.20254 has a second font, size, weight and slant for `w:cs` and `w:rtl`.
 #[test]
 fn runs_take_the_set_of_properties_that_word_takes() -> Result<()> {
     const ANSWERS: &str = include_str!("../../../../../tests/word/runs/scripts.tsv");
@@ -693,6 +695,112 @@ fn a_file_without_paragraph_defaults_has_the_spacing_of_word() -> Result<()> {
             })?;
             let (_, again) = Package::open(&package.encode(&edited)?)?;
             assert_eq!(again.snapshot()?.model().word_settings().default_flow, flow);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn signs_of_emphasis_are_read_changed_and_saved() -> Result<()> {
+    use eoc_model::Emphasis;
+    let all = [
+        ("dot", Emphasis::Dot),
+        ("comma", Emphasis::Comma),
+        ("circle", Emphasis::Circle),
+        ("underDot", Emphasis::UnderDot),
+        ("none", Emphasis::None),
+    ];
+    for class in [Strict, Transitional] {
+        for (index, (name, emphasis)) in all.into_iter().enumerate() {
+            let body = format!(
+                r#"<w:p><w:r><w:rPr><w:b/><w:em x:k="1" w:val="{name}"/></w:rPr><w:t>12</w:t></w:r></w:p>"#
+            );
+            let (package, doc) = open(class, xml_document(class, &body))?;
+            let before = doc.snapshot()?;
+            let id = before.model().order()[0];
+            let stated = |model: &Model, id| -> Result<Vec<_>> {
+                let runs = model.layout_formats(EditTarget::Object(id))?;
+                Ok(runs.into_iter().map(|run| run.format.emphasis).collect())
+            };
+            assert_eq!(stated(before.model(), id)?, [Some(emphasis)]);
+            assert_eq!(before.model().diagnostics().count(), 0);
+            let (next, wanted) = all[(index + 1) % all.len()];
+            let changed = doc.edit(before.version(), |tx| {
+                let format = Format {
+                    emphasis: Some(wanted),
+                    ..Format::default()
+                };
+                tx.set_text_format(id, 0..2, format)
+            })?;
+            let (saved, again) = Package::open(&package.encode(&changed)?)?;
+            let xml = std::str::from_utf8(saved.part(MAIN)?).unwrap();
+            assert!(
+                xml.contains(&format!(r#"<w:em x:k="1" w:val="{next}"/>"#)),
+                "{xml}"
+            );
+            let again = again.snapshot()?;
+            let id = again.model().order()[0];
+            assert_eq!(stated(again.model(), id)?, [Some(wanted)]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ligatures_are_read_changed_and_saved_in_the_namespace_of_word_2010() -> Result<()> {
+    use eoc_model::Ligatures;
+    let kinds = |standard, contextual, historical, discretional| Ligatures {
+        standard,
+        contextual,
+        historical,
+        discretional,
+    };
+    let all = [
+        ("none", kinds(false, false, false, false)),
+        ("standardContextual", kinds(true, true, false, false)),
+        ("historicalDiscretional", kinds(false, false, true, true)),
+        (
+            "standardContextualHistorical",
+            kinds(true, true, true, false),
+        ),
+        ("all", kinds(true, true, true, true)),
+    ];
+    for (index, (name, value)) in all.into_iter().enumerate() {
+        // The first text states it, the second has nothing, not even the namespace.
+        let body = format!(
+            r#"<w:p><w:r><w:rPr><w:b/><v:ligatures xmlns:v="{W14}" v:val="{name}"/></w:rPr><w:t>12</w:t></w:r><w:r><w:t>34</w:t></w:r></w:p>"#
+        );
+        let (package, doc) = open(Transitional, xml_document(Transitional, &body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let stated = |model: &Model, id, at: usize| -> Result<Option<Ligatures>> {
+            let runs = model.layout_formats(EditTarget::Object(id))?;
+            let found = runs.iter().find(|run| run.bytes.contains(&at));
+            Ok(found.and_then(|run| run.format.ligatures))
+        };
+        assert_eq!(stated(before.model(), id, 0)?, Some(value));
+        assert_eq!(stated(before.model(), id, 2)?, None);
+        let (next, wanted) = all[(index + 1) % all.len()];
+        let changed = doc.edit(before.version(), |tx| {
+            let format = Format {
+                ligatures: Some(wanted),
+                ..Format::default()
+            };
+            tx.set_text_format(id, 0..4, format)
+        })?;
+        let (saved, again) = Package::open(&package.encode(&changed)?)?;
+        let source = std::str::from_utf8(saved.part(MAIN)?).unwrap();
+        let tree = xml::parse(source)?;
+        let written: Vec<_> = tree
+            .descendants()
+            .filter(|node| node.has_tag_name((W14, "ligatures")))
+            .map(|node| node.attribute((W14, "val")))
+            .collect();
+        assert_eq!(written, [Some(next); 2], "{source}");
+        let again = again.snapshot()?;
+        let id = again.model().order()[0];
+        for at in [0, 2] {
+            assert_eq!(stated(again.model(), id, at)?, Some(wanted));
         }
     }
     Ok(())

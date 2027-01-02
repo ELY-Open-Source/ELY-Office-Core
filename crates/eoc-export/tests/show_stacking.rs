@@ -8,11 +8,12 @@ use eoc_export::{
 };
 use eoc_model::{
     BorderStyle, Cell, CellAddress, CellBorder, CellLayout, CellRange, CellValue, Chart, ChartKind,
-    Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Effects, Fill, Glow, Model, Object,
-    ObjectId, Series, Shadow, Shape, SlideId, SlideObjectSettings, SlideRect, SlideSize, Snapshot,
-    Stroke, Table, TableLayout, VerticalAlign,
+    Crop, Document, Drawing, DrawingStyle, EMU_PER_LOGICAL_PX as PX, Effects, Fill, Glow, Model,
+    Object, ObjectId, Picture, PictureCover, PictureFill, PictureTiles, Series, Shadow, Shape,
+    SlideId, SlideObjectSettings, SlidePaint, SlideRect, SlideSize, Snapshot, Stroke, Table,
+    TableLayout, VerticalAlign,
 };
-use eoc_render::{ImagePage, SlideHitMap, chart, chart::LabelKind};
+use eoc_render::{ImagePage, SlideHitMap, chart, chart::LabelKind, picture_data};
 use eoc_text::{Fonts, TextStyle};
 
 const RED: [u8; 4] = [203, 18, 47, 255];
@@ -599,4 +600,120 @@ fn a_glowing_box_is_one_picture_with_its_text_on_top_as_text() {
     assert!((216..=242).contains(&alpha), "{alpha}");
     assert_eq!(pixel(&image, 88, 120), [0; 4]);
     assert_eq!(pixel(&image, 170, 130), BLUE);
+}
+
+#[test]
+fn a_picture_fill_is_embedded_once_for_all_its_tiles_and_slides() {
+    let (mut model, slide) = deck();
+    // Red and blue.
+    let mut bytes =
+        b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+    bytes.extend([0; 24]);
+    bytes.extend([0, 0, 255, 255, 0, 0, 0, 0]);
+    let stretched = PictureFill {
+        data: picture_data(bytes.into()).unwrap(),
+        crop: [0; 4],
+        alpha: 255,
+        upright: false,
+        cover: PictureCover::Stretched([0; 4]),
+    };
+    let filled = |fill: PictureFill| DrawingStyle {
+        fill: Some(Fill::Picture(fill.into())),
+        ..DrawingStyle::default()
+    };
+    let tiled = PictureFill {
+        cover: PictureCover::Tiled(PictureTiles {
+            size_emu: [20 * PX as u64; 2],
+            offset_emu: [0; 2],
+            anchor: [0; 2],
+            mirrored: [true, false],
+        }),
+        ..stretched.clone()
+    };
+    let half = PictureFill {
+        crop: [50_000, 0, 0, 0],
+        ..stretched.clone()
+    };
+    for (left, fill) in [(100, tiled), (300, half)] {
+        let at = rect(left, 100, 50, 40);
+        add(&mut model, slide, at, Shape::Rectangle, filled(fill));
+    }
+    let mut design = model.page_design(slide).unwrap().clone();
+    design.layer.background = Some(SlidePaint::Fill(Fill::Picture(stretched.into())));
+    model.set_page_design(slide, design).unwrap();
+    let state = snapshot(model);
+
+    let page = image(&state, slide);
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    for (x, y, color) in [
+        // The background, then tiles of which every second is mirrored, then the blue half.
+        (20, 20, red),
+        (580, 300, blue),
+        (102, 110, red),
+        (118, 110, blue),
+        (122, 130, blue),
+        (138, 130, red),
+        (142, 110, red),
+        (348, 120, blue),
+    ] {
+        assert_eq!(pixel(&page, x, y), color, "{x} {y}");
+    }
+
+    // At the cut PowerPoint mixes in what is cut off.
+    let cut = pixel(&page, 302, 120);
+    let close = (cut.iter().zip([115, 0, 140, 255])).all(|(a, b)| a.abs_diff(b) <= 3);
+    assert!(close, "{cut:?}");
+
+    let text = pdf(&state, slide);
+    assert_eq!(text.matches("/Width 2 /Height 1").count(), 1);
+    assert_eq!(text.matches("/Width 1 /Height 1").count(), 1);
+    // One for the background, a tile with its mirrored neighbor, and the cut one.
+    assert_eq!(text.matches(" Do\n").count(), 4);
+    assert_eq!(text.matches("/PatternType 1").count(), 1);
+    // The background is drawn over the whole page, upright.
+    assert!(text.contains("450 0 0 -240 0 240 cm"));
+}
+
+/// 53 by 37 computed pixels on 40 by 30.
+#[test]
+fn a_picture_file_has_the_curve_of_powerpoint_files_and_the_window_that_of_its_window() {
+    // Row 11 of the picture file and row 7 of the window, from PowerPoint 16.0.20625.
+    const FILE: [u8; 40] = [
+        124, 232, 107, 118, 137, 141, 171, 36, 149, 197, 159, 167, 74, 159, 139, 150, 80, 62, 180,
+        202, 107, 134, 91, 185, 120, 96, 79, 87, 220, 131, 91, 141, 119, 185, 36, 115, 97, 153,
+        200, 85,
+    ];
+    const WINDOW: [u8; 40] = [
+        132, 160, 47, 134, 141, 155, 193, 96, 131, 95, 194, 78, 137, 131, 128, 73, 137, 147, 136,
+        190, 79, 111, 150, 176, 80, 118, 134, 132, 174, 113, 150, 148, 167, 58, 118, 119, 159, 66,
+        108, 153,
+    ];
+    let (mut model, slide) = deck();
+    let mut bytes =
+        b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x35\0\0\0\x25\0\0\0\x01\0\x18\0".to_vec();
+    bytes.extend([0; 24]);
+    for y in (0..37usize).rev() {
+        for x in 0..53usize {
+            bytes.extend([(x * 73 + y * 151 + x * y * 37) as u8; 3]);
+        }
+        bytes.push(0);
+    }
+    let picture = Shape::Picture(Picture {
+        data: picture_data(bytes.into()).unwrap(),
+        crop: Crop::default(),
+        alt_text: String::new(),
+    });
+    let at = rect(100, 100, 40, 30);
+    add(&mut model, slide, at, picture, DrawingStyle::default());
+    let state = snapshot(model);
+    let file = image(&state, slide);
+    let scale = 1. / PX as f64;
+    let stage =
+        screen::Stage::new(&state, slide, &mut fonts(), scale, None, &mut || false).unwrap();
+    for (page, row, wanted) in [(&file, 11, FILE), (stage.image(), 7, WINDOW)] {
+        for (x, wanted) in (100..).zip(wanted) {
+            let [gray, ..] = pixel(page, x, 100 + row);
+            assert!(gray.abs_diff(wanted) <= 2, "{row} {x}: {gray} {wanted}");
+        }
+    }
 }

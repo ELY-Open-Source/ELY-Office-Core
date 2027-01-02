@@ -42,6 +42,7 @@ pub const EOC_FEATURE_QUOTAS: u32 = 32;
 pub const EOC_FEATURE_FIND: u32 = 64;
 pub const EOC_FEATURE_COMPOSITION: u32 = 128;
 pub const EOC_FEATURE_CLIPBOARD: u32 = 256;
+pub const EOC_FEATURE_OPERATIONS: u32 = 512;
 
 pub const EOC_BACKEND_CPU: u32 = 1;
 
@@ -261,6 +262,22 @@ pub const EOC_CLIP_RTF: u32 = 3;
 pub const EOC_CLIP_PICTURE: u32 = 4;
 pub const EOC_CLIP_PACKAGE: u32 = 5;
 
+pub const EOC_FIELD_NOTHING: u32 = 0;
+pub const EOC_FIELD_BOOLEAN: u32 = 1;
+pub const EOC_FIELD_INTEGER: u32 = 2;
+pub const EOC_FIELD_NUMBER: u32 = 3;
+pub const EOC_FIELD_TEXT: u32 = 4;
+pub const EOC_FIELD_BYTES: u32 = 5;
+pub const EOC_FIELD_LIST: u32 = 6;
+pub const EOC_FIELD_RECORD: u32 = 7;
+
+pub const EOC_ITEMS_SLIDES: u32 = 1;
+pub const EOC_ITEMS_COMMENTS: u32 = 2;
+pub const EOC_ITEMS_NEW_OBJECTS: u32 = 3;
+pub const EOC_ITEMS_CHANGED_SLIDES: u32 = 4;
+pub const EOC_ITEMS_CHANGED_STYLES: u32 = 5;
+pub const EOC_ITEMS_CHANGED_COMMENTS: u32 = 6;
+
 pub type eoc_status = i32;
 pub type eoc_handle = u64;
 pub type eoc_engine = eoc_handle;
@@ -466,6 +483,30 @@ pub struct eoc_edit {
     pub text: *const c_char,
     pub text_length: u64,
     pub number: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_field {
+    pub name: *const c_char,
+    pub name_length: u64,
+    pub kind: u32,
+    pub reserved: u32,
+    pub integer: i64,
+    pub number: f64,
+    pub data: *const c_void,
+    pub length: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct eoc_operation {
+    pub size: u32,
+    pub version: u32,
+    pub name: *const c_char,
+    pub name_length: u64,
+    pub fields: *const eoc_field,
+    pub count: u64,
 }
 
 #[repr(C)]

@@ -162,10 +162,7 @@ pub(super) fn total(engine: &mut Engine<'_>, args: Args) -> Checked<Operand> {
         .pivots()
         .iter()
         .find(|pivot| {
-            let (output, report) = (pivot.output, pivot.layout.report.is_some());
-            let pages = pivot.layout.page_size().0;
-            let filters = pages + u32::from(pages > 0 && report);
-            area.first_row >= output.first_row + filters
+            area.first_row >= pivot.output.first_row + pivot.layout.filter_rows()
                 && pivot.covers(area.first_row, area.first_column)
         })
         .ok_or_else(absent)?;

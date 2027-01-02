@@ -283,7 +283,7 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
     for class in [Strict, Transitional] {
         let encoded = created(class)?;
         let (path, original) = styles(&encoded)?;
-        let opaque = original.replace(r#"<bgColor rgb="FF010203"/>"#, r#"<bgColor theme="3"/>"#);
+        let opaque = original.replace(r#"<bgColor rgb="FF010203"/>"#, r#"<bgColor theme="none"/>"#);
         assert_ne!(original, opaque);
         let bytes = with_parts(&encoded, &[(&path, opaque.as_bytes())])?;
         let mut session = Session::default();
@@ -297,6 +297,7 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
             RuleSettings::Preserved {
                 kind: ConditionKind::CellIs,
                 priority: Some(1),
+                shown: None,
             }
         );
         assert_eq!(
@@ -304,6 +305,7 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
             RuleSettings::Preserved {
                 kind: ConditionKind::Expression,
                 priority: Some(2),
+                shown: None,
             }
         );
         let edited = doc.edit(before.version(), |tx| {
@@ -328,18 +330,19 @@ fn existing_opaque_differentials_retain_their_indices_when_a_new_rule_needs_a_st
         assert_eq!(worksheet.matches(r#"dxfId="1""#).count(), 1);
         let xml = part(&out, &path)?;
         assert!(
-            xml.find(r#"<bgColor theme="3"/>"#).unwrap()
+            xml.find(r#"<bgColor theme="none"/>"#).unwrap()
                 < xml.find(r#"<bgColor rgb="FF010203"/>"#).unwrap()
         );
         let saved = open(&out)?;
         let owner = saved.model().order()[0];
         let result = rules::style(&saved, at(owner, 0, 4), &CONTEXT).unwrap();
-        assert_eq!(result, style());
+        assert_eq!(result, style().shown(saved.model()));
         assert_eq!(
             workbook::table(saved.model(), owner)?.annotations().rules[0].settings,
             RuleSettings::Preserved {
                 kind: ConditionKind::CellIs,
                 priority: Some(1),
+                shown: None,
             }
         );
     }
@@ -554,10 +557,10 @@ fn copies_of_new_conditional_rules_have_places_and_thresholds_of_their_own() -> 
         for snapshot in [&current, &after] {
             let key = snapshot.model().order()[0];
             let source = rules::style(snapshot, at(key, 1, 2), &CONTEXT).unwrap();
-            assert_eq!(source.fill_rgb, Some([50, 0, 0]));
+            assert_eq!(source.fill_rgb(), Some([50, 0, 0]));
             assert_eq!(source.font.italic, None);
             let target = rules::style(snapshot, at(key, 3, 5), &CONTEXT).unwrap();
-            assert_eq!(target.fill_rgb, Some([100, 0, 0]));
+            assert_eq!(target.fill_rgb(), Some([100, 0, 0]));
             assert_eq!(target.font.italic, Some(true));
             assert_eq!(
                 placed(snapshot, 0)?,
@@ -1057,13 +1060,14 @@ fn styles(bytes: &[u8]) -> Result<(String, String)> {
 
 fn style() -> ConditionalStyle {
     ConditionalStyle {
-        fill_rgb: Some([1, 2, 3]),
+        fill: Some([1, 2, 3].into()),
         font: Format {
             bold: Some(true),
             italic: Some(false),
             color_rgb: Some([0xaa, 0xbb, 0xcc]),
             ..Default::default()
         },
+        ..ConditionalStyle::default()
     }
 }
 
@@ -1194,13 +1198,13 @@ fn new_validation_and_conditional_formats_reopen_with_reused_differentials_and_l
         for column in [1, 2] {
             assert_eq!(
                 rules::style(&before, at(key, 0, column), &CONTEXT).unwrap(),
-                style()
+                style().shown(before.model())
             );
         }
         assert_eq!(
             rules::style(&before, at(key, 1, 3), &CONTEXT)
                 .unwrap()
-                .fill_rgb,
+                .fill_rgb(),
             Some([50, 0, 0])
         );
         assert_eq!(session.encode(&before, SaveTarget::NewFile)?, bytes);
@@ -1209,7 +1213,7 @@ fn new_validation_and_conditional_formats_reopen_with_reused_differentials_and_l
             let RuleSettings::Conditional(settings) = &mut rule.settings else {
                 unreachable!()
             };
-            settings.style.fill_rgb = Some([4, 5, 6]);
+            settings.style.fill = Some([4, 5, 6].into());
             settings.condition = Condition::CellIs(RuleOperator::Between);
             rule.formulas = vec!["=1".into(), "=10".into()];
             rules::replace(tx, key, 0, rule)?;
@@ -1239,17 +1243,17 @@ fn new_validation_and_conditional_formats_reopen_with_reused_differentials_and_l
         assert_eq!(
             rules::style(&reopened, at(owner, 0, 1), &CONTEXT)
                 .unwrap()
-                .fill_rgb,
+                .fill_rgb(),
             Some([4, 5, 6])
         );
         assert_eq!(
             rules::style(&reopened, at(owner, 0, 2), &CONTEXT).unwrap(),
-            style()
+            style().shown(reopened.model())
         );
         assert_eq!(
             rules::style(&reopened, at(owner, 1, 3), &CONTEXT)
                 .unwrap()
-                .fill_rgb,
+                .fill_rgb(),
             Some([100, 0, 0])
         );
         assert_eq!(
@@ -1284,6 +1288,7 @@ fn source_messages_relocate_without_rebuilding_sibling_rules_or_unknown_attribut
             RuleSettings::Preserved {
                 kind: ConditionKind::Unknown,
                 priority: Some(1),
+                shown: None,
             }
         );
         assert_eq!(

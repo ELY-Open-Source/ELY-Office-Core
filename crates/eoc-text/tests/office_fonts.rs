@@ -256,3 +256,110 @@ fn hebrew_in_a_font_of_one_width_takes_the_helper_of_each_program() {
         assert_eq!(used.names.last().unwrap(), helper, "{app:?} {pages:x}");
     }
 }
+
+/// Word and PowerPoint 16.0.20625.20254 draw a digit with U+20E3 alone as the digit with the box for a missing
+/// sign over it. With U+FE0F it is a key, which has colors in Word and none in PowerPoint.
+#[test]
+fn a_key_needs_its_selector_and_is_black_on_slides() {
+    for (app, slide) in [(OfficeApp::Word, false), (OfficeApp::PowerPoint, true)] {
+        let mut fonts = Fonts::default();
+        fonts.add_embedded_as("Calibri", LATIN.into()).unwrap();
+        // Another font that could help out, as Segoe UI Emoji does on Windows.
+        fonts
+            .add_embedded_as("Segoe UI Emoji", copy(LATIN, "Segoe UI Emoji", 1))
+            .unwrap();
+        fonts.follow_office(OfficeFonts::new(app, None));
+        let style = TextStyle {
+            families: vec!["Calibri".into()],
+            ..TextStyle::default()
+        };
+        let mut paragraph = Paragraph::new(i64::from(i32::MAX), 200_000);
+        paragraph.slide = slide;
+        let mut line = |text: &str| {
+            let layout = fonts.layout(text, &style, &[], &paragraph).unwrap();
+            (layout.lines[0].clone(), layout.issues.len())
+        };
+        let (digit, _) = line("1");
+        let (marked, issues) = line("1\u{20e3}");
+        assert_eq!((marked.clusters.len(), issues), (1, 1), "{app:?}");
+        assert_eq!(marked.advance, digit.advance, "{app:?}");
+        let glyphs = &marked.clusters[0].glyphs;
+        assert_eq!(glyphs[0].id, digit.clusters[0].glyphs[0].id);
+        assert_eq!((glyphs.len(), glyphs[1].id, glyphs[1].x_advance), (2, 0, 0));
+        assert!(!digit.clusters[0].synthesis.black);
+        let (key, _) = line("1\u{fe0f}\u{20e3}");
+        assert_eq!(key.clusters[0].synthesis.black, slide);
+    }
+}
+
+/// A copy of the Latin font that has this sign in the place of its ellipsis.
+fn signed(name: &str, sign: char) -> Arc<[u8]> {
+    const ELLIPSIS: u16 = 0x2026;
+    let sign = u16::try_from(u32::from(sign)).unwrap();
+    let mut data = copy(LATIN, name, 1).to_vec();
+    let cmap = table(&data, b"cmap");
+    let word = |data: &[u8], at: usize| u16::from_be_bytes([data[at], data[at + 1]]);
+    for record in 0..usize::from(word(&data, cmap + 2)) {
+        let at = cmap + 4 + 8 * record + 4;
+        let at = cmap + u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let segments = usize::from(word(&data, at + 6) / 2);
+        for end in (0..segments).map(|segment| at + 14 + 2 * segment) {
+            let start = end + 2 * segments + 2;
+            let delta = start + 2 * segments;
+            if (word(&data, start), word(&data, end)) == (ELLIPSIS, ELLIPSIS) {
+                let moved = word(&data, delta).wrapping_add(ELLIPSIS).wrapping_sub(sign);
+                for (at, value) in [(start, sign), (end, sign), (delta, moved)] {
+                    data[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+        }
+    }
+    data.into()
+}
+
+/// 64 cases in each program, 16.0.20625.20254: Word takes four emoji from East Asian fonts, black, and the
+/// others do so with the signs alone.
+#[test]
+fn four_emoji_come_from_east_asian_fonts() {
+    let signs = ["\u{3297}", "\u{3299}", "\u{3030}", "\u{303d}"];
+    let east_asian = [
+        "MS PGothic",
+        "MS PGothic",
+        "Microsoft YaHei",
+        "Microsoft YaHei",
+    ];
+    for (app, selector, ours) in [
+        (OfficeApp::Word, "\u{fe0f}", east_asian),
+        (OfficeApp::Word, "", east_asian),
+        (OfficeApp::PowerPoint, "\u{fe0f}", ["Segoe UI Emoji"; 4]),
+        (OfficeApp::PowerPoint, "", ["Noto Sans SC"; 4]),
+        (OfficeApp::Excel, "\u{fe0f}", ["Segoe UI Emoji"; 4]),
+        (OfficeApp::Excel, "", ["Noto Sans SC"; 4]),
+    ] {
+        for (sign, expected) in signs.into_iter().zip(ours) {
+            let mut fonts = Fonts::default();
+            fonts.add_embedded_as("Calibri", LATIN.into()).unwrap();
+            for name in [
+                "MS PGothic",
+                "Microsoft YaHei",
+                "Noto Sans SC",
+                "Segoe UI Emoji",
+                "Segoe UI Symbol",
+            ] {
+                fonts
+                    .add_embedded_as(name, signed(name, sign.chars().next().unwrap()))
+                    .unwrap();
+            }
+            fonts.follow_office(OfficeFonts::new(app, None));
+            let style = TextStyle {
+                families: vec!["Calibri".into()],
+                ..TextStyle::default()
+            };
+            let paragraph = Paragraph::new(i64::from(i32::MAX), 200_000);
+            let text = format!("{sign}{selector}");
+            let layout = fonts.layout(&text, &style, &[], &paragraph).unwrap();
+            let used = fonts.info(layout.lines[0].clusters[0].font).unwrap();
+            assert_eq!(used.names.last().unwrap(), expected, "{app:?} {sign}");
+        }
+    }
+}

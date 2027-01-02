@@ -172,6 +172,7 @@ fn same_object(a: &Object, b: &Object) -> bool {
             let shape = match (&a.shape, &b.shape) {
                 (Shape::Group(a), Shape::Group(b)) => a.len() == b.len(),
                 (Shape::Connector { .. }, Shape::Connector { .. }) => true,
+                (Shape::StoryBox(a), Shape::StoryBox(b)) => a.same_form(b),
                 (a, b) => a == b,
             };
             let frame = |d: &Drawing| (d.left_emu, d.top_emu, d.width_emu, d.height_emu);
@@ -193,7 +194,7 @@ fn same_object(a: &Object, b: &Object) -> bool {
                     (
                         s.name.clone(),
                         s.kind,
-                        area(s.values),
+                        s.values.map(area),
                         s.categories.map(area),
                     )
                 })

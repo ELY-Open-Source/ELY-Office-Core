@@ -1,5 +1,6 @@
 use super::*;
-use crate::opc::relationship;
+use crate::opc::{picture, relationship};
+use eoc_model::PictureFill;
 
 fn text_styles(props: &BoxProperties, tag: &str, class: Conformance) -> Result<String> {
     let supported = BoxProperties {
@@ -42,14 +43,21 @@ fn background(
     new: Option<&SlidePaint>,
     class: Conformance,
     edits: &mut Edits,
+    mut link: impl FnMut(&PictureFill) -> Result<String>,
 ) -> Result<()> {
     if old == new {
         return Ok(());
     }
     let p = class.presentation();
     let common = required(root, p, "cSld")?;
-    let tag = |v: Option<&SlidePaint>| -> Result<String> {
+    let mut tag = |v: Option<&SlidePaint>| -> Result<String> {
         match v {
+            // What the file holds is only compared, so it needs no link.
+            Some(SlidePaint::Fill(Fill::Picture(fill))) => {
+                let id = if v == old { String::new() } else { link(fill)? };
+                let fill = pictured::write(class, fill, &id);
+                Ok(format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>"))
+            }
             Some(value) => Ok(format!(
                 "<p:bg><p:bgPr>{}</p:bgPr></p:bg>",
                 encode::paint(value, class)?
@@ -143,6 +151,7 @@ fn placeholder_options(
 
 fn layer(
     book: &Opc<'_>,
+    out: &mut Parts,
     path: &str,
     old: &SlideLayer,
     new: &SlideLayer,
@@ -161,6 +170,7 @@ fn layer(
         new.background.as_ref(),
         class,
         &mut edits,
+        |fill| picture::attach(book, out, path, &fill.data),
     )?;
     if master {
         patch::children(
@@ -212,6 +222,7 @@ fn layer(
 
 fn definitions(
     book: &Opc<'_>,
+    out: &mut Parts,
     old: &SlideDesign,
     new: &SlideDesign,
     changes: &mut BTreeMap<String, String>,
@@ -290,7 +301,7 @@ fn definitions(
         if prior.layer != master.layer {
             changes.insert(
                 path.clone(),
-                layer(book, path, &prior.layer, &master.layer, true)?,
+                layer(book, out, path, &prior.layer, &master.layer, true)?,
             );
         }
     }
@@ -304,9 +315,18 @@ fn definitions(
         if prior.layer != layout.layer {
             changes.insert(
                 path.clone(),
-                layer(book, path, &prior.layer, &layout.layer, false)?,
+                layer(book, out, path, &prior.layer, &layout.layer, false)?,
             );
         }
+    }
+    Ok(())
+}
+
+/// Refuses a kind that would keep PowerPoint from opening the presentation.
+pub(super) fn off_paper(kind: PlaceholderKind) -> Result<()> {
+    if kind.is_for_paper() {
+        eprintln!("stage=slide_placeholder kind={kind:?} code=Unrepresentable");
+        return Err(Error::Unrepresentable);
     }
     Ok(())
 }
@@ -342,6 +362,10 @@ fn bind(
         .find(|(_, role)| *role == key.kind)
         .map(|(s, _)| *s)
         .ok_or(Error::Unrepresentable)?;
+    // A file that came with such a box keeps it.
+    if node.and_then(|ph| ph.attribute("type")) != Some(name) {
+        off_paper(key.kind)?;
+    }
     let index = key.index.unwrap_or(u32::MAX).to_string();
     if let Some(ph) = node {
         set_attribute(ph, "type", name, edits)?;
@@ -475,7 +499,8 @@ pub(super) fn write(
     after: &Model,
 ) -> Result<()> {
     let created = create::prepare(out, before.slide_design(), after.slide_design())?;
-    let book = Opc::open(out)?;
+    let current = out.clone();
+    let book = Opc::open(&current)?;
     if book.class != source.class {
         return Err(Error::Unrepresentable);
     }
@@ -493,6 +518,7 @@ pub(super) fn write(
     }
     definitions(
         &book,
+        out,
         before.slide_design(),
         after.slide_design(),
         &mut changes,
@@ -532,6 +558,7 @@ pub(super) fn write(
         let mut decoder = catalog.page_reader(class, old_layout.as_deref(), root)?;
         local.record(&book, path, &page.layer)?;
         overrides::read(&book, path, &mut decoder)?;
+        decoder.media.open(&book, path, root)?;
         let old_layer = colors::layer(root, &mut decoder)?;
         colors::update(root, &old_layer, &page.layer, class, &mut edits)?;
         if !decoder.complete && old_layer.background != page.layer.background {
@@ -543,6 +570,7 @@ pub(super) fn write(
             page.layer.background.as_ref(),
             class,
             &mut edits,
+            |fill| picture::attach(&book, out, path, &fill.data),
         )?;
         let shapes = slots(tree(&doc, p, "sld")?, p)?;
         let objects = text_ids(after, &pages[&id])?;

@@ -4,7 +4,7 @@ use crate::pdf::shaped::Shaped;
 use crate::pdf::vector::path;
 use crate::sheet::PlacedDrawing;
 use eoc_model::{DrawingStyle, ObjectId, Picture, Stroke, VectorPath};
-use eoc_render::{GlyphCanvas, ImageFormat, Rect, RenderError};
+use eoc_render::{GlyphCanvas, ImageFormat, Medium, Rect, RenderError};
 use eoc_table::drawings::Piece;
 
 /// Pixels per EMU for pictures that have no pixels of their own.
@@ -277,7 +277,14 @@ impl Painter<'_, '_> {
         };
         let flips = [style.flip_x, style.flip_y];
         canvas
-            .picture(picture, place, style.angle, flips, self.subsets.fonts())
+            .picture(
+                picture,
+                place,
+                style.angle,
+                flips,
+                self.subsets.fonts(),
+                Medium::Paper,
+            )
             .map_err(failed)?;
         let id = image::surface(&mut self.out, &canvas.into_image())?;
         page.picture(id);

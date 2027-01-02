@@ -123,6 +123,18 @@ fn plan(slicer: &Slicer, count: usize, [width, height]: [f64; 2], screen: bool) 
 
 /// A built-in style as Excel 16.0.20625 prints it. None for a style of the workbook.
 fn built_in(style: &str, theme: Option<&Theme>) -> Option<SlicerLook> {
+    // Excel's own copies of its styles all have this look under the pointer.
+    let lower = if style == "SlicerStyleOther2" {
+        [0xfc, 0xf7, 0xf4]
+    } else {
+        [0xfc, 0xf7, 0xe0]
+    };
+    let hovered = SlicerFace {
+        fill: Some([[0xf8, 0xe1, 0x62], lower]),
+        line: Some(([0x99; 3], PT as u32)),
+        text: Some([0; 3]),
+        ..SlicerFace::default()
+    };
     let painted = |frame, rule, items| SlicerLook {
         whole: SlicerFace {
             fill: Some([[255; 3]; 2]),
@@ -131,10 +143,11 @@ fn built_in(style: &str, theme: Option<&Theme>) -> Option<SlicerLook> {
         },
         header: SlicerFace {
             line: Some((rule, PT as u32)),
-            bold: true,
+            bold: Some(true),
             ..SlicerFace::default()
         },
         items,
+        hovered: [hovered; 4],
     };
     let item = |fill, line, text| SlicerFace {
         fill: Some(fill),
@@ -226,17 +239,20 @@ fn mixed(a: [u8; 3], b: [u8; 3], share: f64) -> [u8; 3] {
     })
 }
 
-fn face(look: &SlicerLook, slicer: &Slicer, item: &SlicerItem) -> SlicerFace {
+fn face(look: &SlicerLook, slicer: &Slicer, item: &SlicerItem, hovered: bool) -> SlicerFace {
     let dimmed = !item.has_data && slicer.marks != SlicerMarks::None;
-    look.items[usize::from(!item.chosen) * 2 + usize::from(dimmed)]
+    let state = usize::from(!item.chosen) * 2 + usize::from(dimmed);
+    let pointed =
+        Some(look.hovered[state]).filter(|face| hovered && *face != SlicerFace::default());
+    pointed.unwrap_or(look.items[state]).within(&look.whole)
 }
 
 fn written(style: &TextStyle, face: &SlicerFace) -> TextStyle {
     let mut style = style.clone();
-    if face.bold {
+    if face.bold == Some(true) {
         style.style.weight = 700;
     }
-    style.style.italic |= face.italic;
+    style.style.italic |= face.italic == Some(true);
     style
 }
 
@@ -251,7 +267,7 @@ pub(crate) fn look(
     size: [f64; 2],
     fonts: &mut Fonts,
     style: &TextStyle,
-    screen: bool,
+    (screen, hovered): (bool, Option<usize>),
 ) -> Result<Look> {
     let items = items(snapshot, slicer)?;
     let own = snapshot.model().slicer_look(&slicer.style).copied();
@@ -288,7 +304,7 @@ pub(crate) fn look(
             look.face(area, opaque(color));
         }
         if !slicer.caption.is_empty() {
-            writer.style = written(&style, &colors.header);
+            writer.style = written(&style, &colors.header.within(&colors.whole));
             let black = ink(&colors.header);
             let middle = HEADER / 2.;
             let label = if screen {
@@ -307,8 +323,9 @@ pub(crate) fn look(
         }
     }
     let plan = plan(slicer, items.len(), size, screen);
-    for (item, &place) in items[plan.first..].iter().zip(&plan.places) {
-        let face = face(&colors, slicer, item);
+    let shown = items.iter().enumerate().skip(plan.first);
+    for ((index, item), &place) in shown.zip(&plan.places) {
+        let face = face(&colors, slicer, item, hovered == Some(index));
         let [x0, y0, x1, y1] = place;
         let half = PT / 2.;
         let area = [x0 + half, y0 + half, x1 - half, y1 - half];

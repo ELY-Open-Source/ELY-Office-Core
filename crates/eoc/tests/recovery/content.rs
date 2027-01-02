@@ -197,6 +197,55 @@ fn protected_documents_leave_no_plaintext_and_stay_protected() -> Result {
 }
 
 #[test]
+fn a_protection_returns_with_its_key_and_the_key_itself_is_not_stored() -> Result {
+    const KEY: &str = "Test-only 1";
+    let folder = Folder::new();
+    let store = folder.store();
+    let mut session = Session::default();
+    let id = session.create(FileFormat::Xlsx(Conformance::Transitional))?;
+    let log = start(&session, id, &store)?;
+    set_text(&session, id, "before")?;
+    point(&session, &log)?;
+    let key = eoc::Credential::new(KEY.as_bytes().to_vec());
+    let protect = |session: &Session<'_>, id, protect| -> Result<Snapshot> {
+        let document = session.document(id)?;
+        let now = document.snapshot()?;
+        let sheet = eoc::Protected::Sheet(now.model().order()[0]);
+        let input = session.input(id).ok();
+        Ok(document.edit(now.version(), |tx| {
+            eoc::protect(tx, input, sheet, protect, Some(&key), &|| false).unwrap();
+            Ok(())
+        })?)
+    };
+    protect(&session, id, true)?;
+    point(&session, &log)?;
+    let branch = log.branch();
+    for path in files(&folder.0) {
+        let bytes = fs::read(&path).unwrap();
+        let found = bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes());
+        assert!(!found, "{}", path.display());
+    }
+
+    let mut session = Session::default();
+    let id = inspect(&store, branch)?
+        .restore(&mut session, None)?
+        .document;
+    assert!(set_text(&session, id, "x").is_err());
+    // What the history holds is in the copy, where no compression hides it.
+    let copy = session.encode(&session.document(id)?.snapshot()?, SaveTarget::NewFile)?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&copy[..])).unwrap();
+    for index in 0..archive.len() {
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut archive.by_index(index).unwrap(), &mut data).unwrap();
+        assert!(!data.windows(KEY.len()).any(|w| w == KEY.as_bytes()));
+    }
+    protect(&session, id, false)?;
+    set_text(&session, id, "after")?;
+    assert_eq!(text(&session, id)?, "after");
+    Ok(())
+}
+
+#[test]
 fn manual_workbooks_keep_results_formulas_stale_marks_and_settings() -> Result {
     for format in [
         FileFormat::Xlsx(Conformance::Transitional),

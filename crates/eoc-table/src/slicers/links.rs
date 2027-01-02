@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use eoc_model::{
     CellAddress, Document, Model, ModelError, Object, ObjectId, PivotField, PivotItem, PivotLayout,
-    PivotSource, PivotTable, SheetDrawing, SheetGraphic, SlicerSource, Snapshot, Table,
+    PivotSource, PivotTable, SheetDrawing, SheetGraphic, Slicer, SlicerSource, Snapshot, Table,
     Transaction,
 };
 
-use super::pivots::{Own, Recheck, check_gaps, failed, freed, own, reports, rest};
+use super::pivots::{Own, Recheck, check_gaps, failed, freed, own, pivot_order, reports, rest};
 use super::{Result, drop_object};
 use crate::pivot;
 use crate::workbook::table;
@@ -151,6 +151,7 @@ pub fn connect(
             pivots: vec![(anchor.table, pivot.layout.name.clone())],
             field: fields.field.clone(),
             rest: None,
+            order: None,
         };
         if !Arc::ptr_eq(&pivot.cache, &first.cache) || controls(model, &place, timed).is_some() {
             return Err(ModelError::InvalidLocation);
@@ -176,13 +177,23 @@ pub fn connect(
         relink(tx, &cache, &next)?;
         // A new connection of a timeline leaves the slicers as they are.
         if !timed {
-            check_gaps(tx, &joined, Recheck::All);
-            check_gaps(tx, &[], Recheck::Only(&cache));
+            check_gaps(tx, &joined, Recheck::All)?;
+            check_gaps(tx, &[], Recheck::Only(&cache))?;
         }
-        check_gaps(tx, &released, Recheck::All);
+        check_gaps(tx, &released, Recheck::All)?;
         Ok(())
     });
     pivot::update_with(doc, source, layouts, Some(also)).map_err(failed)
+}
+
+/// The first slicer of a cache.
+pub(super) fn slicer_on<'m>(model: &'m Model, cache: &str) -> Option<&'m Slicer> {
+    let drawings = sheets(model).flat_map(|(_, sheet)| sheet.drawings());
+    let mut slicers = drawings.filter_map(|drawing| match &drawing.graphic {
+        SheetGraphic::Slicer(slicer) => Some(&**slicer),
+        _ => None,
+    });
+    slicers.find(|slicer| slicer.cache == cache)
 }
 
 /// Releases the pivot tables of a worksheet that is about to be deleted. Objects elsewhere that have no
@@ -195,13 +206,13 @@ pub(crate) fn leave(tx: &mut Transaction<'_>, gone: ObjectId) -> Result<()> {
         let mut left = source.clone();
         left.pivots.retain(|(sheet, _)| *sheet != gone);
         if left.pivots.is_empty() && !source.pivots.is_empty() {
-            let drawings = sheets(model).flat_map(|(_, sheet)| sheet.drawings());
-            let mut slicers = drawings.filter_map(|drawing| match &drawing.graphic {
-                SheetGraphic::Slicer(slicer) => Some(&**slicer),
-                _ => None,
-            });
-            let slicer = slicers.find(|slicer| slicer.cache == cache);
-            left.rest = Some(Arc::new(rest(model, source, slicer)?));
+            left.rest = Some(Arc::new(rest(model, source, slicer_on(model, cache))?));
+        } else if left.pivots.len() < source.pivots.len()
+            && let Some(slicer) = slicer_on(model, cache)
+        {
+            // The names can come from another report now, but the places stay until a refresh.
+            let order = pivot_order(model, slicer)?.into_iter();
+            left.order = Some(Arc::new(order.map(|(item, _)| item).collect()));
         }
         // The records stay, as in a report whose source goes.
         if let Some(rest) = &mut left.rest

@@ -15,7 +15,7 @@ use crate::odf::{DRAW, FO, STYLE, SVG, TEXT, read_text};
 use crate::{MAX_EXPANDED_BYTES, Result};
 
 mod encode;
-pub(super) use encode::{properties, styles};
+pub(super) use encode::{Stop, properties, styles};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Kind {

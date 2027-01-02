@@ -405,7 +405,7 @@ fn series_style<'a>(
         }
     }
     let mut points = 0u32;
-    let count = series.values.row_count.max(series.values.column_count);
+    let count = u32::try_from(series.point_count()).unwrap_or(u32::MAX);
     for point in node
         .children()
         .filter(|n| n.has_tag_name((CHART, "data-point")))
@@ -481,7 +481,7 @@ fn series<'a>(
             }
             axes.categories[usize::from(item.secondary)]
         };
-        for range in [Some(item.values), item.categories].into_iter().flatten() {
+        for range in [item.values, item.categories].into_iter().flatten() {
             remaining = remaining
                 .checked_sub(u64::from(range.row_count.max(range.column_count)))
                 .ok_or(Error::Limit)?;
@@ -696,7 +696,7 @@ pub(super) fn read_source(
         // How several kinds share one stack is not defined.
         return Err(Error::Unsupported);
     }
-    let actual = Plot::from_chart(&chart, version, Error::Unsupported)?;
+    let actual = Plot::from_chart(&chart, version).map_err(|_| Error::Unsupported)?;
     if actual.horizontal != horizontal {
         return Err(Error::Unsupported);
     }

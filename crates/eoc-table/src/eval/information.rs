@@ -1,4 +1,6 @@
 //! Functions that tell what a value or a reference is.
+use eoc_model::Tab;
+
 use super::signature::Signature;
 use super::special::plain;
 use super::{Engine, EvalError, Operand, Result, Value, scalar, start};
@@ -177,12 +179,10 @@ impl Engine<'_> {
         })
     }
 
+    /// Chart sheets count as well, as in Excel 16.0.20625.
     fn sheet_position(&self, table: eoc_model::ObjectId) -> Option<usize> {
-        self.model
-            .order()
-            .iter()
-            .filter(|&&id| self.model.sheet(id).is_some())
-            .position(|&id| id == table)
+        let mut tabs = self.model.tabs();
+        tabs.position(|tab| matches!(tab, Tab::Sheet(id) if id == table))
     }
 
     fn sheet_number(&mut self, arg: Option<Operand>) -> Result<Operand> {
@@ -205,13 +205,7 @@ impl Engine<'_> {
 
     fn sheet_count(&mut self, arg: Option<Operand>) -> Result<Operand> {
         let count = match arg {
-            None => {
-                let order = self.model.order();
-                order
-                    .iter()
-                    .filter(|&&id| self.model.sheet(id).is_some())
-                    .count()
-            }
+            None => self.model.tabs().count(),
             Some(Operand::Areas(areas)) => {
                 let tables: std::collections::BTreeSet<_> =
                     areas.iter().map(|area| area.table).collect();

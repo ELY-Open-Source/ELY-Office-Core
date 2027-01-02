@@ -12,8 +12,8 @@ use crate::{
     workbook::{is_protected, table, takes_formats},
 };
 use eoc_model::{
-    Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, Object, ObjectId, Table,
-    TableError, Transaction, WorksheetGrid,
+    Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, NewContent, Object, ObjectId,
+    Table, TableError, Transaction, WorksheetGrid,
 };
 
 pub(crate) fn error(e: TableError) -> ModelError {
@@ -133,6 +133,7 @@ pub(crate) fn set_cell(
     address: CellAddress,
     mut value: CellValue,
 ) -> Result<(), ModelError> {
+    model.admits(NewContent::Value(&value))?;
     if sheet
         .formula_region(address.row, address.column)
         .is_some_and(|group| group.fixed())
@@ -268,6 +269,7 @@ pub fn set_number_format(
             crate::format::FormatError::Limit => ModelError::ResourceLimit,
             _ => ModelError::InvalidCell(address),
         })?;
+        tx.model().admits(NewContent::NumberFormat(code))?;
     }
     let mut sheet = table(tx.model(), address.table)?.clone();
     sheet

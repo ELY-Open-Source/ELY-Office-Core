@@ -302,7 +302,7 @@ fn odt(parts: &mut Parts, version: OdfVersion, protected: bool) -> Result<()> {
     let mut entries = String::new();
     for (i, sample) in [FIRST, SECOND].into_iter().enumerate() {
         let (_, source, id) = seed(Strict, sample)?;
-        let sheet = graph(&source, id)?.series[0].values.table;
+        let sheet = graph(&source, id)?.series[0].values.unwrap().table;
         let data = chart::write_odf(&source, id, &[(sheet, LOCAL)], version)?
             .replace(r#"xlink:href="..""#, r#"xlink:href=".""#);
         let name = file(Odt(version), i);
@@ -385,7 +385,7 @@ fn open(
     let (doc, id) = session.open_word_chart(parent, index)?;
     let snapshot = session.document(doc)?.snapshot()?;
     let chart = graph(&snapshot, id)?;
-    let sheet = chart.series[0].values.table;
+    let sheet = chart.series[0].values.unwrap().table;
     assert_eq!(chart, &expected.definition(sheet));
     expected.check_table(grid(&snapshot, sheet)?);
     assert_eq!(snapshot.chart_data(id)?.series, [expected.data()]);
@@ -399,7 +399,7 @@ fn revise(
 ) -> Result<Snapshot> {
     let (base, id) = source;
     let mut chart = graph(base, *id)?.clone();
-    let sheet = chart.series[0].values.table;
+    let sheet = chart.series[0].values.unwrap().table;
     let mut table = grid(base, sheet)?.clone();
     sample.populate(&mut table)?;
     // Only the linked cell changes the series name.

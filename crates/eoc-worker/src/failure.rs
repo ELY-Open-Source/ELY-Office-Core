@@ -1,3 +1,5 @@
+use eoc::model::FormatLoss;
+
 use crate::{Error, Exceeded};
 
 /// The stable names a host localizes. Every refusal carries exactly one of them.
@@ -63,6 +65,8 @@ pub struct Subject {
     pub place: Option<Place>,
     /// The operation of a transaction that failed.
     pub step: Option<u64>,
+    /// What the format of the document cannot hold, when the refusal is `Unsupported` for that.
+    pub loss: Option<FormatLoss>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

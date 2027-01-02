@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use eoc_doc::OutputPage;
 use eoc_model::{ObjectId, SlideId, Snapshot};
-use eoc_render::{DeviceRect, DisplayList, ImagePage};
+use eoc_render::{DeviceRect, DisplayList, ImagePage, Medium};
 use eoc_text::{FontEnvironment, FontIssue, Fonts};
 
 use crate::PrintJob;
@@ -42,7 +42,8 @@ pub fn page(
         unread: Vec::new(),
         marks: true,
     };
-    document::render(&job, page, window, background, cancelled)
+    let medium = Medium::DocumentWindow;
+    document::render(&job, page, window, (background, medium), cancelled)
 }
 
 /// A whole slide with opaque pixels. Its size is the slide's at this scale, in whole pixels.

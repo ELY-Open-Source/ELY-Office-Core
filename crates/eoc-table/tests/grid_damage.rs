@@ -196,8 +196,9 @@ fn formats_and_rules_list_every_cell_whose_look_they_change() {
             condition: Condition::CellIs(RuleOperator::GreaterThan),
             priority: 1,
             style: ConditionalStyle {
-                fill_rgb: Some([255, 0, 0]),
+                fill: Some([255, 0, 0].into()),
                 font: Format::default(),
+                ..ConditionalStyle::default()
             },
             stop_if_true: false,
         },

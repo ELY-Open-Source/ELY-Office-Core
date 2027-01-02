@@ -1,3 +1,4 @@
+use super::picture_fill::Area;
 use super::shaped::{Shaped, spoken};
 use super::vector::{Brush, Paints};
 use super::*;
@@ -210,7 +211,7 @@ impl Painter<'_, '_> {
         style.shadow = None;
         let own = match &item.effects {
             Some(picture) => {
-                let id = image::colored(&mut self.out, picture.size, &picture.rgba)?;
+                let id = image::straight(&mut self.out, picture.size, &picture.rgba)?;
                 let drawn = placed(picture.corners, id);
                 Some((id, format!("q\n{drawn}Q\n")))
             }
@@ -274,7 +275,7 @@ impl Painter<'_, '_> {
     }
 
     fn effects(&mut self, page: &mut Page, picture: &EffectPicture) -> Result<()> {
-        let id = image::colored(&mut self.out, picture.size, &picture.rgba)?;
+        let id = image::straight(&mut self.out, picture.size, &picture.rgba)?;
         page.picture(id);
         let drawn = placed(picture.corners, id);
         page.content
@@ -337,11 +338,26 @@ impl Painter<'_, '_> {
         size: SlideSize,
         fill: &eoc_model::Fill,
         physical: u32,
+        fonts: &Fonts,
     ) -> Result<()> {
         if let eoc_model::Fill::Solid(rgba) = fill {
             return self.background(page, size, *rgba);
         }
         let invalid = PdfError::InvalidPage(physical);
+        if let eoc_model::Fill::Picture(picture) = fill {
+            page.content.push_str("/Artifact BMC\nq\n");
+            self.paints.opacity(page, picture.alpha)?;
+            let area = Area {
+                size: [size.width_emu, size.height_emu],
+                angle: 0,
+                flips: [false; 2],
+                place: [1., 0., 0., 1., 0., 0.],
+            };
+            self.paints
+                .pictured(&mut self.out, page, picture, &area, fonts, invalid)?;
+            page.content.push_str("Q\nEMC\n");
+            return Ok(());
+        }
         if matches!(fill, eoc_model::Fill::Pattern { .. }) {
             page.content.push_str("/Artifact BMC\nq\n");
             self.paints
@@ -397,7 +413,7 @@ impl Painter<'_, '_> {
                 point(page.height - rect.top_emu),
             ];
             if let Some(bg) = &scene.background {
-                self.surface(page, source.size, bg, physical)?;
+                self.surface(page, source.size, bg, physical, source.fonts)?;
             }
             for field in &scene.fields {
                 self.out.check()?;
@@ -415,7 +431,7 @@ impl Painter<'_, '_> {
                     pt(b.height_emu as i64)
                 )?;
                 if let Some(fill) = &field.content.style.fill {
-                    self.surface(page, size, fill, physical)?;
+                    self.surface(page, size, fill, physical, source.fonts)?;
                 }
                 self.rows(page, &field.lines, [b.width_emu, b.height_emu], 255, None)?;
                 page.content.push_str("Q\n");
@@ -450,7 +466,7 @@ impl Painter<'_, '_> {
                     Ink::Group => {}
                     _ => {
                         let level = content::heading(content::placeholder(source, item.id)?);
-                        self.shape(page, item, Body::new(parent, level))?;
+                        self.shape(page, item, Body::new(parent, level), source.fonts)?;
                     }
                 }
                 self.link(page, source, position, item, parent)?;

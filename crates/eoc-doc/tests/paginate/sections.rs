@@ -266,19 +266,45 @@ fn three_columns(rows: u32) -> Section {
     paper
 }
 
-fn column_rules(page: &OutputPage, y: i64, height: i64) {
-    assert_eq!(page.rects.len(), 2);
+/// Word 16.0.20625 draws them 0.75 points wide around the middle of the gap, with both edges on dots of 1/600 inch.
+fn column_rules(page: &OutputPage, word: bool, count: usize, y: i64, height: i64) {
+    assert_eq!(page.rects.len(), count);
     for (rule, x) in page.rects.iter().zip([1000, 2300]) {
-        assert_eq!(rule.x, MARGIN + x * EMU_PER_TWIP);
-        assert_eq!(rule.y, y);
-        assert_eq!(rule.width, EMU_PER_TWIP);
-        assert_eq!(rule.height, height);
+        let middle = MARGIN + x * EMU_PER_TWIP;
+        let (from, to) = if word {
+            let dot = |at: f64| (at / 1524.).round() as i64 * 1524;
+            (dot(middle as f64 - 4762.5), dot(middle as f64 + 4762.5))
+        } else {
+            (middle, middle + EMU_PER_TWIP)
+        };
+        assert_eq!((rule.x, rule.width), (from, to - from));
+        assert_eq!((rule.y, rule.height), (y, height));
     }
+}
+
+/// Word 16.0.20625: they end with the longest column, its spacing included, and none stands beside an empty column.
+#[test]
+fn lines_between_columns_are_as_long_as_the_longest_column() -> Result<()> {
+    for (after, height) in [(200, 2 * ROW), (400, ROW + 400 * EMU_PER_TWIP)] {
+        let mut model = word(&[])?;
+        let id = paragraph(&mut model, "A\nB\nC", three_columns(6))?;
+        let mut props = model.paragraph_properties(id)?.clone();
+        props.breaks = vec![(3, Break::Column)];
+        props.flow.after = Some(after);
+        model.set_paragraph_properties(id, props)?;
+        let output = pages(model)?;
+        assert_eq!(output.len(), 1);
+        column_rules(&output[0], true, 1, MARGIN, height);
+    }
+    Ok(())
 }
 
 #[test]
 fn next_column_sections_draw_each_rule_once_for_the_whole_shared_sheet() -> Result<()> {
-    for mut model in [Model::default(), word(&["noColumnBalance"])?] {
+    for (word, mut model) in [
+        (false, Model::default()),
+        (true, word(&["noColumnBalance"])?),
+    ] {
         let mut paper = three_columns(4);
         let first = paragraph(&mut model, "A", paper.clone())?;
         paper.start = SectionBreak::NextColumn;
@@ -293,7 +319,8 @@ fn next_column_sections_draw_each_rule_once_for_the_whole_shared_sheet() -> Resu
             assert_eq!(page.lines[i].x, MARGIN + offset * EMU_PER_TWIP);
             assert_eq!(top(page, i), MARGIN);
         }
-        column_rules(page, MARGIN, page.height - 2 * MARGIN);
+        let whole = page.height - 2 * MARGIN;
+        column_rules(page, word, 2, MARGIN, if word { ROW } else { whole });
     }
     Ok(())
 }
@@ -322,7 +349,7 @@ fn continuous_tail_starts_after_the_tallest_column_and_limits_all_previous_align
     for (i, row) in [0, 1, 2, 3, 2, 2, 3, 4].into_iter().enumerate() {
         assert_eq!(top(page, i), MARGIN + row * ROW);
     }
-    column_rules(page, MARGIN + ROW, 3 * ROW);
+    column_rules(page, true, 2, MARGIN + ROW, 3 * ROW);
     Ok(())
 }
 
@@ -355,7 +382,8 @@ fn exhausting_columns_changing_paper_and_padding_for_parity_each_close_their_own
         if page.parity_blank {
             assert!(page.rects.is_empty() && page.lines.is_empty());
         } else {
-            column_rules(page, MARGIN, height);
+            // One line between each two columns that hold a letter.
+            column_rules(page, true, body(page).len() - 1, MARGIN, ROW);
             assert_eq!(page.lines[0].x, MARGIN);
             assert_eq!(top(page, 0), MARGIN);
         }
@@ -371,7 +399,7 @@ fn next_column_separator_changes_preserve_the_previous_extent_without_overpainti
     for (flags, rows) in [
         ([true, false, false], 1),
         ([false, true, false], 2),
-        ([true, false, true], 4),
+        ([true, false, true], 2),
     ] {
         let mut model = word(&["noColumnBalance"])?;
         let mut paper = three_columns(4);
@@ -384,12 +412,7 @@ fn next_column_separator_changes_preserve_the_previous_extent_without_overpainti
         assert_eq!(output.len(), 1);
         let page = &output[0];
         assert_eq!(body(page), "AB\nCD");
-        let height = if flags[2] {
-            page.height - 2 * MARGIN
-        } else {
-            rows * ROW
-        };
-        column_rules(page, MARGIN, height);
+        column_rules(page, true, 2, MARGIN, rows * ROW);
     }
     Ok(())
 }

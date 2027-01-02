@@ -194,6 +194,19 @@ impl Engine<'_> {
         })
     }
 
+    /// Whether a single argument is a logical value or a text without a number, which XNPV and XIRR refuse.
+    fn is_wrong_list(&mut self, arg: &Operand) -> Result<bool> {
+        let shape = arg.shape();
+        if let Operand::Scalar(Value::Boolean(_)) = arg {
+            return Ok(true);
+        }
+        if (shape.rows, shape.columns) != (1, 1) {
+            return Ok(false);
+        }
+        let value = self.scalar(arg.clone())?;
+        Ok(matches!(value, Value::Text(_)) && numeric(&value, self.culture).is_err())
+    }
+
     fn dated_present(&mut self, args: Vec<Operand>) -> Result<Operand> {
         let [rate, values, days]: [Operand; 3] = args.try_into().map_err(|_| EvalError::Limit)?;
         let invalid = |code: &str| Ok(Operand::error(code));
@@ -206,9 +219,14 @@ impl Engine<'_> {
             Err(error) => return Ok(Operand::Scalar(error)),
         };
         for arg in [&values, &days] {
-            if let Operand::Scalar(Value::Error(_)) = arg {
-                return Ok(arg.clone());
+            match arg {
+                Operand::Scalar(Value::Error(_)) => return Ok(arg.clone()),
+                Operand::Missing => return invalid("#N/A"),
+                _ => {}
             }
+        }
+        if self.is_wrong_list(&values)? || self.is_wrong_list(&days)? {
+            return invalid("#VALUE!");
         }
         let amounts = self.flows(&values, false)?;
         let dates = self.flows(&days, false)?;
@@ -289,6 +307,9 @@ impl Engine<'_> {
         };
         if size(&values) == 1 && size(&days) == 1 {
             return invalid("#N/A");
+        }
+        if self.is_wrong_list(&values)? || self.is_wrong_list(&days)? {
+            return invalid("#VALUE!");
         }
         let excel = !matches!(self.culture.system, DateSystem::Odf { .. });
         let amounts = self.flows(&values, true)?;

@@ -12,7 +12,7 @@ use roxmltree::Node;
 use super::{area, child, children, constraints::flag, decode_name, filters, number, root};
 use crate::{Error, Result, opc::Opc, xml};
 
-pub(super) use write::write;
+pub(super) use write::{names, queried, write};
 
 fn id(node: Node<'_, '_>) -> Result<u32> {
     number(node.attribute("id").ok_or(Error::InvalidXml)?)

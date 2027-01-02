@@ -332,6 +332,46 @@ fn the_first_connected_report_that_renames_an_item_decides() -> Result {
     Ok(())
 }
 
+/// The answers of Excel 16.0.20625 to bench/office/excel_alone_captions.ps1.
+#[test]
+fn a_slicer_keeps_the_places_of_its_items_until_a_refresh_when_one_report_goes() -> Result {
+    let text = |text: &str| PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap();
+    let book = book(|layout| {
+        let mut region = PivotField::new(0);
+        region.captions = vec![(text("South"), "Beta".into())];
+        layout.rows.insert(0, region);
+    })?;
+    let doc = book.session.document(book.start.version().document)?;
+    let ([id, second], [one, two]) = (book.sheets, book.anchors);
+    let all_time = timelines::choose(doc, &book.start, id, 1, None)?;
+    let all = pick(doc, &all_time, id, 0, Pick::Clear)?;
+    let mut first = table(all.model(), id)?.pivots()[0].layout.clone();
+    first.filters[0].captions = vec![(text("North"), "Zone".into())];
+    let all = pivot::update(doc, &all, first).unwrap();
+    let own = insert_for_pivot(doc, &all, (second, corners(30)), one, "Region")?;
+    let both = connect(doc, &own, (second, 0), &[one, two])?;
+    assert_eq!(
+        states(&both, "Region 1"),
+        "Beta[sd] East[sd] West[sd] Zone[sd]"
+    );
+    let gone = eoc::table::workbook::removal(&both, id)?.confirm(doc)?;
+    let kept = "Beta[sd] East[sd] West[sd] North[sd]";
+    assert_eq!(states(&gone, "Region 1"), kept);
+    let (again, saved) = open(&book.session.encode(&gone, SaveTarget::NewFile)?)?;
+    assert_eq!(states(&saved, "Region 1"), kept);
+    let sorted = "Beta[sd] East[sd] North[sd] West[sd]";
+    let fresh = pivot::refresh(doc, &gone, two).unwrap();
+    assert_eq!(states(&fresh, "Region 1"), sorted);
+    let doc = again.document(saved.version().document)?;
+    let anchor = at(saved.model().order()[0], two.row, two.column);
+    let fresh = pivot::refresh(doc, &saved, anchor).unwrap();
+    assert_eq!(states(&fresh, "Region 1"), sorted);
+    // A second refresh has nothing to do.
+    let same = pivot::refresh(doc, &fresh, anchor).unwrap();
+    assert_eq!(same.version(), fresh.version());
+    Ok(())
+}
+
 #[test]
 fn a_hidden_group_of_one_report_is_no_choice_for_the_others() -> Result {
     let text = |text: &str| PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap();

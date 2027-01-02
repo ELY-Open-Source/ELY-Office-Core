@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -117,6 +118,8 @@ pub struct Diagnostic {
 pub(crate) enum Output {
     Formula,
     Generated,
+    /// Closed by the protection of a part, which its author can lift.
+    Author,
 }
 
 pub(crate) type GeneratedLocks = Vec<(ObjectId, Vector<Diagnostic>)>;
@@ -284,6 +287,37 @@ impl Model {
         self.issues
             .get(&Some(id))
             .is_some_and(|rows| rows.iter().any(|d| d.output == Some(Output::Generated)))
+    }
+
+    /// Take out the locks that the protection of a part put on this object. Others stay.
+    pub(crate) fn open_guarded(&mut self, id: ObjectId) {
+        let Some(rows) = self.issues.get(&Some(id)) else {
+            return;
+        };
+        let rest: Vector<_> = rows
+            .iter()
+            .filter(|d| d.output != Some(Output::Author))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
+            self.issues.remove(&Some(id));
+        } else {
+            self.issues.insert(Some(id), rest);
+        }
+    }
+
+    pub(crate) fn open_structure(&mut self) {
+        let Some(rows) = self.issues.get(&None) else {
+            return;
+        };
+        let rest = rows.iter();
+        let rest = rest.filter(|d| d.kind != DiagnosticKind::ProtectedStructure);
+        let rest: Vector<_> = rest.cloned().collect();
+        if rest.is_empty() {
+            self.issues.remove(&None);
+        } else {
+            self.issues.insert(None, rest);
+        }
     }
 
     /// Take out the locks on generated text and return the rows that held them.
@@ -614,6 +648,71 @@ impl Model {
 
 pub(super) type FontKey = (ObjectId, Option<(u32, u32)>);
 
+/// The size, weight and slant that Word keeps beside the usual ones and takes for runs of complex scripts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ComplexValues {
+    pub size_hundredths_pt: Option<NonZeroU32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+}
+
+impl ComplexValues {
+    /// These values, and those of `below` where there are none.
+    pub fn or(self, below: Self) -> Self {
+        Self {
+            size_hundredths_pt: self.size_hundredths_pt.or(below.size_hundredths_pt),
+            bold: self.bold.or(below.bold),
+            italic: self.italic.or(below.italic),
+        }
+    }
+
+    fn of(format: &Format) -> Self {
+        Self {
+            size_hundredths_pt: format.font_size_hundredths_pt,
+            bold: format.bold,
+            italic: format.italic,
+        }
+    }
+}
+
+/// What a run of complex scripts inherits.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ComplexLook {
+    /// From the defaults of the document, below the style of a table.
+    pub defaults: ComplexValues,
+    /// From paragraph and character styles.
+    pub styled: ComplexValues,
+    /// The values of the run itself are in `styled`, too. Its own format then holds those of the usual set.
+    pub direct: bool,
+}
+
+impl ComplexLook {
+    /// Sets these values instead of the usual ones in the resolved format of a run. `own` is its direct format
+    /// and `table` what the style of its table says.
+    fn apply(&self, own: Option<&Format>, table: ComplexValues, format: &mut Format) {
+        let own = own.filter(|_| !self.direct).map(ComplexValues::of);
+        let mut styled = self.styled;
+        if !self.direct {
+            // Bold in both the table style and a style below it is not bold.
+            let toggle = |own: Option<bool>, table: Option<bool>| {
+                own.map(|own| own ^ table.unwrap_or(false))
+            };
+            styled.bold = toggle(styled.bold, table.bold);
+            styled.italic = toggle(styled.italic, table.italic);
+        }
+        let found = own
+            .unwrap_or_default()
+            .or(styled)
+            .or(table)
+            .or(self.defaults);
+        format.font_size_hundredths_pt =
+            found.size_hundredths_pt.or(format.font_size_hundredths_pt);
+        // What only the usual set states does not count.
+        format.bold = found.bold.or(format.bold.map(|_| false));
+        format.italic = found.italic.or(format.italic.map(|_| false));
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WordFonts {
     /// Live Latin theme bindings in ascii, hAnsi, eastAsia and cs order.
@@ -627,6 +726,8 @@ pub struct WordFonts {
     pub chinese: bool,
     pub cs: bool,
     pub rtl: bool,
+    /// What `cs` and `rtl` runs inherit, without the direct format of the run.
+    pub look: ComplexLook,
 }
 
 impl WordFonts {
@@ -820,6 +921,21 @@ impl Model {
     /// Fonts of text that declares none, from the document defaults and the default paragraph style.
     pub fn default_fonts(&self) -> Option<&WordFonts> {
         self.default_fonts.as_deref()
+    }
+
+    /// The families that the document states for its text as a whole, one for each kind of script.
+    pub fn default_families(&self) -> Vec<String> {
+        let theme = self.theme();
+        let stated = self.default_fonts().into_iter().flat_map(|faces| {
+            let letters = ['a', '\u{4e00}', '\u{5d0}'].map(|c| faces.family(c, theme));
+            letters.into_iter().flatten().map(str::to_owned)
+        });
+        let mut all: Vec<_> = stated
+            .chain(self.default_format().font_family.clone())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
     }
 
     pub fn set_default_fonts(&mut self, faces: Option<WordFonts>) {
@@ -1163,8 +1279,17 @@ impl Numbers {
     }
 }
 
-/// The family of a character, its direct format, and whether Word sets it upright in spite of it.
-type Resolved<'a> = (Option<&'a str>, Option<&'a Format>, bool);
+/// The second set of values for a character and the format that is stored with it.
+type Complex<'a> = (&'a ComplexLook, Option<&'a Format>);
+
+/// The family of a character, its direct format, whether Word sets it upright in spite of it, and the
+/// second set where that one counts.
+type Resolved<'a> = (
+    Option<&'a str>,
+    Option<&'a Format>,
+    bool,
+    Option<Complex<'a>>,
+);
 
 // Both callers visit ascending byte offsets. Diagnostics visit scalars and layout visits graphemes.
 fn run_at<'a>(
@@ -1201,13 +1326,18 @@ fn run_at<'a>(
         let number = word.is_some_and(|(run, _)| numbers.holds(text, &run.bytes, at, ch));
         // Word slants the letters of such a run only if it is one of a complex script as well.
         let upright = word.is_some_and(|(_, faces)| !faces.cs && !number);
+        while direct_fonts.next_if(|s| s.bytes.end <= at).is_some() {}
+        let own = direct_fonts
+            .peek()
+            .copied()
+            .filter(|s| s.bytes.start <= at)
+            .map(|s| &s.format);
+        let complex = raw.and_then(|run| match &run.source {
+            FontSource::Word(faces) if faces.cs || faces.rtl => Some((&faces.look, own)),
+            _ => None,
+        });
         let family = if let Some(run) = raw {
-            while direct_fonts.next_if(|s| s.bytes.end <= at).is_some() {}
-            direct_fonts
-                .peek()
-                .copied()
-                .filter(|s| s.bytes.start <= at)
-                .and_then(|s| s.format.font_family.as_deref())
+            own.and_then(|own| own.font_family.as_deref())
                 .or_else(|| match &run.source {
                     FontSource::Word(faces) if number => {
                         faces.number(theme).or(styled).or(inherited)
@@ -1224,7 +1354,7 @@ fn run_at<'a>(
                 .or(inherited)
                 .or_else(|| fallback.and_then(|faces| faces.family(ch, theme)))
         };
-        (family, direct, upright)
+        (family, direct, upright, complex)
     }
 }
 
@@ -1334,6 +1464,9 @@ impl Model {
             direct,
             fallback,
         );
+        let table = self
+            .cell_layout(id)
+            .map_or_else(ComplexValues::default, |layout| layout.complex);
         let mut active: Option<Resolved<'_>> = None;
         let mut start = 0;
         let points = value
@@ -1343,8 +1476,11 @@ impl Model {
             if active == next {
                 continue;
             }
-            if let Some((family, direct, upright)) = active {
+            if let Some((family, direct, upright, complex)) = active {
                 let mut format = effective(&inherited, direct.unwrap_or(&blank), family);
+                if let Some((look, own)) = complex {
+                    look.apply(own, table, &mut format);
+                }
                 if upright && format.italic == Some(true) {
                     format.italic = Some(false);
                 }

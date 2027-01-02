@@ -147,11 +147,19 @@ fn paragraph_top_spacing_is_omitted_on_overflow_and_the_empty_mark_can_be_smalle
     Ok(())
 }
 
+/// Word lets marks hang only in documents whose defaults name an East Asian font, see tests/word/filled.
+fn asian_defaults(model: &mut Model) -> Result<()> {
+    let mut settings = model.word_settings().clone();
+    settings.default_asian_font = Some("SimSun".into());
+    Ok(model.set_word_settings(settings)?)
+}
+
 #[test]
 fn word_hanging_punctuation_uses_real_overhang_and_distributed_text_fills_the_last_line()
 -> Result<()> {
     for hanging in [false, true] {
         let mut model = word(&[])?;
+        asian_defaults(&mut model)?;
         let id = paragraph(&mut model, "中日。", section(5, 480))?;
         properties(
             &mut model,
@@ -377,10 +385,14 @@ fn contextual_spacing_uses_the_declared_word_feature_set_without_changing_the_sn
 }
 
 #[test]
-fn optional_ligatures_and_threshold_kerning_follow_the_mode_and_explicit_switch() -> Result<()> {
+fn ligatures_need_the_switch_and_a_statement_and_kerning_neither() -> Result<()> {
     let mut fonts = fonts();
     let opts = options();
-    for mode in [Some(11), Some(12), None, Some(14), Some(15)] {
+    let modes = [Some(11), Some(12), None, Some(14), Some(15)];
+    for (mode, asked) in modes
+        .into_iter()
+        .flat_map(|mode| [(mode, false), (mode, true)])
+    {
         for switch in [None, Some(false), Some(true)] {
             let mut model = Model::default();
             let mut settings = WordSettings {
@@ -394,6 +406,15 @@ fn optional_ligatures_and_threshold_kerning_follow_the_mode_and_explicit_switch(
             }
             model.set_word_settings(settings)?;
             let id = paragraph(&mut model, "ffi\nAV\nAV\nAV", section(5, 2000))?;
+            let ligatures = Ligatures {
+                standard: true,
+                ..Ligatures::default()
+            };
+            let format = Format {
+                ligatures: asked.then_some(ligatures),
+                ..Format::default()
+            };
+            model.set_text_format(id, 0..3, format)?;
             for (start, threshold) in [(7, 24), (10, 25)] {
                 model.set_text_format(
                     id,
@@ -407,8 +428,9 @@ fn optional_ligatures_and_threshold_kerning_follow_the_mode_and_explicit_switch(
             let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts, &opts)?;
             let lines = &output[0].lines;
             assert_eq!(lines.len(), 4);
-            let extended = matches!(mode, Some(14 | 15));
-            let optional = extended && switch == Some(true);
+            // Word 16.0.20625.20254 forms none without w14:ligatures. The switch counts in every mode, and
+            // in mode 15 it is on by itself.
+            let optional = asked && switch.unwrap_or(mode == Some(15));
             let ligature = lines[0]
                 .line
                 .clusters
@@ -645,6 +667,7 @@ fn a_mark_hangs_over_the_edge_only_in_stretched_lines_in_mode_15() -> Result<()>
         let mut settings = model.word_settings().clone();
         settings.compatibility_mode = Some(mode);
         model.set_word_settings(settings)?;
+        asian_defaults(&mut model)?;
         // Three letters of 12 points fill the line.
         let id = paragraph(&mut model, "中中中。中中", section(4, 720))?;
         model.set_paragraph_format(
@@ -713,6 +736,59 @@ fn a_large_list_label_raises_its_line_but_does_not_deepen_it() -> Result<()> {
         let below = a.line.thickness - a.line.ascent;
         assert!((below - (text - ASCENT)).abs() <= 1, "{size} {spacing}");
         assert!((b.baseline - a.baseline - text).abs() <= 1);
+    }
+    Ok(())
+}
+
+/// Word 16.0.20625 leaves the room for the signs below Chinese letters and above Japanese ones.
+#[test]
+fn the_language_of_the_document_decides_where_a_line_has_room_for_emphasis() -> Result<()> {
+    use eoc_model::Emphasis;
+    let quarter = ROW / 4;
+    for (language, emphasis, line, above, height) in [
+        ("zh-CN", Emphasis::Dot, None, 0, ROW + quarter),
+        ("ja-JP", Emphasis::Dot, None, quarter, ROW + quarter),
+        ("ja-JP", Emphasis::UnderDot, None, 0, ROW + quarter),
+        ("zh-CN", Emphasis::None, None, 0, ROW),
+        (
+            "zh-CN",
+            Emphasis::Dot,
+            Some(LineSpacing::Auto(480)),
+            0,
+            2 * ROW,
+        ),
+        (
+            "ja-JP",
+            Emphasis::Dot,
+            Some(LineSpacing::Auto(480)),
+            quarter,
+            2 * ROW,
+        ),
+    ] {
+        let mut model = Model::default();
+        model.set_word_settings(WordSettings {
+            compatibility_mode: Some(15),
+            default_asian_language: Some(language.into()),
+            ..WordSettings::default()
+        })?;
+        let first = paragraph(&mut model, "A", section(9, 3000))?;
+        let mut props = model.paragraph_properties(first)?.clone();
+        props.flow.line = line;
+        model.set_paragraph_properties(first, props)?;
+        let format = Format {
+            emphasis: Some(emphasis),
+            ..Format::default()
+        };
+        model.set_text_format(first, 0..1, format)?;
+        let output = paginate(&Document::new(model)?.snapshot()?, &mut fonts(), &options())?;
+        let found = &output[0].lines[0];
+        let case = format!("{language} {emphasis:?} {line:?}");
+        assert!(
+            (found.baseline - MARGIN - ASCENT - above).abs() <= 1,
+            "{case}"
+        );
+        assert!((found.line.thickness - height).abs() <= 1, "{case}");
+        assert_eq!(found.rules.len(), usize::from(emphasis != Emphasis::None));
     }
     Ok(())
 }

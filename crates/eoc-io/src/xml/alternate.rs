@@ -34,8 +34,9 @@ fn outer<'a, 'i>(root: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     })
 }
 
-/// Alternatives around controls, embedded objects, slicers and timelines of a worksheet. Only one
-/// branch tells their place and state, and their own writer keeps it, so there is no copy to follow.
+/// Alternatives around controls, embedded objects, slicers and timelines of a worksheet, and inside its
+/// filters. Only one branch tells their place and state, and their own writer keeps it, so there is no
+/// copy to follow.
 fn controls(wrapper: Node<'_, '_>) -> bool {
     if !wrapper.has_tag_name(WRAPPER) {
         return false;
@@ -50,7 +51,12 @@ fn controls(wrapper: Node<'_, '_>) -> bool {
         .children()
         .filter(|branch| branch.children().any(|n| n.is_element()))
         .count();
-    holds("control", sheet)
+    let column = |n: Node<'_, '_>| {
+        let mut all = classes.iter();
+        all.any(|c| n.has_tag_name((c.sheet(), "filterColumn")))
+    };
+    wrapper.ancestors().any(column)
+        || holds("control", sheet)
         || holds("oleObject", sheet)
         || filled == 1 && holds("twoCellAnchor", crate::sheet::drawings::namespace)
         || crate::sheet::shows_slicer(wrapper)
@@ -308,10 +314,18 @@ fn sync_tree(original: &str, updated: &str) -> Result<Option<String>> {
     let mut edits = Edits::default();
     let mut budget = MAX_EXPANDED_BYTES;
     let mut wrappers = outer(after.root()).filter(|node| !controls(*node));
+    let space = before.root_element().tag_name().namespace();
+    let text = [Conformance::Transitional, Conformance::Strict]
+        .iter()
+        .any(|class| space == Some(class.word()));
     for old in outer(before.root()).filter(|node| !controls(*node)) {
         let new = wrappers.next().ok_or(Error::Unrepresentable)?;
-        check_anchor(old, new, &mut budget)?;
-        if raw(old) == raw(new) {
+        let same = raw(old) == raw(new);
+        // In a text document the place of an unchanged box is compared when the file is read again.
+        if !(same && text) {
+            check_anchor(old, new, &mut budget)?;
+        }
+        if same {
             continue;
         }
         let mut mirror = Mirror {

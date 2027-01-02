@@ -1,4 +1,4 @@
-use super::{PivotAxis, PivotFunction, PivotLayout, valid_label};
+use super::{PivotFunction, PivotLayout, valid_label};
 
 /// How a row field shares rows and columns with the field below it, ECMA-376 Part 1 §18.10.1.69.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -59,11 +59,7 @@ impl PivotReport {
             &self.all,
             &self.several,
         ];
-        let stacked = layout
-            .stack()
-            .is_some_and(|stack| stack.axis == PivotAxis::Rows);
-        (!layout.rows.is_empty() || stacked)
-            && !layout.values.is_empty()
+        layout.filled()
             && texts.into_iter().flatten().all(|s| valid_label(s))
             && self.totals.iter().all(|(_, text)| valid_label(text))
             && self.functions.iter().all(|(_, text)| valid_label(text))

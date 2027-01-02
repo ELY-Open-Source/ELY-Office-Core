@@ -227,6 +227,7 @@ pub(super) fn publish(
         let place = |field: &PivotField| (field.field, field.name().map(str::to_lowercase));
         draft.layout.filters.sort_by_key(place);
         draft.layout.dates.sort_by_key(|dates| dates.field);
+        draft.layout.tight = false;
         draft.bind(model, &replaced)?;
         if !names.insert(draft.layout.name.to_lowercase()) {
             return Err(ModelError::NameConflict.into());
@@ -259,7 +260,10 @@ pub(super) fn publish(
     }
     cancelled(stop)?;
     // A refresh can change what the slicers dim although the reports stay as they are.
-    let same = || slicers::gaps(model, &anchors, Recheck::All).is_empty();
+    let same = || {
+        slicers::gaps(model, &anchors, Recheck::All).is_empty()
+            && slicers::unsorted(model, &anchors, Recheck::All, &[]).is_empty()
+    };
     if changed.is_empty() && also.is_none() && same() {
         return Ok(doc.checked_snapshot(snapshot.version())?);
     }
@@ -267,11 +271,12 @@ pub(super) fn publish(
         for (id, next) in changed {
             tx.replace(id, Object::Table(next))?;
         }
+        slicers::drop_fieldless(tx)?;
         charts::follow(tx, &plotted)?;
         slicers::rename_reports(tx, &renamed)?;
         match also {
             Some(also) => also(tx)?,
-            None => slicers::check_gaps(tx, &anchors, Recheck::All),
+            None => slicers::check_gaps(tx, &anchors, Recheck::All)?,
         }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ModelError::Cancelled);
