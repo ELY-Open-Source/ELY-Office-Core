@@ -123,13 +123,7 @@ fn check_sheet(
         {
             continue;
         }
-        if n.has_tag_name((book.class.sheet(), "f"))
-            && (n.attribute("t").is_some_and(|kind| kind != "normal")
-                || n.attributes()
-                    .any(|a| !crate::xml::is_space(&a) && !matches!(a.name(), "t" | "ca" | "bx"))
-                || n.text().is_none_or(str::is_empty)
-                || n.children().any(|n| !n.is_text()))
-        {
+        if n.has_tag_name((book.class.sheet(), "f")) && !portable(n) {
             return Err(Error::Unrepresentable);
         }
         let brk = n.has_tag_name((book.class.sheet(), "brk"));
@@ -189,7 +183,8 @@ fn check_sheet(
                 !matches!(
                     a.namespace(),
                     None | Some("http://www.w3.org/XML/1998/namespace")
-                ) || matches!(a.name(), "codeName" | "cm" | "vm")
+                ) || matches!(a.name(), "codeName" | "vm")
+                    || a.name() == "cm" && !n.has_tag_name("c")
                     || a.name() == "id" && (!brk || a.namespace().is_some())
             })
         {
@@ -210,13 +205,24 @@ fn check_sheet(
     Ok(shared)
 }
 
+/// A formula that says all about itself: a plain one, or an array with its own range. The metadata that marks a dynamic
+/// array belongs to the workbook, so it stays true on every worksheet.
+fn portable(formula: Node<'_, '_>) -> bool {
+    let array = formula.attribute("t") == Some("array");
+    formula
+        .attribute("t")
+        .is_none_or(|kind| matches!(kind, "normal" | "array"))
+        && formula.attributes().all(|a| {
+            crate::xml::is_space(&a)
+                || matches!(a.name(), "t" | "ca" | "bx")
+                || array && matches!(a.name(), "ref" | "aca")
+        })
+        && formula.text().is_some_and(|text| !text.is_empty())
+        && formula.children().all(|n| n.is_text())
+}
+
 fn check_row_markup(book: &Opc<'_>, n: Node<'_, '_>) -> Result<()> {
-    let formula = n.has_tag_name((book.class.sheet(), "f"))
-        && (n.attribute("t").is_some_and(|kind| kind != "normal")
-            || n.attributes()
-                .any(|a| !crate::xml::is_space(&a) && !matches!(a.name(), "t" | "ca" | "bx"))
-            || n.text().is_none_or(str::is_empty)
-            || n.children().any(|n| !n.is_text()));
+    let formula = n.has_tag_name((book.class.sheet(), "f")) && !portable(n);
     let known = n.tag_name().namespace() == Some(book.class.sheet())
         && matches!(
             n.tag_name().name(),
@@ -226,7 +232,8 @@ fn check_row_markup(book: &Opc<'_>, n: Node<'_, '_>) -> Result<()> {
         !matches!(
             a.namespace(),
             None | Some("http://www.w3.org/XML/1998/namespace")
-        ) || matches!(a.name(), "codeName" | "cm" | "vm" | "id")
+        ) || matches!(a.name(), "codeName" | "vm" | "id")
+            || a.name() == "cm" && !n.has_tag_name("c")
     });
     if formula || !known || foreign {
         return Err(Error::Unrepresentable);
@@ -564,7 +571,12 @@ pub(super) fn rewrite(
             .ok_or(Error::Unrepresentable)?;
         if !matches!(
             kind,
-            "/worksheet" | "/styles" | "/sharedStrings" | "/theme" | "/calcChain"
+            "/worksheet"
+                | "/styles"
+                | "/sharedStrings"
+                | "/theme"
+                | "/calcChain"
+                | "/sheetMetadata"
         ) {
             return Err(Error::Unrepresentable);
         }

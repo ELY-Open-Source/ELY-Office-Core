@@ -449,11 +449,11 @@ impl<'a> Round<'a> {
         let after = (fixed
             || output.values.len() > 1
             || !matches!(&output.values[0], Value::Error(_))
-                && (kind == Some(&FormulaKind::Dynamic)
-                    || engine
-                        .formulas
-                        .get(at)
-                        .is_some_and(|f| f.is_ok_and(|f| f.array_result())))
+                // Excel stores many formulas as an array that fill one cell, and none of them counts as a spill.
+                && engine
+                    .formulas
+                    .get(at)
+                    .is_some_and(|f| f.is_ok_and(|f| f.array_result()))
                 && sheet.structured_at(at.row, at.column).is_none()
                 && sheet.is_anchor(at.row, at.column)
                 && sheet

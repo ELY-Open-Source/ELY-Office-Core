@@ -226,11 +226,19 @@ impl Table {
                 .map(|((r, c), cell)| (r..r + cell.row_span, c..c + cell.column_span, None))
         };
         let shared = |region: &FormulaRegion| matches!(region.kind, FormulaKind::Shared { .. });
+        // Excel stores a formula in a merged cell as an array of its first cell.
+        let owns_merge = |region: &FormulaRegion| {
+            region.kind == FormulaKind::Dynamic
+                && region.rows.len() == 1
+                && region.columns.len() == 1
+                && self.merged.contains(&region.anchor())
+        };
         if !tables.is_empty() && formulas.iter().any(shared) {
             Self::check_overlap(
                 merged().chain(
                     formulas
                         .iter()
+                        .filter(|r| !owns_merge(r))
                         .map(|r| (r.rows.clone(), r.columns.clone(), None)),
                 ),
             )?;
@@ -244,7 +252,7 @@ impl Table {
                 })
         };
         if !tables.is_empty() && formulas.iter().any(inside) {
-            let arrays = formulas.iter().filter(|r| !shared(r));
+            let arrays = formulas.iter().filter(|r| !shared(r) && !owns_merge(r));
             Self::check_overlap(
                 merged().chain(arrays.map(|r| (r.rows.clone(), r.columns.clone(), None))),
             )?;
@@ -255,6 +263,7 @@ impl Table {
         let groups = formulas
             .iter()
             .enumerate()
+            .filter(|(_, r)| !owns_merge(r))
             .filter(|(_, r)| tables.is_empty() || !shared(r) && !inside(r))
             .map(|(i, r)| {
                 let spill = (allow_shrink && r.kind == FormulaKind::Dynamic).then_some(i);

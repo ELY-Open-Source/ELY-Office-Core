@@ -1,0 +1,2499 @@
+formula	stored	plain
+=LAMBDA(x,y,x*10+y)(2,3)	array	=@LAMBDA(x,y,@x*10+@y)(2,3)
+=LAMBDA(x,x+1)(A1)	array	=@LAMBDA(x,@x+1)(A1)
+=LAMBDA(x,SUM(x))(A1:A3)	array	=@LAMBDA(x,SUM(x))(A1:A3)
+=LAMBDA(x,x)(A1:A3)	array	=@LAMBDA(x,x)(A1:A3)
+=LAMBDA(1)()	array	=@LAMBDA(1)()
+=LAMBDA(x,LAMBDA(y,x+y))(1)(2)	array	=@LAMBDA(x,LAMBDA(y,@x+@y))(1)(2)
+=SUM(LAMBDA(x,x+1)(2))	array	=SUM(LAMBDA(x,@x+1)(2))
+=1+LAMBDA(x,x+1)(2)	array	=1+@LAMBDA(x,@x+1)(2)
+=IF(TRUE,LAMBDA(x,x)(1),2)	array	=@IF(TRUE,LAMBDA(x,x)(1),2)
+=LET(f,LAMBDA(x,x+1),f(2))	array	=@LET(f,LAMBDA(x,@x+1),f(2))
+=LET(x,2,y,3,x*10+y)	plain	
+=LET(x,A1:A3,SUM(x))	plain	
+=LET(x,A1:A3,SUM(x*2))	array	=LET(x,A1:A3,SUM(@x*2))
+=LET(x,A1:A3,x)	array	=@LET(x,A1:A3,x)
+=LET(x,A1,x)	plain	
+=LET(x,2,LAMBDA(y,x+y)(3))	array	=@LET(x,2,LAMBDA(y,x+@y)(3))
+=Plus(2,3)	array	=@Plus(2,3)
+=Plus(A1,A2)	array	=@Plus(A1,A2)
+=SUM(Plus(A1:A3,1))	plain	
+=MAP(A1:A3,LAMBDA(x,x+1))	array	=@MAP(A1:A3,LAMBDA(x,@x+1))
+=SUM(MAP(A1:A3,LAMBDA(x,x+1)))	array	=SUM(MAP(A1:A3,LAMBDA(x,@x+1)))
+=REDUCE(0,A1:A3,LAMBDA(a,b,a+b))	array	=@REDUCE(0,A1:A3,LAMBDA(a,b,@a+@b))
+=REDUCE(0,{1,2},LAMBDA(a,b,a+b))	array	=@REDUCE(0,{1,2},LAMBDA(a,b,@a+@b))
+=SCAN(0,A1:A3,LAMBDA(a,b,a+b))	array	=@SCAN(0,A1:A3,LAMBDA(a,b,@a+@b))
+=BYROW(A1:B3,LAMBDA(r,SUM(r)))	array	=@BYROW(A1:B3,LAMBDA(r,SUM(r)))
+=BYCOL(A1:B3,LAMBDA(c,SUM(c)))	array	=@BYCOL(A1:B3,LAMBDA(c,SUM(c)))
+=MAKEARRAY(2,2,LAMBDA(r,c,r*c))	array	=@MAKEARRAY(2,2,LAMBDA(r,c,@r*@c))
+=ISOMITTED(1)	plain	
+=LAMBDA(x,ISOMITTED(x))()	array	=@LAMBDA(x,ISOMITTED(x))()
+=A1	plain	
+=A1+A2	plain	
+=A1:A3	array	=@A1:A3
+=A1:A3+1	array	=@A1:A3+1
+=-A1:A3	array	=-@A1:A3
+=SUM(A1:A3)	plain	
+=SUM(A1:A3*B1:B3)	array	=SUM(@A1:A3*@B1:B3)
+=SUM(A1:A3*2)	array	=SUM(@A1:A3*2)
+=SUM(-A1:A3)	array	=SUM(-@A1:A3)
+=SUM((A1:A3>1)*B1:B3)	array	=SUM((@A1:A3>1)*@B1:B3)
+=SUMPRODUCT(A1:A3*B1:B3)	array	
+=SUMPRODUCT(A1:A3,B1:B3)	plain	
+=SUMPRODUCT(--(A1:A3>1))	array	
+=MAX(IF(A1:A3>1,B1:B3))	array	=MAX(IF(@A1:A3>1,B1:B3))
+=MAX(ABS(A1:A3))	array	=MAX(ABS(@A1:A3))
+=SUM(LEN(C1:C3))	array	=SUM(LEN(@C1:C3))
+=LEN(C1:C3)	array	=LEN(@C1:C3)
+=ABS(A1:A3)	array	=ABS(@A1:A3)
+=ABS(A1)	plain	
+=IF(A1:A3>1,1,0)	array	=IF(@A1:A3>1,1,0)
+=IF(A1>1,A1:A3,0)	array	=@IF(A1>1,A1:A3,0)
+=IF(A1=1,A1,A2)	plain	
+=AND(A1:A3>0)	array	=AND(@A1:A3>0)
+=OR(A1:A3=2)	array	=OR(@A1:A3=2)
+=COUNT(1/(A1:A3>1))	array	=COUNT(1/(@A1:A3>1))
+=INDEX(A1:B3,2,1)	plain	
+=INDEX(A1:B3,2,0)	array	=@INDEX(A1:B3,2,0)
+=INDEX(A1:B3,0,1)	array	=@INDEX(A1:B3,0,1)
+=INDEX(A1:A3*2,2)	array	=@INDEX(A1:A3*2,2)
+=INDEX(A1:A3,MATCH(1,(A1:A3=2)*(B1:B3=20),0))	array	=INDEX(A1:A3,MATCH(1,(@A1:A3=2)*(@B1:B3=20),0))
+=INDEX(A1:A3,A2)	array	=@INDEX(A1:A3,A2)
+=MATCH(2,A1:A3,0)	plain	
+=MATCH(A1:A3,A1:A3,0)	array	=MATCH(@A1:A3,A1:A3,0)
+=VLOOKUP(2,A1:B3,2,FALSE)	plain	
+=VLOOKUP(A1:A3,A1:B3,2,FALSE)	array	=VLOOKUP(@A1:A3,A1:B3,2,FALSE)
+=VLOOKUP(2,A1:B3,{1,2},FALSE)	array	=VLOOKUP(2,A1:B3,@{1,2},FALSE)
+=LOOKUP(2,1/(A1:A3=2),B1:B3)	array	
+=LOOKUP(2,A1:A3,B1:B3)	plain	
+=XLOOKUP(2,A1:A3,B1:B3)	plain	
+=XLOOKUP(2,A1:A3,A1:B3)	array	=@XLOOKUP(2,A1:A3,A1:B3)
+=XLOOKUP(A1:A2,A1:A3,B1:B3)	array	=XLOOKUP(@A1:A2,A1:A3,B1:B3)
+=XMATCH(2,A1:A3)	plain	
+=COUNTIF(A1:A3,2)	plain	
+=COUNTIF(A1:A3,A1:A2)	array	=COUNTIF(A1:A3,@A1:A2)
+=SUM(COUNTIF(A1:A3,A1:A3))	array	=SUM(COUNTIF(A1:A3,@A1:A3))
+=SUM(1/COUNTIF(A1:A3,A1:A3))	array	=SUM(1/COUNTIF(A1:A3,@A1:A3))
+=SUMIF(A1:A3,">1",B1:B3)	plain	
+=SUMIFS(B1:B3,A1:A3,">1")	plain	
+=SUM(SUMIFS(B1:B3,A1:A3,{1,2}))	array	
+=ROW()	plain	
+=ROW(A1)	plain	
+=ROW(A1:A3)	array	=@ROW(A1:A3)
+=SUM(ROW(A1:A3))	array	=SUM(@ROW(A1:A3))
+=COLUMN()	plain	
+=COLUMN(A1:B1)	array	=@COLUMN(A1:B1)
+=OFFSET(A1,1,0)	plain	
+=OFFSET(A1,0,0,3,1)	array	=@OFFSET(A1,0,0,3,1)
+=SUM(OFFSET(A1,0,0,3,1))	plain	
+=INDIRECT("A1")	array	=@INDIRECT("A1")
+=INDIRECT("A1:A3")	array	=@INDIRECT("A1:A3")
+=SUM(INDIRECT("A1:A3"))	plain	
+=CHOOSE(1,A1,A2)	plain	
+=CHOOSE(1,A1:A3,2)	array	=@CHOOSE(1,A1:A3,2)
+=CHOOSE({1,2},A1,A2)	array	=@CHOOSE({1,2},A1,A2)
+={1,2,3}	array	=@{1,2,3}
+=SUM({1,2,3})	plain	
+=SUM({1,2,3}*2)	array	
+=SUM({1;2;3}*A1:A3)	array	=SUM({1;2;3}*@A1:A3)
+=Area	array	=@Area
+=One	plain	
+=SUM(Area)	plain	
+=SUM(Area*2)	array	=SUM(@Area*2)
+=Pair	array	=@Pair
+=SUM(Pair)	plain	
+=One*2	plain	
+=Area*2	array	=@Area*2
+=D1#	array	=@D1#
+=SUM(D1#)	plain	
+=SUM(D1#*2)	array	
+=@A1:A3	plain	
+=@Area	plain	
+=SUM(@A1:A3)	plain	
+=Rows[n]	array	=Rows[@n]
+=SUM(Rows[n])	plain	
+=SUM(Rows[n]*Rows[m])	array	=SUM(Rows[@n]*Rows[@m])
+=MAX(Rows[n]*2)	array	=MAX(Rows[@n]*2)
+=TEXTJOIN(",",TRUE,C1:C3)	plain	
+=TEXTJOIN(",",TRUE,UPPER(C1:C3))	array	=TEXTJOIN(",",TRUE,UPPER(@C1:C3))
+=TEXTJOIN(",",TRUE,IF(A1:A3>1,C1:C3,""))	array	=TEXTJOIN(",",TRUE,IF(@A1:A3>1,C1:C3,""))
+=CONCAT(C1:C3)	plain	
+=CONCAT(C1:C3&"x")	array	=CONCAT(@C1:C3&"x")
+=TEXT(A1,"0")	plain	
+=TEXT(A1:A3,"0")	array	=TEXT(@A1:A3,"0")
+=SEQUENCE(1)	array	=@SEQUENCE(1)
+=SUM(SEQUENCE(3))	plain	
+=SUM(SEQUENCE(3)*2)	array	
+=COUNTA(UNIQUE(A1:A3))	plain	
+=SUM(FILTER(B1:B3,A1:A3>1))	array	
+=FILTER(B1:B3,A1:A3=2)	array	=@FILTER(B1:B3,A1:A3=2)
+=SORT(A1:A1)	array	=@SORT(A1:A1)
+=TRANSPOSE(A1:B1)	array	=@TRANSPOSE(@A1:B1)
+=SUM(TRANSPOSE(A1:A3))	array	=SUM(TRANSPOSE(@A1:A3))
+=SUM(MMULT(A1:A1,B1:B1))	plain	
+=MMULT(A1:A1,B1:B1)	array	=@MMULT(A1:A1,B1:B1)
+=MDETERM(A1:B2)	plain	
+=IFERROR(A1/0,1)	plain	
+=IFERROR(A1:A3/0,1)	array	=IFERROR(@A1:A3/0,1)
+=SUM(IFERROR(A1:A3/0,1))	array	=SUM(IFERROR(@A1:A3/0,1))
+=FREQUENCY(A1:A3,2)	array	=@FREQUENCY(A1:A3,2)
+=LINEST(B1:B3,A1:A3)	array	=@LINEST(B1:B3,A1:A3)
+=SLOPE(B1:B3,A1:A3)	plain	
+=LARGE(A1:A3,1)	plain	
+=LARGE(A1:A3,{1,2})	array	=LARGE(A1:A3,@{1,2})
+=SUM(LARGE(A1:A3,{1,2}))	array	
+=NPV(0.1,A1:A3*2)	array	=NPV(0.1,@A1:A3*2)
+=IRR(A1:A3-2)	array	
+=STDEV(A1:A3*2)	array	=STDEV(@A1:A3*2)
+=MODE.MULT(A1:A3,2)	array	=@MODE.MULT(A1:A3,2)
+=SWITCH(A1,1,A1:A3)	array	=@SWITCH(A1,1,A1:A3)
+=IFS(A1=1,5)	array	=@IFS(A1=1,5)
+=IFS(A1:A3=1,5,TRUE,6)	array	=@IFS(@A1:A3=1,5,TRUE,6)
+=TODAY()-TODAY()	plain	
+=RANDARRAY(1,1)*0	array	=@RANDARRAY(1,1)*0
+=HYPERLINK("x","y")	plain	
+=CELL("row",A2)	array	=@CELL("row",A2)
+=TEXTSPLIT("a,b",",")	array	=@TEXTSPLIT("a,b",",")
+=TEXTBEFORE("a,b",",")	plain	
+=TEXTBEFORE(C1:C3,"1")	array	=TEXTBEFORE(@C1:C3,"1")
+=TAKE(A1:A3,1)	array	=@TAKE(A1:A3,1)
+=CHOOSEROWS(A1:A3,1)	array	=@CHOOSEROWS(A1:A3,1)
+=VSTACK(A1,A2)	array	=@VSTACK(A1,A2)
+=SUM(VSTACK(A1,A2))	plain	
+=ISNUMBER(A1:A3)	array	=ISNUMBER(@A1:A3)
+=ISNUMBER(A1)	plain	
+=SUM(--ISNUMBER(A1:A3))	array	=SUM(--ISNUMBER(@A1:A3))
+=DATE(2020,A1:A3,1)	array	=DATE(2020,@A1:A3,1)
+=DATE(2020,1,1)	plain	
+=CONVERT(A1:A3,"m","km")	plain	
+=EDATE(A1,1)	plain	
+=NETWORKDAYS(1,10)	plain	
+=(A1:A3,B1:B3)	plain	
+=SUM((A1:A3,B1:B3))	plain	
+=A1:A3 A2:B2	array	=@A1:A3 A2:B2
+=A1&B1	plain	
+=A1:A3&"x"	array	=@A1:A3&"x"
+=(A1)	plain	
+=(A1:A3)	array	=(@A1:A3)
+=SUBTOTAL(9,A1:A3)	plain	
+=AGGREGATE(14,6,A1:A3/(A1:A3>1),1)	array	
+=AGGREGATE(9,6,A1:A3)	plain	
+=SUM(N(OFFSET(A1,{0,1,2},0)))	array	
+=N(A1:A3)	plain	
+=T(C1:C3)	plain	
+=ADDRESS(1,1)	plain	
+=FORMULATEXT(D1)	plain	
+=PI()	plain	
+=ABS(-2.5)	plain	
+=SUM(ABS(-2.5))	plain	
+=SUM(ABS($A$1:$A$3))	array	=SUM(ABS(@$A$1:$A$3))
+=ACCRINT(39508,39691,39569,0.1,1000,4,0)	plain	
+=SUM(ACCRINT(39508,39691,39569,0.1,1000,4,0))	plain	
+=SUM(ACCRINT($A$1:$A$3,39691,39569,0.1,1000,4,0))	plain	
+=SUM(ACCRINT(39508,$A$1:$A$3,39569,0.1,1000,4,0))	plain	
+=SUM(ACCRINT(39508,39691,$A$1:$A$3,0.1,1000,4,0))	plain	
+=SUM(ACCRINT(39508,39691,39569,$A$1:$A$3,1000,4,0))	plain	
+=SUM(ACCRINT(39508,39691,39569,0.1,$A$1:$A$3,4,0))	plain	
+=SUM(ACCRINT(39508,39691,39569,0.1,1000,$A$1:$A$3,0))	plain	
+=SUM(ACCRINT(39508,39691,39569,0.1,1000,4,$A$1:$A$3))	plain	
+=ACCRINTM(39539,44926,0.1,1000)	plain	
+=SUM(ACCRINTM(39539,44926,0.1,1000))	plain	
+=SUM(ACCRINTM($A$1:$A$3,44926,0.1,1000))	plain	
+=SUM(ACCRINTM(39539,$A$1:$A$3,0.1,1000))	plain	
+=SUM(ACCRINTM(39539,44926,$A$1:$A$3,1000))	plain	
+=SUM(ACCRINTM(39539,44926,0.1,$A$1:$A$3))	plain	
+=ACOS(0.5)	plain	
+=SUM(ACOS(0.5))	plain	
+=SUM(ACOS($A$1:$A$3))	array	=SUM(ACOS(@$A$1:$A$3))
+=ACOSH(10)	plain	
+=SUM(ACOSH(10))	plain	
+=SUM(ACOSH($A$1:$A$3))	array	=SUM(ACOSH(@$A$1:$A$3))
+=ACOT(2)	plain	
+=SUM(ACOT(2))	plain	
+=SUM(ACOT($A$1:$A$3))	array	=SUM(ACOT(@$A$1:$A$3))
+=ACOTH(6)	plain	
+=SUM(ACOTH(6))	plain	
+=SUM(ACOTH($A$1:$A$3))	array	=SUM(ACOTH(@$A$1:$A$3))
+=ADDRESS(1,2)	plain	
+=SUM(ADDRESS(1,2))	plain	
+=SUM(ADDRESS($A$1:$A$3,2))	array	=SUM(ADDRESS(@$A$1:$A$3,2))
+=SUM(ADDRESS(1,$A$1:$A$3))	array	=SUM(ADDRESS(1,@$A$1:$A$3))
+=AGGREGATE(14,6,B1:B3,2)	plain	
+=SUM(AGGREGATE(14,6,B1:B3,2))	plain	
+=SUM(AGGREGATE($A$1:$A$3,6,B1:B3,2))	array	=SUM(AGGREGATE(@$A$1:$A$3,6,B1:B3,2))
+=SUM(AGGREGATE(14,$A$1:$A$3,B1:B3,2))	array	=SUM(AGGREGATE(14,@$A$1:$A$3,B1:B3,2))
+=SUM(AGGREGATE(14,6,$A$1:$A$3,2))	plain	
+=SUM(AGGREGATE(14,6,B1:B3,$A$1:$A$3))	plain	
+=AMORDEGRC(10000,44571,44802,0,0,0.25,3)	plain	
+=SUM(AMORDEGRC(10000,44571,44802,0,0,0.25,3))	plain	
+=SUM(AMORDEGRC($A$1:$A$3,44571,44802,0,0,0.25,3))	plain	
+=SUM(AMORDEGRC(10000,$A$1:$A$3,44802,0,0,0.25,3))	plain	
+=SUM(AMORDEGRC(10000,44571,$A$1:$A$3,0,0,0.25,3))	plain	
+=SUM(AMORDEGRC(10000,44571,44802,$A$1:$A$3,0,0.25,3))	plain	
+=SUM(AMORDEGRC(10000,44571,44802,0,$A$1:$A$3,0.25,3))	plain	
+=SUM(AMORDEGRC(10000,44571,44802,0,0,$A$1:$A$3,3))	plain	
+=SUM(AMORDEGRC(10000,44571,44802,0,0,0.25,$A$1:$A$3))	plain	
+=AMORLINC(35000.5,37831,38220,2000,0,0.1,4)	plain	
+=SUM(AMORLINC(35000.5,37831,38220,2000,0,0.1,4))	plain	
+=SUM(AMORLINC($A$1:$A$3,37831,38220,2000,0,0.1,4))	plain	
+=SUM(AMORLINC(35000.5,$A$1:$A$3,38220,2000,0,0.1,4))	plain	
+=SUM(AMORLINC(35000.5,37831,$A$1:$A$3,2000,0,0.1,4))	plain	
+=SUM(AMORLINC(35000.5,37831,38220,$A$1:$A$3,0,0.1,4))	plain	
+=SUM(AMORLINC(35000.5,37831,38220,2000,$A$1:$A$3,0.1,4))	plain	
+=SUM(AMORLINC(35000.5,37831,38220,2000,0,$A$1:$A$3,4))	plain	
+=SUM(AMORLINC(35000.5,37831,38220,2000,0,0.1,$A$1:$A$3))	plain	
+=AND(2,TRUE,0)	plain	
+=SUM(AND(2,TRUE,0))	plain	
+=SUM(AND($A$1:$A$3,TRUE,0))	plain	
+=SUM(AND(2,$A$1:$A$3,0))	plain	
+=SUM(AND(2,TRUE,$A$1:$A$3))	plain	
+=ARABIC("MCMXII")	plain	
+=SUM(ARABIC("MCMXII"))	plain	
+=SUM(ARABIC($A$1:$A$3))	array	=SUM(ARABIC(@$A$1:$A$3))
+=AREAS(A1:B2)	plain	
+=SUM(AREAS(A1:B2))	plain	
+=SUM(AREAS($A$1:$A$3))	plain	
+=ARRAYTOTEXT({"a"},1)	plain	
+=SUM(ARRAYTOTEXT({"a"},1))	plain	
+=SUM(ARRAYTOTEXT($A$1:$A$3,1))	plain	
+=SUM(ARRAYTOTEXT({"a"},$A$1:$A$3))	array	=SUM(ARRAYTOTEXT({"a"},@$A$1:$A$3))
+=ASC("a")	plain	
+=SUM(ASC("a"))	plain	
+=SUM(ASC($A$1:$A$3))	array	=SUM(ASC(@$A$1:$A$3))
+=ASIN(-0.5)	plain	
+=SUM(ASIN(-0.5))	plain	
+=SUM(ASIN($A$1:$A$3))	array	=SUM(ASIN(@$A$1:$A$3))
+=ASINH(-2.5)	plain	
+=SUM(ASINH(-2.5))	plain	
+=SUM(ASINH($A$1:$A$3))	array	=SUM(ASINH(@$A$1:$A$3))
+=ATAN(1)	plain	
+=SUM(ATAN(1))	plain	
+=SUM(ATAN($A$1:$A$3))	array	=SUM(ATAN(@$A$1:$A$3))
+=ATAN2(-1,-1)	plain	
+=SUM(ATAN2(-1,-1))	plain	
+=SUM(ATAN2($A$1:$A$3,-1))	array	=SUM(ATAN2(@$A$1:$A$3,-1))
+=SUM(ATAN2(-1,$A$1:$A$3))	array	=SUM(ATAN2(-1,@$A$1:$A$3))
+=ATANH(0.76)	plain	
+=SUM(ATANH(0.76))	plain	
+=SUM(ATANH($A$1:$A$3))	array	=SUM(ATANH(@$A$1:$A$3))
+=AVEDEV(4,5,6,7,5,4,3)	plain	
+=SUM(AVEDEV(4,5,6,7,5,4,3))	plain	
+=SUM(AVEDEV($A$1:$A$3,5,6,7,5,4,3))	plain	
+=SUM(AVEDEV(4,$A$1:$A$3,6,7,5,4,3))	plain	
+=SUM(AVEDEV(4,5,$A$1:$A$3,7,5,4,3))	plain	
+=SUM(AVEDEV(4,5,6,$A$1:$A$3,5,4,3))	plain	
+=SUM(AVEDEV(4,5,6,7,$A$1:$A$3,4,3))	plain	
+=SUM(AVEDEV(4,5,6,7,5,$A$1:$A$3,3))	plain	
+=SUM(AVEDEV(4,5,6,7,5,4,$A$1:$A$3))	plain	
+=AVERAGE(B1:B3)	plain	
+=SUM(AVERAGE(B1:B3))	plain	
+=SUM(AVERAGE($A$1:$A$3))	plain	
+=AVERAGEA(B1:B3,"4",TRUE)	plain	
+=SUM(AVERAGEA(B1:B3,"4",TRUE))	plain	
+=SUM(AVERAGEA($A$1:$A$3,"4",TRUE))	plain	
+=SUM(AVERAGEA(B1:B3,$A$1:$A$3,TRUE))	plain	
+=SUM(AVERAGEA(B1:B3,"4",$A$1:$A$3))	plain	
+=AVERAGEIF(B1:B3,">1",A1:A3)	plain	
+=SUM(AVERAGEIF(B1:B3,">1",A1:A3))	plain	
+=SUM(AVERAGEIF($A$1:$A$3,">1",A1:A3))	plain	
+=SUM(AVERAGEIF(B1:B3,$A$1:$A$3,A1:A3))	array	=SUM(AVERAGEIF(B1:B3,@$A$1:$A$3,A1:A3))
+=SUM(AVERAGEIF(B1:B3,">1",$A$1:$A$3))	plain	
+=AVERAGEIFS(B1:B3,A1:A3,">1")	plain	
+=SUM(AVERAGEIFS(B1:B3,A1:A3,">1"))	plain	
+=SUM(AVERAGEIFS($A$1:$A$3,A1:A3,">1"))	plain	
+=SUM(AVERAGEIFS(B1:B3,$A$1:$A$3,">1"))	plain	
+=SUM(AVERAGEIFS(B1:B3,A1:A3,$A$1:$A$3))	array	=SUM(AVERAGEIFS(B1:B3,A1:A3,@$A$1:$A$3))
+=BAHTTEXT(21)	plain	
+=SUM(BAHTTEXT(21))	plain	
+=SUM(BAHTTEXT($A$1:$A$3))	array	=SUM(BAHTTEXT(@$A$1:$A$3))
+=BASE(15,2,10)	plain	
+=SUM(BASE(15,2,10))	plain	
+=SUM(BASE($A$1:$A$3,2,10))	array	=SUM(BASE(@$A$1:$A$3,2,10))
+=SUM(BASE(15,$A$1:$A$3,10))	array	=SUM(BASE(15,@$A$1:$A$3,10))
+=SUM(BASE(15,2,$A$1:$A$3))	array	=SUM(BASE(15,2,@$A$1:$A$3))
+=BESSELI(2.5,2)	plain	
+=SUM(BESSELI(2.5,2))	plain	
+=SUM(BESSELI($A$1:$A$3,2))	plain	
+=SUM(BESSELI(2.5,$A$1:$A$3))	plain	
+=BESSELJ(2.5,2)	plain	
+=SUM(BESSELJ(2.5,2))	plain	
+=SUM(BESSELJ($A$1:$A$3,2))	plain	
+=SUM(BESSELJ(2.5,$A$1:$A$3))	plain	
+=BESSELK(2.5,2)	plain	
+=SUM(BESSELK(2.5,2))	plain	
+=SUM(BESSELK($A$1:$A$3,2))	plain	
+=SUM(BESSELK(2.5,$A$1:$A$3))	plain	
+=BESSELY(2.5,2)	plain	
+=SUM(BESSELY(2.5,2))	plain	
+=SUM(BESSELY($A$1:$A$3,2))	plain	
+=SUM(BESSELY(2.5,$A$1:$A$3))	plain	
+=BETA.DIST(2,8,10,TRUE,1,3)	plain	
+=SUM(BETA.DIST(2,8,10,TRUE,1,3))	plain	
+=SUM(BETA.DIST($A$1:$A$3,8,10,TRUE,1,3))	array	=SUM(BETA.DIST(@$A$1:$A$3,8,10,TRUE,1,3))
+=SUM(BETA.DIST(2,$A$1:$A$3,10,TRUE,1,3))	array	=SUM(BETA.DIST(2,@$A$1:$A$3,10,TRUE,1,3))
+=SUM(BETA.DIST(2,8,$A$1:$A$3,TRUE,1,3))	array	=SUM(BETA.DIST(2,8,@$A$1:$A$3,TRUE,1,3))
+=SUM(BETA.DIST(2,8,10,$A$1:$A$3,1,3))	array	=SUM(BETA.DIST(2,8,10,@$A$1:$A$3,1,3))
+=SUM(BETA.DIST(2,8,10,TRUE,$A$1:$A$3,3))	array	=SUM(BETA.DIST(2,8,10,TRUE,@$A$1:$A$3,3))
+=SUM(BETA.DIST(2,8,10,TRUE,1,$A$1:$A$3))	array	=SUM(BETA.DIST(2,8,10,TRUE,1,@$A$1:$A$3))
+=BETA.INV(0.685470581,8,10,1,3)	plain	
+=SUM(BETA.INV(0.685470581,8,10,1,3))	plain	
+=SUM(BETA.INV($A$1:$A$3,8,10,1,3))	array	=SUM(BETA.INV(@$A$1:$A$3,8,10,1,3))
+=SUM(BETA.INV(0.685470581,$A$1:$A$3,10,1,3))	array	=SUM(BETA.INV(0.685470581,@$A$1:$A$3,10,1,3))
+=SUM(BETA.INV(0.685470581,8,$A$1:$A$3,1,3))	array	=SUM(BETA.INV(0.685470581,8,@$A$1:$A$3,1,3))
+=SUM(BETA.INV(0.685470581,8,10,$A$1:$A$3,3))	array	=SUM(BETA.INV(0.685470581,8,10,@$A$1:$A$3,3))
+=SUM(BETA.INV(0.685470581,8,10,1,$A$1:$A$3))	array	=SUM(BETA.INV(0.685470581,8,10,1,@$A$1:$A$3))
+=BETADIST(2,8,10,1,3)	plain	
+=SUM(BETADIST(2,8,10,1,3))	plain	
+=SUM(BETADIST($A$1:$A$3,8,10,1,3))	array	=SUM(BETADIST(@$A$1:$A$3,8,10,1,3))
+=SUM(BETADIST(2,$A$1:$A$3,10,1,3))	array	=SUM(BETADIST(2,@$A$1:$A$3,10,1,3))
+=SUM(BETADIST(2,8,$A$1:$A$3,1,3))	array	=SUM(BETADIST(2,8,@$A$1:$A$3,1,3))
+=SUM(BETADIST(2,8,10,$A$1:$A$3,3))	array	=SUM(BETADIST(2,8,10,@$A$1:$A$3,3))
+=SUM(BETADIST(2,8,10,1,$A$1:$A$3))	array	=SUM(BETADIST(2,8,10,1,@$A$1:$A$3))
+=BETAINV(0.685470581,8,10,1,3)	plain	
+=SUM(BETAINV(0.685470581,8,10,1,3))	plain	
+=SUM(BETAINV($A$1:$A$3,8,10,1,3))	array	=SUM(BETAINV(@$A$1:$A$3,8,10,1,3))
+=SUM(BETAINV(0.685470581,$A$1:$A$3,10,1,3))	array	=SUM(BETAINV(0.685470581,@$A$1:$A$3,10,1,3))
+=SUM(BETAINV(0.685470581,8,$A$1:$A$3,1,3))	array	=SUM(BETAINV(0.685470581,8,@$A$1:$A$3,1,3))
+=SUM(BETAINV(0.685470581,8,10,$A$1:$A$3,3))	array	=SUM(BETAINV(0.685470581,8,10,@$A$1:$A$3,3))
+=SUM(BETAINV(0.685470581,8,10,1,$A$1:$A$3))	array	=SUM(BETAINV(0.685470581,8,10,1,@$A$1:$A$3))
+=BIN2DEC("1101")	plain	
+=SUM(BIN2DEC("1101"))	plain	
+=SUM(BIN2DEC($A$1:$A$3))	plain	
+=BIN2HEX("11",6)	plain	
+=SUM(BIN2HEX("11",6))	plain	
+=SUM(BIN2HEX($A$1:$A$3,6))	plain	
+=SUM(BIN2HEX("11",$A$1:$A$3))	plain	
+=BIN2OCT("11",6)	plain	
+=SUM(BIN2OCT("11",6))	plain	
+=SUM(BIN2OCT($A$1:$A$3,6))	plain	
+=SUM(BIN2OCT("11",$A$1:$A$3))	plain	
+=BINOM.DIST(6,10,0.5,FALSE)	plain	
+=SUM(BINOM.DIST(6,10,0.5,FALSE))	plain	
+=SUM(BINOM.DIST($A$1:$A$3,10,0.5,FALSE))	array	=SUM(BINOM.DIST(@$A$1:$A$3,10,0.5,FALSE))
+=SUM(BINOM.DIST(6,$A$1:$A$3,0.5,FALSE))	array	=SUM(BINOM.DIST(6,@$A$1:$A$3,0.5,FALSE))
+=SUM(BINOM.DIST(6,10,$A$1:$A$3,FALSE))	array	=SUM(BINOM.DIST(6,10,@$A$1:$A$3,FALSE))
+=SUM(BINOM.DIST(6,10,0.5,$A$1:$A$3))	array	=SUM(BINOM.DIST(6,10,0.5,@$A$1:$A$3))
+=BINOM.DIST.RANGE(60,0.75,45,50)	plain	
+=SUM(BINOM.DIST.RANGE(60,0.75,45,50))	plain	
+=SUM(BINOM.DIST.RANGE($A$1:$A$3,0.75,45,50))	array	=SUM(BINOM.DIST.RANGE(@$A$1:$A$3,0.75,45,50))
+=SUM(BINOM.DIST.RANGE(60,$A$1:$A$3,45,50))	array	=SUM(BINOM.DIST.RANGE(60,@$A$1:$A$3,45,50))
+=SUM(BINOM.DIST.RANGE(60,0.75,$A$1:$A$3,50))	array	=SUM(BINOM.DIST.RANGE(60,0.75,@$A$1:$A$3,50))
+=SUM(BINOM.DIST.RANGE(60,0.75,45,$A$1:$A$3))	array	=SUM(BINOM.DIST.RANGE(60,0.75,45,@$A$1:$A$3))
+=BINOM.INV(6,0.5,0.75)	plain	
+=SUM(BINOM.INV(6,0.5,0.75))	plain	
+=SUM(BINOM.INV($A$1:$A$3,0.5,0.75))	array	=SUM(BINOM.INV(@$A$1:$A$3,0.5,0.75))
+=SUM(BINOM.INV(6,$A$1:$A$3,0.75))	array	=SUM(BINOM.INV(6,@$A$1:$A$3,0.75))
+=SUM(BINOM.INV(6,0.5,$A$1:$A$3))	array	=SUM(BINOM.INV(6,0.5,@$A$1:$A$3))
+=BINOMDIST(6,10,0.5,FALSE)	plain	
+=SUM(BINOMDIST(6,10,0.5,FALSE))	plain	
+=SUM(BINOMDIST($A$1:$A$3,10,0.5,FALSE))	array	=SUM(BINOMDIST(@$A$1:$A$3,10,0.5,FALSE))
+=SUM(BINOMDIST(6,$A$1:$A$3,0.5,FALSE))	array	=SUM(BINOMDIST(6,@$A$1:$A$3,0.5,FALSE))
+=SUM(BINOMDIST(6,10,$A$1:$A$3,FALSE))	array	=SUM(BINOMDIST(6,10,@$A$1:$A$3,FALSE))
+=SUM(BINOMDIST(6,10,0.5,$A$1:$A$3))	array	=SUM(BINOMDIST(6,10,0.5,@$A$1:$A$3))
+=BITAND(13,25)	plain	
+=SUM(BITAND(13,25))	plain	
+=SUM(BITAND($A$1:$A$3,25))	array	=SUM(BITAND(@$A$1:$A$3,25))
+=SUM(BITAND(13,$A$1:$A$3))	array	=SUM(BITAND(13,@$A$1:$A$3))
+=BITLSHIFT(13,2)	plain	
+=SUM(BITLSHIFT(13,2))	plain	
+=SUM(BITLSHIFT($A$1:$A$3,2))	array	=SUM(BITLSHIFT(@$A$1:$A$3,2))
+=SUM(BITLSHIFT(13,$A$1:$A$3))	array	=SUM(BITLSHIFT(13,@$A$1:$A$3))
+=BITOR(23,10)	plain	
+=SUM(BITOR(23,10))	plain	
+=SUM(BITOR($A$1:$A$3,10))	array	=SUM(BITOR(@$A$1:$A$3,10))
+=SUM(BITOR(23,$A$1:$A$3))	array	=SUM(BITOR(23,@$A$1:$A$3))
+=BITRSHIFT(13,2)	plain	
+=SUM(BITRSHIFT(13,2))	plain	
+=SUM(BITRSHIFT($A$1:$A$3,2))	array	=SUM(BITRSHIFT(@$A$1:$A$3,2))
+=SUM(BITRSHIFT(13,$A$1:$A$3))	array	=SUM(BITRSHIFT(13,@$A$1:$A$3))
+=BITXOR(5,3)	plain	
+=SUM(BITXOR(5,3))	plain	
+=SUM(BITXOR($A$1:$A$3,3))	array	=SUM(BITXOR(@$A$1:$A$3,3))
+=SUM(BITXOR(5,$A$1:$A$3))	array	=SUM(BITXOR(5,@$A$1:$A$3))
+=BYCOL({1,2;3,4},LAMBDA(vx,SUM(vx)))	array	=@BYCOL({1,2;3,4},LAMBDA(vx,SUM(vx)))
+=SUM(BYCOL({1,2;3,4},LAMBDA(vx,SUM(vx))))	plain	
+=SUM(BYCOL($A$1:$A$3,LAMBDA(vx,SUM(vx))))	plain	
+=BYROW({1,2;3,4},LAMBDA(vx,SUM(vx)))	array	=@BYROW({1,2;3,4},LAMBDA(vx,SUM(vx)))
+=SUM(BYROW({1,2;3,4},LAMBDA(vx,SUM(vx))))	plain	
+=SUM(BYROW($A$1:$A$3,LAMBDA(vx,SUM(vx))))	plain	
+=CEILING(2.5,1)	plain	
+=SUM(CEILING(2.5,1))	plain	
+=SUM(CEILING($A$1:$A$3,1))	array	=SUM(CEILING(@$A$1:$A$3,1))
+=SUM(CEILING(2.5,$A$1:$A$3))	array	=SUM(CEILING(2.5,@$A$1:$A$3))
+=CEILING.MATH(24.3,5)	plain	
+=SUM(CEILING.MATH(24.3,5))	plain	
+=SUM(CEILING.MATH($A$1:$A$3,5))	array	=SUM(CEILING.MATH(@$A$1:$A$3,5))
+=SUM(CEILING.MATH(24.3,$A$1:$A$3))	array	=SUM(CEILING.MATH(24.3,@$A$1:$A$3))
+=CEILING.PRECISE(4.3)	plain	
+=SUM(CEILING.PRECISE(4.3))	plain	
+=SUM(CEILING.PRECISE($A$1:$A$3))	array	=SUM(CEILING.PRECISE(@$A$1:$A$3))
+=CELL("row",A3)	array	=@CELL("row",A3)
+=SUM(CELL("row",A3))	array	=SUM(@CELL("row",A3))
+=SUM(CELL($A$1:$A$3,A3))	array	=SUM(@CELL(@$A$1:$A$3,A3))
+=SUM(CELL("row",$A$1:$A$3))	array	=SUM(@CELL("row",$A$1:$A$3))
+=CHAR(65)	plain	
+=SUM(CHAR(65))	plain	
+=SUM(CHAR($A$1:$A$3))	array	=SUM(CHAR(@$A$1:$A$3))
+=CHIDIST(18.307,10)	plain	
+=SUM(CHIDIST(18.307,10))	plain	
+=SUM(CHIDIST($A$1:$A$3,10))	array	=SUM(CHIDIST(@$A$1:$A$3,10))
+=SUM(CHIDIST(18.307,$A$1:$A$3))	array	=SUM(CHIDIST(18.307,@$A$1:$A$3))
+=CHIINV(0.050001,10)	plain	
+=SUM(CHIINV(0.050001,10))	plain	
+=SUM(CHIINV($A$1:$A$3,10))	array	=SUM(CHIINV(@$A$1:$A$3,10))
+=SUM(CHIINV(0.050001,$A$1:$A$3))	array	=SUM(CHIINV(0.050001,@$A$1:$A$3))
+=CHISQ.DIST(0.5,1,TRUE)	plain	
+=SUM(CHISQ.DIST(0.5,1,TRUE))	plain	
+=SUM(CHISQ.DIST($A$1:$A$3,1,TRUE))	array	=SUM(CHISQ.DIST(@$A$1:$A$3,1,TRUE))
+=SUM(CHISQ.DIST(0.5,$A$1:$A$3,TRUE))	array	=SUM(CHISQ.DIST(0.5,@$A$1:$A$3,TRUE))
+=SUM(CHISQ.DIST(0.5,1,$A$1:$A$3))	array	=SUM(CHISQ.DIST(0.5,1,@$A$1:$A$3))
+=CHISQ.DIST.RT(18.307,10)	plain	
+=SUM(CHISQ.DIST.RT(18.307,10))	plain	
+=SUM(CHISQ.DIST.RT($A$1:$A$3,10))	array	=SUM(CHISQ.DIST.RT(@$A$1:$A$3,10))
+=SUM(CHISQ.DIST.RT(18.307,$A$1:$A$3))	array	=SUM(CHISQ.DIST.RT(18.307,@$A$1:$A$3))
+=CHISQ.INV(0.93,1)	plain	
+=SUM(CHISQ.INV(0.93,1))	plain	
+=SUM(CHISQ.INV($A$1:$A$3,1))	array	=SUM(CHISQ.INV(@$A$1:$A$3,1))
+=SUM(CHISQ.INV(0.93,$A$1:$A$3))	array	=SUM(CHISQ.INV(0.93,@$A$1:$A$3))
+=CHISQ.INV.RT(0.050001,10)	plain	
+=SUM(CHISQ.INV.RT(0.050001,10))	plain	
+=SUM(CHISQ.INV.RT($A$1:$A$3,10))	array	=SUM(CHISQ.INV.RT(@$A$1:$A$3,10))
+=SUM(CHISQ.INV.RT(0.050001,$A$1:$A$3))	array	=SUM(CHISQ.INV.RT(0.050001,@$A$1:$A$3))
+=CHISQ.TEST(A1:A3,B1:B3)	plain	
+=SUM(CHISQ.TEST(A1:A3,B1:B3))	plain	
+=SUM(CHISQ.TEST($A$1:$A$3,B1:B3))	plain	
+=SUM(CHISQ.TEST(A1:A3,$A$1:$A$3))	plain	
+=CHITEST(A1:A3,B1:B3)	plain	
+=SUM(CHITEST(A1:A3,B1:B3))	plain	
+=SUM(CHITEST($A$1:$A$3,B1:B3))	plain	
+=SUM(CHITEST(A1:A3,$A$1:$A$3))	plain	
+=CHOOSE(2,1/0,7)	plain	
+=SUM(CHOOSE(2,1/0,7))	plain	
+=SUM(CHOOSE($A$1:$A$3,1/0,7))	array	=SUM(CHOOSE(@$A$1:$A$3,1/0,7))
+=SUM(CHOOSE(2,$A$1:$A$3,7))	plain	
+=SUM(CHOOSE(2,1/0,$A$1:$A$3))	plain	
+=CHOOSECOLS({1,2,3},3,1)	array	=@CHOOSECOLS({1,2,3},3,1)
+=SUM(CHOOSECOLS({1,2,3},3,1))	plain	
+=SUM(CHOOSECOLS($A$1:$A$3,3,1))	plain	
+=SUM(CHOOSECOLS({1,2,3},$A$1:$A$3,1))	array	=SUM(CHOOSECOLS({1,2,3},@$A$1:$A$3,1))
+=SUM(CHOOSECOLS({1,2,3},3,$A$1:$A$3))	array	=SUM(CHOOSECOLS({1,2,3},3,@$A$1:$A$3))
+=CHOOSEROWS({1;2;3},3,1)	array	=@CHOOSEROWS({1;2;3},3,1)
+=SUM(CHOOSEROWS({1;2;3},3,1))	plain	
+=SUM(CHOOSEROWS($A$1:$A$3,3,1))	plain	
+=SUM(CHOOSEROWS({1;2;3},$A$1:$A$3,1))	array	=SUM(CHOOSEROWS({1;2;3},@$A$1:$A$3,1))
+=SUM(CHOOSEROWS({1;2;3},3,$A$1:$A$3))	array	=SUM(CHOOSEROWS({1;2;3},3,@$A$1:$A$3))
+=CLEAN("a")	plain	
+=SUM(CLEAN("a"))	plain	
+=SUM(CLEAN($A$1:$A$3))	array	=SUM(CLEAN(@$A$1:$A$3))
+=CODE("A")	plain	
+=SUM(CODE("A"))	plain	
+=SUM(CODE($A$1:$A$3))	array	=SUM(CODE(@$A$1:$A$3))
+=COLUMN(B2)	plain	
+=SUM(COLUMN(B2))	plain	
+=SUM(COLUMN($A$1:$A$3))	array	=SUM(@COLUMN($A$1:$A$3))
+=COLUMNS(A1:B2)	plain	
+=SUM(COLUMNS(A1:B2))	plain	
+=SUM(COLUMNS($A$1:$A$3))	plain	
+=COMBIN(8,2)	plain	
+=SUM(COMBIN(8,2))	plain	
+=SUM(COMBIN($A$1:$A$3,2))	array	=SUM(COMBIN(@$A$1:$A$3,2))
+=SUM(COMBIN(8,$A$1:$A$3))	array	=SUM(COMBIN(8,@$A$1:$A$3))
+=COMBINA(4,3)	plain	
+=SUM(COMBINA(4,3))	plain	
+=SUM(COMBINA($A$1:$A$3,3))	array	=SUM(COMBINA(@$A$1:$A$3,3))
+=SUM(COMBINA(4,$A$1:$A$3))	array	=SUM(COMBINA(4,@$A$1:$A$3))
+=COMPLEX(3,4,"j")	plain	
+=SUM(COMPLEX(3,4,"j"))	plain	
+=SUM(COMPLEX($A$1:$A$3,4,"j"))	plain	
+=SUM(COMPLEX(3,$A$1:$A$3,"j"))	plain	
+=SUM(COMPLEX(3,4,$A$1:$A$3))	plain	
+=CONCAT("E",1,"C")	plain	
+=SUM(CONCAT("E",1,"C"))	plain	
+=SUM(CONCAT($A$1:$A$3,1,"C"))	plain	
+=SUM(CONCAT("E",$A$1:$A$3,"C"))	plain	
+=SUM(CONCAT("E",1,$A$1:$A$3))	plain	
+=CONCATENATE("a",1)	plain	
+=SUM(CONCATENATE("a",1))	plain	
+=SUM(CONCATENATE($A$1:$A$3,1))	array	=SUM(CONCATENATE(@$A$1:$A$3,1))
+=SUM(CONCATENATE("a",$A$1:$A$3))	array	=SUM(CONCATENATE("a",@$A$1:$A$3))
+=CONFIDENCE(0.05,2.5,50)	plain	
+=SUM(CONFIDENCE(0.05,2.5,50))	plain	
+=SUM(CONFIDENCE($A$1:$A$3,2.5,50))	array	=SUM(CONFIDENCE(@$A$1:$A$3,2.5,50))
+=SUM(CONFIDENCE(0.05,$A$1:$A$3,50))	array	=SUM(CONFIDENCE(0.05,@$A$1:$A$3,50))
+=SUM(CONFIDENCE(0.05,2.5,$A$1:$A$3))	array	=SUM(CONFIDENCE(0.05,2.5,@$A$1:$A$3))
+=CONFIDENCE.NORM(0.05,2.5,50)	plain	
+=SUM(CONFIDENCE.NORM(0.05,2.5,50))	plain	
+=SUM(CONFIDENCE.NORM($A$1:$A$3,2.5,50))	array	=SUM(CONFIDENCE.NORM(@$A$1:$A$3,2.5,50))
+=SUM(CONFIDENCE.NORM(0.05,$A$1:$A$3,50))	array	=SUM(CONFIDENCE.NORM(0.05,@$A$1:$A$3,50))
+=SUM(CONFIDENCE.NORM(0.05,2.5,$A$1:$A$3))	array	=SUM(CONFIDENCE.NORM(0.05,2.5,@$A$1:$A$3))
+=CONFIDENCE.T(0.05,1,50)	plain	
+=SUM(CONFIDENCE.T(0.05,1,50))	plain	
+=SUM(CONFIDENCE.T($A$1:$A$3,1,50))	array	=SUM(CONFIDENCE.T(@$A$1:$A$3,1,50))
+=SUM(CONFIDENCE.T(0.05,$A$1:$A$3,50))	array	=SUM(CONFIDENCE.T(0.05,@$A$1:$A$3,50))
+=SUM(CONFIDENCE.T(0.05,1,$A$1:$A$3))	array	=SUM(CONFIDENCE.T(0.05,1,@$A$1:$A$3))
+=CONVERT(1,"mi","m")	plain	
+=SUM(CONVERT(1,"mi","m"))	plain	
+=SUM(CONVERT($A$1:$A$3,"mi","m"))	plain	
+=SUM(CONVERT(1,$A$1:$A$3,"m"))	plain	
+=SUM(CONVERT(1,"mi",$A$1:$A$3))	plain	
+=CORREL(A1:A3,B1:B3)	plain	
+=SUM(CORREL(A1:A3,B1:B3))	plain	
+=SUM(CORREL($A$1:$A$3,B1:B3))	plain	
+=SUM(CORREL(A1:A3,$A$1:$A$3))	plain	
+=COS(1.047)	plain	
+=SUM(COS(1.047))	plain	
+=SUM(COS($A$1:$A$3))	array	=SUM(COS(@$A$1:$A$3))
+=COSH(4)	plain	
+=SUM(COSH(4))	plain	
+=SUM(COSH($A$1:$A$3))	array	=SUM(COSH(@$A$1:$A$3))
+=COT(30)	plain	
+=SUM(COT(30))	plain	
+=SUM(COT($A$1:$A$3))	array	=SUM(COT(@$A$1:$A$3))
+=COTH(2)	plain	
+=SUM(COTH(2))	plain	
+=SUM(COTH($A$1:$A$3))	array	=SUM(COTH(@$A$1:$A$3))
+=COUNT(B1:B3,"4",TRUE)	plain	
+=SUM(COUNT(B1:B3,"4",TRUE))	plain	
+=SUM(COUNT($A$1:$A$3,"4",TRUE))	plain	
+=SUM(COUNT(B1:B3,$A$1:$A$3,TRUE))	plain	
+=SUM(COUNT(B1:B3,"4",$A$1:$A$3))	plain	
+=COUNTA(B1:B3,"",#N/A)	plain	
+=SUM(COUNTA(B1:B3,"",#N/A))	plain	
+=SUM(COUNTA($A$1:$A$3,"",#N/A))	plain	
+=SUM(COUNTA(B1:B3,$A$1:$A$3,#N/A))	plain	
+=SUM(COUNTA(B1:B3,"",$A$1:$A$3))	plain	
+=COUNTBLANK(A1:B4)	plain	
+=SUM(COUNTBLANK(A1:B4))	plain	
+=SUM(COUNTBLANK($A$1:$A$3))	plain	
+=COUNTIF(B1:B3,">1")	plain	
+=SUM(COUNTIF(B1:B3,">1"))	plain	
+=SUM(COUNTIF($A$1:$A$3,">1"))	plain	
+=SUM(COUNTIF(B1:B3,$A$1:$A$3))	array	=SUM(COUNTIF(B1:B3,@$A$1:$A$3))
+=COUNTIFS(B1:B3,">=2",A1:A3,"<3")	plain	
+=SUM(COUNTIFS(B1:B3,">=2",A1:A3,"<3"))	plain	
+=SUM(COUNTIFS($A$1:$A$3,">=2",A1:A3,"<3"))	plain	
+=SUM(COUNTIFS(B1:B3,$A$1:$A$3,A1:A3,"<3"))	array	=SUM(COUNTIFS(B1:B3,@$A$1:$A$3,A1:A3,"<3"))
+=SUM(COUNTIFS(B1:B3,">=2",$A$1:$A$3,"<3"))	plain	
+=SUM(COUNTIFS(B1:B3,">=2",A1:A3,$A$1:$A$3))	array	=SUM(COUNTIFS(B1:B3,">=2",A1:A3,@$A$1:$A$3))
+=COUPDAYBS(46905,50175,4,1)	plain	
+=SUM(COUPDAYBS(46905,50175,4,1))	plain	
+=SUM(COUPDAYBS($A$1:$A$3,50175,4,1))	plain	
+=SUM(COUPDAYBS(46905,$A$1:$A$3,4,1))	plain	
+=SUM(COUPDAYBS(46905,50175,$A$1:$A$3,1))	plain	
+=SUM(COUPDAYBS(46905,50175,4,$A$1:$A$3))	plain	
+=COUPDAYS(37039,37222,1)	plain	
+=SUM(COUPDAYS(37039,37222,1))	plain	
+=SUM(COUPDAYS($A$1:$A$3,37222,1))	plain	
+=SUM(COUPDAYS(37039,$A$1:$A$3,1))	plain	
+=SUM(COUPDAYS(37039,37222,$A$1:$A$3))	plain	
+=COUPDAYSNC(45866,50875,1,2)	plain	
+=SUM(COUPDAYSNC(45866,50875,1,2))	plain	
+=SUM(COUPDAYSNC($A$1:$A$3,50875,1,2))	plain	
+=SUM(COUPDAYSNC(45866,$A$1:$A$3,1,2))	plain	
+=SUM(COUPDAYSNC(45866,50875,$A$1:$A$3,2))	plain	
+=SUM(COUPDAYSNC(45866,50875,1,$A$1:$A$3))	plain	
+=COUPNCD(44150,48880,1,2)	plain	
+=SUM(COUPNCD(44150,48880,1,2))	plain	
+=SUM(COUPNCD($A$1:$A$3,48880,1,2))	plain	
+=SUM(COUPNCD(44150,$A$1:$A$3,1,2))	plain	
+=SUM(COUPNCD(44150,48880,$A$1:$A$3,2))	plain	
+=SUM(COUPNCD(44150,48880,1,$A$1:$A$3))	plain	
+=COUPNUM(37164,37529,1,3)	plain	
+=SUM(COUPNUM(37164,37529,1,3))	plain	
+=SUM(COUPNUM($A$1:$A$3,37529,1,3))	plain	
+=SUM(COUPNUM(37164,$A$1:$A$3,1,3))	plain	
+=SUM(COUPNUM(37164,37529,$A$1:$A$3,3))	plain	
+=SUM(COUPNUM(37164,37529,1,$A$1:$A$3))	plain	
+=COUPPCD(46782,46872,4,0)	plain	
+=SUM(COUPPCD(46782,46872,4,0))	plain	
+=SUM(COUPPCD($A$1:$A$3,46872,4,0))	plain	
+=SUM(COUPPCD(46782,$A$1:$A$3,4,0))	plain	
+=SUM(COUPPCD(46782,46872,$A$1:$A$3,0))	plain	
+=SUM(COUPPCD(46782,46872,4,$A$1:$A$3))	plain	
+=COVAR(A1:A3,B1:B3)	plain	
+=SUM(COVAR(A1:A3,B1:B3))	plain	
+=SUM(COVAR($A$1:$A$3,B1:B3))	plain	
+=SUM(COVAR(A1:A3,$A$1:$A$3))	plain	
+=COVARIANCE.P(A1:A3,B1:B3)	plain	
+=SUM(COVARIANCE.P(A1:A3,B1:B3))	plain	
+=SUM(COVARIANCE.P($A$1:$A$3,B1:B3))	plain	
+=SUM(COVARIANCE.P(A1:A3,$A$1:$A$3))	plain	
+=COVARIANCE.S(A1:A3,B1:B3)	plain	
+=SUM(COVARIANCE.S(A1:A3,B1:B3))	plain	
+=SUM(COVARIANCE.S($A$1:$A$3,B1:B3))	plain	
+=SUM(COVARIANCE.S(A1:A3,$A$1:$A$3))	plain	
+=CRITBINOM(6,0.5,0.75)	plain	
+=SUM(CRITBINOM(6,0.5,0.75))	plain	
+=SUM(CRITBINOM($A$1:$A$3,0.5,0.75))	array	=SUM(CRITBINOM(@$A$1:$A$3,0.5,0.75))
+=SUM(CRITBINOM(6,$A$1:$A$3,0.75))	array	=SUM(CRITBINOM(6,@$A$1:$A$3,0.75))
+=SUM(CRITBINOM(6,0.5,$A$1:$A$3))	array	=SUM(CRITBINOM(6,0.5,@$A$1:$A$3))
+=CSC(15)	plain	
+=SUM(CSC(15))	plain	
+=SUM(CSC($A$1:$A$3))	array	=SUM(CSC(@$A$1:$A$3))
+=CSCH(1.5)	plain	
+=SUM(CSCH(1.5))	plain	
+=SUM(CSCH($A$1:$A$3))	array	=SUM(CSCH(@$A$1:$A$3))
+=CUBEVALUE("EOC","A1")	plain	
+=SUM(CUBEVALUE("EOC","A1"))	plain	
+=SUM(CUBEVALUE($A$1:$A$3,"A1"))	array	=SUM(CUBEVALUE(@$A$1:$A$3,"A1"))
+=SUM(CUBEVALUE("EOC",$A$1:$A$3))	plain	
+=CUMIPMT(0.05,12,1000,1,12,0)	plain	
+=SUM(CUMIPMT(0.05,12,1000,1,12,0))	plain	
+=SUM(CUMIPMT($A$1:$A$3,12,1000,1,12,0))	plain	
+=SUM(CUMIPMT(0.05,$A$1:$A$3,1000,1,12,0))	plain	
+=SUM(CUMIPMT(0.05,12,$A$1:$A$3,1,12,0))	plain	
+=SUM(CUMIPMT(0.05,12,1000,$A$1:$A$3,12,0))	plain	
+=SUM(CUMIPMT(0.05,12,1000,1,$A$1:$A$3,0))	plain	
+=SUM(CUMIPMT(0.05,12,1000,1,12,$A$1:$A$3))	plain	
+=CUMPRINC(0.05,12,1000,1,12,0)	plain	
+=SUM(CUMPRINC(0.05,12,1000,1,12,0))	plain	
+=SUM(CUMPRINC($A$1:$A$3,12,1000,1,12,0))	plain	
+=SUM(CUMPRINC(0.05,$A$1:$A$3,1000,1,12,0))	plain	
+=SUM(CUMPRINC(0.05,12,$A$1:$A$3,1,12,0))	plain	
+=SUM(CUMPRINC(0.05,12,1000,$A$1:$A$3,12,0))	plain	
+=SUM(CUMPRINC(0.05,12,1000,1,$A$1:$A$3,0))	plain	
+=SUM(CUMPRINC(0.05,12,1000,1,12,$A$1:$A$3))	plain	
+=DATE(2000,1,1)	plain	
+=SUM(DATE(2000,1,1))	plain	
+=SUM(DATE($A$1:$A$3,1,1))	array	=SUM(DATE(@$A$1:$A$3,1,1))
+=SUM(DATE(2000,$A$1:$A$3,1))	array	=SUM(DATE(2000,@$A$1:$A$3,1))
+=SUM(DATE(2000,1,$A$1:$A$3))	array	=SUM(DATE(2000,1,@$A$1:$A$3))
+=DATEDIF(36526,36892,"D")	plain	
+=SUM(DATEDIF(36526,36892,"D"))	plain	
+=SUM(DATEDIF($A$1:$A$3,36892,"D"))	array	=SUM(DATEDIF(@$A$1:$A$3,36892,"D"))
+=SUM(DATEDIF(36526,$A$1:$A$3,"D"))	array	=SUM(DATEDIF(36526,@$A$1:$A$3,"D"))
+=SUM(DATEDIF(36526,36892,$A$1:$A$3))	array	=SUM(DATEDIF(36526,36892,@$A$1:$A$3))
+=DATEVALUE("2021-01-01")	plain	
+=SUM(DATEVALUE("2021-01-01"))	plain	
+=SUM(DATEVALUE($A$1:$A$3))	array	=SUM(DATEVALUE(@$A$1:$A$3))
+=DAVERAGE(F1:G4,"amount",I1:I2)	plain	
+=SUM(DAVERAGE(F1:G4,"amount",I1:I2))	plain	
+=SUM(DAVERAGE($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DAVERAGE(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DAVERAGE(F1:G4,"amount",$A$1:$A$3))	plain	
+=DAY(44197)	plain	
+=SUM(DAY(44197))	plain	
+=SUM(DAY($A$1:$A$3))	array	=SUM(DAY(@$A$1:$A$3))
+=DAYS(5,3)	plain	
+=SUM(DAYS(5,3))	plain	
+=SUM(DAYS($A$1:$A$3,3))	array	=SUM(DAYS(@$A$1:$A$3,3))
+=SUM(DAYS(5,$A$1:$A$3))	array	=SUM(DAYS(5,@$A$1:$A$3))
+=DAYS360(1,100)	plain	
+=SUM(DAYS360(1,100))	plain	
+=SUM(DAYS360($A$1:$A$3,100))	array	=SUM(DAYS360(@$A$1:$A$3,100))
+=SUM(DAYS360(1,$A$1:$A$3))	array	=SUM(DAYS360(1,@$A$1:$A$3))
+=DB(10000,1000,5,1)	plain	
+=SUM(DB(10000,1000,5,1))	plain	
+=SUM(DB($A$1:$A$3,1000,5,1))	array	=SUM(DB(@$A$1:$A$3,1000,5,1))
+=SUM(DB(10000,$A$1:$A$3,5,1))	array	=SUM(DB(10000,@$A$1:$A$3,5,1))
+=SUM(DB(10000,1000,$A$1:$A$3,1))	array	=SUM(DB(10000,1000,@$A$1:$A$3,1))
+=SUM(DB(10000,1000,5,$A$1:$A$3))	array	=SUM(DB(10000,1000,5,@$A$1:$A$3))
+=DBCS("a")	plain	
+=SUM(DBCS("a"))	plain	
+=SUM(DBCS($A$1:$A$3))	array	=SUM(DBCS(@$A$1:$A$3))
+=DCOUNT(F1:G4,"amount",I1:I2)	plain	
+=SUM(DCOUNT(F1:G4,"amount",I1:I2))	plain	
+=SUM(DCOUNT($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DCOUNT(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DCOUNT(F1:G4,"amount",$A$1:$A$3))	plain	
+=DCOUNTA(F1:G4,"amount",I1:I2)	plain	
+=SUM(DCOUNTA(F1:G4,"amount",I1:I2))	plain	
+=SUM(DCOUNTA($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DCOUNTA(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DCOUNTA(F1:G4,"amount",$A$1:$A$3))	plain	
+=DDB(10000,1000,5,1)	plain	
+=SUM(DDB(10000,1000,5,1))	plain	
+=SUM(DDB($A$1:$A$3,1000,5,1))	array	=SUM(DDB(@$A$1:$A$3,1000,5,1))
+=SUM(DDB(10000,$A$1:$A$3,5,1))	array	=SUM(DDB(10000,@$A$1:$A$3,5,1))
+=SUM(DDB(10000,1000,$A$1:$A$3,1))	array	=SUM(DDB(10000,1000,@$A$1:$A$3,1))
+=SUM(DDB(10000,1000,5,$A$1:$A$3))	array	=SUM(DDB(10000,1000,5,@$A$1:$A$3))
+=DDE("EOC","EOC","A1")	array	=@DDE("EOC","EOC","A1")
+=SUM(DDE("EOC","EOC","A1"))	plain	
+=SUM(DDE($A$1:$A$3,"EOC","A1"))	plain	
+=SUM(DDE("EOC",$A$1:$A$3,"A1"))	plain	
+=SUM(DDE("EOC","EOC",$A$1:$A$3))	plain	
+=DEC2BIN(100,8)	plain	
+=SUM(DEC2BIN(100,8))	plain	
+=SUM(DEC2BIN($A$1:$A$3,8))	plain	
+=SUM(DEC2BIN(100,$A$1:$A$3))	plain	
+=DEC2HEX(255,4)	plain	
+=SUM(DEC2HEX(255,4))	plain	
+=SUM(DEC2HEX($A$1:$A$3,4))	plain	
+=SUM(DEC2HEX(255,$A$1:$A$3))	plain	
+=DEC2OCT(100,8)	plain	
+=SUM(DEC2OCT(100,8))	plain	
+=SUM(DEC2OCT($A$1:$A$3,8))	plain	
+=SUM(DEC2OCT(100,$A$1:$A$3))	plain	
+=DECIMAL("FF",16)	plain	
+=SUM(DECIMAL("FF",16))	plain	
+=SUM(DECIMAL($A$1:$A$3,16))	array	=SUM(DECIMAL(@$A$1:$A$3,16))
+=SUM(DECIMAL("FF",$A$1:$A$3))	array	=SUM(DECIMAL("FF",@$A$1:$A$3))
+=DEGREES(PI())	plain	
+=SUM(DEGREES(PI()))	plain	
+=SUM(DEGREES($A$1:$A$3))	array	=SUM(DEGREES(@$A$1:$A$3))
+=DELTA(3,3)	plain	
+=SUM(DELTA(3,3))	plain	
+=SUM(DELTA($A$1:$A$3,3))	plain	
+=SUM(DELTA(3,$A$1:$A$3))	plain	
+=DEVSQ(4,5,8,7,11,4,3)	plain	
+=SUM(DEVSQ(4,5,8,7,11,4,3))	plain	
+=SUM(DEVSQ($A$1:$A$3,5,8,7,11,4,3))	plain	
+=SUM(DEVSQ(4,$A$1:$A$3,8,7,11,4,3))	plain	
+=SUM(DEVSQ(4,5,$A$1:$A$3,7,11,4,3))	plain	
+=SUM(DEVSQ(4,5,8,$A$1:$A$3,11,4,3))	plain	
+=SUM(DEVSQ(4,5,8,7,$A$1:$A$3,4,3))	plain	
+=SUM(DEVSQ(4,5,8,7,11,$A$1:$A$3,3))	plain	
+=SUM(DEVSQ(4,5,8,7,11,4,$A$1:$A$3))	plain	
+=DGET(F1:G4,"amount",I3:I4)	plain	
+=SUM(DGET(F1:G4,"amount",I3:I4))	plain	
+=SUM(DGET($A$1:$A$3,"amount",I3:I4))	plain	
+=SUM(DGET(F1:G4,$A$1:$A$3,I3:I4))	plain	
+=SUM(DGET(F1:G4,"amount",$A$1:$A$3))	plain	
+=DISC(36707,38686,96.5901,110.4756,3)	plain	
+=SUM(DISC(36707,38686,96.5901,110.4756,3))	plain	
+=SUM(DISC($A$1:$A$3,38686,96.5901,110.4756,3))	plain	
+=SUM(DISC(36707,$A$1:$A$3,96.5901,110.4756,3))	plain	
+=SUM(DISC(36707,38686,$A$1:$A$3,110.4756,3))	plain	
+=SUM(DISC(36707,38686,96.5901,$A$1:$A$3,3))	plain	
+=SUM(DISC(36707,38686,96.5901,110.4756,$A$1:$A$3))	plain	
+=DMAX(F1:G4,"amount",I1:I2)	plain	
+=SUM(DMAX(F1:G4,"amount",I1:I2))	plain	
+=SUM(DMAX($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DMAX(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DMAX(F1:G4,"amount",$A$1:$A$3))	plain	
+=DMIN(F1:G4,"amount",I1:I2)	plain	
+=SUM(DMIN(F1:G4,"amount",I1:I2))	plain	
+=SUM(DMIN($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DMIN(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DMIN(F1:G4,"amount",$A$1:$A$3))	plain	
+=DOLLAR(-34.567)	plain	
+=SUM(DOLLAR(-34.567))	plain	
+=SUM(DOLLAR($A$1:$A$3))	array	=SUM(DOLLAR(@$A$1:$A$3))
+=DOLLARDE(1.02,16)	plain	
+=SUM(DOLLARDE(1.02,16))	plain	
+=SUM(DOLLARDE($A$1:$A$3,16))	plain	
+=SUM(DOLLARDE(1.02,$A$1:$A$3))	plain	
+=DOLLARFR(1.125,16)	plain	
+=SUM(DOLLARFR(1.125,16))	plain	
+=SUM(DOLLARFR($A$1:$A$3,16))	plain	
+=SUM(DOLLARFR(1.125,$A$1:$A$3))	plain	
+=DPRODUCT(F1:G4,"amount",I1:I2)	plain	
+=SUM(DPRODUCT(F1:G4,"amount",I1:I2))	plain	
+=SUM(DPRODUCT($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DPRODUCT(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DPRODUCT(F1:G4,"amount",$A$1:$A$3))	plain	
+=DROP({1,2;3,4},1)	array	=@DROP({1,2;3,4},1)
+=SUM(DROP({1,2;3,4},1))	plain	
+=SUM(DROP($A$1:$A$3,1))	plain	
+=SUM(DROP({1,2;3,4},$A$1:$A$3))	array	=SUM(DROP({1,2;3,4},@$A$1:$A$3))
+=DSTDEV(F1:G4,"amount",I1:I2)	plain	
+=SUM(DSTDEV(F1:G4,"amount",I1:I2))	plain	
+=SUM(DSTDEV($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DSTDEV(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DSTDEV(F1:G4,"amount",$A$1:$A$3))	plain	
+=DSTDEVP(F1:G4,"amount",I1:I2)	plain	
+=SUM(DSTDEVP(F1:G4,"amount",I1:I2))	plain	
+=SUM(DSTDEVP($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DSTDEVP(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DSTDEVP(F1:G4,"amount",$A$1:$A$3))	plain	
+=DSUM(F1:G4,"amount",I1:I2)	plain	
+=SUM(DSUM(F1:G4,"amount",I1:I2))	plain	
+=SUM(DSUM($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DSUM(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DSUM(F1:G4,"amount",$A$1:$A$3))	plain	
+=DURATION(38290,40786,0.093437,0.0634,2,3)	plain	
+=SUM(DURATION(38290,40786,0.093437,0.0634,2,3))	plain	
+=SUM(DURATION($A$1:$A$3,40786,0.093437,0.0634,2,3))	plain	
+=SUM(DURATION(38290,$A$1:$A$3,0.093437,0.0634,2,3))	plain	
+=SUM(DURATION(38290,40786,$A$1:$A$3,0.0634,2,3))	plain	
+=SUM(DURATION(38290,40786,0.093437,$A$1:$A$3,2,3))	plain	
+=SUM(DURATION(38290,40786,0.093437,0.0634,$A$1:$A$3,3))	plain	
+=SUM(DURATION(38290,40786,0.093437,0.0634,2,$A$1:$A$3))	plain	
+=DVAR(F1:G4,"amount",I1:I2)	plain	
+=SUM(DVAR(F1:G4,"amount",I1:I2))	plain	
+=SUM(DVAR($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DVAR(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DVAR(F1:G4,"amount",$A$1:$A$3))	plain	
+=DVARP(F1:G4,"amount",I1:I2)	plain	
+=SUM(DVARP(F1:G4,"amount",I1:I2))	plain	
+=SUM(DVARP($A$1:$A$3,"amount",I1:I2))	plain	
+=SUM(DVARP(F1:G4,$A$1:$A$3,I1:I2))	plain	
+=SUM(DVARP(F1:G4,"amount",$A$1:$A$3))	plain	
+=EDATE(36526,1)	plain	
+=SUM(EDATE(36526,1))	plain	
+=SUM(EDATE($A$1:$A$3,1))	plain	
+=SUM(EDATE(36526,$A$1:$A$3))	plain	
+=EFFECT(0.05,4)	plain	
+=SUM(EFFECT(0.05,4))	plain	
+=SUM(EFFECT($A$1:$A$3,4))	plain	
+=SUM(EFFECT(0.05,$A$1:$A$3))	plain	
+=EOMONTH(44197,1)	plain	
+=SUM(EOMONTH(44197,1))	plain	
+=SUM(EOMONTH($A$1:$A$3,1))	plain	
+=SUM(EOMONTH(44197,$A$1:$A$3))	plain	
+=ERF(0.745)	plain	
+=SUM(ERF(0.745))	plain	
+=SUM(ERF($A$1:$A$3))	plain	
+=ERF.PRECISE(1)	plain	
+=SUM(ERF.PRECISE(1))	plain	
+=SUM(ERF.PRECISE($A$1:$A$3))	plain	
+=ERFC(1)	plain	
+=SUM(ERFC(1))	plain	
+=SUM(ERFC($A$1:$A$3))	plain	
+=ERFC.PRECISE(1)	plain	
+=SUM(ERFC.PRECISE(1))	plain	
+=SUM(ERFC.PRECISE($A$1:$A$3))	plain	
+=ERROR.TYPE(#N/A)	plain	
+=SUM(ERROR.TYPE(#N/A))	plain	
+=SUM(ERROR.TYPE($A$1:$A$3))	array	=SUM(ERROR.TYPE(@$A$1:$A$3))
+=EVEN(1.5)	plain	
+=SUM(EVEN(1.5))	plain	
+=SUM(EVEN($A$1:$A$3))	array	=SUM(EVEN(@$A$1:$A$3))
+=EXACT("a","A")	plain	
+=SUM(EXACT("a","A"))	plain	
+=SUM(EXACT($A$1:$A$3,"A"))	array	=SUM(EXACT(@$A$1:$A$3,"A"))
+=SUM(EXACT("a",$A$1:$A$3))	array	=SUM(EXACT("a",@$A$1:$A$3))
+=EXP(1)	plain	
+=SUM(EXP(1))	plain	
+=SUM(EXP($A$1:$A$3))	array	=SUM(EXP(@$A$1:$A$3))
+=EXPAND({1,2},2,2,0)	array	=@EXPAND({1,2},2,2,0)
+=SUM(EXPAND({1,2},2,2,0))	plain	
+=SUM(EXPAND($A$1:$A$3,2,2,0))	plain	
+=SUM(EXPAND({1,2},$A$1:$A$3,2,0))	array	=SUM(EXPAND({1,2},@$A$1:$A$3,2,0))
+=SUM(EXPAND({1,2},2,$A$1:$A$3,0))	array	=SUM(EXPAND({1,2},2,@$A$1:$A$3,0))
+=SUM(EXPAND({1,2},2,2,$A$1:$A$3))	array	=SUM(EXPAND({1,2},2,2,@$A$1:$A$3))
+=EXPON.DIST(0.2,10,TRUE)	plain	
+=SUM(EXPON.DIST(0.2,10,TRUE))	plain	
+=SUM(EXPON.DIST($A$1:$A$3,10,TRUE))	array	=SUM(EXPON.DIST(@$A$1:$A$3,10,TRUE))
+=SUM(EXPON.DIST(0.2,$A$1:$A$3,TRUE))	array	=SUM(EXPON.DIST(0.2,@$A$1:$A$3,TRUE))
+=SUM(EXPON.DIST(0.2,10,$A$1:$A$3))	array	=SUM(EXPON.DIST(0.2,10,@$A$1:$A$3))
+=EXPONDIST(0.2,10,TRUE)	plain	
+=SUM(EXPONDIST(0.2,10,TRUE))	plain	
+=SUM(EXPONDIST($A$1:$A$3,10,TRUE))	array	=SUM(EXPONDIST(@$A$1:$A$3,10,TRUE))
+=SUM(EXPONDIST(0.2,$A$1:$A$3,TRUE))	array	=SUM(EXPONDIST(0.2,@$A$1:$A$3,TRUE))
+=SUM(EXPONDIST(0.2,10,$A$1:$A$3))	array	=SUM(EXPONDIST(0.2,10,@$A$1:$A$3))
+=F.DIST(15.2069,6,4,TRUE)	plain	
+=SUM(F.DIST(15.2069,6,4,TRUE))	plain	
+=SUM(F.DIST($A$1:$A$3,6,4,TRUE))	array	=SUM(F.DIST(@$A$1:$A$3,6,4,TRUE))
+=SUM(F.DIST(15.2069,$A$1:$A$3,4,TRUE))	array	=SUM(F.DIST(15.2069,@$A$1:$A$3,4,TRUE))
+=SUM(F.DIST(15.2069,6,$A$1:$A$3,TRUE))	array	=SUM(F.DIST(15.2069,6,@$A$1:$A$3,TRUE))
+=SUM(F.DIST(15.2069,6,4,$A$1:$A$3))	array	=SUM(F.DIST(15.2069,6,4,@$A$1:$A$3))
+=F.DIST.RT(15.2069,6,4)	plain	
+=SUM(F.DIST.RT(15.2069,6,4))	plain	
+=SUM(F.DIST.RT($A$1:$A$3,6,4))	array	=SUM(F.DIST.RT(@$A$1:$A$3,6,4))
+=SUM(F.DIST.RT(15.2069,$A$1:$A$3,4))	array	=SUM(F.DIST.RT(15.2069,@$A$1:$A$3,4))
+=SUM(F.DIST.RT(15.2069,6,$A$1:$A$3))	array	=SUM(F.DIST.RT(15.2069,6,@$A$1:$A$3))
+=F.INV(0.01,6,4)	plain	
+=SUM(F.INV(0.01,6,4))	plain	
+=SUM(F.INV($A$1:$A$3,6,4))	array	=SUM(F.INV(@$A$1:$A$3,6,4))
+=SUM(F.INV(0.01,$A$1:$A$3,4))	array	=SUM(F.INV(0.01,@$A$1:$A$3,4))
+=SUM(F.INV(0.01,6,$A$1:$A$3))	array	=SUM(F.INV(0.01,6,@$A$1:$A$3))
+=F.INV.RT(0.01,6,4)	plain	
+=SUM(F.INV.RT(0.01,6,4))	plain	
+=SUM(F.INV.RT($A$1:$A$3,6,4))	array	=SUM(F.INV.RT(@$A$1:$A$3,6,4))
+=SUM(F.INV.RT(0.01,$A$1:$A$3,4))	array	=SUM(F.INV.RT(0.01,@$A$1:$A$3,4))
+=SUM(F.INV.RT(0.01,6,$A$1:$A$3))	array	=SUM(F.INV.RT(0.01,6,@$A$1:$A$3))
+=F.TEST(A1:A3,{1;5;9})	plain	
+=SUM(F.TEST(A1:A3,{1;5;9}))	plain	
+=SUM(F.TEST($A$1:$A$3,{1;5;9}))	plain	
+=SUM(F.TEST(A1:A3,$A$1:$A$3))	plain	
+=FACT(5)	plain	
+=SUM(FACT(5))	plain	
+=SUM(FACT($A$1:$A$3))	array	=SUM(FACT(@$A$1:$A$3))
+=FACTDOUBLE(6)	plain	
+=SUM(FACTDOUBLE(6))	plain	
+=SUM(FACTDOUBLE($A$1:$A$3))	plain	
+=FALSE()	plain	
+=SUM(FALSE())	plain	
+=FDIST(15.2069,6,4)	plain	
+=SUM(FDIST(15.2069,6,4))	plain	
+=SUM(FDIST($A$1:$A$3,6,4))	array	=SUM(FDIST(@$A$1:$A$3,6,4))
+=SUM(FDIST(15.2069,$A$1:$A$3,4))	array	=SUM(FDIST(15.2069,@$A$1:$A$3,4))
+=SUM(FDIST(15.2069,6,$A$1:$A$3))	array	=SUM(FDIST(15.2069,6,@$A$1:$A$3))
+=FILTER(A1:A3,B1:B3>1)	array	=@FILTER(A1:A3,B1:B3>1)
+=SUM(FILTER(A1:A3,B1:B3>1))	array	
+=SUM(FILTER($A$1:$A$3,B1:B3>1))	array	
+=SUM(FILTER(A1:A3,$A$1:$A$3))	plain	
+=FIND("b","abc")	plain	
+=SUM(FIND("b","abc"))	plain	
+=SUM(FIND($A$1:$A$3,"abc"))	array	=SUM(FIND(@$A$1:$A$3,"abc"))
+=SUM(FIND("b",$A$1:$A$3))	array	=SUM(FIND("b",@$A$1:$A$3))
+=FINDB("b","abc")	plain	
+=SUM(FINDB("b","abc"))	plain	
+=SUM(FINDB($A$1:$A$3,"abc"))	array	=SUM(FINDB(@$A$1:$A$3,"abc"))
+=SUM(FINDB("b",$A$1:$A$3))	array	=SUM(FINDB("b",@$A$1:$A$3))
+=FINV(0.01,6,4)	plain	
+=SUM(FINV(0.01,6,4))	plain	
+=SUM(FINV($A$1:$A$3,6,4))	array	=SUM(FINV(@$A$1:$A$3,6,4))
+=SUM(FINV(0.01,$A$1:$A$3,4))	array	=SUM(FINV(0.01,@$A$1:$A$3,4))
+=SUM(FINV(0.01,6,$A$1:$A$3))	array	=SUM(FINV(0.01,6,@$A$1:$A$3))
+=FISHER(0.75)	plain	
+=SUM(FISHER(0.75))	plain	
+=SUM(FISHER($A$1:$A$3))	array	=SUM(FISHER(@$A$1:$A$3))
+=FISHERINV(0.97)	plain	
+=SUM(FISHERINV(0.97))	plain	
+=SUM(FISHERINV($A$1:$A$3))	array	=SUM(FISHERINV(@$A$1:$A$3))
+=FIXED(1234.567,1,TRUE)	plain	
+=SUM(FIXED(1234.567,1,TRUE))	plain	
+=SUM(FIXED($A$1:$A$3,1,TRUE))	array	=SUM(FIXED(@$A$1:$A$3,1,TRUE))
+=SUM(FIXED(1234.567,$A$1:$A$3,TRUE))	array	=SUM(FIXED(1234.567,@$A$1:$A$3,TRUE))
+=SUM(FIXED(1234.567,1,$A$1:$A$3))	array	=SUM(FIXED(1234.567,1,@$A$1:$A$3))
+=FLOOR(3.7,2)	plain	
+=SUM(FLOOR(3.7,2))	plain	
+=SUM(FLOOR($A$1:$A$3,2))	array	=SUM(FLOOR(@$A$1:$A$3,2))
+=SUM(FLOOR(3.7,$A$1:$A$3))	array	=SUM(FLOOR(3.7,@$A$1:$A$3))
+=FLOOR.MATH(24.3,5)	plain	
+=SUM(FLOOR.MATH(24.3,5))	plain	
+=SUM(FLOOR.MATH($A$1:$A$3,5))	array	=SUM(FLOOR.MATH(@$A$1:$A$3,5))
+=SUM(FLOOR.MATH(24.3,$A$1:$A$3))	array	=SUM(FLOOR.MATH(24.3,@$A$1:$A$3))
+=FLOOR.PRECISE(-3.2,-1)	plain	
+=SUM(FLOOR.PRECISE(-3.2,-1))	plain	
+=SUM(FLOOR.PRECISE($A$1:$A$3,-1))	array	=SUM(FLOOR.PRECISE(@$A$1:$A$3,-1))
+=SUM(FLOOR.PRECISE(-3.2,$A$1:$A$3))	array	=SUM(FLOOR.PRECISE(-3.2,@$A$1:$A$3))
+=FORECAST(30,A1:A3,B1:B3)	plain	
+=SUM(FORECAST(30,A1:A3,B1:B3))	plain	
+=SUM(FORECAST($A$1:$A$3,A1:A3,B1:B3))	array	=SUM(FORECAST(@$A$1:$A$3,A1:A3,B1:B3))
+=SUM(FORECAST(30,$A$1:$A$3,B1:B3))	plain	
+=SUM(FORECAST(30,A1:A3,$A$1:$A$3))	plain	
+=FORECAST.LINEAR(30,A1:A3,B1:B3)	plain	
+=SUM(FORECAST.LINEAR(30,A1:A3,B1:B3))	plain	
+=SUM(FORECAST.LINEAR($A$1:$A$3,A1:A3,B1:B3))	array	=SUM(FORECAST.LINEAR(@$A$1:$A$3,A1:A3,B1:B3))
+=SUM(FORECAST.LINEAR(30,$A$1:$A$3,B1:B3))	plain	
+=SUM(FORECAST.LINEAR(30,A1:A3,$A$1:$A$3))	plain	
+=FORMULATEXT(A1)	plain	
+=SUM(FORMULATEXT(A1))	plain	
+=SUM(FORMULATEXT($A$1:$A$3))	array	=SUM(@FORMULATEXT($A$1:$A$3))
+=SUM(FREQUENCY(A1:A3,2))	plain	
+=SUM(FREQUENCY($A$1:$A$3,2))	plain	
+=SUM(FREQUENCY(A1:A3,$A$1:$A$3))	plain	
+=FTEST(A1:A3,{1;5;9})	plain	
+=SUM(FTEST(A1:A3,{1;5;9}))	plain	
+=SUM(FTEST($A$1:$A$3,{1;5;9}))	plain	
+=SUM(FTEST(A1:A3,$A$1:$A$3))	plain	
+=FV(0.05,12,1000)	plain	
+=SUM(FV(0.05,12,1000))	plain	
+=SUM(FV($A$1:$A$3,12,1000))	array	=SUM(FV(@$A$1:$A$3,12,1000))
+=SUM(FV(0.05,$A$1:$A$3,1000))	array	=SUM(FV(0.05,@$A$1:$A$3,1000))
+=SUM(FV(0.05,12,$A$1:$A$3))	array	=SUM(FV(0.05,12,@$A$1:$A$3))
+=FVSCHEDULE(1000,{0.148098438,0.217081758,0,0.3099})	plain	
+=SUM(FVSCHEDULE(1000,{0.148098438,0.217081758,0,0.3099}))	plain	
+=SUM(FVSCHEDULE($A$1:$A$3,{0.148098438,0.217081758,0,0.3099}))	plain	
+=SUM(FVSCHEDULE(1000,$A$1:$A$3))	plain	
+=GAMMA(2.5)	plain	
+=SUM(GAMMA(2.5))	plain	
+=SUM(GAMMA($A$1:$A$3))	array	=SUM(GAMMA(@$A$1:$A$3))
+=GAMMA.DIST(10.00001131,9,2,TRUE)	plain	
+=SUM(GAMMA.DIST(10.00001131,9,2,TRUE))	plain	
+=SUM(GAMMA.DIST($A$1:$A$3,9,2,TRUE))	array	=SUM(GAMMA.DIST(@$A$1:$A$3,9,2,TRUE))
+=SUM(GAMMA.DIST(10.00001131,$A$1:$A$3,2,TRUE))	array	=SUM(GAMMA.DIST(10.00001131,@$A$1:$A$3,2,TRUE))
+=SUM(GAMMA.DIST(10.00001131,9,$A$1:$A$3,TRUE))	array	=SUM(GAMMA.DIST(10.00001131,9,@$A$1:$A$3,TRUE))
+=SUM(GAMMA.DIST(10.00001131,9,2,$A$1:$A$3))	array	=SUM(GAMMA.DIST(10.00001131,9,2,@$A$1:$A$3))
+=GAMMA.INV(0.068094,9,2)	plain	
+=SUM(GAMMA.INV(0.068094,9,2))	plain	
+=SUM(GAMMA.INV($A$1:$A$3,9,2))	array	=SUM(GAMMA.INV(@$A$1:$A$3,9,2))
+=SUM(GAMMA.INV(0.068094,$A$1:$A$3,2))	array	=SUM(GAMMA.INV(0.068094,@$A$1:$A$3,2))
+=SUM(GAMMA.INV(0.068094,9,$A$1:$A$3))	array	=SUM(GAMMA.INV(0.068094,9,@$A$1:$A$3))
+=GAMMADIST(10.00001131,9,2,TRUE)	plain	
+=SUM(GAMMADIST(10.00001131,9,2,TRUE))	plain	
+=SUM(GAMMADIST($A$1:$A$3,9,2,TRUE))	array	=SUM(GAMMADIST(@$A$1:$A$3,9,2,TRUE))
+=SUM(GAMMADIST(10.00001131,$A$1:$A$3,2,TRUE))	array	=SUM(GAMMADIST(10.00001131,@$A$1:$A$3,2,TRUE))
+=SUM(GAMMADIST(10.00001131,9,$A$1:$A$3,TRUE))	array	=SUM(GAMMADIST(10.00001131,9,@$A$1:$A$3,TRUE))
+=SUM(GAMMADIST(10.00001131,9,2,$A$1:$A$3))	array	=SUM(GAMMADIST(10.00001131,9,2,@$A$1:$A$3))
+=GAMMAINV(0.068094,9,2)	plain	
+=SUM(GAMMAINV(0.068094,9,2))	plain	
+=SUM(GAMMAINV($A$1:$A$3,9,2))	array	=SUM(GAMMAINV(@$A$1:$A$3,9,2))
+=SUM(GAMMAINV(0.068094,$A$1:$A$3,2))	array	=SUM(GAMMAINV(0.068094,@$A$1:$A$3,2))
+=SUM(GAMMAINV(0.068094,9,$A$1:$A$3))	array	=SUM(GAMMAINV(0.068094,9,@$A$1:$A$3))
+=GAMMALN(4)	plain	
+=SUM(GAMMALN(4))	plain	
+=SUM(GAMMALN($A$1:$A$3))	array	=SUM(GAMMALN(@$A$1:$A$3))
+=GAMMALN.PRECISE(4)	plain	
+=SUM(GAMMALN.PRECISE(4))	plain	
+=SUM(GAMMALN.PRECISE($A$1:$A$3))	array	=SUM(GAMMALN.PRECISE(@$A$1:$A$3))
+=GAUSS(2)	plain	
+=SUM(GAUSS(2))	plain	
+=SUM(GAUSS($A$1:$A$3))	array	=SUM(GAUSS(@$A$1:$A$3))
+=GCD(24,36)	plain	
+=SUM(GCD(24,36))	plain	
+=SUM(GCD($A$1:$A$3,36))	plain	
+=SUM(GCD(24,$A$1:$A$3))	plain	
+=GEOMEAN(4,5,8,7,11,4,3)	plain	
+=SUM(GEOMEAN(4,5,8,7,11,4,3))	plain	
+=SUM(GEOMEAN($A$1:$A$3,5,8,7,11,4,3))	plain	
+=SUM(GEOMEAN(4,$A$1:$A$3,8,7,11,4,3))	plain	
+=SUM(GEOMEAN(4,5,$A$1:$A$3,7,11,4,3))	plain	
+=SUM(GEOMEAN(4,5,8,$A$1:$A$3,11,4,3))	plain	
+=SUM(GEOMEAN(4,5,8,7,$A$1:$A$3,4,3))	plain	
+=SUM(GEOMEAN(4,5,8,7,11,$A$1:$A$3,3))	plain	
+=SUM(GEOMEAN(4,5,8,7,11,4,$A$1:$A$3))	plain	
+=GESTEP(2,3)	plain	
+=SUM(GESTEP(2,3))	plain	
+=SUM(GESTEP($A$1:$A$3,3))	plain	
+=SUM(GESTEP(2,$A$1:$A$3))	plain	
+=GETPIVOTDATA("x",A1)	plain	
+=SUM(GETPIVOTDATA("x",A1))	plain	
+=SUM(GETPIVOTDATA($A$1:$A$3,A1))	plain	
+=SUM(GETPIVOTDATA("x",$A$1:$A$3))	plain	
+=GROUPBY({"b";"a";"b"},{1;2;3},SUM)	array	=@GROUPBY({"b";"a";"b"},{1;2;3},SUM)
+=SUM(GROUPBY({"b";"a";"b"},{1;2;3},SUM))	plain	
+=SUM(GROUPBY($A$1:$A$3,{1;2;3},SUM))	plain	
+=SUM(GROUPBY({"b";"a";"b"},$A$1:$A$3,SUM))	plain	
+=SUM(GROUPBY({"b";"a";"b"},{1;2;3},$A$1:$A$3))	plain	
+=GROWTH(A1:A3,B1:B3,4)	array	=@GROWTH(A1:A3,B1:B3,4)
+=SUM(GROWTH(A1:A3,B1:B3,4))	plain	
+=SUM(GROWTH($A$1:$A$3,B1:B3,4))	plain	
+=SUM(GROWTH(A1:A3,$A$1:$A$3,4))	plain	
+=SUM(GROWTH(A1:A3,B1:B3,$A$1:$A$3))	plain	
+=HARMEAN(4,5,8,7,11,4,3)	plain	
+=SUM(HARMEAN(4,5,8,7,11,4,3))	plain	
+=SUM(HARMEAN($A$1:$A$3,5,8,7,11,4,3))	plain	
+=SUM(HARMEAN(4,$A$1:$A$3,8,7,11,4,3))	plain	
+=SUM(HARMEAN(4,5,$A$1:$A$3,7,11,4,3))	plain	
+=SUM(HARMEAN(4,5,8,$A$1:$A$3,11,4,3))	plain	
+=SUM(HARMEAN(4,5,8,7,$A$1:$A$3,4,3))	plain	
+=SUM(HARMEAN(4,5,8,7,11,$A$1:$A$3,3))	plain	
+=SUM(HARMEAN(4,5,8,7,11,4,$A$1:$A$3))	plain	
+=HEX2BIN("11",6)	plain	
+=SUM(HEX2BIN("11",6))	plain	
+=SUM(HEX2BIN($A$1:$A$3,6))	plain	
+=SUM(HEX2BIN("11",$A$1:$A$3))	plain	
+=HEX2DEC("FFFFFFFFFF")	plain	
+=SUM(HEX2DEC("FFFFFFFFFF"))	plain	
+=SUM(HEX2DEC($A$1:$A$3))	plain	
+=HEX2OCT("11",6)	plain	
+=SUM(HEX2OCT("11",6))	plain	
+=SUM(HEX2OCT($A$1:$A$3,6))	plain	
+=SUM(HEX2OCT("11",$A$1:$A$3))	plain	
+=HLOOKUP(3,{1,3;10,30},2,FALSE)	plain	
+=SUM(HLOOKUP(3,{1,3;10,30},2,FALSE))	plain	
+=SUM(HLOOKUP($A$1:$A$3,{1,3;10,30},2,FALSE))	array	=SUM(HLOOKUP(@$A$1:$A$3,{1,3;10,30},2,FALSE))
+=SUM(HLOOKUP(3,$A$1:$A$3,2,FALSE))	plain	
+=SUM(HLOOKUP(3,{1,3;10,30},$A$1:$A$3,FALSE))	array	=SUM(HLOOKUP(3,{1,3;10,30},@$A$1:$A$3,FALSE))
+=SUM(HLOOKUP(3,{1,3;10,30},2,$A$1:$A$3))	array	=SUM(HLOOKUP(3,{1,3;10,30},2,@$A$1:$A$3))
+=HOUR(0.5)	plain	
+=SUM(HOUR(0.5))	plain	
+=SUM(HOUR($A$1:$A$3))	array	=SUM(HOUR(@$A$1:$A$3))
+=HSTACK({1;2},{3;4})	array	=@HSTACK({1;2},{3;4})
+=SUM(HSTACK({1;2},{3;4}))	plain	
+=SUM(HSTACK($A$1:$A$3,{3;4}))	plain	
+=SUM(HSTACK({1;2},$A$1:$A$3))	plain	
+=HYPERLINK("#A1","A1")	plain	
+=SUM(HYPERLINK("#A1","A1"))	plain	
+=SUM(HYPERLINK($A$1:$A$3,"A1"))	array	=SUM(HYPERLINK(@$A$1:$A$3,"A1"))
+=SUM(HYPERLINK("#A1",$A$1:$A$3))	array	=SUM(HYPERLINK("#A1",@$A$1:$A$3))
+=HYPGEOM.DIST(1,4,8,20,TRUE)	plain	
+=SUM(HYPGEOM.DIST(1,4,8,20,TRUE))	plain	
+=SUM(HYPGEOM.DIST($A$1:$A$3,4,8,20,TRUE))	array	=SUM(HYPGEOM.DIST(@$A$1:$A$3,4,8,20,TRUE))
+=SUM(HYPGEOM.DIST(1,$A$1:$A$3,8,20,TRUE))	array	=SUM(HYPGEOM.DIST(1,@$A$1:$A$3,8,20,TRUE))
+=SUM(HYPGEOM.DIST(1,4,$A$1:$A$3,20,TRUE))	array	=SUM(HYPGEOM.DIST(1,4,@$A$1:$A$3,20,TRUE))
+=SUM(HYPGEOM.DIST(1,4,8,$A$1:$A$3,TRUE))	array	=SUM(HYPGEOM.DIST(1,4,8,@$A$1:$A$3,TRUE))
+=SUM(HYPGEOM.DIST(1,4,8,20,$A$1:$A$3))	array	=SUM(HYPGEOM.DIST(1,4,8,20,@$A$1:$A$3))
+=HYPGEOMDIST(1,4,8,20)	plain	
+=SUM(HYPGEOMDIST(1,4,8,20))	plain	
+=SUM(HYPGEOMDIST($A$1:$A$3,4,8,20))	array	=SUM(HYPGEOMDIST(@$A$1:$A$3,4,8,20))
+=SUM(HYPGEOMDIST(1,$A$1:$A$3,8,20))	array	=SUM(HYPGEOMDIST(1,@$A$1:$A$3,8,20))
+=SUM(HYPGEOMDIST(1,4,$A$1:$A$3,20))	array	=SUM(HYPGEOMDIST(1,4,@$A$1:$A$3,20))
+=SUM(HYPGEOMDIST(1,4,8,$A$1:$A$3))	array	=SUM(HYPGEOMDIST(1,4,8,@$A$1:$A$3))
+=IF({TRUE;FALSE},1,3)	array	=@IF({TRUE;FALSE},1,3)
+=SUM(IF({TRUE;FALSE},1,3))	plain	
+=SUM(IF($A$1:$A$3,1,3))	array	=SUM(IF(@$A$1:$A$3,1,3))
+=SUM(IF({TRUE;FALSE},$A$1:$A$3,3))	plain	
+=SUM(IF({TRUE;FALSE},1,$A$1:$A$3))	plain	
+=IFERROR(1/0,2)	plain	
+=SUM(IFERROR(1/0,2))	plain	
+=SUM(IFERROR($A$1:$A$3,2))	array	=SUM(IFERROR(@$A$1:$A$3,2))
+=SUM(IFERROR(1/0,$A$1:$A$3))	array	=SUM(@IFERROR(1/0,$A$1:$A$3))
+=IFNA(#DIV/0!,2)	plain	
+=SUM(IFNA(#DIV/0!,2))	plain	
+=SUM(IFNA($A$1:$A$3,2))	array	=SUM(IFNA(@$A$1:$A$3,2))
+=SUM(IFNA(#DIV/0!,$A$1:$A$3))	array	=SUM(@IFNA(#DIV/0!,$A$1:$A$3))
+=IFS(FALSE,1/0,TRUE,2)	array	=@IFS(FALSE,1/0,TRUE,2)
+=SUM(IFS(FALSE,1/0,TRUE,2))	plain	
+=SUM(IFS($A$1:$A$3,1/0,TRUE,2))	array	=SUM(IFS(@$A$1:$A$3,1/0,TRUE,2))
+=SUM(IFS(FALSE,$A$1:$A$3,TRUE,2))	plain	
+=SUM(IFS(FALSE,1/0,$A$1:$A$3,2))	array	=SUM(IFS(FALSE,1/0,@$A$1:$A$3,2))
+=SUM(IFS(FALSE,1/0,TRUE,$A$1:$A$3))	plain	
+=IMABS("3+4i")	plain	
+=SUM(IMABS("3+4i"))	plain	
+=SUM(IMABS($A$1:$A$3))	plain	
+=IMAGINARY("3+4i")	plain	
+=SUM(IMAGINARY("3+4i"))	plain	
+=SUM(IMAGINARY($A$1:$A$3))	plain	
+=IMARGUMENT("3+4i")	plain	
+=SUM(IMARGUMENT("3+4i"))	plain	
+=SUM(IMARGUMENT($A$1:$A$3))	plain	
+=IMCONJUGATE("3+4i")	plain	
+=SUM(IMCONJUGATE("3+4i"))	plain	
+=SUM(IMCONJUGATE($A$1:$A$3))	plain	
+=IMCOS("3+4i")	plain	
+=SUM(IMCOS("3+4i"))	plain	
+=SUM(IMCOS($A$1:$A$3))	plain	
+=IMCOSH("3+4i")	plain	
+=SUM(IMCOSH("3+4i"))	plain	
+=SUM(IMCOSH($A$1:$A$3))	plain	
+=IMCOT("3+4i")	plain	
+=SUM(IMCOT("3+4i"))	plain	
+=SUM(IMCOT($A$1:$A$3))	plain	
+=IMCSC("3+4i")	plain	
+=SUM(IMCSC("3+4i"))	plain	
+=SUM(IMCSC($A$1:$A$3))	plain	
+=IMCSCH("3+4i")	plain	
+=SUM(IMCSCH("3+4i"))	plain	
+=SUM(IMCSCH($A$1:$A$3))	plain	
+=IMDIV("-238+240i","10+24i")	plain	
+=SUM(IMDIV("-238+240i","10+24i"))	plain	
+=SUM(IMDIV($A$1:$A$3,"10+24i"))	plain	
+=SUM(IMDIV("-238+240i",$A$1:$A$3))	plain	
+=IMEXP("3+4i")	plain	
+=SUM(IMEXP("3+4i"))	plain	
+=SUM(IMEXP($A$1:$A$3))	plain	
+=IMLN("3+4i")	plain	
+=SUM(IMLN("3+4i"))	plain	
+=SUM(IMLN($A$1:$A$3))	plain	
+=IMLOG10("3+4i")	plain	
+=SUM(IMLOG10("3+4i"))	plain	
+=SUM(IMLOG10($A$1:$A$3))	plain	
+=IMLOG2("3+4i")	plain	
+=SUM(IMLOG2("3+4i"))	plain	
+=SUM(IMLOG2($A$1:$A$3))	plain	
+=IMPOWER("2+3i",3)	plain	
+=SUM(IMPOWER("2+3i",3))	plain	
+=SUM(IMPOWER($A$1:$A$3,3))	plain	
+=SUM(IMPOWER("2+3i",$A$1:$A$3))	plain	
+=IMPRODUCT("3+4i","5-3i")	plain	
+=SUM(IMPRODUCT("3+4i","5-3i"))	plain	
+=SUM(IMPRODUCT($A$1:$A$3,"5-3i"))	plain	
+=SUM(IMPRODUCT("3+4i",$A$1:$A$3))	plain	
+=IMREAL("3+4i")	plain	
+=SUM(IMREAL("3+4i"))	plain	
+=SUM(IMREAL($A$1:$A$3))	plain	
+=IMSEC("3+4i")	plain	
+=SUM(IMSEC("3+4i"))	plain	
+=SUM(IMSEC($A$1:$A$3))	plain	
+=IMSECH("3+4i")	plain	
+=SUM(IMSECH("3+4i"))	plain	
+=SUM(IMSECH($A$1:$A$3))	plain	
+=IMSIN("3+4i")	plain	
+=SUM(IMSIN("3+4i"))	plain	
+=SUM(IMSIN($A$1:$A$3))	plain	
+=IMSINH("3+4i")	plain	
+=SUM(IMSINH("3+4i"))	plain	
+=SUM(IMSINH($A$1:$A$3))	plain	
+=IMSQRT("3+4i")	plain	
+=SUM(IMSQRT("3+4i"))	plain	
+=SUM(IMSQRT($A$1:$A$3))	plain	
+=IMSUB("-238+240i","10+24i")	plain	
+=SUM(IMSUB("-238+240i","10+24i"))	plain	
+=SUM(IMSUB($A$1:$A$3,"10+24i"))	plain	
+=SUM(IMSUB("-238+240i",$A$1:$A$3))	plain	
+=IMSUM("3+4i","5-3i")	plain	
+=SUM(IMSUM("3+4i","5-3i"))	plain	
+=SUM(IMSUM($A$1:$A$3,"5-3i"))	plain	
+=SUM(IMSUM("3+4i",$A$1:$A$3))	plain	
+=IMTAN("3+4i")	plain	
+=SUM(IMTAN("3+4i"))	plain	
+=SUM(IMTAN($A$1:$A$3))	plain	
+=INDEX(A1:B3,3,2)	plain	
+=SUM(INDEX(A1:B3,3,2))	plain	
+=SUM(INDEX($A$1:$A$3,3,2))	plain	
+=SUM(INDEX(A1:B3,$A$1:$A$3,2))	array	=SUM(INDEX(A1:B3,@$A$1:$A$3,2))
+=SUM(INDEX(A1:B3,3,$A$1:$A$3))	array	=SUM(INDEX(A1:B3,3,@$A$1:$A$3))
+=INDIRECT("B3")	array	=@INDIRECT("B3")
+=SUM(INDIRECT("B3"))	plain	
+=SUM(INDIRECT($A$1:$A$3))	array	=SUM(INDIRECT(@$A$1:$A$3))
+=INFO("numfile")	plain	
+=SUM(INFO("numfile"))	plain	
+=SUM(INFO($A$1:$A$3))	array	=SUM(INFO(@$A$1:$A$3))
+=INT(-8.9)	plain	
+=SUM(INT(-8.9))	plain	
+=SUM(INT($A$1:$A$3))	array	=SUM(INT(@$A$1:$A$3))
+=INTERCEPT(A1:A3,B1:B3)	plain	
+=SUM(INTERCEPT(A1:A3,B1:B3))	plain	
+=SUM(INTERCEPT($A$1:$A$3,B1:B3))	plain	
+=SUM(INTERCEPT(A1:A3,$A$1:$A$3))	plain	
+=INTRATE(38866,38867,83.33,61.0176,4)	plain	
+=SUM(INTRATE(38866,38867,83.33,61.0176,4))	plain	
+=SUM(INTRATE($A$1:$A$3,38867,83.33,61.0176,4))	plain	
+=SUM(INTRATE(38866,$A$1:$A$3,83.33,61.0176,4))	plain	
+=SUM(INTRATE(38866,38867,$A$1:$A$3,61.0176,4))	plain	
+=SUM(INTRATE(38866,38867,83.33,$A$1:$A$3,4))	plain	
+=SUM(INTRATE(38866,38867,83.33,61.0176,$A$1:$A$3))	plain	
+=IPMT(0.0041666667,1,12,1000)	plain	
+=SUM(IPMT(0.0041666667,1,12,1000))	plain	
+=SUM(IPMT($A$1:$A$3,1,12,1000))	array	=SUM(IPMT(@$A$1:$A$3,1,12,1000))
+=SUM(IPMT(0.0041666667,$A$1:$A$3,12,1000))	array	=SUM(IPMT(0.0041666667,@$A$1:$A$3,12,1000))
+=SUM(IPMT(0.0041666667,1,$A$1:$A$3,1000))	array	=SUM(IPMT(0.0041666667,1,@$A$1:$A$3,1000))
+=SUM(IPMT(0.0041666667,1,12,$A$1:$A$3))	array	=SUM(IPMT(0.0041666667,1,12,@$A$1:$A$3))
+=IRR({-100,110})	plain	
+=SUM(IRR({-100,110}))	plain	
+=SUM(IRR($A$1:$A$3))	plain	
+=ISBLANK(C3)	plain	
+=SUM(ISBLANK(C3))	plain	
+=SUM(ISBLANK($A$1:$A$3))	array	=SUM(ISBLANK(@$A$1:$A$3))
+=ISERR(1)	plain	
+=SUM(ISERR(1))	plain	
+=SUM(ISERR($A$1:$A$3))	array	=SUM(ISERR(@$A$1:$A$3))
+=ISERROR(1)	plain	
+=SUM(ISERROR(1))	plain	
+=SUM(ISERROR($A$1:$A$3))	array	=SUM(ISERROR(@$A$1:$A$3))
+=ISEVEN(2)	plain	
+=SUM(ISEVEN(2))	plain	
+=SUM(ISEVEN($A$1:$A$3))	plain	
+=ISFORMULA(A1)	plain	
+=SUM(ISFORMULA(A1))	plain	
+=SUM(ISFORMULA($A$1:$A$3))	array	=SUM(@ISFORMULA($A$1:$A$3))
+=ISLOGICAL(1)	plain	
+=SUM(ISLOGICAL(1))	plain	
+=SUM(ISLOGICAL($A$1:$A$3))	array	=SUM(ISLOGICAL(@$A$1:$A$3))
+=ISNA(1)	plain	
+=SUM(ISNA(1))	plain	
+=SUM(ISNA($A$1:$A$3))	array	=SUM(ISNA(@$A$1:$A$3))
+=ISNONTEXT(1)	plain	
+=SUM(ISNONTEXT(1))	plain	
+=SUM(ISNONTEXT($A$1:$A$3))	array	=SUM(ISNONTEXT(@$A$1:$A$3))
+=ISNUMBER(1)	plain	
+=SUM(ISNUMBER(1))	plain	
+=SUM(ISNUMBER($A$1:$A$3))	array	=SUM(ISNUMBER(@$A$1:$A$3))
+=ISO.CEILING(4.3)	plain	
+=SUM(ISO.CEILING(4.3))	plain	
+=SUM(ISO.CEILING($A$1:$A$3))	array	=SUM(ISO.CEILING(@$A$1:$A$3))
+=ISODD(2)	plain	
+=SUM(ISODD(2))	plain	
+=SUM(ISODD($A$1:$A$3))	plain	
+=SUM(ISOMITTED(1))	plain	
+=SUM(ISOMITTED($A$1:$A$3))	plain	
+=ISOWEEKNUM(44197)	plain	
+=SUM(ISOWEEKNUM(44197))	plain	
+=SUM(ISOWEEKNUM($A$1:$A$3))	array	=SUM(ISOWEEKNUM(@$A$1:$A$3))
+=ISPMT(0.05,1,12,1000)	plain	
+=SUM(ISPMT(0.05,1,12,1000))	plain	
+=SUM(ISPMT($A$1:$A$3,1,12,1000))	array	=SUM(ISPMT(@$A$1:$A$3,1,12,1000))
+=SUM(ISPMT(0.05,$A$1:$A$3,12,1000))	array	=SUM(ISPMT(0.05,@$A$1:$A$3,12,1000))
+=SUM(ISPMT(0.05,1,$A$1:$A$3,1000))	array	=SUM(ISPMT(0.05,1,@$A$1:$A$3,1000))
+=SUM(ISPMT(0.05,1,12,$A$1:$A$3))	array	=SUM(ISPMT(0.05,1,12,@$A$1:$A$3))
+=ISREF(B1:B3)	plain	
+=SUM(ISREF(B1:B3))	plain	
+=SUM(ISREF($A$1:$A$3))	plain	
+=ISTEXT(1)	plain	
+=SUM(ISTEXT(1))	plain	
+=SUM(ISTEXT($A$1:$A$3))	array	=SUM(ISTEXT(@$A$1:$A$3))
+=KURT(3,4,5,2,3,4,5,6,4,7)	plain	
+=SUM(KURT(3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(KURT($A$1:$A$3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(KURT(3,$A$1:$A$3,5,2,3,4,5,6,4,7))	plain	
+=SUM(KURT(3,4,$A$1:$A$3,2,3,4,5,6,4,7))	plain	
+=SUM(KURT(3,4,5,$A$1:$A$3,3,4,5,6,4,7))	plain	
+=SUM(KURT(3,4,5,2,$A$1:$A$3,4,5,6,4,7))	plain	
+=SUM(KURT(3,4,5,2,3,$A$1:$A$3,5,6,4,7))	plain	
+=SUM(KURT(3,4,5,2,3,4,$A$1:$A$3,6,4,7))	plain	
+=SUM(KURT(3,4,5,2,3,4,5,$A$1:$A$3,4,7))	plain	
+=SUM(KURT(3,4,5,2,3,4,5,6,$A$1:$A$3,7))	plain	
+=SUM(KURT(3,4,5,2,3,4,5,6,4,$A$1:$A$3))	plain	
+=LAMBDA(x,x+1)(4)	array	=@LAMBDA(x,@x+1)(4)
+=SUM(LAMBDA(x,x+1)(4))	array	=SUM(LAMBDA(x,@x+1)(4))
+=SUM(LAMBDA(x,$A$1:$A$3))	plain	
+=LARGE(B1:B3,2)	plain	
+=SUM(LARGE(B1:B3,2))	plain	
+=SUM(LARGE($A$1:$A$3,2))	plain	
+=SUM(LARGE(B1:B3,$A$1:$A$3))	array	=SUM(LARGE(B1:B3,@$A$1:$A$3))
+=LCM(24,36)	plain	
+=SUM(LCM(24,36))	plain	
+=SUM(LCM($A$1:$A$3,36))	plain	
+=SUM(LCM(24,$A$1:$A$3))	plain	
+=LEFT("EOC",2)	plain	
+=SUM(LEFT("EOC",2))	plain	
+=SUM(LEFT($A$1:$A$3,2))	array	=SUM(LEFT(@$A$1:$A$3,2))
+=SUM(LEFT("EOC",$A$1:$A$3))	array	=SUM(LEFT("EOC",@$A$1:$A$3))
+=LEFTB("abc",2)	plain	
+=SUM(LEFTB("abc",2))	plain	
+=SUM(LEFTB($A$1:$A$3,2))	array	=SUM(LEFTB(@$A$1:$A$3,2))
+=SUM(LEFTB("abc",$A$1:$A$3))	array	=SUM(LEFTB("abc",@$A$1:$A$3))
+=LEN("EOC")	plain	
+=SUM(LEN("EOC"))	plain	
+=SUM(LEN($A$1:$A$3))	array	=SUM(LEN(@$A$1:$A$3))
+=LENB("abc")	plain	
+=SUM(LENB("abc"))	plain	
+=SUM(LENB($A$1:$A$3))	array	=SUM(LENB(@$A$1:$A$3))
+=LET(x,A1,x+1)	plain	
+=SUM(LET(x,A1,x+1))	plain	
+=SUM(LET(x,$A$1:$A$3,x+1))	array	=SUM(LET(x,$A$1:$A$3,@x+1))
+=SUM(LET(x,A1,$A$1:$A$3))	plain	
+=LINEST(A1:A3,B1:B3)	array	=@LINEST(A1:A3,B1:B3)
+=SUM(LINEST(A1:A3,B1:B3))	plain	
+=SUM(LINEST($A$1:$A$3,B1:B3))	plain	
+=SUM(LINEST(A1:A3,$A$1:$A$3))	plain	
+=LN(86)	plain	
+=SUM(LN(86))	plain	
+=SUM(LN($A$1:$A$3))	array	=SUM(LN(@$A$1:$A$3))
+=LOG(8,2)	plain	
+=SUM(LOG(8,2))	plain	
+=SUM(LOG($A$1:$A$3,2))	array	=SUM(LOG(@$A$1:$A$3,2))
+=SUM(LOG(8,$A$1:$A$3))	array	=SUM(LOG(8,@$A$1:$A$3))
+=LOG10(100)	plain	
+=SUM(LOG10(100))	plain	
+=SUM(LOG10($A$1:$A$3))	array	=SUM(LOG10(@$A$1:$A$3))
+=LOGEST(A1:A3,B1:B3)	array	=@LOGEST(A1:A3,B1:B3)
+=SUM(LOGEST(A1:A3,B1:B3))	plain	
+=SUM(LOGEST($A$1:$A$3,B1:B3))	plain	
+=SUM(LOGEST(A1:A3,$A$1:$A$3))	plain	
+=LOGINV(0.039084,3.5,1.2)	plain	
+=SUM(LOGINV(0.039084,3.5,1.2))	plain	
+=SUM(LOGINV($A$1:$A$3,3.5,1.2))	array	=SUM(LOGINV(@$A$1:$A$3,3.5,1.2))
+=SUM(LOGINV(0.039084,$A$1:$A$3,1.2))	array	=SUM(LOGINV(0.039084,@$A$1:$A$3,1.2))
+=SUM(LOGINV(0.039084,3.5,$A$1:$A$3))	array	=SUM(LOGINV(0.039084,3.5,@$A$1:$A$3))
+=LOGNORM.DIST(4,3.5,1.2,TRUE)	plain	
+=SUM(LOGNORM.DIST(4,3.5,1.2,TRUE))	plain	
+=SUM(LOGNORM.DIST($A$1:$A$3,3.5,1.2,TRUE))	array	=SUM(LOGNORM.DIST(@$A$1:$A$3,3.5,1.2,TRUE))
+=SUM(LOGNORM.DIST(4,$A$1:$A$3,1.2,TRUE))	array	=SUM(LOGNORM.DIST(4,@$A$1:$A$3,1.2,TRUE))
+=SUM(LOGNORM.DIST(4,3.5,$A$1:$A$3,TRUE))	array	=SUM(LOGNORM.DIST(4,3.5,@$A$1:$A$3,TRUE))
+=SUM(LOGNORM.DIST(4,3.5,1.2,$A$1:$A$3))	array	=SUM(LOGNORM.DIST(4,3.5,1.2,@$A$1:$A$3))
+=LOGNORM.INV(0.039084,3.5,1.2)	plain	
+=SUM(LOGNORM.INV(0.039084,3.5,1.2))	plain	
+=SUM(LOGNORM.INV($A$1:$A$3,3.5,1.2))	array	=SUM(LOGNORM.INV(@$A$1:$A$3,3.5,1.2))
+=SUM(LOGNORM.INV(0.039084,$A$1:$A$3,1.2))	array	=SUM(LOGNORM.INV(0.039084,@$A$1:$A$3,1.2))
+=SUM(LOGNORM.INV(0.039084,3.5,$A$1:$A$3))	array	=SUM(LOGNORM.INV(0.039084,3.5,@$A$1:$A$3))
+=LOGNORMDIST(4,3.5,1.2)	plain	
+=SUM(LOGNORMDIST(4,3.5,1.2))	plain	
+=SUM(LOGNORMDIST($A$1:$A$3,3.5,1.2))	array	=SUM(LOGNORMDIST(@$A$1:$A$3,3.5,1.2))
+=SUM(LOGNORMDIST(4,$A$1:$A$3,1.2))	array	=SUM(LOGNORMDIST(4,@$A$1:$A$3,1.2))
+=SUM(LOGNORMDIST(4,3.5,$A$1:$A$3))	array	=SUM(LOGNORMDIST(4,3.5,@$A$1:$A$3))
+=LOOKUP(4,{1,3,5},{10,30,50})	plain	
+=SUM(LOOKUP(4,{1,3,5},{10,30,50}))	plain	
+=SUM(LOOKUP($A$1:$A$3,{1,3,5},{10,30,50}))	array	=SUM(LOOKUP(@$A$1:$A$3,{1,3,5},{10,30,50}))
+=SUM(LOOKUP(4,$A$1:$A$3,{10,30,50}))	plain	
+=SUM(LOOKUP(4,{1,3,5},$A$1:$A$3))	plain	
+=LOWER("A")	plain	
+=SUM(LOWER("A"))	plain	
+=SUM(LOWER($A$1:$A$3))	array	=SUM(LOWER(@$A$1:$A$3))
+=MAKEARRAY(2,2,LAMBDA(vx,vy,vx+vy))	array	=@MAKEARRAY(2,2,LAMBDA(vx,vy,@vx+@vy))
+=SUM(MAKEARRAY(2,2,LAMBDA(vx,vy,vx+vy)))	array	=SUM(MAKEARRAY(2,2,LAMBDA(vx,vy,@vx+@vy)))
+=SUM(MAKEARRAY($A$1:$A$3,2,LAMBDA(vx,vy,vx+vy)))	array	=SUM(MAKEARRAY(@$A$1:$A$3,2,LAMBDA(vx,vy,@vx+@vy)))
+=SUM(MAKEARRAY(2,$A$1:$A$3,LAMBDA(vx,vy,vx+vy)))	array	=SUM(MAKEARRAY(2,@$A$1:$A$3,LAMBDA(vx,vy,@vx+@vy)))
+=MAP({1,2},LAMBDA(vx,vx+1))	array	=@MAP({1,2},LAMBDA(vx,@vx+1))
+=SUM(MAP({1,2},LAMBDA(vx,vx+1)))	array	=SUM(MAP({1,2},LAMBDA(vx,@vx+1)))
+=SUM(MAP($A$1:$A$3,LAMBDA(vx,vx+1)))	array	=SUM(MAP($A$1:$A$3,LAMBDA(vx,@vx+1)))
+=MATCH(2,B1:B3,0)	plain	
+=SUM(MATCH(2,B1:B3,0))	plain	
+=SUM(MATCH($A$1:$A$3,B1:B3,0))	array	=SUM(MATCH(@$A$1:$A$3,B1:B3,0))
+=SUM(MATCH(2,$A$1:$A$3,0))	plain	
+=SUM(MATCH(2,B1:B3,$A$1:$A$3))	plain	
+=MAX(B1:B3)	plain	
+=SUM(MAX(B1:B3))	plain	
+=SUM(MAX($A$1:$A$3))	plain	
+=MAXA(0,0.2,0.5,TRUE)	plain	
+=SUM(MAXA(0,0.2,0.5,TRUE))	plain	
+=SUM(MAXA($A$1:$A$3,0.2,0.5,TRUE))	plain	
+=SUM(MAXA(0,$A$1:$A$3,0.5,TRUE))	plain	
+=SUM(MAXA(0,0.2,$A$1:$A$3,TRUE))	plain	
+=SUM(MAXA(0,0.2,0.5,$A$1:$A$3))	plain	
+=MAXIFS(B1:B3,A1:A3,">1")	plain	
+=SUM(MAXIFS(B1:B3,A1:A3,">1"))	plain	
+=SUM(MAXIFS($A$1:$A$3,A1:A3,">1"))	plain	
+=SUM(MAXIFS(B1:B3,$A$1:$A$3,">1"))	plain	
+=SUM(MAXIFS(B1:B3,A1:A3,$A$1:$A$3))	array	=SUM(MAXIFS(B1:B3,A1:A3,@$A$1:$A$3))
+=MDETERM({2,0;0,4})	plain	
+=SUM(MDETERM({2,0;0,4}))	plain	
+=SUM(MDETERM($A$1:$A$3))	plain	
+=MDURATION(39005,44923,0.075771,0.08,1,1)	plain	
+=SUM(MDURATION(39005,44923,0.075771,0.08,1,1))	plain	
+=SUM(MDURATION($A$1:$A$3,44923,0.075771,0.08,1,1))	plain	
+=SUM(MDURATION(39005,$A$1:$A$3,0.075771,0.08,1,1))	plain	
+=SUM(MDURATION(39005,44923,$A$1:$A$3,0.08,1,1))	plain	
+=SUM(MDURATION(39005,44923,0.075771,$A$1:$A$3,1,1))	plain	
+=SUM(MDURATION(39005,44923,0.075771,0.08,$A$1:$A$3,1))	plain	
+=SUM(MDURATION(39005,44923,0.075771,0.08,1,$A$1:$A$3))	plain	
+=MEDIAN(B1:B3)	plain	
+=SUM(MEDIAN(B1:B3))	plain	
+=SUM(MEDIAN($A$1:$A$3))	plain	
+=MID("abc",2,1)	plain	
+=SUM(MID("abc",2,1))	plain	
+=SUM(MID($A$1:$A$3,2,1))	array	=SUM(MID(@$A$1:$A$3,2,1))
+=SUM(MID("abc",$A$1:$A$3,1))	array	=SUM(MID("abc",@$A$1:$A$3,1))
+=SUM(MID("abc",2,$A$1:$A$3))	array	=SUM(MID("abc",2,@$A$1:$A$3))
+=MIDB("abc",2,1)	plain	
+=SUM(MIDB("abc",2,1))	plain	
+=SUM(MIDB($A$1:$A$3,2,1))	array	=SUM(MIDB(@$A$1:$A$3,2,1))
+=SUM(MIDB("abc",$A$1:$A$3,1))	array	=SUM(MIDB("abc",@$A$1:$A$3,1))
+=SUM(MIDB("abc",2,$A$1:$A$3))	array	=SUM(MIDB("abc",2,@$A$1:$A$3))
+=MIN(B1:B3)	plain	
+=SUM(MIN(B1:B3))	plain	
+=SUM(MIN($A$1:$A$3))	plain	
+=MINA(FALSE,0.2,0.5)	plain	
+=SUM(MINA(FALSE,0.2,0.5))	plain	
+=SUM(MINA($A$1:$A$3,0.2,0.5))	plain	
+=SUM(MINA(FALSE,$A$1:$A$3,0.5))	plain	
+=SUM(MINA(FALSE,0.2,$A$1:$A$3))	plain	
+=MINIFS(B1:B3,A1:A3,">1")	plain	
+=SUM(MINIFS(B1:B3,A1:A3,">1"))	plain	
+=SUM(MINIFS($A$1:$A$3,A1:A3,">1"))	plain	
+=SUM(MINIFS(B1:B3,$A$1:$A$3,">1"))	plain	
+=SUM(MINIFS(B1:B3,A1:A3,$A$1:$A$3))	array	=SUM(MINIFS(B1:B3,A1:A3,@$A$1:$A$3))
+=MINUTE(0.51)	plain	
+=SUM(MINUTE(0.51))	plain	
+=SUM(MINUTE($A$1:$A$3))	array	=SUM(MINUTE(@$A$1:$A$3))
+=MINVERSE({2,0;0,4})	array	=@MINVERSE({2,0;0,4})
+=SUM(MINVERSE({2,0;0,4}))	plain	
+=SUM(MINVERSE($A$1:$A$3))	plain	
+=MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},0.1,0.1)	plain	
+=SUM(MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},0.1,0.1))	plain	
+=SUM(MIRR($A$1:$A$3,0.1,0.1))	plain	
+=SUM(MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},$A$1:$A$3,0.1))	array	=SUM(MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},@$A$1:$A$3,0.1))
+=SUM(MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},0.1,$A$1:$A$3))	array	=SUM(MIRR({-790.1,2331.2998,1279.2,1973.709784345,422.3,1288.23,16,2268.4},0.1,@$A$1:$A$3))
+=MMULT({1,2;3,4},{2;1})	array	=@MMULT({1,2;3,4},{2;1})
+=SUM(MMULT({1,2;3,4},{2;1}))	plain	
+=SUM(MMULT($A$1:$A$3,{2;1}))	plain	
+=SUM(MMULT({1,2;3,4},$A$1:$A$3))	plain	
+=MOD(-5,3)	plain	
+=SUM(MOD(-5,3))	plain	
+=SUM(MOD($A$1:$A$3,3))	array	=SUM(MOD(@$A$1:$A$3,3))
+=SUM(MOD(-5,$A$1:$A$3))	array	=SUM(MOD(-5,@$A$1:$A$3))
+=MODE(5.6,4,4,3,2,4)	plain	
+=SUM(MODE(5.6,4,4,3,2,4))	plain	
+=SUM(MODE($A$1:$A$3,4,4,3,2,4))	plain	
+=SUM(MODE(5.6,$A$1:$A$3,4,3,2,4))	plain	
+=SUM(MODE(5.6,4,$A$1:$A$3,3,2,4))	plain	
+=SUM(MODE(5.6,4,4,$A$1:$A$3,2,4))	plain	
+=SUM(MODE(5.6,4,4,3,$A$1:$A$3,4))	plain	
+=SUM(MODE(5.6,4,4,3,2,$A$1:$A$3))	plain	
+=MODE.MULT(1,2,2,3)	array	=@MODE.MULT(1,2,2,3)
+=SUM(MODE.MULT(1,2,2,3))	plain	
+=SUM(MODE.MULT($A$1:$A$3,2,2,3))	plain	
+=SUM(MODE.MULT(1,$A$1:$A$3,2,3))	plain	
+=SUM(MODE.MULT(1,2,$A$1:$A$3,3))	plain	
+=SUM(MODE.MULT(1,2,2,$A$1:$A$3))	plain	
+=MODE.SNGL(5.6,4,4,3,2,4)	plain	
+=SUM(MODE.SNGL(5.6,4,4,3,2,4))	plain	
+=SUM(MODE.SNGL($A$1:$A$3,4,4,3,2,4))	plain	
+=SUM(MODE.SNGL(5.6,$A$1:$A$3,4,3,2,4))	plain	
+=SUM(MODE.SNGL(5.6,4,$A$1:$A$3,3,2,4))	plain	
+=SUM(MODE.SNGL(5.6,4,4,$A$1:$A$3,2,4))	plain	
+=SUM(MODE.SNGL(5.6,4,4,3,$A$1:$A$3,4))	plain	
+=SUM(MODE.SNGL(5.6,4,4,3,2,$A$1:$A$3))	plain	
+=MONTH(44197)	plain	
+=SUM(MONTH(44197))	plain	
+=SUM(MONTH($A$1:$A$3))	array	=SUM(MONTH(@$A$1:$A$3))
+=MROUND(10,3)	plain	
+=SUM(MROUND(10,3))	plain	
+=SUM(MROUND($A$1:$A$3,3))	plain	
+=SUM(MROUND(10,$A$1:$A$3))	plain	
+=MULTINOMIAL(2,3,4)	plain	
+=SUM(MULTINOMIAL(2,3,4))	plain	
+=SUM(MULTINOMIAL($A$1:$A$3,3,4))	plain	
+=SUM(MULTINOMIAL(2,$A$1:$A$3,4))	plain	
+=SUM(MULTINOMIAL(2,3,$A$1:$A$3))	plain	
+=MUNIT(2)	array	=@MUNIT(2)
+=SUM(MUNIT(2))	plain	
+=SUM(MUNIT($A$1:$A$3))	array	=SUM(MUNIT(@$A$1:$A$3))
+=N(1)	plain	
+=SUM(N(1))	plain	
+=SUM(N($A$1:$A$3))	plain	
+=NA()	plain	
+=SUM(NA())	plain	
+=NEGBINOM.DIST(10,5,0.25,TRUE)	plain	
+=SUM(NEGBINOM.DIST(10,5,0.25,TRUE))	plain	
+=SUM(NEGBINOM.DIST($A$1:$A$3,5,0.25,TRUE))	array	=SUM(NEGBINOM.DIST(@$A$1:$A$3,5,0.25,TRUE))
+=SUM(NEGBINOM.DIST(10,$A$1:$A$3,0.25,TRUE))	array	=SUM(NEGBINOM.DIST(10,@$A$1:$A$3,0.25,TRUE))
+=SUM(NEGBINOM.DIST(10,5,$A$1:$A$3,TRUE))	array	=SUM(NEGBINOM.DIST(10,5,@$A$1:$A$3,TRUE))
+=SUM(NEGBINOM.DIST(10,5,0.25,$A$1:$A$3))	array	=SUM(NEGBINOM.DIST(10,5,0.25,@$A$1:$A$3))
+=NEGBINOMDIST(10,5,0.25)	plain	
+=SUM(NEGBINOMDIST(10,5,0.25))	plain	
+=SUM(NEGBINOMDIST($A$1:$A$3,5,0.25))	array	=SUM(NEGBINOMDIST(@$A$1:$A$3,5,0.25))
+=SUM(NEGBINOMDIST(10,$A$1:$A$3,0.25))	array	=SUM(NEGBINOMDIST(10,@$A$1:$A$3,0.25))
+=SUM(NEGBINOMDIST(10,5,$A$1:$A$3))	array	=SUM(NEGBINOMDIST(10,5,@$A$1:$A$3))
+=NETWORKDAYS(44197,44300)	plain	
+=SUM(NETWORKDAYS(44197,44300))	plain	
+=SUM(NETWORKDAYS($A$1:$A$3,44300))	plain	
+=SUM(NETWORKDAYS(44197,$A$1:$A$3))	plain	
+=NETWORKDAYS.INTL(44197,44300,11)	plain	
+=SUM(NETWORKDAYS.INTL(44197,44300,11))	plain	
+=SUM(NETWORKDAYS.INTL($A$1:$A$3,44300,11))	plain	
+=SUM(NETWORKDAYS.INTL(44197,$A$1:$A$3,11))	plain	
+=SUM(NETWORKDAYS.INTL(44197,44300,$A$1:$A$3))	array	=SUM(NETWORKDAYS.INTL(44197,44300,@$A$1:$A$3))
+=NOMINAL(0.05,4)	plain	
+=SUM(NOMINAL(0.05,4))	plain	
+=SUM(NOMINAL($A$1:$A$3,4))	plain	
+=SUM(NOMINAL(0.05,$A$1:$A$3))	plain	
+=NORM.DIST(42,40,1.5,TRUE)	plain	
+=SUM(NORM.DIST(42,40,1.5,TRUE))	plain	
+=SUM(NORM.DIST($A$1:$A$3,40,1.5,TRUE))	array	=SUM(NORM.DIST(@$A$1:$A$3,40,1.5,TRUE))
+=SUM(NORM.DIST(42,$A$1:$A$3,1.5,TRUE))	array	=SUM(NORM.DIST(42,@$A$1:$A$3,1.5,TRUE))
+=SUM(NORM.DIST(42,40,$A$1:$A$3,TRUE))	array	=SUM(NORM.DIST(42,40,@$A$1:$A$3,TRUE))
+=SUM(NORM.DIST(42,40,1.5,$A$1:$A$3))	array	=SUM(NORM.DIST(42,40,1.5,@$A$1:$A$3))
+=NORM.INV(0.908789,40,1.5)	plain	
+=SUM(NORM.INV(0.908789,40,1.5))	plain	
+=SUM(NORM.INV($A$1:$A$3,40,1.5))	array	=SUM(NORM.INV(@$A$1:$A$3,40,1.5))
+=SUM(NORM.INV(0.908789,$A$1:$A$3,1.5))	array	=SUM(NORM.INV(0.908789,@$A$1:$A$3,1.5))
+=SUM(NORM.INV(0.908789,40,$A$1:$A$3))	array	=SUM(NORM.INV(0.908789,40,@$A$1:$A$3))
+=NORM.S.DIST(1.333333,TRUE)	plain	
+=SUM(NORM.S.DIST(1.333333,TRUE))	plain	
+=SUM(NORM.S.DIST($A$1:$A$3,TRUE))	array	=SUM(NORM.S.DIST(@$A$1:$A$3,TRUE))
+=SUM(NORM.S.DIST(1.333333,$A$1:$A$3))	array	=SUM(NORM.S.DIST(1.333333,@$A$1:$A$3))
+=NORM.S.INV(0.908789)	plain	
+=SUM(NORM.S.INV(0.908789))	plain	
+=SUM(NORM.S.INV($A$1:$A$3))	array	=SUM(NORM.S.INV(@$A$1:$A$3))
+=NORMDIST(42,40,1.5,TRUE)	plain	
+=SUM(NORMDIST(42,40,1.5,TRUE))	plain	
+=SUM(NORMDIST($A$1:$A$3,40,1.5,TRUE))	array	=SUM(NORMDIST(@$A$1:$A$3,40,1.5,TRUE))
+=SUM(NORMDIST(42,$A$1:$A$3,1.5,TRUE))	array	=SUM(NORMDIST(42,@$A$1:$A$3,1.5,TRUE))
+=SUM(NORMDIST(42,40,$A$1:$A$3,TRUE))	array	=SUM(NORMDIST(42,40,@$A$1:$A$3,TRUE))
+=SUM(NORMDIST(42,40,1.5,$A$1:$A$3))	array	=SUM(NORMDIST(42,40,1.5,@$A$1:$A$3))
+=NORMINV(0.908789,40,1.5)	plain	
+=SUM(NORMINV(0.908789,40,1.5))	plain	
+=SUM(NORMINV($A$1:$A$3,40,1.5))	array	=SUM(NORMINV(@$A$1:$A$3,40,1.5))
+=SUM(NORMINV(0.908789,$A$1:$A$3,1.5))	array	=SUM(NORMINV(0.908789,@$A$1:$A$3,1.5))
+=SUM(NORMINV(0.908789,40,$A$1:$A$3))	array	=SUM(NORMINV(0.908789,40,@$A$1:$A$3))
+=NORMSDIST(1.333333)	plain	
+=SUM(NORMSDIST(1.333333))	plain	
+=SUM(NORMSDIST($A$1:$A$3))	array	=SUM(NORMSDIST(@$A$1:$A$3))
+=NORMSINV(0.908789)	plain	
+=SUM(NORMSINV(0.908789))	plain	
+=SUM(NORMSINV($A$1:$A$3))	array	=SUM(NORMSINV(@$A$1:$A$3))
+=NOT({TRUE,FALSE})	array	=NOT(@{TRUE,FALSE})
+=SUM(NOT({TRUE,FALSE}))	array	
+=SUM(NOT($A$1:$A$3))	array	=SUM(NOT(@$A$1:$A$3))
+=NOW()	plain	
+=SUM(NOW())	plain	
+=NPER(0.05,-100,1000)	plain	
+=SUM(NPER(0.05,-100,1000))	plain	
+=SUM(NPER($A$1:$A$3,-100,1000))	array	=SUM(NPER(@$A$1:$A$3,-100,1000))
+=SUM(NPER(0.05,$A$1:$A$3,1000))	array	=SUM(NPER(0.05,@$A$1:$A$3,1000))
+=SUM(NPER(0.05,-100,$A$1:$A$3))	array	=SUM(NPER(0.05,-100,@$A$1:$A$3))
+=NPV(0.1,110,121)	plain	
+=SUM(NPV(0.1,110,121))	plain	
+=SUM(NPV($A$1:$A$3,110,121))	array	=SUM(NPV(@$A$1:$A$3,110,121))
+=SUM(NPV(0.1,$A$1:$A$3,121))	plain	
+=SUM(NPV(0.1,110,$A$1:$A$3))	plain	
+=NUMBERVALUE("1,5",",",".")	plain	
+=SUM(NUMBERVALUE("1,5",",","."))	plain	
+=SUM(NUMBERVALUE($A$1:$A$3,",","."))	array	=SUM(NUMBERVALUE(@$A$1:$A$3,",","."))
+=SUM(NUMBERVALUE("1,5",$A$1:$A$3,"."))	array	=SUM(NUMBERVALUE("1,5",@$A$1:$A$3,"."))
+=SUM(NUMBERVALUE("1,5",",",$A$1:$A$3))	array	=SUM(NUMBERVALUE("1,5",",",@$A$1:$A$3))
+=OCT2BIN("11",6)	plain	
+=SUM(OCT2BIN("11",6))	plain	
+=SUM(OCT2BIN($A$1:$A$3,6))	plain	
+=SUM(OCT2BIN("11",$A$1:$A$3))	plain	
+=OCT2DEC("1101")	plain	
+=SUM(OCT2DEC("1101"))	plain	
+=SUM(OCT2DEC($A$1:$A$3))	plain	
+=OCT2HEX("11",6)	plain	
+=SUM(OCT2HEX("11",6))	plain	
+=SUM(OCT2HEX($A$1:$A$3,6))	plain	
+=SUM(OCT2HEX("11",$A$1:$A$3))	plain	
+=ODD(1.5)	plain	
+=SUM(ODD(1.5))	plain	
+=SUM(ODD($A$1:$A$3))	array	=SUM(ODD(@$A$1:$A$3))
+=ODDFPRICE(39674,49636,39416,40140,0.0308,0.0214,100,1,3)	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,0.0308,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE($A$1:$A$3,49636,39416,40140,0.0308,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,$A$1:$A$3,39416,40140,0.0308,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,$A$1:$A$3,40140,0.0308,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,$A$1:$A$3,0.0308,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,$A$1:$A$3,0.0214,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,0.0308,$A$1:$A$3,100,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,0.0308,0.0214,$A$1:$A$3,1,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,0.0308,0.0214,100,$A$1:$A$3,3))	plain	
+=SUM(ODDFPRICE(39674,49636,39416,40140,0.0308,0.0214,100,1,$A$1:$A$3))	plain	
+=ODDFYIELD(37950,39990,37798,37981,0.0403,106.9188,100,2,3)	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,0.0403,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD($A$1:$A$3,39990,37798,37981,0.0403,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,$A$1:$A$3,37798,37981,0.0403,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,$A$1:$A$3,37981,0.0403,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,$A$1:$A$3,0.0403,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,$A$1:$A$3,106.9188,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,0.0403,$A$1:$A$3,100,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,0.0403,106.9188,$A$1:$A$3,2,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,0.0403,106.9188,100,$A$1:$A$3,3))	plain	
+=SUM(ODDFYIELD(37950,39990,37798,37981,0.0403,106.9188,100,2,$A$1:$A$3))	plain	
+=ODDLPRICE(39030,39120,38654,0.0619,0.0396,100,2)	plain	
+=SUM(ODDLPRICE(39030,39120,38654,0.0619,0.0396,100,2))	plain	
+=SUM(ODDLPRICE($A$1:$A$3,39120,38654,0.0619,0.0396,100,2))	plain	
+=SUM(ODDLPRICE(39030,$A$1:$A$3,38654,0.0619,0.0396,100,2))	plain	
+=SUM(ODDLPRICE(39030,39120,$A$1:$A$3,0.0619,0.0396,100,2))	plain	
+=SUM(ODDLPRICE(39030,39120,38654,$A$1:$A$3,0.0396,100,2))	plain	
+=SUM(ODDLPRICE(39030,39120,38654,0.0619,$A$1:$A$3,100,2))	plain	
+=SUM(ODDLPRICE(39030,39120,38654,0.0619,0.0396,$A$1:$A$3,2))	plain	
+=SUM(ODDLPRICE(39030,39120,38654,0.0619,0.0396,100,$A$1:$A$3))	plain	
+=ODDLYIELD(38210,38898,38046,0.0226,92.7252,100,1,4)	plain	
+=SUM(ODDLYIELD(38210,38898,38046,0.0226,92.7252,100,1,4))	plain	
+=SUM(ODDLYIELD($A$1:$A$3,38898,38046,0.0226,92.7252,100,1,4))	plain	
+=SUM(ODDLYIELD(38210,$A$1:$A$3,38046,0.0226,92.7252,100,1,4))	plain	
+=SUM(ODDLYIELD(38210,38898,$A$1:$A$3,0.0226,92.7252,100,1,4))	plain	
+=SUM(ODDLYIELD(38210,38898,38046,$A$1:$A$3,92.7252,100,1,4))	plain	
+=SUM(ODDLYIELD(38210,38898,38046,0.0226,$A$1:$A$3,100,1,4))	plain	
+=SUM(ODDLYIELD(38210,38898,38046,0.0226,92.7252,$A$1:$A$3,1,4))	plain	
+=SUM(ODDLYIELD(38210,38898,38046,0.0226,92.7252,100,$A$1:$A$3,4))	plain	
+=SUM(ODDLYIELD(38210,38898,38046,0.0226,92.7252,100,1,$A$1:$A$3))	plain	
+=OFFSET(A1,1,1)	plain	
+=SUM(OFFSET(A1,1,1))	plain	
+=SUM(OFFSET($A$1:$A$3,1,1))	plain	
+=SUM(OFFSET(A1,$A$1:$A$3,1))	array	=SUM(OFFSET(A1,@$A$1:$A$3,1))
+=SUM(OFFSET(A1,1,$A$1:$A$3))	array	=SUM(OFFSET(A1,1,@$A$1:$A$3))
+=OR(0,TRUE)	plain	
+=SUM(OR(0,TRUE))	plain	
+=SUM(OR($A$1:$A$3,TRUE))	plain	
+=SUM(OR(0,$A$1:$A$3))	plain	
+=PDURATION(0.05,2000,1000)	plain	
+=SUM(PDURATION(0.05,2000,1000))	plain	
+=SUM(PDURATION($A$1:$A$3,2000,1000))	array	=SUM(PDURATION(@$A$1:$A$3,2000,1000))
+=SUM(PDURATION(0.05,$A$1:$A$3,1000))	array	=SUM(PDURATION(0.05,@$A$1:$A$3,1000))
+=SUM(PDURATION(0.05,2000,$A$1:$A$3))	array	=SUM(PDURATION(0.05,2000,@$A$1:$A$3))
+=PEARSON(A1:A3,B1:B3)	plain	
+=SUM(PEARSON(A1:A3,B1:B3))	plain	
+=SUM(PEARSON($A$1:$A$3,B1:B3))	plain	
+=SUM(PEARSON(A1:A3,$A$1:$A$3))	plain	
+=PERCENTILE(B1:B3,0.3)	plain	
+=SUM(PERCENTILE(B1:B3,0.3))	plain	
+=SUM(PERCENTILE($A$1:$A$3,0.3))	plain	
+=SUM(PERCENTILE(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTILE(B1:B3,@$A$1:$A$3))
+=PERCENTILE.EXC(B1:B3,0.25)	plain	
+=SUM(PERCENTILE.EXC(B1:B3,0.25))	plain	
+=SUM(PERCENTILE.EXC($A$1:$A$3,0.25))	plain	
+=SUM(PERCENTILE.EXC(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTILE.EXC(B1:B3,@$A$1:$A$3))
+=PERCENTILE.INC(B1:B3,0.3)	plain	
+=SUM(PERCENTILE.INC(B1:B3,0.3))	plain	
+=SUM(PERCENTILE.INC($A$1:$A$3,0.3))	plain	
+=SUM(PERCENTILE.INC(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTILE.INC(B1:B3,@$A$1:$A$3))
+=PERCENTOF(B1:B2,B1:B3)	plain	
+=SUM(PERCENTOF(B1:B2,B1:B3))	plain	
+=SUM(PERCENTOF($A$1:$A$3,B1:B3))	plain	
+=SUM(PERCENTOF(B1:B2,$A$1:$A$3))	plain	
+=PERCENTRANK(B1:B3,2)	plain	
+=SUM(PERCENTRANK(B1:B3,2))	plain	
+=SUM(PERCENTRANK($A$1:$A$3,2))	plain	
+=SUM(PERCENTRANK(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTRANK(B1:B3,@$A$1:$A$3))
+=PERCENTRANK.EXC(B1:B3,2)	plain	
+=SUM(PERCENTRANK.EXC(B1:B3,2))	plain	
+=SUM(PERCENTRANK.EXC($A$1:$A$3,2))	plain	
+=SUM(PERCENTRANK.EXC(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTRANK.EXC(B1:B3,@$A$1:$A$3))
+=PERCENTRANK.INC(B1:B3,2)	plain	
+=SUM(PERCENTRANK.INC(B1:B3,2))	plain	
+=SUM(PERCENTRANK.INC($A$1:$A$3,2))	plain	
+=SUM(PERCENTRANK.INC(B1:B3,$A$1:$A$3))	array	=SUM(PERCENTRANK.INC(B1:B3,@$A$1:$A$3))
+=PERMUT(5,3)	plain	
+=SUM(PERMUT(5,3))	plain	
+=SUM(PERMUT($A$1:$A$3,3))	array	=SUM(PERMUT(@$A$1:$A$3,3))
+=SUM(PERMUT(5,$A$1:$A$3))	array	=SUM(PERMUT(5,@$A$1:$A$3))
+=PERMUTATIONA(3,2)	plain	
+=SUM(PERMUTATIONA(3,2))	plain	
+=SUM(PERMUTATIONA($A$1:$A$3,2))	array	=SUM(PERMUTATIONA(@$A$1:$A$3,2))
+=SUM(PERMUTATIONA(3,$A$1:$A$3))	array	=SUM(PERMUTATIONA(3,@$A$1:$A$3))
+=PHI(0.75)	plain	
+=SUM(PHI(0.75))	plain	
+=SUM(PHI($A$1:$A$3))	array	=SUM(PHI(@$A$1:$A$3))
+=PHONETIC(A1)	plain	
+=SUM(PHONETIC(A1))	plain	
+=SUM(PHONETIC($A$1:$A$3))	plain	
+=SUM(PI())	plain	
+=PIVOTBY({"b";"a";"b"},{"q";"q";"p"},{1;2;3},SUM)	array	=@PIVOTBY({"b";"a";"b"},{"q";"q";"p"},{1;2;3},SUM)
+=SUM(PIVOTBY({"b";"a";"b"},{"q";"q";"p"},{1;2;3},SUM))	plain	
+=SUM(PIVOTBY($A$1:$A$3,{"q";"q";"p"},{1;2;3},SUM))	plain	
+=SUM(PIVOTBY({"b";"a";"b"},$A$1:$A$3,{1;2;3},SUM))	plain	
+=SUM(PIVOTBY({"b";"a";"b"},{"q";"q";"p"},$A$1:$A$3,SUM))	plain	
+=SUM(PIVOTBY({"b";"a";"b"},{"q";"q";"p"},{1;2;3},$A$1:$A$3))	plain	
+=PMT(0.01,12,1000)	plain	
+=SUM(PMT(0.01,12,1000))	plain	
+=SUM(PMT($A$1:$A$3,12,1000))	array	=SUM(PMT(@$A$1:$A$3,12,1000))
+=SUM(PMT(0.01,$A$1:$A$3,1000))	array	=SUM(PMT(0.01,@$A$1:$A$3,1000))
+=SUM(PMT(0.01,12,$A$1:$A$3))	array	=SUM(PMT(0.01,12,@$A$1:$A$3))
+=POISSON(2,5,TRUE)	plain	
+=SUM(POISSON(2,5,TRUE))	plain	
+=SUM(POISSON($A$1:$A$3,5,TRUE))	array	=SUM(POISSON(@$A$1:$A$3,5,TRUE))
+=SUM(POISSON(2,$A$1:$A$3,TRUE))	array	=SUM(POISSON(2,@$A$1:$A$3,TRUE))
+=SUM(POISSON(2,5,$A$1:$A$3))	array	=SUM(POISSON(2,5,@$A$1:$A$3))
+=POISSON.DIST(2,5,TRUE)	plain	
+=SUM(POISSON.DIST(2,5,TRUE))	plain	
+=SUM(POISSON.DIST($A$1:$A$3,5,TRUE))	array	=SUM(POISSON.DIST(@$A$1:$A$3,5,TRUE))
+=SUM(POISSON.DIST(2,$A$1:$A$3,TRUE))	array	=SUM(POISSON.DIST(2,@$A$1:$A$3,TRUE))
+=SUM(POISSON.DIST(2,5,$A$1:$A$3))	array	=SUM(POISSON.DIST(2,5,@$A$1:$A$3))
+=POWER(98.6,3.2)	plain	
+=SUM(POWER(98.6,3.2))	plain	
+=SUM(POWER($A$1:$A$3,3.2))	array	=SUM(POWER(@$A$1:$A$3,3.2))
+=SUM(POWER(98.6,$A$1:$A$3))	array	=SUM(POWER(98.6,@$A$1:$A$3))
+=PPMT(0.05,1,12,1000)	plain	
+=SUM(PPMT(0.05,1,12,1000))	plain	
+=SUM(PPMT($A$1:$A$3,1,12,1000))	array	=SUM(PPMT(@$A$1:$A$3,1,12,1000))
+=SUM(PPMT(0.05,$A$1:$A$3,12,1000))	array	=SUM(PPMT(0.05,@$A$1:$A$3,12,1000))
+=SUM(PPMT(0.05,1,$A$1:$A$3,1000))	array	=SUM(PPMT(0.05,1,@$A$1:$A$3,1000))
+=SUM(PPMT(0.05,1,12,$A$1:$A$3))	array	=SUM(PPMT(0.05,1,12,@$A$1:$A$3))
+=PRICE(44256,44346,0.0263,0.1003,105,1)	plain	
+=SUM(PRICE(44256,44346,0.0263,0.1003,105,1))	plain	
+=SUM(PRICE($A$1:$A$3,44346,0.0263,0.1003,105,1))	plain	
+=SUM(PRICE(44256,$A$1:$A$3,0.0263,0.1003,105,1))	plain	
+=SUM(PRICE(44256,44346,$A$1:$A$3,0.1003,105,1))	plain	
+=SUM(PRICE(44256,44346,0.0263,$A$1:$A$3,105,1))	plain	
+=SUM(PRICE(44256,44346,0.0263,0.1003,$A$1:$A$3,1))	plain	
+=SUM(PRICE(44256,44346,0.0263,0.1003,105,$A$1:$A$3))	plain	
+=PRICEDISC(43219,44329,0.07,81.9345,3)	plain	
+=SUM(PRICEDISC(43219,44329,0.07,81.9345,3))	plain	
+=SUM(PRICEDISC($A$1:$A$3,44329,0.07,81.9345,3))	plain	
+=SUM(PRICEDISC(43219,$A$1:$A$3,0.07,81.9345,3))	plain	
+=SUM(PRICEDISC(43219,44329,$A$1:$A$3,81.9345,3))	plain	
+=SUM(PRICEDISC(43219,44329,0.07,$A$1:$A$3,3))	plain	
+=SUM(PRICEDISC(43219,44329,0.07,81.9345,$A$1:$A$3))	plain	
+=PRICEMAT(40374,45657,40033,0.0878,0.1339,3)	plain	
+=SUM(PRICEMAT(40374,45657,40033,0.0878,0.1339,3))	plain	
+=SUM(PRICEMAT($A$1:$A$3,45657,40033,0.0878,0.1339,3))	plain	
+=SUM(PRICEMAT(40374,$A$1:$A$3,40033,0.0878,0.1339,3))	plain	
+=SUM(PRICEMAT(40374,45657,$A$1:$A$3,0.0878,0.1339,3))	plain	
+=SUM(PRICEMAT(40374,45657,40033,$A$1:$A$3,0.1339,3))	plain	
+=SUM(PRICEMAT(40374,45657,40033,0.0878,$A$1:$A$3,3))	plain	
+=SUM(PRICEMAT(40374,45657,40033,0.0878,0.1339,$A$1:$A$3))	plain	
+=PROB(B1:B3,{0.2;0.3;0.5},1,2)	plain	
+=SUM(PROB(B1:B3,{0.2;0.3;0.5},1,2))	plain	
+=SUM(PROB($A$1:$A$3,{0.2;0.3;0.5},1,2))	plain	
+=SUM(PROB(B1:B3,$A$1:$A$3,1,2))	plain	
+=SUM(PROB(B1:B3,{0.2;0.3;0.5},$A$1:$A$3,2))	array	=SUM(PROB(B1:B3,{0.2;0.3;0.5},@$A$1:$A$3,2))
+=SUM(PROB(B1:B3,{0.2;0.3;0.5},1,$A$1:$A$3))	array	=SUM(PROB(B1:B3,{0.2;0.3;0.5},1,@$A$1:$A$3))
+=PRODUCT(B1:B3)	plain	
+=SUM(PRODUCT(B1:B3))	plain	
+=SUM(PRODUCT($A$1:$A$3))	plain	
+=PROPER("ab cd")	plain	
+=SUM(PROPER("ab cd"))	plain	
+=SUM(PROPER($A$1:$A$3))	array	=SUM(PROPER(@$A$1:$A$3))
+=PV(0.05,12,1000)	plain	
+=SUM(PV(0.05,12,1000))	plain	
+=SUM(PV($A$1:$A$3,12,1000))	array	=SUM(PV(@$A$1:$A$3,12,1000))
+=SUM(PV(0.05,$A$1:$A$3,1000))	array	=SUM(PV(0.05,@$A$1:$A$3,1000))
+=SUM(PV(0.05,12,$A$1:$A$3))	array	=SUM(PV(0.05,12,@$A$1:$A$3))
+=QUARTILE(B1:B3,1)	plain	
+=SUM(QUARTILE(B1:B3,1))	plain	
+=SUM(QUARTILE($A$1:$A$3,1))	plain	
+=SUM(QUARTILE(B1:B3,$A$1:$A$3))	array	=SUM(QUARTILE(B1:B3,@$A$1:$A$3))
+=QUARTILE.EXC(B1:B3,1)	plain	
+=SUM(QUARTILE.EXC(B1:B3,1))	plain	
+=SUM(QUARTILE.EXC($A$1:$A$3,1))	plain	
+=SUM(QUARTILE.EXC(B1:B3,$A$1:$A$3))	array	=SUM(QUARTILE.EXC(B1:B3,@$A$1:$A$3))
+=QUARTILE.INC(B1:B3,1)	plain	
+=SUM(QUARTILE.INC(B1:B3,1))	plain	
+=SUM(QUARTILE.INC($A$1:$A$3,1))	plain	
+=SUM(QUARTILE.INC(B1:B3,$A$1:$A$3))	array	=SUM(QUARTILE.INC(B1:B3,@$A$1:$A$3))
+=QUOTIENT(-10,3)	plain	
+=SUM(QUOTIENT(-10,3))	plain	
+=SUM(QUOTIENT($A$1:$A$3,3))	plain	
+=SUM(QUOTIENT(-10,$A$1:$A$3))	plain	
+=RADIANS(270)	plain	
+=SUM(RADIANS(270))	plain	
+=SUM(RADIANS($A$1:$A$3))	array	=SUM(RADIANS(@$A$1:$A$3))
+=RAND()	plain	
+=SUM(RAND())	plain	
+=RANDARRAY(1,1,3,3,TRUE)	array	=@RANDARRAY(1,1,3,3,TRUE)
+=SUM(RANDARRAY(1,1,3,3,TRUE))	plain	
+=SUM(RANDARRAY($A$1:$A$3,1,3,3,TRUE))	array	=SUM(RANDARRAY(@$A$1:$A$3,1,3,3,TRUE))
+=SUM(RANDARRAY(1,$A$1:$A$3,3,3,TRUE))	array	=SUM(RANDARRAY(1,@$A$1:$A$3,3,3,TRUE))
+=SUM(RANDARRAY(1,1,$A$1:$A$3,3,TRUE))	array	=SUM(RANDARRAY(1,1,@$A$1:$A$3,3,TRUE))
+=SUM(RANDARRAY(1,1,3,$A$1:$A$3,TRUE))	array	=SUM(RANDARRAY(1,1,3,@$A$1:$A$3,TRUE))
+=SUM(RANDARRAY(1,1,3,3,$A$1:$A$3))	array	=SUM(RANDARRAY(1,1,3,3,@$A$1:$A$3))
+=RANDBETWEEN(7,7)	plain	
+=SUM(RANDBETWEEN(7,7))	plain	
+=SUM(RANDBETWEEN($A$1:$A$3,7))	plain	
+=SUM(RANDBETWEEN(7,$A$1:$A$3))	plain	
+=RANK(3,A1:A3,1)	plain	
+=SUM(RANK(3,A1:A3,1))	plain	
+=SUM(RANK($A$1:$A$3,A1:A3,1))	array	=SUM(RANK(@$A$1:$A$3,A1:A3,1))
+=SUM(RANK(3,$A$1:$A$3,1))	plain	
+=SUM(RANK(3,A1:A3,$A$1:$A$3))	array	=SUM(RANK(3,A1:A3,@$A$1:$A$3))
+=RANK.AVG(3,A1:A3)	plain	
+=SUM(RANK.AVG(3,A1:A3))	plain	
+=SUM(RANK.AVG($A$1:$A$3,A1:A3))	array	=SUM(RANK.AVG(@$A$1:$A$3,A1:A3))
+=SUM(RANK.AVG(3,$A$1:$A$3))	plain	
+=RANK.EQ(3,A1:A3,1)	plain	
+=SUM(RANK.EQ(3,A1:A3,1))	plain	
+=SUM(RANK.EQ($A$1:$A$3,A1:A3,1))	array	=SUM(RANK.EQ(@$A$1:$A$3,A1:A3,1))
+=SUM(RANK.EQ(3,$A$1:$A$3,1))	plain	
+=SUM(RANK.EQ(3,A1:A3,$A$1:$A$3))	array	=SUM(RANK.EQ(3,A1:A3,@$A$1:$A$3))
+=RATE(12,-100,1000)	plain	
+=SUM(RATE(12,-100,1000))	plain	
+=SUM(RATE($A$1:$A$3,-100,1000))	array	=SUM(RATE(@$A$1:$A$3,-100,1000))
+=SUM(RATE(12,$A$1:$A$3,1000))	array	=SUM(RATE(12,@$A$1:$A$3,1000))
+=SUM(RATE(12,-100,$A$1:$A$3))	array	=SUM(RATE(12,-100,@$A$1:$A$3))
+=RECEIVED(42597,43328,61.0,0.1741,1)	plain	
+=SUM(RECEIVED(42597,43328,61.0,0.1741,1))	plain	
+=SUM(RECEIVED($A$1:$A$3,43328,61.0,0.1741,1))	plain	
+=SUM(RECEIVED(42597,$A$1:$A$3,61.0,0.1741,1))	plain	
+=SUM(RECEIVED(42597,43328,$A$1:$A$3,0.1741,1))	plain	
+=SUM(RECEIVED(42597,43328,61.0,$A$1:$A$3,1))	plain	
+=SUM(RECEIVED(42597,43328,61.0,0.1741,$A$1:$A$3))	plain	
+=REDUCE(0,{1,2,3},LAMBDA(vx,vy,vx+vy))	array	=@REDUCE(0,{1,2,3},LAMBDA(vx,vy,@vx+@vy))
+=SUM(REDUCE(0,{1,2,3},LAMBDA(vx,vy,vx+vy)))	array	=SUM(REDUCE(0,{1,2,3},LAMBDA(vx,vy,@vx+@vy)))
+=SUM(REDUCE($A$1:$A$3,{1,2,3},LAMBDA(vx,vy,vx+vy)))	array	=SUM(REDUCE($A$1:$A$3,{1,2,3},LAMBDA(vx,vy,@vx+@vy)))
+=SUM(REDUCE(0,$A$1:$A$3,LAMBDA(vx,vy,vx+vy)))	array	=SUM(REDUCE(0,$A$1:$A$3,LAMBDA(vx,vy,@vx+@vy)))
+=REGEXEXTRACT("abc123","[0-9]+")	array	=@REGEXEXTRACT("abc123","[0-9]+")
+=SUM(REGEXEXTRACT("abc123","[0-9]+"))	plain	
+=SUM(REGEXEXTRACT($A$1:$A$3,"[0-9]+"))	array	=SUM(REGEXEXTRACT(@$A$1:$A$3,"[0-9]+"))
+=SUM(REGEXEXTRACT("abc123",$A$1:$A$3))	array	=SUM(REGEXEXTRACT("abc123",@$A$1:$A$3))
+=REGEXREPLACE("abc123","[0-9]+","#")	plain	
+=SUM(REGEXREPLACE("abc123","[0-9]+","#"))	plain	
+=SUM(REGEXREPLACE($A$1:$A$3,"[0-9]+","#"))	array	=SUM(REGEXREPLACE(@$A$1:$A$3,"[0-9]+","#"))
+=SUM(REGEXREPLACE("abc123",$A$1:$A$3,"#"))	array	=SUM(REGEXREPLACE("abc123",@$A$1:$A$3,"#"))
+=SUM(REGEXREPLACE("abc123","[0-9]+",$A$1:$A$3))	array	=SUM(REGEXREPLACE("abc123","[0-9]+",@$A$1:$A$3))
+=REGEXTEST("abc123","[0-9]+")	plain	
+=SUM(REGEXTEST("abc123","[0-9]+"))	plain	
+=SUM(REGEXTEST($A$1:$A$3,"[0-9]+"))	array	=SUM(REGEXTEST(@$A$1:$A$3,"[0-9]+"))
+=SUM(REGEXTEST("abc123",$A$1:$A$3))	array	=SUM(REGEXTEST("abc123",@$A$1:$A$3))
+=REPLACE("abc",1,1,"x")	plain	
+=SUM(REPLACE("abc",1,1,"x"))	plain	
+=SUM(REPLACE($A$1:$A$3,1,1,"x"))	array	=SUM(REPLACE(@$A$1:$A$3,1,1,"x"))
+=SUM(REPLACE("abc",$A$1:$A$3,1,"x"))	array	=SUM(REPLACE("abc",@$A$1:$A$3,1,"x"))
+=SUM(REPLACE("abc",1,$A$1:$A$3,"x"))	array	=SUM(REPLACE("abc",1,@$A$1:$A$3,"x"))
+=SUM(REPLACE("abc",1,1,$A$1:$A$3))	array	=SUM(REPLACE("abc",1,1,@$A$1:$A$3))
+=REPLACEB("abc",1,1,"x")	plain	
+=SUM(REPLACEB("abc",1,1,"x"))	plain	
+=SUM(REPLACEB($A$1:$A$3,1,1,"x"))	array	=SUM(REPLACEB(@$A$1:$A$3,1,1,"x"))
+=SUM(REPLACEB("abc",$A$1:$A$3,1,"x"))	array	=SUM(REPLACEB("abc",@$A$1:$A$3,1,"x"))
+=SUM(REPLACEB("abc",1,$A$1:$A$3,"x"))	array	=SUM(REPLACEB("abc",1,@$A$1:$A$3,"x"))
+=SUM(REPLACEB("abc",1,1,$A$1:$A$3))	array	=SUM(REPLACEB("abc",1,1,@$A$1:$A$3))
+=REPT("ab",3)	plain	
+=SUM(REPT("ab",3))	plain	
+=SUM(REPT($A$1:$A$3,3))	array	=SUM(REPT(@$A$1:$A$3,3))
+=SUM(REPT("ab",$A$1:$A$3))	array	=SUM(REPT("ab",@$A$1:$A$3))
+=RIGHT("abc",2)	plain	
+=SUM(RIGHT("abc",2))	plain	
+=SUM(RIGHT($A$1:$A$3,2))	array	=SUM(RIGHT(@$A$1:$A$3,2))
+=SUM(RIGHT("abc",$A$1:$A$3))	array	=SUM(RIGHT("abc",@$A$1:$A$3))
+=RIGHTB("abc",2)	plain	
+=SUM(RIGHTB("abc",2))	plain	
+=SUM(RIGHTB($A$1:$A$3,2))	array	=SUM(RIGHTB(@$A$1:$A$3,2))
+=SUM(RIGHTB("abc",$A$1:$A$3))	array	=SUM(RIGHTB("abc",@$A$1:$A$3))
+=ROMAN(499,0)	plain	
+=SUM(ROMAN(499,0))	plain	
+=SUM(ROMAN($A$1:$A$3,0))	array	=SUM(ROMAN(@$A$1:$A$3,0))
+=SUM(ROMAN(499,$A$1:$A$3))	array	=SUM(ROMAN(499,@$A$1:$A$3))
+=ROUND(-1.005,2)	plain	
+=SUM(ROUND(-1.005,2))	plain	
+=SUM(ROUND($A$1:$A$3,2))	array	=SUM(ROUND(@$A$1:$A$3,2))
+=SUM(ROUND(-1.005,$A$1:$A$3))	array	=SUM(ROUND(-1.005,@$A$1:$A$3))
+=ROUNDDOWN(-3.14159,1)	plain	
+=SUM(ROUNDDOWN(-3.14159,1))	plain	
+=SUM(ROUNDDOWN($A$1:$A$3,1))	array	=SUM(ROUNDDOWN(@$A$1:$A$3,1))
+=SUM(ROUNDDOWN(-3.14159,$A$1:$A$3))	array	=SUM(ROUNDDOWN(-3.14159,@$A$1:$A$3))
+=ROUNDUP(3.14159,3)	plain	
+=SUM(ROUNDUP(3.14159,3))	plain	
+=SUM(ROUNDUP($A$1:$A$3,3))	array	=SUM(ROUNDUP(@$A$1:$A$3,3))
+=SUM(ROUNDUP(3.14159,$A$1:$A$3))	array	=SUM(ROUNDUP(3.14159,@$A$1:$A$3))
+=ROW(B2)	plain	
+=SUM(ROW(B2))	plain	
+=SUM(ROW($A$1:$A$3))	array	=SUM(@ROW($A$1:$A$3))
+=RRI(96,2000,1000)	plain	
+=SUM(RRI(96,2000,1000))	plain	
+=SUM(RRI($A$1:$A$3,2000,1000))	array	=SUM(RRI(@$A$1:$A$3,2000,1000))
+=SUM(RRI(96,$A$1:$A$3,1000))	array	=SUM(RRI(96,@$A$1:$A$3,1000))
+=SUM(RRI(96,2000,$A$1:$A$3))	array	=SUM(RRI(96,2000,@$A$1:$A$3))
+=RSQ(A1:A3,B1:B3)	plain	
+=SUM(RSQ(A1:A3,B1:B3))	plain	
+=SUM(RSQ($A$1:$A$3,B1:B3))	plain	
+=SUM(RSQ(A1:A3,$A$1:$A$3))	plain	
+=SCAN(0,{1,2,3},LAMBDA(vx,vy,vx+vy))	array	=@SCAN(0,{1,2,3},LAMBDA(vx,vy,@vx+@vy))
+=SUM(SCAN(0,{1,2,3},LAMBDA(vx,vy,vx+vy)))	array	=SUM(SCAN(0,{1,2,3},LAMBDA(vx,vy,@vx+@vy)))
+=SUM(SCAN($A$1:$A$3,{1,2,3},LAMBDA(vx,vy,vx+vy)))	array	=SUM(SCAN($A$1:$A$3,{1,2,3},LAMBDA(vx,vy,@vx+@vy)))
+=SUM(SCAN(0,$A$1:$A$3,LAMBDA(vx,vy,vx+vy)))	array	=SUM(SCAN(0,$A$1:$A$3,LAMBDA(vx,vy,@vx+@vy)))
+=SEARCH("B","abc")	plain	
+=SUM(SEARCH("B","abc"))	plain	
+=SUM(SEARCH($A$1:$A$3,"abc"))	array	=SUM(SEARCH(@$A$1:$A$3,"abc"))
+=SUM(SEARCH("B",$A$1:$A$3))	array	=SUM(SEARCH("B",@$A$1:$A$3))
+=SEARCHB("B","abc")	plain	
+=SUM(SEARCHB("B","abc"))	plain	
+=SUM(SEARCHB($A$1:$A$3,"abc"))	array	=SUM(SEARCHB(@$A$1:$A$3,"abc"))
+=SUM(SEARCHB("B",$A$1:$A$3))	array	=SUM(SEARCHB("B",@$A$1:$A$3))
+=SEC(45)	plain	
+=SUM(SEC(45))	plain	
+=SUM(SEC($A$1:$A$3))	array	=SUM(SEC(@$A$1:$A$3))
+=SECH(4.5)	plain	
+=SUM(SECH(4.5))	plain	
+=SUM(SECH($A$1:$A$3))	array	=SUM(SECH(@$A$1:$A$3))
+=SECOND(0.512)	plain	
+=SUM(SECOND(0.512))	plain	
+=SUM(SECOND($A$1:$A$3))	array	=SUM(SECOND(@$A$1:$A$3))
+=SEQUENCE(2,2,1,2)	array	=@SEQUENCE(2,2,1,2)
+=SUM(SEQUENCE(2,2,1,2))	plain	
+=SUM(SEQUENCE($A$1:$A$3,2,1,2))	array	=SUM(SEQUENCE(@$A$1:$A$3,2,1,2))
+=SUM(SEQUENCE(2,$A$1:$A$3,1,2))	array	=SUM(SEQUENCE(2,@$A$1:$A$3,1,2))
+=SUM(SEQUENCE(2,2,$A$1:$A$3,2))	array	=SUM(SEQUENCE(2,2,@$A$1:$A$3,2))
+=SUM(SEQUENCE(2,2,1,$A$1:$A$3))	array	=SUM(SEQUENCE(2,2,1,@$A$1:$A$3))
+=SERIESSUM(2,0,2,B1:B3)	plain	
+=SUM(SERIESSUM(2,0,2,B1:B3))	plain	
+=SUM(SERIESSUM($A$1:$A$3,0,2,B1:B3))	plain	
+=SUM(SERIESSUM(2,$A$1:$A$3,2,B1:B3))	plain	
+=SUM(SERIESSUM(2,0,$A$1:$A$3,B1:B3))	plain	
+=SUM(SERIESSUM(2,0,2,$A$1:$A$3))	plain	
+=SHEET()	plain	
+=SUM(SHEET())	plain	
+=SHEETS()	plain	
+=SUM(SHEETS())	plain	
+=SIGN(-3)	plain	
+=SUM(SIGN(-3))	plain	
+=SUM(SIGN($A$1:$A$3))	array	=SUM(SIGN(@$A$1:$A$3))
+=SIN(1)	plain	
+=SUM(SIN(1))	plain	
+=SUM(SIN($A$1:$A$3))	array	=SUM(SIN(@$A$1:$A$3))
+=SINH(1)	plain	
+=SUM(SINH(1))	plain	
+=SUM(SINH($A$1:$A$3))	array	=SUM(SINH(@$A$1:$A$3))
+=SKEW(3,4,5,2,3,4,5,6,4,7)	plain	
+=SUM(SKEW(3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW($A$1:$A$3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW(3,$A$1:$A$3,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW(3,4,$A$1:$A$3,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW(3,4,5,$A$1:$A$3,3,4,5,6,4,7))	plain	
+=SUM(SKEW(3,4,5,2,$A$1:$A$3,4,5,6,4,7))	plain	
+=SUM(SKEW(3,4,5,2,3,$A$1:$A$3,5,6,4,7))	plain	
+=SUM(SKEW(3,4,5,2,3,4,$A$1:$A$3,6,4,7))	plain	
+=SUM(SKEW(3,4,5,2,3,4,5,$A$1:$A$3,4,7))	plain	
+=SUM(SKEW(3,4,5,2,3,4,5,6,$A$1:$A$3,7))	plain	
+=SUM(SKEW(3,4,5,2,3,4,5,6,4,$A$1:$A$3))	plain	
+=SKEW.P(3,4,5,2,3,4,5,6,4,7)	plain	
+=SUM(SKEW.P(3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW.P($A$1:$A$3,4,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW.P(3,$A$1:$A$3,5,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW.P(3,4,$A$1:$A$3,2,3,4,5,6,4,7))	plain	
+=SUM(SKEW.P(3,4,5,$A$1:$A$3,3,4,5,6,4,7))	plain	
+=SUM(SKEW.P(3,4,5,2,$A$1:$A$3,4,5,6,4,7))	plain	
+=SUM(SKEW.P(3,4,5,2,3,$A$1:$A$3,5,6,4,7))	plain	
+=SUM(SKEW.P(3,4,5,2,3,4,$A$1:$A$3,6,4,7))	plain	
+=SUM(SKEW.P(3,4,5,2,3,4,5,$A$1:$A$3,4,7))	plain	
+=SUM(SKEW.P(3,4,5,2,3,4,5,6,$A$1:$A$3,7))	plain	
+=SUM(SKEW.P(3,4,5,2,3,4,5,6,4,$A$1:$A$3))	plain	
+=SLN(10000,1000,5)	plain	
+=SUM(SLN(10000,1000,5))	plain	
+=SUM(SLN($A$1:$A$3,1000,5))	array	=SUM(SLN(@$A$1:$A$3,1000,5))
+=SUM(SLN(10000,$A$1:$A$3,5))	array	=SUM(SLN(10000,@$A$1:$A$3,5))
+=SUM(SLN(10000,1000,$A$1:$A$3))	array	=SUM(SLN(10000,1000,@$A$1:$A$3))
+=SLOPE(A1:A3,B1:B3)	plain	
+=SUM(SLOPE(A1:A3,B1:B3))	plain	
+=SUM(SLOPE($A$1:$A$3,B1:B3))	plain	
+=SUM(SLOPE(A1:A3,$A$1:$A$3))	plain	
+=SMALL(A1:A3,2)	plain	
+=SUM(SMALL(A1:A3,2))	plain	
+=SUM(SMALL($A$1:$A$3,2))	plain	
+=SUM(SMALL(A1:A3,$A$1:$A$3))	array	=SUM(SMALL(A1:A3,@$A$1:$A$3))
+=SORT(A1:A3)	array	=@SORT(A1:A3)
+=SUM(SORT(A1:A3))	plain	
+=SUM(SORT($A$1:$A$3))	plain	
+=SORTBY(A1:A3,B1:B3,-1)	array	=@SORTBY(A1:A3,B1:B3,-1)
+=SUM(SORTBY(A1:A3,B1:B3,-1))	plain	
+=SUM(SORTBY($A$1:$A$3,B1:B3,-1))	plain	
+=SUM(SORTBY(A1:A3,$A$1:$A$3,-1))	plain	
+=SUM(SORTBY(A1:A3,B1:B3,$A$1:$A$3))	array	=SUM(SORTBY(A1:A3,B1:B3,@$A$1:$A$3))
+=SQRT(2)	plain	
+=SUM(SQRT(2))	plain	
+=SUM(SQRT($A$1:$A$3))	array	=SUM(SQRT(@$A$1:$A$3))
+=SQRTPI(2)	plain	
+=SUM(SQRTPI(2))	plain	
+=SUM(SQRTPI($A$1:$A$3))	plain	
+=STANDARDIZE(42,40,1.5)	plain	
+=SUM(STANDARDIZE(42,40,1.5))	plain	
+=SUM(STANDARDIZE($A$1:$A$3,40,1.5))	array	=SUM(STANDARDIZE(@$A$1:$A$3,40,1.5))
+=SUM(STANDARDIZE(42,$A$1:$A$3,1.5))	array	=SUM(STANDARDIZE(42,@$A$1:$A$3,1.5))
+=SUM(STANDARDIZE(42,40,$A$1:$A$3))	array	=SUM(STANDARDIZE(42,40,@$A$1:$A$3))
+=STDEV(B1:B3)	plain	
+=SUM(STDEV(B1:B3))	plain	
+=SUM(STDEV($A$1:$A$3))	plain	
+=STDEV.P(B1:B3)	plain	
+=SUM(STDEV.P(B1:B3))	plain	
+=SUM(STDEV.P($A$1:$A$3))	plain	
+=STDEV.S(B1:B3)	plain	
+=SUM(STDEV.S(B1:B3))	plain	
+=SUM(STDEV.S($A$1:$A$3))	plain	
+=STDEVA(B1:B3,TRUE)	plain	
+=SUM(STDEVA(B1:B3,TRUE))	plain	
+=SUM(STDEVA($A$1:$A$3,TRUE))	plain	
+=SUM(STDEVA(B1:B3,$A$1:$A$3))	plain	
+=STDEVP(B1:B3)	plain	
+=SUM(STDEVP(B1:B3))	plain	
+=SUM(STDEVP($A$1:$A$3))	plain	
+=STDEVPA(B1:B3,TRUE)	plain	
+=SUM(STDEVPA(B1:B3,TRUE))	plain	
+=SUM(STDEVPA($A$1:$A$3,TRUE))	plain	
+=SUM(STDEVPA(B1:B3,$A$1:$A$3))	plain	
+=STEYX(A1:A3,B1:B3)	plain	
+=SUM(STEYX(A1:A3,B1:B3))	plain	
+=SUM(STEYX($A$1:$A$3,B1:B3))	plain	
+=SUM(STEYX(A1:A3,$A$1:$A$3))	plain	
+=SUBSTITUTE("aba","a","c")	plain	
+=SUM(SUBSTITUTE("aba","a","c"))	plain	
+=SUM(SUBSTITUTE($A$1:$A$3,"a","c"))	array	=SUM(SUBSTITUTE(@$A$1:$A$3,"a","c"))
+=SUM(SUBSTITUTE("aba",$A$1:$A$3,"c"))	array	=SUM(SUBSTITUTE("aba",@$A$1:$A$3,"c"))
+=SUM(SUBSTITUTE("aba","a",$A$1:$A$3))	array	=SUM(SUBSTITUTE("aba","a",@$A$1:$A$3))
+=SUBTOTAL(9,B1:B3)	plain	
+=SUM(SUBTOTAL(9,B1:B3))	plain	
+=SUM(SUBTOTAL($A$1:$A$3,B1:B3))	array	=SUM(SUBTOTAL(@$A$1:$A$3,B1:B3))
+=SUM(SUBTOTAL(9,$A$1:$A$3))	plain	
+=SUM(B1:B3)	plain	
+=SUM(SUM(B1:B3))	plain	
+=SUM(SUM($A$1:$A$3))	plain	
+=SUMIF(B1:B3,">1",A1:A3)	plain	
+=SUM(SUMIF(B1:B3,">1",A1:A3))	plain	
+=SUM(SUMIF($A$1:$A$3,">1",A1:A3))	plain	
+=SUM(SUMIF(B1:B3,$A$1:$A$3,A1:A3))	array	=SUM(SUMIF(B1:B3,@$A$1:$A$3,A1:A3))
+=SUM(SUMIF(B1:B3,">1",$A$1:$A$3))	plain	
+=SUMIFS(B1:B3,B1:B3,">1")	plain	
+=SUM(SUMIFS(B1:B3,B1:B3,">1"))	plain	
+=SUM(SUMIFS($A$1:$A$3,B1:B3,">1"))	plain	
+=SUM(SUMIFS(B1:B3,$A$1:$A$3,">1"))	plain	
+=SUM(SUMIFS(B1:B3,B1:B3,$A$1:$A$3))	array	=SUM(SUMIFS(B1:B3,B1:B3,@$A$1:$A$3))
+=SUM(SUMPRODUCT(A1:A3,B1:B3))	plain	
+=SUM(SUMPRODUCT($A$1:$A$3,B1:B3))	plain	
+=SUM(SUMPRODUCT(A1:A3,$A$1:$A$3))	plain	
+=SUMSQ(B1:B3)	plain	
+=SUM(SUMSQ(B1:B3))	plain	
+=SUM(SUMSQ($A$1:$A$3))	plain	
+=SUMX2MY2(A1:A3,B1:B3)	plain	
+=SUM(SUMX2MY2(A1:A3,B1:B3))	plain	
+=SUM(SUMX2MY2($A$1:$A$3,B1:B3))	plain	
+=SUM(SUMX2MY2(A1:A3,$A$1:$A$3))	plain	
+=SUMX2PY2(A1:A3,B1:B3)	plain	
+=SUM(SUMX2PY2(A1:A3,B1:B3))	plain	
+=SUM(SUMX2PY2($A$1:$A$3,B1:B3))	plain	
+=SUM(SUMX2PY2(A1:A3,$A$1:$A$3))	plain	
+=SUMXMY2(A1:A3,B1:B3)	plain	
+=SUM(SUMXMY2(A1:A3,B1:B3))	plain	
+=SUM(SUMXMY2($A$1:$A$3,B1:B3))	plain	
+=SUM(SUMXMY2(A1:A3,$A$1:$A$3))	plain	
+=SWITCH(A1,1,7,2,9,0)	array	=@SWITCH(A1,1,7,2,9,0)
+=SUM(SWITCH(A1,1,7,2,9,0))	plain	
+=SUM(SWITCH($A$1:$A$3,1,7,2,9,0))	array	=SUM(SWITCH(@$A$1:$A$3,1,7,2,9,0))
+=SUM(SWITCH(A1,$A$1:$A$3,7,2,9,0))	array	=SUM(SWITCH(A1,@$A$1:$A$3,7,2,9,0))
+=SUM(SWITCH(A1,1,$A$1:$A$3,2,9,0))	plain	
+=SUM(SWITCH(A1,1,7,$A$1:$A$3,9,0))	array	=SUM(SWITCH(A1,1,7,@$A$1:$A$3,9,0))
+=SUM(SWITCH(A1,1,7,2,$A$1:$A$3,0))	plain	
+=SUM(SWITCH(A1,1,7,2,9,$A$1:$A$3))	plain	
+=SYD(10000,1000,5,1)	plain	
+=SUM(SYD(10000,1000,5,1))	plain	
+=SUM(SYD($A$1:$A$3,1000,5,1))	array	=SUM(SYD(@$A$1:$A$3,1000,5,1))
+=SUM(SYD(10000,$A$1:$A$3,5,1))	array	=SUM(SYD(10000,@$A$1:$A$3,5,1))
+=SUM(SYD(10000,1000,$A$1:$A$3,1))	array	=SUM(SYD(10000,1000,@$A$1:$A$3,1))
+=SUM(SYD(10000,1000,5,$A$1:$A$3))	array	=SUM(SYD(10000,1000,5,@$A$1:$A$3))
+=T("a")	plain	
+=SUM(T("a"))	plain	
+=SUM(T($A$1:$A$3))	plain	
+=T.DIST(60,1,TRUE)	plain	
+=SUM(T.DIST(60,1,TRUE))	plain	
+=SUM(T.DIST($A$1:$A$3,1,TRUE))	array	=SUM(T.DIST(@$A$1:$A$3,1,TRUE))
+=SUM(T.DIST(60,$A$1:$A$3,TRUE))	array	=SUM(T.DIST(60,@$A$1:$A$3,TRUE))
+=SUM(T.DIST(60,1,$A$1:$A$3))	array	=SUM(T.DIST(60,1,@$A$1:$A$3))
+=T.DIST.2T(1.959999998,60)	plain	
+=SUM(T.DIST.2T(1.959999998,60))	plain	
+=SUM(T.DIST.2T($A$1:$A$3,60))	array	=SUM(T.DIST.2T(@$A$1:$A$3,60))
+=SUM(T.DIST.2T(1.959999998,$A$1:$A$3))	array	=SUM(T.DIST.2T(1.959999998,@$A$1:$A$3))
+=T.DIST.RT(1.959999998,60)	plain	
+=SUM(T.DIST.RT(1.959999998,60))	plain	
+=SUM(T.DIST.RT($A$1:$A$3,60))	array	=SUM(T.DIST.RT(@$A$1:$A$3,60))
+=SUM(T.DIST.RT(1.959999998,$A$1:$A$3))	array	=SUM(T.DIST.RT(1.959999998,@$A$1:$A$3))
+=T.INV(0.75,2)	plain	
+=SUM(T.INV(0.75,2))	plain	
+=SUM(T.INV($A$1:$A$3,2))	array	=SUM(T.INV(@$A$1:$A$3,2))
+=SUM(T.INV(0.75,$A$1:$A$3))	array	=SUM(T.INV(0.75,@$A$1:$A$3))
+=T.INV.2T(0.546449,60)	plain	
+=SUM(T.INV.2T(0.546449,60))	plain	
+=SUM(T.INV.2T($A$1:$A$3,60))	array	=SUM(T.INV.2T(@$A$1:$A$3,60))
+=SUM(T.INV.2T(0.546449,$A$1:$A$3))	array	=SUM(T.INV.2T(0.546449,@$A$1:$A$3))
+=T.TEST(A1:A3,{4;5;7},2,1)	plain	
+=SUM(T.TEST(A1:A3,{4;5;7},2,1))	plain	
+=SUM(T.TEST($A$1:$A$3,{4;5;7},2,1))	plain	
+=SUM(T.TEST(A1:A3,$A$1:$A$3,2,1))	plain	
+=SUM(T.TEST(A1:A3,{4;5;7},$A$1:$A$3,1))	array	=SUM(T.TEST(A1:A3,{4;5;7},@$A$1:$A$3,1))
+=SUM(T.TEST(A1:A3,{4;5;7},2,$A$1:$A$3))	array	=SUM(T.TEST(A1:A3,{4;5;7},2,@$A$1:$A$3))
+=TAKE(B1:B3,-2)	array	=@TAKE(B1:B3,-2)
+=SUM(TAKE(B1:B3,-2))	plain	
+=SUM(TAKE($A$1:$A$3,-2))	plain	
+=SUM(TAKE(B1:B3,$A$1:$A$3))	array	=SUM(TAKE(B1:B3,@$A$1:$A$3))
+=TAN(0.785)	plain	
+=SUM(TAN(0.785))	plain	
+=SUM(TAN($A$1:$A$3))	array	=SUM(TAN(@$A$1:$A$3))
+=TANH(0.5)	plain	
+=SUM(TANH(0.5))	plain	
+=SUM(TANH($A$1:$A$3))	array	=SUM(TANH(@$A$1:$A$3))
+=TBILLEQ(46539,46721,0.1059)	plain	
+=SUM(TBILLEQ(46539,46721,0.1059))	plain	
+=SUM(TBILLEQ($A$1:$A$3,46721,0.1059))	plain	
+=SUM(TBILLEQ(46539,$A$1:$A$3,0.1059))	plain	
+=SUM(TBILLEQ(46539,46721,$A$1:$A$3))	plain	
+=TBILLPRICE(37103,37373,0.0113)	plain	
+=SUM(TBILLPRICE(37103,37373,0.0113))	plain	
+=SUM(TBILLPRICE($A$1:$A$3,37373,0.0113))	plain	
+=SUM(TBILLPRICE(37103,$A$1:$A$3,0.0113))	plain	
+=SUM(TBILLPRICE(37103,37373,$A$1:$A$3))	plain	
+=TBILLYIELD(41090,41180,86.9831)	plain	
+=SUM(TBILLYIELD(41090,41180,86.9831))	plain	
+=SUM(TBILLYIELD($A$1:$A$3,41180,86.9831))	plain	
+=SUM(TBILLYIELD(41090,$A$1:$A$3,86.9831))	plain	
+=SUM(TBILLYIELD(41090,41180,$A$1:$A$3))	plain	
+=TDIST(1.959999998,60,2)	plain	
+=SUM(TDIST(1.959999998,60,2))	plain	
+=SUM(TDIST($A$1:$A$3,60,2))	array	=SUM(TDIST(@$A$1:$A$3,60,2))
+=SUM(TDIST(1.959999998,$A$1:$A$3,2))	array	=SUM(TDIST(1.959999998,@$A$1:$A$3,2))
+=SUM(TDIST(1.959999998,60,$A$1:$A$3))	array	=SUM(TDIST(1.959999998,60,@$A$1:$A$3))
+=TEXT(12.5,"0.00")	plain	
+=SUM(TEXT(12.5,"0.00"))	plain	
+=SUM(TEXT($A$1:$A$3,"0.00"))	array	=SUM(TEXT(@$A$1:$A$3,"0.00"))
+=SUM(TEXT(12.5,$A$1:$A$3))	array	=SUM(TEXT(12.5,@$A$1:$A$3))
+=TEXTAFTER("a-b","-")	plain	
+=SUM(TEXTAFTER("a-b","-"))	plain	
+=SUM(TEXTAFTER($A$1:$A$3,"-"))	array	=SUM(TEXTAFTER(@$A$1:$A$3,"-"))
+=SUM(TEXTAFTER("a-b",$A$1:$A$3))	array	=SUM(TEXTAFTER("a-b",@$A$1:$A$3))
+=TEXTBEFORE("a-b","-")	plain	
+=SUM(TEXTBEFORE("a-b","-"))	plain	
+=SUM(TEXTBEFORE($A$1:$A$3,"-"))	array	=SUM(TEXTBEFORE(@$A$1:$A$3,"-"))
+=SUM(TEXTBEFORE("a-b",$A$1:$A$3))	array	=SUM(TEXTBEFORE("a-b",@$A$1:$A$3))
+=TEXTJOIN("-",TRUE,"a","","b")	plain	
+=SUM(TEXTJOIN("-",TRUE,"a","","b"))	plain	
+=SUM(TEXTJOIN($A$1:$A$3,TRUE,"a","","b"))	plain	
+=SUM(TEXTJOIN("-",$A$1:$A$3,"a","","b"))	array	=SUM(TEXTJOIN("-",@$A$1:$A$3,"a","","b"))
+=SUM(TEXTJOIN("-",TRUE,$A$1:$A$3,"","b"))	plain	
+=SUM(TEXTJOIN("-",TRUE,"a",$A$1:$A$3,"b"))	plain	
+=SUM(TEXTJOIN("-",TRUE,"a","",$A$1:$A$3))	plain	
+=TEXTSPLIT("a,b;c,d",",",";")	array	=@TEXTSPLIT("a,b;c,d",",",";")
+=SUM(TEXTSPLIT("a,b;c,d",",",";"))	plain	
+=SUM(TEXTSPLIT($A$1:$A$3,",",";"))	array	=SUM(TEXTSPLIT(@$A$1:$A$3,",",";"))
+=SUM(TEXTSPLIT("a,b;c,d",$A$1:$A$3,";"))	array	=SUM(TEXTSPLIT("a,b;c,d",@$A$1:$A$3,";"))
+=SUM(TEXTSPLIT("a,b;c,d",",",$A$1:$A$3))	array	=SUM(TEXTSPLIT("a,b;c,d",",",@$A$1:$A$3))
+=TIME(1,2,3)	plain	
+=SUM(TIME(1,2,3))	plain	
+=SUM(TIME($A$1:$A$3,2,3))	array	=SUM(TIME(@$A$1:$A$3,2,3))
+=SUM(TIME(1,$A$1:$A$3,3))	array	=SUM(TIME(1,@$A$1:$A$3,3))
+=SUM(TIME(1,2,$A$1:$A$3))	array	=SUM(TIME(1,2,@$A$1:$A$3))
+=TIMEVALUE("12:30")	plain	
+=SUM(TIMEVALUE("12:30"))	plain	
+=SUM(TIMEVALUE($A$1:$A$3))	array	=SUM(TIMEVALUE(@$A$1:$A$3))
+=TINV(0.546449,60)	plain	
+=SUM(TINV(0.546449,60))	plain	
+=SUM(TINV($A$1:$A$3,60))	array	=SUM(TINV(@$A$1:$A$3,60))
+=SUM(TINV(0.546449,$A$1:$A$3))	array	=SUM(TINV(0.546449,@$A$1:$A$3))
+=TOCOL({1,2;3,4})	array	=@TOCOL({1,2;3,4})
+=SUM(TOCOL({1,2;3,4}))	plain	
+=SUM(TOCOL($A$1:$A$3))	plain	
+=TODAY()	plain	
+=SUM(TODAY())	plain	
+=TOROW({1,2;3,4})	array	=@TOROW({1,2;3,4})
+=SUM(TOROW({1,2;3,4}))	plain	
+=SUM(TOROW($A$1:$A$3))	plain	
+=TRANSPOSE(B1:B3)	array	=@TRANSPOSE(@B1:B3)
+=SUM(TRANSPOSE(B1:B3))	array	=SUM(TRANSPOSE(@B1:B3))
+=SUM(TRANSPOSE($A$1:$A$3))	array	=SUM(TRANSPOSE(@$A$1:$A$3))
+=TREND(A1:A3,B1:B3,4)	array	=@TREND(A1:A3,B1:B3,4)
+=SUM(TREND(A1:A3,B1:B3,4))	plain	
+=SUM(TREND($A$1:$A$3,B1:B3,4))	plain	
+=SUM(TREND(A1:A3,$A$1:$A$3,4))	plain	
+=SUM(TREND(A1:A3,B1:B3,$A$1:$A$3))	plain	
+=TRIM(" a ")	plain	
+=SUM(TRIM(" a "))	plain	
+=SUM(TRIM($A$1:$A$3))	array	=SUM(TRIM(@$A$1:$A$3))
+=TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},0.2)	plain	
+=SUM(TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},0.2))	plain	
+=SUM(TRIMMEAN($A$1:$A$3,0.2))	plain	
+=SUM(TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},$A$1:$A$3))	array	=SUM(TRIMMEAN({4,5,6,7,2,3,4,5,1,2,3},@$A$1:$A$3))
+=TRIMRANGE({1,2;3,4})	array	=@TRIMRANGE({1,2;3,4})
+=SUM(TRIMRANGE({1,2;3,4}))	plain	
+=SUM(TRIMRANGE($A$1:$A$3))	plain	
+=TRUE()	plain	
+=SUM(TRUE())	plain	
+=TRUNC(-8.96,1)	plain	
+=SUM(TRUNC(-8.96,1))	plain	
+=SUM(TRUNC($A$1:$A$3,1))	array	=SUM(TRUNC(@$A$1:$A$3,1))
+=SUM(TRUNC(-8.96,$A$1:$A$3))	array	=SUM(TRUNC(-8.96,@$A$1:$A$3))
+=TTEST(A1:A3,{4;5;7},2,1)	plain	
+=SUM(TTEST(A1:A3,{4;5;7},2,1))	plain	
+=SUM(TTEST($A$1:$A$3,{4;5;7},2,1))	plain	
+=SUM(TTEST(A1:A3,$A$1:$A$3,2,1))	plain	
+=SUM(TTEST(A1:A3,{4;5;7},$A$1:$A$3,1))	array	=SUM(TTEST(A1:A3,{4;5;7},@$A$1:$A$3,1))
+=SUM(TTEST(A1:A3,{4;5;7},2,$A$1:$A$3))	array	=SUM(TTEST(A1:A3,{4;5;7},2,@$A$1:$A$3))
+=TYPE(1)	plain	
+=SUM(TYPE(1))	plain	
+=SUM(TYPE($A$1:$A$3))	array	=SUM(TYPE(@$A$1:$A$3))
+=UNICHAR(8364)	plain	
+=SUM(UNICHAR(8364))	plain	
+=SUM(UNICHAR($A$1:$A$3))	array	=SUM(UNICHAR(@$A$1:$A$3))
+=UNICODE("€")	plain	
+=SUM(UNICODE("€"))	plain	
+=SUM(UNICODE($A$1:$A$3))	array	=SUM(UNICODE(@$A$1:$A$3))
+=UNIQUE({1;2;1})	array	=@UNIQUE({1;2;1})
+=SUM(UNIQUE({1;2;1}))	plain	
+=SUM(UNIQUE($A$1:$A$3))	plain	
+=UPPER("a")	plain	
+=SUM(UPPER("a"))	plain	
+=SUM(UPPER($A$1:$A$3))	array	=SUM(UPPER(@$A$1:$A$3))
+=VALUE("12")	plain	
+=SUM(VALUE("12"))	plain	
+=SUM(VALUE($A$1:$A$3))	array	=SUM(VALUE(@$A$1:$A$3))
+=VALUETOTEXT("a",1)	plain	
+=SUM(VALUETOTEXT("a",1))	plain	
+=SUM(VALUETOTEXT($A$1:$A$3,1))	array	=SUM(VALUETOTEXT(@$A$1:$A$3,1))
+=SUM(VALUETOTEXT("a",$A$1:$A$3))	array	=SUM(VALUETOTEXT("a",@$A$1:$A$3))
+=VAR(B1:B3)	plain	
+=SUM(VAR(B1:B3))	plain	
+=SUM(VAR($A$1:$A$3))	plain	
+=VAR.P(B1:B3)	plain	
+=SUM(VAR.P(B1:B3))	plain	
+=SUM(VAR.P($A$1:$A$3))	plain	
+=VAR.S(B1:B3)	plain	
+=SUM(VAR.S(B1:B3))	plain	
+=SUM(VAR.S($A$1:$A$3))	plain	
+=VARA(B1:B3,TRUE)	plain	
+=SUM(VARA(B1:B3,TRUE))	plain	
+=SUM(VARA($A$1:$A$3,TRUE))	plain	
+=SUM(VARA(B1:B3,$A$1:$A$3))	plain	
+=VARP(B1:B3)	plain	
+=SUM(VARP(B1:B3))	plain	
+=SUM(VARP($A$1:$A$3))	plain	
+=VARPA(B1:B3,TRUE)	plain	
+=SUM(VARPA(B1:B3,TRUE))	plain	
+=SUM(VARPA($A$1:$A$3,TRUE))	plain	
+=SUM(VARPA(B1:B3,$A$1:$A$3))	plain	
+=VDB(10000,1000,5,0,1)	plain	
+=SUM(VDB(10000,1000,5,0,1))	plain	
+=SUM(VDB($A$1:$A$3,1000,5,0,1))	array	=SUM(VDB(@$A$1:$A$3,1000,5,0,1))
+=SUM(VDB(10000,$A$1:$A$3,5,0,1))	array	=SUM(VDB(10000,@$A$1:$A$3,5,0,1))
+=SUM(VDB(10000,1000,$A$1:$A$3,0,1))	array	=SUM(VDB(10000,1000,@$A$1:$A$3,0,1))
+=SUM(VDB(10000,1000,5,$A$1:$A$3,1))	array	=SUM(VDB(10000,1000,5,@$A$1:$A$3,1))
+=SUM(VDB(10000,1000,5,0,$A$1:$A$3))	array	=SUM(VDB(10000,1000,5,0,@$A$1:$A$3))
+=VLOOKUP(2,B1:B3,1,0)	plain	
+=SUM(VLOOKUP(2,B1:B3,1,0))	plain	
+=SUM(VLOOKUP($A$1:$A$3,B1:B3,1,0))	array	=SUM(VLOOKUP(@$A$1:$A$3,B1:B3,1,0))
+=SUM(VLOOKUP(2,$A$1:$A$3,1,0))	plain	
+=SUM(VLOOKUP(2,B1:B3,$A$1:$A$3,0))	array	=SUM(VLOOKUP(2,B1:B3,@$A$1:$A$3,0))
+=SUM(VLOOKUP(2,B1:B3,1,$A$1:$A$3))	array	=SUM(VLOOKUP(2,B1:B3,1,@$A$1:$A$3))
+=VSTACK({1,2},{3,4})	array	=@VSTACK({1,2},{3,4})
+=SUM(VSTACK({1,2},{3,4}))	plain	
+=SUM(VSTACK($A$1:$A$3,{3,4}))	plain	
+=SUM(VSTACK({1,2},$A$1:$A$3))	plain	
+=WEEKDAY(44197)	plain	
+=SUM(WEEKDAY(44197))	plain	
+=SUM(WEEKDAY($A$1:$A$3))	array	=SUM(WEEKDAY(@$A$1:$A$3))
+=WEEKNUM(44197)	plain	
+=SUM(WEEKNUM(44197))	plain	
+=SUM(WEEKNUM($A$1:$A$3))	plain	
+=WEIBULL(105,20,100,TRUE)	plain	
+=SUM(WEIBULL(105,20,100,TRUE))	plain	
+=SUM(WEIBULL($A$1:$A$3,20,100,TRUE))	array	=SUM(WEIBULL(@$A$1:$A$3,20,100,TRUE))
+=SUM(WEIBULL(105,$A$1:$A$3,100,TRUE))	array	=SUM(WEIBULL(105,@$A$1:$A$3,100,TRUE))
+=SUM(WEIBULL(105,20,$A$1:$A$3,TRUE))	array	=SUM(WEIBULL(105,20,@$A$1:$A$3,TRUE))
+=SUM(WEIBULL(105,20,100,$A$1:$A$3))	array	=SUM(WEIBULL(105,20,100,@$A$1:$A$3))
+=WEIBULL.DIST(105,20,100,TRUE)	plain	
+=SUM(WEIBULL.DIST(105,20,100,TRUE))	plain	
+=SUM(WEIBULL.DIST($A$1:$A$3,20,100,TRUE))	array	=SUM(WEIBULL.DIST(@$A$1:$A$3,20,100,TRUE))
+=SUM(WEIBULL.DIST(105,$A$1:$A$3,100,TRUE))	array	=SUM(WEIBULL.DIST(105,@$A$1:$A$3,100,TRUE))
+=SUM(WEIBULL.DIST(105,20,$A$1:$A$3,TRUE))	array	=SUM(WEIBULL.DIST(105,20,@$A$1:$A$3,TRUE))
+=SUM(WEIBULL.DIST(105,20,100,$A$1:$A$3))	array	=SUM(WEIBULL.DIST(105,20,100,@$A$1:$A$3))
+=WORKDAY(44197,5)	plain	
+=SUM(WORKDAY(44197,5))	plain	
+=SUM(WORKDAY($A$1:$A$3,5))	plain	
+=SUM(WORKDAY(44197,$A$1:$A$3))	plain	
+=WORKDAY.INTL(44197,5,11)	plain	
+=SUM(WORKDAY.INTL(44197,5,11))	plain	
+=SUM(WORKDAY.INTL($A$1:$A$3,5,11))	plain	
+=SUM(WORKDAY.INTL(44197,$A$1:$A$3,11))	plain	
+=SUM(WORKDAY.INTL(44197,5,$A$1:$A$3))	array	=SUM(WORKDAY.INTL(44197,5,@$A$1:$A$3))
+=WRAPCOLS({1,2,3,4},2)	array	=@WRAPCOLS({1,2,3,4},2)
+=SUM(WRAPCOLS({1,2,3,4},2))	plain	
+=SUM(WRAPCOLS($A$1:$A$3,2))	plain	
+=SUM(WRAPCOLS({1,2,3,4},$A$1:$A$3))	array	=SUM(WRAPCOLS({1,2,3,4},@$A$1:$A$3))
+=WRAPROWS({1,2,3,4},2)	array	=@WRAPROWS({1,2,3,4},2)
+=SUM(WRAPROWS({1,2,3,4},2))	plain	
+=SUM(WRAPROWS($A$1:$A$3,2))	plain	
+=SUM(WRAPROWS({1,2,3,4},$A$1:$A$3))	array	=SUM(WRAPROWS({1,2,3,4},@$A$1:$A$3))
+=XIRR({-100,110},{1,366})	plain	
+=SUM(XIRR({-100,110},{1,366}))	plain	
+=SUM(XIRR($A$1:$A$3,{1,366}))	plain	
+=SUM(XIRR({-100,110},$A$1:$A$3))	plain	
+=XLOOKUP(2,B1:B3,A1:A3)	plain	
+=SUM(XLOOKUP(2,B1:B3,A1:A3))	plain	
+=SUM(XLOOKUP($A$1:$A$3,B1:B3,A1:A3))	array	=SUM(XLOOKUP(@$A$1:$A$3,B1:B3,A1:A3))
+=SUM(XLOOKUP(2,$A$1:$A$3,A1:A3))	plain	
+=SUM(XLOOKUP(2,B1:B3,$A$1:$A$3))	plain	
+=XMATCH(3,B1:B3)	plain	
+=SUM(XMATCH(3,B1:B3))	plain	
+=SUM(XMATCH($A$1:$A$3,B1:B3))	array	=SUM(XMATCH(@$A$1:$A$3,B1:B3))
+=SUM(XMATCH(3,$A$1:$A$3))	plain	
+=XNPV(0.1,{-100,121},{1,366})	plain	
+=SUM(XNPV(0.1,{-100,121},{1,366}))	plain	
+=SUM(XNPV($A$1:$A$3,{-100,121},{1,366}))	plain	
+=SUM(XNPV(0.1,$A$1:$A$3,{1,366}))	plain	
+=SUM(XNPV(0.1,{-100,121},$A$1:$A$3))	plain	
+=XOR(TRUE,FALSE)	plain	
+=SUM(XOR(TRUE,FALSE))	plain	
+=SUM(XOR($A$1:$A$3,FALSE))	plain	
+=SUM(XOR(TRUE,$A$1:$A$3))	plain	
+=YEAR(44197)	plain	
+=SUM(YEAR(44197))	plain	
+=SUM(YEAR($A$1:$A$3))	array	=SUM(YEAR(@$A$1:$A$3))
+=YEARFRAC(44197,44300)	plain	
+=SUM(YEARFRAC(44197,44300))	plain	
+=SUM(YEARFRAC($A$1:$A$3,44300))	plain	
+=SUM(YEARFRAC(44197,$A$1:$A$3))	plain	
+=YIELD(44849,51499,0.1,120.07,100,1,2)	plain	
+=SUM(YIELD(44849,51499,0.1,120.07,100,1,2))	plain	
+=SUM(YIELD($A$1:$A$3,51499,0.1,120.07,100,1,2))	plain	
+=SUM(YIELD(44849,$A$1:$A$3,0.1,120.07,100,1,2))	plain	
+=SUM(YIELD(44849,51499,$A$1:$A$3,120.07,100,1,2))	plain	
+=SUM(YIELD(44849,51499,0.1,$A$1:$A$3,100,1,2))	plain	
+=SUM(YIELD(44849,51499,0.1,120.07,$A$1:$A$3,1,2))	plain	
+=SUM(YIELD(44849,51499,0.1,120.07,100,$A$1:$A$3,2))	plain	
+=SUM(YIELD(44849,51499,0.1,120.07,100,1,$A$1:$A$3))	plain	
+=YIELDDISC(46049,46231,117.4568,63.567,4)	plain	
+=SUM(YIELDDISC(46049,46231,117.4568,63.567,4))	plain	
+=SUM(YIELDDISC($A$1:$A$3,46231,117.4568,63.567,4))	plain	
+=SUM(YIELDDISC(46049,$A$1:$A$3,117.4568,63.567,4))	plain	
+=SUM(YIELDDISC(46049,46231,$A$1:$A$3,63.567,4))	plain	
+=SUM(YIELDDISC(46049,46231,117.4568,$A$1:$A$3,4))	plain	
+=SUM(YIELDDISC(46049,46231,117.4568,63.567,$A$1:$A$3))	plain	
+=YIELDMAT(42691,46903,42272,0.0832,96.265,2)	plain	
+=SUM(YIELDMAT(42691,46903,42272,0.0832,96.265,2))	plain	
+=SUM(YIELDMAT($A$1:$A$3,46903,42272,0.0832,96.265,2))	plain	
+=SUM(YIELDMAT(42691,$A$1:$A$3,42272,0.0832,96.265,2))	plain	
+=SUM(YIELDMAT(42691,46903,$A$1:$A$3,0.0832,96.265,2))	plain	
+=SUM(YIELDMAT(42691,46903,42272,$A$1:$A$3,96.265,2))	plain	
+=SUM(YIELDMAT(42691,46903,42272,0.0832,$A$1:$A$3,2))	plain	
+=SUM(YIELDMAT(42691,46903,42272,0.0832,96.265,$A$1:$A$3))	plain	
+=Z.TEST(A1:A3,1.5)	plain	
+=SUM(Z.TEST(A1:A3,1.5))	plain	
+=SUM(Z.TEST($A$1:$A$3,1.5))	plain	
+=SUM(Z.TEST(A1:A3,$A$1:$A$3))	array	=SUM(Z.TEST(A1:A3,@$A$1:$A$3))
+=ZTEST(A1:A3,1.5)	plain	
+=SUM(ZTEST(A1:A3,1.5))	plain	
+=SUM(ZTEST($A$1:$A$3,1.5))	plain	
+=SUM(ZTEST(A1:A3,$A$1:$A$3))	array	=SUM(ZTEST(A1:A3,@$A$1:$A$3))
+=INDEX(A1:A3,MATCH(2,A1:A3,0))	plain	
+=INDEX(A1:B3,MATCH(2,A1:A3,0),2)	plain	
+=INDEX(A1:B3,MATCH(2,A1:A3,0),A1)	array	=@INDEX(A1:B3,MATCH(2,A1:A3,0),A1)
+=INDEX(A1:A3,ROW(A2))	array	=@INDEX(A1:A3,ROW(A2))
+=INDEX(A1:A3,ROW())	array	=@INDEX(A1:A3,ROW())
+=INDEX(A1:A3,1+1)	array	=@INDEX(A1:A3,1+1)
+=INDEX(A1:A3,2)	plain	
+=INDEX(A1:A3,ROUND(2,0))	array	=@INDEX(A1:A3,ROUND(2,0))
+=INDEX(A1:A3,COUNT(A1:A2))	array	=@INDEX(A1:A3,COUNT(A1:A2))
+=INDEX(A1:A3,A1+1)	array	=@INDEX(A1:A3,A1+1)
+=INDEX(A1:A3,0)	array	=@INDEX(A1:A3,0)
+=INDEX(A1:A3,ROWS(A1:A2))	array	=@INDEX(A1:A3,@Rows(A1:A2))
+=INDEX(A1:B3,2)	plain	
+=INDEX(A1:B1,2)	plain	
+=INDEX(A1:B3,2,A2)	array	=@INDEX(A1:B3,2,A2)
+=SUM(INDEX(A1:A3,A2))	plain	
+=INDEX(A1:A3,A2)+1	array	=@INDEX(A1:A3,A2)+1
+=ABS(INDEX(A1:A3,A2))	array	=ABS(@INDEX(A1:A3,A2))
+=ABS(INDIRECT("A1"))	array	=ABS(@INDIRECT("A1"))
+=INDIRECT("A1")+1	array	=@INDIRECT("A1")+1
+=SUM(INDIRECT("A1"))	plain	
+=OFFSET(A1,1,0)+1	plain	
+=OFFSET(A1,A2,0)	plain	
+=OFFSET(A1,1,0,1,1)	plain	
+=OFFSET(A1,1,0,A1,A1)	array	=@OFFSET(A1,1,0,A1,A1)
+=OFFSET(A1:A3,1,0)	array	=@OFFSET(A1:A3,1,0)
+=ABS(OFFSET(A1,0,0,1,1))	plain	
+=CHOOSE(A1,A1,A2)	plain	
+=CHOOSE(A1,A1:A3,2)	array	=@CHOOSE(A1,A1:A3,2)
+=SUM(CHOOSE(A1,A1:A3,2))	plain	
+=SUM(IF(A1=1,A1:A3))	plain	
+=IF(A1=1,A1:A3)+1	array	=@IF(A1=1,A1:A3)+1
+=SWITCH(A1,1,2,3)	array	=@SWITCH(A1,1,2,3)
+=SWITCH(A1,1,A2,A3)	array	=@SWITCH(A1,1,A2,A3)
+=SUM(SWITCH(A1,1,A1:A3))	plain	
+=IFERROR(A1:A3,0)	array	=IFERROR(@A1:A3,0)
+=SUM(IFERROR(A1:A3,0))	array	=SUM(IFERROR(@A1:A3,0))
+=IFNA(A1,0)	plain	
+=LET(x,A1:A3,y,2,SUM(x)+y)	plain	
+=LET(x,SUM(A1:A3),x+1)	plain	
+=LET(x,A1,y,x+1,y*2)	plain	
+=LET(x,ABS(A1),x+1)	plain	
+=LET(x,Area,SUM(x))	plain	
+=LET(x,Area,SUM(x+1))	array	=LET(x,Area,SUM(@x+1))
+=LET(x,INDEX(A1:A3,2),x+1)	plain	
+=LET(x,IF(A1=1,2,3),x+1)	plain	
+=LET(x,XLOOKUP(2,A1:A3,B1:B3),x+1)	plain	
+=LET(x,OFFSET(A1,1,0),x+1)	plain	
+=LET(x,UNIQUE(A1:A3),SUM(x))	plain	
+=LET(x,UNIQUE(A1:A3),SUM(x+1))	array	=LET(x,UNIQUE(A1:A3),SUM(@x+1))
+=XLOOKUP(2,A1:A3,B1:B3)+1	plain	
+=XLOOKUP(2,A1:A3,A1:B3)+1	array	=@XLOOKUP(2,A1:A3,A1:B3)+1
+=XLOOKUP(A2,A1:A3,B1:B3)	plain	
+=XLOOKUP(2,A1:A3,Area)	plain	
+=ROW(A1)+1	plain	
+=ROW(A1:A3)+1	array	=@ROW(A1:A3)+1
+=ROW(D1#)	array	=@ROW(D1#)
+=SUM(ROW(A1))	plain	
+=SUM(N(A1:A3)*2)	plain	
+=N(A1:A3)+1	plain	
+=SUM(Area,One)	plain	
+=Area+One	array	=@Area+One
+=One+1	plain	
+=ABS(One)	plain	
+=ABS(Area)	array	=ABS(@Area)
+=SUM(ABS(Area))	array	=SUM(ABS(@Area))
+=SUM(Pair*2)	array	=SUM(@Pair*2)
+=SUM(Rows)	plain	
+=SUM(Rows[[n]:[m]])	plain	
+=SUM(Rows[[n]:[m]]*2)	array	=SUM(@Rows[[n]:[m]]*2)
+=COUNTIFS(A1:A3,">1",B1:B3,">10")	plain	
+=COUNTIFS(A1:A3,{1,2})	array	=COUNTIFS(A1:A3,@{1,2})
+=SUMPRODUCT((A1:A3=2)*B1:B3)	array	
+=SUMPRODUCT(SUMIF(A1:A3,A1:A3,B1:B3))	array	
+=AVERAGE(IF(A1:A3>1,B1:B3))	array	=AVERAGE(IF(@A1:A3>1,B1:B3))
+=SUM(A1:A3)*2	plain	
+=SUM(A1:A3)/COUNT(A1:A3)	plain	
+=SUM(A1:A3+B1:B3)	array	=SUM(@A1:A3+@B1:B3)
+=SUM(A1:INDEX(A1:A3,2))	plain	
+=A1:INDEX(A1:A3,2)	array	=@A1:INDEX(A1:A3,2)
+=SUM(A1:A3,B1:B3*2)	array	=SUM(A1:A3,@B1:B3*2)
+=SUM(A1,A2*2)	plain	
+=SUM(--(C1:C3="t1"))	array	=SUM(--(@C1:C3="t1"))
+=SUM(1*(A1:A3>1))	array	=SUM(1*(@A1:A3>1))
+=A1=A2	plain	
+=A1:A3=2	array	=@A1:A3=2
+=NOT(A1:A3>1)	array	=NOT(@A1:A3>1)
+=SUM(--NOT(A1:A3>1))	array	=SUM(--NOT(@A1:A3>1))
+=COUNTA(A1:A3&"")	array	=COUNTA(@A1:A3&"")
+=RANK(2,A1:A3)	plain	
+=MAX(A1:A3-MIN(A1:A3))	array	=MAX(@A1:A3-MIN(A1:A3))
+=MEDIAN(IF(A1:A3>1,A1:A3))	array	=MEDIAN(IF(@A1:A3>1,A1:A3))
+=SMALL(IF(A1:A3>1,A1:A3),1)	array	=SMALL(IF(@A1:A3>1,A1:A3),1)
+=TEXTJOIN(",",TRUE,UNIQUE(C1:C3))	plain	
+=TEXTJOIN(",",TRUE,SORT(C1:C3))	plain	
+=COUNT(FILTER(A1:A3,B1:B3>10))	array	
+=SUM(TAKE(A1:A3,2))	plain	
+=LAMBDA(x,SUM(x))(A1:A3)+1	array	=@LAMBDA(x,SUM(x))(A1:A3)+1
+=SUM(LAMBDA(x,SUM(x))(A1:A3))	plain	
+=SUM(LAMBDA(x,ABS(x))(A1:A3))	array	=SUM(LAMBDA(x,ABS(@x))(A1:A3))
+=ABS(LAMBDA(x,x)(1))	array	=ABS(@LAMBDA(x,x)(1))
+=ABS(Plus(1,2))	array	=ABS(@Plus(1,2))
+=Plus(1,2)+1	array	=@Plus(1,2)+1
+=SUM(Plus(1,2))	plain	
+=REDUCE(0,A1:A3,LAMBDA(a,b,SUM(a,b)))+1	array	=@REDUCE(0,A1:A3,LAMBDA(a,b,SUM(a,b)))+1
+=SUM(REDUCE(0,A1:A3,LAMBDA(a,b,SUM(a,b))))	plain	
+=SUM(@A1:A3*B1:B3)	array	=SUM(@A1:A3*@B1:B3)
+=@A1:A3*2	plain	
+=@Area+1	plain	
+=ABS(@A1:A3)	plain	
+=@INDEX(A1:A3,A2)	plain	
+=@SEQUENCE(3)	plain	
+=@SEQUENCE(3)*2	plain	
+=@Plus(1,2)	plain	
+=@LAMBDA(x,x)(1)	plain	
+=-A1	plain	
+=A1%	plain	
+=A1:A3%	array	=@A1:A3%
+=SUM(A1:A3%)	array	=SUM(@A1:A3%)
+=(A1+A2)*2	plain	
+=SUM((A1:A3)*2)	array	=SUM((@A1:A3)*2)
+=A1#	array	=@A1#
+=D1#+1	array	=@D1#+1
+=@D1#	plain	
+=SUBTOTAL(9,OFFSET(A1,{0,1},0))	array	=SUBTOTAL(9,OFFSET(A1,@{0,1},0))
+=SUM(SUBTOTAL(9,OFFSET(A1,{0,1},0)))	array	
+=AVERAGE(A1:A3*1)	array	=AVERAGE(@A1:A3*1)
+=COUNTBLANK(A1:A3)	plain	
+=ISERROR(MATCH(2,A1:A3,0))	plain	
+=SUM(--ISERROR(MATCH(A1:A3,B1:B3,0)))	array	=SUM(--ISERROR(MATCH(@A1:A3,B1:B3,0)))
+=AND(A1:A3)	plain	
+=AND(A1>0,A2>0)	plain	
+=XOR(A1:A3>1)	array	=XOR(@A1:A3>1)
+=TRANSPOSE(A1)	array	=@TRANSPOSE(A1)
+=SUM(TRANSPOSE(A1))	plain	
+=SUM(MMULT(A1:B2,A1:B2))	plain	
+=SUM(MMULT(TRANSPOSE(A1:A3),A1:A3))	array	=SUM(MMULT(TRANSPOSE(@A1:A3),A1:A3))
+=SUM(MINVERSE(A1:B2))	plain	
+=SUM(FREQUENCY(A1:A3,B1:B3))	plain	
+=SUM(LINEST(B1:B3,A1:A3))	plain	
+=SUM(TREND(B1:B3,A1:A3))	plain	
+=INDEX(LINEST(B1:B3,A1:A3),1)	array	=@INDEX(LINEST(B1:B3,A1:A3),1)
+=INDEX(LINEST(B1:B3,A1:A3),1,2)	plain	
+=LARGE(A1:A3,ROW(A1:A3))	array	=LARGE(A1:A3,@ROW(A1:A3))
+=SUM(LARGE(A1:A3,ROW(A1:A2)))	array	=SUM(LARGE(A1:A3,@ROW(A1:A2)))
+=SUM(LARGE(A1:A3,ROW(INDIRECT("1:2"))))	array	=SUM(LARGE(A1:A3,@ROW(INDIRECT("1:2"))))

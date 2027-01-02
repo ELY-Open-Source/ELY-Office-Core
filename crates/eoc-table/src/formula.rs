@@ -8,6 +8,7 @@ mod operators;
 mod parser;
 mod reference;
 mod storage;
+mod stored;
 mod structured;
 pub use storage::{from_excel_formula, to_excel_formula};
 

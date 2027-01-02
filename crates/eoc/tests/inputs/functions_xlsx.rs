@@ -246,8 +246,13 @@ fn replacing_ordinary_cells_and_a_name_leaves_the_unedited_formula_bytes_alone()
         assert!(sheet_xml.contains(KEEP_FORMULA));
         assert!(book_xml.contains(KEEP_NAME));
         assert!(book_xml.contains(r#"comment="EOC""#));
+        // Excel 16.0.20625 stores the call of a LAMBDA by its name as an array: Range.SavedAsArray.
+        let stored = sheet_xml
+            .split("<f")
+            .find(|f| f.contains("DoubleValue(_xlpm.x)"));
         assert!(
-            sheet_xml.contains(r#"<f t="normal">_xlfn.LET(_xlpm.x,A1+1,DoubleValue(_xlpm.x))</f>"#)
+            stored.unwrap().contains(r#"t="array" ref="B1""#),
+            "{stored:?}"
         );
         stored_cell(
             &sheet_xml,

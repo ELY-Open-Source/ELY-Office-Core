@@ -491,6 +491,14 @@ impl Table {
                 continue;
             }
             let (r, c) = group.anchor();
+            // An array of one cell goes into the merge that starts at it.
+            if group.kind == FormulaKind::Dynamic
+                && (group.rows.len(), group.columns.len()) == (1, 1)
+                && (r, c) == (rows.start, columns.start)
+            {
+                groups.push(group.clone());
+                continue;
+            }
             if group.fixed() || rows.contains(&r) && columns.contains(&c) {
                 return Err(TableError::InvalidLayout);
             }

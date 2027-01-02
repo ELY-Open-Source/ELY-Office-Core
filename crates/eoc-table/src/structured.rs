@@ -193,7 +193,10 @@ fn fill(
     };
     let parsed = parse(source)?;
     let column = t.first_column + i as u32;
-    let start = i64::from(t.data_rows().start);
+    let first = t.data_rows().start;
+    let start = i64::from(first);
+    // A new row follows the others: arrays of their own from a file, or cells that the column calculates.
+    let own = t.columns[i].array && grid.formula_region(first, column).is_some();
     let mut arrays = Vec::new();
     for row in rows {
         if !overwrite && grid.cell_kind(row, column) != CellKind::Blank {
@@ -207,7 +210,7 @@ fn fill(
             .ok_or(ModelError::ResourceLimit)?;
         grid.set_value(row, column, CellValue::Formula(value))
             .map_err(error)?;
-        if t.columns[i].array && grid.formula_region(row, column).is_none() {
+        if own && grid.formula_region(row, column).is_none() {
             arrays.push(FormulaRegion {
                 rows: row..row + 1,
                 columns: column..column + 1,
@@ -229,14 +232,29 @@ pub fn set_calculated(
     column_id: u32,
     formula: Option<String>,
 ) -> Result<()> {
+    let array = match &formula {
+        Some(source) => {
+            let tables = table(tx.model(), sheet)?.structured_tables();
+            let owner = tables.iter().find(|table| table.id == id);
+            let owner = owner.ok_or(ModelError::InvalidLocation)?;
+            let first = CellAddress {
+                table: sheet,
+                row: owner.data_rows().start,
+                column: owner.first_column + index(owner, column_id)? as u32,
+            };
+            parse(source)?.stores_array(tx.model(), first)
+        }
+        None => false,
+    };
     change(tx, sheet, id, |grid, t| {
         let i = index(t, column_id)?;
         if let Some(source) = formula {
-            parse(&source)?;
             t.columns[i].calculated = Some(source);
+            // The mark is for the file. Here the column calculates its cells, which are no arrays of their own.
             t.columns[i].array = false;
             let mut remaining = LIMIT;
             fill(grid, t, i, t.data_rows(), &mut remaining, true)?;
+            t.columns[i].array = array;
         } else if let Some(previous) = t.columns[i].calculated.take() {
             let parsed = parse(&previous)?;
             let column = t.first_column + i as u32;
@@ -416,7 +434,10 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
             };
         }
         if updated.totals && row == updated.rows.end - 1 {
-            updated.columns[i].total_array = false;
+            updated.columns[i].total_array = match &changed {
+                CellValue::Formula(source) => parse(source)?.stores_array(model, at),
+                _ => false,
+            };
             updated.columns[i].total = match changed {
                 CellValue::Formula(code) => TableTotal::Formula(code),
                 CellValue::Text(text) => TableTotal::Label(text),
@@ -425,12 +446,14 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
             };
         } else if let CellValue::Formula(source) = changed {
             writable(model, sheet)?;
-            let template = parse(&source)?
+            let parsed = parse(&source)?;
+            let template = parsed
                 .shifted(i64::from(updated.data_rows().start) - i64::from(row), 0)
                 .map_err(|_| ModelError::InvalidFormula)?;
             updated.columns[i].calculated = Some(template);
             updated.columns[i].array = false;
             fill(grid, updated, i, updated.data_rows(), &mut remaining, false)?;
+            updated.columns[i].array = parsed.stores_array(model, at);
         } else {
             return Ok(());
         }

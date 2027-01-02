@@ -276,16 +276,18 @@ impl<'a> Layout<'a> {
                     _ => return Err(Error::Unrepresentable),
                 }
             } else if let std::collections::btree_map::Entry::Vacant(entry) = ranges.entry((r, c)) {
-                if sheet.structured_at(r, c).is_none()
-                    && sheet
-                        .cell(r, c)
-                        .is_some_and(|x| x.row_span == 1 && x.column_span == 1)
-                    && (previous.and_then(|old| old.formula(r, c)) != sheet.formula(r, c)
-                        || snapshot.confirmed_result(cell).is_some())
-                    && sheet.formula(r, c).is_some_and(|s| {
-                        eoc_table::formula::parse(s).is_ok_and(|f| f.array_result())
-                    })
-                {
+                let source = sheet.formula(r, c);
+                let parsed = source.and_then(|s| eoc_table::formula::parse(s).ok());
+                // What Excel would read as a plain formula of an older file stays one until somebody changes it.
+                let array = if previous.and_then(|old| old.formula(r, c)) != source {
+                    parsed.is_some_and(|formula| formula.stores_array(model, cell))
+                } else {
+                    snapshot.confirmed_result(cell).is_some()
+                        && sheet.structured_at(r, c).is_none()
+                        && sheet.cell(r, c).is_some_and(|x| !x.is_merged())
+                        && parsed.is_some_and(|formula| formula.array_result())
+                };
+                if array {
                     entry.insert(one);
                     dynamic = true;
                 }
