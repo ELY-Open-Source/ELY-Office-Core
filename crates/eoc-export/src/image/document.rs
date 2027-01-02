@@ -1,6 +1,6 @@
 use eoc_doc::{OutputPage, PrintedImage, PrintedLine, PrintedRect, Turn};
 use eoc_model::{DrawingStyle, Object, ObjectId, Shape};
-use eoc_render::{DevicePoint, DeviceRect, GlyphCanvas, ImagePage, Rect, RenderError};
+use eoc_render::{DevicePoint, DeviceRect, GlyphCanvas, ImagePage, Medium, Rect, RenderError};
 
 use super::{PageError, Result, checkpoint};
 use crate::PrintJob;
@@ -12,6 +12,7 @@ struct Page<'a> {
     canvas: GlyphCanvas,
     scale: f64,
     origin: [i64; 2],
+    medium: Medium,
 }
 
 /// Both edges round to whole pixels and a visible mark keeps at least one.
@@ -49,7 +50,7 @@ pub(crate) fn render(
     job: &PrintJob<'_>,
     source: &OutputPage,
     window: &Window,
-    background: [u8; 4],
+    (background, medium): ([u8; 4], Medium),
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<ImagePage> {
     let mut page = Page {
@@ -58,6 +59,7 @@ pub(crate) fn render(
         canvas: GlyphCanvas::window(window.width, window.height, background, window.origin)?,
         scale: window.scale,
         origin: window.origin,
+        medium,
     };
     for image in source.images.iter().filter(|image| image.behind) {
         checkpoint(cancelled)?;
@@ -204,6 +206,7 @@ impl Page<'_> {
                 style.angle,
                 [style.flip_x, style.flip_y],
                 self.job.fonts(),
+                self.medium,
             )
             .map_err(|source| self.failed(item.object, source))
     }

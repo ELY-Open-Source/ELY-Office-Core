@@ -547,7 +547,7 @@ impl Patch<'_, '_, '_> {
                 source.flatten(),
                 self.w,
                 &self.declaration,
-            );
+            )?;
             self.change("pBdr", Value::Block(block))?;
         }
         if old.shading != new.shading {

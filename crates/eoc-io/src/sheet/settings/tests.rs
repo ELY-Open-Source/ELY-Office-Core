@@ -72,7 +72,7 @@ fn missing_elements_follow_the_workbook_sequence_and_all_fields_round_trip() -> 
     for class in CLASSES {
         let mut parts = fixture(
             class,
-            r#"<fileVersion appName="xl"/><fileSharing/><workbookProtection/><bookViews><workbookView/></bookViews>"#,
+            r#"<fileVersion appName="xl" lastEdited="7" lowestEdited="7"/><fileSharing/><workbookProtection/><bookViews><workbookView/></bookViews>"#,
             r#"<definedNames><definedName name="EOC">1</definedName></definedNames><extLst/>"#,
         )?;
         let source = parts.clone();

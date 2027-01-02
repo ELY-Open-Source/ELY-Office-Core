@@ -40,6 +40,8 @@ impl Calculator {
             block_size: self.block_size,
             iteration: self.iteration,
             locale_override: self.locale_override,
+            code_page_override: self.code_page_override,
+            file: self.file.take(),
             watch: self.watch.take(),
             scenario_document: self.scenario_document,
             temporary_tables: std::mem::take(&mut self.temporary_tables),

@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use eoc_model::{
-    Comment, CommentId, CommentReply, CommentTarget, CommentThread, Model, ModelError, ObjectId,
-    Revision, RevisionId, RevisionKind, TextFormat,
+    Comment, CommentId, CommentReply, CommentTarget, CommentThread, Model, ModelError, Object,
+    ObjectId, Revision, RevisionId, RevisionKind, TextFormat,
 };
 use roxmltree::Node;
 
-use super::{CONTENT, OFFICE, TEXT, paragraph, properties, protected, runs, text, units};
+use super::{CONTENT, OFFICE, TEXT, paragraph, pictures, properties, protected, runs, text, units};
 use crate::odf::{self, LOEXT, STYLES};
 use crate::xml::{Edits, escape, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result, timestamp};
@@ -244,6 +244,8 @@ pub(super) struct Pending {
     local_extension: Option<String>,
     removed: BTreeSet<String>,
 }
+
+pub(crate) use write::release;
 
 pub(super) fn prepare(
     before: &Model,

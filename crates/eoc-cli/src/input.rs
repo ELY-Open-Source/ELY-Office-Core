@@ -176,7 +176,7 @@ impl Opened {
         Ok(Self { session, id, path })
     }
 
-    /// The file name and folder that a printed header may show.
+    /// The file name and folder that a printed header and CELL may show.
     pub fn names(&self) -> BannerValues {
         let path = self
             .path

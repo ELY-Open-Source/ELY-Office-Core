@@ -85,6 +85,7 @@ const CANCEL_BATCH: usize = 256;
 struct Engine<'a> {
     model: &'a Model,
     culture: Culture,
+    file: Option<&'a BookFile>,
     snapshot: Option<&'a eoc_model::Snapshot>,
     linked: HashMap<ObjectId, &'a Table>,
     at: CellAddress,
@@ -112,11 +113,27 @@ pub(crate) fn locale(model: &Model) -> std::result::Result<Locale, ModelError> {
     }
 }
 
-/// What the host decides about languages.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// The file of a workbook, as CELL shows it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct BookFile {
+    pub name: String,
+    /// The folder with the separator at its end. None for a workbook that was never saved.
+    pub folder: Option<String>,
+}
+
+// The path belongs to the user and must not reach an error output.
+impl std::fmt::Debug for BookFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BookFile").finish_non_exhaustive()
+    }
+}
+
+/// What the host decides about languages, and the file that it opened.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Region {
     pub(crate) locale: Locale,
     pub(crate) page: CodePage,
+    pub(crate) file: Option<std::sync::Arc<BookFile>>,
 }
 
 impl From<Locale> for Region {
@@ -124,11 +141,12 @@ impl From<Locale> for Region {
         Self {
             locale,
             page: CodePage::of(locale),
+            file: None,
         }
     }
 }
 
-pub(crate) fn culture(model: &Model, context: &Context, region: Region) -> Culture {
+pub(crate) fn culture(model: &Model, context: &Context, region: &Region) -> Culture {
     let settings = model.calculation_settings();
     let system = settings.date_system;
     let year = system
@@ -301,7 +319,7 @@ pub fn evaluate(
         formula,
         at,
         (model, None, None, None),
-        (context, locale(model)?.into()),
+        (context, &Region::from(locale(model)?)),
         read,
         spill,
         occupied,
@@ -317,7 +335,7 @@ pub(crate) fn evaluate_scanned(
         Option<&mut Scans>,
         Option<&AtomicBool>,
     ),
-    (context, region): (&Context, Region),
+    (context, region): (&Context, &Region),
     mut read: impl FnMut(CellAddress) -> Result<Value>,
     mut spill: impl FnMut(CellAddress) -> Option<CellRange>,
     mut occupied: impl FnMut(CellRange) -> Result<Vec<CellAddress>>,
@@ -331,6 +349,7 @@ pub(crate) fn evaluate_scanned(
     let mut engine = Engine {
         model,
         culture: culture(model, context, region),
+        file: region.file.as_deref(),
         snapshot,
         linked: HashMap::new(),
         at,

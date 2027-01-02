@@ -1,6 +1,6 @@
 use super::*;
 use crate::xml::{escape, parse};
-use eoc_model::{Fill, Shadow, Stroke};
+use eoc_model::{Fill, LineJoin, Shadow, Stroke};
 
 fn family<'a>(frame: Node<'a, '_>) -> (&'static str, &'static str, &'a str) {
     match frame.attribute((PRESENTATION, "style-name")) {
@@ -96,6 +96,11 @@ pub(super) fn read(
     {
         rgba[3] = get(SVG, "stroke-opacity").and_then(alpha).unwrap_or(255);
         style.stroke = Some(Stroke { width_emu, rgba });
+        style.join = match get(DRAW, "stroke-linejoin") {
+            Some("round") => LineJoin::Round,
+            Some("bevel") => LineJoin::Bevel,
+            _ => LineJoin::default(),
+        };
     }
     if get(DRAW, "shadow") == Some("visible")
         && let Some(mut rgba) = get(DRAW, "shadow-color").and_then(color)
@@ -180,6 +185,14 @@ pub(super) fn properties(
         } else {
             out.push((DRAW, "stroke", "none".into()));
         }
+    }
+    if new.stroke.is_some() && new.join != old.join {
+        let name = match new.join {
+            LineJoin::Round => "round",
+            LineJoin::Bevel => "bevel",
+            LineJoin::Miter(_) => "miter",
+        };
+        out.push((DRAW, "stroke-linejoin", name.into()));
     }
     if new.shadow != old.shadow {
         if let Some(shadow) = new.shadow {

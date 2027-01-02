@@ -6,7 +6,7 @@ use super::{
     SlidePaper,
 };
 use crate::formatting::property::{Change, flow, revise};
-use crate::{Fill, Model, ModelError, ObjectId, Transaction};
+use crate::{Fill, LineJoin, Model, ModelError, Object, ObjectId, Shape, Transaction};
 
 fn paragraph(value: &mut BoxParagraph, change: Change<'_>) {
     change(&mut value.format);
@@ -132,6 +132,26 @@ impl Model {
         ids
     }
 
+    /// Passes the corners of every drawing that has a stroke to `change`.
+    pub fn change_joins(&mut self, mut change: impl FnMut(ObjectId, &Shape, &mut LineJoin)) {
+        let mut entries = Vec::new();
+        for (&id, old) in &self.objects {
+            let mut next = old.clone();
+            if let (Object::Drawing(drawing), Some(style)) =
+                (old.object.as_ref(), &mut next.drawing_style)
+                && style.stroke.is_some()
+            {
+                revise(style, |style| change(id, &drawing.shape, &mut style.join));
+            }
+            if next != *old {
+                entries.push((id, next));
+            }
+        }
+        for (id, next) in entries {
+            self.objects.insert(id, next);
+        }
+    }
+
     /// Passes every fill of a drawing, slide, layout and master to `change`, with the object that
     /// has it. Theme colors are left out.
     pub fn change_fills(&mut self, mut change: impl FnMut(Option<ObjectId>, &mut Fill)) {
@@ -168,6 +188,11 @@ impl Transaction<'_> {
     /// See [`Model::drop_forms`].
     pub fn drop_forms(&mut self) -> Vec<ObjectId> {
         self.0.drop_forms()
+    }
+
+    /// See [`Model::change_joins`].
+    pub fn change_joins(&mut self, change: impl FnMut(ObjectId, &Shape, &mut LineJoin)) {
+        self.0.change_joins(change);
     }
 
     /// See [`Model::change_fills`].

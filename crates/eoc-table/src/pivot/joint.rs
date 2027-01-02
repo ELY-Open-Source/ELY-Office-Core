@@ -4,12 +4,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use eoc_model::{
-    Model, Object, PivotField, PivotFieldKey, PivotGroup, PivotLayout, PivotRegion, PivotRule,
-    PivotTable,
+    Model, Object, PivotAxis, PivotCache, PivotField, PivotFieldKey, PivotGroup, PivotLayout,
+    PivotPaint, PivotRegion, PivotRule, PivotShow, PivotSortKey, PivotTable, PivotTexts,
 };
 
 use super::output::Draft;
-use super::{Error, Result};
+use super::{Error, Grouping, Result};
 
 fn is_items(field: &PivotField) -> bool {
     matches!(field.group, Some(PivotGroup::Items(_)))
@@ -206,7 +206,7 @@ fn axes(layout: &mut PivotLayout) -> [&mut Vec<PivotField>; 4] {
 
 /// Another list of calculated fields. Values of a field that is gone leave the report.
 fn recalculate(layout: &mut PivotLayout, from: &PivotLayout) -> Result<()> {
-    let width = layout.source.column_count;
+    let width = layout.width;
     let mut places = Vec::with_capacity(layout.values.len());
     for value in &layout.values {
         let Some(own) = value.field.checked_sub(width) else {
@@ -253,6 +253,74 @@ fn remove_value(layout: &mut PivotLayout, index: usize) -> Result<()> {
     layout
         .painted
         .retain(|paint| paint.measures.iter().all(|own| (*own as usize) < count));
+    Ok(())
+}
+
+/// Every place outside the axes that names a field: limits, sort keys, shares and looks by hand.
+pub(super) fn keys(layout: &mut PivotLayout) -> impl Iterator<Item = &mut PivotFieldKey> {
+    let axes = layout.rows.iter_mut().chain(&mut layout.columns);
+    let sorted = axes.chain(&mut layout.pages).chain(&mut layout.filters);
+    let lines = sorted
+        .filter_map(|field| field.by.as_mut())
+        .flat_map(|by| by.line.iter_mut().map(|(key, _)| key));
+    let limits = layout.limits.iter_mut().map(|limit| &mut limit.field);
+    let values = layout.values.iter_mut();
+    let bases = values.filter_map(|value| value.show.as_mut()?.base_mut());
+    let picks = layout.painted.iter_mut().flat_map(|paint| &mut paint.picks);
+    lines
+        .chain(limits)
+        .chain(bases)
+        .chain(picks.map(|(key, _)| key))
+}
+
+/// Takes fields of the source out of a report, with everything that names them.
+pub(super) fn leave(layout: &mut PivotLayout, gone: &BTreeSet<u32>) -> Result<()> {
+    if gone.is_empty() {
+        return Ok(());
+    }
+    for index in (0..layout.values.len()).rev() {
+        if gone.contains(&layout.values[index].field) {
+            remove_value(layout, index)?;
+        }
+    }
+    if let Some(stack) = &mut layout.stack {
+        let fields = match stack.axis {
+            PivotAxis::Rows => &layout.rows,
+            _ => &layout.columns,
+        };
+        let outside = fields.iter().take(stack.position as usize);
+        stack.position -= outside.filter(|field| gone.contains(&field.field)).count() as u32;
+    }
+    for fields in axes(layout) {
+        fields.retain(|field| !gone.contains(&field.field));
+        for field in fields {
+            let sorted =
+                |by: &PivotSortKey| by.line.iter().all(|(key, _)| !gone.contains(&key.field));
+            field.by = field.by.take().filter(sorted);
+        }
+    }
+    // Behind all column fields is the usual place, which has no stack.
+    let columns = layout.columns.len();
+    layout.stack = layout
+        .stack
+        .filter(|stack| stack.axis != PivotAxis::Columns || (stack.position as usize) < columns);
+    layout.dates.retain(|dates| !gone.contains(&dates.field));
+    layout
+        .limits
+        .retain(|limit| !gone.contains(&limit.field.field));
+    let picked = |paint: &PivotPaint| {
+        paint
+            .picks
+            .iter()
+            .all(|(key, _)| !gone.contains(&key.field))
+    };
+    layout.painted.retain(picked);
+    for value in &mut layout.values {
+        let base = value.show.as_ref().and_then(PivotShow::base);
+        if base.is_some_and(|key| gone.contains(&key.field)) {
+            value.show = None;
+        }
+    }
     Ok(())
 }
 
@@ -408,7 +476,7 @@ pub(super) fn regroup(
     let wrong = groups
         .iter()
         .any(|group| group.field != field || group.group.is_none());
-    if wrong || field >= layout.source.column_count {
+    if wrong || field >= layout.width {
         return Err(Error::Grouping(field));
     }
     let (named, own): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| g.name().is_some());
@@ -423,4 +491,74 @@ pub(super) fn regroup(
     let mut next = layout.clone();
     groups.apply(&mut next, true);
     Ok(next)
+}
+
+/// Gives groups of a report in the layout of Excel what they have there. Groups made by hand are fields
+/// of their own with a name, and their source field stays known. Groups of numbers have labels.
+pub(super) fn complete(layout: &mut PivotLayout, cache: &PivotCache) -> Result<()> {
+    if layout.report.is_none() {
+        return Ok(());
+    }
+    let names = cache.fields();
+    let mut taken: BTreeSet<_> = names.iter().map(|name| name.to_lowercase()).collect();
+    let groups = layout.placed().filter_map(PivotField::name);
+    taken.extend(groups.map(str::to_lowercase));
+    taken.extend(layout.calculated.iter().map(|own| own.name.to_lowercase()));
+    let mut named = Vec::new();
+    for field in axes(layout).into_iter().flatten() {
+        let source = names.get(field.field as usize);
+        let source = source.ok_or(Error::Grouping(field.field))?;
+        let free = field.include.is_none() && field.closed.is_empty() && field.order.is_empty();
+        match &field.group {
+            Some(PivotGroup::Items(_)) if field.texts.is_none() => {
+                let mut all = (2_u32..).map(|number| format!("{source}{number}"));
+                let name = all.find(|name| taken.insert(name.to_lowercase()));
+                field.texts = Some(PivotTexts {
+                    name: name.clone(),
+                    ..PivotTexts::default()
+                });
+                named.push((field.field, name));
+            }
+            Some(PivotGroup::Numbers { start, end, .. }) if field.texts.is_none() && free => {
+                let mut labelled = field.clone();
+                labelled.texts = Some(PivotTexts {
+                    first: Some(start.clone()),
+                    last: Some(end.clone()),
+                    days: 1,
+                    ..PivotTexts::default()
+                });
+                // Values without a label, such as empty cells, keep their numbers.
+                if Grouping::new(&labelled, cache.column(field.field)).is_ok() {
+                    field.texts = labelled.texts;
+                }
+            }
+            _ => {}
+        }
+    }
+    for (field, name) in &named {
+        let rename = |key: &mut PivotFieldKey| {
+            if key.field == *field && key.name.is_none() {
+                key.name.clone_from(name);
+            }
+        };
+        layout
+            .limits
+            .iter_mut()
+            .for_each(|own| rename(&mut own.field));
+        let fields = layout.rows.iter_mut().chain(&mut layout.columns);
+        for by in fields.filter_map(|field| field.by.as_mut()) {
+            by.line.iter_mut().for_each(|(key, _)| rename(key));
+        }
+    }
+    let groups = layout.placed().filter(|own| is_items(own));
+    let bases: Vec<_> = groups.map(|own| (own.field, own.form)).collect();
+    for (field, form) in bases {
+        if plain(layout, field).is_none() {
+            layout.filters.push(PivotField {
+                form,
+                ..PivotField::new(field)
+            });
+        }
+    }
+    Ok(())
 }

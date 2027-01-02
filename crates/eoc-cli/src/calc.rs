@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eoc::model::{CellAddress, DateSystem, Snapshot};
 use eoc::table::calculation::{Calculator, Command, Failure as Cause, Report};
-use eoc::table::eval::Context;
+use eoc::table::eval::{BookFile, Context};
 use eoc::{SavePlan, SaveTarget};
 use serde_json::{Value, json};
 
@@ -103,9 +104,14 @@ impl Settings {
         })
     }
 
-    pub fn calculator(&self) -> Calculator {
+    pub fn calculator(&self, opened: &Opened) -> Calculator {
         let mut calculator = Calculator::default();
         calculator.parallelism = self.threads;
+        let names = opened.names();
+        calculator.file = names.file.map(|name| {
+            let folder = names.folder;
+            Arc::new(BookFile { name, folder })
+        });
         calculator
     }
 
@@ -174,7 +180,7 @@ pub fn evaluate(
     cancel: &Cancel,
 ) -> Result<BTreeMap<CellAddress, Cause>> {
     let snapshot = opened.snapshot()?;
-    let report = settings.calculator().calculate_until(
+    let report = settings.calculator(opened).calculate_until(
         opened.session.document(opened.id)?,
         snapshot.version(),
         Command::Full,
@@ -236,7 +242,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
     }
     let extension = opened.save_format()?.1;
     let path = destination(args, &source.stem, extension)?;
-    let mut calculator = settings.calculator();
+    let mut calculator = settings.calculator(&opened);
     let report = calculate(&opened, &mut calculator, command, &settings, cancel)
         .map_err(|f| opened.locate(f))?;
     let bytes =

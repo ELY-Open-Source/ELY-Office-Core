@@ -1,4 +1,4 @@
-//! CELL and INFO. What this engine cannot know, such as the path of the file, stays uncalculated.
+//! CELL and INFO. What this engine cannot know, such as the last cell that was changed, stays uncalculated.
 use super::super::{Engine, EvalError, Operand, Result, Shape, Value, scalar, single, start};
 use eoc_model::{CalculationMode, CellAddress, CellHorizontal, EMU_PER_LOGICAL_PX, Table};
 use scalar::{error, number};
@@ -232,17 +232,31 @@ impl Engine<'_> {
             "row" => number(f64::from(at.row) + 1.0),
             "col" => number(f64::from(at.column) + 1.0),
             "address" => {
-                // Another sheet comes with the name of the workbook, which is not known here.
-                if areas.iter().any(|area| area.table != self.at.table) {
-                    return Err(unknown());
+                let mut cells = Vec::with_capacity(areas.len());
+                for area in &areas {
+                    let place = absolute(area.first_row, area.first_column);
+                    // Another sheet comes with the name of the workbook.
+                    cells.push(if area.table == self.at.table {
+                        place
+                    } else {
+                        let sheet = self.model.sheet(area.table).ok_or_else(unknown)?;
+                        let file = self.file.ok_or_else(unknown)?;
+                        let sheet = crate::formula::placed_sheet(&file.name, &sheet.name);
+                        format!("{sheet}!{place}")
+                    });
                 }
-                let cells = areas
-                    .iter()
-                    .map(|area| absolute(area.first_row, area.first_column))
-                    .collect::<Vec<_>>();
                 Value::Text(cells.join(","))
             }
-            "coord" | "filename" => return Err(unknown()),
+            // A notation of another program, whose first sheet is always A.
+            "coord" => Value::Text(format!("$A:{}", absolute(at.row, at.column))),
+            "filename" => {
+                let sheet = self.model.sheet(at.table).ok_or_else(unknown)?;
+                let file = self.file.ok_or_else(unknown)?;
+                Value::Text(match &file.folder {
+                    Some(folder) => format!("{folder}[{}]{}", file.name, sheet.name),
+                    None => String::new(),
+                })
+            }
             "format" => Value::Text(format().0),
             "color" => flag(format().1),
             "parentheses" => flag(format().2),

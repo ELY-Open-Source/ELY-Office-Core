@@ -21,6 +21,7 @@ required-features = ["isolation-probe"]
 [dependencies]
 eoc = { path = "../eoc" }
 getrandom.workspace = true
+zeroize.workspace = true
 
 [[example]]
 name = "eoc-bench"

@@ -1,7 +1,7 @@
 use super::*;
 use crate::odf::MANIFEST;
 use crate::{OdfVersion, Package, textbox};
-use eoc_model::{Drawing, Object, Shape, SlideSection};
+use eoc_model::{Drawing, FormatLoss, Object, Shape, SlideSection};
 
 const VERSIONS: [OdfVersion; 4] = [
     OdfVersion::V1_2,
@@ -314,10 +314,9 @@ fn unsupported_sections_and_dangling_foreign_references_do_not_publish_partial_c
             name: "1".into(),
             first: ids[0],
         }])
-    })?;
-    assert_eq!(package.encode(&with_section), Err(Error::Unrepresentable));
-    let restored = doc.undo(with_section.version())?;
-    let removed = doc.edit(restored.version(), |tx| {
+    });
+    assert_eq!(with_section.err(), Some(FormatLoss::Sections.into()));
+    let removed = doc.edit(start.version(), |tx| {
         tx.set_slide_hidden(ids[0], false)?;
         tx.remove_slide(ids[1])
     })?;

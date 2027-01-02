@@ -63,7 +63,7 @@ pub(super) fn half_marked(p: Node<'_, '_>, w: &str) -> bool {
 }
 
 /// Whether nothing outside of these nodes depends on what is in them.
-fn closed(nodes: &[Node<'_, '_>], w: &str) -> bool {
+pub(in crate::word) fn closed(nodes: &[Node<'_, '_>], w: &str) -> bool {
     let mut open = BTreeSet::new();
     let mut fields = 0usize;
     for node in nodes.iter().flat_map(Node::descendants) {
@@ -150,7 +150,7 @@ pub(super) fn take_out(
 /// Last paragraphs of cells that are still there, but whose end is not changed any more.
 pub(super) fn settled(before: &Model, after: &Model) -> Result<Vec<ObjectId>> {
     let mut found = Vec::new();
-    for id in before.walk() {
+    for id in before.walk_text() {
         if before.cell_of(id).is_none() {
             continue;
         }
@@ -273,7 +273,7 @@ fn leave(
 pub(super) fn settled_moves(before: &Model, after: &Model) -> Result<BTreeSet<RevisionId>> {
     let moves = |model: &Model| -> Result<BTreeSet<RevisionId>> {
         let mut ids = BTreeSet::new();
-        for id in model.walk() {
+        for id in model.walk_text() {
             let moved = |r: &&Revision| ReviewMark::of(r).moved;
             ids.extend(model.revisions(id)?.iter().filter(moved).map(|r| r.id));
         }

@@ -496,6 +496,9 @@ fn the_code_page_of_the_host_decides_codes_and_double_width_letters() {
             if page.is_some_and(|page| page != before) {
                 assert_eq!(report.expanded[&Expansion::CalculationSettings], 9);
             }
+            // The setting stays, so nothing is built again.
+            assert_eq!(calc.code_page_override, page);
+            assert!(!run(&mut calc, &doc, Command::Edit, CLOCK).rebuilt);
         }
     }
 }

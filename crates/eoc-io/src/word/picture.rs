@@ -15,11 +15,11 @@ pub(super) use write::{Layout, Writer};
 
 // ISO/IEC 29500-1 §§20.2 and 20.4. Inline coordinates are relative to the text insertion point.
 #[derive(Clone, Copy)]
-struct Placement {
-    x: i64,
-    y: i64,
-    width: u64,
-    height: u64,
+pub(super) struct Placement {
+    pub(super) x: i64,
+    pub(super) y: i64,
+    pub(super) width: u64,
+    pub(super) height: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -37,7 +37,7 @@ pub(super) struct Frame<'a, 'i> {
     link: &'a str,
 }
 
-fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Option<Node<'a, 'i>>> {
+pub(super) fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Option<Node<'a, 'i>>> {
     let mut found = xml::children(node).filter(|n| n.has_tag_name((ns, tag)));
     let first = found.next();
     if found.next().is_some() {
@@ -46,29 +46,48 @@ fn one<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Option<Node<'a
     Ok(first)
 }
 
-fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
+pub(super) fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, tag: &str) -> Result<Node<'a, 'i>> {
     one(node, ns, tag)?.ok_or(Error::Unsupported)
 }
 
-fn number<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Result<T> {
+pub(super) fn number<T: std::str::FromStr>(node: Node<'_, '_>, name: &str) -> Result<T> {
     node.attribute(name)
         .and_then(|s| s.trim().parse().ok())
         .ok_or(Error::Unsupported)
 }
 
 fn placement(container: Node<'_, '_>, extent: Node<'_, '_>, wp: &str) -> Result<Placement> {
-    let (_, (x, y)) = placement::read(container, wp)?;
+    place(container, extent, wp).map(|(_, placement)| placement)
+}
+
+/// How a shape is turned in its own properties.
+pub(super) fn turned(
+    shape: Node<'_, '_>,
+    ns: &str,
+    class: Conformance,
+) -> Result<Option<eoc_model::DrawingStyle>> {
+    Ok(transform::read(shape, ns, class)?.style())
+}
+
+/// The place and the wrapping of a drawing.
+pub(super) fn place(
+    container: Node<'_, '_>,
+    extent: Node<'_, '_>,
+    wp: &str,
+) -> Result<(PictureLayout, Placement)> {
+    let (layout, (x, y)) = placement::read(container, wp)?;
     let width = number(extent, "cx")?;
     let height = number(extent, "cy")?;
     if !(1..=placement::MAX_EMU).contains(&width) || !(1..=placement::MAX_EMU).contains(&height) {
         return Err(Error::Unsupported);
     }
-    Ok(Placement {
+    let placement = Placement {
         x,
         y,
         width,
         height,
-    })
+    };
+    Ok((layout, placement))
 }
 
 impl<'a, 'i> Frame<'a, 'i> {
@@ -127,7 +146,7 @@ impl<'a, 'i> Frame<'a, 'i> {
             extent,
             blip,
             rect,
-            transform: transform::read(picture, class)?,
+            transform: transform::read(picture, class.picture(), class)?,
             placement: placement(container, extent, wp)?,
             crop: media::crop(rect)?,
             alt,
@@ -213,7 +232,9 @@ pub(super) fn frames<'a, 'i>(
             || !node
                 .parent_element()
                 .is_some_and(|r| r.has_tag_name((w, "r")))
-            || node.ancestors().any(super::wrapper)
+            || (node.ancestors())
+                .take_while(|n| !super::boxes::content(*n, w))
+                .any(super::wrapper)
             || node.ancestors().skip(2).take_while(|n| *n != p).any(|n| {
                 n.tag_name().namespace() != Some(w)
                     || !matches!(

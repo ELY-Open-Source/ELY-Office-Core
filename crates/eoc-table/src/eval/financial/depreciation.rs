@@ -89,24 +89,6 @@ fn written(
     total
 }
 
-/// The value of the asset at a time. After the first period a part of one is limited as a whole.
-fn book(cost: f64, salvage: f64, life: f64, until: f64, rate: f64) -> f64 {
-    let whole = until.floor();
-    let left = cost - written(cost, salvage, life, whole, rate, false);
-    if until == whole {
-        return left;
-    }
-    let rest = left - salvage;
-    let mut amount = left * rate.min(1.0);
-    if whole == 0.0 {
-        amount = amount.min(rest);
-    }
-    if amount < rest {
-        amount = amount.max(rest / (life - whole));
-    }
-    left - (amount * (until - whole)).min(rest)
-}
-
 /// The steps that one call of VDB takes.
 pub(super) fn span(end: f64) -> usize {
     end.clamp(0.0, 1e12) as usize
@@ -132,12 +114,16 @@ pub(super) fn variable(args: [f64; 6], keep: bool) -> Scalar<f64> {
         let until = |time: f64| written(cost, salvage, life, time, rate, true);
         return Ok(until(end) - until(start));
     }
-    let left = book(cost, salvage, life, start, rate);
+    // A part of a period before the start goes first, and whole periods follow in the life that is left.
+    let part = start.fract();
+    let amount = declining(cost, salvage, rate).max((cost - salvage) / life);
+    let (cost, life, start) = (cost - part * amount, life - part, start - part);
+    let left = cost - written(cost, salvage, life, start, rate, false);
     Ok(written(
         left,
         salvage,
         life - start,
-        end - start,
+        end - part - start,
         rate,
         false,
     ))
@@ -199,7 +185,7 @@ pub(super) fn french_declining(asset: &Asset, period: f64) -> f64 {
     if period >= count {
         return 0.0;
     }
-    let mut amount = (cost * rate * raise * share).min(cost - salvage);
+    let mut amount = (cost * (rate * raise * share)).min(cost - salvage);
     let mut left = cost - round(amount);
     for index in 1..=period as u64 {
         if left < salvage {
@@ -207,7 +193,7 @@ pub(super) fn french_declining(asset: &Asset, period: f64) -> f64 {
         }
         let index = index as f64;
         if steady || index < count - 2.0 {
-            amount = left * rate * raise;
+            amount = left * raise * rate;
         } else if index == count - 2.0 {
             amount = left / 2.0;
         }

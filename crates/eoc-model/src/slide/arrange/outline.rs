@@ -217,7 +217,7 @@ impl Model {
         let shape = &self.slide_drawing(id)?.shape;
         let (frame, ..) = self.placed(id)?;
         let sites: &[Point] = match shape {
-            Shape::Rectangle | Shape::TextBox(_) | Shape::Picture(_) => {
+            Shape::Rectangle | Shape::TextBox(_) | Shape::Picture(_) | Shape::StoryBox(_) => {
                 &[[0., -0.5], [-0.5, 0.], [0., 0.5], [0.5, 0.]]
             }
             Shape::Ellipse => {

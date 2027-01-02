@@ -15,7 +15,10 @@ mod equation;
 pub mod format;
 mod formatting;
 mod graphic;
+mod guard;
 pub mod halves;
+mod key;
+mod limits;
 pub mod memory;
 mod new_paragraph;
 mod notes;
@@ -60,7 +63,8 @@ pub use comments::{
     Comment, CommentId, CommentReply, CommentSpot, CommentTarget, CommentThread, NoteBox,
 };
 pub use diagnostics::{
-    Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
+    ComplexLook, ComplexValues, Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location,
+    WordFonts, text_change,
 };
 pub use divided::Division;
 pub use document::{
@@ -68,18 +72,21 @@ pub use document::{
     Document, DocumentId, EditTarget, LastResult, LinkedSheet, Loader, SaveState, SettledTable,
     Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version, clusters,
 };
-pub use equation::{Equation, EquationSizes, MathOperator, MathStyle};
+pub use equation::{Equation, EquationAlignment, EquationSizes, MathOperator, MathStyle};
 pub use format::DateSystem;
 pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
 pub use graphic::{
-    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, Reflection, Segment,
-    Shadow, Stroke, VectorPath,
+    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, LineJoin, PictureCover,
+    PictureFill, PictureTiles, Reflection, Segment, Shadow, Stroke, VectorPath,
 };
+pub use guard::{GuardKind, GuardedPart};
+pub use key::{KeyMethod, StoredKey};
+pub use limits::{FormatLoss, FormatRule, LossPlace, NewContent};
 pub use new_paragraph::ParagraphPlace;
 pub use notes::*;
 pub use numbers::{NumberFormat, format_number};
-pub use object::{CellRange, Drawing, Object, Relation, Shape};
+pub use object::{CellRange, Drawing, Object, Relation, Shape, StoryBox};
 pub use paragraph::*;
 pub use picture::{Crop, Picture, PictureData};
 pub use placement::*;
@@ -89,7 +96,8 @@ pub use settings::*;
 pub use slide::*;
 pub use story::{Place, StoryId, Walk};
 pub use style::{
-    Format, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor, ThemeFont, Underline,
+    Emphasis, Format, Ligatures, NamedStyle, Script, Strike, Style, StyleKind, Theme, ThemeColor,
+    ThemeFont, Underline,
 };
 pub use table::*;
 pub use unread::*;
@@ -153,6 +161,11 @@ pub enum ModelError {
     PrecisionConfirmationRequired,
     InvalidEquation,
     InvalidChart,
+    /// The file format of this document cannot hold what the change states.
+    FormatLoss {
+        loss: FormatLoss,
+        place: LossPlace,
+    },
     InvalidComment,
     MissingComment(CommentId),
     CommentInUse(CommentId),
@@ -193,9 +206,13 @@ pub enum ModelError {
     NameConflict,
     LastSheet,
     InvalidFormula,
-    /// A filter compares with a text over 255 characters, and Excel would not open the file.
-    LongFilterText,
     SheetInUse(ObjectId),
+    /// The edit takes the last cells that a chart above this worksheet needs. Excel would empty it. The
+    /// number is its place among the drawings.
+    ChartInUse {
+        sheet: ObjectId,
+        drawing: usize,
+    },
     DuplicateTimer(u64),
     InvalidTimer,
     InvalidTransition,
@@ -262,6 +279,7 @@ struct Entry {
     picture_anchor: Option<(ObjectId, usize)>,
     picture_layer: Option<u32>,
     equation_sizes: Option<Arc<EquationSizes>>,
+    equation_alignment: Option<EquationAlignment>,
 }
 
 #[derive(Default)]
@@ -281,6 +299,8 @@ pub struct Model {
     running: OrdMap<(ObjectId, bool, RunningPages), Vec<ObjectId>>,
     /// The data table of each chart that owns one, to find it from the chart.
     chart_tables: OrdMap<ObjectId, ObjectId>,
+    /// None where the file holds every setting of a chart.
+    chart_rules: Option<ChartRules>,
     styles: OrdMap<StyleId, Style>,
     names: OrdMap<StyleId, Arc<NamedStyle>>,
     style_keys: OrdMap<String, StyleId>,
@@ -293,13 +313,17 @@ pub struct Model {
     plain_bold: bool,
     plain_of_office: bool,
     sheet_palette: Option<Arc<SheetPalette>>,
+    /// What the file format refuses of new content.
+    format_rule: Option<FormatRule>,
     slicer_gaps: OrdMap<String, Arc<[PivotItem]>>,
     slicer_looks: Option<Arc<std::collections::BTreeMap<String, SlicerLook>>>,
+    timeline_looks: Option<Arc<std::collections::BTreeMap<String, TimelineLook>>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
     calculation_chain: Option<Arc<[CellAddress]>>,
     issues: OrdMap<Option<ObjectId>, Vector<Diagnostic>>,
+    guards: OrdMap<u32, Arc<GuardedPart>>,
     fonts: OrdMap<diagnostics::FontKey, diagnostics::FontRuns>,
     unread: Option<Arc<Vec<UnreadContent>>>,
     /// Cells whose whole text has one family. The others are in `fonts`.
@@ -325,8 +349,10 @@ impl Model {
             && self.sheet_palette == other.sheet_palette
             && self.slicer_gaps == other.slicer_gaps
             && self.slicer_looks == other.slicer_looks
+            && self.timeline_looks == other.timeline_looks
             && self.external == other.external
             && self.running == other.running
+            && self.guards == other.guards
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
     }
 
@@ -347,7 +373,9 @@ impl Model {
             incoming: self.incoming.clone(),
             owners: self.owners.clone(),
             running: self.running.clone(),
+            guards: self.guards.clone(),
             chart_tables: self.chart_tables.clone(),
+            chart_rules: self.chart_rules,
             styles: self.styles.clone(),
             names: self.names.clone(),
             style_keys: self.style_keys.clone(),
@@ -359,9 +387,11 @@ impl Model {
             character_widths: self.character_widths,
             plain_bold: self.plain_bold,
             plain_of_office: self.plain_of_office,
+            format_rule: self.format_rule,
             sheet_palette: self.sheet_palette.clone(),
             slicer_gaps: self.slicer_gaps.clone(),
             slicer_looks: self.slicer_looks.clone(),
+            timeline_looks: self.timeline_looks.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -638,6 +668,7 @@ impl Model {
                 picture_anchor: None,
                 picture_layer: None,
                 equation_sizes: None,
+                equation_alignment: None,
                 fitted: None,
             },
         );
@@ -648,7 +679,7 @@ impl Model {
     }
 
     pub fn duplicate(&mut self, id: ObjectId) -> Result<ObjectId, ModelError> {
-        if matches!(self.object(id)?, Object::Table(table) if table.has_stories()) {
+        if self.object(id)?.has_blocks() {
             return self.duplicate_tree(id);
         }
         if self.chart_data_table(id).is_some() {
@@ -657,7 +688,7 @@ impl Model {
         self.duplicate_entry(id, true)
     }
 
-    /// Copies one object without the blocks in its cells. Only a listed copy enters the body.
+    /// Copies one object without the blocks in it. Only a listed copy enters the body.
     fn duplicate_entry(&mut self, id: ObjectId, listed: bool) -> Result<ObjectId, ModelError> {
         let mut entry = self.entry(id)?.clone();
         self.check_copy(id)?;
@@ -689,6 +720,17 @@ impl Model {
             let mut next = table.clone();
             next.clear_stories();
             entry.object = Arc::new(Object::Table(next));
+        }
+        if let Object::Drawing(Drawing {
+            shape: Shape::StoryBox(_),
+            ..
+        }) = entry.object.as_ref()
+            && let Object::Drawing(Drawing {
+                shape: Shape::StoryBox(frame),
+                ..
+            }) = Arc::make_mut(&mut entry.object)
+        {
+            frame.blocks.clear();
         }
         if let Object::Table(table) = entry.object.as_ref()
             && !(table.annotations().is_empty()
@@ -761,7 +803,7 @@ impl Model {
         self.check_slide_replacement(id, &object)?;
         self.validate(Some(id), &object, previous.slide)?;
         let picture_wrap = if let Object::Drawing(drawing) = &object
-            && matches!(drawing.shape, Shape::Picture(_))
+            && matches!(drawing.shape, Shape::Picture(_) | Shape::StoryBox(_))
         {
             Some(if let Some(layout) = &previous.picture_layout {
                 layout.validate(drawing)?;
@@ -938,6 +980,9 @@ impl Model {
         if !matches!(object, Object::Chart(_) | Object::Table(_)) {
             entry.slide_frame = None;
         }
+        if !matches!(object, Object::Equation(_)) {
+            entry.equation_alignment = None;
+        }
         entry.equation_sizes =
             equation::kept_sizes(entry.equation_sizes.as_ref(), &entry.object, &object);
         entry.properties = properties;
@@ -954,9 +999,12 @@ impl Model {
     }
 
     pub fn remove(&mut self, id: ObjectId) -> Result<Object, ModelError> {
+        if let Some(object) = self.remove_reviewed(id)? {
+            return Ok(object);
+        }
         if self.owners.contains_key(&id)
             || self.chart_data_table(id).is_some()
-            || matches!(self.object(id)?, Object::Table(table) if table.has_stories())
+            || self.object(id)?.has_blocks()
         {
             return self.remove_tree(id);
         }

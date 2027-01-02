@@ -1,6 +1,6 @@
 use super::*;
 use crate::{FileFormat, Package};
-use eoc_model::{Drawing, Shape};
+use eoc_model::{Drawing, FormatLoss, Shape};
 
 const VERSIONS: [OdfVersion; 4] = [
     OdfVersion::V1_2,
@@ -259,14 +259,14 @@ fn page_annotations_use_the_supported_profile_and_reply_names_are_rebound_on_cop
             tx.set_slide_notes(page, "EOC".into())?;
             tx.insert_comment(root(page))?;
             Ok(())
-        })?;
+        });
         if matches!(version, OdfVersion::V1_2 | OdfVersion::V1_3) {
-            assert!(matches!(pkg.encode(&recorded), Err(Error::Unrepresentable)));
-            let old = doc.undo(recorded.version())?;
-            let (_, unchanged) = Package::open(&pkg.encode(&old)?)?;
+            assert_eq!(recorded.err(), Some(FormatLoss::Comment.into()));
+            let (_, unchanged) = Package::open(&pkg.encode(&doc.snapshot()?)?)?;
             assert_eq!(unchanged.snapshot()?.model().comments().count(), 0);
             continue;
         }
+        let recorded = recorded?;
         let bytes = pkg.encode(&recorded)?;
         let parts = Parts::read(&bytes)?;
         let content = parts.text(CONTENT)?;
@@ -290,12 +290,12 @@ fn page_annotations_use_the_supported_profile_and_reply_names_are_rebound_on_cop
             let parent = tx.reply_to_comment(key, reply(None))?;
             tx.reply_to_comment(key, reply(Some(parent)))?;
             tx.set_comment_resolved(key, true)
-        })?;
+        });
         let bytes = if version == OdfVersion::V1_4Extended {
-            pkg.encode(&threaded)?
+            pkg.encode(&threaded?)?
         } else {
-            assert!(matches!(pkg.encode(&threaded), Err(Error::Unrepresentable)));
-            pkg.encode(&doc.undo(threaded.version())?)?
+            assert_eq!(threaded.err(), Some(FormatLoss::Reply.into()));
+            pkg.encode(&doc.snapshot()?)?
         };
         let (pkg, doc) = Package::open(&bytes)?;
         let first = doc.snapshot()?;

@@ -1,10 +1,10 @@
-use eoc_model::{MorphMode, SlideTransition, TransitionEffect, TransitionSpeed};
+use eoc_model::{FormatLoss, MorphMode, SlideTransition, TransitionEffect, TransitionSpeed};
 
 use super::super::tests::{CLASSES, sample, values};
 use super::{MC, P14, P159};
 use crate::{
     ConversionDifference, ConversionEffect, ConversionSubject, Error, FileFormat, Input,
-    OdfVersion, Package, Parts, Result, ShowConflictKind, SlideDependency, SlideDependencyKind,
+    OdfVersion, Package, Parts, Result, SlideDependency, SlideDependencyKind,
 };
 
 const PATH: &str = "ppt/slides/slide1.xml";
@@ -264,23 +264,22 @@ fn odp_output_names_the_slide_whose_morph_it_refuses() -> Result<()> {
         assert_eq!(doc.snapshot()?.version(), edited.version());
         assert_eq!(edited.model().slide_transition(pages[3])?, &timed);
     }
+    // In a presentation of OpenDocument the edit itself is refused, by name.
     let (package, doc) = Package::create(odp)?;
     let start = doc.snapshot()?;
     let page = start.model().slides()[0];
-    let edited = doc.edit(start.version(), |tx| {
+    let morphed = |tx: &mut eoc_model::Transaction<'_>| {
         tx.set_slide_transition(page, morph(MorphMode::Word, None))
-    })?;
+    };
+    let refused = doc.edit(start.version(), morphed);
+    assert_eq!(refused.err(), Some(FormatLoss::Transition.into()));
+    assert_eq!(doc.snapshot()?.version(), start.version());
+    // The writer names the slide as well, should a document get that far.
+    let pictured = start.project(morphed)?;
     assert_eq!(
-        package.encode(&edited).err(),
+        crate::odf::slides::transition::check(pictured.model()).err(),
         Some(Error::UnsupportedTransition(page))
     );
-    let found = package.show_conflicts(&edited, odp)?;
-    assert_eq!(found.len(), 1);
-    assert_eq!(
-        (found[0].slide, found[0].kind),
-        (Some(page), ShowConflictKind::Morph)
-    );
-    let restored = doc.undo(edited.version())?;
-    package.encode(&restored)?;
+    package.encode(&start)?;
     Ok(())
 }

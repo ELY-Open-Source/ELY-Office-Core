@@ -349,7 +349,8 @@ fn bound(drawing: &SheetDrawing, tables: &BTreeMap<ObjectId, ObjectId>) -> Resul
         }
         SheetGraphic::Shapes { .. } | SheetGraphic::Unsupported => {}
     }
-    places.extend(drawing.references.iter_mut().map(|range| &mut range.table));
+    let named = drawing.references.iter_mut().flatten();
+    places.extend(named.map(|range| &mut range.table));
     for place in places {
         *place = *tables.get(place).ok_or(Error::Unrepresentable)?;
     }

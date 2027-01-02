@@ -87,9 +87,10 @@ pub(super) fn periods(args: [f64; 5]) -> Scalar<f64> {
 
 // A secant search. Its first step goes down when the balance at the guess is positive.
 const RATE_STEP: f64 = 1e-3;
-const RATE_STEPS: usize = 100;
+const RATE_STEPS: usize = 200;
 const RATE_TOLERANCE: f64 = 1e-7;
-const RATE_ZERO: f64 = 1e-6;
+// After the last step Excel is content with less.
+const RATE_LAST: f64 = 1e-4;
 
 pub(super) fn rate(args: [f64; 6]) -> Scalar<f64> {
     let [periods, payment, present, future, kind, guess] = args;
@@ -110,26 +111,30 @@ pub(super) fn rate(args: [f64; 6]) -> Scalar<f64> {
         guess + RATE_STEP
     };
     let mut new = balance(next);
+    let mut step = next - last;
+    let found = |tolerance: f64, step: f64, balance: f64| {
+        balance == 0.0 || step.abs() < tolerance && balance.abs() < tolerance
+    };
+    let mut tolerance = RATE_LAST;
     for _ in 0..RATE_STEPS {
-        let step = new * (next - last) / (new - old);
+        step = new * (next - last) / (new - old);
         if !step.is_finite() {
-            break;
+            return Err(invalid());
         }
         (last, old) = (next, new);
         next -= step;
         new = balance(next);
-        if new == 0.0 || step.abs() < RATE_TOLERANCE && new.abs() < RATE_TOLERANCE {
-            if next <= RATE_TOLERANCE - 1.0 {
-                break;
-            }
-            return Ok(next);
+        if found(RATE_TOLERANCE, step, new) {
+            tolerance = RATE_TOLERANCE;
+            break;
         }
     }
-    // Next to a rate of zero, rounding keeps the balance above the limit.
-    if next.abs() < RATE_ZERO && balance(0.0).abs() < RATE_TOLERANCE {
-        return Ok(0.0);
+    // A rate next to -100 % is none.
+    if found(tolerance, step, new) && next > tolerance - 1.0 {
+        Ok(next)
+    } else {
+        Err(invalid())
     }
-    Err(invalid())
 }
 
 /// IPMT and PPMT.

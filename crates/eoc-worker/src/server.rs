@@ -442,6 +442,10 @@ pub fn run() -> ExitCode {
     ExitCode::from(status as u8)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/common/memory.rs"]
+mod memory;
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -457,6 +461,8 @@ mod tests {
     use eoc::model::memory::Category;
     use eoc::render::Viewport;
     use eoc::{Conformance, FileFormat, Layout};
+    #[cfg(target_os = "linux")]
+    use zeroize::Zeroizing;
 
     #[test]
     fn handshake_requires_the_bootstrap_key_and_clean_initial_state() {
@@ -563,7 +569,7 @@ mod tests {
     fn message(op: Op, lane: (u128, u64), request: u64, data: &[u8]) -> Frame {
         let mut frame = Frame::new(op, request, 9);
         (frame.session, frame.document) = lane;
-        frame.payload = Body::default().u64(0).bytes(data).finish();
+        frame.payload = Body::cleared().u64(0).bytes(data).finish();
         frame
     }
 
@@ -585,7 +591,7 @@ mod tests {
     }
 
     fn apply(lane: (u128, u64), request: u64, revision: u64, command: Command) -> Frame {
-        let data = typed::encode(&Request {
+        let data = typed::encode_cleared(&Request {
             basis: Basis::revision(revision),
             view: (!matches!(command, Command::Transaction(_))).then_some(5),
             command,
@@ -648,8 +654,8 @@ mod tests {
         let mut bench = Bench::new();
         let session = bench.session(2);
         let document = bench.send(create(session, 1)).document;
-        let untouched = bench.count(session, document, 1, 0).payload;
-        let whole = insert(session, document, 2, 0, "x").payload;
+        let untouched = bench.count(session, document, 1, 0).payload.clone();
+        let whole = insert(session, document, 2, 0, "x").payload.clone();
         let longer = [whole.as_slice(), &[0]].concat();
         let mut number = 1;
         for (op, payload) in [
@@ -699,6 +705,79 @@ mod tests {
         assert_eq!(bench.send(write).status, Status::CommitUnknown);
         let still = bench.count(session, document, 3, 1);
         assert_eq!(still.payload, once.payload);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_leaves_the_memory_of_the_worker_with_its_request() {
+        let mut bench = Bench::new();
+        let session = bench.session(2);
+        for (round, size) in [(0, 1), (1, 100_000)] {
+            let first = round * 3 + 1;
+            let mut blank = create(session, first);
+            blank.payload = typed::encode(&FileFormat::Xlsx(Conformance::Transitional));
+            let document = bench.send(blank).document;
+            let question = Question {
+                basis: Basis::revision(0),
+                query: Query::Objects { first: 0, count: 1 },
+            };
+            let lane = (session, document);
+            let data = typed::encode(&question);
+            let reply = bench.send(message(Op::Ask, lane, round * 2 + 1, &data));
+            let Answer::Objects(objects) = typed::decode(&reply.payload[8..]).unwrap() else {
+                panic!("{reply:?}");
+            };
+            for (step, protect) in [(1, true), (2, false)] {
+                let (key, trace) = memory::key(10 + 2 * round as u8 + u8::from(protect));
+                assert!(trace.found());
+                let sheet = objects[0].id;
+                let lock = Operation::ProtectSheet {
+                    sheet,
+                    protect,
+                    key: Some(key),
+                };
+                let command = Command::Transaction(if protect {
+                    vec![memory::padding(sheet, size), lock]
+                } else {
+                    vec![lock]
+                });
+                let mut frame = apply(lane, first + step, step - 1, command);
+                if size > CHUNK_BYTES && protect {
+                    // What is too large for a frame comes as an upload.
+                    let data = Zeroizing::new(frame.payload[8..].to_vec());
+                    let (upload, whole) = (round * 2 + 2, data.len() as u64);
+                    let offer = body(Op::Share, (session, 0), upload, &[7, 1, whole]);
+                    bench.hub.accept(offer).unwrap();
+                    for (at, part) in data.chunks(CHUNK_BYTES).enumerate() {
+                        bench.hub.next_output(bench.link).unwrap().unwrap();
+                        let mut chunk = Frame::new(Op::Chunk, upload, 9);
+                        chunk.session = session;
+                        let offset = (at * CHUNK_BYTES) as u64;
+                        chunk.payload = Body::cleared().u64(offset).bytes(part).finish();
+                        bench.hub.accept(chunk).unwrap();
+                    }
+                    let shared = bench.hub.next_output(bench.link).unwrap().unwrap();
+                    assert_eq!((shared.op, shared.status), (Op::Share, Status::Success));
+                    frame = body(Op::Apply, lane, first + step, &[1, 7, 1, 0, whole]);
+                } else if size > CHUNK_BYTES {
+                    continue;
+                }
+                // The second request has the wrong key.
+                let expected = if protect {
+                    Status::Success
+                } else {
+                    Status::InvalidPassword
+                };
+                assert_eq!(bench.send(frame).status, expected);
+                let mut withdraw = body(Op::Withdraw, (session, 0), 0, &[7, 1]);
+                withdraw.document = 0;
+                bench.hub.accept(withdraw).unwrap();
+                let mut confirm = Frame::new(Op::Confirm, first + step, 9);
+                confirm.session = session;
+                bench.hub.accept(confirm).unwrap();
+                assert!(trace.vanishes(), "{round} {protect}");
+            }
+        }
     }
 
     #[test]
@@ -932,13 +1011,20 @@ mod tests {
         let (accepted, refused, late) = thread::scope(|scope| {
             let (hub, link) = (&bench.hub, bench.link);
             let sender = scope.spawn(move || send(hub, worker, link));
-            let mut accepted = 0;
+            let (mut accepted, mut refusals) = (0, 0);
             let refused = loop {
                 let mut frame = Frame::new(Op::Sync, accepted + 1, 9);
                 frame.session = session;
                 if let Err(error) = hub.accept(frame) {
-                    break Some(error);
+                    refusals += 1;
+                    if refusals == 20 {
+                        break Some(error);
+                    }
+                    // The sender may still be filling the pipe, which makes room again.
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
                 }
+                refusals = 0;
                 accepted += 1;
                 while let Some(job) = hub.try_job().unwrap() {
                     step(hub, &mut bench.process, job).unwrap();

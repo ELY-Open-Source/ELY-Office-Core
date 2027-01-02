@@ -86,6 +86,16 @@ pub fn quote_sheet(sheet: &str) -> String {
     }
 }
 
+/// A sheet behind its workbook, as CELL writes it. There, names such as Q1 and TRUE stay without quotes.
+pub(crate) fn placed_sheet(book: &str, sheet: &str) -> String {
+    let whole = format!("[{book}]{sheet}");
+    if sheet.starts_with(first) && book.chars().chain(sheet.chars()).all(inside) {
+        whole
+    } else {
+        quoted_sheet(&whole)
+    }
+}
+
 /// The form that every syntax reads.
 pub fn quoted_sheet(sheet: &str) -> String {
     format!("'{}'", sheet.replace('\'', "''"))

@@ -357,7 +357,7 @@ impl<'a> Round<'a> {
                     provisional.is_empty().then_some(&mut *scans),
                     Some(self.cancel),
                 ),
-                (self.context, engine.region),
+                (self.context, &engine.region),
                 |cell| self.read(engine, cell, provisional),
                 |cell| engine.spills.get(&cell).copied(),
                 |area| self.occupied(engine, area, provisional),

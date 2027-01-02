@@ -228,7 +228,11 @@ impl Pager<'_> {
         self.region.used = self.region.used.max(self.y);
         self.region.spaced = self.region.spaced.max(used);
         if self.section.separator {
-            self.region.separated_to = self.region.used;
+            self.region.separated_to = if self.model.has_word_settings() {
+                self.region.spaced
+            } else {
+                self.region.used
+            };
         }
         self.region.start = Cursor::at(self.page());
         Ok(())
@@ -248,19 +252,38 @@ impl Pager<'_> {
         }
         self.close_column()?;
         self.region.active = false;
-        let bottom = if end_of_page && self.section.separator {
+        let word = self.model.has_word_settings();
+        let bottom = if word {
+            // Word 16.0.20625: as far as the longest column with the spacing after its last paragraph.
+            self.region.separated_to
+        } else if end_of_page && self.section.separator {
             emu(self.layout.body_y.end)
         } else {
             self.region.separated_to.min(emu(self.layout.body_y.end))
         };
+        // Word draws them between the columns that hold something.
+        let count = if word {
+            self.column.min(self.layout.separators.len())
+        } else {
+            self.layout.separators.len()
+        };
         if bottom > self.region.top && !self.page().parity_blank {
-            for i in 0..self.layout.separators.len() {
+            for i in 0..count {
+                let middle = emu(self.layout.separators[i]);
+                let [left, right] = if word {
+                    // 0.75 points wide, each edge on a dot of 1/600 inch.
+                    const DOT: i64 = 1_524;
+                    [-9_525, 9_525]
+                        .map(|width| (2 * middle + width + DOT).div_euclid(2 * DOT) * DOT)
+                } else {
+                    [middle, middle + emu(1)]
+                };
                 self.rect(
                     self.pages.len() - 1,
                     PrintedRect {
-                        x: emu(self.layout.separators[i]),
+                        x: left,
                         y: self.region.top,
-                        width: emu(1),
+                        width: right - left,
                         height: bottom - self.region.top,
                         color: [0; 3],
                     },

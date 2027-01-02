@@ -5,7 +5,7 @@ use roxmltree::Node;
 
 use super::super::references::{encoding_for_version, read_number};
 use super::child;
-use crate::odf::{STYLE, STYLES, TEXT, text};
+use crate::odf::{DRAW, STYLE, STYLES, TEXT, text};
 use crate::word::RunningText;
 use crate::xml::{self, Edits};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
@@ -172,7 +172,43 @@ fn content(holder: Node<'_, '_>, runs: &mut Vec<HeaderRun>, remaining: &mut usiz
     flush(runs, &mut buffer, remaining)
 }
 
-fn slot(master: Node<'_, '_>, tag: &str, remaining: &mut usize) -> Result<Option<Vec<HeaderRun>>> {
+/// Whether this paragraph holds a frame with text and nothing else, as Word writes a page number.
+fn only_holds(p: Node<'_, '_>) -> bool {
+    let blank = |n: &Node<'_, '_>| n.is_text() && n.text().unwrap_or_default().trim().is_empty();
+    let mut all = p.children().filter(|n| !n.is_comment() && !blank(n));
+    let (Some(frame), None) = (all.next(), all.next()) else {
+        return false;
+    };
+    let mut inside = frame.children().filter(Node::is_element);
+    frame.has_tag_name((DRAW, "frame"))
+        && inside.next().is_some_and(|n| {
+            n.has_tag_name((DRAW, "text-box"))
+                && n.descendants().any(|n| n.has_tag_name((TEXT, "p")))
+        })
+}
+
+/// The paragraphs of a header or footer that show text or keep a line free.
+pub(super) fn paragraphs<'a, 'i>(holder: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+    holder
+        .descendants()
+        .filter(|n| n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h")))
+        .filter(|p| !only_holds(*p))
+}
+
+pub(super) const TAGS: [&str; 6] = [
+    "header",
+    "header-left",
+    "header-first",
+    "footer",
+    "footer-left",
+    "footer-first",
+];
+
+pub(super) fn slot(
+    master: Node<'_, '_>,
+    tag: &str,
+    remaining: &mut usize,
+) -> Result<Option<Vec<HeaderRun>>> {
     let Some(item) = child(master, STYLE, tag)? else {
         return Ok(None);
     };
@@ -182,11 +218,7 @@ fn slot(master: Node<'_, '_>, tag: &str, remaining: &mut usize) -> Result<Option
         _ => return Err(Error::InvalidPackage),
     }
     let mut runs = Vec::new();
-    for (i, p) in item
-        .descendants()
-        .filter(|n| n.has_tag_name((TEXT, "p")) || n.has_tag_name((TEXT, "h")))
-        .enumerate()
-    {
+    for (i, p) in paragraphs(item).enumerate() {
         if i != 0 {
             charge(remaining, 1 + size_of::<HeaderRun>())?;
             runs.push(HeaderRun::Text("\n".into()));
@@ -316,14 +348,7 @@ pub(crate) fn write_styles(parts: &mut Parts, texts: &[RunningText]) -> Result<(
         .descendants()
         .filter(|n| n.has_tag_name((STYLE, "master-page")))
     {
-        for tag in [
-            "header",
-            "header-left",
-            "header-first",
-            "footer",
-            "footer-left",
-            "footer-first",
-        ] {
+        for tag in TAGS {
             let Some(runs) = slot(master, tag, &mut remaining)? else {
                 continue;
             };
@@ -336,8 +361,8 @@ pub(crate) fn write_styles(parts: &mut Parts, texts: &[RunningText]) -> Result<(
             };
             let holder = child(master, STYLE, tag)?.ok_or(Error::InvalidPackage)?;
             let paragraphs = holder.children().filter(|n| n.has_tag_name((TEXT, "p")));
-            for (p, style) in paragraphs.zip(&text.styles) {
-                let style = style.as_deref().filter(|name| known.contains(name));
+            for (p, line) in paragraphs.zip(&text.lines) {
+                let style = line.style.as_deref().filter(|name| known.contains(name));
                 let change = [("style-name", style)];
                 super::super::properties::attributes(p, TEXT, "text", &change, &mut edits)?;
             }

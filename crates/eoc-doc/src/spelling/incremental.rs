@@ -132,7 +132,7 @@ impl SpellingCache {
         let mut issues = Vec::new();
         let mut missing = BTreeSet::new();
         let mut rechecked = Vec::new();
-        for id in model.walk() {
+        for id in model.walk_text() {
             tasks::checkpoint()?;
             let Object::Paragraph(text) = model.object(id)? else {
                 continue;

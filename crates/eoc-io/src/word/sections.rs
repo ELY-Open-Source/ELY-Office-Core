@@ -12,7 +12,9 @@ use self::settings::Flags;
 use crate::opc::Opc;
 use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
 
-pub(crate) use headers::{RunningText, texts as running_texts};
+pub(crate) use headers::{
+    RunningLine, RunningText, texts as running_texts, write_lines as write_running_lines,
+};
 pub(super) use notes::footnote_columns;
 pub(super) use page::measure;
 pub(super) use settings::{read_settings, source as settings_source};

@@ -26,14 +26,20 @@ impl Model {
     /// Style and properties of a paragraph, as they belong to its mark. The text keeps its own.
     fn take_mark(&mut self, from: ObjectId, to: ObjectId) -> Result<(), ModelError> {
         let source = self.paragraph_properties(from)?;
-        let (flow, mark) = (source.flow.clone(), source.mark.clone());
+        let (flow, mut mark) = (source.flow.clone(), source.mark.clone());
+        let (mut style, mut format) = (self.object_style(from)?, self.paragraph_format(from)?);
+        if matches!(self.object(to)?, Object::Paragraph(text) if text.is_empty()) {
+            self.fit_blank(&mut style, &mut format, &mut mark)?;
+        } else if self.admits(crate::NewContent::Mark(&mark)).is_err() {
+            mark = crate::Format::default();
+        }
         let properties = ParagraphProperties {
             flow,
             mark,
             ..self.paragraph_properties(to)?.clone()
         };
-        self.set_paragraph_format(to, self.paragraph_format(from)?)?;
-        self.set_style(to, self.object_style(from)?)?;
+        self.set_paragraph_format(to, format)?;
+        self.set_style(to, style)?;
         self.set_paragraph_properties(to, properties)
     }
 
@@ -111,6 +117,18 @@ impl Model {
         let model = story.iter().rev().copied().find(text);
         let mut next = self.fork();
         next.edit_table(cell.table, |table| table.split(cell.row, cell.column))?;
+        if self.admits(crate::NewContent::CellWidth).is_err() {
+            // The columns state the widths already. A wish of each cell is a matter of Word.
+            next.edit_table(cell.table, |table| {
+                let Some(mut layout) = table.document_layout().cloned() else {
+                    return Ok(());
+                };
+                for cell in layout.cells.values_mut() {
+                    cell.preferred_width = None;
+                }
+                table.set_document_layout(layout)
+            })?;
+        }
         let parts = next.parts(cell, rows, columns)?;
         for &part in &parts[1..] {
             if let Some(model) = model {

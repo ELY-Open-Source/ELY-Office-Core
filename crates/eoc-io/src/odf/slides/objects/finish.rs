@@ -1,6 +1,6 @@
 use super::*;
 use crate::Parts;
-use crate::odf::{STYLES, body, pages::Names, verify};
+use crate::odf::{STYLES, TEXT, body, pages::Names, verify};
 use crate::xml::parse;
 use eoc_model::SlideId;
 
@@ -58,8 +58,20 @@ fn bind(
         + frame.document().input_text()[range]
             .find([' ', '\t', '\r', '\n', '/', '>'])
             .ok_or(Error::InvalidXml)?;
-    edits.replace(at..at, format!(r#" xml:id="{id}""#));
+    edits.replace(at..at, ids(frame, &id));
     Ok(id)
+}
+
+/// The name of an object or paragraph. PowerPoint finds it only by the older attribute.
+pub(in crate::odf::slides) fn ids(node: Node<'_, '_>, name: &str) -> String {
+    let source = &node.document().input_text()[node.range()];
+    let older = matches!(node.tag_name().namespace(), Some(DRAW | TEXT));
+    match source[1..].split_once(':').filter(|_| older) {
+        Some((prefix, _)) if prefix.chars().all(char::is_alphanumeric) => {
+            format!(r#" xml:id="{name}" {prefix}:id="{name}""#)
+        }
+        _ => format!(r#" xml:id="{name}""#),
+    }
 }
 
 fn connect(

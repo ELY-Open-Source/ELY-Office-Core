@@ -208,8 +208,17 @@ fn repeated_glyphs_with_distinct_advances_keep_two_codes_for_one_unicode_value()
     assert_eq!(origins.len(), 2);
     let second = &page.lines[0].line.clusters[1];
     assert!((second.start as f64 / PT as f64 - widths[0] * 0.012).abs() < 1e-5);
-    let exact = [12 * PT, 12 * PT + second.start];
-    let starts = places::starts(page.width, exact.into_iter().map(|x| (x, "A", (), false)));
+    let letters = page.lines[0].line.clusters.iter().map(|letter| {
+        let drawn = letter.glyphs.iter().map(|glyph| glyph.x_advance).sum();
+        let place = [
+            12 * PT + letter.start,
+            letter.advance,
+            letter.x_size_emu,
+            drawn,
+        ];
+        (place, "A", (), false)
+    });
+    let starts = places::starts(page.width, letters);
     for (origin, start) in origins.into_iter().zip(starts) {
         assert!((origin - start as f64 / PT as f64).abs() < 1e-6);
     }
@@ -433,7 +442,9 @@ fn pictures_are_cropped_before_embedding_with_alpha_and_correct_stacking_order()
     page.images[0].x = -10 * PT;
     let clipped = encode(&snapshot, &fonts, &[&page], &mut || false).unwrap();
     assert_eq!(occurrences(&clipped, b"/Width 1 /Height 1"), 2);
-    assert_eq!(occurrences(&clipped, b"stream\n\x00\x00\x00\nendstream"), 1);
+    // The clear sample is one black bit, and its mask one byte.
+    assert_eq!(occurrences(&clipped, b"/BitsPerComponent 1 "), 1);
+    assert_eq!(occurrences(&clipped, b"stream\n\x00\nendstream"), 2);
 }
 
 #[test]

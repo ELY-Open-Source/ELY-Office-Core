@@ -1,8 +1,11 @@
 //! Resolved fills and borders of the shown cells. The grid and the printed page both use this.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use eoc_model::{BorderLine, CellBorders, CellFill, Table, TableLooks, WorksheetGrid};
+use eoc_model::{
+    BorderLine, CellBorders, CellFill, RuleBorders, RuleFill, RuleLine, Table, TableLooks,
+    WorksheetGrid,
+};
 use eoc_render::{CellArea, CellLine, CellScene, LineRun, MergeIndex, Rect, RenderError};
 
 use crate::grid::{Axis, CheckBoxes};
@@ -77,8 +80,10 @@ impl Tracks<'_> {
 /// What conditional formats and sparklines add to one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellOverlay {
-    /// Covers the cell's own fill.
-    pub fill: Option<[u8; 3]>,
+    /// Goes over the cell's own fill.
+    pub fill: Option<RuleFill<[u8; 3]>>,
+    /// The lines of conditional formats go before all others.
+    pub borders: RuleBorders<[u8; 3]>,
     pub mark: CellMark,
     /// Type size of the cell in EMU, which icons follow.
     pub size: i64,
@@ -89,6 +94,8 @@ struct Lines<'a> {
     grid: &'a WorksheetGrid,
     tables: &'a TableLooks<'a>,
     merges: &'a MergeIndex,
+    /// By the first cell of a merge.
+    ruled: BTreeMap<(u32, u32), RuleBorders<[u8; 3]>>,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +137,16 @@ impl Lines<'_> {
         }
     }
 
+    fn ruled(&self, at: (u32, u32), side: Side) -> RuleLine<[u8; 3]> {
+        let borders = self.ruled.get(&self.merges.anchor(at.0, at.1))?;
+        match side {
+            Side::Left => borders.left,
+            Side::Top => borders.top,
+            Side::Right => borders.right,
+            Side::Bottom => borders.bottom,
+        }
+    }
+
     // `first` precedes `second` along the crossed axis. An edge inside one merge has no line.
     fn between(
         &self,
@@ -143,14 +160,21 @@ impl Lines<'_> {
         {
             return None;
         }
-        BorderLine::resolve(
-            first.and_then(|(r, c)| self.side(r, c, sides[0])),
-            second.and_then(|(r, c)| self.side(r, c, sides[1])),
-        )
-        .or_else(|| {
-            self.tables
-                .line(first, second, matches!(sides[0], Side::Bottom))
-        })
+        let ends = [(first, sides[0]), (second, sides[1])];
+        let ruled = ends.map(|(at, side)| self.ruled(at?, side));
+        // A rule's side without a line also hides the cell's own one.
+        let [first, second] = [0, 1].map(|end| ends[end].0.filter(|_| ruled[end].is_none()));
+        BorderLine::resolve(ruled[0].flatten(), ruled[1].flatten())
+            .or_else(|| {
+                BorderLine::resolve(
+                    first.and_then(|(r, c)| self.side(r, c, sides[0])),
+                    second.and_then(|(r, c)| self.side(r, c, sides[1])),
+                )
+            })
+            .or_else(|| {
+                self.tables
+                    .line(first, second, matches!(sides[0], Side::Bottom))
+            })
     }
 }
 
@@ -195,6 +219,7 @@ pub(crate) fn scene(
     let mut diagonals = Vec::new();
     let mut marks = Vec::new();
     let mut filled = BTreeSet::new();
+    let mut ruled = BTreeMap::new();
     for (i, row) in rows.shown.iter().enumerate() {
         for (j, column) in columns.shown.iter().enumerate() {
             let (r, c) = (row.index, column.index);
@@ -212,11 +237,15 @@ pub(crate) fn scene(
             let look = grid.look(r, c);
             let overlay = conditional(r, c).unwrap_or_default();
             let marked = overlay.mark != CellMark::default() || overlay.spark.is_some();
-            let fill = overlay
-                .fill
-                .map(CellFill::Solid)
-                .or_else(|| look.and_then(|look| look.fill.clone()))
-                .or_else(|| tables.fill(r, c).map(CellFill::Solid));
+            if overlay.borders != RuleBorders::default() {
+                ruled.insert((r, c), overlay.borders);
+            }
+            let own = look.and_then(|look| look.fill.clone());
+            let own = own.or_else(|| tables.fill(r, c).map(CellFill::Solid));
+            let fill = match &overlay.fill {
+                Some(ruled) => ruled.over(own.as_ref()),
+                None => own,
+            };
             let borders = look.map(|look| look.borders).unwrap_or_default();
             let crossed = borders.down.is_some() || borders.up.is_some();
             let check_box = boxes.get(&(r, c));
@@ -278,6 +307,7 @@ pub(crate) fn scene(
         }
     }
     if gridline.is_none()
+        && ruled.is_empty()
         && tables.is_empty()
         && !grid
             .looks()
@@ -290,6 +320,7 @@ pub(crate) fn scene(
         grid,
         tables,
         merges,
+        ruled,
     };
     // The cell before an edge owns its grid line, as on screen.
     let plain = |first: Option<(u32, u32)>, second: Option<(u32, u32)>| {

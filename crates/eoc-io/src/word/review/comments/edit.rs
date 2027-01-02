@@ -93,6 +93,17 @@ pub(in crate::word::review) struct Writer<'a> {
     prior: BTreeMap<ObjectId, Vec<CommentId>>,
     target: BTreeMap<ObjectId, Vec<CommentId>>,
     touched: BTreeSet<ObjectId>,
+    /// Whether comments went together with their paragraphs, and those that were taken out already.
+    lost: bool,
+    deleted: BTreeSet<i64>,
+}
+
+/// The comments and answers that the text refers to.
+fn references(root: Node<'_, '_>, w: &str) -> Result<BTreeSet<i64>> {
+    let all = root.descendants();
+    all.filter(|n| n.has_tag_name((w, "commentReference")))
+        .map(|n| number(n, w))
+        .collect()
 }
 
 impl<'a> Writer<'a> {
@@ -105,7 +116,12 @@ impl<'a> Writer<'a> {
         let prior = group(before)?;
         let target = group(after)?;
         let mut touched = BTreeSet::new();
+        let mut lost = false;
         for (&p, items) in &prior {
+            if after.object(p).is_err() {
+                lost = true;
+                continue;
+            }
             // Insertions at a selection's end extend the left run but stay outside the comment.
             if target.get(&p) != Some(items)
                 || before.object(p)? != after.object(p)?
@@ -130,7 +146,7 @@ impl<'a> Writer<'a> {
         let mut catalog = Catalog::default();
         let mut ids = Ids::default();
         let w = book.class.word();
-        if !touched.is_empty() {
+        if !touched.is_empty() || lost {
             catalog = Catalog::open(book)?;
             ids.reserve(root, w);
             ids.used.extend(catalog.notes.keys().copied());
@@ -145,7 +161,28 @@ impl<'a> Writer<'a> {
             prior,
             target,
             touched,
+            lost,
+            deleted: BTreeSet::new(),
         })
+    }
+
+    pub(in crate::word::review) fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Takes out the comments whose references went with their paragraphs.
+    pub(in crate::word::review) fn drop_lost(
+        &mut self,
+        before: Node<'_, '_>,
+        after: Node<'_, '_>,
+    ) -> Result<()> {
+        let gone = &references(before, self.w)? - &references(after, self.w)?;
+        for key in gone {
+            if self.catalog.replies.contains_key(&key) && !self.deleted.contains(&key) {
+                self.delete(key)?;
+            }
+        }
+        Ok(())
     }
 
     /// Takes away the comments whose references went with their text.
@@ -155,26 +192,15 @@ impl<'a> Writer<'a> {
         model: &Model,
         out: &mut Parts,
     ) -> Result<()> {
-        let w = book.class.word();
-        let used = |root: Node<'_, '_>| -> Result<BTreeSet<i64>> {
-            let all = root.descendants();
-            all.filter(|n| n.has_tag_name((w, "commentReference")))
-                .map(|n| number(n, w))
-                .collect()
-        };
         let text = out.text(book.main)?.to_owned();
-        let gone = &used(root)? - &used(xml::parse(&text)?.root_element())?;
-        if gone.is_empty() {
+        let after = xml::parse(&text)?;
+        let w = book.class.word();
+        if references(root, w)? == references(after.root_element(), w)? {
             return Ok(());
         }
         let mut writer = Self::new(book, root, model, model)?;
         writer.catalog = Catalog::open(book)?;
-        for key in gone {
-            // A reply goes together with the comment that it answers.
-            if writer.catalog.replies.contains_key(&key) {
-                writer.delete(key)?;
-            }
-        }
+        writer.drop_lost(root, after.root_element())?;
         writer.save(book, out)
     }
 
@@ -373,6 +399,7 @@ impl<'a> Writer<'a> {
         for id in std::iter::once(&key).chain(replies) {
             let item = self.catalog.notes.get(id).ok_or(Error::Unrepresentable)?;
             let node = main.node(item.node)?;
+            self.deleted.insert(*id);
             self.main.edits.replace(node.range(), String::new());
             if let Some(extra) = item.extra {
                 let ex = self

@@ -188,6 +188,8 @@ pub struct Calculator {
     pub locale_override: Option<Locale>,
     /// The code page of the host. None takes the one Windows uses for the language.
     pub code_page_override: Option<CodePage>,
+    /// The file that the host opened. Without it, CELL cannot name the workbook.
+    pub file: Option<Arc<eval::BookFile>>,
     /// Shows how many of the planned formulas have a result.
     pub watch: Option<Arc<tasks::Watch>>,
     region: eval::Region,
@@ -448,6 +450,7 @@ impl Calculator {
         if let Some(page) = self.code_page_override {
             region.page = page;
         }
+        region.file.clone_from(&self.file);
         let calculation = doc.begin_calculation(expected)?;
         self.parsed = 0;
         self.reused = 0;

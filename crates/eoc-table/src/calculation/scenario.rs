@@ -76,6 +76,30 @@ impl DataTable {
         Self::from_formula(model, sheet, results, &parsed)
     }
 
+    /// Whether an input cell of this table was deleted or went to another sheet.
+    pub(crate) fn lost_input(model: &Model, sheet: &Table, results: CellRange) -> bool {
+        let source = sheet.formula(results.first_row, results.first_column);
+        let Some(parsed) = source.and_then(|source| formula::parse(source).ok()) else {
+            return false;
+        };
+        let ExpressionKind::Call { name, arguments } = &parsed.nodes()[parsed.root()].kind else {
+            return false;
+        };
+        name.eq_ignore_ascii_case("TABLE")
+            && arguments.iter().any(|&argument| {
+                let node = &parsed.nodes()[argument];
+                match node.kind {
+                    ExpressionKind::Error(_) => true,
+                    ExpressionKind::Reference(index) => {
+                        let reference = &parsed.references()[index];
+                        let sheet = reference.sheet.as_deref();
+                        sheet.is_some_and(|name| model.sheet_by_name(name) != Some(results.table))
+                    }
+                    _ => false,
+                }
+            })
+    }
+
     fn from_formula(
         model: &Model,
         sheet: &Table,
@@ -421,7 +445,7 @@ impl Trials<'_, '_> {
                     None,
                     Some(round.cancel),
                 ),
-                (round.context, engine.region),
+                (round.context, &engine.region),
                 read,
                 |cell| engine.spills.get(&cell).copied(),
                 |area| self.occupied(area, &values),

@@ -32,6 +32,7 @@ versioned! {
     eoc_open_options: 56;
     eoc_document_info: 72;
     eoc_edit: 80;
+    eoc_operation: 40;
     eoc_snapshot_info: 40;
     eoc_object_info: 32;
     eoc_cell_result: 40;

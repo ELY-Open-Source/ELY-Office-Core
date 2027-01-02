@@ -11,6 +11,8 @@ pub(super) struct Decoder {
     pub(super) effective_mapping: Option<SlideColorMap>,
     pub(super) fills: Arc<BTreeMap<u32, Option<SlidePaint>>>,
     pub(super) styles: Arc<style::Styles>,
+    /// The pictures that fills of the current part name.
+    pub(super) media: super::pictured::Media,
     /// Width and height of a slide.
     pub(super) page: [u64; 2],
 }
@@ -62,6 +64,7 @@ impl Decoder {
             effective_mapping: None,
             fills: Arc::default(),
             styles: Arc::default(),
+            media: Default::default(),
             page: [1; 2],
         }
     }

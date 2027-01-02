@@ -120,7 +120,8 @@ pub(super) fn height(
         _ if pitch.is_some() => metrics.ascent + extra / 2,
         Some(LineSpacing::AtLeast(_)) => metrics.ascent + extra,
         Some(LineSpacing::Auto(n)) if extra < 0 => {
-            metrics.ascent - text.ascent + scale(text.ascent, i64::from(n), 240)?
+            // What is below the line shrinks by the factor, also lowered text and equations.
+            actual - scale(metrics.descent + metrics.line_gap, i64::from(n), 240)?
         }
         Some(LineSpacing::Auto(_)) | None => metrics.ascent,
     };
@@ -141,6 +142,46 @@ impl Foot {
         let hang = (height - single).clamp(0, self.hang);
         if last { self.last - hang } else { -hang }
     }
+}
+
+/// The East Asian text that the defaults of a document state.
+pub(super) fn asian_text(model: &Model) -> eoc_render::AsianText {
+    let settings = model.word_settings();
+    let stated = settings.default_asian_language.as_deref();
+    eoc_render::AsianText::of(stated.or(settings.theme_asian_language.as_deref()))
+}
+
+/// Gives a line the room of its signs of emphasis: a quarter of its height, below the letters or above them.
+/// From 1.25 lines on they stand in the room that the multiple adds. Measured in Word 16.0.20625 in 81 lines.
+/// It counts once, so it has to come before the height of the line.
+pub(super) fn reserve_marks(
+    model: &Model,
+    line: &mut LineBox,
+    spacing: Option<LineSpacing>,
+    grid: Option<i64>,
+) -> Result<()> {
+    let marks = std::mem::take(&mut line.marks);
+    if marks == eoc_text::Marks::default()
+        || !model.has_word_settings()
+        || matches!(spacing, Some(LineSpacing::Exact(_)))
+    {
+        return Ok(());
+    }
+    let quarter = natural(line.metrics)? / 4;
+    let (room, wide) = match spacing {
+        Some(LineSpacing::Auto(n)) if n < 240 => (scale(quarter, i64::from(n), 240)?, false),
+        Some(LineSpacing::Auto(n)) => (quarter, n >= 300 && grid.is_none()),
+        _ => (quarter, false),
+    };
+    if marks.beside && asian_text(model).marks_above() {
+        line.metrics.ascent += room;
+        if wide {
+            line.metrics.descent -= room;
+        }
+    } else if !wide {
+        line.metrics.descent += room;
+    }
+    Ok(())
 }
 
 /// The metrics of a line and those of its text alone.
@@ -316,6 +357,7 @@ impl Pager<'_> {
         let mut total = 0_i64;
         for measured in &mut lines {
             let line = &mut measured.line;
+            reserve_marks(self.model, line, spacing, pitch)?;
             let geometry = height(self.model, sizes(line), spacing, pitch, false)?;
             set_height(line, geometry);
             line.offset = total;

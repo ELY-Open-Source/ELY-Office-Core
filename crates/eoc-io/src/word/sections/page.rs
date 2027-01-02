@@ -157,18 +157,30 @@ pub(super) fn grid_name(kind: &GridKind) -> &'static str {
     }
 }
 
-/// Nothing for a section that states no step, for which Word shows no numbers.
+/// Whether Word shows these numbers. It counts in 16 bits and allows a distance of 22 inches.
+pub(super) fn holds(numbers: LineNumbers) -> bool {
+    numbers.start < 65_534 && numbers.distance.is_none_or(|twips| twips <= 31_680)
+}
+
+/// Nothing for a section that states no step, for which Word shows no numbers. Word keeps 16 bits
+/// of each value.
 fn line_numbers(node: Node<'_, '_>, w: &str) -> Result<Option<LineNumbers>> {
     let attr = |key| node.attribute((w, key));
-    let every = attr("countBy").map(integer).transpose()?.unwrap_or(0);
-    let every = u16::try_from(every).map_err(|_| Error::InvalidPackage)?;
+    let count = |key| -> Result<i64> {
+        let value = attr(key).map(|value| value.trim_ascii().parse::<i64>());
+        let value = value.transpose().map_err(|_| Error::InvalidPackage)?;
+        Ok(value.unwrap_or(0))
+    };
+    let every = count("countBy")? as u16;
     if every == 0 {
         return Ok(None);
     }
     Ok(Some(LineNumbers {
         every,
-        start: attr("start").map(integer).transpose()?.unwrap_or(0),
-        distance: Some(measure(attr("distance"), 0u32)?).filter(|&twips| twips > 0),
+        start: u32::from(count("start")? as u16),
+        distance: u32::try_from(measure(attr("distance"), 0i64)? as i16)
+            .ok()
+            .filter(|&twips| twips > 0),
         restart: match attr("restart") {
             None | Some("newPage") => LineRestart::Page,
             Some("newSection") => LineRestart::Section,

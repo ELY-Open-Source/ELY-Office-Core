@@ -9,8 +9,8 @@ use eoc::model::{
     Snapshot, Transaction, Version, tasks,
 };
 use eoc::table::calculation::{Calculator, Command};
+use eoc::table::edit;
 use eoc::table::eval::Context;
-use eoc::table::{edit, workbook};
 use eoc::text::{ChartWord, Fonts};
 use eoc::{
     Conformance, DocumentApp, FileError, FileFormat, ImportFormat, Input, OdfVersion, SavePlan,
@@ -194,6 +194,17 @@ impl DocumentCell {
             *fonts = Some(session.document_fonts(self.id)?);
         }
         work(fonts.get_or_insert_default())
+    }
+
+    /// The fonts a program added or a frame loaded. An edit does not wait for those of the file.
+    pub(crate) fn with_loaded_fonts<R>(
+        &self,
+        work: impl FnOnce(&Fonts) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
+        match &*self.fonts.lock().map_err(Failure::poisoned)? {
+            Some(fonts) => work(fonts),
+            None => work(&Fonts::default()),
+        }
     }
 
     pub(crate) fn track(&self, task: &Arc<Task>) -> Result<(), Failure> {
@@ -1058,12 +1069,6 @@ pub unsafe extern "C" fn eoc_document_snapshot(
         output.write(registry::insert(cell.engine().handle(), 0, shared)?);
         Ok(())
     })
-}
-
-/// The table behind an object, for its size.
-pub(crate) fn table_size(model: &Model, id: ObjectId) -> Result<(u32, u32), ModelError> {
-    let table = workbook::table(model, id)?;
-    Ok((table.rows(), table.columns()))
 }
 
 #[cfg(test)]

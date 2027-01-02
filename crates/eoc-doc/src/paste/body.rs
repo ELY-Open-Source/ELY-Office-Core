@@ -265,6 +265,9 @@ impl Paste<'_> {
                         column,
                     };
                     for &block in story {
+                        if framed(source, block) {
+                            continue;
+                        }
                         let copy = self.whole(tx, block, Some(cell))?;
                         if source.picture_anchor(block)?.is_some() {
                             self.floating.push((block, copy));
@@ -275,7 +278,10 @@ impl Paste<'_> {
             }
             Object::Equation(_) => append(tx, cell, object.clone())?,
             Object::Drawing(drawing)
-                if !matches!(drawing.shape, Shape::Group(_) | Shape::Connector { .. }) =>
+                if !matches!(
+                    drawing.shape,
+                    Shape::Group(_) | Shape::Connector { .. } | Shape::StoryBox(_)
+                ) =>
             {
                 let new = append(tx, cell, object.clone())?;
                 if let Some(style) = self.source.drawing_style(id)? {
@@ -337,6 +343,11 @@ impl Paste<'_> {
         }
         Ok(())
     }
+}
+
+/// Boxes stay in their own file as long as no writer can add one.
+fn framed(model: &Model, id: ObjectId) -> bool {
+    matches!(model.object(id), Ok(object) if object.story_box().is_some())
 }
 
 /// The blocks of a table belong to its document, so a copy starts without them.
@@ -461,8 +472,10 @@ pub fn paste_body(
             .picture_anchor(part.object)
             .is_ok_and(|a| a.is_some())
     };
-    let pictures: Vec<_> = parts.iter().filter(floating).collect();
-    let mut flow: Vec<_> = parts.iter().filter(|part| !floating(part)).collect();
+    let (pictures, mut flow): (Vec<_>, Vec<_>) = parts
+        .iter()
+        .filter(|part| !framed(source, part.object))
+        .partition(floating);
     if let Some(ClipPart {
         object,
         bytes: Some(bytes),

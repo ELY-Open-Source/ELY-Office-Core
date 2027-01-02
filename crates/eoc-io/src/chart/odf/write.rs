@@ -6,7 +6,7 @@ use eoc_model::{
 
 use super::look::{Kind, Look, properties, styles};
 use super::plain::plain;
-use super::{CHART, Plot, cache};
+use super::{CHART, Plot, cache, lost};
 use crate::chart::reference;
 use crate::odf::sheet::encode_number;
 use crate::odf::{DRAW, FO, OFFICE, STYLE, SVG, TABLE, TEXT, XLINK, paragraph};
@@ -151,7 +151,7 @@ impl Xml {
         } else {
             "primary-y"
         };
-        let values = address(item.values, sheets)?;
+        let values = address(item.values.ok_or(Error::Unrepresentable)?, sheets)?;
         self.push(&format!(
             r#"<chart:series chart:class="chart:{kind}"{} chart:attached-axis="{axis}" chart:values-cell-range-address="{values}""#,
             names.style(&format!("S{index}"))
@@ -290,8 +290,8 @@ pub fn write_odf(
     }
     source.validate()?;
     let chart = &plain(source, snapshot.model().chart_theme(id)?.as_ref());
-    let plot = Plot::from_chart(chart, version, Error::Unrepresentable)?;
-    let looks = styles(chart, &plot, version, sheets)?;
+    let plot = Plot::from_chart(chart, version).map_err(|loss| lost(id, loss))?;
+    let looks = styles(chart, &plot, version, sheets).map_err(|stop| stop.on(id))?;
     let data = snapshot.chart_data(id)?;
     let extra = if version == OdfVersion::V1_4Extended {
         r#" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#

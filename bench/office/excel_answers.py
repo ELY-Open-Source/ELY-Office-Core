@@ -14,6 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from excel_book import ACROSS, BLOCK, column, place, write
+import excel_calendar
 from excel_cases import NUMBER, ROOT, SMALL, dated, fixture, later
 from excel_cases import build as every
 
@@ -26,6 +27,8 @@ SELECTED = set(sys.argv[2:])
 CURATED = {*NUMBER, *SMALL}
 MOST = 1450
 MOST_LATER = 200
+# Each of these groups asks every function of dates and bonds.
+MOST_CALENDAR = 12
 
 
 def build():
@@ -180,7 +183,7 @@ def behaviours(case):
 def freeze():
     FROZEN.mkdir(parents=True, exist_ok=True)
     seen, kept, total = set(), 0, 0
-    small = {make.__name__ for make in later()}
+    limits = {make.__name__: MOST_LATER for make in later()} | {make.__name__: MOST_CALENDAR for make in excel_calendar.GROUPS}
     for name, old, placed in books():
         asked = [line.split("\t", 2)[1] for line in (OUT / f"{name}.tsv").read_text("utf-8").splitlines() if line[:2] in ("S\t", "A\t")]
         if asked != [case[4] for case in placed]:
@@ -212,7 +215,7 @@ def freeze():
             groups[case[1]].append(case)
         # Large families are thinned evenly. The generator still makes them in full.
         cases = [group[i * len(group) // count] for function, group in groups.items()
-                 for count in [len(group) if function == "TEXT" else min(len(group), MOST_LATER if name.rsplit("-", 1)[0] in small else MOST)] for i in range(count)]
+                 for count in [len(group) if function == "TEXT" else min(len(group), limits.get(name.rsplit("-", 1)[0], MOST))] for i in range(count)]
         kept += len(cases)
         (FROZEN / f"{name}.tsv").write_text(text(name, old, cases), encoding="utf-8", newline="\n")
     size = sum(path.stat().st_size for path in FROZEN.glob("*.tsv"))

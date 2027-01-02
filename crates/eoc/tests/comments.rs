@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
-use eoc::model::{CellAddress, Comment, CommentTarget, ModelError, Object, Snapshot};
+use eoc::model::{CellAddress, Comment, CommentTarget, FormatLoss, ModelError, Object, Snapshot};
 use eoc::{
     Affinity, Conformance, DocumentApp, EditTarget, FileError, FileFormat, Input, OdfVersion,
     SavePlan, SaveTarget, Session, Source,
@@ -137,22 +137,11 @@ fn check_document_copy(bytes: &[u8], format: FileFormat) -> Result<()> {
 
 fn check_save(session: &Session<'_>, snapshot: &Snapshot, format: FileFormat) -> Result<()> {
     for output in [SaveTarget::Original, SaveTarget::NewFile] {
-        if writable(format) {
-            let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
-                panic!()
-            };
-            check_document_copy(&proposed, format)?;
-            check_document_copy(&session.encode(snapshot, output)?, format)?;
-            continue;
-        }
-        assert_eq!(
-            session.prepare_save(snapshot, output),
-            Err(FileError::Unrepresentable)
-        );
-        assert_eq!(
-            session.encode(snapshot, output),
-            Err(FileError::Unrepresentable)
-        );
+        let SavePlan::Write(proposed) = session.prepare_save(snapshot, output)? else {
+            panic!()
+        };
+        check_document_copy(&proposed, format)?;
+        check_document_copy(&session.encode(snapshot, output)?, format)?;
     }
     let app = format.app();
     let other = if format == app.default_format() {
@@ -222,6 +211,13 @@ fn exercise(owner: &Session<'_>, sample: &Sample, profiles: &[Sample]) -> Result
     assert_eq!(doc.snapshot()?.version(), version);
     assert!(!doc.can_undo(version)?);
 
+    if !writable(sample.format) {
+        // ODF has comments on slides since 1.4. The edit says so, and nothing is lost later.
+        let refused = session.insert_comment(version, value);
+        assert_eq!(refused.err(), Some(FormatLoss::Comment.into()));
+        assert_eq!(doc.snapshot()?.version(), version);
+        return Ok(());
+    }
     let changed = session.insert_comment(version, value.clone())?;
     assert_eq!(changed.previous_version(), version);
     assert_eq!(changed.version().revision, version.revision + 1);

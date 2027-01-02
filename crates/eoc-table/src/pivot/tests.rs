@@ -186,3 +186,53 @@ fn other_filters_keep_records_by_label_where_a_group_has_labels() {
     let key = |row| keys.key(&cache.record(row).unwrap()[0]).unwrap();
     assert_eq!([key(0), key(1)], [text("Mar"), text("Apr")]);
 }
+
+#[test]
+fn groups_of_numbers_have_labels_unless_a_cell_is_empty() {
+    use eoc_model::{PivotGroup, PivotReport};
+    for (gap, labelled) in [(false, true), (true, false)] {
+        let doc = new_workbook().unwrap();
+        let blank = doc.snapshot().unwrap();
+        let id = blank.model().order()[0];
+        let at = |row, column| CellAddress {
+            table: id,
+            row,
+            column,
+        };
+        let filled = doc
+            .edit(blank.version(), |tx| {
+                set_value(tx, at(0, 0), CellValue::Text("K".into()))?;
+                set_value(tx, at(0, 1), CellValue::Text("N".into()))?;
+                for row in 1..=3 {
+                    if !gap || row != 2 {
+                        set_value(tx, at(row, 0), CellValue::Number(f64::from(row * 4)))?;
+                    }
+                    set_value(tx, at(row, 1), CellValue::Number(1.))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let source = CellRange {
+            table: id,
+            first_row: 0,
+            first_column: 0,
+            row_count: 4,
+            column_count: 2,
+        };
+        let mut layout = PivotLayout::new("Pivot", source, at(0, 4));
+        layout.rows.push(PivotField::new(0));
+        layout.rows[0].group = Some(PivotGroup::numbers(0., 20., 5.).unwrap());
+        let value = PivotMeasure::new(1, PivotFunction::Sum, "Sum");
+        layout.values.push(value);
+        layout.report = Some(PivotReport::default());
+        let state = create(&doc, &filled, layout).unwrap();
+        let sheet = table(state.model(), id).unwrap();
+        assert_eq!(sheet.pivots()[0].layout.rows[0].labelled(), labelled);
+        let first = if labelled {
+            CellValue::Text("0-4".into())
+        } else {
+            CellValue::Number(0.)
+        };
+        assert_eq!(sheet.value(1, 4), first);
+    }
+}

@@ -43,6 +43,19 @@ fn display(model: Model, id: ObjectId) -> (Snapshot, Layout, Viewport, Draw) {
     )
 }
 
+/// How much of the cut off pixel Word, Excel and PowerPoint 16.0.20625 show beside a cut, 40
+/// pixels wide. The rest shows nothing of it.
+const CUT: [u8; 20] = [
+    123, 115, 107, 100, 92, 85, 77, 70, 62, 55, 49, 42, 36, 30, 24, 18, 14, 10, 5, 2,
+];
+
+fn beside_cut(place: f64) -> f64 {
+    let at = (place * 40. - 0.5).max(0.);
+    let value = |index: usize| f64::from(CUT.get(index).copied().unwrap_or(0));
+    let first = at.floor();
+    value(first as usize) + (value(first as usize + 1) - value(first as usize)) * (at - first)
+}
+
 #[test]
 fn subset_notice_tracks_the_rendered_ifd_and_crop_does_not_rewrite_the_original() {
     let mut model = Model::default();
@@ -67,7 +80,21 @@ fn subset_notice_tracks_the_rendered_ifd_and_crop_does_not_rewrite_the_original(
         );
         let tile = full(&rendered);
         for x in 2..24 {
-            assert_eq!(pixel(&tile, x, 9), expected);
+            // The first page has a red pixel behind the cut.
+            let red = if expected == BLUE {
+                beside_cut((f64::from(x) - 1.5) / 22.)
+            } else {
+                0.
+            };
+            let wanted = [
+                red,
+                f64::from(expected[1]),
+                f64::from(expected[2]) - red,
+                255.,
+            ];
+            let drawn = pixel(&tile, x, 9);
+            let close = (drawn.iter().zip(wanted)).all(|(a, b)| (f64::from(*a) - b).abs() <= 2.);
+            assert!(close, "{x}: {drawn:?} {wanted:?}");
             assert_eq!(hit(&rendered, x, 9), Some(Target::Drawing(id)));
         }
         compare_tiles(&rendered, &tile, [11, 5]);

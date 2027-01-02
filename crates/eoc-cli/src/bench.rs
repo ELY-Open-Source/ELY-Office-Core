@@ -101,7 +101,7 @@ fn step(mut map: Map<String, Value>) -> Option<Result<Step>> {
                 return None;
             };
             match actions(list, TRACE) {
-                Ok(list) if list.iter().all(|a| a.operation.file().is_none()) => Work::Edit(list),
+                Ok(list) if !list.iter().any(|a| a.operation.is_output()) => Work::Edit(list),
                 Ok(_) => return None,
                 Err(failure) => return Some(Err(failure)),
             }
@@ -235,7 +235,8 @@ impl Replay<'_> {
                     "objects": model.order().len(),
                     "slides": model.slides().len(),
                 });
-                self.document = Some((opened, settings.calculator()));
+                let calculator = settings.calculator(&opened);
+                self.document = Some((opened, calculator));
                 Ok(value)
             }
             Work::Edit(actions) => {

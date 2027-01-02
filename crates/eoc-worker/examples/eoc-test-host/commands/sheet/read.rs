@@ -94,6 +94,30 @@ impl Sheet {
                 json!(table(model, at.table)?.formula(at.row, at.column))
             }
             "result" => self.result(self.cell("T!B2")?)?,
+            "values" if name == "op.fill.auto" => {
+                let (rows, columns) = spans(self.selected()?);
+                let at = |row| CellAddress {
+                    table: self.active,
+                    row,
+                    column: columns.start,
+                };
+                json!(
+                    rows.map(|row| self.result(at(row)))
+                        .collect::<Step<Vec<_>>>()?
+                )
+            }
+            "values" if name == "op.sparkline" => {
+                let (rows, columns) = spans(self.region()?);
+                let at = |row| CellAddress {
+                    table: self.active,
+                    row,
+                    column: columns.start,
+                };
+                json!(
+                    rows.map(|row| self.result(at(row)))
+                        .collect::<Step<Vec<_>>>()?
+                )
+            }
             "values" if like.is_array() => {
                 let mut seen = Vec::new();
                 for row in 1..=list(like)?.len() as u32 {
@@ -247,6 +271,13 @@ impl Sheet {
                 let at = self.first()?;
                 json!(sheet.number_format(at.row, at.column))
             }
+            "url" => self.address()?,
+            "display" if name == "op.link.remove" => self.result(self.first()?)?,
+            "E2" if name == "op.sparkline" => self.sparkline(self.cell(key)?)?,
+            "range" if name == "op.sparkline" => {
+                let (rows, columns) = spans(self.region()?);
+                json!(range_name(rows, columns))
+            }
             "display" => {
                 let at = self.first()?;
                 let code = sheet.number_format(at.row, at.column).unwrap_or("General");
@@ -371,6 +402,17 @@ impl Sheet {
                 let view = self.view.as_ref().ok_or_else(|| missing("view"))?;
                 let hit = self.chart.is_some() && view.selection() == self.chart;
                 if hit { like.clone() } else { Value::Null }
+            }
+            "horizontal" | "vertical" | "borders" | "outer_edges" | "inner_horizontal"
+            | "inner_vertical" => self.painted(key)?,
+            "decimals" => {
+                let at = self.first()?;
+                let code = sheet.number_format(at.row, at.column).unwrap_or("");
+                json!(code.split_once('.').map_or(0, |(_, places)| places.len()))
+            }
+            "range" if name.starts_with("op.align.") || name == "op.fill.auto" => {
+                let (rows, columns) = spans(self.selected()?);
+                json!(range_name(rows, columns))
             }
             "chart" | "chart_range" | "range" if self.chart.is_some() => {
                 self.chart_field(&snapshot, key)?
@@ -538,21 +580,22 @@ impl Sheet {
             }));
         }
         let categories = series.categories.ok_or_else(|| missing("categories"))?;
+        let values = series.values.ok_or_else(|| missing("values"))?;
         let data = snapshot.chart_data(id)?;
         if data.series[0].values.len() != categories.row_count as usize {
             return Err(broken("chart data"));
         }
         let sheet = snapshot
             .model()
-            .sheet(series.values.table)
+            .sheet(values.table)
             .ok_or_else(|| missing("sheet"))?;
         Ok(json!(format!(
             "${}.${}${}:${}${}",
             sheet.name,
             letters(categories.first_column),
             categories.first_row,
-            letters(series.values.first_column),
-            series.values.first_row + series.values.row_count
+            letters(values.first_column),
+            values.first_row + values.row_count
         )))
     }
 }

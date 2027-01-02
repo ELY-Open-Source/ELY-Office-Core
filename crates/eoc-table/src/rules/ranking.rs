@@ -1,6 +1,7 @@
 //! Conditional formats that compare a cell with all cells of their range, as Excel 16.0.20625 decides
 //! them in tests/excel/look/conditions.xlsx.
 use super::*;
+use eoc_model::PivotCount;
 
 /// What is known about the range of one rule.
 pub(super) enum Ranking {
@@ -60,7 +61,99 @@ fn average(numbers: &[f64], errors: bool, above: bool, equal: bool, deviations: 
     }
 }
 
+/// The ranking of numbers, which leaves out all other values.
+fn compared(values: &[Value], condition: &Condition) -> Ranking {
+    let numbers = values.iter().filter_map(|value| match value {
+        Value::Number(n) => Some(*n),
+        _ => None,
+    });
+    let numbers: Vec<_> = numbers.collect();
+    match *condition {
+        Condition::Average {
+            above,
+            equal,
+            deviations,
+        } => {
+            let errors = values.iter().any(|value| matches!(value, Value::Error(_)));
+            average(&numbers, errors, above, equal, deviations)
+        }
+        Condition::Top {
+            rank,
+            percent,
+            bottom,
+        } => top(numbers, rank, percent, bottom),
+        _ => Ranking::Nothing,
+    }
+}
+
+/// The ranking of a rule, or those of the groups that a rule of a pivot table tells apart.
+pub(super) enum Ranked {
+    Whole(Ranking),
+    Groups(PivotCount, BTreeMap<(u32, u32), Ranking>),
+}
+
+/// The group of a cell by its first line and the line across.
+fn group(count: &PivotCount, at: CellAddress) -> Option<(u32, u32)> {
+    let (line, across) = if count.by_rows {
+        (at.row, at.column)
+    } else {
+        (at.column, at.row)
+    };
+    Some((count.group(line)?, across))
+}
+
+impl Ranked {
+    pub(super) fn of(&mut self, at: CellAddress) -> Option<&mut Ranking> {
+        match self {
+            Self::Whole(ranking) => Some(ranking),
+            Self::Groups(count, rankings) => rankings.get_mut(&group(count, at)?),
+        }
+    }
+}
+
 impl Evaluator<'_> {
+    pub(super) fn ranked(&self, rule: &SheetRule, condition: &Condition) -> Result<Ranked> {
+        let sheet = table(self.snapshot.model(), rule.range.table)?;
+        let owned = matches!(rule.settings, RuleSettings::Preserved { .. });
+        let mut counts = sheet.pivot_counts().iter().filter(|_| owned);
+        let Some(count) = counts.find(|count| Some(count.priority) == rule.settings.priority())
+        else {
+            return Ok(Ranked::Whole(self.ranking(rule, condition)?));
+        };
+        let areas = sheet.annotations().rules.iter();
+        let areas = areas.filter(|other| rule.shares_condition(other));
+        let mut groups = BTreeMap::<_, Vec<Value>>::new();
+        let mut cells = 0;
+        for area in areas.map(|area| area.range) {
+            for row in area.first_row..area.first_row + area.row_count {
+                for column in area.first_column..area.first_column + area.column_count {
+                    cells += 1;
+                    if cells > self.context.cell_limit {
+                        return Err(RuleError::Limit);
+                    }
+                    let at = CellAddress {
+                        table: area.table,
+                        row,
+                        column,
+                    };
+                    let place = group(count, at).ok_or(RuleError::Unsupported)?;
+                    groups.entry(place).or_default().push(self.value(at)?);
+                }
+            }
+        }
+        let rankings = groups.into_iter().map(|(place, values)| {
+            let ranking = match *condition {
+                // Excel shows nothing in a group where one value is missing.
+                Condition::Average { .. } if values.contains(&Value::Blank) => Ranking::Nothing,
+                Condition::Average { .. } | Condition::Top { .. } => compared(&values, condition),
+                _ => return Err(RuleError::Unsupported),
+            };
+            Ok((place, ranking))
+        });
+        let rankings = rankings.collect::<Result<_>>()?;
+        Ok(Ranked::Groups(count.clone(), rankings))
+    }
+
     pub(super) fn ranking(&self, rule: &SheetRule, condition: &Condition) -> Result<Ranking> {
         let points = self.points(rule)?;
         let mut values = Vec::new();
@@ -70,27 +163,7 @@ impl Evaluator<'_> {
         for at in points {
             values.push(self.value(at)?);
         }
-        let numbers = || {
-            let number = |value: &Value| match value {
-                Value::Number(n) => Some(*n),
-                _ => None,
-            };
-            values.iter().filter_map(number).collect::<Vec<_>>()
-        };
         Ok(match *condition {
-            Condition::Average {
-                above,
-                equal,
-                deviations,
-            } => {
-                let errors = values.iter().any(|value| matches!(value, Value::Error(_)));
-                average(&numbers(), errors, above, equal, deviations)
-            }
-            Condition::Top {
-                rank,
-                percent,
-                bottom,
-            } => top(numbers(), rank, percent, bottom),
             Condition::Duplicates { unique } => {
                 let model = self.snapshot.model();
                 let sheet = table(model, rule.range.table)?;
@@ -102,14 +175,14 @@ impl Evaluator<'_> {
                     })
                     .sum();
                 let empty = cells.saturating_sub(values.len() as u64);
-                let culture = eval::culture(model, self.context, eval::locale(model)?.into());
+                let culture = eval::culture(model, self.context, &eval::locale(model)?.into());
                 let mut repeats = eval::Repeats::new(culture, empty);
                 for value in &values {
                     repeats.add(value);
                 }
                 Ranking::Repeats(Box::new(repeats), unique)
             }
-            _ => Ranking::Nothing,
+            _ => compared(&values, condition),
         })
     }
 }

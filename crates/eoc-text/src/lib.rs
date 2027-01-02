@@ -25,8 +25,8 @@ pub use fonts::{
 pub use itemize::is_leftward_letter;
 pub use layout::{
     Baseline, Caps, Cluster, Feature, FontIssue, FontIssueKind, Glyph, Glyphs, InlineBox,
-    Justification, LayoutError, LineBox, LineEnding, LineMetrics, Paragraph, Ruby, RubyBox, Shift,
-    StyledRange, TabAlignment, TabLeader, TabStop, TextLayout, TextStyle,
+    Justification, LayoutError, LineBox, LineEnding, LineMetrics, Marks, Paragraph, Ruby, RubyBox,
+    Shift, StyledRange, TabAlignment, TabLeader, TabStop, TextLayout, TextStyle,
 };
 pub use synthesis::{Ink, Synthesis, is_picture};
 

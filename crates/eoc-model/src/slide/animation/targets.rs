@@ -299,15 +299,17 @@ impl<'a> ChartMap<'a> {
     fn category(&self, at: u32) -> Option<u32> {
         let mut result = None;
         for (old, new) in self.old.series.iter().zip(&self.series) {
-            let (Some(cell), Some(new)) = (point(old.values, at), new) else {
+            let (Some(was), Some(new)) = (old.values, new) else {
                 continue;
             };
-            let values = self.new.series[*new].values;
+            let (Some(cell), Some(values)) = (point(was, at), self.new.series[*new].values) else {
+                continue;
+            };
             // A chart moved to another table keeps its order if the length is the same.
-            let moved = if values.table == old.values.table {
+            let moved = if values.table == was.table {
                 position(values, cell)
             } else {
-                (length(values) == length(old.values)).then_some(at)
+                (length(values) == length(was)).then_some(at)
             };
             let Some(moved) = moved else {
                 continue;
@@ -446,7 +448,7 @@ impl SlideAnimation {
             ChartFrame => matches!(object, Object::Chart(_)),
             Series(at) => matches!(object, Object::Chart(c) if (at as usize) < c.series.len()),
             Category(at) => {
-                matches!(object, Object::Chart(c) if c.series.iter().any(|s| u64::from(at) < length(s.values)))
+                matches!(object, Object::Chart(c) if c.series.iter().any(|s| u64::from(at) < s.values.map_or(1, length)))
             }
             Paragraph(at) => (at as usize) < count()?,
             ParagraphRange { first, last } => first < last && (last as usize) < count()?,

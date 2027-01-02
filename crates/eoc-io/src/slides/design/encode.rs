@@ -36,6 +36,19 @@ pub(super) fn paint(value: &SlidePaint, class: Conformance) -> Result<String> {
     }
 }
 
+/// Whether a run can state this format.
+pub(crate) fn writes(format: &Format) -> bool {
+    run_properties(
+        "rPr",
+        format,
+        None,
+        None,
+        [None, None],
+        Conformance::Transitional,
+    )
+    .is_ok()
+}
+
 fn run_properties(
     name: &str,
     format: &Format,

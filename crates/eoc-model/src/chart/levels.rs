@@ -27,7 +27,9 @@ impl PivotSeries {
     pub(super) fn valid(&self, series: &Series) -> bool {
         let points = self.values.len();
         let line = |range: CellRange| range.row_count == 1 || range.column_count == 1;
-        points as u64 <= count(series.values)
+        series
+            .values
+            .is_some_and(|values| points as u64 <= count(values))
             && series.kind != ChartKind::Scatter
             && series.name_cell.is_none()
             && self.name_cells.is_none_or(line)
@@ -83,7 +85,7 @@ impl Series {
     pub fn point_count(&self) -> u64 {
         match &self.pivot {
             Some(pivot) => pivot.values.len() as u64,
-            None => count(self.values),
+            None => self.values.map_or(1, count),
         }
     }
 
@@ -100,15 +102,30 @@ impl Series {
 
     /// The category cells of every level, the innermost first. Empty when they do not fit the values.
     pub fn category_levels(&self) -> Vec<CellRange> {
-        let (Some(all), values) = (self.categories, self.values) else {
+        let Some(all) = self.categories else {
             return Vec::new();
         };
-        if self.pivot.is_some() || count(all) == count(values) {
+        let line = all.row_count == 1 || all.column_count == 1;
+        let Some(values) = self.values else {
+            return if line { vec![all] } else { Vec::new() };
+        };
+        // Names beside a single point are levels only in its own row or column.
+        let beside = values.table == all.table
+            && if all.row_count == 1 {
+                all.first_row == values.first_row
+            } else {
+                all.first_column == values.first_column
+            };
+        let single = count(values) == 1 && !beside;
+        if self.pivot.is_some() || count(all) == count(values) || line && single {
             vec![all]
         } else if values.column_count == 1 && all.row_count == values.row_count {
             lines(all, false)
         } else if values.row_count == 1 && all.column_count == values.column_count {
             lines(all, true)
+        } else if line {
+            // Cells that went to another place leave the names and the values with different counts.
+            vec![all]
         } else {
             Vec::new()
         }
@@ -126,7 +143,7 @@ impl Series {
         let pivot = self.pivot.as_mut().and_then(|p| p.name_cells.as_mut());
         let amounts = self.look.errors.iter_mut().flat_map(ErrorBars::ranges_mut);
         [
-            Some(&mut self.values.table),
+            self.values.as_mut().map(|range| &mut range.table),
             self.categories.as_mut().map(|range| &mut range.table),
             self.name_cell.as_mut().map(|cell| &mut cell.table),
             pivot.map(|range| &mut range.table),

@@ -767,3 +767,33 @@ fn mixed_visibility_options_apply_to_each_call_and_respect_masked_changes() -> R
     compare_rebuild(&doc, &hidden.snapshot, &[mixed, filtered, dynamic]);
     Ok(())
 }
+
+#[test]
+fn sheet_numbers_and_counts_follow_sheets_that_come_and_move() -> Result<(), ModelError> {
+    let doc = new_workbook()?;
+    let empty = doc.snapshot()?;
+    let first = empty.model().order()[0];
+    let [own, other, count, user] = std::array::from_fn(|i| at(first, 0, i as u32 + 1));
+    doc.edit(empty.version(), |tx| {
+        add_sheet(tx, "Second")?;
+        set_value(tx, own, formula("=SHEET()"))?;
+        set_value(tx, other, formula("=SHEET(Second!A1)"))?;
+        set_value(tx, count, formula("=SHEETS()"))?;
+        set_value(tx, user, formula("=D1*10"))
+    })?;
+    let mut engine = Calculator::default();
+    let all = run(&mut engine, &doc, Command::Edit);
+    let check = |state: &Snapshot, wanted: [f64; 4]| {
+        for (cell, value) in [own, other, count, user].into_iter().zip(wanted) {
+            number(state, cell, value);
+        }
+    };
+    check(&all.snapshot, [1., 2., 2., 20.]);
+    doc.edit(all.snapshot.version(), |tx| {
+        let new = add_sheet(tx, "New")?;
+        move_sheet(tx, new, 0)
+    })?;
+    let more = run(&mut engine, &doc, Command::Edit);
+    check(&more.snapshot, [2., 3., 3., 30.]);
+    Ok(())
+}

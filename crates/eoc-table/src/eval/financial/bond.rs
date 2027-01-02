@@ -21,7 +21,12 @@ pub(super) fn price(period: Coupon, rate: f64, yields: f64, redemption: f64) -> 
         return Ok(value - passed / size * payment);
     }
     let growth = 1.0 + yields / frequency;
-    let mut total = redemption / growth.powf(f64::from(period.count - 1) + share);
+    let last = growth.powf(f64::from(period.count - 1) + share);
+    // Excel does not go on with a power beyond the largest number.
+    if last.is_infinite() {
+        return Err(invalid());
+    }
+    let mut total = redemption / last;
     for k in 0..period.count {
         total += payment / growth.powf(f64::from(k) + share);
     }
@@ -41,7 +46,11 @@ pub(super) fn duration(period: Coupon, rate: f64, yields: f64, modified: bool) -
     for k in 0..period.count {
         let time = f64::from(k) + share;
         let face = if k == period.count - 1 { 100.0 } else { 0.0 };
-        let flow = (payment + face) / growth.powf(time);
+        let power = growth.powf(time);
+        if power.is_infinite() {
+            return Err(invalid());
+        }
+        let flow = (payment + face) / power;
         total += flow;
         weighted += flow * time;
     }
