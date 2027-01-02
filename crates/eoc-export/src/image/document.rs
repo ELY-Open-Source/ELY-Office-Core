@@ -146,6 +146,10 @@ impl Page<'_> {
             return self
                 .canvas
                 .line(fonts, line, origin, self.scale, angle, [r, g, b, 255])
+                .and_then(|()| {
+                    self.canvas
+                        .rules(&item.rules, origin, self.scale, angle, [r, g, b, 255])
+                })
                 .map_err(|source| self.failed(item.object, source));
         }
         let bounds = item.bounds();
@@ -163,6 +167,7 @@ impl Page<'_> {
         let mut strip = GlyphCanvas::window(band.width, band.height, [0; 4], corner)?;
         strip
             .line(fonts, line, origin, self.scale, angle, [r, g, b, 255])
+            .and_then(|()| strip.rules(&item.rules, origin, self.scale, angle, [r, g, b, 255]))
             .map_err(|source| self.failed(item.object, source))?;
         self.canvas.place(&strip, band.x, band.y)?;
         Ok(())

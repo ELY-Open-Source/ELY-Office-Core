@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result, encryption, held};
 use eoc_model::{
-    CommentTarget, DiagnosticKind, FormatProperty, Impact, MediaSource, MediaTrack, Model,
-    ModelError, Object, ObjectId, Shape, ShowAction, SlideId, SlideRect, SlideSettings,
-    SlideTransition, Snapshot, TransitionEffect, TransitionSound,
+    CommentTarget, DiagnosticKind, FormatProperty, MediaSource, MediaTrack, Model, ModelError,
+    Object, ObjectId, Shape, ShowAction, SlideId, SlideRect, SlideSettings, SlideTransition,
+    Snapshot, TransitionEffect, TransitionSound,
 };
 
 use super::presentation;
@@ -71,6 +71,11 @@ pub enum SlideOmission {
     TextProperty {
         object: Option<ObjectId>,
         property: FormatProperty,
+    },
+    /// A setting of the text that the model names and does not hold.
+    Undrawn {
+        object: ObjectId,
+        name: &'static str,
     },
     /// A fill or line that is not drawn and stays behind in the original file.
     Paint(ObjectId),
@@ -320,7 +325,7 @@ fn dependencies(
                 | DiagnosticKind::UnsupportedObject
                 | DiagnosticKind::UnknownLayoutOption
                 | DiagnosticKind::UnresolvedDependency
-        ) || diagnostic.impact == Impact::PaintIncomplete
+        ) || diagnostic.is_look()
         {
             continue;
         }
@@ -461,17 +466,22 @@ impl Package {
                 }
             }
         }
-        for issue in snapshot.model().diagnostics() {
-            if issue.impact == Impact::PaintIncomplete
-                && let Some(id) = issue.location.object()
-                && let Some(page) = snapshot.model().slide_of(id)?
+        let model = snapshot.model();
+        for issue in model.diagnostics().filter(|issue| issue.is_look()) {
+            if let Some(object) = issue.location.object()
+                && let Some(page) = model.slide_of(object)?
                 && slides.contains(&page)
-                && !omitted.contains(&SlideOmission::Paint(id))
             {
-                omitted.push(SlideOmission::Paint(id));
+                let loss = match issue.setting {
+                    Some(name) => SlideOmission::Undrawn { object, name },
+                    None => SlideOmission::Paint(object),
+                };
+                if !omitted.contains(&loss) {
+                    omitted.push(loss);
+                }
             }
         }
-        let deps = dependencies(snapshot.model(), &slides, target, options)?;
+        let deps = dependencies(model, &slides, target, options)?;
         let (accepted, dependencies): (Vec<_>, Vec<_>) = deps
             .into_iter()
             .partition(|item| widened && accepts(item.kind));

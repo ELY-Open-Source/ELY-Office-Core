@@ -1,5 +1,7 @@
 use super::*;
-use eoc_model::{LegendPosition, ModelError};
+use eoc_model::{
+    ErrorAmount, ErrorBars, ErrorSides, ErrorSource, LegendPosition, ModelError, Scalar,
+};
 
 const VERSIONS: [&str; 3] = ["1.2", "1.3", "1.4"];
 const KEEP: &str =
@@ -428,5 +430,60 @@ fn unsupported_edits_do_not_discard_unrelated_rich_content_or_create_cache_value
         Err(Error::Model(ModelError::UnconfirmedCell(addr)))
     );
     assert_eq!(write(&xml, &base, id)?, xml);
+    Ok(())
+}
+
+#[test]
+fn error_bars_come_change_and_go_in_an_existing_file() -> Result<()> {
+    let bars = |amount| ErrorBars {
+        across: false,
+        sides: ErrorSides::Both,
+        amount,
+        capped: true,
+        line: None,
+    };
+    let change = |xml: &str, errors: Vec<ErrorBars>| -> Result<String> {
+        let (doc, id) = open(xml)?;
+        let base = doc.snapshot()?;
+        let (_, _, chart) = objects(&base, id)?;
+        let mut item = chart.clone();
+        item.series[1].look.errors = errors;
+        let edited = doc.edit(base.version(), |tx| tx.replace(id, Object::Chart(item)))?;
+        write(xml, &edited, id)
+    };
+    let shown = |xml: &str| -> Result<Vec<Vec<ErrorBars>>> {
+        let (doc, id) = open(xml)?;
+        let base = doc.snapshot()?;
+        let series = objects(&base, id)?.2.series.iter();
+        Ok(series.map(|s| s.look.errors.clone()).collect())
+    };
+    for version in VERSIONS {
+        let xml = fixture(version);
+        let fixed = bars(ErrorAmount::Fixed(Scalar::new(2.)?));
+        let first = change(&xml, vec![fixed.clone()])?;
+        assert_eq!(shown(&first)?, [vec![], vec![fixed]]);
+        assert!(first.contains(KEEP) && first.contains("u:k='1'"));
+        let share = bars(ErrorAmount::Percent(Scalar::new(25.)?));
+        let second = change(&first, vec![share.clone()])?;
+        assert_eq!(shown(&second)?, [vec![], vec![share]]);
+        assert_eq!(second.matches("error-indicator").count(), 1);
+        let (doc, id) = open(&second)?;
+        let base = doc.snapshot()?;
+        let mut item = objects(&base, id)?.2.clone();
+        let column = item.series[0].values;
+        item.series[1].look.errors = vec![bars(ErrorAmount::Own {
+            plus: Some(ErrorSource::Cells(column)),
+            minus: Some(ErrorSource::Cells(column)),
+        })];
+        let edited = doc.edit(base.version(), |tx| tx.replace(id, Object::Chart(item)))?;
+        let linked = write(&second, &edited, id)?;
+        let found = shown(&linked)?;
+        assert!(found[0].is_empty() && found[1].len() == 1);
+        let own = |range: eoc_model::CellRange| (range.first_column, range.row_count);
+        assert!(found[1][0].ranges().map(own).eq([own(column); 2]));
+        let third = change(&linked, Vec::new())?;
+        assert_eq!(shown(&third)?, [vec![], vec![]]);
+        assert!(!third.contains("error-indicator"));
+    }
     Ok(())
 }

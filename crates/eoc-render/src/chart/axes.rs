@@ -1,6 +1,6 @@
 use super::{
-    Builder, ChartKind, LabelKind, Point, Rect, RenderError, Result, Shape, ink, invalid,
-    series::Prepared, text,
+    Builder, ChartKind, LabelKind, Point, Rect, RenderError, Result, Shape, errors, ink, invalid,
+    series::Prepared, table, table::place_table, text,
 };
 use crate::MAX_EMU;
 use eoc_model::format::DateSystem;
@@ -12,6 +12,7 @@ use eoc_model::{Axis, AxisScale, Crossing, SeriesData, Stacking, TickLabels, Tic
 
 const LINE: [u8; 4] = [117, 132, 151, 255];
 const GRID: [u8; 4] = [223, 229, 236, 255];
+const SCENE: f64 = 0.853;
 const MINOR_GRID: [u8; 4] = [237, 241, 245, 255];
 /// More ticks than this cannot be told apart in any image.
 const TICKS: usize = 2_000;
@@ -86,6 +87,14 @@ impl ChartAxes {
             (self.x_min, self.x_max)
         } else {
             (self.y_min, self.y_max)
+        }
+    }
+
+    pub(super) fn logarithmic(self) -> bool {
+        if self.horizontal {
+            self.x_logarithmic
+        } else {
+            self.y_logarithmic
         }
     }
 
@@ -187,7 +196,7 @@ pub(super) struct Field {
 const BELOW: f64 = 0.635;
 const BESIDE: f64 = 0.928;
 /// How many points labels stick out of the space around the plot, and the ends of an upright axis.
-const OVERHANG: f64 = 4.5;
+pub(super) const OVERHANG: f64 = 4.5;
 const ENDS: f64 = 6.;
 /// The height of a level of categories in ems.
 const LEVEL: f64 = 1.9387;
@@ -206,6 +215,8 @@ struct Reach {
 /// Space that an automatic axis leaves around its values.
 #[derive(Clone, Copy, PartialEq)]
 enum Padding {
+    /// Charts with depth end at the first step that holds all values.
+    Deep,
     None,
     Scatter,
     Plain,
@@ -221,23 +232,24 @@ fn reach(low: f64, high: f64, padding: Padding) -> (f64, f64) {
         return (0., 1.);
     }
     let spread = high - low;
+    let beyond = if padding == Padding::Deep { 0. } else { 0.05 };
     if high <= 0. {
         let (from, to) = reach(-high, -low, padding);
         return (-to, -from);
     }
     if low < 0. {
-        return (low - spread * 0.05, high + spread * 0.05);
+        return (low - spread * beyond, high + spread * beyond);
     }
     // Zero leaves the axis only when the values lie close together.
     if spread == 0. || spread > high / 6. * (1. + 1e-12) {
-        return (0., high * 1.05);
+        return (0., high * (1. + beyond));
     }
     let below = if padding == Padding::Scatter {
         0.05
     } else {
         0.5
     };
-    (low - spread * below, high + spread * 0.05)
+    (low - spread * below, high + spread * beyond)
 }
 
 /// The distance between two ticks.
@@ -403,6 +415,7 @@ fn scale(
         [Some(from), None] if padding == Padding::None => (from, high.max(0.)),
         // Zero ends an axis of negative values also when its minimum is fixed.
         [Some(from), None] if from < high && high <= 0. => (from, reach(from, high, padding).1),
+        [Some(from), None] if padding == Padding::Deep => (from, high),
         [Some(from), None] => (from, high + (high - from) * 0.05),
         [None, Some(to)] => (reach(low.min(to), to, padding).0, to),
         [None, None] => values,
@@ -466,13 +479,14 @@ struct Side {
     far: bool,
 }
 
-fn side(axes: ChartAxes, axis: &Axis, x: bool, secondary: bool) -> Side {
+/// `scattered` axes both hold numbers and cross at zero.
+fn side(axes: ChartAxes, axis: &Axis, x: bool, secondary: bool, scattered: bool) -> Side {
     let (low, high) = if x {
         (axes.y_min, axes.y_max)
     } else {
         (axes.x_min, axes.x_max)
     };
-    let numeric = x != axes.horizontal;
+    let numeric = scattered || x != axes.horizontal;
     let origin = if numeric { 0_f64.clamp(low, high) } else { low };
     let at = match axis.look.crossing {
         Crossing::Automatic if secondary => high,
@@ -571,6 +585,20 @@ impl Builder<'_> {
                     low = low.min(p.y);
                     high = high.max(p.y);
                 }
+                for (place, bars) in source.look.errors.iter().enumerate() {
+                    let own = self.data.series[i].errors.get(place);
+                    // A share of a negative value has its upper end below the lower one.
+                    let reaches = errors::reaches(bars, &series[i], own);
+                    for end in reaches.iter().flat_map(|reach| reach.ends) {
+                        if bars.across {
+                            left = left.min(end);
+                            right = right.max(end);
+                        } else {
+                            low = low.min(end);
+                            high = high.max(end);
+                        }
+                    }
+                }
             }
             if !used {
                 continue;
@@ -586,9 +614,11 @@ impl Builder<'_> {
             };
             between |= along.look.between.unwrap_or(true);
             let slot = usize::from(secondary);
+            // Shares end at the first step that holds them, also with error bars beyond the whole.
             let padding = match (percent, categories) {
                 (true, _) => Padding::None,
                 (false, 0) => Padding::Scatter,
+                (false, _) if chart.look.view.is_some() => Padding::Deep,
                 (false, _) => Padding::Plain,
             };
             let values = self.values(slot, along, [low, high], padding, horizontal, room)?;
@@ -676,7 +706,10 @@ impl Builder<'_> {
             digit,
             across,
         };
-        let percent = padding == Padding::None;
+        let own = self.chart.series.iter();
+        let percent = own
+            .filter(|series| usize::from(series.secondary) == slot)
+            .any(|series| series.stacking == Stacking::Percent);
         scale(low, high, padding, &axis.look.scale, &mut |size, ends| {
             let mut widths = [0.; 2];
             if across && labelled {
@@ -712,6 +745,17 @@ impl Builder<'_> {
         let outer = self.plot;
         let mut room = outer;
         let mut ends = Vec::new();
+        self.grid = None;
+        if let Some(axes) = self.axes[0].filter(|_| chart.look.table.is_some()) {
+            let upright = !axes.horizontal;
+            let axis = if upright {
+                &chart.primary.x
+            } else {
+                &chart.primary.y
+            };
+            let labels = self.tick_labels(0, axes, axis, upright)?;
+            self.grid = self.measure_table(axes, outer, labels)?;
+        }
         for (i, axes) in self.axes.into_iter().enumerate() {
             let Some(axes) = axes else {
                 continue;
@@ -721,22 +765,45 @@ impl Builder<'_> {
             } else {
                 &chart.secondary
             };
+            let field = self.fields[i].as_ref();
+            let scattered = field.is_some_and(|field| matches!(field.domain, Domain::Numbers));
             for (x, axis) in [(true, &settings.x), (false, &settings.y)] {
                 if axis.hidden {
                     continue;
                 }
-                let labels = self.tick_labels(i, axes, axis, x)?;
-                let tiers = self.tiers(i, axes, axis, x);
+                let mut labels = self.tick_labels(i, axes, axis, x)?;
+                let mut tiers = self.tiers(i, axes, axis, x);
+                let tabled = i == 0 && self.grid.is_some();
+                let named = x != axes.horizontal;
+                if tabled && named && x {
+                    labels.clear();
+                    tiers.clear();
+                }
                 let reach = self.reach(axis, x, &labels, tiers.len())?;
                 let out = if tiers.is_empty() { OVERHANG } else { 6. } * self.pt();
-                let extent = (reach.end - out).max(0.);
+                let mut extent = (reach.end - out).max(0.);
+                let far = side(axes, axis, x, i != 0, scattered).far;
+                let mut below = 0.;
+                if let Some(grid) = self.grid.as_mut().filter(|_| tabled) {
+                    // The column of names lies where the labels on the left are.
+                    if !x && !far {
+                        extent = 0.;
+                    }
+                    if x && !named {
+                        extent = reach.end + table::BELOW_VALUES * ink::PX_PER_PT;
+                        grid.gap = extent;
+                    }
+                    if x {
+                        below = extent + grid.height() + out;
+                    }
+                }
                 let title = if !axis.title.is_empty() && !axis.look.title.overlay {
                     let font = self.font(&axis.look.title.text, self.em);
                     self.title_height(&axis.title, &font)?
                 } else {
                     0.
                 };
-                if reach.level {
+                if reach.level && !labels.is_empty() {
                     for (place, half) in reach.halves {
                         ends.push((x, axes.fraction(x, place), half));
                     }
@@ -748,9 +815,9 @@ impl Builder<'_> {
                         field.tiers = tiers;
                     }
                     field.labels[usize::from(!x)] = labels;
-                    field.extents[usize::from(!x)] = reach.end;
+                    field.extents[usize::from(!x)] = reach.end.max(below);
                 }
-                let place = side(axes, axis, x, i != 0);
+                let place = side(axes, axis, x, i != 0, scattered);
                 // Labels inside the plot take no space, but Excel's steps count them.
                 let taken = place
                     .labels
@@ -767,8 +834,15 @@ impl Builder<'_> {
                 }
             }
         }
+        let names = self.row_names_width()?;
         let sticks = ENDS * self.pt();
+        let lead = table::LEAD * self.pt();
         for area in [&mut self.plot, &mut room] {
+            area.right -= names;
+            // The lower edge of a table stays where it is, however large the labels of the axis are.
+            if let Some((axes, grid)) = self.axes[0].zip(self.grid.as_ref()) {
+                place_table(axes, outer, grid, lead, area);
+            }
             let (wide, high) = (area.right - area.left, area.bottom - area.top);
             for &(x, at, half) in &ends {
                 if x {
@@ -792,9 +866,14 @@ impl Builder<'_> {
             self.plot = whole;
             self.choose(series, room)?;
             room = self.surround()?;
+            // The steps follow the front of a box, which is smaller than its room.
+            if let Some((front, _)) = self.boxed_plot()? {
+                room = front;
+            }
         }
         self.plot.validate()?;
         self.panel(self.plot, &chart.look.plot, 0.)?;
+        self.deepen()?;
         for (i, axes) in self.axes.into_iter().enumerate() {
             let Some(axes) = axes else {
                 continue;
@@ -822,6 +901,10 @@ impl Builder<'_> {
                     self.axis(i, axes, axis, x)?;
                 }
             }
+        }
+        self.row_names()?;
+        if let Some((axes, grid)) = self.axes[0].zip(self.grid.take()) {
+            self.table(axes, &grid)?;
         }
         Ok(())
     }
@@ -1069,12 +1152,27 @@ impl Builder<'_> {
             let Some(line) = line else {
                 continue;
             };
-            let Some(pen) = self.pen(Some(line), 1., Some(rgba)) else {
+            let Some(mut pen) = self.pen(Some(line), 1., Some(rgba)) else {
                 continue;
             };
+            if self.depth.is_some() && self.form == super::ChartForm::Print {
+                // Excel 16.0.20625 prints the lines of a scene thinner, but never below this.
+                pen.width = (pen.width * SCENE).max(SCENE * ink::PX_PER_PT);
+            }
             for &value in values {
                 let points = self.across(axes, plot, x, value);
-                if pen.dash.is_empty() {
+                if let Some(depth) = self.depth {
+                    // Along the floor or the side first, and then over the back.
+                    let [mut a, mut b] = points;
+                    if !x && depth.turned() {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    let mut line = vec![a, depth.at(a, 1.), depth.at(b, 1.)];
+                    if x && depth.below() {
+                        line.remove(0);
+                    }
+                    self.stroke(line, false, &pen, None, None)?;
+                } else if pen.dash.is_empty() {
                     let [a, b] = points;
                     self.mark(Shape::Line(a, b, pen.width), pen.rgba, None)?;
                 } else {
@@ -1101,9 +1199,26 @@ impl Builder<'_> {
     }
 
     fn axis(&mut self, slot: usize, axes: ChartAxes, axis: &Axis, x: bool) -> Result<()> {
-        let plot = self.plot;
+        let mut plot = self.plot;
+        if let Some(depth) = self.depth {
+            if x && depth.below() {
+                return Ok(());
+            }
+            if !x && depth.turned() {
+                let corner = |x, y| depth.at(Point { x, y }, 1.);
+                let (a, b) = (corner(plot.left, plot.top), corner(plot.right, plot.bottom));
+                plot = Rect {
+                    left: a.x,
+                    top: a.y,
+                    right: b.x,
+                    bottom: b.y,
+                };
+            }
+        }
         let secondary = slot != 0;
-        let place = side(axes, axis, x, secondary);
+        let field = self.fields[slot].as_ref().ok_or_else(invalid)?;
+        let scattered = matches!(field.domain, Domain::Numbers);
+        let place = side(axes, axis, x, secondary, scattered);
         let sign = if x == place.far { -1. } else { 1. };
         let (from, to) = if x {
             (plot.left, plot.right)
@@ -1127,6 +1242,7 @@ impl Builder<'_> {
         let line = edge(place.line);
         let pen = self.pen(axis.look.line.as_ref(), 1., Some(LINE));
         let field = self.fields[slot].as_mut().ok_or_else(invalid)?;
+        let valued = x == axes.horizontal || matches!(field.domain, Domain::Numbers);
         let index = usize::from(!x);
         let labels = std::mem::take(&mut field.labels[index]);
         let (extent, inner, title) = (
@@ -1263,15 +1379,31 @@ impl Builder<'_> {
         let turned = turn.abs() > 20.;
         let room = em * if x && !turned { 2.5 } else { 1.15 };
         let most = ((to - from) / room).floor().max(1.) as usize;
+        // Labels of values stand at both ends of the axis, those of categories between them.
+        let mut wide = 0_f64;
+        let gaps = labels.len().saturating_sub(1).max(1) as f64;
+        if valued && x && !turned {
+            for (_, text) in &labels {
+                wide = wide.max(self.measure(text, &font)?.0 * font.em);
+            }
+        }
         let skip = match axis.look.label_step {
             Some(step) => step.max(1) as usize,
+            None if valued && !(x && turned) => {
+                let need = if x { wide } else { font.em };
+                (need * gaps / (to - from)).ceil().max(1.) as usize
+            }
             None => labels.len().div_ceil(most),
         };
-        let spacing = (to - from) / labels.len().div_ceil(skip) as f64;
+        let spacing = if valued {
+            (to - from) * skip as f64 / gaps
+        } else {
+            (to - from) / labels.len().div_ceil(skip) as f64
+        };
         for (value, label) in labels.into_iter().step_by(skip) {
             let size = extent - gap;
             let slot = match (x, turned) {
-                (true, false) => (spacing * 0.96, 1.5 * size),
+                (true, false) => ((spacing * 0.96).max(wide), 1.5 * size),
                 (true, true) => (size.max(spacing * 0.96), size),
                 (false, _) => (size, spacing * 0.96),
             };

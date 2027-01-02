@@ -366,7 +366,9 @@ impl Painter<'_, '_> {
             };
             let series = &chart.series[key.series];
             let point = key.point.and_then(|point| series.points.get(&point));
-            self.bar(area, &[point, Some(&series.shape)], key.color, hit)?;
+            if !key.plain {
+                self.bar(area, &[point, Some(&series.shape)], key.color, hit)?;
+            }
             let center = [x + KEY_ROOM + width / 2., middle];
             let name = key.name(self.builder.fonts).to_owned();
             self.write(LabelKind::Legend(hit), &name, center, &font, 0.)?;
@@ -483,12 +485,14 @@ impl Painter<'_, '_> {
                     x: axes.center(index),
                     y: axes.y(&found.scale, *share),
                 });
-                let points = points.collect();
+                let points: Vec<_> = points.collect();
                 let hit = ChartHit {
                     series: *line,
                     point: None,
                 };
-                self.builder.stroke(points, false, &pen, Some(hit), None)?;
+                if points.len() > 1 {
+                    self.builder.stroke(points, false, &pen, Some(hit), None)?;
+                }
             }
         }
         if let Some(labels) = &series.labels {
@@ -517,13 +521,17 @@ impl Painter<'_, '_> {
         let stated = look.number_format.as_ref().filter(|format| !format.linked);
         let code = stated.map_or(code, |format| format.code.as_str());
         let plot = self.builder.plot;
+        let bins = matches!(
+            self.chart.series[plan.series].kind,
+            ExtendedKind::Histogram(_)
+        );
         for (index, bar) in plan.bars.iter().enumerate() {
             let Some(bar) = bar else { continue };
             let value = formatted(bar.value, code, self.builder.locale, self.builder.system)
                 .unwrap_or_else(|| bar.value.to_string());
             let parts = text::Parts {
                 series: name,
-                category: &bar.name,
+                category: &text::name_or_number(if bins { "" } else { &bar.name }, index),
                 value,
                 percent: None,
             };
@@ -629,6 +637,7 @@ pub fn extended_layout(
         value_format: cells.value_format.clone(),
         category_format: None,
         hidden: Vec::new(),
+        errors: Vec::new(),
     });
     let data = ChartData {
         version: snapshot.version(),
@@ -659,6 +668,8 @@ pub fn extended_layout(
         plot: whole,
         fields: [None, None],
         axes: [None; 2],
+        depth: None,
+        grid: None,
         points: Vec::new(),
         labels: Vec::new(),
         marks: Vec::new(),

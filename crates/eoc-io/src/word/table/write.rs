@@ -134,6 +134,9 @@ impl Writer<'_> {
                 self.add(&geometry::render_overlap(w, false))?;
             }
         }
+        if layout.right_to_left {
+            self.add("<w:bidiVisual/>")?;
+        }
         if let Some(preferred) = layout.preferred_width {
             self.add(&geometry::render_width(w, "tblW", preferred))?;
         }

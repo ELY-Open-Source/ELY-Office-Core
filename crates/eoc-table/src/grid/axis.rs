@@ -117,6 +117,32 @@ impl Axis {
         })
     }
 
+    /// The tracks as Excel 16.0.20625 prints them at a percentage: each one takes whole units of
+    /// 1/600 inch there. The sizes stay those of a page at full size. See excel_glyph_scale.ps1.
+    pub(crate) fn printed(&self, percent: u16) -> Self {
+        const UNIT: u64 = 914_400 / 600;
+        let percent = u64::from(percent.max(1));
+        let mut offset = 0;
+        let runs = self.runs.iter().map(|run| {
+            let units = (run.size * percent + 50 * UNIT) / (100 * UNIT);
+            let size = (units.max(1) * UNIT * 100 + percent / 2) / percent;
+            let start = offset;
+            offset += u64::from(run.end - run.first) * size;
+            Run {
+                offset: start,
+                end_emu: offset,
+                size,
+                ..*run
+            }
+        });
+        let runs = runs.collect();
+        Self {
+            runs,
+            count: self.count,
+            extent: offset,
+        }
+    }
+
     pub(crate) fn edge(&self, index: u32) -> u64 {
         let i = self.runs.partition_point(|run| run.end <= index);
         self.runs.get(i).map_or(self.extent, |run| {
@@ -200,5 +226,32 @@ impl Window {
             .saturating_sub(count)
             .max(self.domain.start)
             ..self.visible.end.saturating_add(count).min(self.domain.end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printed_tracks_take_the_units_of_excel_at_every_scale() {
+        const UNIT: u64 = 914_400 / 600;
+        let answers = include_str!("../../../../tests/excel/look/scaled_tracks.tsv");
+        let mut compared = 0;
+        for answer in answers.lines().skip(1) {
+            let fields: Vec<_> = answer.split('\t').collect();
+            let [percent, full, printed] = [1, 2, 3].map(|i| fields[i].parse::<u64>().unwrap());
+            let mut tracks = GridTracks::default();
+            tracks.set_hidden(2..4, true).unwrap();
+            let axis = Axis::new(200, &tracks, full * UNIT).unwrap();
+            let page = axis.printed(percent as u16);
+            // Rounding adds up to half an EMU for each track.
+            let scaled = (page.edge(104) * percent + 50) / 100;
+            assert!(scaled.abs_diff(102 * printed * UNIT) <= 102, "{answer}");
+            assert_eq!((page.before(104), page.shown()), (102, 198));
+            assert_eq!(page.through(page.edge(104)), 102);
+            compared += 1;
+        }
+        assert!(compared > 80, "{compared}");
     }
 }

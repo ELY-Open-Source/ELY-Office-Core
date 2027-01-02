@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use eoc_text::{Fonts, LayoutError, LineBox};
+use eoc_text::{Fonts, LayoutError, LineBox, is_picture};
 use ttf_parser::{Face, GlyphId, Tag};
 
 use super::{BoxLayout, ResolvedBox, Result, Rotation, SlideTextLine};
@@ -59,14 +59,12 @@ fn measure(fonts: &Fonts, line: &LineBox, index: usize) -> Result<Option<Extent>
         let id = GlyphId(glyph.id);
         let left = x + glyph.x_offset as f64;
         let base = -(y + glyph.y_offset as f64);
-        if let Some(ink) = face.glyph_bounding_box(id) {
+        if let Some([x_min, y_min, x_max, y_max]) = cluster.synthesis.bounds(&face, id) {
             extent.include(
-                [ink.x_min, ink.x_max].map(|v| left + f64::from(v) * horizontal),
-                [ink.y_max, ink.y_min].map(|v| base - f64::from(v) * vertical),
+                [x_min, x_max].map(|v| left + f64::from(v) * horizontal),
+                [y_max, y_min].map(|v| base - f64::from(v) * vertical),
             );
-        } else if face.glyph_raster_image(id, u16::MAX).is_some()
-            || face.glyph_svg_image(id).is_some()
-        {
+        } else if is_picture(&face, id) {
             extent.include(
                 [left, left + glyph.x_advance as f64],
                 [-line.ascent as f64, (line.thickness - line.ascent) as f64],

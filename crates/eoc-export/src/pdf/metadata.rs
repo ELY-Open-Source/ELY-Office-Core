@@ -23,9 +23,21 @@ pub struct PdfProperties {
     pub modified: Option<PdfTime>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PdfPictures {
+    /// Every sample of the document, and its own JPEG data.
+    #[default]
+    Lossless,
+    /// Smaller files with less detail, as Word writes them at its standard quality: 200 samples
+    /// per inch for anything from 275 on, and JPEG except for pictures with a palette. Unlike Word
+    /// it keeps the document's own JPEG data, or a lossless form, where that is smaller.
+    Reduced,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PdfOptions {
     pub properties: PdfProperties,
+    pub pictures: PdfPictures,
     /// A BCP 47 tag that replaces the language declared by the document.
     pub language: Option<String>,
 }

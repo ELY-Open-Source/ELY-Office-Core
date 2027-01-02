@@ -52,7 +52,7 @@ fn export(
         fonts: fonts.fork(),
         content,
         selection: PageSelection::default(),
-        target: Target::Pdf,
+        target: Target::Pdf(PdfOptions::default()),
     });
     let mut outcomes = run(
         1,

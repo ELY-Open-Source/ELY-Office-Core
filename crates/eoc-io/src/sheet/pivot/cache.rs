@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use eoc_model::{CellRange, Model, PivotCache, PivotItem};
+use eoc_model::{CellRange, Model, PivotCache, PivotFormula, PivotItem};
 use eoc_table::format::DateSystem;
 use roxmltree::Node;
 
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{Error, Result, xml};
 
-pub(super) fn items(
+pub(in crate::sheet) fn items(
     list: Node<'_, '_>,
     system: DateSystem,
     budget: &mut usize,
@@ -148,7 +148,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
     for (i, node) in children(list, "cacheField").enumerate() {
         known(
             node,
-            &["name", "databaseField", "numFmtId"],
+            &["name", "databaseField", "numFmtId", "formula"],
             &["sharedItems", "fieldGroup"],
         )?;
         let is_base = i < width;
@@ -159,6 +159,16 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
         if is_base {
             names.push(decode_name(attr(node, "name")?)?);
         }
+        let formula = node.attribute("formula").map(decode_name).transpose()?;
+        if is_base && formula.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let formula = formula
+            .map(|formula| {
+                let name = decode_name(attr(node, "name")?)?;
+                Ok::<_, Error>(PivotFormula { name, formula })
+            })
+            .transpose()?;
         let raw = child(node, "sharedItems")?
             .map(|n| items(n, system, budget))
             .transpose()?
@@ -166,6 +176,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
         fields.push(Field {
             source: i as u32,
             raw,
+            formula,
             ..Field::default()
         });
     }
@@ -180,7 +191,7 @@ pub(super) fn read(reader: &mut Reader<'_, '_>, model: &Model, parts: &PartsRef)
                 .then(|| decode_name(attr(node, "name")?))
                 .transpose()?;
             fields::group(&mut fields, i, (width, name), group, system, budget)?;
-        } else if i >= width {
+        } else if i >= width && fields[i].formula.is_none() {
             return Err(Error::Unsupported);
         }
     }

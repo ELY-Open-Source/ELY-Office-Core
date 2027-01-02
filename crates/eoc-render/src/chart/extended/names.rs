@@ -3,9 +3,9 @@ use super::{Font, Painter, Result};
 
 const ELLIPSIS: char = '\u{2026}';
 /// The share of the height below title and legend that names may take.
-const ROOM: f64 = 0.35;
-/// How many bars a turned name may reach across.
-const REACH: f64 = 1.56;
+const ROOM: f64 = 1. / 3.;
+/// The angles that Excel tries, and how many bars long a name may be for each.
+const TURNS: [(f64, f64); 2] = [(30., 1.7), (60., 2.45)];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Arrangement {
@@ -20,6 +20,8 @@ pub(super) struct Names {
     pub texts: Vec<String>,
     /// Widths of the shown texts.
     pub widths: Vec<f64>,
+    /// The room of the first name. A name that is cut takes all of it.
+    pub first: f64,
     /// Height below the gap of the axis.
     pub height: f64,
 }
@@ -82,12 +84,15 @@ impl Painter<'_, '_> {
             (Arrangement::Rows(2), pair)
         } else {
             // Turned as little as possible while neighbours stay a line apart.
-            let fits = |angle: &f64| {
-                let (sin, cos) = angle.to_radians().sin_cos();
-                slot * sin >= line && widest.min(most) * cos + line * sin <= REACH * slot
+            let fits = |(angle, bars): &(f64, f64)| {
+                slot * angle.to_radians().sin() >= line && widest.min(most) <= bars * slot
             };
-            let angle = [30., 60.].into_iter().find(fits).unwrap_or(90.);
+            let angle = TURNS.into_iter().find(fits).map_or(90., |(angle, _)| angle);
             (Arrangement::Turned(angle), most)
+        };
+        let first = match names.first() {
+            Some(name) => self.measure(name, font)?.min(limit),
+            None => 0.,
         };
         let mut texts = Vec::with_capacity(names.len());
         let mut widths = Vec::with_capacity(names.len());
@@ -108,6 +113,7 @@ impl Painter<'_, '_> {
             arrangement,
             texts,
             widths,
+            first,
             height,
         })
     }

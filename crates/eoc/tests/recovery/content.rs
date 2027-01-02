@@ -351,6 +351,57 @@ fn automatic_results_are_marked_for_calculation_instead_of_being_trusted() -> Re
     Ok(())
 }
 
+/// A point of a recovered workbook holds cells that went through a file, unlike the first point.
+#[test]
+fn a_second_recovery_returns_the_same_cells_as_the_first() -> Result {
+    for format in [
+        FileFormat::Xlsx(Conformance::Transitional),
+        FileFormat::Xlsx(Conformance::Strict),
+        FileFormat::Ods(OdfVersion::V1_4),
+    ] {
+        let folder = Folder::new();
+        let store = folder.store();
+        let mut session = Session::default();
+        let id = session.create(format)?;
+        let values = [
+            CellValue::Boolean(true),
+            CellValue::Boolean(false),
+            CellValue::Number(-7.5),
+            CellValue::Error("#N/A".into()),
+            CellValue::Text("1".into()),
+        ];
+        let log = start(&session, id, &store)?;
+        enter(&session, id, &[(0, 0, CellValue::Number(1.))])?;
+        point(&session, &log)?;
+        let cells: Vec<_> = (700..)
+            .zip(values.clone())
+            .map(|(row, value)| (row, 3, value))
+            .collect();
+        let entered = enter(&session, id, &cells)?;
+        let held = |snapshot: &Snapshot| {
+            let grid = table(snapshot.model(), at(snapshot, 0, 0).table).unwrap();
+            let rows = 700..700 + values.len() as u32;
+            rows.map(|row| (grid.cell(row, 3).unwrap().text.clone(), grid.value(row, 3)))
+                .collect::<Vec<_>>()
+        };
+        let expected = held(&entered);
+        point(&session, &log)?;
+        let mut branch = log.branch();
+        log.release()?;
+        for round in 1..=3 {
+            let mut session = Session::default();
+            let restored = inspect(&store, branch)?.restore(&mut session, None)?;
+            let snapshot = session.document(restored.document)?.snapshot()?;
+            assert_eq!(held(&snapshot), expected, "{format:?} {round}");
+            let log = start(&session, restored.document, &store)?;
+            point(&session, &log)?;
+            branch = log.branch();
+            log.release()?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_change_that_is_more_than_cells_is_stored_in_full() -> Result {
     let folder = Folder::new();

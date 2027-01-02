@@ -60,15 +60,42 @@ pub(crate) fn kind(source: &str) -> Result<FormulaKind> {
     }
 }
 
+/// What a matrix is to this workbook. One cell with one value takes typing like any other formula.
+pub(crate) fn role(source: &str, one: bool) -> Result<FormulaKind> {
+    let found = kind(source)?;
+    if one && found == FormulaKind::Array {
+        let parsed = formula::parse(source).map_err(|_| Error::Unrepresentable)?;
+        if parsed.gives_one_value() {
+            return Ok(FormulaKind::Dynamic);
+        }
+    }
+    Ok(found)
+}
+
+/// A formula that spills is stored as a matrix, which the next reader may take for a fixed one.
+pub(crate) fn fits(source: &str, known: &FormulaKind) -> Result<bool> {
+    let found = kind(source)?;
+    Ok(found == *known || found == FormulaKind::Array && *known == FormulaKind::Dynamic)
+}
+
+pub(crate) fn is_one(cell: Node<'_, '_>) -> Result<bool> {
+    Ok(present(cell) && positive(cell, HEIGHT)? == 1 && positive(cell, WIDTH)? == 1)
+}
+
 pub(crate) fn present(cell: Node<'_, '_>) -> bool {
     cell.has_attribute((TABLE, HEIGHT)) || cell.has_attribute((TABLE, WIDTH))
 }
 
 pub(super) fn safe(cell: Node<'_, '_>, anchor: bool) -> Result<bool> {
+    Ok(!cell.has_attribute((TABLE, "number-columns-spanned"))
+        && !cell.has_attribute((TABLE, "number-rows-spanned"))
+        && safe_content(cell, anchor)?)
+}
+
+/// Like `safe`, but the cell may be merged, as a matrix of one cell can be.
+fn safe_content(cell: Node<'_, '_>, anchor: bool) -> Result<bool> {
     if !cell.has_tag_name((TABLE, "table-cell"))
         || protected(cell)?
-        || cell.has_attribute((TABLE, "number-columns-spanned"))
-        || cell.has_attribute((TABLE, "number-rows-spanned"))
         || cell.has_attribute((TABLE, "formula")) != anchor
         || !anchor && present(cell)
         || !cache::plain_content(cell)
@@ -178,8 +205,8 @@ pub(super) fn read(
                 && rows.len() == 1
                 && cols.len() == 1
                 && let Some(source) = table.formula(rows.start, cols.start)
-                && safe(node, true)?
-                && let Ok(kind) = kind(source)
+                && (safe(node, true)? || is_one(node)? && safe_content(node, true)?)
+                && let Ok(kind) = role(source, is_one(node)?)
             {
                 let region = FormulaRegion {
                     rows: rows.start..end(rows.start, positive(node, HEIGHT)?, ROWS)?,

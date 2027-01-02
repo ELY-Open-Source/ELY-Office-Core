@@ -79,6 +79,7 @@ fn to_ods(look: &mut CellLook) {
         value => value,
     };
     alignment.stacked = false;
+    look.check_box = false;
     look.font.underline = look.font.underline.map(|line| match line {
         Underline::Accounting => Underline::Single,
         Underline::DoubleAccounting => Underline::Double,
@@ -274,7 +275,7 @@ pub(super) fn plan(
     if next.is_empty() {
         return Ok(materialized);
     }
-    let projected = base.preview_edit(|tx| {
+    let projected = base.project(|tx| {
         for (id, table) in next {
             tx.replace(id, Object::Table(table))?;
         }

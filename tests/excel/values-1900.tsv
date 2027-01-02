@@ -1,0 +1,386 @@
+book	values-1900	1900	16.0.20625.0
+input	A1	n:3
+input	A2	n:-1.5
+input	A3	n:0
+input	A4	n:7
+input	A5	n:7
+input	A6	n:12.25
+input	A7	n:0.1
+input	A8	n:-4
+input	B1	n:5
+input	B2	t:5
+input	B3	t:abc
+input	B4	b:TRUE
+input	B6	f:=""
+input	B7	t:2.50
+input	B8	n:1
+input	C1	n:1
+input	C2	e:#N/A
+input	C3	n:2
+input	C4	e:#DIV/0!
+input	C5	t:x
+input	C6	b:FALSE
+input	C8	n:9
+input	D1	t:apple
+input	D2	t:Apple pie
+input	D3	t:banana
+input	D4	t:ap?le
+input	D5	t:a*b
+input	D6	f:=""
+input	D8	t:APPLE
+input	E1	n:1
+input	E2	n:2
+input	E3	n:3
+input	E4	n:5
+input	E5	n:5
+input	E6	n:8
+input	E7	n:13
+input	E8	n:21
+input	F1	n:21
+input	F2	n:13
+input	F3	n:8
+input	F4	n:5
+input	F5	n:5
+input	F6	n:3
+input	F7	n:2
+input	F8	n:1
+input	G1	n:44197
+input	G2	n:44228
+input	G3	n:44256.5
+input	G4	n:43831
+input	G5	n:60
+input	G6	n:59
+input	G7	n:61
+input	G8	n:45292
+input	H1	b:TRUE
+input	H2	b:FALSE
+input	H3	b:TRUE
+input	H4	b:FALSE
+input	H5	b:TRUE
+input	H6	b:TRUE
+input	H7	b:FALSE
+input	H8	b:FALSE
+input	J1	t:alpha
+input	J2	t:beta
+input	J3	t:delta
+input	J4	t:gamma
+input	J5	t:omega
+input	J6	t:pi
+input	J7	t:rho
+input	J8	t:sigma
+input	K1	n:-1000
+input	K2	n:200
+input	K3	n:300
+input	K4	n:400
+input	K5	n:500
+input	K6	n:0
+input	K7	n:-50
+input	K8	n:100
+input	L1	t:1
+input	L2	t:2
+input	L3	t:03
+input	L4	t:-4
+input	L5	t:1e2
+input	L6	t:12%
+input	L7	t:$5
+input	L8	t:1,234
+input	M1	n:1e+307
+input	M2	n:1e-307
+input	M3	n:123456789012345
+input	M4	n:0.30000000000000004
+input	M5	n:-0.5
+input	M6	n:2.5
+input	M7	n:1.005
+input	M8	n:1000000000000000.0
+input	N1	t:2021-01-01
+input	N2	t:1/2/2021
+input	N3	t:Jan 5, 2021
+input	N4	t:12:30
+input	N5	t:6:00 PM
+input	N6	t:2/29/1900
+input	N7	t:31/12/2020
+input	N8	t:1-Mar-21
+input	P1	n:1
+input	P2	n:2
+input	P3	n:4
+input	P4	n:0.5
+input	P5	n:1
+input	P7	t:k
+input	P8	n:3
+input	Q1	n:2
+input	Q2	n:-1
+input	Q3	n:1
+input	Q4	n:3
+input	Q5	n:2
+input	Q7	n:5
+input	Q8	b:TRUE
+input	R1	n:5
+input	R2	n:0
+input	R3	n:3
+input	R4	n:1
+input	R5	n:3
+input	R7	f:=""
+input	R8	t:4
+input	A20	t:Name
+input	B20	t:Dept
+input	C20	t:Age
+input	D20	t:Pay
+input	E20	t:Start
+input	A21	t:Ann
+input	B21	t:East
+input	C21	n:31
+input	D21	n:1200.5
+input	E21	n:44197
+input	A22	t:Bob
+input	B22	t:West
+input	C22	n:45
+input	D22	n:900
+input	E22	n:43831
+input	A23	t:Cid
+input	B23	t:East
+input	D23	n:1500
+input	E23	n:44228
+input	A24	t:Dee
+input	B24	t:north
+input	C24	n:28
+input	D24	t:n/a
+input	E24	n:45292
+input	A25	t:Ann
+input	B25	t:West
+input	C25	n:52
+input	D25	n:2100.25
+input	E25	n:44000
+input	A26	t:Eve
+input	B26	f:=""
+input	C26	n:39
+input	D26	n:0
+input	E26	n:44197
+input	A27	t:annie
+input	B27	t:East
+input	C27	n:45
+input	D27	n:-300
+input	A30	t:Name
+input	B30	t:Dept
+input	C30	t:Age
+input	D30	t:Age
+input	E30	t:Pay
+input	F30	t:Rule
+input	A31	t:Ann
+input	B31	t:East
+input	C31	t:>30
+input	D31	t:<50
+input	E31	t:>1000
+input	A32	f:="=Ann"
+input	B32	t:West
+input	C32	f:=""
+input	E32	t:<=0
+input	A33	t:A*
+input	B33	t:<>East
+input	C33	n:45
+input	A35	t:?ob
+input	B35	t:=
+input	C35	t:<>
+input	D35	t:>=45
+input	E35	t:n/a
+input	F35	b:TRUE
+function	LAMBDA
+A	=TYPE(LAMBDA(1))	1x1	n:128
+A	=ISERROR(LAMBDA(1))	1x1	b:FALSE
+A	=ISNONTEXT(LAMBDA(1))	1x1	b:TRUE
+A	=ERROR.TYPE(LAMBDA(1))	1x1	e:#N/A
+A	=ARRAYTOTEXT(LAMBDA(1))	1x1	t:λ
+A	=LAMBDA(1)+1	1x1	e:#VALUE!
+A	=1+LAMBDA(1)	1x1	e:#VALUE!
+A	=-LAMBDA(1)	1x1	e:#VALUE!
+A	=LAMBDA(1)%	1x1	e:#VALUE!
+A	=LAMBDA(1)&"a"	1x1	e:#VALUE!
+A	=LAMBDA(1)=LAMBDA(1)	1x1	e:#VALUE!
+A	=LAMBDA(1)>1	1x1	e:#VALUE!
+A	=IF(LAMBDA(1),1,2)	1x1	e:#VALUE!
+A	=IF(FALSE,LAMBDA(1),1)	1x1	n:1
+A	=IFERROR(LAMBDA(1),5)	1x1	e:#CALC!
+A	=IFS(TRUE,LAMBDA(1))	1x1	e:#CALC!
+A	=SWITCH(1,1,LAMBDA(1))	1x1	e:#CALC!
+A	=SWITCH(LAMBDA(1),1,2)	1x1	e:#N/A
+A	=SUM(LAMBDA(1),1)	1x1	e:#VALUE!
+A	=VSTACK(LAMBDA(1),1)	2x1	e:#CALC!	n:1
+A	=INDEX(LAMBDA(1),1)	1x1	e:#CALC!
+A	=LET(vy,LAMBDA(1),1)	1x1	n:1
+A	=LET(vy,LAMBDA(1),vy)	1x1	e:#CALC!
+A	=LET(vy,LAMBDA(1),vy(3))	1x1	e:#VALUE!
+A	=IF(TRUE,LAMBDA(1),1)(4)	1x1	e:#VALUE!
+A	=(LAMBDA(1))(4)	1x1	e:#VALUE!
+A	=MAP({1,2},LAMBDA(vy,LAMBDA(1)))	1x2	e:#CALC!	e:#CALC!
+A	=REDUCE(LAMBDA(1),{1,2},LAMBDA(vx,vy,vx))	1x1	e:#CALC!
+A	=REDUCE(LAMBDA(1),{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x1	n:1
+A	=REDUCE(0,{1,2},LAMBDA(vx,vy,LAMBDA(1)))	1x1	e:#CALC!
+A	=SCAN(LAMBDA(1),{1,2},LAMBDA(vx,vy,vy))	1x2	n:1	n:2
+A	=SCAN(LAMBDA(1),{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x2	n:128	n:1
+A	=SCAN(0,{1,2},LAMBDA(vx,vy,LAMBDA(1)))	1x2	e:#CALC!	e:#CALC!
+A	=MAP(LAMBDA(1),LAMBDA(vx,TYPE(vx)))	1x1	n:128
+A	=FILTER({1,2},LAMBDA(1))	1x1	e:#CALC!
+A	=ISREF((LAMBDA(1)))	1x1	b:FALSE
+A	=TYPE(LAMBDA(vx,vx))	1x1	n:128
+A	=ISERROR(LAMBDA(vx,vx))	1x1	b:FALSE
+A	=ISFORMULA(LAMBDA(vx,vx))	1x1	e:#VALUE!
+A	=ERROR.TYPE(LAMBDA(vx,vx))	1x1	e:#N/A
+A	=TRANSPOSE(LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=LAMBDA(vx,vx)+1	1x1	e:#VALUE!
+A	=1+LAMBDA(vx,vx)	1x1	e:#VALUE!
+A	=+LAMBDA(vx,vx)	1x1	e:#CALC!
+A	=LAMBDA(vx,vx)%	1x1	e:#VALUE!
+A	=LAMBDA(vx,vx)=1	1x1	e:#VALUE!
+A	=LAMBDA(vx,vx)=LAMBDA(vx,vx)	1x1	e:#VALUE!
+A	=LAMBDA(vx,vx)>1	1x1	e:#VALUE!
+A	=IF(TRUE,LAMBDA(vx,vx),1)	1x1	e:#CALC!
+A	=IF(FALSE,LAMBDA(vx,vx),1)	1x1	n:1
+A	=IFERROR(1/0,LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=IFS(TRUE,LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=SWITCH(1,1,LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=CHOOSE(1,LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=SUM(LAMBDA(vx,vx),1)	1x1	e:#VALUE!
+A	=HSTACK(1,LAMBDA(vx,vx))	1x2	n:1	e:#CALC!
+A	=INDEX(LAMBDA(vx,vx),1)	1x1	e:#CALC!
+A	=LET(vy,LAMBDA(vx,vx),1)	1x1	n:1
+A	=LET(vy,LAMBDA(vx,vx),TYPE(vy))	1x1	n:128
+A	=LET(vy,LAMBDA(vx,vx),vy(3))	1x1	n:3
+A	=CHOOSE(2,1,LAMBDA(vx,vx))(4)	1x1	n:4
+A	=(LAMBDA(vx,vx))(4)	1x1	n:4
+A	=MAP({1,2},LAMBDA(vy,LAMBDA(vx,vx)))	1x2	e:#CALC!	e:#CALC!
+A	=REDUCE(LAMBDA(vx,vx),{1,2},LAMBDA(vx,vy,vy))	1x1	n:2
+A	=REDUCE(LAMBDA(vx,vx),{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x1	n:1
+A	=REDUCE(0,{1,2},LAMBDA(vx,vy,LAMBDA(vx,vx)))(4)	1x1	n:4
+A	=SCAN(LAMBDA(vx,vx),{1,2},LAMBDA(vx,vy,vy))	1x2	n:1	n:2
+A	=SCAN(LAMBDA(vx,vx),{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x2	n:128	n:1
+A	=BYROW(LAMBDA(vx,vx),SUM)	1x1	e:#VALUE!
+A	=MAP(LAMBDA(vx,vx),LAMBDA(vx,TYPE(vx)))	1x1	n:128
+A	=XLOOKUP(5,{1,2},{3,4},LAMBDA(vx,vx))	1x1	e:#CALC!
+A	=ISREF((LAMBDA(vx,vx)))	1x1	b:FALSE
+A	=TYPE(SUM)	1x1	n:128
+A	=ISNONTEXT(SUM)	1x1	b:TRUE
+A	=ERROR.TYPE(SUM)	1x1	e:#N/A
+A	=ARRAYTOTEXT(SUM)	1x1	t:SUM
+A	=TRANSPOSE(SUM)	1x1	e:#CALC!
+A	=SUM+1	1x1	e:#VALUE!
+A	=-SUM	1x1	e:#VALUE!
+A	=+SUM	1x1	e:#CALC!
+A	=SUM&"a"	1x1	e:#VALUE!
+A	=SUM=1	1x1	e:#VALUE!
+A	=SUM=SUM	1x1	e:#VALUE!
+A	=IF(SUM,1,2)	1x1	e:#VALUE!
+A	=IF(TRUE,SUM,1)	1x1	e:#CALC!
+A	=IFERROR(SUM,5)	1x1	e:#CALC!
+A	=IFERROR(1/0,SUM)	1x1	e:#CALC!
+A	=IFS(TRUE,SUM)	1x1	e:#CALC!
+A	=SWITCH(SUM,1,2)	1x1	e:#N/A
+A	=CHOOSE(1,SUM)	1x1	e:#CALC!
+A	=VSTACK(SUM,1)	2x1	e:#CALC!	n:1
+A	=HSTACK(1,SUM)	1x2	n:1	e:#CALC!
+A	=INDEX(SUM,1)	1x1	e:#CALC!
+A	=LET(vy,SUM,vy)	1x1	e:#CALC!
+A	=LET(vy,SUM,TYPE(vy))	1x1	n:128
+A	=IF(TRUE,SUM,1)(4)	1x1	n:4
+A	=CHOOSE(2,1,SUM)(4)	1x1	n:4
+A	=MAP({1,2},LAMBDA(vy,SUM))	1x2	e:#CALC!	e:#CALC!
+A	=REDUCE(SUM,{1,2},LAMBDA(vx,vy,vy))	1x1	n:2
+A	=REDUCE(SUM,{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x1	n:1
+A	=REDUCE(0,{1,2},LAMBDA(vx,vy,SUM))(4)	1x1	n:4
+A	=SCAN(SUM,{1,2},LAMBDA(vx,vy,vy))	1x2	n:1	n:2
+A	=SCAN(SUM,{1,2},LAMBDA(vx,vy,TYPE(vx)))	1x2	n:128	n:1
+A	=BYROW(SUM,SUM)	1x1	e:#VALUE!
+A	=MAP(SUM,LAMBDA(vx,TYPE(vx)))	1x1	n:128
+A	=XLOOKUP(5,{1,2},{3,4},SUM)	1x1	e:#CALC!
+A	=ISREF((SUM))	1x1	b:FALSE
+A	=IF	1x1	e:#CALC!
+A	=LET(vf,IF,vf(1,2,3))	1x1	n:2
+A	=LET(vf,IF,vf(1,2))	1x1	n:2
+A	=LET(vf,IF,vf())	1x1	e:#CALC!
+A	=IFERROR	1x1	e:#CALC!
+A	=TYPE(IFERROR)	1x1	n:128
+A	=LET(vf,IFERROR,vf(1,2))	1x1	n:1
+A	=LET(vf,IFERROR,vf(1))	1x1	e:#CALC!
+A	=MAP	1x1	e:#CALC!
+A	=TYPE(MAP)	1x1	n:128
+A	=LET(vf,MAP,vf(1,2,3))	1x1	e:#VALUE!
+A	=LET(vf,MAP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,MAP,vf())	1x1	e:#CALC!
+A	=TYPE(REDUCE)	1x1	n:128
+A	=LET(vf,REDUCE,vf(1,2,3))	1x1	e:#VALUE!
+A	=LET(vf,REDUCE,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,REDUCE,vf())	1x1	e:#CALC!
+A	=INDIRECT	1x1	e:#CALC!
+A	=LET(vf,INDIRECT,vf(1,2,3))	1x1	e:#CALC!
+A	=LET(vf,INDIRECT,vf(1,2))	1x1	e:#REF!
+A	=LET(vf,INDIRECT,vf(1))	1x1	e:#REF!
+A	=XLOOKUP	1x1	e:#CALC!
+A	=TYPE(XLOOKUP)	1x1	n:128
+A	=LET(vf,XLOOKUP,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,XLOOKUP,vf(1))	1x1	e:#CALC!
+A	=LET(vf,XLOOKUP,vf())	1x1	e:#CALC!
+A	=TYPE(FILTER)	1x1	n:128
+A	=LET(vf,FILTER,vf(1,2,3))	1x1	n:1
+A	=LET(vf,FILTER,vf(1))	1x1	e:#CALC!
+A	=LET(vf,FILTER,vf())	1x1	e:#CALC!
+A	=CHOOSE	1x1	e:#CALC!
+A	=LET(vf,CHOOSE,vf(1,2,3))	1x1	n:2
+A	=LET(vf,CHOOSE,vf(1,2))	1x1	n:2
+A	=LET(vf,CHOOSE,vf())	1x1	e:#CALC!
+A	=ABS	1x1	e:#CALC!
+A	=TYPE(ABS)	1x1	n:128
+A	=LET(vf,ABS,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,ABS,vf(1))	1x1	n:1
+A	=PI	1x1	e:#CALC!
+A	=TYPE(PI)	1x1	n:128
+A	=LET(vf,PI,vf(1,2,3))	1x1	e:#CALC!
+A	=LET(vf,PI,vf(1))	1x1	e:#CALC!
+A	=LET(vf,PI,vf())	1x1	n:3.141592653589793
+A	=LET(vf,TRUE,vf(1,2,3))	1x1	e:#REF!
+A	=LET(vf,TRUE,vf(1,2))	1x1	e:#REF!
+A	=LET(vf,TRUE,vf(1))	1x1	e:#REF!
+A	=ROW	1x1	e:#CALC!
+A	=TYPE(ROW)	1x1	n:128
+A	=LET(vf,ROW,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,ROW,vf(1))	1x1	e:#VALUE!
+A	=COLUMN	1x1	e:#CALC!
+A	=LET(vf,COLUMN,vf(1,2,3))	1x1	e:#CALC!
+A	=LET(vf,COLUMN,vf(1,2))	1x1	e:#CALC!
+A	=NOTAFUNCTION	1x1	e:#NAME?
+A	=TYPE(NOTAFUNCTION)	1x1	n:16
+A	=LET(vf,NOTAFUNCTION,vf(1,2,3))	1x1	e:#NAME?
+A	=LET(vf,NOTAFUNCTION,vf(1))	1x1	e:#NAME?
+A	=LET(vf,NOTAFUNCTION,vf())	1x1	e:#NAME?
+A	=TYPE(VSTACK)	1x1	n:128
+A	=LET(vf,VSTACK,vf(1,2,3))	3x1	n:1	n:2	n:3
+A	=LET(vf,VSTACK,vf(1,2))	2x1	n:1	n:2
+A	=LET(vf,VSTACK,vf())	1x1	e:#CALC!
+A	=GROUPBY	1x1	e:#CALC!
+A	=LET(vf,GROUPBY,vf(1,2,3))	1x1	e:#VALUE!
+A	=LET(vf,GROUPBY,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,GROUPBY,vf(1))	1x1	e:#CALC!
+A	=ISOMITTED	1x1	e:#CALC!
+A	=TYPE(ISOMITTED)	1x1	n:128
+A	=LET(vf,ISOMITTED,vf(1,2))	1x1	e:#CALC!
+A	=LET(vf,ISOMITTED,vf(1))	1x1	b:FALSE
+A	=LET(vf,ISOMITTED,vf())	1x1	e:#CALC!
+A	=TYPE(OFFSET)	1x1	n:128
+A	=LET(vf,OFFSET,vf(1,2,3))	1x1	e:#VALUE!
+A	=LET(vf,OFFSET,vf(1))	1x1	e:#CALC!
+A	=LET(vf,OFFSET,vf())	1x1	e:#CALC!
+A	=INDEX	1x1	e:#CALC!
+A	=LET(vf,INDEX,vf(1,2,3))	1x1	e:#REF!
+A	=LET(vf,INDEX,vf(1,2))	1x1	e:#REF!
+A	=LET(vf,INDEX,vf())	1x1	e:#CALC!
+A	=LAMBDA(vf,vf(3,4))(SUM)	1x1	n:7
+A	=LAMBDA(vf,vf(D!A1:A3))(ROWS)	1x1	n:3
+A	=LET(vf,ABS,vf({-1,2}))	1x2	n:1	n:2
+A	=LET(vf,ABS,vf(-1,2))	1x1	e:#CALC!
+A	=LET(vf,INDEX,ISREF(vf(D!A1:A3,2)))	1x1	b:TRUE
+A	=LET(vf,OFFSET,SUM(vf(D!A1,1,0,2)))	1x1	n:-1.5
+A	=LET(vf,CONCAT,MAP({1,2},LAMBDA(vx,vf(vx,"a"))))	1x2	t:1a	t:2a
+A	=LET(vf,LAMBDA(vg,vx,vg(vx)),vf(LAMBDA(vy,vy*2),-3))	1x1	n:-6
+A	=LET(vs,SUM,MAP({1,2},vs))	1x2	n:1	n:2
+A	=LET(vs,SUM,GROUPBY({1;2;1},{1;2;3},vs))	3x2	n:1	n:4	n:2	n:2	t:Total	n:6
+A	=LET(vs,HSTACK(SUM,MAX),GROUPBY({1;2;1},{1;2;3},vs))	4x3	t:	t:SUM	t:MAX	n:1	n:4	n:3	n:2	n:2	n:2	t:Total	n:6	n:3
+A	=GROUPBY({1;2;1},{1;2;3},IF(TRUE,SUM,MAX))	3x2	n:1	n:4	n:2	n:2	t:Total	n:6
+A	=REDUCE(LAMBDA(vx,vx),{1,2},LAMBDA(vx,vy,LAMBDA(vz,vx(vz)+vy)))(10)	1x1	n:13
+A	=LET(vc,LAMBDA(vf,vg,LAMBDA(vx,vg(vf(vx)))),vc(ABS,SQRT)(-16))	1x1	n:4

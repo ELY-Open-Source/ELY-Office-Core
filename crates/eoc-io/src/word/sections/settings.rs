@@ -12,7 +12,7 @@ use crate::opc::{self, Opc};
 use crate::xml::{self, Edits};
 use crate::{Error, Parts, Result};
 
-fn source<'a>(book: &Opc<'a>) -> Result<Option<(String, Document<'a>)>> {
+pub(in crate::word) fn source<'a>(book: &Opc<'a>) -> Result<Option<(String, Document<'a>)>> {
     let Some(path) = book.single_related(book.main, "settings")? else {
         return Ok(None);
     };

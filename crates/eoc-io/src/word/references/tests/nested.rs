@@ -199,7 +199,7 @@ fn changing_a_multi_run_toc_cache_preserves_unknown_run_metadata_and_all_control
 }
 
 #[test]
-fn instruction_operands_crossing_fields_and_external_codes_stay_read_only() -> Result<()> {
+fn instruction_operands_crossing_fields_and_external_codes_are_only_kept() -> Result<()> {
     let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>REF </w:instrText></w:r>"#;
     let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
     let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
@@ -217,25 +217,46 @@ fn instruction_operands_crossing_fields_and_external_codes_stay_read_only() -> R
         attribute(TARGET)?
     );
     for class in [Strict, Transitional] {
-        for payload in [
-            format!("{begin}{operand}{suffix}"),
-            format!("{begin}{complex}{suffix}"),
-            crossing.clone(),
-            external.clone(),
-            r#"<w:fldSimple w:instr="INCLUDETEXT A"/><w:r><w:t>1</w:t></w:r>"#.to_owned(),
+        let whole = || {
+            vec![entry(
+                0..1,
+                ReferenceKind::Kept(eoc_model::KeptMarkup::Field),
+            )]
+        };
+        for (payload, kept) in [
+            (format!("{begin}{operand}{suffix}"), whole()),
+            (format!("{begin}{complex}{suffix}"), whole()),
+            (crossing.clone(), whole()),
+            (
+                external.clone(),
+                vec![entry(0..1, field(&format!("INCLUDETEXT \"{TARGET}\"")))],
+            ),
+            (
+                r#"<w:fldSimple w:instr="INCLUDETEXT A"/><w:r><w:t>1</w:t></w:r>"#.to_owned(),
+                vec![entry(0..0, field("INCLUDETEXT A"))],
+            ),
         ] {
             let parts = fixture(class, &format!("<w:p>{payload}</w:p><w:p/>"))?;
             let (package, doc) = Package::open(&parts.encode()?)?;
             let start = doc.snapshot()?;
             let ids = start.model().order();
-            assert_eq!(start.model().capability(ids[0])?, Capability::Preserve);
-            assert_refs(start.model(), 0, "1", &[])?;
+            assert_eq!(start.model().capability(ids[0])?, Capability::Editable);
+            assert_refs(start.model(), 0, "1", &kept)?;
+            let locked = kept == whole();
+            let rewritten = doc.edit(start.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(ids[0]), &[(0..1, "2")])
+            });
+            assert_eq!(rewritten.is_err(), locked, "{payload}");
+            let start = match rewritten {
+                Ok(edited) => doc.undo(edited.version())?,
+                Err(_) => start.clone(),
+            };
             let changed = doc.edit(start.version(), |tx| {
                 tx.replace(ids[1], Object::Paragraph("2".into()))
             })?;
             let (saved, copy) = Package::open(&package.encode(&changed)?)?;
             assert!(markup(&saved, MAIN)?.contains(&payload));
-            assert_refs(copy.snapshot()?.model(), 0, "1", &[])?;
+            assert_refs(copy.snapshot()?.model(), 0, "1", &kept)?;
         }
     }
     Ok(())

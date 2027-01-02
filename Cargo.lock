@@ -596,6 +596,7 @@ dependencies = [
  "eoc-show",
  "eoc-table",
  "eoc-text",
+ "flate2",
  "getrandom",
  "image",
  "libc",
@@ -735,6 +736,7 @@ dependencies = [
 name = "eoc-table"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "eoc-model",
  "eoc-render",
  "eoc-text",
@@ -751,6 +753,7 @@ dependencies = [
  "regex",
  "rustybuzz",
  "sha2",
+ "skrifa",
  "ttf-parser",
  "unicode-bidi",
  "unicode-linebreak",
@@ -765,6 +768,7 @@ name = "eoc-worker"
 version = "0.1.0"
 dependencies = [
  "eoc",
+ "flate2",
  "getrandom",
  "libc",
  "serde_json",

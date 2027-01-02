@@ -1,7 +1,7 @@
 use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellValue, CommentId, DefinedName, Document, Model,
-    ModelError, Object, ObjectId, SheetProtection, SheetVisibility, Snapshot, Table, Transaction,
-    Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
+    ModelError, Object, ObjectId, SheetPermissions, SheetProtection, SheetVisibility, Snapshot,
+    Table, Transaction, Version, WORKSHEET_COLUMNS, WORKSHEET_ROWS, Worksheet,
 };
 
 use crate::formula::{self, Reference, quote_sheet, valid_name, valid_sheet_name};
@@ -92,10 +92,14 @@ pub fn copy_sheet(
 ) -> Result<ObjectId, ModelError> {
     available(tx.model(), name, None)?;
     let mut copy = properties(tx.model(), id)?.clone();
+    crate::controls::check_copy(tx.model(), id)?;
     let new = tx.duplicate(id)?;
     copy.name = name.to_owned();
+    let permissions = tx.model().sheet_permissions(id);
     tx.set_sheet(new, copy)?;
+    tx.set_sheet_permissions(new, permissions)?;
     rewrite(tx, id, SheetChange::Copy(new, name))?;
+    crate::controls::copied(tx, id, new)?;
     Ok(new)
 }
 
@@ -105,7 +109,10 @@ fn has_other_visible(model: &Model, id: ObjectId) -> bool {
             && model
                 .sheet(other)
                 .is_some_and(|s| s.visibility == SheetVisibility::Visible)
-    })
+    }) || model
+        .other_tabs()
+        .iter()
+        .any(|tab| tab.visibility == SheetVisibility::Visible)
 }
 
 pub fn set_visibility(
@@ -121,6 +128,17 @@ pub fn set_visibility(
     tx.set_sheet(id, spec)
 }
 
+pub(crate) fn is_protected(model: &Model, id: ObjectId) -> bool {
+    model
+        .sheet(id)
+        .is_some_and(|sheet| sheet.protection != SheetProtection::None)
+}
+
+/// Copies bring their formats unless the protection of the worksheet refuses formats.
+pub(crate) fn takes_formats(model: &Model, id: ObjectId) -> bool {
+    !is_protected(model, id) || model.sheet_permissions(id).format_cells
+}
+
 pub fn protect_sheet(
     tx: &mut Transaction<'_>,
     id: ObjectId,
@@ -132,7 +150,14 @@ pub fn protect_sheet(
     } else {
         SheetProtection::None
     };
-    tx.set_sheet(id, spec)
+    tx.set_sheet(id, spec)?;
+    // The plain protection locks only cells and the structure.
+    let permissions = SheetPermissions {
+        objects: protect,
+        scenarios: protect,
+        ..SheetPermissions::default()
+    };
+    tx.set_sheet_permissions(id, permissions)
 }
 
 pub fn define_name(
@@ -147,12 +172,12 @@ pub fn define_name(
     if tx.model().defined_name(sheet, name).is_some() {
         return Err(ModelError::NameConflict);
     }
-    formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+    let source = crate::edit::entered(tx.model(), sheet, source)?;
     tx.set_defined_name(DefinedName {
         sheet,
         name: name.to_owned(),
         formula: if source.starts_with('=') {
-            source.to_owned()
+            source
         } else {
             format!("={source}")
         },
@@ -173,6 +198,11 @@ pub enum SheetImpact {
         name: String,
     },
     Object(ObjectId),
+    /// A control that loses its cells, or a slicer that goes with its table.
+    Drawing {
+        sheet: ObjectId,
+        index: usize,
+    },
 }
 
 pub struct SheetRemoval {
@@ -200,6 +230,8 @@ impl SheetRemoval {
                     tx.remove_comment(*key)?;
                 }
             }
+            crate::controls::forget(tx, self.id)?;
+            crate::slicers::forget(tx, self.id)?;
             rewrite(tx, self.id, SheetChange::Delete)?;
             tx.remove(self.id)?;
             Ok(())
@@ -373,9 +405,22 @@ pub fn removal(snapshot: &Snapshot, id: ObjectId) -> Result<SheetRemoval, ModelE
                 impacts.push(SheetImpact::Sparkline(spark.anchor));
             }
         }
-        if sheet.plotted_ranges().any(|range| range.table == id) {
+        if sheet.plotted_ranges().any(|range| range.table == id)
+            || crate::slicers::shows_pivot_of(sheet, id)
+        {
             impacts.push(SheetImpact::Object(key));
         }
+        impacts.extend(
+            sheet
+                .drawings()
+                .iter()
+                .enumerate()
+                .filter(|(_, drawing)| {
+                    crate::controls::uses(drawing, id)
+                        || crate::slicers::belongs_to(model, drawing, id)
+                })
+                .map(|(index, _)| SheetImpact::Drawing { sheet: key, index }),
+        );
         for (row, column) in sheet.indexed_cells(CellKind::Formula) {
             let source = sheet
                 .formula(row, column)

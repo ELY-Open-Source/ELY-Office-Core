@@ -92,8 +92,8 @@ fn numbering_does_not_shift_utf8_ranges_or_repeat_on_wrapped_lines() {
                 color_rgb: Some([0, 255, 0]),
                 ..Default::default()
             },
-            indent: 180,
-            first_line: -180,
+            indent: Some(180),
+            first_line: Some(-180),
         }]
         .into(),
         level: 0,

@@ -11,9 +11,8 @@ use std::ops::Range;
 
 use crate::doc::paste_body;
 use crate::model::{
-    CellAddress, CellRange, CellValue, Clip, ClipContent, ClipPart, DocumentId, FormatProperty,
-    Model, ModelError, Object, ObjectId, Shape, SlideId, SlideThemeMode, Snapshot, Transaction,
-    Version,
+    CellAddress, CellRange, Clip, ClipContent, ClipPart, DocumentId, FormatProperty, Model,
+    ModelError, Object, ObjectId, Shape, SlideId, SlideThemeMode, Snapshot, Transaction, Version,
 };
 use crate::table::{edit, organize};
 use crate::text::Fonts;
@@ -35,7 +34,7 @@ pub struct Copied {
 /// The document after a paste.
 pub struct Pasted {
     pub snapshot: Snapshot,
-    /// Pictures that came with the content and that the format of the target cannot store.
+    /// Pictures, conditional formats and validations that the target cannot keep.
     pub left_out: usize,
 }
 
@@ -223,24 +222,7 @@ impl Session<'_> {
                 }
                 tx.remove(id).map(drop)
             }),
-            Taken::Cells(range) => {
-                let Object::Table(table) = tx.model().object(range.table)? else {
-                    return Err(ModelError::InvalidRange(*range));
-                };
-                let rows = range.first_row..range.first_row + range.row_count;
-                let columns = range.first_column..range.first_column + range.column_count;
-                let stored = table
-                    .cells_in(rows, columns)
-                    .map(|((row, column), _)| CellAddress {
-                        table: range.table,
-                        row,
-                        column,
-                    });
-                let stored: Vec<_> = stored.collect();
-                stored
-                    .into_iter()
-                    .try_for_each(|at| edit::set_value(tx, at, CellValue::Blank))
-            }
+            Taken::Cells(range) => edit::clear_values(tx, *range),
         })
     }
 
@@ -387,8 +369,11 @@ impl Session<'_> {
                     cells: MAX_CELLS,
                     links: workbook,
                 };
-                let (next, area) =
-                    organize::paste_cells(document, expected, copied, selected, limits)?;
+                let organize::PastedCells {
+                    snapshot: next,
+                    area,
+                    left_out: rules,
+                } = organize::paste_cells(document, expected, copied, selected, limits)?;
                 let corner = CellAddress {
                     row: area.first_row,
                     column: area.first_column,
@@ -407,7 +392,7 @@ impl Session<'_> {
                 }
                 Ok(Pasted {
                     snapshot: next,
-                    left_out,
+                    left_out: left_out + rules,
                 })
             }
         }

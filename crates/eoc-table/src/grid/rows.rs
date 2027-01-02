@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
@@ -36,6 +37,12 @@ struct FontRow {
 
 fn apart(metrics: &PixelMetrics) -> u32 {
     metrics.ascent.saturating_sub(metrics.em)
+}
+
+/// Units of one line of this font on paper, which are also those of a row in it.
+fn paper_line(font: &PixelMetrics) -> u32 {
+    let gap = PAPER_GAP.max(font.leading.div_ceil(2));
+    font.ascent + font.descent + font.leading + apart(font) + gap
 }
 
 impl FontRow {
@@ -152,12 +159,7 @@ impl RowMetrics {
         if self.resolution != PAPER {
             return u64::from(pixels) * EMU_PER_INCH / u64::from(self.resolution);
         }
-        let font = &self.plain.output;
-        let page = font.ascent
-            + font.descent
-            + font.leading
-            + apart(font)
-            + PAPER_GAP.max(font.leading.div_ceil(2));
+        let page = paper_line(&self.plain.output);
         // Excel rounds up from seven eighths of a unit.
         let standard = u64::from(self.standard());
         let units = (8 * u64::from(pixels) * u64::from(page) + standard) / (8 * standard);
@@ -223,9 +225,18 @@ impl RowMetrics {
             }
             parts.retain(|_, part| *part != [self.plain.above, self.plain.below]);
         }
+        let mut room = table
+            .grid()
+            .map(WorksheetGrid::line_room)
+            .unwrap_or_default();
+        room.retain_mut(|(rows, _)| {
+            rows.end = rows.end.min(table.rows());
+            rows.start < rows.end
+        });
         Ok(RowLines {
             metrics: Arc::clone(self),
             parts,
+            room,
         })
     }
 }
@@ -285,21 +296,44 @@ pub(crate) struct RowLines {
     metrics: Arc<RowMetrics>,
     /// Pixels above and below the baseline where they differ from those of the default font.
     parts: BTreeMap<u32, [u32; 2]>,
+    /// Pixels for the lines at the edges of rows.
+    room: Vec<(Range<u32>, u32)>,
 }
 
 impl RowLines {
     /// Heights for the rows that have none of their own.
     pub(crate) fn tracks(&self, stored: &GridTracks) -> Result<GridTracks> {
         let mut tracks = stored.clone();
+        let mut fit = |rows: Range<u32>, pixels: u32| {
+            let screen = self.metrics.screen;
+            let pixels = u64::from(pixels.min(screen * HIGHEST / 7200));
+            let size = pixels * EMU_PER_INCH / u64::from(screen);
+            tracks
+                .set_size(rows, Some(size))
+                .map_err(|_| RenderError::ResourceLimit)
+        };
+        let own: Vec<_> = stored.sizes().map(|(rows, _)| rows).collect();
+        for (rows, more) in &self.room {
+            let pixels = self.metrics.standard() + more;
+            let mut at = rows.start;
+            let first = own.partition_point(|sized| sized.end <= rows.start);
+            for sized in own[first..].iter().take_while(|s| s.start < rows.end) {
+                if at < sized.start {
+                    fit(at..sized.start, pixels)?;
+                }
+                at = sized.end;
+            }
+            if at < rows.end {
+                fit(at..rows.end, pixels)?;
+            }
+        }
         for (&row, [above, below]) in &self.parts {
             if stored.own_size(row).is_none() {
-                let screen = self.metrics.screen;
-                let pixels = above.saturating_add(*below).min(screen * HIGHEST / 7200);
-                let pixels = u64::from(pixels);
-                let size = pixels * EMU_PER_INCH / u64::from(self.metrics.screen);
-                tracks
-                    .set_size(row..row + 1, Some(size))
-                    .map_err(|_| RenderError::ResourceLimit)?;
+                let index = self.room.partition_point(|(rows, _)| rows.end <= row);
+                let room = self.room.get(index).filter(|(rows, _)| rows.contains(&row));
+                let more = room.map_or(0, |(_, more)| *more);
+                let pixels = above.saturating_add(*below).saturating_add(more);
+                fit(row..row + 1, pixels)?;
             }
         }
         Ok(tracks)
@@ -325,19 +359,38 @@ impl RowLines {
             .get(&last)
             .map_or(metrics.plain.below, |part| part[1]);
         let [ascent, descent] = [font.output.ascent, font.output.descent].map(f64::from);
+        // On paper the external leading lies above the letters.
+        let lead = if paper {
+            f64::from(font.output.leading)
+        } else {
+            0.
+        };
         let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
+        let mut bottom = metrics.below(below);
+        let wraps = table
+            .grid()
+            .is_some_and(|grid| grid.is_wrapped(row, column));
+        // Excel 16.0.20625 prints a cell that wraps, even with a single line, higher than others by what
+        // the row has below its letters. See bench/office/excel_wrap_place.ps1.
+        if paper && wraps {
+            bottom = 2 * bottom - metrics.length(descent);
+        }
         LinePlace {
-            bottom: metrics.below(below),
-            top: metrics.length(ascent + above),
-            middle: metrics.length((ascent - descent) / 2. + around),
-            pitch: metrics.height(font.above + font.below) as i64,
+            bottom,
+            top: metrics.length(ascent + lead + above),
+            middle: metrics.length((ascent + lead - descent) / 2. + around),
+            pitch: if paper {
+                metrics.length(f64::from(paper_line(&font.output)))
+            } else {
+                metrics.height(font.above + font.below) as i64
+            },
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use eoc_model::{Cell, WorksheetGrid};
+    use eoc_model::{BorderLine, Cell, CellBorders, LineStyle, WorksheetGrid};
 
     use super::*;
 
@@ -455,6 +508,50 @@ mod tests {
     }
 
     #[test]
+    fn thick_lines_make_the_rows_beside_them_higher_as_in_excel() {
+        const ROOM: &str = include_str!("../../../../tests/excel/look/line_heights.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in ROOM.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let border = Some(BorderLine {
+                width_emu: number::<u32>(f[1]) * 9525,
+                style: LineStyle::Solid,
+                rgb: [0; 3],
+            });
+            for (at_top, wanted) in [(true, f[2]), (false, f[3])] {
+                let (metrics, mut table) = row(&known, SCREEN, &[("Arial", "", 10)]);
+                let borders = CellBorders {
+                    top: border.filter(|_| at_top),
+                    bottom: border.filter(|_| !at_top),
+                    ..CellBorders::default()
+                };
+                let grid = table.grid_mut();
+                grid.update_look(1..2, 2..3, |look| look.borders = borders)
+                    .unwrap();
+                let heights = |table: &Table| -> Vec<u64> {
+                    let typed = &mut |t: &Table, r, c| Ok(typed_lines(t, r, c));
+                    let lines = metrics.rows(table, typed).unwrap();
+                    let tracks = lines.tracks(&table.grid().unwrap().rows).unwrap();
+                    let size = |row| tracks.own_size(row).map(|size| lines.height(size));
+                    let heights = (0..3).map(|row| size(row).unwrap_or(lines.standard()));
+                    heights.collect()
+                };
+                let plain = metrics.height(metrics.standard());
+                let wanted = wanted.split(' ').map(|n| plain + number::<u64>(n) * 6350);
+                let wanted: Vec<_> = wanted.collect();
+                assert_eq!(heights(&table), wanted, "{line}");
+                // A height by hand counts alone.
+                let grid = table.grid_mut();
+                grid.rows.set_size(1..2, Some(381_000)).unwrap();
+                assert_eq!(heights(&table), [wanted[0], 381_000, wanted[2]], "{line}");
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 26);
+    }
+
+    #[test]
     fn rows_grow_with_the_lines_of_their_cells_as_in_excel() {
         const LINES: &str = include_str!("../../../../tests/excel/look/lines.tsv");
         let known = known();
@@ -491,6 +588,39 @@ mod tests {
             compared += 1;
         }
         assert_eq!(compared, 130);
+    }
+
+    #[test]
+    fn wrapped_cells_are_printed_where_excel_places_them() {
+        const PLACES: &str = include_str!("../../../../tests/excel/look/wrap_places.tsv");
+        let known = known();
+        let mut compared = 0;
+        for line in PLACES.lines().skip(2) {
+            let f: Vec<_> = line.split('\t').collect();
+            let fonts = [("Arial", "", 10), (f[0], "", number(f[1]))];
+            let (metrics, mut table) = row(&known, PAPER, &fonts);
+            let grid = table.grid_mut();
+            grid.rows.set_size(0..1, Some(80 * 12_700)).unwrap();
+            grid.set_wrap(0..1, 0..1, f[3] == "1").unwrap();
+            let lines = metrics.rows(&table, &mut |_, _, _| Ok(1)).unwrap();
+            let found = height(&lines, &table);
+            assert_eq!(found, 659 * 1524);
+            let alignment = match f[2] {
+                "top" => CellVertical::Top,
+                "center" => CellVertical::Center,
+                _ => CellVertical::Bottom,
+            };
+            let count: usize = number(f[4]);
+            let place = lines.place(&table, [0, 0], 0);
+            for (index, expected) in [(0, f[5]), (count - 1, f[6])] {
+                let baseline = place.baseline(alignment, found as i64, index, count);
+                let off = baseline.unwrap() as f64 / 1524. - number::<f64>(expected);
+                // Excel's pages stretch by up to one unit from top to bottom.
+                assert!((-1.0..=0.6).contains(&off), "{line} {off}");
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 135);
     }
 
     #[test]

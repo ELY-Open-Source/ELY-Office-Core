@@ -1,10 +1,13 @@
 //! Borders, shading and frames of paragraphs in DOCX files.
 use std::io::{Cursor, Read, Write};
 
+use eoc::doc::{PrintOptions, paginate};
+use eoc::export::screen::{self, Window};
 use eoc::model::{
     AnchorAlign, DropCap, FrameHeight, FrameWrap, HorizontalOrigin, ParagraphBorder, ParagraphFlow,
     RuleStyle, ShadePattern, Shading, Snapshot, TextFrame, VerticalOrigin,
 };
+use eoc::text::Fonts;
 use eoc::{FileError, FileFormat, OdfVersion, SaveTarget, Session};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
@@ -217,5 +220,82 @@ fn a_conversion_to_odt_lists_the_paragraph_that_loses_its_look() -> Result<()> {
     let lost = eoc::ConversionSubject::Diagnostic(eoc::model::Location::Object(first));
     assert!(plan.differences().iter().any(|d| d.subject == lost));
     plan.encode_confirmed()?;
+    Ok(())
+}
+
+/// Three ways to leave a color automatic, for the ground and for a border.
+const AUTOMATIC: [(&str, &str); 3] = [
+    (
+        r#"<d:shd d:val="clear" d:color="auto" d:fill="auto"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1" d:color="auto"/>"#,
+    ),
+    (
+        r#"<d:shd d:val="clear"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1"/>"#,
+    ),
+    (
+        r#"<d:shd d:val="clear" d:themeFill="accent2"/>"#,
+        r#"<d:top d:val="single" d:sz="8" d:space="1" d:themeColor="accent2"/>"#,
+    ),
+];
+
+#[test]
+fn automatic_colors_stay_automatic_after_saving() -> Result<()> {
+    for (shade, top) in AUTOMATIC {
+        let bytes = docx(&format!(
+            "<d:p><d:pPr><d:pBdr>{top}</d:pBdr>{shade}</d:pPr><d:r><d:t>A</d:t></d:r></d:p>"
+        ));
+        let saved = edit(&bytes, 0, |flow| {
+            assert_eq!(flow.borders.as_ref().unwrap().top.unwrap().color, None);
+            flow.before = Some(40);
+        })?;
+        let text = main_part(&saved);
+        assert!(text.contains(shade) && text.contains(top), "{text}");
+        // A new side is written beside the old one, which keeps its markup.
+        let saved = edit(&bytes, 0, |flow| {
+            let mut borders = **flow.borders.as_ref().unwrap();
+            borders.bottom = borders.top;
+            flow.borders = Some(borders.into());
+        })?;
+        let text = main_part(&saved);
+        assert!(text.contains(shade) && text.contains(top), "{text}");
+        assert!(!text.contains("000000"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_automatic_ground_is_not_painted() -> Result<()> {
+    let yellow = r#"<d:shd d:val="clear" d:color="auto" d:fill="FFFF00"/>"#;
+    let grounds = AUTOMATIC.map(|(shade, _)| (shade, [255; 3]));
+    for (shade, expected) in grounds.into_iter().chain([(yellow, [255, 255, 0])]) {
+        let body = format!("<d:p><d:pPr>{shade}</d:pPr><d:r><d:t>A</d:t></d:r></d:p>");
+        let mut session = Session::default();
+        let id = session.open_bytes(&docx(&body))?;
+        let snapshot = session.document(id)?.snapshot()?;
+        let mut fonts = Fonts::default();
+        let font = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
+        fonts.add_embedded(font.as_slice().into()).unwrap();
+        let mut options = PrintOptions::default();
+        options.default_style.families = vec!["EOC-Latn".into()];
+        let pages = paginate(&snapshot, &mut fonts, &options).unwrap();
+        let scale = 96. / 914_400.;
+        let window = Window {
+            origin: [0, 0],
+            width: 800,
+            height: 300,
+            scale,
+        };
+        let page = screen::page(&snapshot, &fonts, &pages[0], &window, [255; 4], &mut || {
+            false
+        });
+        let image = page.unwrap();
+        // In the line, to the right of its only letter.
+        let line = &pages[0].lines[0];
+        let x = ((line.x + line.line.advance) as f64 * scale) as usize + 20;
+        let y = (line.baseline as f64 * scale) as usize - 3;
+        let at = (y * 800 + x) * 4;
+        assert_eq!(image.rgba[at..at + 3], expected, "{shade}");
+    }
     Ok(())
 }

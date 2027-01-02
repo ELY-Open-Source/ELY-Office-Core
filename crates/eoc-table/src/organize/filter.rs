@@ -1,16 +1,19 @@
 mod database;
+mod matcher;
 mod rows;
 #[cfg(test)]
 mod tests;
 pub use database::{FILTER_DATABASE, filter_database};
 pub(crate) use database::{is_database, sync_database};
+pub(crate) use matcher::{Matcher, moment};
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use eoc_model::format::DateSystem;
 use eoc_model::{
-    AutoFilter, FilterColumn, FilterCondition, FilterCriterion, FilterOperator, Model,
+    AutoFilter, FilterColumn, FilterCondition, FilterCriterion, FilterOperator, Model, halves,
 };
 
 use super::*;
@@ -18,25 +21,29 @@ use crate::edit::{Axis, Resize};
 
 #[derive(Clone, Copy)]
 enum Token {
-    Literal(char),
+    Literal(u32),
     One,
     Many,
 }
 
 pub(crate) fn wildcard(input: &str, mask: &str) -> bool {
     let mut tokens = Vec::new();
-    let mut pattern = mask.chars().peekable();
-    while let Some(ch) = pattern.next() {
-        tokens.push(match ch {
-            '~' if matches!(pattern.peek(), Some('*' | '?' | '~')) => {
-                Token::Literal(pattern.next().unwrap())
-            }
-            '?' => Token::One,
-            '*' => Token::Many,
-            ch => Token::Literal(ch),
+    // Half a character counts as one.
+    let mut pattern = halves::letters(mask, true).into_iter().peekable();
+    while let Some(letter) = pattern.next() {
+        let sign = |letter: u32| char::from_u32(letter).filter(|c| matches!(c, '*' | '?' | '~'));
+        tokens.push(match sign(letter) {
+            Some('~') => Token::Literal(
+                pattern
+                    .next_if(|next| sign(*next).is_some())
+                    .unwrap_or(letter),
+            ),
+            Some('?') => Token::One,
+            Some(_) => Token::Many,
+            None => Token::Literal(letter),
         });
     }
-    let chars = input.chars().collect::<Vec<_>>();
+    let chars = halves::letters(input, true);
     let (mut i, mut p, mut star) = (0, 0, None);
     while i < chars.len() {
         match tokens.get(p) {
@@ -86,19 +93,31 @@ fn matches_number(value: f64, operator: FilterOperator, expected: Option<f64>) -
     }
 }
 
+/// Excel takes empty texts and spaces for empty cells, whether typed or from a formula.
+fn empty(value: &CellValue) -> bool {
+    match value {
+        CellValue::Blank => true,
+        CellValue::Text(text) => spaces(text),
+        _ => false,
+    }
+}
+
+fn spaces(text: &str) -> bool {
+    text.bytes().all(|byte| byte == b' ')
+}
+
 fn matches_value(value: &CellValue, criterion: &FilterCriterion) -> bool {
     use FilterOperator::*;
     let expected = &criterion.value;
+    if matches!(criterion.operator, Equal | NotEqual) && spaces(expected) {
+        return empty(value) == (criterion.operator == Equal);
+    }
     let order = match value {
         CellValue::Number(n) => {
             return matches_number(*n, criterion.operator, expected.parse().ok());
         }
         CellValue::Blank => {
-            return match criterion.operator {
-                Equal => expected.is_empty(),
-                NotEqual => !expected.is_empty(),
-                _ => false,
-            };
+            return criterion.operator == NotEqual;
         }
         _ => {
             let actual = display(value).to_uppercase();
@@ -115,8 +134,8 @@ fn matches_value(value: &CellValue, criterion: &FilterCriterion) -> bool {
 fn accepts(value: &CellValue, condition: &FilterCondition) -> bool {
     match condition {
         FilterCondition::Preserved => false,
-        FilterCondition::Values { items, blank } => {
-            if value == &CellValue::Blank {
+        FilterCondition::Values { items, blank } | FilterCondition::Dates { items, blank, .. } => {
+            if empty(value) {
                 return *blank;
             }
             let actual = display(value).to_uppercase();
@@ -149,17 +168,23 @@ fn push(rows: &mut Vec<Range<u32>>, range: Range<u32>) {
     }
 }
 
-pub fn read_filter_visibility(sheet: &mut Table, filter: &mut AutoFilter) -> Result<()> {
+pub fn read_filter_visibility(
+    sheet: &mut Table,
+    filter: &mut AutoFilter,
+    system: DateSystem,
+) -> Result<()> {
     filter.validate(sheet).map_err(error)?;
     let Some(grid) = sheet.grid() else {
         return Ok(());
     };
     let data = filter.rows.start + 1..filter.rows.end;
     let mut excluded = Vec::new();
-    let blanks = filter
+    let mut matchers: Vec<_> = filter
         .criteria
         .iter()
-        .all(|c| accepts(&CellValue::Blank, &c.condition));
+        .map(|c| (c.column, Matcher::new(&c.condition, system)))
+        .collect();
+    let blanks = matchers.iter().all(|(_, matcher)| matcher.blank());
     for hidden in grid.rows.hidden() {
         let rows = data.start.max(hidden.start)..data.end.min(hidden.end);
         if rows.is_empty() {
@@ -175,9 +200,13 @@ pub fn read_filter_visibility(sheet: &mut Table, filter: &mut AutoFilter) -> Res
             if !blanks {
                 push(&mut excluded, start..row);
             }
-            if filter.criteria.iter().any(|c| {
-                let value = sheet.value(row, filter.columns.start + c.column);
-                matches!(value, CellValue::Formula(_)) || !accepts(&value, &c.condition)
+            if matchers.iter_mut().any(|(column, matcher)| {
+                let column = filter.columns.start + *column;
+                match sheet.value(row, column) {
+                    CellValue::Formula(_) => true,
+                    CellValue::Number(n) => !matcher.number(n, || sheet.number_format(row, column)),
+                    value => !matcher.other(&value),
+                }
             }) {
                 push(&mut excluded, row..row + 1);
             }
@@ -187,6 +216,7 @@ pub fn read_filter_visibility(sheet: &mut Table, filter: &mut AutoFilter) -> Res
             push(&mut excluded, start..rows.end);
         }
     }
+    drop(matchers);
     for range in &excluded {
         sheet
             .grid_mut()
@@ -196,6 +226,17 @@ pub fn read_filter_visibility(sheet: &mut Table, filter: &mut AutoFilter) -> Res
     }
     filter.excluded = excluded;
     Ok(())
+}
+
+/// The rows that the criteria of a filter hide.
+pub(crate) fn excluded_rows(
+    source: &Snapshot,
+    id: ObjectId,
+    filter: &AutoFilter,
+) -> Result<Vec<Range<u32>>> {
+    let mut filter = filter.clone();
+    evaluate(source, id, &mut filter)?;
+    Ok(filter.excluded)
 }
 
 fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<()> {
@@ -234,7 +275,7 @@ fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<
     Ok(())
 }
 
-fn publish(
+pub(crate) fn publish(
     doc: &Document,
     source: &Snapshot,
     id: ObjectId,
@@ -243,6 +284,7 @@ fn publish(
     doc.edit(source.version(), |tx| {
         let mut next = table(tx.model(), id)?.clone();
         next.set_filters(filters).map_err(error)?;
+        crate::drawings::hold(table(tx.model(), id)?, &mut next)?;
         sync_database(tx, id, &next)?;
         tx.replace(id, Object::Table(next))
     })
@@ -373,6 +415,10 @@ pub(crate) fn resize_filters(
             }
         }
         if let Some(table_id) = filter.table_id {
+            // The buttons of a table belong to the table, so a filter without rules is none.
+            if filter.criteria.is_empty() {
+                continue;
+            }
             let Some(area) = next
                 .structured_tables()
                 .iter()

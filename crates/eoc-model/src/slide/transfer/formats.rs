@@ -243,6 +243,7 @@ impl Copy<'_> {
         let inherits = original.is_some_and(|d| d.inherit_frame);
         design.placeholder = None;
         design.inherit_frame = false;
+        design.frameless = original.is_some_and(|d| d.frameless);
         design.edit_prompt = false;
         if let Some(slot) = slot {
             let key = self.bound(page, slot)?;
@@ -255,6 +256,7 @@ impl Copy<'_> {
                 {
                     move_to(entry, frame)?;
                     design.inherit_frame = true;
+                    design.frameless = false;
                 }
             } else {
                 self.lose(page, Some(old), SlideLossKind::Placeholder(key));
@@ -299,6 +301,7 @@ impl Copy<'_> {
         let (mut design, runs) = explicit(&expected, Some(&current), themed)?;
         design.placeholder = current.placeholder;
         design.inherit_frame = current.inherit_frame;
+        design.frameless = current.frameless;
         design.edit_prompt = current.edit_prompt;
         entry.formats = (!runs.is_empty()).then(|| runs.into());
         let page = self

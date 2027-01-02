@@ -87,6 +87,25 @@ pub(in crate::odf::word) fn encoding_for_version(
     )))
 }
 
+/// Whether ODT has a field for this one and its displayed text.
+pub(crate) fn holds(field: &BodyField, text: &str, version: &str) -> bool {
+    let known = match field.code() {
+        Some(
+            FieldCode::Page
+            | FieldCode::NumPages
+            | FieldCode::Reference(_)
+            | FieldCode::PageReference(_),
+        ) => true,
+        Some(FieldCode::Sequence { action, .. }) => !matches!(action, SequenceAction::RestartAt(_)),
+        _ => false,
+    };
+    known
+        && !field.locked
+        && !field.dirty
+        && !text.contains(['\t', '\n', '\r'])
+        && encoding_for_version(field, version).is_ok()
+}
+
 pub(super) fn patch(
     node: Node<'_, '_>,
     before: &BodyField,

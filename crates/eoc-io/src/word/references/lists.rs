@@ -61,9 +61,11 @@ impl Lists {
                 continue;
             };
             let parent = rows[0].parent_element();
-            if rows
-                .iter()
-                .any(|n| !n.has_tag_name((w, "p")) || n.parent_element() != parent)
+            let paragraph = |n: &Node<'_, '_>| n.has_tag_name((w, "p"));
+            // A table may stand between two entries.
+            if !paragraph(&rows[0])
+                || !paragraph(&rows[rows.len() - 1])
+                || rows.iter().any(|n| n.parent_element() != parent)
                 || !rows[0].range().contains(&span.start)
                 || !rows[rows.len() - 1].range().contains(&(span.end - 1))
                 || !contents(rows[0], w, span.start)
@@ -85,8 +87,8 @@ impl Lists {
                 continue;
             }
             let separate = closing.text.is_empty();
-            let count = rows.len() - usize::from(separate);
-            for (index, row) in rows.iter().enumerate() {
+            let count = rows.iter().filter(|n| paragraph(n)).count() - usize::from(separate);
+            for (index, row) in rows.iter().filter(|n| paragraph(n)).enumerate() {
                 let role = match index {
                     0 => Role::First,
                     _ if index == count => Role::Close,

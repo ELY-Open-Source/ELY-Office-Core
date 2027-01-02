@@ -101,28 +101,16 @@ fn change_line(paragraph: Node<'_, '_>, a: &str, line: &str, edits: &mut Edits) 
         }
         return Ok(());
     }
-    // A single changed run can be recovered without assigning new text to unrelated styles.
-    let head = old
-        .bytes()
-        .zip(line.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let tail = old
-        .bytes()
-        .rev()
-        .zip(line.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    for (target, bytes) in nodes {
-        let suffix = old.len() - bytes.end;
-        if bytes.start <= head && suffix <= tail && bytes.start + suffix <= line.len() {
-            let text = line
-                .get(bytes.start..line.len() - suffix)
-                .ok_or(Error::Unrepresentable)?;
-            return edits.set_inner(target, xml::escape(text)?);
+    let (nodes, ranges): (Vec<_>, Vec<_>) = nodes.into_iter().unzip();
+    for (target, text) in nodes
+        .into_iter()
+        .zip(crate::spread::spread(&old, line, &ranges))
+    {
+        if let Some(text) = text {
+            edits.set_inner(target, xml::escape(&text)?)?;
         }
     }
-    Err(Error::Unrepresentable)
+    Ok(())
 }
 
 fn change_text(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> Result<()> {
@@ -148,12 +136,6 @@ fn change_text(body: Node<'_, '_>, a: &str, value: &str, edits: &mut Edits) -> R
             };
             change_line(paragraph, a, line, edits)?;
         } else {
-            ensure(paragraph.descendants().all(|n| {
-                n.is_text()
-                    || n.tag_name().namespace() == Some(a)
-                        && matches!(n.tag_name().name(), "p" | "r" | "t")
-                        && n.attributes().len() == 0
-            }))?;
             edits.replace(paragraph.range(), String::new());
         }
     }

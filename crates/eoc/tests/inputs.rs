@@ -1,3 +1,7 @@
+#[path = "inputs/a12_every_condition.rs"]
+mod a12_every_condition;
+#[path = "inputs/a16_clean_range.rs"]
+mod a16_clean_range;
 #[path = "inputs/array_conversion.rs"]
 mod array_conversion;
 #[path = "inputs/book_protection.rs"]
@@ -44,6 +48,8 @@ mod link_object;
 mod link_odf;
 #[path = "inputs/link_workbook.rs"]
 mod link_workbook;
+#[path = "inputs/logical_values.rs"]
+mod logical_values;
 #[path = "inputs/mail_merge.rs"]
 mod mail_merge;
 #[path = "inputs/notes_conversion.rs"]

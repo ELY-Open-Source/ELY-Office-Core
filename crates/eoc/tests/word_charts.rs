@@ -115,6 +115,7 @@ impl Sample {
             value_format: None,
             category_format: None,
             hidden: Vec::new(),
+            errors: Vec::new(),
         }
     }
 

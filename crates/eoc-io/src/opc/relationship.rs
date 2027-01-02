@@ -6,6 +6,10 @@ use crate::xml::{escape, parse};
 use crate::{Conformance, Error, Parts, Result};
 
 pub(crate) const COMMENT_EX_REL: &str = "http://schemas.microsoft.com/office/2011/relationships";
+const THREAD_REL: &str = "http://schemas.microsoft.com/office/2017/10/relationships";
+const FEATURE_REL: &str = "http://schemas.microsoft.com/office/2022/11/relationships";
+const SLICER_REL: &str = "http://schemas.microsoft.com/office/2007/relationships";
+const TIMELINE_REL: &str = "http://schemas.microsoft.com/office/2011/relationships";
 pub(crate) const COMMENT_EX_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 
 pub(crate) const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -138,17 +142,29 @@ pub(crate) fn broken(parts: &Parts) -> Result<BTreeSet<(String, String)>> {
     Ok(found)
 }
 
+/// The namespace of a relationship kind. Extensions of Microsoft have their own.
+pub(super) fn base(class: Conformance, kind: &str) -> &'static str {
+    match kind {
+        "commentsExtended" => COMMENT_EX_REL,
+        "threadedComment" | "person" => THREAD_REL,
+        // Strict has no VML. Excel keeps the transitional type there.
+        "vmlDrawing" => Conformance::Transitional.rel(),
+        "FeaturePropertyBag" => FEATURE_REL,
+        "slicer" | "slicerCache" => SLICER_REL,
+        "timeline" | "timelineCache" => TIMELINE_REL,
+        _ => class.rel(),
+    }
+}
+
 impl Relation {
     pub(crate) fn matches(&self, class: Conformance, suffix: &str) -> bool {
-        let base = if suffix == "commentsExtended" {
-            COMMENT_EX_REL
-        } else {
-            class.rel()
+        let named = |base| {
+            self.kind
+                .strip_prefix(base)
+                .and_then(|s| s.strip_prefix('/'))
+                == Some(suffix)
         };
-        self.kind
-            .strip_prefix(base)
-            .and_then(|s| s.strip_prefix('/'))
-            == Some(suffix)
+        named(base(class, suffix)) || suffix == "vmlDrawing" && named(class.rel())
     }
 
     pub(super) fn broken_link(&self, from: &str, parts: &Parts) -> bool {

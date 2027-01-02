@@ -142,12 +142,12 @@ impl Refusal {
     }
 }
 
-/// Position in the body of the object, or of the outermost table or chart that holds it.
+/// Position in the body of the object, or of the outermost block that holds it.
 pub(super) fn object_index(model: &Model, mut id: ObjectId) -> Option<usize> {
     loop {
         id = match model.place(id).ok()? {
             Location::Body(index) => return Some(index),
-            Location::Cell { cell, .. } => cell.table,
+            Location::Story { story, .. } => story.holder(),
             Location::ChartData(chart) => chart,
         };
     }
@@ -239,7 +239,9 @@ pub(super) fn file_refusal(error: FileError, model: Option<&Model>) -> Refusal {
         FileError::ProtectionRequired => Error::ProtectionUnavailable,
         FileError::Limit | FileError::ShowCommentLimit => Error::ResourceLimit,
         FileError::Memory(error) | FileError::Image(ImageError::Memory(error)) => error.into(),
-        FileError::Unsupported | FileError::Unrepresentable => Error::Unsupported,
+        FileError::Unsupported
+        | FileError::Unrepresentable
+        | FileError::UnsupportedPermission { .. } => Error::Unsupported,
         FileError::ReadOnly => Error::ReadOnly,
         FileError::NeedsNewFile | FileError::ConfirmationRequired => Error::LossySave,
         FileError::SourceChanged | FileError::StaleLoad => Error::StaleRevision,

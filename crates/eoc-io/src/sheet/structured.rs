@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use eoc_model::{
     CellValue, Model, Object, StructuredColumn, StructuredTable, Table, TableAppearance,
-    TableTotal, TotalFunction,
+    TableTotal, TotalFunction, format::DateSystem,
 };
 use roxmltree::Node;
 
@@ -166,6 +166,7 @@ pub(super) fn read(
     path: &str,
     sheet: Node<'_, '_>,
     table: &mut Table,
+    system: DateSystem,
     remaining: &mut usize,
 ) -> Result<()> {
     let Some(parts) = child(sheet, "tableParts")? else {
@@ -194,11 +195,10 @@ pub(super) fn read(
         if t.filter {
             filters::read(
                 node,
-                t.rows.start,
-                t.first_column,
-                t.data_rows().end - 1,
-                t.column_range().end - 1,
+                [t.rows.start, t.data_rows().end - 1],
+                [t.first_column, t.column_range().end - 1],
                 table,
+                system,
             )?;
         }
         tables.push(t);
@@ -221,6 +221,22 @@ pub(super) fn read(
     }
     table.set_structured_tables(tables)?;
     Ok(())
+}
+
+/// The tables with their formulas as a file holds them.
+pub(super) fn stored(tables: &[StructuredTable]) -> Result<Vec<StructuredTable>> {
+    let mut tables = tables.to_vec();
+    for column in tables.iter_mut().flat_map(|t| &mut t.columns) {
+        let total = match &mut column.total {
+            TableTotal::Formula(source) => Some(source),
+            _ => None,
+        };
+        for source in column.calculated.iter_mut().chain(total) {
+            let stored = eoc_table::formula::to_excel_formula(source);
+            *source = stored.map_err(|_| Error::Unrepresentable)?;
+        }
+    }
+    Ok(tables)
 }
 
 pub(super) fn validate(model: &Model) -> Result<()> {

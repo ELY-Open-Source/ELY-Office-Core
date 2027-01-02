@@ -1,7 +1,7 @@
 //! Categories with several levels, and the points that a chart of a pivot table shows.
 use std::ops::Range;
 
-use super::{ChartKind, Scalar, Series, SeriesData, count};
+use super::{ChartKind, ErrorBars, Scalar, Series, SeriesData, count};
 use crate::{CellRange, ObjectId};
 
 /// A label above the innermost level. It stands for the points up to the next one.
@@ -53,6 +53,31 @@ impl PivotSeries {
     }
 }
 
+/// The single rows or columns of a block of names, the innermost first.
+pub(super) fn lines(all: CellRange, rows: bool) -> Vec<CellRange> {
+    let count = if rows {
+        all.row_count
+    } else {
+        all.column_count
+    };
+    let line = |index| {
+        if rows {
+            CellRange {
+                first_row: all.first_row + index,
+                row_count: 1,
+                ..all
+            }
+        } else {
+            CellRange {
+                first_column: all.first_column + index,
+                column_count: 1,
+                ..all
+            }
+        }
+    };
+    (0..count).rev().map(line).collect()
+}
+
 impl Series {
     /// All points, also those in hidden rows.
     pub fn point_count(&self) -> u64 {
@@ -81,21 +106,9 @@ impl Series {
         if self.pivot.is_some() || count(all) == count(values) {
             vec![all]
         } else if values.column_count == 1 && all.row_count == values.row_count {
-            let columns = (all.first_column..all.first_column + all.column_count).rev();
-            let level = |first_column| CellRange {
-                first_column,
-                column_count: 1,
-                ..all
-            };
-            columns.map(level).collect()
+            lines(all, false)
         } else if values.row_count == 1 && all.column_count == values.column_count {
-            let rows = (all.first_row..all.first_row + all.row_count).rev();
-            let level = |first_row| CellRange {
-                first_row,
-                row_count: 1,
-                ..all
-            };
-            rows.map(level).collect()
+            lines(all, true)
         } else {
             Vec::new()
         }
@@ -111,6 +124,7 @@ impl Series {
     /// The table of every range, to follow copies of tables.
     pub fn tables_mut(&mut self) -> impl Iterator<Item = &mut ObjectId> {
         let pivot = self.pivot.as_mut().and_then(|p| p.name_cells.as_mut());
+        let amounts = self.look.errors.iter_mut().flat_map(ErrorBars::ranges_mut);
         [
             Some(&mut self.values.table),
             self.categories.as_mut().map(|range| &mut range.table),
@@ -119,6 +133,12 @@ impl Series {
         ]
         .into_iter()
         .flatten()
+        .chain(amounts.map(|range| &mut range.table))
+    }
+
+    /// The cells with the amounts of error bars.
+    pub fn error_ranges(&self) -> impl Iterator<Item = CellRange> + '_ {
+        self.look.errors.iter().flat_map(ErrorBars::ranges)
     }
 }
 

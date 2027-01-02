@@ -199,7 +199,7 @@ fn marker(
     scale_style(&mut marker, scale);
     let mut settings = super::Paragraph::new(i64::from(i32::MAX), marker.size_emu);
     orient(&mut settings, writing);
-    settings.rtl = paragraph.flow.bidi;
+    settings.rtl = Some(paragraph.flow.bidi.unwrap_or(false));
     let mut lines = fonts.layout(label, &marker, &[], &settings)?.lines;
     if lines.len() != 1 {
         return Err(RenderError::InvalidGeometry);
@@ -266,11 +266,14 @@ fn measure(
         .as_ref()
         .map(|n| &n.levels[usize::from(n.level)]);
     let emu = |value: i32| i64::from(value) * EMU_PER_TWIP;
-    let indent = emu(flow.start.or(rule.map(|r| r.indent)).unwrap_or_default());
+    let indent = emu(flow
+        .start
+        .or(rule.and_then(|r| r.indent))
+        .unwrap_or_default());
     let mut first = indent
         + emu(flow
             .first_line
-            .or(rule.map(|r| r.first_line))
+            .or(rule.and_then(|r| r.first_line))
             .unwrap_or_default());
     let mut label_origin = first;
     if let (Some(marker), Some(rule)) = (&number, rule) {
@@ -311,7 +314,9 @@ fn measure(
         style.size_emu,
     );
     orient(&mut options, content.writing);
-    options.rtl = flow.bidi;
+    // PowerPoint never takes the direction of a paragraph from its letters.
+    let rtl = flow.bidi.unwrap_or(false);
+    options.rtl = Some(rtl);
     options.justify = match paragraph.alignment {
         Alignment::Distribute if wrap => Justification::Distribute,
         Alignment::Justify if wrap => Justification::Justify,
@@ -339,14 +344,6 @@ fn measure(
     options.tab_origin = first;
     options.tab_stops = crate::paragraph_tabs(flow, rule.and_then(|r| r.tab));
     let mut lines = fonts.layout(text, &style, &ranges, &options)?.lines;
-    let rtl = flow.bidi.unwrap_or_else(|| {
-        lines
-            .iter()
-            .flat_map(|l| &l.clusters)
-            .filter(|c| text[c.bytes.clone()].chars().any(char::is_alphabetic))
-            .min_by_key(|c| c.bytes.start)
-            .is_some_and(|c| c.rtl)
-    });
     if first != indent && lines.len() > 1 {
         lines.truncate(1);
         let cut = lines[0].bytes.end;
@@ -354,7 +351,6 @@ fn measure(
             options.limit = available(indent)?;
         }
         options.tab_origin = indent;
-        options.rtl = Some(rtl);
         ranges.retain_mut(|range| {
             if range.bytes.end <= cut {
                 return false;

@@ -12,7 +12,7 @@ use roxmltree::Node;
 use super::Opc;
 use crate::xml::blocks::{Blocks, List};
 use crate::{Error, Parts, Result, sheet, xml};
-use part::Part;
+use part::{Kind, Part};
 
 fn attr<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
     xml::unqualified(node, key).map(|a| a.value().trim_ascii())
@@ -24,7 +24,7 @@ fn read(
     loaded: &[ObjectId],
     model: &Model,
 ) -> Result<Vec<CellAddress>> {
-    let Some(part) = Part::find(book)? else {
+    let Some(part) = Part::find(book, Kind::Chain)? else {
         return Ok(Vec::new());
     };
     if !book.parts.contains(&part.path) {
@@ -127,11 +127,55 @@ pub(crate) fn hints(
 }
 
 pub(super) fn check_removal(book: &Opc<'_>) -> Result<()> {
-    Part::find(book)?
+    Part::find(book, Kind::Chain)?
         .ok_or(Error::Unrepresentable)?
         .check_root(book)
 }
 
 pub(crate) fn discard(book: &Opc<'_>, out: &mut Parts) -> Result<()> {
-    part::remove(book, out).inspect_err(|code| eprintln!("stage=calc_chain_remove code={code:?}"))
+    part::remove(book, out, Kind::Chain)
+        .inspect_err(|code| eprintln!("stage=calc_chain_remove code={code:?}"))
+}
+
+/// Drops the results of cube and real-time functions when one of their formulas changed or moved.
+/// Excel refuses a file in which they name a cell without such a formula.
+pub(crate) fn discard_volatile(
+    book: &Opc<'_>,
+    out: &mut Parts,
+    before: &Model,
+    after: &Model,
+) -> Result<()> {
+    let Some(part) = Part::find(book, Kind::Volatile)? else {
+        return Ok(());
+    };
+    if !book.parts.contains(&part.path) {
+        return Ok(());
+    }
+    let (workbook, _) = sheet::worksheets(book)?;
+    let tabs = sheet::Tabs::read(book, workbook.root_element())?;
+    let mut sheets = BTreeMap::new();
+    for (node, &id) in tabs.worksheets().zip(after.order()) {
+        sheets.insert(attr(node, "sheetId").unwrap_or_default().to_owned(), id);
+    }
+    let formula = |model: &Model, id: ObjectId, at: (u32, u32)| {
+        let table = eoc_table::workbook::table(model, id).ok()?;
+        table.formula(at.0, at.1).map(str::to_owned)
+    };
+    let doc = xml::parse(book.xml(&part.path)?)?;
+    let kept = doc
+        .descendants()
+        .filter(|n| n.has_tag_name((book.class.sheet(), "tr")))
+        .all(|n| {
+            let at = attr(n, "r").and_then(|r| sheet::address(r).ok());
+            let id = attr(n, "s").and_then(|s| sheets.get(s));
+            at.zip(id).is_some_and(|(at, &id)| {
+                let now = formula(after, id, at);
+                now.is_some() && now == formula(before, id, at)
+            })
+        });
+    if kept {
+        return Ok(());
+    }
+    part::remove(book, out, Kind::Volatile)
+        .inspect_err(|code| eprintln!("stage=volatile_remove code={code:?}"))
 }

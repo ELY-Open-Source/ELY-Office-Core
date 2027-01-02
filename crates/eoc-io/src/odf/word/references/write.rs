@@ -283,6 +283,7 @@ fn content(
                 };
                 (note_xml(tag, note, original)?, String::new())
             }
+            ReferenceKind::Kept(_) => return Err(Error::Unrepresentable),
             ReferenceKind::Field(field) => {
                 let cache = new.get(bytes.clone()).ok_or(Error::Unrepresentable)?;
                 let key = sequence_ref.take();
@@ -434,6 +435,7 @@ fn localized(
                     patch_attr(end, (TEXT, "name"), name, &mut edits)?;
                 }
             }
+            ReferenceKind::Kept(_) => return Err(Error::Unrepresentable),
             ReferenceKind::Hyperlink(href) => {
                 patch_attr(s.node, (XLINK, "href"), href, &mut edits)?
             }
@@ -493,6 +495,9 @@ pub(super) fn paragraph(
         field_end = reference.bytes.end;
     }
     let source = read::scan(p, old, budget)?;
+    if let Some(xml) = place::write(p, old, new, refs, &source)? {
+        return Ok(xml);
+    }
     if let Some(xml) = localized(p, old, new, refs, &source, fields)? {
         return Ok(xml);
     }

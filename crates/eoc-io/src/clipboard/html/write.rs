@@ -116,7 +116,7 @@ fn bullet(pattern: &str) -> Option<&'static str> {
 
 /// Text for an element or an attribute in double quotes.
 fn escape(text: &str, out: &mut String) {
-    for c in text.chars() {
+    for c in eoc_model::halves::visible(text).chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -130,7 +130,8 @@ fn escape(text: &str, out: &mut String) {
 
 /// Spaces that HTML would drop are written as Word does, which tells them from no-break spaces.
 fn plain(text: &str, [mut before, after]: [Edge; 2], line: &str, out: &mut String) {
-    let mut rest = text;
+    let text = eoc_model::halves::visible(text);
+    let mut rest = &*text;
     while let Some(c) = rest.chars().next() {
         if c != ' ' {
             match c {
@@ -397,7 +398,8 @@ impl Writer<'_> {
             return self.pieces(pieces);
         }
         let id = text.id;
-        let (format, flow) = self.model.resolved_paragraph(id)?;
+        let (format, mut flow) = self.model.resolved_paragraph(id)?;
+        self.model.measure_indents(id, None, &mut flow)?;
         let level = format.heading_level.map(|level| level.get());
         let tag = match level {
             Some(level @ 1..=6) => ["h1", "h2", "h3", "h4", "h5", "h6"][level as usize - 1],

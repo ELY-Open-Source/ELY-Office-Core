@@ -38,8 +38,10 @@ impl Scale {
                 } else {
                     (number * 0.5 - a * 0.5) / (b * 0.5 - a * 0.5)
                 };
+                // Excel cuts the change off. See bench/office/excel_color_scale.ps1.
                 return std::array::from_fn(|i| {
-                    interpolate(f64::from(from[i]), f64::from(to[i]), t).round() as u8
+                    let change = (f64::from(to[i]) - f64::from(from[i])) * t;
+                    (f64::from(from[i]) + change.trunc()) as u8
                 });
             }
         }
@@ -226,7 +228,7 @@ impl Evaluator<'_> {
             let priority = match &rule.settings {
                 RuleSettings::Conditional(options) => options.priority,
                 RuleSettings::Drawn(options) => options.priority,
-                RuleSettings::Preserved(_) | RuleSettings::Validation(_) => {
+                RuleSettings::Preserved { .. } | RuleSettings::Validation(_) => {
                     self.skip(key, rule, RuleError::Unsupported)?;
                     continue;
                 }
@@ -260,7 +262,7 @@ impl Evaluator<'_> {
                     }
                     continue;
                 }
-                RuleSettings::Preserved(_) | RuleSettings::Validation(_) => continue,
+                RuleSettings::Preserved { .. } | RuleSettings::Validation(_) => continue,
             };
             let mut current = match self.effect(key, rule, options, at) {
                 Ok(Some(style)) => style,

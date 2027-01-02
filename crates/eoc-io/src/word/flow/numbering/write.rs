@@ -36,11 +36,6 @@ fn render_level(index: usize, level: &ListLevel, style: Option<&str>, w: &str) -
     if let Some(name) = style {
         out.push_str(&format!(r#"<w:pStyle w:val="{}"/>"#, attribute(name)?));
     }
-    let first = if level.first_line < 0 {
-        "hanging"
-    } else {
-        "firstLine"
-    };
     let pattern = attribute(&level.pattern)?;
     out.push_str(&format!(
         r#"<w:suff w:val="{suffix}"/><w:lvlText w:val="{pattern}"/>"#
@@ -62,11 +57,18 @@ fn render_level(index: usize, level: &ListLevel, style: Option<&str>, w: &str) -
             r#"<w:tabs><w:tab w:val="num" w:pos="{tab}"/></w:tabs>"#
         ));
     }
-    out.push_str(&format!(
-        r#"<w:ind w:start="{}" w:{first}="{}"/></w:pPr>"#,
-        level.indent,
-        level.first_line.unsigned_abs()
-    ));
+    if level.indent.is_some() || level.first_line.is_some() {
+        out.push_str("<w:ind");
+        if let Some(indent) = level.indent {
+            out.push_str(&format!(r#" w:start="{indent}""#));
+        }
+        if let Some(first) = level.first_line {
+            let name = if first < 0 { "hanging" } else { "firstLine" };
+            out.push_str(&format!(r#" w:{name}="{}""#, first.unsigned_abs()));
+        }
+        out.push_str("/>");
+    }
+    out.push_str("</w:pPr>");
     if level.format != Format::default() {
         let blank = format!(r#"<w:rPr xmlns:w="{w}"/>"#);
         let context = xml::parse(&blank)?;
@@ -161,7 +163,8 @@ impl<'m, 'a, 'i> Writer<'m, 'a, 'i> {
         if changed {
             self.rebuild.insert(identity);
         }
-        if self.links.insert((identity, target.level), name).is_some() && target.level != 0 {
+        let shared = self.links.insert((identity, target.level), name).is_some();
+        if shared && changed && target.level != 0 {
             return Err(Error::Unrepresentable);
         }
         Ok(())

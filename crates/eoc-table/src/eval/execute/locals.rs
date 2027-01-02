@@ -162,7 +162,7 @@ impl Engine<'_> {
                 return Ok(Some(match &binding.value {
                     Item::Lambda(closure) => Item::Lambda(*closure),
                     Item::Function(name) => Item::Function(name.clone()),
-                    Item::Functions(_) => Item::Data(Operand::error("#VALUE!")),
+                    Item::Functions(bundle) => Item::Functions(bundle.clone()),
                     Item::Data(value) => {
                         self.charge(match value {
                             Operand::Scalar(v) => bytes(v),

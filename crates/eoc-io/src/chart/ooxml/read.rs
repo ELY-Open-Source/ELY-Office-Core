@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    Blanks, Chart, ChartKind, ChartLook, LegendLook, LegendPosition, ObjectId, PivotButtons,
-    Series, Stacking,
+    BarShape, Blanks, Chart, ChartKind, ChartLook, DataTable, LegendLook, LegendPosition, ObjectId,
+    PivotButtons, Series, Stacking, View3d,
 };
 use roxmltree::Node;
 
@@ -107,8 +107,15 @@ fn read_root(
     } else {
         look.title.automatic = !deleted;
     }
-    for tag in ["pivotFmts", "view3D", "floor", "sideWall", "backWall"] {
-        chart.leave(tag, false);
+    chart.leave("pivotFmts", false);
+    let seen = chart.take("view3D");
+    look.view = seen.map(|n| view(scope, n)).transpose()?;
+    for tag in ["floor", "sideWall", "backWall"] {
+        while let Some(node) = chart.take(tag) {
+            let fills = ["solidFill", "gradFill", "blipFill", "pattFill"];
+            let mut inner = node.descendants();
+            scope.note(node, inner.any(|n| fills.contains(&n.tag_name().name())));
+        }
     }
     let mut reader = Reader {
         sheets,
@@ -118,6 +125,10 @@ fn read_root(
     };
     let (series, [primary, secondary]) =
         reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
+    // Without right angles the view has a perspective, which is not drawn.
+    if look.view.is_some_and(|view| !view.right_angled) {
+        return Err(seen.map_or(Error::Unsupported, |node| scope.refuse(node)));
+    }
     look.language = language;
     // Without the element only a single series gives the chart a title.
     look.title.automatic &= stated || series.len() == 1;
@@ -193,6 +204,40 @@ fn buttons(root: Node<'_, '_>, c: &str) -> Option<PivotButtons> {
         values: on(parts, "dropZoneData"),
         series: on(parts, "dropZoneSeries"),
         groups: on(groups, "showExpandCollapseFieldButtons"),
+    })
+}
+
+fn view(scope: Scope<'_>, node: Node<'_, '_>) -> Result<View3d> {
+    let mut fields = scope.chart(node);
+    let elevation = fields.optional_number("rotX")?.unwrap_or(0);
+    let height = fields.optional_number("hPercent")?;
+    let rotation = fields.optional_number("rotY")?.unwrap_or(0);
+    let depth = fields.optional_number("depthPercent")?.unwrap_or(100);
+    let right_angled = fields.flag("rAngAx")?.unwrap_or(false);
+    let perspective = fields.optional_number("perspective")?.unwrap_or(30);
+    fields.extensions();
+    fields.end()?;
+    Ok(View3d {
+        elevation,
+        rotation,
+        height,
+        depth,
+        right_angled,
+        perspective,
+        gap_depth: None,
+        rows: false,
+    })
+}
+
+fn bar_shape(value: &str) -> Result<BarShape> {
+    Ok(match value {
+        "box" => BarShape::Box,
+        "cylinder" => BarShape::Cylinder,
+        "cone" => BarShape::Cone,
+        "pyramid" => BarShape::Pyramid,
+        "coneToMax" => BarShape::ConeToMax,
+        "pyramidToMax" => BarShape::PyramidToMax,
+        _ => return Err(Error::InvalidXml),
     })
 }
 
@@ -292,14 +337,47 @@ impl Reader<'_, '_> {
             .peek()
             .filter(|n| n.tag_name().name().ends_with("Ax"))
         {
+            // A chart without depth has no third axis. Only this chart is set aside then.
+            let rows = node.tag_name().name() == "serAx";
+            scope.support(node, !rows || look.view.is_some())?;
             let (id, axis) = axis::read(scope, node, language)?;
+            if rows {
+                let axis = axis.alone();
+                // Its title is kept in the file and not drawn.
+                if !axis.title.is_empty() {
+                    scope.note(node, true);
+                }
+                scope.support(node, look.rows_axis.is_none())?;
+                look.rows_axis = Some(axis);
+                fields.advance();
+                continue;
+            }
             if map.insert(id, axis).is_some() {
                 return Err(Error::InvalidXml);
             }
             scope.support(node, map.len() <= 4)?;
             fields.advance();
         }
-        fields.leave("dTable", true);
+        if let Some(node) = fields.take("dTable") {
+            let mut inner = scope.chart(node);
+            let mut shown = |tag| inner.flag(tag).map(|value| value.unwrap_or(false));
+            let [horizontal, vertical] = [shown("showHorzBorder")?, shown("showVertBorder")?];
+            let [outline, keys] = [shown("showOutline")?, shown("showKeys")?];
+            look.table = Some(DataTable {
+                horizontal,
+                vertical,
+                outline,
+                keys,
+                shape: scope.shape(inner.take("spPr"))?,
+                text: scope.default_text(inner.take("txPr"))?,
+            });
+            inner.extensions();
+            inner.end()?;
+            // A table below bars with depth is kept, but not drawn.
+            if look.view.is_some() {
+                scope.note(node, true);
+            }
+        }
         look.plot = scope.shape(fields.take("spPr"))?;
         fields.extensions();
         fields.end()?;
@@ -312,10 +390,18 @@ impl Reader<'_, '_> {
         let mut stack = Stacking::None;
         let mut connected = false;
         let mut markers = true;
+        let mut solid = None;
         let kind = match node.tag_name().name() {
-            "barChart" => {
+            tag @ ("barChart" | "bar3DChart") => {
                 let direction = scope.val(fields.require("barDir")?, Some("col"))?;
-                stack = stacking(fields.optional_val("grouping", "clustered")?, "clustered")?;
+                let mut grouping = fields.optional_val("grouping", "clustered")?;
+                if tag == "bar3DChart" {
+                    let view = look.view.get_or_insert_default();
+                    view.rows = grouping == Some("standard");
+                    grouping = grouping.filter(|_| !view.rows);
+                    solid = Some(BarShape::Box);
+                }
+                stack = stacking(grouping, "clustered")?;
                 match direction {
                     "col" => ChartKind::Column,
                     "bar" => ChartKind::Bar,
@@ -357,10 +443,20 @@ impl Reader<'_, '_> {
         match kind {
             ChartKind::Column | ChartKind::Bar => {
                 gap = fields.optional_number("gapWidth")?;
-                let usual = if stack == Stacking::None { 0 } else { 100 };
-                overlap =
-                    Some(fields.optional_number("overlap")?.unwrap_or(0)).filter(|&n| n != usual);
-                fields.leave("serLines", true);
+                if let Some(shape) = &mut solid {
+                    let depth = fields.optional_number("gapDepth")?;
+                    if let Some(view) = &mut look.view {
+                        view.gap_depth = depth;
+                    }
+                    if let Some(value) = fields.optional_val("shape", "box")? {
+                        *shape = bar_shape(value)?;
+                    }
+                } else {
+                    let usual = if stack == Stacking::None { 0 } else { 100 };
+                    let stored = fields.optional_number("overlap")?.unwrap_or(0);
+                    overlap = Some(stored).filter(|&n| n != usual);
+                    fields.leave("serLines", true);
+                }
             }
             ChartKind::Line | ChartKind::Area => {
                 for tag in ["dropLines", "hiLowLines", "upDownBars"] {
@@ -385,6 +481,8 @@ impl Reader<'_, '_> {
         for (_, _, series) in &mut series {
             series.stacking = stack;
             series.look.connected = connected;
+            // A series may have a body of its own.
+            series.look.solid = solid.map(|usual| series.look.solid.unwrap_or(usual));
             if !markers {
                 series
                     .look
@@ -394,7 +492,11 @@ impl Reader<'_, '_> {
             }
         }
         let axes = if plane.is_some() {
-            Some([fields.number("axId")?, fields.number("axId")?])
+            let own = [fields.number("axId")?, fields.number("axId")?];
+            if solid.is_some() {
+                fields.take("axId");
+            }
+            Some(own)
         } else {
             None
         };

@@ -115,11 +115,22 @@ impl VectorPath {
 }
 
 // The painted area before shadows, in the object's own coordinates.
-pub(super) fn painted(shape: &Shape, style: Option<&DrawingStyle>, rect: SlideRect) -> [f64; 4] {
+pub(super) fn painted(
+    shape: &Shape,
+    style: Option<&DrawingStyle>,
+    rect: SlideRect,
+    zoom: [f64; 2],
+) -> [f64; 4] {
     let mut area = [0., 0., rect.width_emu as f64, rect.height_emu as f64];
-    if let Shape::Path(path) = shape
-        && let Some([l, t, r, b]) = path.hull()
-    {
+    let form = style
+        .and_then(|s| s.form.as_ref())
+        .and_then(|form| form.layout([rect.width_emu, rect.height_emu]));
+    let hull = match (shape, form) {
+        (Shape::Path(path), _) => path.hull(),
+        (_, Some(layout)) => layout.outline().hull(),
+        _ => None,
+    };
+    if let Some([l, t, r, b]) = hull {
         area = [
             area[0].min(l as f64),
             area[1].min(t as f64),
@@ -130,8 +141,10 @@ pub(super) fn painted(shape: &Shape, style: Option<&DrawingStyle>, rect: SlideRe
     let half = style
         .and_then(|s| s.stroke)
         .map_or(0., |s| s.width_emu as f64 / 2.);
+    // A line is as wide on the slide as its style says, whatever the group does to the shape.
+    let [wide, high] = zoom.map(|v| half / v);
     let [l, t, r, b] = area;
-    [l - half, t - half, r + half, b + half]
+    [l - wide, t - high, r + wide, b + high]
 }
 
 impl Model {
@@ -171,7 +184,13 @@ impl Model {
                 });
                 vec![Segment::Move(start), Segment::Line(end)]
             }
-            _ => rectangle(w, h),
+            _ => {
+                if let Some(form) = self.drawing_style(id)?.and_then(|s| s.form.as_ref()) {
+                    let layout = form.layout([rect.width_emu, rect.height_emu]);
+                    return Ok(layout.ok_or(ModelError::InvalidLocation)?.outline());
+                }
+                rectangle(w, h)
+            }
         };
         Ok(VectorPath {
             segments,
@@ -214,10 +233,11 @@ impl Model {
         let style = self.drawing_style(id)?;
         let Object::Drawing(Drawing { shape, .. }) = self.object(id)? else {
             return frame
-                .cover(rect, painted(&Shape::Rectangle, None, rect))
+                .cover(rect, painted(&Shape::Rectangle, None, rect, [1.; 2]))
                 .map(Some);
         };
-        let own = frame.cover(rect, painted(shape, style, rect))?;
+        let zoom = SlideTransform::new(frame, rect).zoom();
+        let own = frame.cover(rect, painted(shape, style, rect, zoom))?;
         match shape {
             Shape::Group(members) if style.is_none_or(|s| s.clip.is_none()) => {
                 let mut area = style
@@ -231,11 +251,10 @@ impl Model {
                 Ok(area)
             }
             Shape::Connector { .. } => {
-                let [x, y] = self.slide_zoom(id)?;
                 let width = style
                     .and_then(|s| s.stroke)
                     .map_or(EMU_PER_LOGICAL_PX as f64, |s| s.width_emu as f64);
-                let half = width * x.min(y) / 2.;
+                let half = width / 2.;
                 let (w, h) = (rect.width_emu as f64, rect.height_emu as f64);
                 frame
                     .cover(rect, [-half, -half, w + half, h + half])

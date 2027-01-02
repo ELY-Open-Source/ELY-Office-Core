@@ -6,6 +6,8 @@ mod engine;
 mod manifest;
 mod memory;
 mod operation;
+#[path = "../../../eoc-export/tests/support/plain.rs"]
+mod plain;
 mod random;
 mod replay;
 mod round;

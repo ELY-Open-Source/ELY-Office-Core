@@ -579,6 +579,161 @@ fn the_place_of_a_table_is_read_from_style_table_and_first_row_and_written_back(
 }
 
 #[test]
+fn the_direction_of_a_table_is_read_changed_and_written_back() -> Result<()> {
+    for class in CLASSES {
+        for (mark, direction) in [
+            ("", false),
+            ("<w:bidiVisual/>", true),
+            (r#"<w:bidiVisual w:val="0"/>"#, false),
+        ] {
+            let source = document(
+                &format!(
+                    r#"<w:tblPr>{mark}<w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tr><w:tc><w:p/></w:tc></w:tr>"#
+                ),
+                class,
+            );
+            let bytes = package(&source, class, &[])?.encode()?;
+            let (package, doc) = crate::Package::open(&bytes)?;
+            let before = doc.snapshot()?;
+            let id = before.model().order()[0];
+            let found = |snapshot: &Snapshot| -> Result<bool> {
+                let model = snapshot.model();
+                let Object::Table(table) = model.object(model.order()[0])? else {
+                    return Err(Error::InvalidPackage);
+                };
+                let named = model.diagnostics();
+                assert_eq!(
+                    named
+                        .filter(|d| d.kind == DiagnosticKind::UnknownLayoutOption)
+                        .count(),
+                    0
+                );
+                Ok(table.document_layout().is_some_and(|l| l.right_to_left))
+            };
+            assert_eq!(found(&before)?, direction, "{mark}");
+            let after = doc.edit(before.version(), |tx| {
+                tx.edit_table(id, |table| {
+                    let mut layout = table.document_layout().cloned().unwrap_or_default();
+                    layout.right_to_left = !direction;
+                    table.set_document_layout(layout)
+                })
+            })?;
+            let (_, again) = crate::Package::open(&package.encode(&after)?)?;
+            assert_eq!(found(&again.snapshot()?)?, !direction, "{mark}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_table_takes_the_margins_of_the_default_style_and_can_be_saved() -> Result<()> {
+    for class in CLASSES {
+        let w = class.word();
+        let styles = format!(
+            r#"<w:styles xmlns:w="{w}"><w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style></w:styles>"#
+        );
+        let body = "<w:p><w:r><w:t>1</w:t></w:r></w:p>";
+        let bytes = package(body, class, &[("styles", &styles)])?.encode()?;
+        let (package, doc) = crate::Package::open(&bytes)?;
+        let before = doc.snapshot()?;
+        let after = doc.edit(before.version(), |tx| {
+            tx.insert(Object::Table(Table::new(2, 3)?)).map(drop)
+        })?;
+        let margins = |snapshot: &Snapshot| -> Result<([u32; 4], Option<i32>)> {
+            let model = snapshot.model();
+            let Object::Table(table) = model.object(model.order()[1])? else {
+                return Err(Error::InvalidPackage);
+            };
+            let layout = table.document_layout().cloned().unwrap_or_default();
+            let settings = model.word_settings();
+            let indent = layout.indent.or(settings.table_indent);
+            Ok((layout.word_cell_margins(settings, 1, 2), indent))
+        };
+        assert_eq!(margins(&after)?, ([0, 108, 0, 108], Some(0)));
+        let (_, again) = crate::Package::open(&package.encode(&after)?)?;
+        assert_eq!(margins(&again.snapshot()?)?, margins(&after)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_table_can_be_added_before_marked_paragraphs_and_between_entries_of_a_contents_list()
+-> Result<()> {
+    let run = |inner: &str| format!("<w:r>{inner}</w:r>");
+    let mark = |kind: &str| run(&format!(r#"<w:fldChar w:fldCharType="{kind}"/>"#));
+    let paragraph = |id: u32, inner: &str| {
+        format!(
+            r#"<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="0000000{id}" w14:textId="77777777">{inner}</w:p>"#
+        )
+    };
+    let text = |value: &str| run(&format!("<w:t>{value}</w:t>"));
+    let marked = [
+        paragraph(1, &text("1")),
+        paragraph(
+            2,
+            &format!(
+                r#"<w:bookmarkStart w:id="0" w:name="a"/>{}<w:bookmarkEnd w:id="0"/>"#,
+                text("2")
+            ),
+        ),
+        paragraph(3, &text("3")),
+    ]
+    .concat();
+    let code = run(r#"<w:instrText xml:space="preserve"> TOC \o "1-3" </w:instrText>"#);
+    let contents = [
+        paragraph(
+            1,
+            &[mark("begin"), code, mark("separate"), text("1")].concat(),
+        ),
+        paragraph(2, &text("2")),
+        paragraph(3, &text("3")),
+        paragraph(4, &mark("end")),
+    ]
+    .concat();
+    let centred = ParagraphFormat {
+        alignment: Some(Alignment::Center),
+        ..ParagraphFormat::default()
+    };
+    for class in CLASSES {
+        for (body, count) in [(&marked, 3), (&contents, 4)] {
+            let bytes = package(body, class, &[])?.encode()?;
+            let (package, doc) = crate::Package::open(&bytes)?;
+            let before = doc.snapshot()?;
+            assert_eq!(before.model().order().len(), count);
+            let after = doc.edit(before.version(), |tx| {
+                let id = tx.insert(Object::Table(Table::new(2, 3)?))?;
+                tx.move_to(id, 1)?;
+                tx.adopt_cells(id)?;
+                let cell = CellAddress {
+                    table: id,
+                    row: 1,
+                    column: 2,
+                };
+                let block = tx.model().story(cell)?[0];
+                tx.set_paragraph_format(block, centred)
+            })?;
+            let (_, again) = crate::Package::open(&package.encode(&after)?)?;
+            let again = again.snapshot()?;
+            let model = again.model();
+            let cell = CellAddress {
+                table: model.order()[1],
+                row: 1,
+                column: 2,
+            };
+            assert_eq!(model.paragraph_format(model.story(cell)?[0])?, centred);
+            let kinds: Vec<_> = model
+                .order()
+                .iter()
+                .map(|&id| Ok(matches!(model.object(id)?, Object::Table(_))))
+                .collect::<Result<_>>()?;
+            let expected: Vec<_> = (0..=count).map(|i| i == 1).collect();
+            assert_eq!(kinds, expected, "{class:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_row_height_without_a_rule_is_a_minimum_as_in_word() -> Result<()> {
     for class in CLASSES {
         for (rule, expected) in [
@@ -627,7 +782,7 @@ fn the_built_in_table_style_has_the_cell_margins_of_word_whatever_it_states() ->
         let table = open(&package(&source, class, &[("styles", &styles)])?)?;
         let layout = table.document_layout().cloned().unwrap_or_default();
         assert_eq!(
-            layout.word_cell_margins(0, 0),
+            layout.word_cell_margins(&eoc_model::WordSettings::default(), 0, 0),
             expected,
             "{name} {style} {direct}"
         );
@@ -636,7 +791,10 @@ fn the_built_in_table_style_has_the_cell_margins_of_word_whatever_it_states() ->
         let source = document(&format!("{bound}{row}"), class);
         let table = open(&package(&source, class, &[("styles", &styles)])?)?;
         let layout = table.document_layout().cloned().unwrap_or_default();
-        assert_eq!(layout.word_cell_margins(0, 0), [0; 4]);
+        assert_eq!(
+            layout.word_cell_margins(&eoc_model::WordSettings::default(), 0, 0),
+            [0; 4]
+        );
     }
     Ok(())
 }

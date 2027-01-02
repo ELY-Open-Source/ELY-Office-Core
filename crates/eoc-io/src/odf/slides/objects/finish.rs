@@ -225,8 +225,14 @@ pub(in crate::odf) fn finish(
                     attribute(frame, DRAW, "name", &current.name, &mut edits)?;
                 }
             }
-            if previous.hidden != current.hidden {
-                if current.hidden {
+            // OpenDocument has no shape without a place, so one is hidden there.
+            let hidden = |model: &Model, id| -> Result<bool> {
+                Ok(model.slide_object_settings(id)?.hidden
+                    || model.box_design(id)?.is_some_and(|design| design.frameless))
+            };
+            let concealed = hidden(after, id)?;
+            if old.map_or(Ok(false), |old| hidden(before, old))? != concealed {
+                if concealed {
                     let share = global.is_some()
                         && !page.children().any(|n| n.has_tag_name((DRAW, "layer-set")));
                     let slot = if share {

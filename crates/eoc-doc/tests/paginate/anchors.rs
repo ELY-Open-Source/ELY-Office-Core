@@ -401,3 +401,89 @@ fn a_top_bottom_picture_of_its_own_moves_to_the_next_page_instead_of_leaving_it(
     assert!(matches!(pages(model), Err(PaginationError::Overflow(id)) if id == pic));
     Ok(())
 }
+
+/// Measured in Word 16.0.20625.
+#[test]
+fn equations_without_text_are_centred_in_full_size_and_others_stand_in_their_line() -> Result<()> {
+    let column = 2600 * EMU_PER_TWIP;
+    let indents = (400 * EMU_PER_TWIP, 200 * EMU_PER_TWIP);
+    let mut sizes = Vec::new();
+    for (text, count) in [("", 1), ("", 2), ("\n", 1), ("A", 1), (" ", 1)] {
+        let mut model = Model::default();
+        let owner = paragraph(&mut model, text, section(20, 2600))?;
+        let mut props = model.paragraph_properties(owner)?.clone();
+        props.flow.start = Some(400);
+        props.flow.end = Some(200);
+        props.flow.first_line = Some(300);
+        model.set_paragraph_properties(owner, props)?;
+        model.set_paragraph_format(
+            owner,
+            ParagraphFormat {
+                alignment: Some(Alignment::End),
+                ..ParagraphFormat::default()
+            },
+        )?;
+        for _ in 0..count {
+            let id = model.insert(Object::Equation(fraction()))?;
+            model.set_picture_anchor(id, owner, 0)?;
+        }
+        let output = pages(model)?;
+        let printed = &output[0].equations;
+        assert_eq!(printed.len(), count, "{text:?}");
+        let (first, last) = (&printed[0], &printed[count - 1]);
+        let left = first.x - MARGIN - indents.0;
+        let right = MARGIN + column - indents.1 - last.x - last.layout.width_emu();
+        let alone = text.trim_end_matches('\n').is_empty();
+        assert_eq!((left - right).abs() <= 1, alone, "{text:?} {left} {right}");
+        sizes.push(first.layout.height_emu());
+    }
+    assert_eq!(sizes[0], sizes[1]);
+    assert_eq!(sizes[0], sizes[2]);
+    assert!(sizes[3] < sizes[0] && sizes[4] == sizes[3]);
+    Ok(())
+}
+
+/// Measured in Word 16.0.20625.
+#[test]
+fn an_equation_wider_than_its_column_starts_at_its_edge_and_is_named_once_it_leaves_the_page()
+-> Result<()> {
+    let wide = |letters: usize| Equation::Fraction {
+        numerator: Box::new(Equation::Atom("A".repeat(letters))),
+        denominator: Box::new(Equation::Atom("2".into())),
+    };
+    for (text, at) in [("", 0), ("AB", 1)] {
+        for anchored in [true, false] {
+            // Beside text the letters of a fraction are smaller.
+            let few = if anchored && !text.is_empty() { 26 } else { 18 };
+            for (letters, named) in [(few, false), (80, true)] {
+                let mut model = Model::default();
+                let equation = Object::Equation(wide(letters));
+                let id = if anchored {
+                    let owner = paragraph(&mut model, text, section(20, 2600))?;
+                    let id = model.insert(equation)?;
+                    model.set_picture_anchor(id, owner, at)?;
+                    id
+                } else {
+                    let id = model.insert(equation)?;
+                    paragraph(&mut model, text, section(20, 2600))?;
+                    id
+                };
+                let output = pages(model)?;
+                let printed = &output[0].equations[0];
+                let width = printed.layout.width_emu();
+                let (column, page) = (2600 * EMU_PER_TWIP, 4040 * EMU_PER_TWIP);
+                assert!(width > column, "{letters} {width}");
+                assert_eq!(MARGIN + width > page, named, "{letters} {width}");
+                assert_eq!(printed.x, MARGIN);
+                let cut: Vec<_> = output[0]
+                    .overflow
+                    .iter()
+                    .map(|o| (o.object, o.cause))
+                    .collect();
+                let expected = [(id, eoc_doc::OverflowCause::BesidePage)];
+                assert_eq!(cut, expected[..usize::from(named)], "{text:?} {anchored}");
+            }
+        }
+    }
+    Ok(())
+}

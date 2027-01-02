@@ -1,4 +1,5 @@
 //! Excel tables. A column definition is independent of changes to one of its data cells.
+mod columns;
 mod references;
 mod resize;
 
@@ -12,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-pub(crate) use references::{map_templates, rewrite_templates};
+pub(crate) use columns::{Written, land, settle};
+pub(crate) use references::{map_templates, named, rewrite_templates};
 pub use references::{remove, rename, rename_column};
 pub(crate) use resize::{project_name, resize};
 
@@ -140,7 +142,7 @@ pub fn create(tx: &mut Transaction<'_>, range: CellRange, name: &str) -> Result<
     }
     let id = new_id(tx.model())?;
     let mut tables = grid.structured_tables().to_vec();
-    tables.push(StructuredTable {
+    let mut list = StructuredTable {
         id,
         name: name.into(),
         rows: range.first_row..range.first_row + range.row_count,
@@ -150,7 +152,9 @@ pub fn create(tx: &mut Transaction<'_>, range: CellRange, name: &str) -> Result<
         totals: false,
         filter: true,
         appearance: None,
-    });
+    };
+    columns::adopt(tx.model(), sheet, &grid, &mut list)?;
+    tables.push(list);
     metadata(&mut grid, tables)?;
     tx.replace(sheet, Object::Table(grid))?;
     Ok(id)
@@ -205,6 +209,9 @@ fn fill(
         let value = parsed
             .shifted(i64::from(row) - start, 0)
             .map_err(|_| ModelError::InvalidFormula)?;
+        if grid.formula(row, column) == Some(&value) {
+            continue;
+        }
         *remaining = remaining
             .checked_sub(value.len() + size_of::<eoc_model::Cell>())
             .ok_or(ModelError::ResourceLimit)?;
@@ -242,7 +249,7 @@ pub fn set_calculated(
                 row: owner.data_rows().start,
                 column: owner.first_column + index(owner, column_id)? as u32,
             };
-            parse(source)?.stores_array(tx.model(), first)
+            parse(source)?.enters_array(tx.model(), first)
         }
         None => false,
     };
@@ -294,7 +301,7 @@ fn total_value(column: &StructuredColumn) -> Result<CellValue> {
                 Sum => 109,
                 Var => 110,
             };
-            let name = references::escaped(&column.name);
+            let name = crate::formula::escaped(&column.name);
             let source = format!("=SUBTOTAL({code},[{name}])");
             parse(&source)?;
             CellValue::Formula(source)
@@ -384,17 +391,7 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
     if targets.next().is_some() {
         return Err(ModelError::InvalidCell(at));
     }
-    if t.data_rows().contains(&row)
-        && t.column_range().contains(&col)
-        && (!was_blank
-            || !matches!(changed, CellValue::Formula(_))
-            || t.columns[(col - t.first_column) as usize]
-                .calculated
-                .is_some()
-            || grid
-                .occupied(t.data_rows(), col..col + 1)
-                .any(|(r, _)| r != row))
-    {
+    if t.data_rows().contains(&row) && t.column_range().contains(&col) {
         return Ok(());
     }
     let mut definitions = grid.structured_tables().to_vec();
@@ -433,30 +430,16 @@ pub(crate) fn on_set(model: &Model, at: CellAddress, grid: &mut Table) -> Result
                 Err(ModelError::InvalidCell(at))
             };
         }
-        if updated.totals && row == updated.rows.end - 1 {
-            updated.columns[i].total_array = match &changed {
-                CellValue::Formula(source) => parse(source)?.stores_array(model, at),
-                _ => false,
-            };
-            updated.columns[i].total = match changed {
-                CellValue::Formula(code) => TableTotal::Formula(code),
-                CellValue::Text(text) => TableTotal::Label(text),
-                CellValue::Blank => TableTotal::None,
-                _ => return Err(ModelError::InvalidCell(at)),
-            };
-        } else if let CellValue::Formula(source) = changed {
-            writable(model, sheet)?;
-            let parsed = parse(&source)?;
-            let template = parsed
-                .shifted(i64::from(updated.data_rows().start) - i64::from(row), 0)
-                .map_err(|_| ModelError::InvalidFormula)?;
-            updated.columns[i].calculated = Some(template);
-            updated.columns[i].array = false;
-            fill(grid, updated, i, updated.data_rows(), &mut remaining, false)?;
-            updated.columns[i].array = parsed.stores_array(model, at);
-        } else {
-            return Ok(());
-        }
+        updated.columns[i].total_array = match &changed {
+            CellValue::Formula(source) => parse(source)?.stores_array(model, at),
+            _ => false,
+        };
+        updated.columns[i].total = match changed {
+            CellValue::Formula(code) => TableTotal::Formula(code),
+            CellValue::Text(text) => TableTotal::Label(text),
+            CellValue::Blank => TableTotal::None,
+            _ => return Err(ModelError::InvalidCell(at)),
+        };
     }
     metadata(grid, definitions)
 }

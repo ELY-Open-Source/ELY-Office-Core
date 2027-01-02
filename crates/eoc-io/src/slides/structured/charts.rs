@@ -51,6 +51,7 @@ fn references(chart: &Chart) -> impl Iterator<Item = ObjectId> + '_ {
         ]
         .into_iter()
         .flatten()
+        .chain(series.error_ranges().map(|v| v.table))
     })
 }
 

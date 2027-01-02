@@ -8,7 +8,7 @@ use super::{
     runs::{Content, Measured},
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Previous {
     pub style: Option<StyleId>,
     pub after: i64,
@@ -43,7 +43,7 @@ pub(super) fn natural(metrics: LineMetrics) -> Result<i64> {
 
 pub(super) fn height(
     model: &Model,
-    metrics: LineMetrics,
+    (metrics, text): (LineMetrics, LineMetrics),
     line: Option<LineSpacing>,
     grid: Option<i64>,
     page_top: bool,
@@ -85,6 +85,11 @@ pub(super) fn height(
                 fitted(single.max(least))?
             }
         }
+        // Word multiplies the height of the text, but not pictures or raised text. Measured in 78 lines.
+        Some(LineSpacing::Auto(n)) if word && pitch.is_none() => {
+            let text = text.ascent + text.descent + text.line_gap;
+            (single - text + scale(text, i64::from(n), 240)?).max(1)
+        }
         // Word does not press a line on a grid below one step of it.
         Some(LineSpacing::Auto(n)) => {
             let least = pitch.filter(|_| word).unwrap_or(1);
@@ -111,10 +116,17 @@ pub(super) fn height(
         Some(LineSpacing::Exact(_)) => scale(actual, 4, 5)?,
         _ if pitch.is_some() => metrics.ascent + extra / 2,
         Some(LineSpacing::AtLeast(_)) => metrics.ascent + extra,
-        Some(LineSpacing::Auto(n)) if extra < 0 => scale(metrics.ascent, i64::from(n), 240)?,
+        Some(LineSpacing::Auto(n)) if extra < 0 => {
+            metrics.ascent - text.ascent + scale(text.ascent, i64::from(n), 240)?
+        }
         Some(LineSpacing::Auto(_)) | None => metrics.ascent,
     };
     Ok((actual, ascent.max(0)))
+}
+
+/// The metrics of a line and those of its text alone.
+pub(super) fn sizes(line: &LineBox) -> (LineMetrics, LineMetrics) {
+    (line.metrics, line.text_metrics)
 }
 
 pub(super) fn set_height(line: &mut LineBox, dimensions: (i64, i64)) {
@@ -230,7 +242,7 @@ impl Pager<'_> {
         let mut total = 0_i64;
         for measured in &mut lines {
             let line = &mut measured.line;
-            let geometry = height(self.model, line.metrics, spacing, pitch, false)?;
+            let geometry = height(self.model, sizes(line), spacing, pitch, false)?;
             set_height(line, geometry);
             line.offset = total;
             total = total

@@ -103,6 +103,7 @@ struct Grid {
     word: bool,
     /// Whether the repeated header stands above the rows that are drawn.
     follows: bool,
+    right_to_left: bool,
 }
 
 pub(super) struct Continuation {
@@ -128,6 +129,16 @@ fn noted(item: &Item) -> bool {
 impl Grid {
     fn width(&self) -> i64 {
         self.x[self.x.len() - 1]
+    }
+
+    /// The left and right edge of these columns in the table.
+    fn span(&self, columns: Range<usize>) -> (i64, i64) {
+        let (start, end) = (self.x[columns.start], self.x[columns.end]);
+        if self.right_to_left {
+            (self.width() - end, self.width() - start)
+        } else {
+            (start, end)
+        }
     }
 
     fn complete(&self) -> bool {

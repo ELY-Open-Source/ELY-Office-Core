@@ -1,3 +1,6 @@
+use eoc::model::{RuleOperator, SheetRule, ValidationKind, ValidationRule};
+use eoc::table::{rules, workbook};
+
 use super::*;
 
 /// The documents of one case, each with the revision it was left at.
@@ -337,6 +340,61 @@ fn running_text_goes_into_a_text_box_or_makes_one_on_the_slide() {
         let update = trace.run(Command::PasteClip(whole))?;
         let pasted = update.view.unwrap().targets[0];
         assert_eq!(trace.text(pasted)?, "boxa box");
+        Ok(())
+    });
+}
+
+#[test]
+fn a_move_says_which_rules_it_changed_without_a_word() {
+    let file = built(XLSX, |document, start| {
+        let sheet = start.model().order()[0];
+        document.edit(start.version(), |tx| {
+            workbook::add_sheet(tx, "Other")?;
+            let area = |column| CellRange {
+                table: sheet,
+                first_row: 1,
+                first_column: column,
+                row_count: 5,
+                column_count: 1,
+            };
+            // One reads a fixed cell, one only what goes along, and one is below another.
+            for (column, low) in [(1, "=$H$1"), (2, "=C2"), (4, "=5")] {
+                let rule = ValidationRule {
+                    kind: ValidationKind::Whole,
+                    operator: RuleOperator::GreaterThan,
+                    ..ValidationRule::default()
+                };
+                let rule = SheetRule::validation(area(column), rule, vec![low.to_owned()]);
+                rules::insert(tx, rule)?;
+            }
+            Ok(())
+        })
+    });
+    both(|trace| {
+        trace.open(&file)?;
+        trace.attach()?;
+        let sheets = trace.objects()?;
+        let (sheet, other) = (sheets[0].id, sheets[1].id);
+        let moved = |from: (u32, u32), rows, columns, to| Operation::MoveRange {
+            source: CellRange {
+                table: sheet,
+                first_row: from.0,
+                first_column: from.1,
+                row_count: rows,
+                column_count: columns,
+            },
+            to,
+        };
+        for (step, expected) in [
+            (moved((1, 1), 5, 2, cell(other, 1, 1)), 1),
+            (moved((1, 1), 5, 2, cell(sheet, 1, 7)), 0),
+            (moved((1, 1), 2, 1, cell(sheet, 2, 4)), 1),
+            (moved((1, 1), 5, 1, cell(sheet, 2, 4)), 0),
+        ] {
+            let update = trace.edit(Command::Transaction(vec![step]))?;
+            assert_eq!(update.changed_rules, expected);
+            trace.run(Command::Undo)?;
+        }
         Ok(())
     });
 }

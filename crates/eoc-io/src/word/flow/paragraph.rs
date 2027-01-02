@@ -1,4 +1,6 @@
-use eoc_model::{LineSpacing, ParagraphFlow, TabAlignment, TabLeader, TabStop, Theme};
+use eoc_model::{
+    CharacterIndents, LineSpacing, ParagraphFlow, TabAlignment, TabLeader, TabStop, Theme,
+};
 use roxmltree::Node;
 
 use super::decoration::{self, BORDER_KEYS, SHADING_KEYS};
@@ -22,21 +24,25 @@ pub(super) fn indentation(node: Node<'_, '_>, w: &str, flow: &mut ParagraphFlow)
                 .flatten()
         })
     };
-    if side("startChars", "leftChars").is_none() {
-        flow.start = twips(side("start", "left"))?;
-    }
-    if side("endChars", "rightChars").is_none() {
-        flow.end = twips(side("end", "right"))?;
-    }
-    if attr("hangingChars").is_none() && attr("firstLineChars").is_none() {
-        flow.first_line = if let Some(value) = twips::<u32>(attr("hanging"))? {
-            Some(i32::try_from(-i64::from(value)).map_err(|_| Error::InvalidPackage)?)
-        } else if let Some(value) = twips::<u32>(attr("firstLine"))? {
-            Some(i32::try_from(value).map_err(|_| Error::InvalidPackage)?)
-        } else {
-            None
-        };
-    }
+    flow.start = twips(side("start", "left"))?;
+    flow.end = twips(side("end", "right"))?;
+    let count = |value: Option<&str>| decimal(value);
+    let hanging = count(attr("hangingChars"))?.map(i32::saturating_neg);
+    flow.character_indents = CharacterIndents {
+        start: count(side("startChars", "leftChars"))?,
+        end: count(side("endChars", "rightChars"))?,
+        first_line: match count(attr("firstLineChars"))? {
+            Some(first) if hanging.is_none_or(|hanging| hanging == 0) => Some(first),
+            _ => hanging,
+        },
+    };
+    flow.first_line = if let Some(value) = twips::<u32>(attr("hanging"))? {
+        Some(i32::try_from(-i64::from(value)).map_err(|_| Error::InvalidPackage)?)
+    } else if let Some(value) = twips::<u32>(attr("firstLine"))? {
+        Some(i32::try_from(value).map_err(|_| Error::InvalidPackage)?)
+    } else {
+        None
+    };
     Ok(())
 }
 
@@ -148,7 +154,20 @@ pub(in crate::word) fn read_style(
     Ok(flow)
 }
 
-const INDENT: &[&str] = &["start", "left", "end", "right", "hanging", "firstLine"];
+const INDENT: &[&str] = &[
+    "start",
+    "left",
+    "end",
+    "right",
+    "hanging",
+    "firstLine",
+    "startChars",
+    "leftChars",
+    "endChars",
+    "rightChars",
+    "hangingChars",
+    "firstLineChars",
+];
 const SPACING: &[&str] = &[
     "before",
     "beforeLines",
@@ -585,21 +604,28 @@ impl Patch<'_, '_, '_> {
         }
         self.change("spacing", Value::Attributes(space))?;
         let mut ind = Attributes::default();
-        if old.start != new.start {
+        let (before, now) = (&old.character_indents, &new.character_indents);
+        if (old.start, before.start) != (new.start, now.start) {
             ind.set("start", new.start);
-            ind.clear(&["startChars", "left", "leftChars"]);
+            ind.set("startChars", now.start);
+            ind.clear(&["left", "leftChars"]);
         }
-        if old.end != new.end {
+        if (old.end, before.end) != (new.end, now.end) {
             ind.set("end", new.end);
-            ind.clear(&["endChars", "right", "rightChars"]);
+            ind.set("endChars", now.end);
+            ind.clear(&["right", "rightChars"]);
         }
-        if old.first_line != new.first_line {
+        if (old.first_line, before.first_line) != (new.first_line, now.first_line) {
             ind.set("firstLine", new.first_line.filter(|&n| n >= 0));
             ind.set(
                 "hanging",
                 new.first_line.filter(|&n| n < 0).map(i32::unsigned_abs),
             );
-            ind.clear(&["firstLineChars", "hangingChars"]);
+            ind.set("firstLineChars", now.first_line.filter(|&n| n >= 0));
+            ind.set(
+                "hangingChars",
+                now.first_line.filter(|&n| n < 0).map(i32::unsigned_abs),
+            );
         }
         self.change("ind", Value::Attributes(ind))?;
         self.flag(

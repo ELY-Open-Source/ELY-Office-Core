@@ -1,5 +1,9 @@
 //! The clip that the documents of one session share, and the cut that waits for the host.
 
+use std::ops::Range;
+
+use eoc_io::clipboard::{Imported, write_html, write_rtf};
+
 use crate::model::{Clip, ModelError};
 use crate::{ClipNotes, Copied, Session, Unpacked};
 
@@ -31,6 +35,25 @@ pub struct CopyReport {
     /// Tracked changes in the copied text that no paste brings along. Removed text is missing, and
     /// inserted or formatted text arrives as if it had been accepted.
     pub lost_changes: u32,
+    /// Places where a fragment of another program said more than the clip can hold.
+    pub left_out: usize,
+}
+
+/// A clip as HTML. CF_HTML puts its header before the text and counts from its own start.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipHtml {
+    pub text: String,
+    /// The bytes of the text that hold the content itself.
+    pub fragment: Range<usize>,
+    /// Places that HTML cannot express.
+    pub left_out: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipRtf {
+    pub data: Vec<u8>,
+    /// Places that RTF cannot express.
+    pub left_out: usize,
 }
 
 impl Clipboard {
@@ -45,6 +68,7 @@ impl Clipboard {
         let notes = ClipNotes {
             confidential: matches!(session.encryption(source), Ok(Some(_))),
             lost_changes: u32::try_from(clip.tracked_changes()?).unwrap_or(u32::MAX),
+            lost_rules: 0,
         };
         self.keep(session, clip, notes, cut.then_some(copied))
     }
@@ -53,6 +77,39 @@ impl Clipboard {
     pub(super) fn receive(&mut self, session: &Session<'_>, data: &[u8]) -> Result<CopyReport> {
         let Unpacked { clip, notes } = Session::unpack_clip(data)?;
         self.keep(session, clip, notes, None)
+    }
+
+    /// Takes what another program copied. Nothing is held if it shows nothing.
+    pub(super) fn import(
+        &mut self,
+        session: &Session<'_>,
+        found: Option<Imported>,
+    ) -> Result<Option<CopyReport>> {
+        let Some(Imported { clip, differences }) = found else {
+            return Ok(None);
+        };
+        let report = self.keep(session, clip, ClipNotes::default(), None)?;
+        Ok(Some(CopyReport {
+            left_out: differences.len(),
+            ..report
+        }))
+    }
+
+    pub(super) fn html(&self, number: u64) -> Result<ClipHtml> {
+        let html = write_html(self.clip(number)?)?;
+        Ok(ClipHtml {
+            text: html.text,
+            fragment: html.fragment,
+            left_out: html.differences.len(),
+        })
+    }
+
+    pub(super) fn rtf(&self, number: u64) -> Result<ClipRtf> {
+        let rtf = write_rtf(self.clip(number)?)?;
+        Ok(ClipRtf {
+            data: rtf.bytes,
+            left_out: rtf.differences.len(),
+        })
     }
 
     fn keep(
@@ -76,6 +133,7 @@ impl Clipboard {
             pictures,
             confidential: notes.confidential,
             lost_changes: notes.lost_changes,
+            left_out: 0,
         })
     }
 
@@ -84,8 +142,8 @@ impl Clipboard {
         Ok(session.pack_clip(&held.clip, held.notes)?)
     }
 
-    pub(super) fn lost_changes(&self, number: u64) -> Result<u32> {
-        Ok(self.held(number)?.notes.lost_changes)
+    pub(super) fn notes(&self, number: u64) -> Result<ClipNotes> {
+        Ok(self.held(number)?.notes)
     }
 
     fn held(&self, number: u64) -> Result<&Held> {

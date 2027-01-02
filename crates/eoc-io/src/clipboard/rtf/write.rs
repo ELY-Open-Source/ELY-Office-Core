@@ -83,7 +83,7 @@ fn body(model: &Model, parts: &[ClipPart]) -> Result<(Vec<u8>, Vec<ConversionDif
 
 /// Text as plain ASCII. Other characters are numbers, with a question mark for older readers.
 fn escape(text: &str, out: &mut String) {
-    for c in text.chars() {
+    for c in eoc_model::halves::visible(text).chars() {
         match c {
             '\\' | '{' | '}' => {
                 out.push('\\');
@@ -136,8 +136,8 @@ fn paragraph_words(format: &ParagraphFormat, flow: &ParagraphFlow, out: &mut Str
         .numbering
         .as_ref()
         .and_then(|numbering| numbering.levels.get(usize::from(numbering.level)));
-    let start = flow.start.or(rule.map(|rule| rule.indent));
-    let first = flow.first_line.or(rule.map(|rule| rule.first_line));
+    let start = flow.start.or(rule.and_then(|rule| rule.indent));
+    let first = flow.first_line.or(rule.and_then(|rule| rule.first_line));
     for (words, value) in [("li", start), ("ri", flow.end), ("fi", first)] {
         if let Some(value) = value.filter(|value| *value != 0) {
             let _ = write!(out, "\\{words}{value}");
@@ -309,7 +309,8 @@ impl Writer<'_> {
     fn paragraph(&mut self, text: &Text<'_>, place: &str) -> Result<()> {
         let id = text.id;
         let pieces = text.pieces(self.model)?;
-        let (format, flow) = self.model.resolved_paragraph(id)?;
+        let (format, mut flow) = self.model.resolved_paragraph(id)?;
+        self.model.measure_indents(id, None, &mut flow)?;
         let _ = write!(self.out, "\\pard\\plain{place}");
         let mut listed = None;
         if let Some(numbering) = &flow.numbering {

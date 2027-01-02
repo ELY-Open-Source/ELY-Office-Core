@@ -55,6 +55,7 @@ fn a15_a_protected_merge_refuses_edits_and_undo_restores_a_moved_sparkline_sourc
         anchor: at(id, 0, 4),
         source,
         absolute: [false; 4],
+        look: None,
     };
     let base = doc.edit(blank.version(), |tx| {
         for row in 0..3 {
@@ -67,7 +68,7 @@ fn a15_a_protected_merge_refuses_edits_and_undo_restores_a_moved_sparkline_sourc
             id,
             SheetAnnotations {
                 rules: Vec::new(),
-                sparklines: vec![line],
+                sparklines: vec![line.clone()],
             },
         )
     })?;

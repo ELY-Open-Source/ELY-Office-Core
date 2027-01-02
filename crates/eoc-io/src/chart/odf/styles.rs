@@ -115,24 +115,26 @@ impl<'a> Properties<'a> {
                 "regression-moving-type" if value == "prior" && version != OdfVersion::V1_2 => {}
                 "stacked" => props.stacked = Some(boolean()?),
                 "percentage" => props.percentage = Some(boolean()?),
-                "logarithmic" | "data-label-symbol" | "include-hidden-cells" => {
-                    boolean()?;
-                }
-                "three-dimensional"
+                "logarithmic"
+                | "data-label-symbol"
+                | "include-hidden-cells"
+                | "three-dimensional"
                 | "deep"
-                | "mean-value"
-                | "sort-by-x-values"
-                | "minor-logarithmic"
-                | "regression-force-intercept"
                 | "error-upper-indicator"
                 | "error-lower-indicator" => {
+                    boolean()?;
+                }
+                "mean-value"
+                | "sort-by-x-values"
+                | "minor-logarithmic"
+                | "regression-force-intercept" => {
                     if boolean()? {
                         return Err(Error::Unsupported);
                     }
                 }
-                "error-category" if value == "none" => {}
                 "series-source" if value == "columns" => {}
-                "minimum" | "maximum" | "interval-major" => {
+                "minimum" | "maximum" | "interval-major" | "error-percentage" | "error-margin"
+                | "error-upper-limit" | "error-lower-limit" => {
                     if !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
                         return Err(Error::InvalidXml);
                     }
@@ -146,6 +148,10 @@ impl<'a> Properties<'a> {
                 | "treat-empty-cells"
                 | "interval-minor-divisor"
                 | "regression-name"
+                | "solid-type"
+                | "error-category"
+                | "error-upper-range"
+                | "error-lower-range"
                 | "auto-position"
                 | "auto-size"
                 | "link-data-style-to-source"

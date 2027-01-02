@@ -16,10 +16,14 @@ fn face(style: FontStyle, axes: &[AxisRange]) -> FaceInfo {
         width: f32::from(style.width),
         oblique: None,
         revision: 0,
+        pictures: false,
         panose: [0; 10],
         pages: 0,
         identity: None,
         word: [0, 0, 1],
+        raised: [0, 0, 0, 0, 0, 0, 1],
+        word_line: [0, 0],
+        east_asian: false,
     }
 }
 

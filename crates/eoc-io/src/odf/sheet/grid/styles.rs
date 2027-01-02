@@ -46,7 +46,7 @@ pub(super) struct CellStyle {
     pub concealed: bool,
     pub wrap: bool,
     pub bold: bool,
-    pub direction: CellDirection,
+    pub direction: Option<CellDirection>,
     /// One-based record of the catalog, or zero for a plain cell.
     pub look: u32,
 }
@@ -354,14 +354,15 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let unlocked = matches!(protect, Some("none" | "formula-hidden"));
         let concealed = protect.is_some_and(|value| value.contains("hidden"));
         let direction = if self.property(CELL, name, STYLE, "direction")? == Some("ttb") {
-            CellDirection::TopToBottom
+            Some(CellDirection::TopToBottom)
         } else {
+            let turned = look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?);
             match self.property(CELL, name, STYLE, "writing-mode")? {
-                Some("rl" | "rl-tb") => CellDirection::RightToLeft,
-                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => CellDirection::TopToBottom,
-                Some("sideways-lr") => CellDirection::BottomToTop,
-                _ => look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?)
-                    .unwrap_or_default(),
+                Some("rl" | "rl-tb") => Some(CellDirection::RightToLeft),
+                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => Some(CellDirection::TopToBottom),
+                Some("sideways-lr") => Some(CellDirection::BottomToTop),
+                Some("lr" | "lr-tb") => turned.or(Some(CellDirection::LeftToRight)),
+                _ => turned,
             }
         };
         let weight = self.lookup(CELL, name, |style| {
@@ -653,11 +654,12 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
                 changes.push((STYLE, "direction", Some("ltr".into())));
             }
             let value = match new.direction {
-                CellDirection::LeftToRight => "lr-tb",
-                CellDirection::RightToLeft => "rl-tb",
-                CellDirection::TopToBottom => "tb-rl",
-                CellDirection::BottomToTop if self.catalog.modern => "sideways-lr",
-                CellDirection::BottomToTop => return Err(Error::Unrepresentable),
+                None => "page",
+                Some(CellDirection::LeftToRight) => "lr-tb",
+                Some(CellDirection::RightToLeft) => "rl-tb",
+                Some(CellDirection::TopToBottom) => "tb-rl",
+                Some(CellDirection::BottomToTop) if self.catalog.modern => "sideways-lr",
+                Some(CellDirection::BottomToTop) => return Err(Error::Unrepresentable),
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
             let angle = self.catalog.property(CELL, base, STYLE, "rotation-angle")?;

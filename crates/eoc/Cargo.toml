@@ -36,6 +36,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 cfb.workspace = true
+flate2.workspace = true
 image.workspace = true
 tiff.workspace = true
 msoffice-crypto.workspace = true

@@ -1,5 +1,5 @@
 use super::{Document, ModelError, Snapshot, State, Transaction, Version, text};
-use crate::{EditTarget, Model, ObjectId};
+use crate::{ChangeSet, EditTarget, Model, ObjectId};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -19,11 +19,26 @@ pub(super) enum Input {
     Start,
     Continue,
     Generated,
+    /// A copy for another format. It is no edit of the user, so plain locks of worksheets do not stop it.
+    Projection,
 }
 
 impl Input {
     pub(super) fn generated(&self) -> bool {
         matches!(self, Self::Generated)
+    }
+
+    pub(super) fn check(
+        &self,
+        from: &Model,
+        to: &Model,
+        changes: &ChangeSet,
+    ) -> Result<(), ModelError> {
+        match self {
+            Self::Generated => from.check_generated(to, changes),
+            Self::Projection => from.check_projection(to, changes),
+            Self::Separate | Self::Start | Self::Continue => from.check_changes(to, changes),
+        }
     }
 
     pub(super) fn apply(
@@ -126,7 +141,7 @@ impl State {
             .typing
             .filter(|r| continue_run && !r.closed && r.last == self.current.version.revision);
         next.content.typing = match input {
-            Input::Separate | Input::Generated => None,
+            Input::Separate | Input::Generated | Input::Projection => None,
             Input::Start | Input::Continue => Some(Run {
                 first: prior.map_or(revision, |r| r.first),
                 last: revision,

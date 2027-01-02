@@ -40,7 +40,11 @@ pub(super) fn blocks<'a>(
     model: &'a Model,
     parts: &'a [ClipPart],
 ) -> Result<(Vec<Block<'a>>, bool)> {
-    let anchored = |id: ObjectId, part: &ClipPart| matches!(model.picture_anchor(part.object), Ok(Some((owner, _))) if owner == id);
+    // An equation has no form of its own here and is reported as a block.
+    let anchored = |id: ObjectId, part: &ClipPart| {
+        matches!(model.picture_anchor(part.object), Ok(Some((owner, _))) if owner == id)
+            && matches!(model.object(part.object), Ok(Object::Drawing(_)))
+    };
     let mut blocks = Vec::new();
     let mut rest = parts;
     while let Some((part, next)) = rest.split_first() {

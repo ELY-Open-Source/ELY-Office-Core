@@ -434,7 +434,7 @@ static void views(void) {
 }
 
 typedef struct probe {
-    counter calls, entered, released, running, finished, closed, exited, unknown;
+    counter calls, entered, released, running, finished, closed, exited, unknown, saved;
     counter hold;
     int action;
     eoc_engine engine;
@@ -465,6 +465,12 @@ static eoc_status EOC_CALL on_event(void *context, const eoc_event *event) {
     }
     if (event->kind == EOC_EVENT_DOCUMENT_CHANGED) {
         p->current = event->current;
+    }
+    if (event->kind == EOC_EVENT_WORKER_SAVED) {
+        p->result = event->status;
+        p->affected = event->document;
+        p->revision = event->current.revision;
+        ADD(p->saved);
     }
     if (event->kind == EOC_EVENT_WORKER_EXITED) {
         if (event->commit == EOC_COMMIT_MAYBE) {
@@ -1011,7 +1017,8 @@ static void workers(const char *program, const char *file) {
     CHECK(state.document == document && state.object_count == blank + 1);
     OK(eoc_worker_recover(worker, &state));
     CHECK(state.document == 0);
-    OK(eoc_worker_close_document(worker, document));
+    CHECK(eoc_worker_close_document(worker, document) == EOC_UNSAVED);
+    OK(eoc_worker_discard_document(worker, document));
     CHECK(eoc_worker_close_document(worker, document) == EOC_INVALID_HANDLE);
     OK(eoc_worker_close(worker));
     CHECK(eoc_worker_close(worker) == EOC_INVALID_HANDLE);
@@ -1020,6 +1027,168 @@ static void workers(const char *program, const char *file) {
     OK(eoc_worker_start(engine, &options, &worker));
     OK(eoc_engine_close(engine));
     CHECK(eoc_worker_info_get(worker, &info) == EOC_INVALID_HANDLE);
+}
+
+static eoc_status open_in(eoc_worker worker, const char *path, const char *secret, uint64_t *document) {
+    eoc_worker_file_options options;
+    INIT(options);
+    options.path = path;
+    options.path_length = strlen(path);
+    options.credential = (const uint8_t *)secret;
+    options.credential_length = secret == NULL ? 0 : strlen(secret);
+    return eoc_worker_open_file(worker, &options, document);
+}
+
+static uint64_t add_in(eoc_worker worker, uint64_t document, uint64_t revision, const char *text) {
+    eoc_worker_state state;
+    INIT(state);
+    OK(eoc_worker_execute(worker, document, revision, EOC_WORKER_INSERT_PARAGRAPH, text, strlen(text), &state));
+    return state.revision;
+}
+
+static void write_file(const char *path, const uint8_t *data, size_t length) {
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL && fwrite(data, 1, length, file) == length && fclose(file) == 0);
+}
+
+/* A text document made in this process, as a file of its own. */
+static uint8_t *make_file(eoc_engine engine, const char *path, size_t *length) {
+    eoc_document document = document_new(engine, EOC_FORMAT_DOCX);
+    eoc_revision revision = current(document);
+    eoc_buffer buffer;
+    eoc_bytes bytes;
+    insert(document, "on disk", &revision);
+    buffer = save(document, EOC_SAVE_NEW_FILE);
+    OK(eoc_buffer_data(buffer, &bytes));
+    write_file(path, bytes.data, (size_t)bytes.length);
+    OK(eoc_buffer_release(buffer));
+    OK(eoc_document_close(document));
+    return read_file(path, length);
+}
+
+/* Files of a worker: opening, saving, a file that another program changed, and what an earlier process left behind. */
+static void worker_files(const char *program, const char *encrypted, const char *file) {
+    eoc_engine engine = engine_new(1);
+    eoc_worker_options options;
+    eoc_worker worker = 0;
+    eoc_worker_document_info info;
+    eoc_worker_lost lost;
+    eoc_bytes bytes;
+    eoc_error error;
+    probe p;
+    uint64_t document = 0, again = 0, secret = 0, blank = 0, revision, branch[2];
+    uint32_t settled = 0, found = 0, locked = 0;
+    char directory[1024], path[1024], sealed[1024];
+    size_t length = 0, sealed_length = 0;
+    uint8_t *original = make_file(engine, file, &length), *copy = read_file(encrypted, &sealed_length);
+
+    CHECK(snprintf(directory, sizeof(directory), "%s.files", file) < (int)sizeof(directory));
+    CHECK(snprintf(path, sizeof(path), "%s.copy.docx", file) < (int)sizeof(path));
+    CHECK(snprintf(sealed, sizeof(sealed), "%s.sealed.docx", file) < (int)sizeof(sealed));
+    write_file(sealed, copy, sealed_length);
+    INIT(options);
+    options.program = program;
+    options.program_length = strlen(program);
+    options.directory = directory;
+    options.directory_length = strlen(directory);
+    options.app = EOC_APP_DOC;
+    subscribe(engine, &p, LISTEN, EOC_EVENT_WORKER_SAVED);
+    OK(eoc_worker_start(engine, &options, &worker));
+    INIT(lost);
+    OK(eoc_worker_recover_lost(worker, &lost));
+    CHECK(lost.branch[0] == 0 && lost.branch[1] == 0 && lost.document == 0 && lost.path == 0);
+
+    CHECK(open_in(worker, path, NULL, &document) == EOC_IO_ERROR && document == 0);
+    OK(open_in(worker, file, NULL, &document));
+    OK(open_in(worker, file, NULL, &again));
+    CHECK(document != 0 && again == document);
+    INIT(info);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(info.document == document && info.has_file && !info.modified && !info.read_only);
+    CHECK(info.recovered == EOC_RECOVERED_NONE && !info.unsettled);
+    revision = add_in(worker, document, info.revision, "typed");
+
+    /* Closing refuses to lose the change, and the document stays usable. */
+    CHECK(eoc_worker_close_document(worker, document) == EOC_UNSAVED);
+    error = last_error();
+    CHECK(key_is(&error, "recovery.unsaved") && error.commit == EOC_COMMIT_NONE);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(info.modified && info.revision == revision && info.saved_revision < revision);
+    OK(eoc_worker_save(worker, document, &info));
+    CHECK(!info.modified && info.saved_revision == revision);
+
+    /* Another program replaced the content. Its version stays until the caller says otherwise. */
+    revision = add_in(worker, document, revision, "ours");
+    write_file(file, original, length);
+    CHECK(eoc_worker_save(worker, document, &info) == EOC_CONFLICT);
+    error = last_error();
+    CHECK(key_is(&error, "conflict.changed"));
+    OK(eoc_worker_settle(worker, document, &settled));
+    CHECK(settled == EOC_SAVE_NOT_COMMITTED);
+    CHECK(eoc_worker_save_as(worker, document, file, strlen(file), 2, &info) == EOC_INVALID_ARGUMENT);
+    OK(eoc_worker_save_as(worker, document, path, strlen(path), 0, &info));
+    CHECK(info.has_file && !info.modified && info.saved_revision == revision);
+    CHECK(eoc_worker_save_as(worker, document, file, strlen(file), 0, &info) == EOC_CONFLICT);
+    error = last_error();
+    CHECK(key_is(&error, "target.exists"));
+    OK(eoc_worker_save_as(worker, document, file, strlen(file), 1, &info));
+
+    /* Automatic saves tell how they ended. A document without a file has nowhere to go. */
+    OK(eoc_worker_open(worker, &blank));
+    CHECK(eoc_worker_set_autosave(worker, blank, 100) == EOC_CONFLICT);
+    OK(eoc_worker_document_info_get(worker, blank, &info));
+    CHECK(!info.has_file);
+    CHECK(eoc_worker_save(worker, blank, &info) == EOC_READ_ONLY);
+    OK(eoc_worker_discard_document(worker, blank));
+    OK(eoc_worker_set_autosave(worker, document, 100));
+    revision = add_in(worker, document, revision, "automatic");
+    UNTIL(READ(p.saved) == 1);
+    CHECK(p.result == EOC_OK && p.affected == document && p.revision == revision);
+    OK(eoc_worker_document_info_get(worker, document, &info));
+    CHECK(!info.modified);
+    OK(eoc_worker_set_autosave(worker, document, 0));
+
+    CHECK(open_in(worker, sealed, NULL, &secret) == EOC_PASSWORD_REQUIRED);
+    CHECK(open_in(worker, sealed, "wrong", &secret) == EOC_INVALID_PASSWORD && secret == 0);
+    OK(open_in(worker, sealed, "test-only", &secret));
+
+    /* Ended with unsaved changes: the next worker takes them over, the encrypted one only with its credential. */
+    add_in(worker, document, revision, "left behind");
+    add_in(worker, secret, 0, "left behind");
+    OK(eoc_worker_close(worker));
+    OK(eoc_worker_start(engine, &options, &worker));
+    for (;;) {
+        INIT(lost);
+        OK(eoc_worker_recover_lost(worker, &lost));
+        if (lost.branch[0] == 0 && lost.branch[1] == 0) break;
+        CHECK(lost.path != 0);
+        OK(eoc_buffer_data(lost.path, &bytes));
+        CHECK(bytes.length > 5 && memcmp(bytes.data + bytes.length - 5, ".docx", 5) == 0);
+        OK(eoc_buffer_release(lost.path));
+        if (lost.status == EOC_PASSWORD_REQUIRED) {
+            CHECK(lost.document == 0);
+            memcpy(branch, lost.branch, sizeof(branch));
+            locked++;
+            continue;
+        }
+        CHECK(lost.status == EOC_OK && lost.document != 0);
+        OK(eoc_worker_document_info_get(worker, lost.document, &info));
+        CHECK(info.recovered == EOC_RECOVERED_POINT && info.modified && !info.has_file);
+        OK(eoc_worker_discard_document(worker, lost.document));
+        found++;
+    }
+    CHECK(found == 1 && locked == 1);
+    secret = 0;
+    CHECK(eoc_worker_recover_branch(worker, branch, (const uint8_t *)"wrong", 5, &secret) == EOC_INVALID_PASSWORD);
+    OK(eoc_worker_recover_branch(worker, branch, (const uint8_t *)"test-only", 9, &secret));
+    OK(eoc_worker_document_info_get(worker, secret, &info));
+    CHECK(secret != 0 && info.recovered == EOC_RECOVERED_POINT && info.modified);
+    CHECK(eoc_worker_close_document(worker, secret) == EOC_UNSAVED);
+    OK(eoc_worker_discard_document(worker, secret));
+    OK(eoc_worker_close(worker));
+    OK(eoc_engine_close(engine));
+    free(original);
+    free(copy);
 }
 
 #define STEP(call) (printf("%s\n", #call), fflush(stdout), call)
@@ -1038,6 +1207,7 @@ int main(int count, char **arguments) {
     STEP(objects(arguments[5]));
     STEP(credentials(arguments[3]));
     STEP(workers(arguments[1], arguments[4]));
+    STEP(worker_files(arguments[1], arguments[3], arguments[4]));
     puts("done");
     return 0;
 }

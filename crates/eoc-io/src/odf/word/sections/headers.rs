@@ -1,10 +1,14 @@
+use std::collections::BTreeSet;
+
 use eoc_model::{BodyField, Field, FieldCode, HeaderFooter, HeaderRun, Section};
 use roxmltree::Node;
 
 use super::super::references::{encoding_for_version, read_number};
 use super::child;
-use crate::odf::{STYLE, TEXT, text};
-use crate::{Error, MAX_EXPANDED_BYTES, Result, xml};
+use crate::odf::{STYLE, STYLES, TEXT, text};
+use crate::word::RunningText;
+use crate::xml::{self, Edits};
+use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 fn charge(remaining: &mut usize, count: usize) -> Result<()> {
     *remaining = remaining.checked_sub(count).ok_or(Error::Limit)?;
@@ -237,6 +241,19 @@ fn stored(field: &BodyField, result: &str, version: &str) -> Result<String> {
     ))
 }
 
+/// Whether ODT has this field in a header or footer.
+pub(crate) fn holds(field: &Field, version: &str) -> bool {
+    match field {
+        Field::Page | Field::NumPages | Field::Date | Field::Reference(_) => true,
+        Field::Stored {
+            field,
+            result,
+            complex: false,
+        } => stored(field, result, version).is_ok(),
+        Field::SectionPages | Field::Stored { complex: true, .. } => false,
+    }
+}
+
 fn write_slot(name: &str, runs: Option<&[HeaderRun]>, version: &str) -> Result<String> {
     let Some(runs) = runs else {
         return Ok(format!(r#"<style:{name} style:display="false"/>"#));
@@ -244,6 +261,8 @@ fn write_slot(name: &str, runs: Option<&[HeaderRun]>, version: &str) -> Result<S
     let mut result = format!("<style:{name}><text:p>");
     for run in runs {
         match run {
+            // The reader separates paragraphs with this text. A break inside one is part of more.
+            HeaderRun::Text(value) if value == "\n" => result.push_str("</text:p><text:p>"),
             HeaderRun::Text(value) => {
                 result.push_str("<text:span>");
                 result.push_str(&text::content(value, false)?);
@@ -275,6 +294,57 @@ fn write_slot(name: &str, runs: Option<&[HeaderRun]>, version: &str) -> Result<S
     }
     result.push_str(&format!("</text:p></style:{name}>"));
     Ok(result)
+}
+
+/// Gives the paragraphs of headers and footers in a new document their styles.
+pub(crate) fn write_styles(parts: &mut Parts, texts: &[RunningText]) -> Result<()> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let source = parts.text(STYLES)?;
+    let tree = xml::parse(source)?;
+    let known: BTreeSet<_> = tree
+        .descendants()
+        .filter(|n| {
+            n.has_tag_name((STYLE, "style")) && n.attribute((STYLE, "family")) == Some("paragraph")
+        })
+        .filter_map(|n| n.attribute((STYLE, "name")))
+        .collect();
+    let mut edits = Edits::default();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    for master in tree
+        .descendants()
+        .filter(|n| n.has_tag_name((STYLE, "master-page")))
+    {
+        for tag in [
+            "header",
+            "header-left",
+            "header-first",
+            "footer",
+            "footer-left",
+            "footer-first",
+        ] {
+            let Some(runs) = slot(master, tag, &mut remaining)? else {
+                continue;
+            };
+            let footer = tag.starts_with("footer");
+            let Some(text) = texts
+                .iter()
+                .find(|text| text.footer == footer && text.runs == runs)
+            else {
+                continue;
+            };
+            let holder = child(master, STYLE, tag)?.ok_or(Error::InvalidPackage)?;
+            let paragraphs = holder.children().filter(|n| n.has_tag_name((TEXT, "p")));
+            for (p, style) in paragraphs.zip(&text.styles) {
+                let style = style.as_deref().filter(|name| known.contains(name));
+                let change = [("style-name", style)];
+                super::super::properties::attributes(p, TEXT, "text", &change, &mut edits)?;
+            }
+        }
+    }
+    let styles = edits.apply(source)?;
+    parts.set(STYLES, styles)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

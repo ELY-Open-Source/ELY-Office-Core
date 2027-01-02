@@ -1,13 +1,15 @@
 //! Chart parts in the form that Office writes them, inside a real presentation.
+#[path = "../../eoc-export/tests/support/plain.rs"]
+mod plain;
 use std::io::{Cursor, Read, Write};
 
 use eoc_export::show::{Options, Output};
 use eoc_io::{Conformance, Error, FileFormat, OdfVersion, Package, Result};
 use eoc_model::{
     Blanks, CellRange, CellValue, Chart, ChartColor, ChartFill, ChartKind, ChartLine,
-    ChartNumberFormat, ChartShape, ColorChange, Crossing, DiagnosticKind, Document, LabelPosition,
-    LegendPosition, LineDash, Location, MarkerSymbol, Object, ObjectId, PointLook, Scalar, Series,
-    SlideRect, Snapshot, Stacking, Table, TickLabels, TickMark, TimeUnit,
+    ChartNumberFormat, ChartShape, ColorChange, Crossing, DiagnosticKind, Document, ErrorAmount,
+    LabelPosition, LegendPosition, LineDash, Location, MarkerSymbol, Object, ObjectId, PointLook,
+    Scalar, Series, SlideRect, Snapshot, Stacking, Table, TickLabels, TickMark, TimeUnit,
 };
 use eoc_render::chart::{self, ChartLayout, LabelKind, Shape};
 use eoc_text::{Fonts, TextStyle};
@@ -291,11 +293,13 @@ fn a_formatted_combination_is_read_reported_and_drawn() -> Result<()> {
     // Only what is missing from the picture is reported, with its place.
     let (_, xml) = chart_part(&bytes);
     let reported = open.reported(&xml);
-    assert_eq!(reported.len(), 2, "{reported:?}");
-    assert!(
-        reported
-            .iter()
-            .any(|markup| markup.starts_with("<c:errBars>"))
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    let errors: Vec<_> = chart.series.iter().map(|s| s.look.errors.len()).collect();
+    assert_eq!(errors.iter().sum::<usize>(), 1);
+    let bars = chart.series.iter().find_map(|s| s.look.errors.first());
+    assert_eq!(
+        bars.unwrap().amount,
+        ErrorAmount::Fixed(Scalar::new(0.5).unwrap())
     );
     assert!(
         reported
@@ -341,6 +345,7 @@ fn a_formatted_combination_is_read_reported_and_drawn() -> Result<()> {
     let mut output = output.expect("the slide with the chart is exported");
     output.image(0, 96, [255; 4], &mut || false).unwrap();
     let pdf = output.pdf(&mut || false).unwrap();
+    let pdf = plain::plain(&pdf);
     let pdf = String::from_utf8_lossy(&pdf);
     assert!(pdf.contains("/ShadingType 2") && pdf.contains("W* n") && pdf.contains("0 d"));
     Ok(())
@@ -432,11 +437,30 @@ fn removed_added_and_moved_series_keep_the_rest_or_refuse() -> Result<()> {
     assert_eq!(again.series[2].name, "More");
     assert_eq!(again.series[3].look, open.chart().series[2].look);
 
-    // Error bars cannot follow a series into another kind of plot.
-    let moved = open.save(|chart| {
+    // Error bars follow a series into another kind of plot. Those with amounts from another
+    // workbook, which are only kept in the file, cannot.
+    let errors = open.chart().series[1].look.errors.clone();
+    assert_eq!(errors.len(), 1);
+    let change = |chart: &mut Chart| {
         chart.series[1].kind = ChartKind::Line;
         chart.series[1].stacking = Stacking::None;
-    });
+    };
+    let moved = on(Open::new(&open.save(change)?)?.chart(), table);
+    let followed = moved.series.iter().find(|s| !s.look.errors.is_empty());
+    let followed = followed.expect("the error bars are still there");
+    assert_eq!(
+        (followed.kind, &followed.look.errors),
+        (ChartKind::Line, &errors)
+    );
+    let kept = COMBO.replace(
+        r#"<c:errValType val="fixedVal"/><c:noEndCap val="0"/>"#,
+        r#"<c:errValType val="cust"/><c:noEndCap val="0"/><c:plus><c:numRef><c:f>[1]Far!$A$1:$A$4</c:f></c:numRef></c:plus>"#,
+    );
+    assert_ne!(kept, COMBO);
+    let bytes = deck(&kept)?;
+    let other = Open::new(&bytes)?;
+    assert!(other.chart().series[1].look.errors.is_empty());
+    let moved = other.save(change);
     assert_eq!(moved.err(), Some(eoc_io::Error::Unrepresentable));
     let moved = open.save(|chart| {
         chart.series[0].kind = ChartKind::Line;

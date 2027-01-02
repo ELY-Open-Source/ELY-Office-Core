@@ -44,6 +44,7 @@ class Workspace(unittest.TestCase):
                 self.assertNotIn("/examples/eoc-word/", "/" + source, name)
                 self.assertNotIn("/examples/eoc-sheet/", "/" + source, name)
                 self.assertNotIn("/examples/eoc-resave/", "/" + source, name)
+                self.assertNotIn("/examples/eoc-edits/", "/" + source, name)
         if name in BINARIES:
             binaries = [t["name"] for t in targets if "bin" in t["kind"]]
             self.assertIn(BINARIES[name], binaries, name)

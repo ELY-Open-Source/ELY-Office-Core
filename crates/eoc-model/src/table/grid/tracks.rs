@@ -95,7 +95,7 @@ fn value<T: Copy>(spans: &[(Range<u32>, T)], index: u32) -> Option<T> {
         .map(|(_, v)| *v)
 }
 
-fn union(mut ranges: Vec<Range<u32>>) -> Vec<(Range<u32>, ())> {
+pub(super) fn union(mut ranges: Vec<Range<u32>>) -> Vec<(Range<u32>, ())> {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut result: Vec<(Range<u32>, ())> = Vec::new();
     for r in ranges {
@@ -299,6 +299,26 @@ impl GridTracks {
                 .last()
                 .is_none_or(|(range, _)| range.end <= length)
             && self.groups.last().is_none_or(|g| g.max_end <= length)
+    }
+
+    /// Inserted tracks take the outline of the track before them and its size, unless that only fits the
+    /// content there. They are never hidden.
+    pub(super) fn follow(&mut self, edit: Edit) -> Result<(), TableError> {
+        let inserted = edit.at..edit.at + edit.count;
+        let before = edit.at - 1;
+        let size = value(&self.sizes, before).filter(|_| {
+            value(&self.hidden, before).is_none() && value(&self.fitted, before).is_none()
+        });
+        set(&mut self.sizes, inserted.clone(), size)?;
+        set(&mut self.hidden, inserted.clone(), None)?;
+        set(&mut self.fitted, inserted.clone(), None)?;
+        for group in &mut self.groups {
+            if group.range.end == edit.at && !group.collapsed {
+                group.range.end = inserted.end;
+            }
+        }
+        Group::refresh(&mut self.groups, 0);
+        Ok(())
     }
 
     pub(super) fn resized(&self, edit: Edit) -> Result<Self, TableError> {

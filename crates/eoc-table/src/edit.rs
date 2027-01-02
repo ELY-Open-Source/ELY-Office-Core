@@ -1,7 +1,15 @@
+mod decimals;
 mod look;
+pub(crate) use decimals::format_letters;
+pub use decimals::{change_decimals, decimal_places};
 pub use look::{BorderEdit, set_borders, set_font, set_rich_text, update_look};
 
-use crate::{formula, workbook::table};
+use crate::rules::carry::{Carry, Way, follow};
+use crate::structured::{Written, settle};
+use crate::{
+    formula,
+    workbook::{table, takes_formats},
+};
 use eoc_model::{
     Cell, CellAddress, CellRange, CellValue, EditTarget, ModelError, Object, ObjectId, Table,
     TableError, Transaction, WorksheetGrid,
@@ -37,14 +45,92 @@ pub fn set_value(
     tx.model().check_edit_target(EditTarget::Cell(address))?;
     let mut sheet = table(tx.model(), address.table)?.clone();
     set_cell(tx.model(), &mut sheet, address, value)?;
+    let area = CellRange {
+        table: address.table,
+        first_row: address.row,
+        first_column: address.column,
+        row_count: 1,
+        column_count: 1,
+    };
+    settle(tx.model(), area, Written::Entered, &mut sheet)?;
     tx.replace(address.table, Object::Table(sheet))
+}
+
+/// Writes the cells of a range from left to right and top to bottom, as one entry.
+pub fn set_values(
+    tx: &mut Transaction<'_>,
+    range: CellRange,
+    values: impl IntoIterator<Item = CellValue>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), ModelError> {
+    let mut sheet = table(tx.model(), range.table)?.clone();
+    if !range.fits(&sheet) {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let mut values = values.into_iter();
+    for row in range.first_row..range.first_row + range.row_count {
+        if cancelled() {
+            return Err(ModelError::Cancelled);
+        }
+        for column in range.first_column..range.first_column + range.column_count {
+            let at = CellAddress {
+                table: range.table,
+                row,
+                column,
+            };
+            tx.model().check_edit_target(EditTarget::Cell(at))?;
+            let value = values.next().ok_or(ModelError::InvalidRange(range))?;
+            set_cell(tx.model(), &mut sheet, at, value)?;
+        }
+    }
+    if values.next().is_some() {
+        return Err(ModelError::InvalidRange(range));
+    }
+    settle(tx.model(), range, Written::Entered, &mut sheet)?;
+    tx.replace(range.table, Object::Table(sheet))
+}
+
+/// Takes the contents out of a range, and leaves its formats.
+pub fn clear_values(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelError> {
+    let old = table(tx.model(), range.table)?;
+    if !range.fits(old) {
+        return Err(ModelError::InvalidRange(range));
+    }
+    let mut sheet = old.clone();
+    let rows = range.first_row..range.first_row + range.row_count;
+    let columns = range.first_column..range.first_column + range.column_count;
+    for ((row, column), _) in old.cells_in(rows, columns) {
+        let at = CellAddress {
+            table: range.table,
+            row,
+            column,
+        };
+        tx.model().check_edit_target(EditTarget::Cell(at))?;
+        set_cell(tx.model(), &mut sheet, at, CellValue::Blank)?;
+    }
+    settle(tx.model(), range, Written::Entered, &mut sheet)?;
+    tx.replace(range.table, Object::Table(sheet))
+}
+
+/// A formula as the document keeps it.
+pub(crate) fn entered(
+    model: &eoc_model::Model,
+    sheet: Option<ObjectId>,
+    source: &str,
+) -> Result<String, ModelError> {
+    let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+    let defined = |name: &str| {
+        sheet.is_some_and(|sheet| model.defined_name(Some(sheet), name).is_some())
+            || model.defined_name(None, name).is_some()
+    };
+    formula::entered(&parsed, defined).map_err(|_| ModelError::InvalidFormula)
 }
 
 pub(crate) fn set_cell(
     model: &eoc_model::Model,
     sheet: &mut Table,
     address: CellAddress,
-    value: CellValue,
+    mut value: CellValue,
 ) -> Result<(), ModelError> {
     if sheet
         .formula_region(address.row, address.column)
@@ -53,12 +139,23 @@ pub(crate) fn set_cell(
     {
         return Err(ModelError::InvalidCell(address));
     }
-    match &value {
+    if value == CellValue::Blank {
+        // Clearing the contents of a cell takes its link away as well.
+        let mut links = sheet.links().to_vec();
+        links.retain(|link| {
+            link.rows != (address.row..address.row + 1)
+                || link.columns != (address.column..address.column + 1)
+        });
+        if links.len() != sheet.links().len() {
+            sheet.set_links(links).map_err(error)?;
+        }
+    }
+    match &mut value {
         CellValue::Formula(source) => {
             if !source.starts_with('=') {
                 return Err(ModelError::InvalidFormula);
             }
-            formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+            *source = entered(model, Some(address.table), source)?;
         }
         CellValue::Number(value) if !value.is_finite() => {
             return Err(ModelError::InvalidNumber(address));
@@ -102,7 +199,8 @@ pub fn set_array_formula(
     } else {
         return Err(ModelError::InvalidFormula);
     };
-    write_array(tx, range, Some(source))
+    let source = entered(tx.model(), Some(range.table), source)?;
+    write_array(tx, range, Some(&source))
 }
 
 pub fn clear_array_formula(tx: &mut Transaction<'_>, range: CellRange) -> Result<(), ModelError> {
@@ -162,7 +260,7 @@ pub fn set_number_format(
     address: CellAddress,
     code: Option<String>,
 ) -> Result<(), ModelError> {
-    tx.model().check_edit_target(EditTarget::Cell(address))?;
+    tx.model().check_cell_format(address)?;
     if let Some(code) = &code {
         crate::format::NumberFormat::parse(code).map_err(|e| match e {
             crate::format::FormatError::Limit => ModelError::ResourceLimit,
@@ -184,6 +282,7 @@ pub fn configure(
     let original = table(tx.model(), id)?;
     let mut next = original.clone();
     apply(next.grid_mut()).map_err(error)?;
+    crate::drawings::hold(original, &mut next)?;
     if original.grid().is_none()
         && next
             .grid()
@@ -230,6 +329,21 @@ pub fn split(tx: &mut Transaction<'_>, anchor: CellAddress) -> Result<(), ModelE
     tx.replace(anchor.table, Object::Table(next))
 }
 
+/// The filled cells, together with the cells above or below them that they continue.
+fn continued(source: CellRange, filled: CellRange) -> CellRange {
+    let start = source.first_row.min(filled.first_row);
+    let end = (source.first_row + source.row_count).max(filled.first_row + filled.row_count);
+    let columns = |area: CellRange| (area.table, area.first_column, area.column_count);
+    if columns(source) != columns(filled) || end - start > source.row_count + filled.row_count {
+        return filled;
+    }
+    CellRange {
+        first_row: start,
+        row_count: end - start,
+        ..filled
+    }
+}
+
 pub fn fill(
     tx: &mut Transaction<'_>,
     source: CellRange,
@@ -247,15 +361,18 @@ pub fn fill(
         return Err(ModelError::ResourceLimit);
     }
     let groups = crate::remap::fill_groups(from, target, source, destination)?;
+    let contents_only = !takes_formats(tx.model(), destination.table);
     let mut result = target.clone();
     if !result.formula_regions().is_empty() {
         result.set_formula_regions(Vec::new()).map_err(error)?;
     }
+    let (down, right) = crate::remap::phase(source, destination);
+    let from_line = |at: u32, phase: u32, size: u32| (at % size + size - phase) % size;
     for i in 0..destination.row_count {
         for j in 0..destination.column_count {
             let (r, c) = (
-                source.first_row + i % source.row_count,
-                source.first_column + j % source.column_count,
+                source.first_row + from_line(i, down, source.row_count),
+                source.first_column + from_line(j, right, source.column_count),
             );
             let (row, column) = (destination.first_row + i, destination.first_column + j);
             for (sheet, id, r, c) in [
@@ -281,8 +398,24 @@ pub fn fill(
             };
             tx.model().check_edit_target(EditTarget::Cell(at))?;
             let Some(cell) = from.cell(r, c) else {
-                result.remove(row, column);
+                if contents_only {
+                    result
+                        .set_value(row, column, CellValue::Blank)
+                        .map_err(error)?;
+                } else {
+                    result.remove(row, column);
+                }
                 continue;
+            };
+            let format = if contents_only {
+                target.number_format(row, column)
+            } else {
+                from.number_format(r, c)
+            };
+            let style = if contents_only {
+                target.cell(row, column).and_then(|cell| cell.style)
+            } else {
+                cell.style
             };
             let mut value = from.value(r, c);
             let mut text = cell.text.clone();
@@ -301,23 +434,44 @@ pub fn fill(
                     column,
                     Cell {
                         text,
+                        style,
                         ..cell.clone()
                     },
                     value,
                 )
                 .map_err(error)?;
             result
-                .set_number_format(row, column, from.number_format(r, c).map(str::to_owned))
+                .set_number_format(row, column, format.map(str::to_owned))
                 .map_err(error)?;
-            result
-                .set_rich_text(row, column, from.rich_text(r, c).to_vec())
-                .map_err(error)?;
+            if !contents_only {
+                result
+                    .set_rich_text(row, column, from.rich_text(r, c).to_vec())
+                    .map_err(error)?;
+            }
         }
     }
+    let how = Carry {
+        from: source,
+        to: destination,
+        way: Way::Fill,
+        validations: true,
+        skip: false,
+        local: true,
+    };
+    let rules = &from.annotations().rules;
+    let sheets = [source.table, destination.table];
+    let read = |text: &str| crate::remap::localised(tx.model(), text, sheets).map(Some);
+    follow(&mut result, rules, how, read)?;
     if !groups.is_empty() {
         result.set_formula_regions(groups).map_err(error)?;
         crate::remap::validate_tables(tx.model(), destination.table, &result)?;
     }
+    settle(
+        tx.model(),
+        continued(source, destination),
+        Written::Filled,
+        &mut result,
+    )?;
     tx.replace(destination.table, Object::Table(result))
 }
 
@@ -378,10 +532,57 @@ pub fn resize(
         Resize::Insert => {
             insert(&mut next, at, count).map_err(error)?;
             remove(&mut next, length, count).map_err(error)?;
+            if at == 0 && next.grid().is_some() {
+                let grid = next.grid_mut();
+                grid.cross_first(rows, count, length).map_err(error)?;
+            }
         }
         Resize::Delete => {
             insert(&mut next, length, count).map_err(error)?;
             remove(&mut next, at, count).map_err(error)?;
+            // The value of a merged area goes with the track that held it. The rest of the area stays merged.
+            for ((row, column), cell) in sheet.merged_cells() {
+                let (index, span) = if rows {
+                    (row, cell.row_span)
+                } else {
+                    (column, cell.column_span)
+                };
+                if (at..at + count).contains(&index) && index + span > at + count {
+                    let (row, column) = if rows { (at, column) } else { (row, at) };
+                    let empty = Cell {
+                        text: String::new(),
+                        ..next
+                            .cell(row, column)
+                            .cloned()
+                            .ok_or(ModelError::InvalidLocation)?
+                    };
+                    next.set_typed(row, column, empty, CellValue::Blank)
+                        .map_err(error)?;
+                }
+            }
+        }
+    }
+    if rows && let (Some(old), Some(new)) = (sheet.grid(), next.grid()) {
+        // A fitted height counts the lines beside the row, which another neighbor may not have.
+        let (old, new) = (old.line_room(), new.line_room());
+        let room = |spans: &[(std::ops::Range<u32>, u32)], row: u32| {
+            let index = spans.partition_point(|(span, _)| span.end <= row);
+            let span = spans.get(index).filter(|(span, _)| span.contains(&row));
+            span.map_or(0, |(_, count)| *count)
+        };
+        let behind = match op {
+            Resize::Insert => (at, at + count),
+            Resize::Delete => (at + count, at),
+        };
+        let pairs = at.checked_sub(1).map(|row| (row, row)).into_iter();
+        let changed: Vec<_> = pairs
+            .chain([behind])
+            .filter(|&(was, is)| room(&old, was) != room(&new, is))
+            .map(|(_, is)| is)
+            .collect();
+        for row in changed {
+            let grid = next.grid_mut();
+            grid.rows.refit(row..row + 1).map_err(error)?;
         }
     }
     crate::remap::resize(tx, id, axis, at, count, op, next)

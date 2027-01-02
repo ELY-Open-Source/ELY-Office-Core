@@ -170,6 +170,7 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-model/src/format.rs::display",
         Targets(&["number-format"]),
     ),
+    ("eoc-model/src/halves.rs::pieces", Targets(&["halves"])),
     (
         "eoc-model/src/format.rs::parse",
         Targets(&["number-format"]),
@@ -256,6 +257,10 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         Targets(&["formula"]),
     ),
     ("eoc-table/src/formula.rs::parse", Targets(&["formula"])),
+    (
+        "eoc-table/src/pivot/calculated.rs::new",
+        Targets(&["pivot-formula"]),
+    ),
     (
         "eoc-table/src/pivot/grouping.rs::date_pattern",
         Targets(&["labels"]),
@@ -423,6 +428,9 @@ pub const ENTRIES: &[(&str, Cover)] = &[
         "eoc-ffi/src/worker.rs::eoc_worker_execute",
         Exempt("passes the text to the worker, whose own test covers it"),
     ),
+    ("eoc-ffi/src/worker.rs::eoc_worker_open_file", FFI),
+    ("eoc-ffi/src/worker.rs::eoc_worker_recover_branch", FFI),
+    ("eoc-ffi/src/worker.rs::eoc_worker_save_as", FFI),
     (
         "eoc-io/src/recovery.rs::restore_recovery",
         Targets(&["recovery"]),

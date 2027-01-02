@@ -74,8 +74,14 @@ fn source_grid_preferred_widths_and_inherited_margins_remain_independent() -> Re
         assert_eq!(layout.widths, [1440, 0, 2160]);
         assert_eq!(layout.preferred_width, Some(Percent(3750)));
         assert_eq!(layout.margins, [Some(20), Some(108), None, Some(0)]);
-        assert_eq!(layout.word_cell_margins(0, 0), [20, 0, 11, 0]);
-        assert_eq!(layout.word_cell_margins(0, 2), [20, 108, 0, 0]);
+        assert_eq!(
+            layout.word_cell_margins(&eoc::model::WordSettings::default(), 0, 0),
+            [20, 0, 11, 0]
+        );
+        assert_eq!(
+            layout.word_cell_margins(&eoc::model::WordSettings::default(), 0, 2),
+            [20, 108, 0, 0]
+        );
         assert_eq!(
             layout.cells[&(0, 0)].preferred_width,
             Some(MillionthsOfPercent(33_330_000))
@@ -213,7 +219,10 @@ fn newly_written_tables_use_the_target_percentage_syntax_and_actual_zero_offsets
         assert_eq!(grid(&first, 1)?, table);
         let layout = table.document_layout().unwrap();
         assert!(layout.widths.is_empty());
-        assert_eq!(layout.word_cell_margins(0, 0), [20, 0, 30, 10]);
+        assert_eq!(
+            layout.word_cell_margins(&eoc::model::WordSettings::default(), 0, 0),
+            [20, 0, 30, 10]
+        );
         assert_eq!(layout.cell_margins(0, 0), [20, 0, 30, 0]);
         let mut after = table.clone();
         let id = first.model().order()[1];

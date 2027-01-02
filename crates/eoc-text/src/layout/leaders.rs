@@ -72,12 +72,14 @@ impl Leaders {
             .info(font)?
             .resolve_axes(style.style, &style.axes)?
             .into();
+        tab.synthesis = fonts.info(font)?.lacks(style.style);
         tab.size_emu = part.size_emu;
         tab.x_size_emu = part.x_size_emu;
         tab.glyphs.clone_from(&part.glyphs);
         tab.advance = part.advance;
         let mut metrics = part.metrics;
-        adjust::printer(fonts, tab, &mut metrics, paragraph)?;
+        let size = tab.size_emu;
+        adjust::printer(fonts, tab, &mut metrics, style, size, paragraph)?;
         if tab.advance <= 0 || tab.glyphs.is_empty() || tab.glyphs.iter().any(|g| g.id == 0) {
             return Err(LayoutError::InvalidFont);
         }

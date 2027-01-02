@@ -161,8 +161,8 @@ fn local(
     w: &str,
     parsed: &Paragraph<'_, '_>,
     text: &str,
-    old: &[TextReference],
-    new: &[TextReference],
+    sources: &[Range<usize>],
+    (old, new): (&[TextReference], &[TextReference]),
     edits: &mut Edits,
 ) -> Result<bool> {
     let mut edges = BTreeMap::from([(0, 0), (parsed.text.len(), text.len())]);
@@ -207,11 +207,16 @@ fn local(
             let Some(value) = fields::splice(current, span, &range, inserted) else {
                 continue;
             };
-            if s.node.ancestors().skip(1).take_while(|n| *n != p).any(|n| {
-                n.tag_name().namespace() != Some(w)
-                    || !matches!(n.tag_name().name(), "r" | "fldSimple" | "hyperlink")
-            }) {
-                return Ok(false);
+            for n in s.node.ancestors().skip(1).take_while(|n| *n != p) {
+                let passes = n.tag_name().namespace() == Some(w)
+                    && match n.tag_name().name() {
+                        "r" | "fldSimple" | "hyperlink" | "sdt" => true,
+                        "sdtContent" => crate::word::controls::editable(n, p, w)?,
+                        _ => false,
+                    };
+                if !passes {
+                    return Ok(false);
+                }
             }
             changes.push((s, value));
         }
@@ -222,7 +227,7 @@ fn local(
     for (s, value) in changes {
         crate::word::runs::replace(s.node, w, &parsed.text[s.bytes.clone()], &value, edits)?;
     }
-    fields::patch(p, w, old, new, edits)?;
+    fields::patch(p, w, sources, (old, new), edits)?;
     let mut links = p
         .descendants()
         .filter(|n| n.has_tag_name((w, "hyperlink")) && xml::selected(*n));
@@ -280,7 +285,7 @@ fn verify(
         let member = |role| matches!(role, Some(Role::Middle | Role::Last));
         if actual.text != model_text(model, id)?
             || member(role) != member(wanted.get(&id).copied())
-            || refs != model.paragraph_properties(id)?.references
+            || refs.references != model.paragraph_properties(id)?.references
         {
             return Err(Error::Unrepresentable);
         }
@@ -359,7 +364,7 @@ pub(in crate::word) fn write(
         let new = &after.paragraph_properties(id)?.references;
         let text = model_text(after, id)?;
         let role = lists.role(p);
-        let current = reader
+        let found = reader
             .scan(book, p, &parsed.segments, role, &mut remaining)
             .map_err(|e| {
                 if e == Error::Unsupported {
@@ -368,6 +373,7 @@ pub(in crate::word) fn write(
                     e
                 }
             })?;
+        let (sources, current) = (found.sources, found.references);
         if old.is_empty() && !current.is_empty() {
             return Err(Error::Unrepresentable);
         }
@@ -387,7 +393,15 @@ pub(in crate::word) fn write(
         }
         if !created.contains(&id)
             && editable_kinds(&current, new, p, w, &bindings)
-            && local(p, w, &parsed, text, &current, new, &mut edits)?
+            && (place::write(
+                p,
+                w,
+                &parsed,
+                text,
+                &sources,
+                (&current, after.paragraph_properties(id)?),
+                &mut edits,
+            )? || local(p, w, &parsed, text, &sources, (&current, new), &mut edits)?)
         {
             continue;
         }
@@ -398,6 +412,10 @@ pub(in crate::word) fn write(
             && insert::write(p, w, &parsed, (&current, new), &bindings, &mut edits)?
         {
             continue;
+        }
+        // Only the file knows what kept markup is, so it cannot be built again.
+        if (current.iter().chain(new)).any(|r| matches!(r.kind, ReferenceKind::Kept(_))) {
+            return Err(Error::Unrepresentable);
         }
         let role = if created.contains(&id) {
             wanted.get(&id).copied()

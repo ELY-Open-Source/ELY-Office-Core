@@ -1,3 +1,7 @@
+mod errors;
+mod solid;
+mod table;
+
 use super::*;
 use eoc_model::{
     CalculatedValue, Cell, CellAddress, CellRange, Crossing, DataLabels, Document, Format,
@@ -766,6 +770,194 @@ fn outer_levels_stand_below_their_points_between_dividers_or_in_the_label_itself
                 assert!(away(labels[outer].1) > away(labels[first].1));
             }
         }
+    }
+    Ok(())
+}
+
+// Excel 16.0.20625 for three series, with the legend below the chart and on its right.
+#[test]
+fn groups_of_bars_and_legends_list_the_series_in_the_order_of_excel() -> Result<()> {
+    use ChartKind::{Area, Bar, Column, Line};
+    use eoc_model::Stacking::{None as Side, Percent, Stacked};
+    let forth = ["a", "b", "c"];
+    let back = ["c", "b", "a"];
+    for (kind, stacking, reversed, below, right) in [
+        (Bar, Side, false, back, back),
+        (Bar, Side, true, forth, forth),
+        (Bar, Stacked, false, forth, forth),
+        (Bar, Percent, false, forth, forth),
+        (Column, Side, false, forth, forth),
+        (Column, Side, true, forth, forth),
+        (Column, Stacked, false, forth, back),
+        (Column, Percent, false, forth, back),
+        (Line, Side, false, forth, forth),
+        (Line, Stacked, false, forth, back),
+        (Area, Stacked, false, forth, back),
+    ] {
+        for (position, excel) in [
+            (LegendPosition::Bottom, below),
+            (LegendPosition::Right, right),
+        ] {
+            let (doc, id, _) = document(VALUES, kind, |chart, source| {
+                let first = chart.series[0].clone();
+                let named = |(name, column): (&str, u32)| Series {
+                    name: name.into(),
+                    values: range(source, column),
+                    stacking,
+                    ..first.clone()
+                };
+                chart.series = [("a", 0), ("b", 1), ("c", 0)].map(named).into();
+                chart.legend = Some(position);
+                let axis = if kind == Bar {
+                    &mut chart.primary.y
+                } else {
+                    &mut chart.primary.x
+                };
+                axis.reversed = reversed;
+            });
+            let layout = draw(&doc, id)?;
+            let mut names: Vec<_> = layout
+                .labels()
+                .iter()
+                .filter(|label| matches!(label.kind, LabelKind::Legend(_)))
+                .map(|label| (label.bounds.center(), label.text.as_str()))
+                .collect();
+            names.sort_by(|(a, _), (b, _)| {
+                if position == LegendPosition::Right {
+                    a.y.total_cmp(&b.y)
+                } else {
+                    a.x.total_cmp(&b.x)
+                }
+            });
+            let names: Vec<_> = names.into_iter().map(|(_, name)| name).collect();
+            assert_eq!(
+                names, excel,
+                "{kind:?} {stacking:?} {reversed} {position:?}"
+            );
+            if stacking != Side || !matches!(kind, Bar | Column) {
+                continue;
+            }
+            // From the left or from the top.
+            let mut group: Vec<_> = layout.points().iter().filter(|p| p.point == 0).collect();
+            group.sort_by(|a, b| {
+                if kind == Bar {
+                    a.position.y.total_cmp(&b.position.y)
+                } else {
+                    a.position.x.total_cmp(&b.position.x)
+                }
+            });
+            let group: Vec<_> = group.iter().map(|p| forth[p.series]).collect();
+            let seen = if (kind == Bar) != reversed {
+                back
+            } else {
+                forth
+            };
+            assert_eq!(group, seen, "{kind:?} {reversed}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn latin_letters_take_the_body_font_of_the_theme_when_the_chart_names_none() -> Result<()> {
+    const HANS: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Hans/font.ttf");
+    let (doc, id, _) = document(VALUES, ChartKind::Column, |chart, _| {
+        // Both fonts have this sign, and only its width tells them apart.
+        chart.title = "\u{2014}".repeat(4);
+    });
+    let snapshot = doc.snapshot()?;
+    let Object::Chart(chart) = snapshot.model().object(id)? else {
+        panic!("a chart");
+    };
+    let minor = |name: &str, hans: &str| ChartTheme {
+        theme: Theme {
+            major: String::new(),
+            minor: name.into(),
+            colors: Default::default(),
+        },
+        scripts: SlideFonts {
+            major: Default::default(),
+            minor: [("Hans".to_owned(), hans.to_owned())].into(),
+        },
+    };
+    let wide = |families: &[&str], theme: Option<&ChartTheme>| -> Result<f64> {
+        let mut fonts = fonts();
+        fonts.add_embedded(HANS.into()).unwrap();
+        let style = TextStyle {
+            families: families.iter().map(|name| (*name).to_owned()).collect(),
+            ..TextStyle::default()
+        };
+        let form = ChartForm::Print;
+        let shown = (chart, theme);
+        let layout = layout_drawing(form, &snapshot, shown, &mut fonts, &style, [680, 416])?;
+        let title = layout.labels().iter().find(|l| l.kind == LabelKind::Title);
+        let bounds = title.unwrap().bounds;
+        Ok(bounds.right - bounds.left)
+    };
+    let latin = wide(&["EOC-Latn"], None)?;
+    let hans = wide(&["EOC-Hans"], None)?;
+    assert!((latin - hans).abs() > 1.);
+    let theme = minor("EOC-Latn", "EOC-Hans");
+    for families in [&[][..], &["EOC-Hans"]] {
+        assert!(
+            (wide(families, Some(&theme))? - latin).abs() < 1e-9,
+            "{families:?}"
+        );
+    }
+    Ok(())
+}
+
+// Excel 16.0.20625 numbers the points of a scatter chart if one of their places is a text.
+#[test]
+fn a_text_among_the_places_of_points_counts_them_and_one_among_values_is_zero() -> Result<()> {
+    let mut values = VALUES;
+    values[2][0] = "text";
+    values[1][1] = "text";
+    let (doc, id, _) = document(values, ChartKind::Scatter, |_, _| {});
+    let layout = draw(&doc, id)?;
+    let axes = layout.axes(false).unwrap();
+    let plot = layout.plot();
+    let place = |p: &ChartPoint| {
+        let x = (p.anchor.x - plot.left) / (plot.right - plot.left);
+        let y = (plot.bottom - p.anchor.y) / (plot.bottom - plot.top);
+        let at = [
+            axes.x_min + x * (axes.x_max - axes.x_min),
+            axes.y_min + y * (axes.y_max - axes.y_min),
+        ];
+        at.map(|v| (v * 1e6).round() / 1e6)
+    };
+    let found: Vec<_> = layout.points().iter().map(place).collect();
+    assert_eq!(found, [[1., 2.], [2., 0.], [3., 3.], [4., 8.]]);
+    Ok(())
+}
+
+// Excel 16.0.20625 lets both axes of scattered points cross at zero.
+#[test]
+fn the_upright_axis_of_scattered_points_stands_at_zero() -> Result<()> {
+    let mut values = VALUES;
+    for (row, x) in values.iter_mut().zip(["-4", "6", "15", "24"]) {
+        row[0] = x;
+    }
+    let (doc, id, _) = document(values, ChartKind::Scatter, |chart, _| {
+        chart.title.clear();
+        chart.legend = None;
+    });
+    let layout = draw(&doc, id)?;
+    let axes = layout.axes(false).unwrap();
+    assert!(axes.x_min < 0.);
+    let plot = layout.plot();
+    let zero = plot.left - axes.x_min / (axes.x_max - axes.x_min) * (plot.right - plot.left);
+    let labels = layout.labels().iter().filter_map(|label| match label.kind {
+        LabelKind::Tick { x: false, .. } => Some(label.bounds),
+        _ => None,
+    });
+    let labels: Vec<_> = labels.collect();
+    assert!(labels.len() > 2);
+    for bounds in labels {
+        assert!(
+            bounds.right < zero && bounds.left > zero - 40.,
+            "{bounds:?} {zero}"
+        );
     }
     Ok(())
 }

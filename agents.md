@@ -15,7 +15,7 @@
 - `eoc-text` 和 `eoc-model` 用 `unicode-segmentation` 1.14.0 的 Unicode 18 扩展字素边界。随产物保留 [MIT 许可及来源声明](licenses/unicode-segmentation-1.14.0/)。公开位置用 `Position::Utf8`、`Position::Utf16` 或 `Position::Grapheme`。按快照保存文本锚点。多区替换按原文顺序传入完整字素的范围。
 - 文档加载字体用 `Session::document_fonts`，每份文档独立持有 `Fonts`。再按需调用 `discover_system` 或 `discover`，逐条处理 `Discovery::failures`。用 `alias` 设替代家族，不能修改模型声明。卸载字体用 `remove`。切换资源后调用 `Session::resources_changed`。
 - 用 `Session::typeset` 绑定快照、视图帧、文本目标和字体集合。字号、行高、制表位和可用宽度用 EMU。输入格式范围和断词点用 UTF-8 字节。返回逻辑范围和视觉顺序。用同一结果做命中、选区、光标、候选窗和语义边界。
-- 字体解析用 `ttf-parser` 0.25.1，塑形用 `rustybuzz` 0.20.1。脚本、双向、纵排方向、断行依次用 `unicode-script`、`unicode-bidi`、`unicode-vo`、`unicode-linebreak`。随产物保留[许可与来源声明](licenses/)。八组 OFL 字体子集只用于测试。[生成程序](tests/make_font_samples.py)按锁定修订和 Git 对象校验输入，测试不访问网络。
+- 字体解析用 `ttf-parser` 0.25.1，塑形用 `rustybuzz` 0.20.1，Excel 打印页字宽的旧式 TrueType 提示用 `skrifa` 0.50.0。脚本、双向、纵排方向、断行依次用 `unicode-script`、`unicode-bidi`、`unicode-vo`、`unicode-linebreak`。随产物保留[许可与来源声明](licenses/)。八组 OFL 字体子集只用于测试。[生成程序](tests/make_font_samples.py)按锁定修订和 Git 对象校验输入，测试不访问网络。
 - 会话接收视图和预期版本。视图保存独立选区和组词状态。候选定位与指针选择共用当前帧和行停靠点。失焦或重新选择时取消组合，提交和取消核对当次组合编号。保存只读已提交的快照。多目标移动、粘贴和格式刷各用一次事务。
 - 按键写入用 `Session::type_text`。同视图同目标连续插入各自发布修订，共用一个撤销步骤。多光标或替换选区单独记一步。粘贴用 `paste_text`，组合提交用 `commit_composition`。用 `Document::can_undo` 和 `can_redo` 查询当前版本。保存成功只把实际写出的快照交给 `mark_saved`。
 - 混合文本和样式批次用 `Document::edit_batch`。传一个预期版本和完整 `BatchEdit` 列表。所有范围以原快照的 UTF-8 字节计。按目标排序后允许相接，拒绝重复起点和重叠。每个目标至多一次样式赋值。读写权限、对象和位置都在发布前核对。

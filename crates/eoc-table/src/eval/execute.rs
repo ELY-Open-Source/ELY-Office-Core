@@ -1,15 +1,19 @@
 mod branches;
+pub(super) mod callees;
 pub(super) mod helpers;
 mod locals;
 pub(super) mod tables;
 
 use super::{
-    Engine, EvalError, Expr, Formula, Grid, ObjectId, Operand, Result, Shape, Value, call,
-    reference::Load, scalar,
+    Engine, EvalError, Expr, Formula, Grid, ObjectId, Operand, Result, Shape, Unary, Value,
+    array::sized, call, reference::Load, scalar,
 };
 use crate::formula::NodeId;
 use Item::Data;
 use branches::{Cases, Selection};
+use callees::{
+    Stands, bare, built_in, callable, lazy, refused, stand_in, stored, takes, without_cells,
+};
 use helpers::{Callee, Each, Step};
 use locals::{Closure, Frame, Item, accepts, identifier, parameter, parameters};
 use std::borrow::Cow;
@@ -33,6 +37,7 @@ enum Task {
     EndName(Frame, String, bool),
     Bind(NodeId, usize),
     Invoke(NodeId),
+    Perform(String, usize, u64),
     ApplyLambda(Closure, u64),
     Function(String),
     Bundle(usize, Way),
@@ -41,6 +46,8 @@ enum Task {
     Compare(Cases),
     MultiLookup(Grid, Vec<usize>),
     Omit,
+    /// The branch taken for an array of one cell is an array.
+    Array,
 }
 
 /// A function that calls another one again and again.
@@ -53,9 +60,19 @@ fn pop(values: &mut Vec<Item>) -> Result<Operand> {
     values.pop().map(Item::data).ok_or(EvalError::Limit)
 }
 
-fn split(values: &mut Vec<Item>, count: usize) -> Result<Vec<Operand>> {
+/// The value of an operand. Operators refuse functions.
+fn operand(values: &mut Vec<Item>) -> Result<Operand> {
+    let item = values.pop().ok_or(EvalError::Limit)?;
+    Ok(item.read_by("", 0))
+}
+
+fn last(values: &mut Vec<Item>, count: usize) -> Result<Vec<Item>> {
     let start = values.len().checked_sub(count).ok_or(EvalError::Limit)?;
-    Ok(values.drain(start..).map(Item::data).collect())
+    Ok(values.drain(start..).collect())
+}
+
+fn split(values: &mut Vec<Item>, count: usize) -> Result<Vec<Operand>> {
+    Ok(last(values, count)?.into_iter().map(Item::data).collect())
 }
 
 fn push(work: &mut Vec<Task>, ids: &[NodeId]) {
@@ -64,6 +81,10 @@ fn push(work: &mut Vec<Task>, ids: &[NodeId]) {
 
 fn args(code: &Formula, id: NodeId) -> Result<&[NodeId]> {
     match &code.nodes()[id].kind {
+        // An empty pair of brackets holds no argument.
+        Expr::Invoke { arguments, .. } if matches!(arguments.as_slice(), [only] if matches!(code.nodes()[*only].kind, Expr::Missing)) => {
+            Ok(&[])
+        }
         Expr::Call { arguments, .. } | Expr::Invoke { arguments, .. } => Ok(arguments),
         _ => Err(EvalError::Limit),
     }
@@ -88,6 +109,7 @@ impl Engine<'_> {
         let mut names = HashSet::new();
         let mut work = vec![Node(formula.root(), Enter)];
         let mut values = Vec::new();
+        let mut stands = Stands::new();
         while let Some(task) = work.pop() {
             self.steps(1)?;
             let program = &programs[frame.program];
@@ -122,34 +144,65 @@ impl Engine<'_> {
                 }
                 Invoke(id) => {
                     let arguments = args(code, id)?;
+                    let site = call::position(frame.seed, id as u64);
                     let closure = match values.pop().ok_or(EvalError::Limit)? {
                         Item::Lambda(f) => f,
-                        Data(Operand::Scalar(err @ Value::Error(_))) => {
-                            values.push(Data(Operand::Scalar(err)));
+                        Item::Function(name) => {
+                            let count = arguments.len();
+                            if !takes(&name, count)? {
+                                // IF alone accepts a single argument here.
+                                let short = name == "IF" && count == 1;
+                                let code = if short { "#VALUE!" } else { "#CALC!" };
+                                values.push(Data(Operand::error(code)));
+                                continue;
+                            }
+                            if !lazy(&name) {
+                                work.push(Perform(name, count, site));
+                                push(&mut work, arguments);
+                                continue;
+                            }
+                            let arguments = arguments.to_vec();
+                            let closure = stand_in(&mut programs, &mut stands, name, count, sheet)?;
+                            work.push(ApplyLambda(closure, site));
+                            push(&mut work, &arguments);
                             continue;
                         }
-                        _ => {
-                            values.push(Data(Operand::error("#VALUE!")));
+                        other => {
+                            values.push(Data(refused(other)));
                             continue;
                         }
                     };
                     let definition = &programs[closure.frame.program].formula;
-                    // An empty pair of brackets holds no argument.
-                    let arguments: &[NodeId] = match arguments {
-                        [only] if matches!(code.nodes()[*only].kind, Expr::Missing) => &[],
-                        all => all,
-                    };
                     let takes = args(definition, closure.lambda)?;
                     if !accepts(definition, takes, arguments.len()) {
                         values.push(Data(Operand::error("#VALUE!")));
                     } else if frame.depth >= 253 {
                         values.push(Data(Operand::error("#NUM!")));
                     } else {
-                        let site = call::position(frame.seed, id as u64);
                         work.push(ApplyLambda(closure, site));
                         work.extend((arguments.len() + 1..takes.len()).map(|_| Omit));
                         push(&mut work, arguments);
                     }
+                    continue;
+                }
+                Perform(name, count, site) => {
+                    let items = last(&mut values, count)?;
+                    if let Some(refused) = without_cells(&name, &items) {
+                        values.push(Data(refused));
+                        continue;
+                    }
+                    values.push(Data(match self.perform(&name, items, sheet, site)? {
+                        Load::Done(result) => result,
+                        Load::Name { .. } => Operand::error("#VALUE!"),
+                    }));
+                    continue;
+                }
+                Array => {
+                    let item = values.pop().ok_or(EvalError::Limit)?;
+                    values.push(match item {
+                        Data(result) => Data(sized(self.single(result)?, true)),
+                        function => function,
+                    });
                     continue;
                 }
                 Omit => {
@@ -161,8 +214,7 @@ impl Engine<'_> {
                     continue;
                 }
                 Bundle(count, way) => {
-                    let start = values.len().checked_sub(count).ok_or(EvalError::Limit)?;
-                    let items: Vec<Item> = values.drain(start..).collect();
+                    let items = last(&mut values, count)?;
                     values.push(match tables::Bundle::new(items, way) {
                         Some(bundle) => Item::Functions(bundle),
                         None => Data(Operand::error("#VALUE!")),
@@ -171,19 +223,24 @@ impl Engine<'_> {
                 }
                 Repeat(mut turns) => {
                     let (waiting, first) = match &mut turns {
-                        Turns::Parts(each) => (&mut each.waiting, each.bindings),
-                        Turns::Table(table) => (&mut table.waiting, table.bindings),
+                        Turns::Parts(each) => (&mut each.waiting, &mut each.bindings),
+                        Turns::Table(table) => (&mut table.waiting, &mut table.bindings),
                     };
                     let waited = std::mem::replace(waiting, true);
                     let result = if waited { values.pop() } else { None };
-                    bindings.truncate(first);
+                    // A LAMBDA keeps the names that it was made with.
+                    if matches!(result, Some(Item::Lambda(_))) {
+                        *first = bindings.len();
+                    } else {
+                        bindings.truncate(*first);
+                    }
                     let step = match &mut turns {
                         Turns::Parts(each) => self.step(each, result)?,
                         Turns::Table(table) => self.turn(table, result)?,
                     };
                     let mut arguments = match step {
                         Step::Done(result) => {
-                            values.push(Data(result));
+                            values.push(result);
                             continue;
                         }
                         Step::Call(arguments) => arguments,
@@ -194,7 +251,12 @@ impl Engine<'_> {
                     };
                     match callee {
                         Callee::Function(name) => {
-                            let result = match self.call(name, arguments, sheet, site)? {
+                            let fits = call::arity(name, arguments.len())?;
+                            let result = match fits {
+                                true => self.perform(name, arguments, sheet, site)?,
+                                false => Load::Done(Operand::error("#VALUE!")),
+                            };
+                            let result = match result {
                                 Load::Done(result) => result,
                                 Load::Name { .. } => Operand::error("#VALUE!"),
                             };
@@ -209,10 +271,10 @@ impl Engine<'_> {
                             let closure = *closure;
                             let definition = &programs[closure.frame.program].formula;
                             let count = args(definition, closure.lambda)?.len() - 1;
-                            arguments.resize_with(count, || Operand::Missing);
+                            arguments.resize_with(count, || Data(Operand::Missing));
                             work.push(Repeat(turns));
                             work.push(ApplyLambda(closure, site));
-                            values.extend(arguments.into_iter().map(Data));
+                            values.extend(arguments);
                         }
                     }
                     continue;
@@ -247,7 +309,8 @@ impl Engine<'_> {
                 }
                 Compare(case) => {
                     let arguments = args(code, case.call)?;
-                    let input = self.materialize(pop(&mut values)?)?;
+                    let item = values.pop().ok_or(EvalError::Limit)?;
+                    let input = self.materialize(item.read_by(case.name(), 1))?;
                     self.compare(case, arguments, input, &mut values, &mut work)?;
                     continue;
                 }
@@ -276,6 +339,14 @@ impl Engine<'_> {
                 (Enter, Expr::Boolean(b)) => Load::Done(Operand::Scalar(Value::Boolean(*b))),
                 (Enter, Expr::Missing) => Load::Done(Operand::Missing),
                 (Enter, Expr::Reference(index)) => {
+                    if let Some(name) = stored(code, *index) {
+                        values.push(if callable(&name) {
+                            Item::Function(name)
+                        } else {
+                            Data(Operand::error("#NAME?"))
+                        });
+                        continue;
+                    }
                     if let Some(name) = identifier(code, id)
                         && let Some(value) = self.local(frame, &bindings, name)?
                     {
@@ -313,7 +384,9 @@ impl Engine<'_> {
                     continue;
                 }
                 (Enter, Expr::Call { name, arguments }) => {
-                    if let Some(value) = self.local(frame, &bindings, name)? {
+                    if !built_in(name)
+                        && let Some(value) = self.local(frame, &bindings, name)?
+                    {
                         values.push(value);
                         work.push(Invoke(id));
                         continue;
@@ -371,7 +444,7 @@ impl Engine<'_> {
                                         _ => only,
                                     };
                                     for &callee in callees.iter().rev() {
-                                        let named = match identifier(code, callee) {
+                                        let named = match bare(code, callee) {
                                             Some(name)
                                                 if self
                                                     .local(frame, &bindings, name)?
@@ -382,12 +455,10 @@ impl Engine<'_> {
                                             }
                                             _ => None,
                                         };
-                                        work.push(
-                                            match named.filter(|name| helpers::named(name)) {
-                                                Some(name) => Function(name),
-                                                None => Node(callee, Enter),
-                                            },
-                                        );
+                                        work.push(match named.filter(|name| callable(name)) {
+                                            Some(name) => Function(name),
+                                            None => Node(callee, Enter),
+                                        });
                                     }
                                     push(&mut work, &arguments[..at]);
                                 }
@@ -414,13 +485,17 @@ impl Engine<'_> {
                     }
                 }
                 (Apply, Expr::Unary { operator, .. }) => {
-                    Load::Done(self.unary(*operator, pop(&mut values)?)?)
+                    let keeps = matches!(operator, Unary::Plus | Unary::ImplicitIntersection);
+                    if keeps && !matches!(values.last(), Some(Data(_))) {
+                        continue;
+                    }
+                    Load::Done(self.unary(*operator, operand(&mut values)?)?)
                 }
                 (Apply, Expr::Binary { operator, .. }) => {
-                    let right = pop(&mut values)?;
+                    let right = operand(&mut values)?;
                     Load::Done(self.binary(
                         *operator,
-                        pop(&mut values)?,
+                        operand(&mut values)?,
                         right,
                         id == frame.root,
                     )?)
@@ -447,11 +522,22 @@ impl Engine<'_> {
                 (Apply, Expr::Call { name, arguments }) => {
                     let name = call::function(name);
                     if helpers::callback(&name, arguments.len()).is_some() {
-                        let start = values
-                            .len()
-                            .checked_sub(arguments.len())
-                            .ok_or(EvalError::Limit)?;
-                        let items = values.drain(start..).collect();
+                        let mut items = last(&mut values, arguments.len())?;
+                        let at = helpers::callback(&name, items.len()).ok_or(EvalError::Limit)?;
+                        let count = helpers::handed(&name, items.len());
+                        if let Item::Function(function) = &items[at]
+                            && lazy(function)
+                            && matches!(call::arity(function, count), Ok(true))
+                        {
+                            let function = function.clone();
+                            items[at] = Item::Lambda(stand_in(
+                                &mut programs,
+                                &mut stands,
+                                function,
+                                count,
+                                sheet,
+                            )?);
+                        }
                         let takes = |callee: &Callee, count| match callee {
                             Callee::Lambda(closure) => {
                                 let definition = &programs[closure.frame.program].formula;
@@ -477,16 +563,39 @@ impl Engine<'_> {
                         }
                         continue;
                     }
+                    let count = arguments.len();
+                    let functions = values.len().checked_sub(count).is_some_and(|from| {
+                        values[from..].iter().all(|item| !matches!(item, Data(_)))
+                    });
+                    if functions && matches!(name.as_str(), "HSTACK" | "VSTACK") {
+                        let way = if name == "HSTACK" {
+                            Way::Across
+                        } else {
+                            Way::Down
+                        };
+                        work.push(Bundle(count, way));
+                        continue;
+                    }
                     indirect = name == "INDIRECT";
-                    self.call(&name, split(&mut values, arguments.len())?, sheet, site)?
+                    let items = last(&mut values, count)?;
+                    // Excel refuses a written array at entry. Other files may hold one.
+                    let written =
+                        |id: &NodeId| matches!(code.nodes()[*id].kind, Expr::Array { .. });
+                    match without_cells(&name, &items) {
+                        Some(refused) if !arguments.iter().any(written) => Load::Done(refused),
+                        _ => self.perform(&name, items, sheet, site)?,
+                    }
                 }
 
                 (Check, Expr::Call { name, arguments }) => {
                     let name = call::function(name);
                     if name == "XLOOKUP" || name == "FILTER" {
-                        let operands = split(&mut values, arguments.len() - 1)?;
+                        let items = last(&mut values, arguments.len() - 1)?;
+                        let read = |(index, item): (usize, Item)| item.read_by(&name, index);
+                        let operands: Vec<_> = items.into_iter().enumerate().map(read).collect();
                         let i = if name == "XLOOKUP" { 3 } else { 2 };
                         let omitted = matches!(code.nodes()[arguments[i]].kind, Expr::Missing);
+                        let array = name == "FILTER" || matches!(&operands[0], Operand::Array(_));
                         let mut missing = Vec::new();
                         let found = if i == 3 {
                             self.xlookup(operands, (!omitted).then_some(&mut missing))?
@@ -500,7 +609,7 @@ impl Engine<'_> {
                             work.push(MultiLookup(grid, missing));
                             work.push(Node(arguments[i], Enter));
                         } else if let Some(item) = found {
-                            values.push(Data(item));
+                            values.push(Data(sized(item, array)));
                         } else if omitted {
                             values.push(Data(Operand::error(if i == 3 {
                                 "#N/A"

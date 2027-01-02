@@ -258,7 +258,7 @@ pub(super) fn repaint(
     let plain = Table::new(1, 1)?;
     for at in before.keys().filter(|at| !after.contains_key(at)) {
         cancelled(stop)?;
-        copy_style(&plain, next, address((0, 0)), address(*at))?;
+        copy_style(&plain, next, address((0, 0)), address(*at), true)?;
         next.set_number_format(at.0, at.1, None)?;
     }
     for (at, formats) in &after {
@@ -267,7 +267,7 @@ pub(super) fn repaint(
             continue;
         }
         if let Some(lender) = lenders.get(formats) {
-            copy_style(sheet, next, address(*lender), address(*at))?;
+            copy_style(sheet, next, address(*lender), address(*at), true)?;
             let code = sheet.number_format(lender.0, lender.1).map(str::to_owned);
             next.set_number_format(at.0, at.1, code)?;
         }

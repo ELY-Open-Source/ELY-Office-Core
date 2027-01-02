@@ -45,6 +45,25 @@ impl Kind {
     }
 }
 
+/// The separators that the document settings name for both kinds of notes. Word ignores any other one.
+pub(super) fn named(book: &Opc<'_>) -> Result<[Vec<i64>; 2]> {
+    let mut found = [Vec::new(), Vec::new()];
+    let Some((_, document)) = crate::word::sections::settings_source(book)? else {
+        return Ok(found);
+    };
+    let w = book.class.word();
+    for (kind, group) in [(Kind::Foot, "footnotePr"), (Kind::End, "endnotePr")] {
+        for node in xml::children(document.root_element())
+            .filter(|n| n.has_tag_name((w, group)))
+            .flat_map(xml::children)
+            .filter(|n| n.has_tag_name((w, kind.element())))
+        {
+            found[kind as usize].push(id(node, w).map_err(|_| Error::InvalidPackage)?);
+        }
+    }
+    Ok(found)
+}
+
 pub(super) fn id(n: Node<'_, '_>, w: &str) -> Result<i64> {
     n.attribute((w, "id"))
         .and_then(|s| s.trim().parse().ok())
@@ -180,24 +199,33 @@ fn contents(
 pub(super) struct Sources<'a>([Option<Source<'a>>; 2]);
 
 impl<'a> Sources<'a> {
+    /// The note of this type among those that the settings name. The outer option tells whether there are notes.
     pub(super) fn special(
         &mut self,
         book: &Opc<'a>,
         kind: Kind,
         tag: &str,
-    ) -> Result<Option<Node<'_, 'a>>> {
+        named: &[i64],
+    ) -> Result<Option<Option<Node<'_, 'a>>>> {
         let slot = &mut self.0[kind as usize];
         if slot.is_none() {
             *slot = Source::open(book, kind)?;
         }
         let w = book.class.word();
-        Ok(slot.as_ref().and_then(|source| {
+        Ok(slot.as_ref().map(|source| {
             source
                 .ids
-                .values()
-                .filter_map(|&id| source.document.get_node(id))
+                .iter()
+                .filter(|(id, _)| named.contains(id))
+                .filter_map(|(_, &id)| source.document.get_node(id))
                 .find(|note| note.attribute((w, "type")) == Some(tag))
         }))
+    }
+
+    pub(super) fn path(&self, kind: Kind) -> Option<&str> {
+        self.0[kind as usize]
+            .as_ref()
+            .map(|source| source.path.as_str())
     }
 
     pub(super) fn read(

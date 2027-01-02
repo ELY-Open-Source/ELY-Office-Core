@@ -19,6 +19,56 @@ pub(super) fn height(text: &str) -> Result<u64> {
     Ok(emu as u64)
 }
 
+/// The width of a column in a sheet that names none.
+const STANDARD: &str = "9.140625";
+
+/// How the file says that a column has the standard width.
+pub(super) struct Standard {
+    own: Option<String>,
+    digits: u32,
+}
+
+impl Standard {
+    pub fn new(sheet: Node<'_, '_>) -> Result<Self> {
+        let node = child(sheet, "sheetFormatPr")?;
+        let digits = node.and_then(|node| node.attribute("baseColWidth"));
+        Ok(Self {
+            own: node
+                .and_then(|node| node.attribute("defaultColWidth"))
+                .map(str::to_owned),
+            digits: digits.map(number).transpose()?.unwrap_or(8),
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        self.own.as_deref().unwrap_or(STANDARD)
+    }
+
+    /// Excel rounds the standard width up to eight pixels and writes it in digits of the default font,
+    /// so the number depends on the font and the screen.
+    fn is(&self, width: &str) -> Result<bool> {
+        if let Some(own) = &self.own {
+            return Ok(
+                column_emu(xml::finite_number(own)?) == column_emu(xml::finite_number(width)?)
+            );
+        }
+        let parts = xml::finite_number(width)? * 256.;
+        let base = self.digits.min(COLUMNS);
+        Ok((5..=40).any(|digit| {
+            let pixels = (base * digit + 5).next_multiple_of(8);
+            parts == f64::from(pixels * 256 / digit)
+        }))
+    }
+
+    /// Whether Excel wrote the width only because the column has other settings.
+    pub fn names(&self, column: Node<'_, '_>) -> Result<bool> {
+        match column.attribute("width") {
+            Some(width) if flag(column, "customWidth")? != Some(true) => self.is(width),
+            _ => Ok(false),
+        }
+    }
+}
+
 fn width(text: &str) -> Result<u64> {
     let width = xml::finite_number(text)?;
     if width == 0. {
@@ -56,14 +106,24 @@ fn defaults(sheet: Node<'_, '_>, grid: &mut WorksheetGrid) -> Result<bool> {
     Ok(flag(node, "zeroHeight")?.unwrap_or(false) || rows == Some(0))
 }
 
-fn track(node: Node<'_, '_>, range: Range<u32>, tracks: &mut GridTracks, row: bool) -> Result<()> {
+/// Columns come with the standard width of their sheet.
+fn track(
+    node: Node<'_, '_>,
+    range: Range<u32>,
+    tracks: &mut GridTracks,
+    standard: Option<&Standard>,
+) -> Result<()> {
+    let row = standard.is_none();
     let size = if row {
         node.attribute("ht").map(height)
     } else {
         node.attribute("width").map(width)
     }
     .transpose()?;
-    if let Some(n) = size.filter(|&n| n > 0) {
+    let usual = standard.is_some_and(|_| size.is_some() && size == tracks.default_size())
+        && flag(node, "customWidth")? != Some(true);
+    let usual = usual || standard.map(|own| own.names(node)).transpose()? == Some(true);
+    if let Some(n) = size.filter(|&n| n > 0 && !usual) {
         tracks.set_size(range.clone(), Some(n))?;
         if row && flag(node, "customHeight")? != Some(true) {
             tracks.set_fitted(range.clone())?;
@@ -83,7 +143,7 @@ struct Effects {
     bold: bool,
     unlocked: bool,
     concealed: bool,
-    direction: CellDirection,
+    direction: Option<CellDirection>,
     look: Option<u32>,
 }
 
@@ -95,7 +155,7 @@ impl Effects {
             bold: formats.bold.contains(&s),
             unlocked: formats.unlocked.contains(&s),
             concealed: formats.concealed.contains(&s),
-            direction: formats.directions.get(&s).copied().unwrap_or_default(),
+            direction: formats.directions.get(&s).copied(),
             look: formats.looks.key(s),
         }
     }
@@ -130,8 +190,8 @@ impl Effects {
         if let Some(look) = self.look.and_then(|key| formats.looks.get(key)) {
             grid.set_look(rows.clone(), cols.clone(), Some(look.clone()))?;
         }
-        if self.direction != CellDirection::default() {
-            grid.set_direction(rows, cols, self.direction)?;
+        if let Some(direction) = self.direction {
+            grid.set_direction(rows, cols, direction)?;
         }
         Ok(())
     }
@@ -272,6 +332,7 @@ impl Reader {
     pub fn new(sheet: Node<'_, '_>, formats: Option<&Formats<'_>>) -> Result<Self> {
         let mut grid = WorksheetGrid::default();
         let zero = defaults(sheet, &mut grid)?;
+        let standard = Standard::new(sheet)?;
         if zero {
             grid.rows.set_hidden(0..ROWS, true)?;
         }
@@ -288,7 +349,7 @@ impl Reader {
                 if range.start < end {
                     return Err(Error::InvalidXml);
                 }
-                track(node, range.clone(), &mut grid.columns, false)?;
+                track(node, range.clone(), &mut grid.columns, Some(&standard))?;
                 outline.record(node, range.clone())?;
                 if let Some(formats) = formats {
                     let s = node
@@ -328,7 +389,7 @@ impl Reader {
         for item in rows_from(data, first) {
             let (r, row) = item?;
             next = r + 1;
-            track(row, r..r + 1, &mut self.grid.rows, true)?;
+            track(row, r..r + 1, &mut self.grid.rows, None)?;
             self.outline.record(row, r..r + 1)?;
             if let Some(formats) = formats {
                 self.styles

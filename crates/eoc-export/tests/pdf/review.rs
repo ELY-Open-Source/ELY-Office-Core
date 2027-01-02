@@ -148,6 +148,7 @@ fn hidden_link_and_deleted_text_follow_the_view_in_glyphs_actual_text_and_naviga
         let page = &output.preview()[0];
         assert!(page.lines.iter().all(|l| l.text.as_ref() == expected));
         let bytes = verify(&output, &PageSelection::default(), &[expected]);
+        let bytes = super::plain::plain(&bytes);
         let source = std::str::from_utf8(&bytes[15..]).unwrap();
         assert!(source.contains("/ActualText <FEFF"));
         for token in [

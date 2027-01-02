@@ -63,6 +63,8 @@ pub(super) struct Comments {
     pub(super) by_id: OrdMap<CommentId, Arc<Comment>>,
     paragraphs: OrdSet<(ObjectId, CommentId)>,
     cells: OrdMap<CellAddress, CommentId>,
+    /// The file format stores threads on cells. Without this they only move with their cells.
+    pub(super) cell_threads: bool,
 }
 
 fn valid_range(text: &str, bytes: &Range<usize>) -> bool {
@@ -231,12 +233,33 @@ impl Model {
     }
 }
 
+/// Word keeps a remark without words or without an author, but nobody means one of blanks only.
+fn blank(value: &str) -> bool {
+    !value.is_empty() && value.trim().is_empty()
+}
+
 fn validate(author: &str, created: i64, text: &str, cell: bool) -> Result<(), ModelError> {
     if !xml_text(author)
         || !xml_text(text)
-        || !cell && (author.trim().is_empty() || text.trim().is_empty())
+        || !cell && (blank(author) || blank(text))
         || !(-62_135_596_800_000..=253_402_300_799_999).contains(&created)
     {
+        return Err(ModelError::InvalidComment);
+    }
+    Ok(())
+}
+
+/// Files may hold a remark without words or author. Nobody writes one.
+fn check_written(author: &str, text: &str) -> Result<(), ModelError> {
+    if author.trim().is_empty() || text.trim().is_empty() {
+        return Err(ModelError::InvalidComment);
+    }
+    Ok(())
+}
+
+/// What Excel can hold in one message of a thread.
+fn check_cell_message(author: &str, text: &str) -> Result<(), ModelError> {
+    if author.trim().is_empty() || !valid_text(text) || text.encode_utf16().nth(32_767).is_some() {
         return Err(ModelError::InvalidComment);
     }
     Ok(())
@@ -265,6 +288,16 @@ impl Model {
         };
         self.comment(id)?;
         Ok(self.comments.threads.get(&id).map_or(&EMPTY, Arc::as_ref))
+    }
+
+    /// For formats that store threaded comments on cells.
+    pub fn allow_cell_threads(&mut self) {
+        self.comments.cell_threads = true;
+    }
+
+    /// Whether threaded comments on cells can be added, answered, settled, copied and removed.
+    pub fn allows_cell_threads(&self) -> bool {
+        self.comments.cell_threads
     }
 
     pub fn cell_comment(&self, address: CellAddress) -> Option<CommentId> {
@@ -363,34 +396,70 @@ impl Model {
 impl Transaction<'_> {
     pub fn insert_comment(&mut self, comment: Comment) -> Result<CommentId, ModelError> {
         comment.target.check_permission(self.model())?;
+        if !matches!(comment.target, CommentTarget::Cell(_)) {
+            check_written(&comment.author, &comment.text)?;
+        }
         self.0.record_comment(comment, CommentThread::default())
     }
 
-    fn check_thread(&self, id: CommentId) -> Result<(), ModelError> {
-        let target = &self.model().comment(id)?.target;
-        if matches!(target, CommentTarget::Cell(_))
-            && self.model().comments.threads.contains_key(&id)
+    /// Takes a remark of another document along as it is, with its answers.
+    pub fn copy_comment(
+        &mut self,
+        comment: Comment,
+        thread: CommentThread,
+    ) -> Result<CommentId, ModelError> {
+        comment.target.check_permission(self.model())?;
+        self.0.record_comment(comment, thread)
+    }
+
+    /// Start a threaded comment on a cell. `insert_comment` adds a traditional note.
+    /// Its times keep hundredths of a second.
+    pub fn insert_cell_thread(&mut self, mut comment: Comment) -> Result<CommentId, ModelError> {
+        if !matches!(comment.target, CommentTarget::Cell(_)) || !self.model().allows_cell_threads()
         {
-            return Err(ModelError::ReadOnly);
-        }
-        if !matches!(
-            target,
-            CommentTarget::Text { .. } | CommentTarget::Slide { .. }
-        ) {
             return Err(ModelError::InvalidLocation);
         }
-        target.check_permission(self.model())
+        comment.target.check_permission(self.model())?;
+        check_cell_message(&comment.author, &comment.text)?;
+        comment.created_unix_ms -= comment.created_unix_ms.rem_euclid(10);
+        self.0.record_cell_thread(comment, CommentThread::default())
+    }
+
+    /// Returns whether the thread is on a cell.
+    fn check_thread(&self, id: CommentId) -> Result<bool, ModelError> {
+        let model = self.model();
+        let target = &model.comment(id)?.target;
+        let cell = matches!(target, CommentTarget::Cell(_));
+        if cell {
+            if !model.comments.threads.contains_key(&id) {
+                return Err(ModelError::InvalidLocation);
+            }
+            if !model.allows_cell_threads() {
+                return Err(ModelError::ReadOnly);
+            }
+        }
+        target.check_permission(model)?;
+        Ok(cell)
     }
 
     pub fn reply_to_comment(
         &mut self,
         id: CommentId,
-        reply: CommentReply,
+        mut reply: CommentReply,
     ) -> Result<usize, ModelError> {
-        self.check_thread(id)?;
+        let cell = self.check_thread(id)?;
         let current = self.model().comment_thread(id)?;
         let index = current.replies.len();
         reply.validate(index, false)?;
+        check_written(&reply.author, &reply.text)?;
+        if cell {
+            // Excel answers the first message only.
+            if reply.parent.is_some() {
+                return Err(ModelError::InvalidComment);
+            }
+            check_cell_message(&reply.author, &reply.text)?;
+            reply.created_unix_ms -= reply.created_unix_ms.rem_euclid(10);
+        }
         let mut next = current.clone();
         next.replies
             .try_reserve(1)
@@ -405,12 +474,12 @@ impl Transaction<'_> {
         id: CommentId,
         resolved: bool,
     ) -> Result<(), ModelError> {
-        self.check_thread(id)?;
+        let cell = self.check_thread(id)?;
         let current = self.model().comment_thread(id)?;
         if current.resolved == resolved {
             return Ok(());
         }
-        if !resolved && current.replies.is_empty() {
+        if !cell && !resolved && current.replies.is_empty() {
             self.0.comments.threads.remove(&id);
         } else {
             let mut next = current.clone();
@@ -446,11 +515,15 @@ impl Transaction<'_> {
     }
 
     pub fn edit_comment(&mut self, id: CommentId, text: String) -> Result<(), ModelError> {
-        let target = &self.model().comment(id)?.target;
-        if !matches!(target, CommentTarget::Slide { .. }) {
-            return Err(ModelError::InvalidLocation);
+        let value = self.model().comment(id)?;
+        match value.target {
+            CommentTarget::Slide { .. } => value.target.check_permission(self.model())?,
+            CommentTarget::Cell(_) => {
+                check_cell_message(&value.author, &text)?;
+                self.check_thread(id)?;
+            }
+            CommentTarget::Text { .. } => return Err(ModelError::InvalidLocation),
         }
-        target.check_permission(self.model())?;
         self.replace_comment_text(id, text)
     }
 
@@ -473,6 +546,7 @@ impl Transaction<'_> {
     pub fn remove_comment(&mut self, id: CommentId) -> Result<Comment, ModelError> {
         if matches!(self.model().comment(id)?.target, CommentTarget::Cell(_))
             && self.model().cell_note_visible(id)?.is_none()
+            && !self.model().allows_cell_threads()
         {
             return Err(ModelError::ReadOnly);
         }
@@ -554,6 +628,7 @@ impl Comments {
         self.notes = self.notes.clone().union(other.notes.clone());
         self.paragraphs = self.paragraphs.clone().union(other.paragraphs.clone());
         self.cells = self.cells.clone().union(other.cells.clone());
+        self.cell_threads |= other.cell_threads;
         Ok(())
     }
 }

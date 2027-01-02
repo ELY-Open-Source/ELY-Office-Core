@@ -178,6 +178,7 @@ pub(super) fn extra(model: &Model, slide: SlideId, objects: &[ObjectId]) -> Resu
         for relation in object.relations() {
             let (Relation::Series { values, .. }
             | Relation::Categories { values, .. }
+            | Relation::ErrorAmounts { values, .. }
             | Relation::SeriesName { values, .. }) = relation
             else {
                 continue;

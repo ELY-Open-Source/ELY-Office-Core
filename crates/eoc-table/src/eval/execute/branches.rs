@@ -1,5 +1,5 @@
 use super::{
-    Engine, EvalError, Grid, Item, NodeId, Operand, Phase, Result, Shape, Task, Value, pop, scalar,
+    Engine, EvalError, Grid, Item, NodeId, Operand, Phase, Result, Shape, Task, Value, scalar,
     split,
 };
 use crate::format::Culture;
@@ -59,6 +59,13 @@ fn classify(name: &str, value: Value, count: usize, culture: Culture) -> Choice 
             Err(e) => Keep(e),
         },
         _ => Keep(value),
+    }
+}
+
+impl Cases {
+    /// SWITCH compares a value, IFS takes the first condition that holds.
+    pub fn name(&self) -> &'static str {
+        if self.test.is_some() { "SWITCH" } else { "IFS" }
     }
 }
 
@@ -131,7 +138,16 @@ impl Engine<'_> {
         values: &mut Vec<Item>,
         work: &mut Vec<Task>,
     ) -> Result<()> {
-        let input = self.materialize(pop(values)?)?;
+        let item = values.pop().ok_or(EvalError::Limit)?;
+        // A function is not an error.
+        if matches!(name, "IFERROR" | "IFNA") && !matches!(item, Item::Data(_)) {
+            values.push(item);
+            return Ok(());
+        }
+        if matches!(&item, Item::Data(Operand::Array(grid)) if grid.shape.single()) {
+            work.push(Task::Array);
+        }
+        let input = self.materialize(item.read_by(name, 0))?;
         match name {
             "SWITCH" => {
                 if let [error @ Value::Error(_)] = input.values.as_slice() {

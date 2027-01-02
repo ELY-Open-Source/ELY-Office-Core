@@ -276,6 +276,10 @@ fn same_report(mut saved: PivotTable, report: &PivotTable) -> bool {
         return saved == *report;
     };
     let layout = &mut saved.layout;
+    // The place of the values is not stored when there is only one.
+    if layout.stack == report.layout.stack() {
+        layout.stack = report.layout.stack;
+    }
     // A table may have grown since the last refresh. The file has only its name.
     if layout.source_name.is_some() && layout.source_name == report.layout.source_name {
         layout.source = report.layout.source;
@@ -344,6 +348,7 @@ fn verify(
         complete: true,
         formats: Formats::read(&staged, system)?,
         caches: BTreeMap::new(),
+        loaded: BTreeMap::new(),
     };
     for (sheet, links, report) in written {
         if !paths.contains_key(sheet) {

@@ -3,6 +3,7 @@ mod copy;
 mod differential;
 mod native;
 mod read;
+mod spark;
 mod write;
 
 use crate::{Error, Result, xml};
@@ -15,6 +16,7 @@ use eoc_table::formula;
 use roxmltree::Node;
 use std::ops::Range;
 
+use super::typed::{formula_xml, stored_formula};
 use super::{area, child, children, reference, region};
 
 const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
@@ -178,17 +180,6 @@ fn verified<'a, 'i>(
         return Err(Error::Unrepresentable);
     }
     Ok(source)
-}
-
-pub(super) fn sections(
-    model: &Model,
-    id: ObjectId,
-    sheet: Node<'_, '_>,
-) -> Result<Vec<Range<usize>>> {
-    if !present(sheet) {
-        return Ok(Vec::new());
-    }
-    Ok(verified(model, id, sheet, None)?.sections)
 }
 
 pub(super) fn renamed(before: &Model, after: &Model, table: &Table) -> bool {

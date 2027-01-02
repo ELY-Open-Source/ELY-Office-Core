@@ -18,7 +18,9 @@ use crate::embedding::{Failure, Rounds, Trace, embed};
 use crate::image::{Format, ImageOptions, PageError, PageInfo, PageSet};
 use crate::print::{PrintPlan, Ticket};
 use crate::sheet::{SheetError, SheetOptions, SheetOutput, SheetPages, WaitingCells};
-use crate::{DocumentOutput, EmbeddingReport, PageSelection, PaginationMetrics, PdfFile, show};
+use crate::{
+    DocumentOutput, EmbeddingReport, PageSelection, PaginationMetrics, PdfFile, PdfOptions, show,
+};
 
 /// Pages laid out between two cancellation checks.
 const PAGE_STEP: u32 = 8;
@@ -77,7 +79,7 @@ pub enum Content {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    Pdf,
+    Pdf(PdfOptions),
     Images {
         options: ImageOptions,
         format: Format,
@@ -169,7 +171,8 @@ pub enum Notice {
     },
     /// A link of this object leads outside the output.
     OmittedLink(ObjectId),
-    /// Shown without some settings of the file, such as an effect that cannot be played.
+    /// Shown without some settings of the file, such as an effect that cannot be played or a mark
+    /// at letters that is not drawn.
     Unfinished(Diagnostic),
     /// Text of this object leaves its box or its slide.
     OverflowingText(ObjectId),
@@ -439,8 +442,10 @@ impl<S: Sink> Job<'_, '_, S> {
                     Notice::Clipped { physical, text }
                 });
                 self.receipt.notices.extend(clipped);
+                let unfinished = pages.unfinished().into_iter().map(Notice::Unfinished);
+                self.receipt.notices.extend(unfinished);
                 self.document_fonts(output.preview(), &pages.pages(), &shown);
-                let trace = (target == &Target::Pdf).then(|| Trace::document(&output));
+                let trace = matches!(target, Target::Pdf(_)).then(|| Trace::document(&output));
                 self.pages(pages, target, rounds, trace)
             }
             Content::Workbook {
@@ -621,9 +626,10 @@ impl<S: Sink> Job<'_, '_, S> {
     ) -> Result<Option<Written>, Fault<S::Error>> {
         self.receipt.pages = pages.pages().iter().map(|info| info.physical).collect();
         match target {
-            Target::Pdf => {
+            Target::Pdf(options) => {
                 self.monitor.enter(Stage::Encoding)?;
-                let file = pages.embedded(rounds, document, &mut || self.monitor.stopped())?;
+                let file =
+                    pages.embedded(options, rounds, document, &mut || self.monitor.stopped())?;
                 return Ok(file.map(Written::Pdf));
             }
             Target::Images { options, format } => {

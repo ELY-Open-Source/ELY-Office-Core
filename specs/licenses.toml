@@ -261,6 +261,12 @@ license = "MIT"
 shipped = false
 
 [[data]]
+files = "crates/eoc-render/tests/word_*.tsv"
+source = "ELY Office Core, answers of Microsoft Word for documents from bench/office/word_lines.py"
+license = "MIT"
+shipped = false
+
+[[data]]
 files = "crates/eoc-io/src/slides/animation/tests/*.tsv"
 source = "ELY Office Core, answers of Microsoft PowerPoint for decks of this project"
 license = "MIT"
@@ -275,6 +281,12 @@ shipped = false
 [[data]]
 files = "tests/excel/*.tsv"
 source = "ELY Office Core, results of Microsoft Excel for formulas from bench/office/excel_cases.py"
+license = "MIT"
+shipped = false
+
+[[data]]
+files = "tests/fixtures/pages/*.tsv"
+source = "ELY Office Core, answers of the conversion functions of Windows 11 from bench/office/windows_codes.ps1"
 license = "MIT"
 shipped = false
 
@@ -400,7 +412,7 @@ shipped = false
 
 [[resource]]
 file = "crates/eoc/tests/robust/corpus/pptx/seed-show.pptx"
-sha256 = "6ee1a2a53f99e4bc5c95ecb5e68650ee3627aa05ea399ea9e798aafb394f0a20"
+sha256 = "2ec536de85eb2bca4669c4e101959ab8ec036458360bcff301ddef9d98930397"
 generator = "scripts/robust.py"
 source = "ELY Office Core"
 license = "MIT"
@@ -540,7 +552,7 @@ shipped = false
 
 [[resource]]
 file = "tests/fixtures/show.pptx"
-sha256 = "6ee1a2a53f99e4bc5c95ecb5e68650ee3627aa05ea399ea9e798aafb394f0a20"
+sha256 = "2ec536de85eb2bca4669c4e101959ab8ec036458360bcff301ddef9d98930397"
 generator = "tests/make_scenarios.py"
 source = "ELY Office Core"
 license = "MIT"
@@ -2999,6 +3011,26 @@ license = "MIT"
 shipped = false
 
 [[resource]]
+file = "tests/fixtures/deleted/deleted.xlsx"
+sha256 = "646c9bf21f645507d8986739a09af1f7f8c4ef5e3e514dec38e5df9c4cc28b33"
+generator = "bench/office/excel_deleted.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/getpivot/getpivot.xlsx"
+sha256 = "698d38c7bbc964a133364f317099ec3670ffe469a74b5a4ddc0b5d44bdf96d9c"
+generator = "bench/office/excel_getpivot.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
 file = "tests/fixtures/charts/pivot-after.xlsx"
 sha256 = "6f64bbd43cc8d82067b967171ecb1a73b5e68218c8242481577f8a126cf45f81"
 generator = "bench/office/excel_pivot_charts.ps1"
@@ -5273,6 +5305,2298 @@ file = "tests/excel/look/fit.tsv"
 sha256 = "772d948df3eec9c4e9973fb93604551918a2030b2746bbeee5ea7f0e46e8d15d"
 generator = "bench/office/excel_fit.ps1"
 source = "Microsoft Excel 16.0.20625, own text"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[data]]
+files = "crates/eoc-doc/src/letters/*.tsv"
+source = "ELY Office Core, answers of Microsoft Word for texts of this project"
+license = "MIT"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/objects/activex.xlsx"
+sha256 = "1daefc2840efdd7fc5c00e8c99909b3d79059f5c477b7f6b752b63db0d57f86b"
+generator = "bench/office/activex_book.py"
+source = "ELY Office Core"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/objects/cell_checkbox.xlsx"
+sha256 = "24e0b0d3908dd39f2d66db1e709ae10ad0605825bcccc32bc70f357492705247"
+generator = "bench/office/excel_objects.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/objects/form_controls.xlsx"
+sha256 = "6a5a2476f4581346e93f41e0e196d5599ae38623f57429b894c34e4d53b7bf89"
+generator = "bench/office/excel_objects.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/objects/slicer_items.xlsx"
+sha256 = "73ea4fc0d193c8df6521cbcb857c50fe0bc1f41132a58bfda6a4977477f6686a"
+generator = "bench/office/excel_objects.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/objects/table_slicer.xlsx"
+sha256 = "bee56671b1550e3ec5cb563f67f72282df3100a3008ee7623211343984104490"
+generator = "bench/office/excel_objects.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc-io/src/slides/art/presets.txt"
+sha256 = "a9627bd01d416bd84181652c51855cd9281251401f2686cdfc449b5ffeaa982c"
+generator = "bench/office/powerpoint_presets.py"
+source = "Measured in a PDF file that PowerPoint 16.0.20625 wrote from the script's deck"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = true
+
+[[resource]]
+file = "tests/fixtures/pivots/before/made_field.xlsx"
+sha256 = "04f8aa4a0f8d4502c48274547a5517fc075b7ef7d54a0f64fefdc3480923dbaf"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/made_field_functions.xlsx"
+sha256 = "4d6ec89ae22e08a1bd8f33c6999f611cce30e4f5af88fccea2054309f7ed4c95"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/made_field_nested.xlsx"
+sha256 = "c2c988439087bef0e9f558d937ee64c2451e23c78cf5aa2d10839840139beb6a"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/made_field_zero.xlsx"
+sha256 = "8409143b2589b5672ca0f1d0c7f0b4985d86f19977cb2471609ce7e02b2c97c1"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field.xlsx"
+sha256 = "8c8850481432fdeb9260723a1731142092293bc505f6b57f1b165f2b6a4b5f54"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_average.xlsx"
+sha256 = "c3189e1cd81a5b034b4cf836a0273775b1cdd554c1e9b77a94b55a86a60e08ba"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_error.xlsx"
+sha256 = "dff2db1d937790e54d08d7adebb0455c7bf5dd7a2e5618b1cfd42ac730ded896"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_functions.xlsx"
+sha256 = "bc7367df19770b2c30506f83b589342be2251f351ae5be442a56557098409f82"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_nested.xlsx"
+sha256 = "026d1904fddbf9e6c491d64129dde847886283801e857573e220446983091328"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_share.xlsx"
+sha256 = "2cfe065bbc61548f7434bd1fe7dd3edaf9cc689b9d6b9e97d94a27dde4d7a21b"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_text.xlsx"
+sha256 = "b422c7bc4d6dfe8c907cba5b2c9b2207b7bf277e8f00d2c103dbefe414f73f75"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/made_field_zero.xlsx"
+sha256 = "7e557fbf667b6ceab0cdea2d500e17edf349006e21b08850aea6bca0914239a9"
+generator = "bench/office/excel_pivot_calculated.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_field_add.xlsx"
+sha256 = "60f71bd5cc48b09f49bdf1c06ee6e3836a00ac0068f78a5f55ec3cdc4680d437"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_field_change.xlsx"
+sha256 = "6fec90d293e7d7fb18e9be1e41b7b56f229ef978e540cc23ad128d28e6dc54c6"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_field_delete.xlsx"
+sha256 = "3b11b8423ea9d4e5176b761ebf96d4341d06aeab03b320f0440ed7c465506ece"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_items.xlsx"
+sha256 = "d1f522f56529a9e780a3a0f45480b22d22cc8cf21ae04ba50a1a59dbcd0cdac2"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_items_absent.xlsx"
+sha256 = "ac425a8cd81eae1507e89f8e0777f2d7dedbad947a5a156d5d96e7da8919153d"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months.xlsx"
+sha256 = "158faa459e46055f7e2193bf14d2e1c8b9e9d3f787f9ab7ee22ef4b27085eef5"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_absent.xlsx"
+sha256 = "09fb6fca86d7cb70ec2509bdb6b3ca1267911f08e43da03cb6c62316d65e783c"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_columns.xlsx"
+sha256 = "badc0c6d45b3976351d55c98f7680a48dd1ca1edd5b0d145cdddb028395ff838"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_hidden.xlsx"
+sha256 = "1188f8eb9528bbfff6356baa6446c746522ad85d12d0f1a10e076331fe924dad"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_page.xlsx"
+sha256 = "258c8f9e806de8ef24c0195bdaef92379e622edad92eb49a58d7aeff07e4bd80"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_page_one.xlsx"
+sha256 = "55647b3220ba29ea9ea77520c0e6472e067eacd729d3e2d8c5142e64d975f297"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_tabular.xlsx"
+sha256 = "fefa8140aded6e28e52c0afd260592187df4323555419db2f5e6ea54d939de2d"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_months_years.xlsx"
+sha256 = "8de280ebe2ad102cf0721d4190addff6f24ab4ec548e2c905cdb9cb6969e5ecc"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_numbers.xlsx"
+sha256 = "93b03eaf367169024262459456c169c95349fe5f8a1d04e5ab1e67fc418eea09"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_regroup.xlsx"
+sha256 = "6f640aebbb8d75aed918a0988e174258b2259075b8d2c328bd33cc8b0f0263e8"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_twins_limit.xlsx"
+sha256 = "07bfa89bea57b04910246e00c6f3a8f4226636d89423b36cd899619a1f097877"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_twins_more.xlsx"
+sha256 = "620f50bd1f9ea3f322f9232f3d3ba363f4874862d0136046f961f59d93b59a89"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_twins_regroup.xlsx"
+sha256 = "59a6c520d715aff41fbfcf533436a5b1d46697eb11293eca8eb3dbcb25f66b13"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_twins_ungroup.xlsx"
+sha256 = "83cef1d5bd5eb10e9d1a1f9bd2b70d89f9a4752cebc7dbae9cf40a623319a4ca"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_ungroup.xlsx"
+sha256 = "e36aeec0c076d5d9ddfe987415d32d0f8cbddef1d09d8c4ac2b6f2c9f2b4f4ba"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_ungroup_items.xlsx"
+sha256 = "f9c87e7563ca70d8eb2113f5e30aa9de7fb86847bac4c4d543e050479f4a9e33"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_ungroup_years.xlsx"
+sha256 = "4dc06da8ef10615599b96440d2e06c72e48bb142f79fe62cc00e3502dd972b5f"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/before/joint_years_more.xlsx"
+sha256 = "ff6a9e9d1349abdc6a501503046f684690d214a248791774a5cb97ea5d8fc932"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_field_add.xlsx"
+sha256 = "dcdad206221af3fbe59e9d6c85965454a866180f244dbeb75c4cd16e96c8ff97"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_field_change.xlsx"
+sha256 = "a14f9afd62bdda075d9a547a5842fb5bd2e47965c79352f953a9f15dda345896"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_field_delete.xlsx"
+sha256 = "0c8f055ee63237d97d63e2abfdc8c34fe1444d910c0f1d158ce72210c88b92bb"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_items.xlsx"
+sha256 = "4c51df554b7692a57e4939416bd39098fe4f667ae9ad40fad0a8ea969551d4e5"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_items_absent.xlsx"
+sha256 = "193215fa48b63cf1c4471e13ac330780e0518d7d517defbcc2f52f676c8e06eb"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months.xlsx"
+sha256 = "62fd8b1d9d0f9466cc768afa1085bb9318be6080a6854a7cc5093a72d91494d6"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_absent.xlsx"
+sha256 = "aef8f594d5e1e2ff2fc03ce4100e5d5899bbd6e905ad765977fa1e97254a123c"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_columns.xlsx"
+sha256 = "8d19e043ae36f1e9767f834bcd1424c226018adfd04cd8e033f1d0c66d76612e"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_hidden.xlsx"
+sha256 = "9f9742247fe77f8e50786c5e7b3093f28571bf10451ceb756feeb3a9a0c3f82a"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_page.xlsx"
+sha256 = "1d9271c0dfb851e7f24d702b53e451ffd0c38e99d994026c6066fd1f5b0f81f6"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_page_one.xlsx"
+sha256 = "413bbff5b83cf5fb690a04e69ad57f0a182d202da4c125ed5f1ed5fd7071ec2e"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_tabular.xlsx"
+sha256 = "27980583ca5512868602dcc3f9663d6ec8171fa2537e79361a791e2b8ed36f92"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_months_years.xlsx"
+sha256 = "7df57ef16ff696fb46130e9b7042a2249d9abaa621e25ea0203e1c7d5ac87b16"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_numbers.xlsx"
+sha256 = "08346ea3ad6f72e7b460a81e5842d5c9852fff8ef7b147a33386212304dcf29b"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_regroup.xlsx"
+sha256 = "5cc38d3a6145575fbcbf28161e1dc40ee94fa325ceddad457bc2616bfddd9372"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_twins_limit.xlsx"
+sha256 = "c208c1812dabbd25d7e2113abbacc0775783fc6fab664570945a505aadeb6fe5"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_twins_more.xlsx"
+sha256 = "425816b1ffde89fa35344e07319dccf35a55dcc25d47276a8206578d7c798b5e"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_twins_regroup.xlsx"
+sha256 = "5cac3025e0bc58ba42f1583021c39a1ed0b4892c3736c002d3998abfaac68053"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_twins_ungroup.xlsx"
+sha256 = "81cf93590c2d05a34758f9057d20dd60af9691f1c5d0242a0b22007f047c0959"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_ungroup.xlsx"
+sha256 = "88abffd46d890b432066b6e42b19edd08bf4df70bd9b5af811d80fceba860198"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_ungroup_items.xlsx"
+sha256 = "cfd8a41e694468e3b93e7869b325c65aba30bafff0efa33dab604afbf472c76f"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_ungroup_years.xlsx"
+sha256 = "24b83a9a6ca0a84082b49e6373bf05ad61d5de3c976ca6cec7a9bd722fe7d48d"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/joint/joint_years_more.xlsx"
+sha256 = "f1461307460afb501dd24a9ce546df0fa4548ca2af718c035d0d80a28f24ccd9"
+generator = "bench/office/excel_pivot_joint.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/book.ods"
+sha256 = "70167ddf43bc047ff7c6d3d6301d9434a0ce45575ac8656ecb1a8585ad2f6db1"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/deck.odp"
+sha256 = "a6f258ad58992f3fd2a4d3951efce95758d3c07d367e75eb20947cb87ded2a96"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "crates/eoc/tests/missing/doc.odt"
+sha256 = "121d37e51a9ab42e5b75bbbff6a49d584570563db5ad90fe7da1f500623e008f"
+generator = "bench/office/missing_parts.py"
+source = "Microsoft Office 16.0.20625, file made by bench/office/missing_parts.ps1"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[data]]
+files = "crates/eoc-model/src/table/pivot_styles.tsv"
+source = "ELY Office Core, the built-in pivot table styles as Microsoft Excel lists them, from bench/office/excel_table_styles.py"
+license = "MIT"
+shipped = true
+
+[[resource]]
+file = "tests/excel/look/sparklines.xlsx"
+sha256 = "5eb386dcb0eb601f660b0c2e29953b61a23adc08f3a2d4d0a6d874dd8275dddc"
+generator = "bench/office/excel_sparklines.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/sparklines.tsv"
+sha256 = "4838a72c99028b5f96a3f0e69732f7c540b11c3d04e77f90dcda6efac63ed375"
+generator = "bench/office/excel_sparklines.py"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/pivots.tsv"
+sha256 = "36d06f17ed76f08416605daab0a3bfcb2e8cd287ad2b0009e0e6a0e46889fc01"
+generator = "bench/office/excel_pivot_draw.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/pivots.xlsx"
+sha256 = "a7d7477debac99ff32924ae0ad3db15f28ac459636eb3c3134c84c6b1bf13555"
+generator = "bench/office/excel_pivot_draw.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/glyphs.tsv"
+sha256 = "79611e5bbaa5abcb84910f415708dcefb72f604d68e2ed7368944cfb547e6203"
+generator = "bench/office/excel_glyphs.py"
+source = "Microsoft Excel 16.0.20625, own text, with table values of the fonts"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/glyph_scales.tsv"
+sha256 = "b39825f56f51ccae18cbab155bb93fe6f9cbc3acef2223af78198d816334724f"
+generator = "bench/office/excel_glyph_scale.py"
+source = "Microsoft Excel 16.0.20625, own text, with table values of the fonts"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/scaled_lines.tsv"
+sha256 = "ce4f953112c1e14e480dd2b599c581620af09af4effa0fa40a81bd989770b6f4"
+generator = "bench/office/excel_glyph_scale.py"
+source = "Microsoft Excel 16.0.20625, own text, with table values of the fonts"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/scaled_tracks.tsv"
+sha256 = "e9771867015dd638d3a09e85b6887951175a23cdeb492cfbb882fd457cb8851d"
+generator = "bench/office/excel_glyph_scale.py"
+source = "Microsoft Excel 16.0.20625, own text"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/halves/halves.xlsx"
+sha256 = "9a3a289ab39d2ace15a205232030a8a08d4d9c7b8f6b00db403dac4ccb9b11b5"
+generator = "bench/office/excel_halves.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/locked/edits-all.xlsx"
+sha256 = "e351f7837e012ae217cb5b0566e1940d21576b7501fdca4a50804a2eb58583e1"
+generator = "bench/office/excel_locked_edits.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/locked/edits-default.xlsx"
+sha256 = "ed2fb8921af95d486fcc6ee0c6d52d45a4ff24e0e109381fd1a30722bb20bd39"
+generator = "bench/office/excel_locked_edits.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/locked/edits-keyed.xlsx"
+sha256 = "226eb886ad4d9c3912b9406bef338bf4bfa0156c6f3e50823cd1df72291bb095"
+generator = "bench/office/excel_locked_edits.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/wrap_places.tsv"
+sha256 = "116d9b47c45592a3a7c6c1ab97855fc36641c15a1b96ec9d58b4fd75e10064c9"
+generator = "bench/office/excel_wrap_place.ps1"
+source = "Microsoft Excel 16.0.20625, own text"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/spark_heights.xlsx"
+sha256 = "376374714ea7b5e213f8ae0cf476d8d32db25bee088e6c8feb49f106a69c2879"
+generator = "bench/office/excel_spark_heights.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/spark_heights.tsv"
+sha256 = "fe930ebef0a1760ba4dd125909c36014b385d5c067cb551b9e5d51dd0d79ad0d"
+generator = "bench/office/excel_sparklines.py"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tabs/chart.xlsx"
+sha256 = "bd215ec6a4581997aece919316004281d2c2e981d6ccc1dcafca8d2e7d78c0c9"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tabs/dialog.xlsx"
+sha256 = "1125eeb1c39ba4d18d1dca0ba501381999c85d12250801a1149265ed9920acdc"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tabs/ends.xlsx"
+sha256 = "d0f23ddfff0ed3e3762a61537d10e37690d4488793e5a95d3b6abd0596c5c746"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tabs/rich.xlsx"
+sha256 = "1556c24d6a04397ada1cb549796340b2e2f537be14637cea93bbf5dd0db23c08"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/base.xlsx"
+sha256 = "9b472c7e0aa325d35fa2e3c6cfaec583fe1d6294f0326970d01ffd9b97e833f6"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/borders-columns.xlsx"
+sha256 = "574d39b7fd622aa8db77945cc25e4042d151875522d0f0e0f1bca23245272b0f"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/borders-rows.xlsx"
+sha256 = "e34a06ffb22bc66ade378aa16c8f24ce6666fcdb52dadf58691654b0e2e87691"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/borders.xlsx"
+sha256 = "651fe8d16bc55787fb340252854edbcdb10e88816fdc1460692ed27505f3f814"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/columns-after-d.xlsx"
+sha256 = "c92f302a63aea2239a42972ccc8cf4d9bdbd6dd6c67eba2518e3c22d1e537043"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/columns-after-f.xlsx"
+sha256 = "bff4047f9c48b2d0b32ebca77040c8a7c3e6bbc4a0a5cc05a40f12a3bf87168d"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/columns-after-h.xlsx"
+sha256 = "daab434b38866d22e0b3e8fa55521a65d7c823ba07adb29ca3952b20e7ffa604"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/columns-before-d.xlsx"
+sha256 = "df55dfbde16859dc7b69ad8fe5596486bbba51a35b786e45a6161565c5d27725"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/columns-first.xlsx"
+sha256 = "423816093217fe8c2ced01fdd52700935a06fc2bf64596478704f39109660067"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-all.xlsx"
+sha256 = "451006c497f1f7105b615f0d3ec655d1ce4b866520e796a9b4e3b56e418d15b9"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-column.xlsx"
+sha256 = "4e04060c7a4ae4c8f1b5993f9f5fb40865df29c7e8e04c47d32b6acb4db5e8c3"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-first.xlsx"
+sha256 = "783b79d17335126b3452a1087ded2457b750d175257073073af8a6b0761bcd17"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-second.xlsx"
+sha256 = "5a8bd1de95edd2bc7b8b0619a60057c516554a85be6b6e60d3b91452839ef9b1"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-tall.xlsx"
+sha256 = "7616b51afb1c7c4694064afcb3870fd655fd548afd00837eb6431d0145e4456b"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/gone-merge-wide.xlsx"
+sha256 = "2c2977aa220519d2799587590b643a2037571675fd16abb8f52b64a3f04435ef"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-after-11.xlsx"
+sha256 = "feb5c1864ef07bd964a8af4d02d5767518494992d7909f8202f7fba3a14bf413"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-after-12.xlsx"
+sha256 = "7878e4d5ff44c698ac4ea45a968c4cae64fef0cb69d0d92645301d84774d537e"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-after-5.xlsx"
+sha256 = "fb2712918d86bf2d903058dc3f2b28babea639bc551a1fa1809e14c31bf494cf"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-after-7.xlsx"
+sha256 = "951ba9d2c371d49bf677777f084c0684e449c32ae315b5e742e09e58b8d3117a"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-after-9.xlsx"
+sha256 = "e4226dc96b09415b9cc9426046a8b26dcfb24649fc7c7a34cc0b36a0ab1869f3"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-before-5.xlsx"
+sha256 = "5b1a2f42d74f9511594bb0a81b5639fe71abeebbcf463e57e522de6cae3dc502"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-before-6.xlsx"
+sha256 = "27c1ad32a4c915928b4a8670e17fd92e048c01f382eae3db3a3df30a7b391753"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/tracks/rows-first.xlsx"
+sha256 = "11edb06068863236fc2791d43fdc4de5613bfe2c5d459bf8f6bf3b65f8cf8a3e"
+generator = "bench/office/excel_tracks.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/threads/strict_notes.xlsx"
+sha256 = "ec0f1f2d0ed303b6ffe3a8e31f1c3ef109c67a2c75b6e19896d0e15591fa779f"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/threads/strict_threads.xlsx"
+sha256 = "e8552229d539902c41fc78389f9f92352217fe5f1c38183b8fffbe139704f709"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/threads/threads.xlsx"
+sha256 = "67dc25ea72e06c47d8e5abc5fc9bcc16e7fb5c34ba561451414d8c8cbf328ea5"
+generator = "bench/office/excel_tabs.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/direction.xlsx"
+sha256 = "febef5c549947b4d631c0f70e1375da56bb36ea3bdbe980eb47f32e26dfd3d96"
+generator = "bench/office/excel_direction.ps1"
+source = "Microsoft Excel 16.0.20625, own texts"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/direction.tsv"
+sha256 = "ffc9c8b6e4b19d1fb777b26a1b05926cd0b97e6f25974cb870b33749f3ee5d1b"
+generator = "bench/office/excel_direction.py"
+source = "Microsoft Excel 16.0.20625, own texts"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/pivot_looks.xlsx"
+sha256 = "9d4405e7d5cacbebc72cb6e2a11a2a098e7589dd10e89fd70e651f0c87698bde"
+generator = "bench/office/excel_pivot_looks.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/pivot_looks.tsv"
+sha256 = "be9bc34a5d20ac2a4991071143e0ac91f01b43f578155b5ec8b275871b487558"
+generator = "bench/office/excel_table_styles.py"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/color_scales.tsv"
+sha256 = "ace116b990ec1f2c0e1ffa6d30d72b17886d7ab2a50114d84eebe24d0d49185f"
+generator = "bench/office/excel_color_scale.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/color_scales.xlsx"
+sha256 = "ac0b68e51aabda6093aadc1bf89c12e8c00bfc1bf5fa36bd686f2480499053e2"
+generator = "bench/office/excel_color_scale.ps1"
+source = "Microsoft Excel 16.0.20625, own numbers"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/align.xlsx"
+sha256 = "2c4fd92b8e4ea518f2310e210eb1b8e46d91ff804dce8e69881e0a812a09e874"
+generator = "bench/office/excel_align_place.ps1"
+source = "Microsoft Excel 16.0.20625, own text"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/excel/look/align.tsv"
+sha256 = "50b5aa583b4dd549e61139f872ca83beba547b5ff2d92ffb141a41a17541c18d"
+generator = "bench/office/excel_align_place.py"
+source = "Microsoft Excel 16.0.20625, own text"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/across_first.xlsx"
+sha256 = "5b18fa8c131e27faca72af68328640af6873b98ad144adb5c29a68c33696e5b0"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/across_first_two.xlsx"
+sha256 = "deee6b0cb4123e88fdce1bbbba619ea987a511c8f33c98e164bd286f3b33a952"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/across_middle.xlsx"
+sha256 = "a49f0ee9d1619c59b3bf9e2ba58d594405aa6317ad0319d2fb786846f4f71f35"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/across_first.xlsx"
+sha256 = "f068eb16488df9005321130829c8ade8df89c4b0877dc90b9cc50e5b0fd7e268"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/across_first_two.xlsx"
+sha256 = "f0ad7924390058b6b60b0400d43d16ac73968cee7ae60eb396147ad33e4e9d46"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/across_middle.xlsx"
+sha256 = "91bca757dec52c6f9bd0f56115891acf83885dd5b384a9e1b4aa452ea461b3a4"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_closed.xlsx"
+sha256 = "86d24a93d0beaad57b32c72d8c9f5cb2a2602c36ee4effeb76120a61f7651f6a"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_first.xlsx"
+sha256 = "b139f5a4a701ff8a7ee99a34ab50b896ac8736e95ff2183b27f0c0faa6a85351"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_first_columns.xlsx"
+sha256 = "82bd05fdc28292e2b8f9cf91f9e5923d01ec80c07ddf67fcbe4179de05db6349"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_last.xlsx"
+sha256 = "ad4acfd43739d9b72290551e60d891a60b71e159e736d4a8f7f8156647d68737"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_last_columns.xlsx"
+sha256 = "7eae46b3d8e29b92bccb307b16e249df8185f7b51e2c7c99b990da0d170552f9"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_no_subtotals.xlsx"
+sha256 = "e09e4ccf396ad3a4ccc5489f3ad87143e20ecba33f0372ba29f8bb7dce9fa106"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_no_totals.xlsx"
+sha256 = "a44565b6efba8737f04bd56ad2ef073ba3f43a01f0fbc9e8e09fb09d79261063"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_only.xlsx"
+sha256 = "c1a3077f75d3f90e575bb4c54ddbcc8688a71a2af05a31825dc5c6be3014e770"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_only_columns.xlsx"
+sha256 = "d4bdf604c23f468cf8a3f16dd644c457900af8a45e2fa1c0d4d9c34f60d09e25"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_outline_below.xlsx"
+sha256 = "f578495488d667201b774fb7ac57e559f6863b11287f051824ee4aba19ee62de"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_outline_first.xlsx"
+sha256 = "9136b8d5c2377b5cdbf90bf4f6b6b66ca93dc3ea229ad7340fb771851d5bf1b3"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_outline_last.xlsx"
+sha256 = "892c0e1bebe15f9330e5a5a2434c40828378f94d574e4b2482ee3fb2a4dd15bb"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_outline_middle.xlsx"
+sha256 = "f6603b67ef2ec9ce65864a13a4ddc13a4b2c11ce8443ecf418dd89692a3bfd6f"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_share.xlsx"
+sha256 = "59d0c63501418e44596224175eb8eb2e4570245f9682dab9edc36547b438079d"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_tabular_first.xlsx"
+sha256 = "185ebfce814c197eca93d7e3b87ad2df897cc97d6664ce1db979328996646e21"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_tabular_last.xlsx"
+sha256 = "fceb0ce7265ffbccc2ebcfce60d72cf3990aea101b70f1b6fc9cc8fbdf0d1443"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_tabular_middle.xlsx"
+sha256 = "c888de87f047f65d6ca99db61a5a82fa6f748a47a11b44753ed866371f1c931e"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_two_below.xlsx"
+sha256 = "be11fa19ebd86a189266595ae0f30a707980885b43efa5dd70e545b2a138ad1b"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_two_first.xlsx"
+sha256 = "7dfa3c158f45b1993047e063460fa1f0a3c650e19fd6b4eb7a208d05839f1e42"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_two_last.xlsx"
+sha256 = "95a57f97127cba67d87d537417919385e2185eb17d8a58c011cc601e24e5fa58"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/stacked_two_middle.xlsx"
+sha256 = "c4d07496ba262290889610c4a81b59ca69d5b5f08495a395142066095f67b816"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_closed.xlsx"
+sha256 = "620814b7422a8f0726f4b178eca23002481046e3fe58e5104ab64fb55394d265"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_first.xlsx"
+sha256 = "9007756e8265a43ed20e1adbb1f81e903356ab102a37ca1eb0fddddf2841091e"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_first_columns.xlsx"
+sha256 = "1ca0f5b75c8ff230493dbc0014067c7d4fdd692f443746b9e942bbd98b41a5fa"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_last.xlsx"
+sha256 = "487973ff3a7381dac385637a31cebb43391c46d294e73d37f4143c124a435ed4"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_last_columns.xlsx"
+sha256 = "79a6ff5988d69c33add0159906e8763e5a9c3d41711a13e63e7ba3b385bb87b1"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_no_subtotals.xlsx"
+sha256 = "2f597f643e4938bef6f249d7f4c1a36f3cc805b5050a589e5af9806e073b992a"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_no_totals.xlsx"
+sha256 = "1e3339189112cecc829aaea63bea2e94dfe9779180eafc25990659b67e25694e"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_only.xlsx"
+sha256 = "9116457e37465d07990fb1a5eab8f20bed3d45848d12447851d93c2b9943ea60"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_only_columns.xlsx"
+sha256 = "8fedf236e4b6c0b6dbd5554618b26ead434cd78be67a62c1b4a367985d01c011"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_outline_below.xlsx"
+sha256 = "7bd7ea9a7caffcfca4f70933d9e0cfb4a98ccfd699018aaa17984aa301f0d028"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_outline_first.xlsx"
+sha256 = "6f502f32a4df4f4a94ceede371b0647752d8af7e10465300f7888ee3e7c24c31"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_outline_last.xlsx"
+sha256 = "3a729bde82ac54dc79fe9bc6831f40396dd35f31ca99d9d8d568fd706094d17a"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_outline_middle.xlsx"
+sha256 = "938993b436b211033d2e3c4302071b7ea4530c0a16f061e7aab957a9af30e80d"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_share.xlsx"
+sha256 = "7da9c0560b40f5931e92cbe63dde4895ee2f4d4310969cb620b4236cabf7560e"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_tabular_first.xlsx"
+sha256 = "b03fc19db7192291916a797cb1267e3c2a44cdca42fd2f58ba7288acb34f5b9b"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_tabular_last.xlsx"
+sha256 = "418c1f269d82533e62d04194bb3d9720682a96f8327af99b1eb0cc515d2df0e3"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_tabular_middle.xlsx"
+sha256 = "82ecabcf215ffafbb7312c6b664bfcb67af880075ad47f80cd99932986eb8a18"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_two_below.xlsx"
+sha256 = "ab6c12bc9e689e1de789ded532488d3a247a59722bcb2a616211b9115f6126db"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_two_first.xlsx"
+sha256 = "53496eac4679f64b4cd88a9e62f59b3aed261d1821c342ff7158f904657ecf9e"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_two_last.xlsx"
+sha256 = "5719538961c70125fb7518dcbdd4735f7e5b14462e075b685cb72e1ee16f7cc6"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/stacked_two_middle.xlsx"
+sha256 = "9c6eba45add93989c780dc1213221ba46088b23023d59db6d0d85e29bb1f09ac"
+generator = "bench/office/excel_pivot_stacked.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_all.xlsx"
+sha256 = "ed8856708405f449ac4575da09b99a85b5e060cc0f1d1ed1b8467014e316ccb8"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_both.xlsx"
+sha256 = "08446d4d9719f26d65ed49a43b504024945d08ffc40a0e430e65905251e2bc7a"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_closed.xlsx"
+sha256 = "a14c603d5f8938e748ea535dab3e55854117d747aa44f556efe2659b361b9714"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_columns.xlsx"
+sha256 = "3e81b918f8cfb8e23face269cb82e2238405e0ba90c621d1bfd031062f36d079"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_cross.xlsx"
+sha256 = "d041e7cf556d74638422b1fba7e905a636cab7fe20c882825ab2bb554387690d"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_grouped.xlsx"
+sha256 = "ed176eb8fa111167c9765b1e3beec39ab9604e673d7c032b04511773fcbcecc5"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner.xlsx"
+sha256 = "5f8e6bf8137dc850cb3cdcaac9f5d7fce4c3bbd9bd56d35f0911a9a41028e14f"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_columns.xlsx"
+sha256 = "23db6e9d4247f41d98fef45f0754396b27c95c34fb5694340b9553436f878d9b"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_cross.xlsx"
+sha256 = "370ae12a9807f536f1f33fc1f30df96448124b9490264d0a18d5bd3ad44959f3"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_default.xlsx"
+sha256 = "7e8920fd2234071923e31252bc1fbb5d42fda9ecb18dcff13a06570cc0dc26fc"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_no_grand.xlsx"
+sha256 = "01802d900b7f320c3598690adaa0f62b97116dbc0509aae8947048d37761897f"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_outer.xlsx"
+sha256 = "eaeafdfb83bf5be30307ac184eaa019879a8f33c5af50aa26be141002bfa9ce3"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_stacked.xlsx"
+sha256 = "4b20fa4958fae6efd5f9294119a0fa8684badcb2f1042ea86458cb7f3b0a219d"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_three.xlsx"
+sha256 = "3a7e926bb3f0fa73106a00998ba83239466c6ebd9128b86bb34581dfd9adac37"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_values.xlsx"
+sha256 = "d64aa9fb95e422c89500ac9e6d365e7128ea0e398b67c7e125a0660772946bd1"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_one.xlsx"
+sha256 = "767ce3b080f138bd6d097e8fda3f68cb27516fd636a4c7f4ebe254199fb10bf5"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_one_tabular.xlsx"
+sha256 = "1cd6358231db953f83de375435dd5d22fd11e64327d48ac233dd38524da28ccb"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_only_field.xlsx"
+sha256 = "838b34aef2985826a096b0bbf55d1512fb7f5d9e2b05c36b773ec25b6514d747"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_same.xlsx"
+sha256 = "d67e4584fa86ba656e2909ed20b91bac9c756e257fdf9590be38fcea892bcf79"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_share.xlsx"
+sha256 = "b4c2e9bf8c4a3a04ef1bbe44af5e759b12de62277e8a56b569e1e831c2bf26ec"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_sorted.xlsx"
+sha256 = "211f8cef99359eeb1f334570dc9d3c8f1765d6b5ef580e1f731757a1b7af1b8e"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_stacked.xlsx"
+sha256 = "ac393cd8fea44b419919204687321bfb1a89730d3a813c88d99952cd28e4eacb"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_stacked_first.xlsx"
+sha256 = "2965c6a9c6ec5a253182d27e2a3140a94266467238269d17e1df7fa92b67f134"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_three.xlsx"
+sha256 = "ec3c4246c6d978cafe04fe242c03f67e9e141e6f75b40ef5347e61b8a8e73516"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_two.xlsx"
+sha256 = "0fb0be12cf91812c57568de3707db6ece16877d653e1e2ea4c4b8c92e0eeb025"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_two_outline.xlsx"
+sha256 = "ea7287a202d31eb453af5b9ea9e9f71b7f279855c2a22577cf144c03e2109fd1"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_two_tabular.xlsx"
+sha256 = "053a57857735e33fd8e4f0a163049e6b0a414d6c98845c14ac86d3bda95abd03"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_usual_cross.xlsx"
+sha256 = "6a3ae3b902fdcf269f1a5957bd418918f01b9be07302c22571f48e5e98f494fd"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_values.xlsx"
+sha256 = "674df3ed23697534110db302dacab6dd487eb1329f004d7ec41459c5ca839065"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_all.xlsx"
+sha256 = "68a8b6bf5090dcaa224ef6a54255a7608f29150a2f90a1fcc598dd643864fce6"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_both.xlsx"
+sha256 = "04ba41ae728f5a4f71d71809d9d90cb639234039eb0e1afe7ab5ceae1448d503"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_closed.xlsx"
+sha256 = "034ac4b2a4222c9d50a7545ca4f8d272fb10af88366315d21c6369a3317713bc"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_columns.xlsx"
+sha256 = "b77eb1229e3f5f24a1ae9271444b73b3a6e7ba5c2867672afb987424899851de"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_cross.xlsx"
+sha256 = "8cde20196fbf42939b1a3d7aea20a73c981fb28fce59d5f28540ae39a2b6d3c7"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_grouped.xlsx"
+sha256 = "689282f43a73ed589b2f58a200711c36cd0264ae243a5ae9edea2493d41123f4"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner.xlsx"
+sha256 = "54949d6df30a40fe9db247951dcaf8a2cfb546565beba0bc79ea398f9b20d63d"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_columns.xlsx"
+sha256 = "2ac7660c4f652a0fccc39bb2ab85546ca09236bdeb9a4a364fd00fa3aa0445eb"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_cross.xlsx"
+sha256 = "f401a2aaf19e15bfa609c1b6edbdac349fd6d961d13d5050d63786370f4fb0bd"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_default.xlsx"
+sha256 = "dbec6dacad0c3670b8dff247dafef1b19a01d7cd757e32e564995d1549a7326f"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_no_grand.xlsx"
+sha256 = "ff4195dfb7e1d4c724f6cba648864128e4bba9460b5df5403a444aa577a45570"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_outer.xlsx"
+sha256 = "5c5aa2717c69acfea93271f2e437f3778b1e0ec8b7bc41261f0f826d4418d950"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_stacked.xlsx"
+sha256 = "e60bc0191f71802d66211b990bf7dc0a733dca18db53fe2a8dff345e6c2fa4d4"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_three.xlsx"
+sha256 = "ee32998172c1c0e57d1f1b7b9331c5a138a1cb550e2a3404c16b9e703c174352"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_values.xlsx"
+sha256 = "bf6d8fa97f0d82b12006dd7b997bb498a3aaa0ff7ea2b603feb0db0731b98fcc"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_one.xlsx"
+sha256 = "c5b738165134d950bfdd3ec554bfc1735b33f7fb02ca3e170de35dd9621ecffb"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_one_tabular.xlsx"
+sha256 = "7dca34fd2ee4ac21aac3030e3b9c3665e185250f03c69e958bf831c5a0d5bc92"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_only_field.xlsx"
+sha256 = "3fdb13e174445106241c76933c5fcf8ec7dfd2284449dc8645acc70e9c3823c3"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_same.xlsx"
+sha256 = "8294490b4998623f417a15389d637ffafb969877179d2d9f0df61ab2bb4f9e83"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_share.xlsx"
+sha256 = "a3f0a097e00391c04c1e381b41f5a846401e5594b8a9ceb5a53544466be29b5f"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_sorted.xlsx"
+sha256 = "d8922e3f34dd1a92eb18c57ebba664beaa23653e227ac713677e976e0d7ec0b2"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_stacked.xlsx"
+sha256 = "88267c09ad5d0459a1f5a3580ba07aaf49c49dc886b5abd7ea63d43a1310b209"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_stacked_first.xlsx"
+sha256 = "9ec023e8102061935b85137370d470b8bf80ffd188db2b0762a7ddfc0204907d"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_three.xlsx"
+sha256 = "6d97a9e21ee00758180fe3136815565d4a90625d13f07077ff7fc944eb7e2826"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_two.xlsx"
+sha256 = "51e3467e848b0ad2b5edd37d157eed3f775cbefe15d1bda290d17eed6a2134cf"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_two_outline.xlsx"
+sha256 = "41990a3fc516f9c398e2e41b83a136b37190b358b9f0f65c1219c22936a7245f"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_two_tabular.xlsx"
+sha256 = "6648b586dfeed19c2bb04d6b59ea4970dd7b59ba3d431654ed89dc5b58b5c1cd"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_usual_cross.xlsx"
+sha256 = "8e6389768b534d7ac4ac967a736ae9ecf46a7fa102385226a83f0c47cccff752"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_values.xlsx"
+sha256 = "c87ee3ed052474aff23fcae40d739645526cbfbe4b6f2da9cb35cedfff4238ed"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/before/totals_inner_closed.xlsx"
+sha256 = "7ca8e3669a21c3d5b7b7d92ef723d83fc8414836f8eb73a8ecbd4a4d6dd671ac"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
+license = "MIT"
+text = "LICENSE"
+text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"
+shipped = false
+
+[[resource]]
+file = "tests/fixtures/pivots/totals_inner_closed.xlsx"
+sha256 = "a513a077b89010a8b877b53e8cd5dade5a9be98f4081b6ca4cc358950047b3b5"
+generator = "bench/office/excel_pivot_totals.ps1"
+source = "ELY Office Core, saved by Microsoft Excel"
 license = "MIT"
 text = "LICENSE"
 text_sha256 = "6f90eb4b2f3d6354ac31cdf330a711d9e43d8c95b968dc046f49443db956b2c1"

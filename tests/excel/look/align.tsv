@@ -1,0 +1,289 @@
+sheet	back	scale	row	font	size	kind	align	indent	wrap	places
+0	0	100	1	Arial	10	word	1	0	False	16.0
+0	0	100	2	Arial	10	word	1	0	True	16.0
+0	0	100	3	Arial	10	word	-4131	0	False	16.0
+0	0	100	4	Arial	10	word	-4131	0	True	16.0
+0	0	100	5	Arial	10	word	-4131	2	False	172.0
+0	0	100	6	Arial	10	word	-4131	2	True	172.0
+0	0	100	7	Arial	10	word	-4152	0	False	1370.2
+0	0	100	8	Arial	10	word	-4152	0	True	1374.2
+0	0	100	9	Arial	10	word	-4152	2	False	1214.2
+0	0	100	10	Arial	10	word	-4152	2	True	1218.2
+0	0	100	11	Arial	10	word	-4108	0	False	697.0
+0	0	100	12	Arial	10	word	-4108	0	True	695.0
+0	0	100	13	Arial	10	lines	1	0	True	16.0 16.0
+0	0	100	14	Arial	10	lines	-4131	0	True	16.0 16.0
+0	0	100	15	Arial	10	lines	-4131	2	True	172.0 172.0
+0	0	100	16	Arial	10	lines	-4152	0	True	1154.2 1484.2
+0	0	100	17	Arial	10	lines	-4152	2	True	998.2 1328.2
+0	0	100	18	Arial	10	lines	-4108	0	True	585.0 750.0
+0	0	100	19	Arial	10	number	1	0	False	1291.2
+0	0	100	20	Arial	10	number	-4131	0	False	16.0
+0	0	100	21	Arial	10	number	-4131	2	False	172.0
+0	0	100	22	Arial	10	number	-4152	0	False	1291.2
+0	0	100	23	Arial	10	number	-4152	2	False	1135.2
+0	0	100	24	Arial	10	number	-4108	0	False	657.0
+0	0	100	25	Times New Roman	14	word	1	0	False	19.0
+0	0	100	26	Times New Roman	14	word	1	0	True	19.0
+0	0	100	27	Times New Roman	14	word	-4131	0	False	19.0
+0	0	100	28	Times New Roman	14	word	-4131	0	True	19.0
+0	0	100	29	Times New Roman	14	word	-4131	2	False	175.0
+0	0	100	30	Times New Roman	14	word	-4131	2	True	175.0
+0	0	100	31	Times New Roman	14	word	-4152	0	False	1305.2
+0	0	100	32	Times New Roman	14	word	-4152	0	True	1309.2
+0	0	100	33	Times New Roman	14	word	-4152	2	False	1149.2
+0	0	100	34	Times New Roman	14	word	-4152	2	True	1153.2
+0	0	100	35	Times New Roman	14	word	-4108	0	False	666.0
+0	0	100	36	Times New Roman	14	word	-4108	0	True	664.0
+0	0	100	37	Times New Roman	14	lines	1	0	True	19.0 19.0
+0	0	100	38	Times New Roman	14	lines	-4131	0	True	19.0 19.0
+0	0	100	39	Times New Roman	14	lines	-4131	2	True	175.0 175.0
+0	0	100	40	Times New Roman	14	lines	-4152	0	True	1006.2 1453.2
+0	0	100	41	Times New Roman	14	lines	-4152	2	True	850.2 1297.2
+0	0	100	42	Times New Roman	14	lines	-4108	0	True	512.0 736.0
+0	0	100	43	Times New Roman	14	number	1	0	False	1217.2
+0	0	100	44	Times New Roman	14	number	-4131	0	False	19.0
+0	0	100	45	Times New Roman	14	number	-4131	2	False	175.0
+0	0	100	46	Times New Roman	14	number	-4152	0	False	1217.2
+0	0	100	47	Times New Roman	14	number	-4152	2	False	1061.2
+0	0	100	48	Times New Roman	14	number	-4108	0	False	622.0
+1	1	100	1	Arial	10	word	1	0	False	9.0
+1	1	100	2	Arial	10	word	1	0	True	5.0
+1	1	100	3	Arial	10	word	-4131	0	False	9.0
+1	1	100	4	Arial	10	word	-4131	0	True	5.0
+1	1	100	5	Arial	10	word	-4131	2	False	165.0
+1	1	100	6	Arial	10	word	-4131	2	True	161.0
+1	1	100	7	Arial	10	word	-4152	0	False	1363.3
+1	1	100	8	Arial	10	word	-4152	0	True	1363.3
+1	1	100	9	Arial	10	word	-4152	2	False	1207.3
+1	1	100	10	Arial	10	word	-4152	2	True	1207.3
+1	1	100	11	Arial	10	word	-4108	0	False	682.0
+1	1	100	12	Arial	10	word	-4108	0	True	684.0
+1	1	100	13	Arial	10	lines	1	0	True	5.0 5.0
+1	1	100	14	Arial	10	lines	-4131	0	True	5.0 5.0
+1	1	100	15	Arial	10	lines	-4131	2	True	161.0 161.0
+1	1	100	16	Arial	10	lines	-4152	0	True	1143.3 1473.2
+1	1	100	17	Arial	10	lines	-4152	2	True	987.3 1317.2
+1	1	100	18	Arial	10	lines	-4108	0	True	574.0 739.0
+1	1	100	19	Arial	10	number	1	0	False	1284.3
+1	1	100	20	Arial	10	number	-4131	0	False	9.0
+1	1	100	21	Arial	10	number	-4131	2	False	165.0
+1	1	100	22	Arial	10	number	-4152	0	False	1284.3
+1	1	100	23	Arial	10	number	-4152	2	False	1128.2
+1	1	100	24	Arial	10	number	-4108	0	False	643.0
+1	1	100	25	Times New Roman	14	word	1	0	False	12.0
+1	1	100	26	Times New Roman	14	word	1	0	True	8.0
+1	1	100	27	Times New Roman	14	word	-4131	0	False	12.0
+1	1	100	28	Times New Roman	14	word	-4131	0	True	8.0
+1	1	100	29	Times New Roman	14	word	-4131	2	False	168.0
+1	1	100	30	Times New Roman	14	word	-4131	2	True	164.0
+1	1	100	31	Times New Roman	14	word	-4152	0	False	1298.2
+1	1	100	32	Times New Roman	14	word	-4152	0	True	1298.2
+1	1	100	33	Times New Roman	14	word	-4152	2	False	1142.2
+1	1	100	34	Times New Roman	14	word	-4152	2	True	1142.2
+1	1	100	35	Times New Roman	14	word	-4108	0	False	651.0
+1	1	100	36	Times New Roman	14	word	-4108	0	True	653.0
+1	1	100	37	Times New Roman	14	lines	1	0	True	8.0 8.0
+1	1	100	38	Times New Roman	14	lines	-4131	0	True	8.0 8.0
+1	1	100	39	Times New Roman	14	lines	-4131	2	True	164.0 164.0
+1	1	100	40	Times New Roman	14	lines	-4152	0	True	995.3 1442.2
+1	1	100	41	Times New Roman	14	lines	-4152	2	True	839.0 1286.2
+1	1	100	42	Times New Roman	14	lines	-4108	0	True	501.0 725.0
+1	1	100	43	Times New Roman	14	number	1	0	False	1210.2
+1	1	100	44	Times New Roman	14	number	-4131	0	False	12.0
+1	1	100	45	Times New Roman	14	number	-4131	2	False	168.0
+1	1	100	46	Times New Roman	14	number	-4152	0	False	1210.2
+1	1	100	47	Times New Roman	14	number	-4152	2	False	1054.2
+1	1	100	48	Times New Roman	14	number	-4108	0	False	607.0
+2	0	63	1	Arial	10	word	1	0	False	11.5
+2	0	63	2	Arial	10	word	1	0	True	11.5
+2	0	63	3	Arial	10	word	-4131	0	False	11.5
+2	0	63	4	Arial	10	word	-4131	0	True	11.5
+2	0	63	5	Arial	10	word	-4131	2	False	167.5
+2	0	63	6	Arial	10	word	-4131	2	True	167.5
+2	0	63	7	Arial	10	word	-4152	0	False	862.5
+2	0	63	8	Arial	10	word	-4152	0	True	866.5
+2	0	63	9	Arial	10	word	-4152	2	False	706.5
+2	0	63	10	Arial	10	word	-4152	2	True	710.5
+2	0	63	11	Arial	10	word	-4108	0	False	440.5
+2	0	63	12	Arial	10	word	-4108	0	True	438.5
+2	0	63	13	Arial	10	lines	1	0	True	11.5 11.5
+2	0	63	14	Arial	10	lines	-4131	0	True	11.5 11.5
+2	0	63	15	Arial	10	lines	-4131	2	True	167.5 167.5
+2	0	63	16	Arial	10	lines	-4152	0	True	727.5 935.5
+2	0	63	17	Arial	10	lines	-4152	2	True	571.5 779.5
+2	0	63	18	Arial	10	lines	-4108	0	True	369.5 473.5
+2	0	63	19	Arial	10	number	1	0	False	810.5
+2	0	63	20	Arial	10	number	-4131	0	False	11.5
+2	0	63	21	Arial	10	number	-4131	2	False	167.5
+2	0	63	22	Arial	10	number	-4152	0	False	810.5
+2	0	63	23	Arial	10	number	-4152	2	False	654.5
+2	0	63	24	Arial	10	number	-4108	0	False	414.5
+2	0	63	25	Times New Roman	14	word	1	0	False	13.5
+2	0	63	26	Times New Roman	14	word	1	0	True	13.5
+2	0	63	27	Times New Roman	14	word	-4131	0	False	13.5
+2	0	63	28	Times New Roman	14	word	-4131	0	True	13.5
+2	0	63	29	Times New Roman	14	word	-4131	2	False	169.5
+2	0	63	30	Times New Roman	14	word	-4131	2	True	169.5
+2	0	63	31	Times New Roman	14	word	-4152	0	False	824.5
+2	0	63	32	Times New Roman	14	word	-4152	0	True	828.5
+2	0	63	33	Times New Roman	14	word	-4152	2	False	668.5
+2	0	63	34	Times New Roman	14	word	-4152	2	True	672.5
+2	0	63	35	Times New Roman	14	word	-4108	0	False	422.5
+2	0	63	36	Times New Roman	14	word	-4108	0	True	420.5
+2	0	63	37	Times New Roman	14	lines	1	0	True	13.5 13.5
+2	0	63	38	Times New Roman	14	lines	-4131	0	True	13.5 13.5
+2	0	63	39	Times New Roman	14	lines	-4131	2	True	169.5 169.5
+2	0	63	40	Times New Roman	14	lines	-4152	0	True	640.5 915.5
+2	0	63	41	Times New Roman	14	lines	-4152	2	True	484.5 759.5
+2	0	63	42	Times New Roman	14	lines	-4108	0	True	326.5 464.5
+2	0	63	43	Times New Roman	14	number	1	0	False	765.5
+2	0	63	44	Times New Roman	14	number	-4131	0	False	13.5
+2	0	63	45	Times New Roman	14	number	-4131	2	False	169.5
+2	0	63	46	Times New Roman	14	number	-4152	0	False	765.5
+2	0	63	47	Times New Roman	14	number	-4152	2	False	609.5
+2	0	63	48	Times New Roman	14	number	-4108	0	False	393.5
+3	1	63	1	Arial	10	word	1	0	False	12.5
+3	1	63	2	Arial	10	word	1	0	True	8.5
+3	1	63	3	Arial	10	word	-4131	0	False	12.5
+3	1	63	4	Arial	10	word	-4131	0	True	8.5
+3	1	63	5	Arial	10	word	-4131	2	False	168.5
+3	1	63	6	Arial	10	word	-4131	2	True	164.5
+3	1	63	7	Arial	10	word	-4152	0	False	863.8
+3	1	63	8	Arial	10	word	-4152	0	True	863.8
+3	1	63	9	Arial	10	word	-4152	2	False	707.8
+3	1	63	10	Arial	10	word	-4152	2	True	707.8
+3	1	63	11	Arial	10	word	-4108	0	False	434.7
+3	1	63	12	Arial	10	word	-4108	0	True	435.7
+3	1	63	13	Arial	10	lines	1	0	True	8.5 8.5
+3	1	63	14	Arial	10	lines	-4131	0	True	8.5 8.5
+3	1	63	15	Arial	10	lines	-4131	2	True	164.5 164.5
+3	1	63	16	Arial	10	lines	-4152	0	True	724.7 932.8
+3	1	63	17	Arial	10	lines	-4152	2	True	568.8 776.8
+3	1	63	18	Arial	10	lines	-4108	0	True	366.7 470.8
+3	1	63	19	Arial	10	number	1	0	False	811.7
+3	1	63	20	Arial	10	number	-4131	0	False	12.5
+3	1	63	21	Arial	10	number	-4131	2	False	168.5
+3	1	63	22	Arial	10	number	-4152	0	False	811.7
+3	1	63	23	Arial	10	number	-4152	2	False	655.7
+3	1	63	24	Arial	10	number	-4108	0	False	408.8
+3	1	63	25	Times New Roman	14	word	1	0	False	14.5
+3	1	63	26	Times New Roman	14	word	1	0	True	10.5
+3	1	63	27	Times New Roman	14	word	-4131	0	False	14.5
+3	1	63	28	Times New Roman	14	word	-4131	0	True	10.5
+3	1	63	29	Times New Roman	14	word	-4131	2	False	170.5
+3	1	63	30	Times New Roman	14	word	-4131	2	True	166.5
+3	1	63	31	Times New Roman	14	word	-4152	0	False	825.8
+3	1	63	32	Times New Roman	14	word	-4152	0	True	825.8
+3	1	63	33	Times New Roman	14	word	-4152	2	False	669.8
+3	1	63	34	Times New Roman	14	word	-4152	2	True	669.8
+3	1	63	35	Times New Roman	14	word	-4108	0	False	416.7
+3	1	63	36	Times New Roman	14	word	-4108	0	True	417.7
+3	1	63	37	Times New Roman	14	lines	1	0	True	10.5 10.5
+3	1	63	38	Times New Roman	14	lines	-4131	0	True	10.5 10.5
+3	1	63	39	Times New Roman	14	lines	-4131	2	True	166.5 166.5
+3	1	63	40	Times New Roman	14	lines	-4152	0	True	637.8 912.7
+3	1	63	41	Times New Roman	14	lines	-4152	2	True	481.8 756.8
+3	1	63	42	Times New Roman	14	lines	-4108	0	True	323.7 461.7
+3	1	63	43	Times New Roman	14	number	1	0	False	766.7
+3	1	63	44	Times New Roman	14	number	-4131	0	False	14.5
+3	1	63	45	Times New Roman	14	number	-4131	2	False	170.5
+3	1	63	46	Times New Roman	14	number	-4152	0	False	766.7
+3	1	63	47	Times New Roman	14	number	-4152	2	False	610.7
+3	1	63	48	Times New Roman	14	number	-4108	0	False	386.7
+4	0	130	1	Arial	10	word	1	0	False	19.0
+4	0	130	2	Arial	10	word	1	0	True	19.0
+4	0	130	3	Arial	10	word	-4131	0	False	19.0
+4	0	130	4	Arial	10	word	-4131	0	True	19.0
+4	0	130	5	Arial	10	word	-4131	2	False	175.0
+4	0	130	6	Arial	10	word	-4131	2	True	175.0
+4	0	130	7	Arial	10	word	-4152	0	False	1781.2
+4	0	130	8	Arial	10	word	-4152	0	True	1785.2
+4	0	130	9	Arial	10	word	-4152	2	False	1625.2
+4	0	130	10	Arial	10	word	-4152	2	True	1629.2
+4	0	130	11	Arial	10	word	-4108	0	False	904.2
+4	0	130	12	Arial	10	word	-4108	0	True	902.2
+4	0	130	13	Arial	10	lines	1	0	True	19.0 19.0
+4	0	130	14	Arial	10	lines	-4131	0	True	19.0 19.0
+4	0	130	15	Arial	10	lines	-4131	2	True	175.0 175.0
+4	0	130	16	Arial	10	lines	-4152	0	True	1498.2 1929.4
+4	0	130	17	Arial	10	lines	-4152	2	True	1342.2 1773.2
+4	0	130	18	Arial	10	lines	-4108	0	True	758.2 974.2
+4	0	130	19	Arial	10	number	1	0	False	1679.2
+4	0	130	20	Arial	10	number	-4131	0	False	19.0
+4	0	130	21	Arial	10	number	-4131	2	False	175.0
+4	0	130	22	Arial	10	number	-4152	0	False	1679.2
+4	0	130	23	Arial	10	number	-4152	2	False	1523.2
+4	0	130	24	Arial	10	number	-4108	0	False	853.2
+4	0	130	25	Times New Roman	14	word	1	0	False	23.0
+4	0	130	26	Times New Roman	14	word	1	0	True	23.0
+4	0	130	27	Times New Roman	14	word	-4131	0	False	23.0
+4	0	130	28	Times New Roman	14	word	-4131	0	True	23.0
+4	0	130	29	Times New Roman	14	word	-4131	2	False	179.0
+4	0	130	30	Times New Roman	14	word	-4131	2	True	179.0
+4	0	130	31	Times New Roman	14	word	-4152	0	False	1702.2
+4	0	130	32	Times New Roman	14	word	-4152	0	True	1706.2
+4	0	130	33	Times New Roman	14	word	-4152	2	False	1546.2
+4	0	130	34	Times New Roman	14	word	-4152	2	True	1550.2
+4	0	130	35	Times New Roman	14	word	-4108	0	False	866.2
+4	0	130	36	Times New Roman	14	word	-4108	0	True	864.2
+4	0	130	37	Times New Roman	14	lines	1	0	True	23.0 23.0
+4	0	130	38	Times New Roman	14	lines	-4131	0	True	23.0 23.0
+4	0	130	39	Times New Roman	14	lines	-4131	2	True	179.0 179.0
+4	0	130	40	Times New Roman	14	lines	-4152	0	True	1313.2 1891.4
+4	0	130	41	Times New Roman	14	lines	-4152	2	True	1157.2 1735.2
+4	0	130	42	Times New Roman	14	lines	-4108	0	True	668.0 957.2
+4	0	130	43	Times New Roman	14	number	1	0	False	1587.2
+4	0	130	44	Times New Roman	14	number	-4131	0	False	23.0
+4	0	130	45	Times New Roman	14	number	-4131	2	False	179.0
+4	0	130	46	Times New Roman	14	number	-4152	0	False	1587.2
+4	0	130	47	Times New Roman	14	number	-4152	2	False	1431.2
+4	0	130	48	Times New Roman	14	number	-4108	0	False	809.2
+5	1	130	1	Arial	10	word	1	0	False	19.0
+5	1	130	2	Arial	10	word	1	0	True	15.0
+5	1	130	3	Arial	10	word	-4131	0	False	19.0
+5	1	130	4	Arial	10	word	-4131	0	True	15.0
+5	1	130	5	Arial	10	word	-4131	2	False	175.0
+5	1	130	6	Arial	10	word	-4131	2	True	171.0
+5	1	130	7	Arial	10	word	-4152	0	False	1781.4
+5	1	130	8	Arial	10	word	-4152	0	True	1781.4
+5	1	130	9	Arial	10	word	-4152	2	False	1625.4
+5	1	130	10	Arial	10	word	-4152	2	True	1625.4
+5	1	130	11	Arial	10	word	-4108	0	False	896.2
+5	1	130	12	Arial	10	word	-4108	0	True	898.2
+5	1	130	13	Arial	10	lines	1	0	True	15.0 15.0
+5	1	130	14	Arial	10	lines	-4131	0	True	15.0 15.0
+5	1	130	15	Arial	10	lines	-4131	2	True	171.0 171.0
+5	1	130	16	Arial	10	lines	-4152	0	True	1494.2 1925.4
+5	1	130	17	Arial	10	lines	-4152	2	True	1338.2 1769.4
+5	1	130	18	Arial	10	lines	-4108	0	True	754.2 970.2
+5	1	130	19	Arial	10	number	1	0	False	1679.4
+5	1	130	20	Arial	10	number	-4131	0	False	19.0
+5	1	130	21	Arial	10	number	-4131	2	False	175.0
+5	1	130	22	Arial	10	number	-4152	0	False	1679.4
+5	1	130	23	Arial	10	number	-4152	2	False	1523.4
+5	1	130	24	Arial	10	number	-4108	0	False	845.2
+5	1	130	25	Times New Roman	14	word	1	0	False	23.0
+5	1	130	26	Times New Roman	14	word	1	0	True	19.0
+5	1	130	27	Times New Roman	14	word	-4131	0	False	23.0
+5	1	130	28	Times New Roman	14	word	-4131	0	True	19.0
+5	1	130	29	Times New Roman	14	word	-4131	2	False	179.0
+5	1	130	30	Times New Roman	14	word	-4131	2	True	175.0
+5	1	130	31	Times New Roman	14	word	-4152	0	False	1702.4
+5	1	130	32	Times New Roman	14	word	-4152	0	True	1702.4
+5	1	130	33	Times New Roman	14	word	-4152	2	False	1546.4
+5	1	130	34	Times New Roman	14	word	-4152	2	True	1546.4
+5	1	130	35	Times New Roman	14	word	-4108	0	False	859.2
+5	1	130	36	Times New Roman	14	word	-4108	0	True	860.2
+5	1	130	37	Times New Roman	14	lines	1	0	True	19.0 19.0
+5	1	130	38	Times New Roman	14	lines	-4131	0	True	19.0 19.0
+5	1	130	39	Times New Roman	14	lines	-4131	2	True	175.0 175.0
+5	1	130	40	Times New Roman	14	lines	-4152	0	True	1309.2 1887.4
+5	1	130	41	Times New Roman	14	lines	-4152	2	True	1153.2 1731.4
+5	1	130	42	Times New Roman	14	lines	-4108	0	True	664.2 953.2
+5	1	130	43	Times New Roman	14	number	1	0	False	1587.4
+5	1	130	44	Times New Roman	14	number	-4131	0	False	23.0
+5	1	130	45	Times New Roman	14	number	-4131	2	False	179.0
+5	1	130	46	Times New Roman	14	number	-4152	0	False	1587.4
+5	1	130	47	Times New Roman	14	number	-4152	2	False	1431.2
+5	1	130	48	Times New Roman	14	number	-4108	0	False	801.2

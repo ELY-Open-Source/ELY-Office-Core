@@ -169,6 +169,28 @@ impl Table {
             .find(|t| t.contains(row, column))
     }
 
+    /// The data cells of the columns whose formula differs, unless the tables differ in something else.
+    pub(crate) fn changed_columns(&self, other: &Table) -> Option<Vec<(Range<u32>, u32)>> {
+        let (old, new) = (self.structured_tables(), other.structured_tables());
+        let mut changed = Vec::new();
+        for (a, b) in old.iter().zip(new) {
+            let mut same = b.clone();
+            for (own, (column, before)) in
+                (a.column_range()).zip(same.columns.iter_mut().zip(&a.columns))
+            {
+                if column.calculated != before.calculated || column.array != before.array {
+                    changed.push((a.data_rows(), own));
+                    column.calculated.clone_from(&before.calculated);
+                    column.array = before.array;
+                }
+            }
+            if same != *a {
+                return None;
+            }
+        }
+        (old.len() == new.len()).then_some(changed)
+    }
+
     pub fn set_structured_tables(
         &mut self,
         tables: Vec<StructuredTable>,

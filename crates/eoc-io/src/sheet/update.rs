@@ -112,22 +112,26 @@ pub(super) fn insert_attr(edits: &mut Edits, node: Node<'_, '_>, attr: String) -
     Ok(())
 }
 
-/// Takes the content out of a cell. What is left of it is its style, if it has one.
+/// Takes the content out of a cell. What is left of it are its style and its extensions, if it has any.
 fn empty_cell(edits: &mut Edits, cell: Node<'_, '_>, content: &[Node<'_, '_>]) -> Result<()> {
-    let known = |a: &roxmltree::Attribute<'_, '_>| {
-        a.namespace().is_none() && matches!(a.name(), "r" | "t" | "s" | "vm")
-    };
-    if !cell.attributes().all(|a| known(&a)) {
+    let of_value = ["t", "cm", "vm"];
+    if content.iter().any(|n| n.parent() != Some(cell)) {
         return Err(Error::Unrepresentable);
     }
-    if crate::xml::unqualified(cell, "s").is_none() {
+    let bare = cell.children().all(|n| {
+        content.contains(&n) || n.is_text() && n.text().is_some_and(|s| s.trim().is_empty())
+    }) && cell
+        .attributes()
+        .all(|a| a.namespace().is_none() && (a.name() == "r" || of_value.contains(&a.name())));
+    if bare {
         edits.replace(cell.range(), String::new());
         return Ok(());
     }
-    for name in ["t", "vm"] {
-        if let Some(old) = crate::xml::unqualified(cell, name) {
-            edits.replace(old.range(), String::new());
-        }
+    for attr in of_value
+        .iter()
+        .filter_map(|name| crate::xml::unqualified(cell, name))
+    {
+        edits.replace(attr.range(), String::new());
     }
     for node in content {
         edits.replace(node.range(), String::new());
@@ -193,13 +197,6 @@ fn replace_cell(
     }
     let old = editable_value(cell, shared)?;
     let Some(next) = new else {
-        if crate::xml::children(cell).any(|n| {
-            n.parent() != Some(cell)
-                || (Some(n) != old
-                    && !(n.is_text() && n.text().is_some_and(|v| v.trim().is_empty())))
-        }) {
-            return Err(Error::Unrepresentable);
-        }
         empty_cell(edits, cell, old.as_slice())?;
         return Ok(kind == "s");
     };

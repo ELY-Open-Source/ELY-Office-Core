@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use eoc_model::{
-    CellAddress, CellRange, Document, FilterCondition, Model, ModelError, Snapshot, Transaction,
+    Capability, CellAddress, CellRange, DiagnosticKind, Document, FilterCondition, Model,
+    ModelError, Snapshot, Transaction,
 };
 
 use super::keys::Keys;
 use super::{Change, Result, Tables, contains, intersection, table};
+use crate::workbook::is_protected;
 
 /// Absolute zero-based key column. Empty cells follow populated cells in both directions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,6 +216,13 @@ pub(super) fn sorted(
     confirmed: Option<&Snapshot>,
 ) -> Result<Order> {
     let sheet = table(model, range.table)?;
+    if is_protected(model, range.table) && !model.sheet_permissions(range.table).sort {
+        return Err(ModelError::Restricted {
+            object: Some(range.table),
+            level: Capability::ReadOnly,
+            reason: DiagnosticKind::ProtectedRegion,
+        });
+    }
     if keys.is_empty() || !range.fits(sheet) {
         return Err(ModelError::InvalidRange(range));
     }

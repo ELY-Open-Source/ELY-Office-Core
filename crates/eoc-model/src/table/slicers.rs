@@ -1,0 +1,149 @@
+//! Slicers and timelines above the cells. They own no selection: the filter of their table or of their
+//! pivot tables is the only one.
+use super::{PivotItem, SheetGraphic};
+use crate::{Model, Object, ObjectId, Transaction};
+
+/// One field of pivot tables that share their source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PivotSource {
+    /// Worksheet and name of every pivot table.
+    pub pivots: Vec<(ObjectId, String)>,
+    /// The header of the source column.
+    pub field: String,
+}
+
+/// Where the items of a slicer come from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SlicerSource {
+    /// Ids of a structured table and of its column, which may lie on another worksheet.
+    Table {
+        table: u32,
+        column: u32,
+    },
+    Pivots(PivotSource),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimelineLevel {
+    Years,
+    Quarters,
+    Months,
+    Days,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Timeline {
+    /// Unique among the slicers and timelines of the workbook.
+    pub name: String,
+    /// Objects that share a cache show the same choice. A defined name reserves it.
+    pub cache: String,
+    pub source: PivotSource,
+    pub caption: String,
+    /// The caption is shown.
+    pub header: bool,
+    /// The chosen time is shown as text.
+    pub label: bool,
+    /// The level is shown.
+    pub scale: bool,
+    pub scrollbar: bool,
+    pub level: TimelineLevel,
+    /// Day serial at the left edge. None starts with the first year.
+    pub first: Option<i32>,
+    /// The name of a style for timelines.
+    pub style: String,
+}
+
+impl Timeline {
+    /// The style of new timelines.
+    pub const STYLE: &str = "TimeSlicerStyleLight1";
+}
+
+/// What a slicer does with items that every row with them loses to the other filters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SlicerMarks {
+    /// Dimmed and behind the other items.
+    #[default]
+    Last,
+    Dimmed,
+    /// Shown like all others.
+    None,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Slicer {
+    /// Unique among the slicers and timelines of the workbook.
+    pub name: String,
+    /// Objects that share a cache show the same choice. A defined name reserves it.
+    pub cache: String,
+    pub source: SlicerSource,
+    pub caption: String,
+    /// The caption is shown.
+    pub header: bool,
+    pub columns: u32,
+    pub row_emu: u64,
+    /// Items scrolled out above the first visible one.
+    pub first: u32,
+    pub descending: bool,
+    /// Names of days and months stand in the order of the calendar.
+    pub calendar: bool,
+    pub marks: SlicerMarks,
+    /// The name of a table style for slicers.
+    pub style: String,
+}
+
+impl Model {
+    /// The items without data in the slicers of a cache over pivot tables. Excel keeps this state and
+    /// looks again only after certain actions. None if nobody has looked yet.
+    pub fn slicer_gaps(&self, cache: &str) -> Option<&[PivotItem]> {
+        self.slicer_gaps
+            .get(&cache.to_uppercase())
+            .map(AsRef::as_ref)
+    }
+
+    pub fn set_slicer_gaps(&mut self, cache: &str, items: Vec<PivotItem>) {
+        self.slicer_gaps.insert(cache.to_uppercase(), items.into());
+    }
+
+    /// The worksheets with slicers whose items without data differ.
+    pub(crate) fn changed_gaps<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = ObjectId> + 'a {
+        let same =
+            self.slicer_gaps.ptr_eq(&other.slicer_gaps) || self.slicer_gaps == other.slicer_gaps;
+        let shows =
+            move |id: &&ObjectId| match self.objects.get(id).map(|entry| entry.object.as_ref()) {
+                Some(Object::Table(table)) => table.drawings().iter().any(|drawing| {
+                    matches!(&drawing.graphic, SheetGraphic::Slicer(slicer)
+                    if self.slicer_gaps(&slicer.cache) != other.slicer_gaps(&slicer.cache))
+                }),
+                _ => false,
+            };
+        self.order
+            .iter()
+            .filter(move |_| !same)
+            .filter(shows)
+            .copied()
+    }
+}
+
+impl Transaction<'_> {
+    pub fn set_slicer_gaps(&mut self, cache: &str, items: Vec<PivotItem>) {
+        self.0.set_slicer_gaps(cache, items);
+    }
+}
+
+impl Slicer {
+    /// The style of new slicers.
+    pub const STYLE: &str = "SlicerStyleLight1";
+    /// The limits of Excel: 20,000 columns, and rows up to 31,680 twips high.
+    pub const MAX_COLUMNS: u32 = 20_000;
+    pub const MAX_ROW: u64 = 31_680 * 635;
+    /// The height of the rows of a new slicer.
+    pub const ROW: u64 = 230_716;
+
+    pub(super) fn is_valid(&self) -> bool {
+        (1..=Self::MAX_COLUMNS).contains(&self.columns)
+            && (1..=Self::MAX_ROW).contains(&self.row_emu)
+    }
+}

@@ -1,12 +1,16 @@
 //! Generated and damaged calls through the C interface, compared with the same calls in Rust.
+mod common;
 #[allow(dead_code)]
 #[path = "../../eoc/tests/robust/rng.rs"]
 mod rng;
 
+use std::fs;
 use std::mem::{size_of, zeroed};
+use std::path::{Path, PathBuf};
 use std::ptr::{from_mut, null, null_mut};
 
-use eoc::{FileFormat, SaveTarget, Session};
+use common::{builds, scratch};
+use eoc::{DocumentApp, FileFormat, SaveTarget, Session};
 use eoc_ffi::*;
 use rng::Rng;
 
@@ -177,8 +181,12 @@ fn blank(rng: &mut Rng) -> Vec<u8> {
         FileFormat::Ods(V1_4),
         FileFormat::Odp(V1_4),
     ];
+    empty(formats[rng.below(formats.len())])
+}
+
+fn empty(format: FileFormat) -> Vec<u8> {
     let mut session = Session::default();
-    let file = session.create(formats[rng.below(formats.len())]).unwrap();
+    let file = session.create(format).unwrap();
     let snapshot = session.document(file).unwrap().snapshot().unwrap();
     session.encode(&snapshot, SaveTarget::NewFile).unwrap()
 }
@@ -400,4 +408,300 @@ fn typing_in_a_view_changes_the_document_once_or_not_at_all() {
         must(eoc_view_release(view));
     }
     assert!(typed > 0);
+}
+
+const SECRET: &[u8] = b"test-only";
+
+/// A worker process with its documents.
+struct Desk(eoc_worker);
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        must(eoc_worker_close(self.0));
+    }
+}
+
+fn start(host: &Host, program: &Path, folder: &Path, app: u32) -> Option<Desk> {
+    let (program, folder) = (program.to_str().unwrap(), folder.to_str().unwrap());
+    let mut options: eoc_worker_options = sized();
+    options.program = program.as_ptr().cast();
+    options.program_length = program.len() as u64;
+    options.directory = folder.as_ptr().cast();
+    options.directory_length = folder.len() as u64;
+    options.app = app;
+    let mut worker = 0;
+    // SAFETY: The options and both paths stay readable, and the handle is writable.
+    let status = unsafe { eoc_worker_start(host.0, &options, &mut worker) };
+    if status == EOC_VERSION_MISMATCH {
+        return None;
+    }
+    must(status);
+    Some(Desk(worker))
+}
+
+impl Desk {
+    /// The features of a test run can differ from those of the clients, and only the worker of the
+    /// same build is accepted. Cargo keeps test programs elsewhere, so the search begins at the clients.
+    fn new(host: &Host, folder: &Path, app: u32) -> Self {
+        let clients = &builds().worker;
+        let name = clients.file_name().unwrap();
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        let target = clients.ancestors().nth(2).unwrap();
+        let mut programs = vec![clients.clone(), target.join(profile).join(name)];
+        // With --target the programs lie below the name of the platform.
+        for entry in fs::read_dir(target).unwrap() {
+            let entry = entry.unwrap();
+            let platform = entry.file_name();
+            if platform
+                .to_str()
+                .unwrap()
+                .starts_with(std::env::consts::ARCH)
+            {
+                programs.push(entry.path().join(profile).join(name));
+            }
+        }
+        let mut programs = programs.iter().filter(|path| path.is_file());
+        let desk = programs.find_map(|program| start(host, program, folder, app));
+        desk.expect("no worker of this build")
+    }
+
+    fn open(&self, options: &eoc_worker_file_options) -> Option<u64> {
+        let mut document = 0;
+        // SAFETY: The callers keep the path and the credential readable, and the number is writable.
+        let opened = done(unsafe { eoc_worker_open_file(self.0, options, &mut document) });
+        assert_eq!(opened, document != 0);
+        opened.then_some(document)
+    }
+
+    fn info(&self, document: u64) -> eoc_worker_document_info {
+        let mut info = sized();
+        // SAFETY: The structure is writable.
+        must(unsafe { eoc_worker_document_info_get(self.0, document, &mut info) });
+        info
+    }
+
+    fn run(&self, document: u64, command: u32, text: &str) -> eoc_worker_state {
+        let (revision, mut state) = (self.info(document).revision, sized());
+        let (text, length) = (text.as_ptr().cast(), text.len() as u64);
+        // SAFETY: The text is as long as declared and the structure is writable.
+        must(unsafe {
+            eoc_worker_execute(
+                self.0, document, revision, command, text, length, &mut state,
+            )
+        });
+        state
+    }
+}
+
+fn file(path: &str, secret: &[u8]) -> eoc_worker_file_options {
+    let mut options: eoc_worker_file_options = sized();
+    options.path = path.as_ptr().cast();
+    options.path_length = path.len() as u64;
+    options.credential = secret.as_ptr();
+    options.credential_length = secret.len() as u64;
+    options
+}
+
+/// The length of a path that ends within the last letter of the file's name.
+fn broken(path: &Path) -> u64 {
+    let end = path.extension().unwrap().len() + 2;
+    (path.to_str().unwrap().len() - end) as u64
+}
+
+/// How many objects a file holds, or `None` when it cannot be read.
+fn held(bytes: &[u8]) -> Option<u64> {
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes).ok()?;
+    let snapshot = session.document(id).unwrap().snapshot().unwrap();
+    Some(snapshot.model().order().len() as u64)
+}
+
+/// Opens a file after a damaged call that must not open it.
+fn opened(desk: &Desk, rng: &mut Rng, path: &Path) -> Option<u64> {
+    let good = file(path.to_str().unwrap(), &[]);
+    let mut bad = good;
+    match rng.below(6) {
+        0 => bad.version = 2 + rng.below(3) as u32,
+        1 => bad.size = rng.below(5) as u32 * 8,
+        2 => bad.path = null(),
+        3 => bad.path_length = broken(path),
+        4 => bad.path_length = 0,
+        _ => bad.credential_length = 1 + rng.below(9) as u64,
+    }
+    if bad.credential_length != 0 {
+        bad.credential = null();
+    }
+    assert_eq!(desk.open(&bad), None);
+    desk.open(&good)
+}
+
+/// Where a document is saved: a new file, another one, its own, a missing folder or a folder.
+fn place(rng: &mut Rng, folder: &Path, own: &Path, name: &str) -> (PathBuf, usize) {
+    let kind = rng.below(5);
+    let path = match kind {
+        0 => folder.join(name),
+        1 => {
+            let path = folder.join(format!("taken-{name}"));
+            fs::write(&path, "taken").unwrap();
+            path
+        }
+        2 => own.to_path_buf(),
+        3 => folder.join("missing").join(name),
+        _ => {
+            let path = folder.join(format!("folder-{name}"));
+            fs::create_dir_all(&path).unwrap();
+            path
+        }
+    };
+    (path, kind)
+}
+
+#[test]
+fn files_of_a_worker_open_as_in_rust_and_are_saved_whole_or_not_at_all() {
+    use eoc::{Conformance::Transitional, OdfVersion::V1_4};
+    let host = Host::new();
+    let folder = scratch("worker-files");
+    let (mut found, mut saved) = (0, 0);
+    for (app, number) in [
+        (DocumentApp::Doc, EOC_APP_DOC),
+        (DocumentApp::Table, EOC_APP_TABLE),
+        (DocumentApp::Show, EOC_APP_SHOW),
+    ] {
+        let desk = Desk::new(&host, &folder.join(format!("kept-{number}")), number);
+        for seed in 0..seeds() / 4 {
+            eprintln!("worker {app:?} seed {seed}");
+            let mut rng = Rng::new(rng::mix(seed, &format!("worker {number}")));
+            let (format, extension) = match (rng.one_in(2), app) {
+                (true, DocumentApp::Doc) => (app.odf(V1_4), "odt"),
+                (true, DocumentApp::Table) => (app.odf(V1_4), "ods"),
+                (true, DocumentApp::Show) => (app.odf(V1_4), "odp"),
+                (_, DocumentApp::Doc) => (app.ooxml(Transitional), "docx"),
+                (_, DocumentApp::Table) => (app.ooxml(Transitional), "xlsx"),
+                (_, DocumentApp::Show) => (app.ooxml(Transitional), "pptx"),
+            };
+            let whole = empty(format);
+            let mut bytes = whole.clone();
+            damage(&mut rng, &mut bytes);
+            let mut own = folder.join(format!("{number}-{seed}-文.{extension}"));
+            fs::write(&own, &bytes).unwrap();
+            let expected = held(&bytes);
+            let document = opened(&desk, &mut rng, &own);
+            assert_eq!(document.is_some(), expected.is_some());
+            let Some(document) = document else { continue };
+            found += 1;
+            for round in 0..3 {
+                let state = if app == DocumentApp::Doc {
+                    desk.run(document, EOC_WORKER_INSERT_PARAGRAPH, "more")
+                } else {
+                    desk.run(document, EOC_WORKER_INSPECT, "")
+                };
+                let name = format!("{number}-{seed}-{round}-文.{extension}");
+                let (path, kind) = place(&mut rng, &folder, &own, &name);
+                let replace = rng.below(3) as u32;
+                let text = path.to_str().unwrap();
+                let (mut length, cut) = (text.len() as u64, rng.one_in(6));
+                if cut {
+                    length = broken(&path);
+                }
+                let (before, mut info) = (fs::read(&path).ok(), sized());
+                // SAFETY: The path is at least as long as declared and the structure is writable.
+                let written = done(unsafe {
+                    let text = text.as_ptr().cast();
+                    eoc_worker_save_as(desk.0, document, text, length, replace, &mut info)
+                });
+                let allowed = match kind {
+                    0 | 2 => !cut && replace < 2,
+                    1 => !cut && replace == 1,
+                    _ => false,
+                };
+                // A damaged file can open and still hold something that no new file may have.
+                if bytes == whole || !allowed {
+                    assert_eq!(written, allowed, "{kind} {replace} {cut} {}", message());
+                }
+                let after = fs::read(&path).ok();
+                let now = desk.info(document);
+                assert_eq!(now.revision, state.revision);
+                if written {
+                    assert_eq!(held(&after.unwrap()), Some(state.object_count));
+                    assert_eq!((now.modified, now.saved_revision), (0, state.revision));
+                    (own, saved) = (path, saved + 1);
+                } else {
+                    assert_eq!(after, before);
+                }
+            }
+            must(eoc_worker_discard_document(desk.0, document));
+        }
+    }
+    assert!(found > 0 && saved > 0);
+    drop(host);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_lost_document_is_taken_over_only_with_its_own_branch_and_credential() {
+    let host = Host::new();
+    let folder = scratch("worker-lost");
+    let params = msoffice_crypto::EncryptParams {
+        spin_count: 1000,
+        ..Default::default()
+    };
+    let plain = empty(DocumentApp::Doc.default_format());
+    let secret = std::str::from_utf8(SECRET).unwrap();
+    let sealed = msoffice_crypto::encrypt_ooxml_with_params(&plain, secret, params).unwrap();
+    let path = folder.join("sealed.docx");
+    fs::write(&path, sealed).unwrap();
+    let path = path.to_str().unwrap();
+    let kept = folder.join("kept");
+
+    let desk = Desk::new(&host, &kept, EOC_APP_DOC);
+    for wrong in [&b""[..], b"test-onlY", b"test-only\0", b"\xff"] {
+        assert_eq!(desk.open(&file(path, wrong)), None);
+    }
+    let document = desk.open(&file(path, SECRET)).unwrap();
+    let state = desk.run(document, EOC_WORKER_INSERT_PARAGRAPH, "left behind");
+    // Closing the worker keeps the change for the next one.
+    drop(desk);
+
+    let desk = Desk::new(&host, &kept, EOC_APP_DOC);
+    let mut lost: eoc_worker_lost = sized();
+    // SAFETY: The structure is writable.
+    must(unsafe { eoc_worker_recover_lost(desk.0, &mut lost) });
+    assert_eq!((lost.status, lost.document), (EOC_PASSWORD_REQUIRED, 0));
+    must(eoc_buffer_release(lost.path));
+    let recover = |branch: *const u64, secret: &[u8]| {
+        let (mut document, length) = (0, secret.len() as u64);
+        // SAFETY: The branch is null or two numbers, the credential is readable, the output writable.
+        let found = done(unsafe {
+            eoc_worker_recover_branch(desk.0, branch, secret.as_ptr(), length, &mut document)
+        });
+        assert_eq!(found, document != 0);
+        found.then_some(document)
+    };
+    for seed in 0..seeds() / 8 {
+        eprintln!("branch seed {seed}");
+        let mut rng = Rng::new(rng::mix(seed, "branch"));
+        let (mut branch, mut secret) = (lost.branch, SECRET.to_vec());
+        match rng.below(4) {
+            0 => branch[rng.below(2)] ^= 1 << rng.below(64),
+            1 => secret.truncate(rng.below(SECRET.len())),
+            2 => secret[rng.below(SECRET.len())] ^= 1 << rng.below(8),
+            _ => branch = [rng.next(), rng.next()],
+        }
+        assert_eq!(recover(branch.as_ptr(), &secret), None);
+    }
+    assert_eq!(recover(null(), SECRET), None);
+    let document = recover(lost.branch.as_ptr(), SECRET).unwrap();
+    let again = desk.run(document, EOC_WORKER_INSPECT, "");
+    assert_eq!(again.object_count, state.object_count);
+    // The same branch gives the same document, and still only with its credential.
+    assert_eq!(recover(lost.branch.as_ptr(), b"wrong"), None);
+    assert_eq!(recover(lost.branch.as_ptr(), SECRET), Some(document));
+    must(eoc_worker_discard_document(desk.0, document));
+    drop(desk);
+    drop(host);
+    fs::remove_dir_all(folder).unwrap();
 }

@@ -66,6 +66,10 @@ fn direct(pr: Node<'_, '_>, w: &str, allow_change: bool) -> Result<Format> {
                     == format.italic
             }
             "vertAlign" => format.script.is_some(),
+            "strike" | "dstrike" => format.strike.is_some(),
+            "caps" => format.caps.is_some(),
+            "smallCaps" => format.small_caps.is_some(),
+            "u" if format.underline.is_some() && attrs(n, w, &["val", "color"]) => continue,
             "color" => format.color_rgb.is_some(),
             "highlight" => format.highlight_rgb.is_some() && one(pr, w, "shd")?.is_none(),
             "sz" => format.font_size_hundredths_pt.is_some(),

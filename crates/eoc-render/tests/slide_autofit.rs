@@ -444,8 +444,8 @@ fn hanging_number_and_explicit_tab_survive_a_manual_break_without_renumbering() 
                 font_size_hundredths_pt: NonZeroU32::new(1800),
                 ..Format::default()
             },
-            indent: 360,
-            first_line: -360,
+            indent: Some(360),
+            first_line: Some(-360),
         }]
         .into(),
         level: 0,
@@ -564,4 +564,25 @@ fn raster_ink_follows_the_same_vertical_slots_for_upright_and_sideways_text() {
     }
     assert!(top.len() > 4 && bottom.len() > 4);
     assert!(top.last().unwrap() <= bottom.first().unwrap());
+}
+
+/// PowerPoint 16.0.20625.20254: a paragraph runs from left to right unless it says otherwise,
+/// whatever its first letter is.
+#[test]
+fn a_first_hebrew_word_does_not_turn_the_paragraph_round() {
+    for bidi in [None, Some(false), Some(true)] {
+        let mut design = BoxDesign::default();
+        design.properties.paragraph.flow.bidi = bidi;
+        let (model, id) = textbox("\u{5d0}\u{5d1} AB", 200, 40, design);
+        let mut fonts = latin();
+        add(&mut fonts, HEBR);
+        let layout = layout_slide_text(&mut fonts, &model.effective_box(id).unwrap()).unwrap();
+        let clusters = &layout.lines[0].payload.line.clusters;
+        let drawn: Vec<_> = clusters.iter().map(|c| c.bytes.start).collect();
+        if bidi == Some(true) {
+            assert_eq!(drawn, [5, 6, 4, 2, 0]);
+        } else {
+            assert_eq!(drawn, [2, 0, 4, 5, 6], "{bidi:?}");
+        }
+    }
 }

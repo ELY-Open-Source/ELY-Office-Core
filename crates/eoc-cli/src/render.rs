@@ -177,7 +177,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
                 options: picture,
                 format,
             },
-            None => Target::Pdf,
+            None => Target::Pdf(Default::default()),
         };
         let prepared = pages::prepare(args, &opened, &settings, &ranges, target, (), cancel);
         let (files, report) = pages::encode(prepared.map_err(|f| opened.locate(f))?, cancel)?;

@@ -18,6 +18,8 @@ use zip::{ZipArchive, write::SimpleFileOptions};
 mod decks;
 #[path = "powerpoint/effects.rs"]
 mod effects;
+#[path = "powerpoint/frames.rs"]
+mod frames;
 
 /// A new group that was resized scales its members in the file as it does in the model.
 #[test]
@@ -513,6 +515,7 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         language: Some("en-US".into()),
         alt_language: Some("zh-CN".into()),
         script: Some(Script::Superscript),
+        underline: Some(Underline::Wavy),
         ..Format::default()
     };
     let first = |session: &mut Session<'_>, bytes: &[u8]| {
@@ -537,25 +540,17 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
             _ => None,
         })
         .collect();
-    assert_eq!(
-        lost,
-        [
-            (Some(text), FormatProperty::Kern),
-            (Some(text), FormatProperty::Underline)
-        ]
-    );
+    assert_eq!(lost, [(Some(text), FormatProperty::Kern)]);
     let bytes = plan.encode_confirmed().unwrap();
     assert_eq!(first(&mut session, &bytes), kept);
 
     let range = session
         .plan_slide_range(&edited, &[page], odp, Default::default())
         .unwrap();
-    for property in [FormatProperty::Kern, FormatProperty::Underline] {
-        assert!(range.omitted().contains(&SlideOmission::TextProperty {
-            object: Some(text),
-            property
-        }));
-    }
+    assert!(range.omitted().contains(&SlideOmission::TextProperty {
+        object: Some(text),
+        property: FormatProperty::Kern
+    }));
     let bytes = range.encode().unwrap();
     assert_eq!(first(&mut session, &bytes), kept);
 
@@ -575,7 +570,7 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         )
         .unwrap();
     assert!(report.losses.iter().any(|loss| loss.object == Some(text)
-        && loss.kind == SlideLossKind::TextProperty(FormatProperty::Underline)));
+        && loss.kind == SlideLossKind::TextProperty(FormatProperty::Kern)));
     session.encode(&pasted, SaveTarget::NewFile).unwrap();
 
     // The words alone into documents and into a slide. Each result can be saved.
@@ -597,19 +592,9 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         .unwrap()
         .into_clip();
     for (format, lost) in [
-        (
-            docx,
-            &[FormatProperty::Underline, FormatProperty::AltLanguage][..],
-        ),
-        (
-            odt,
-            &[
-                FormatProperty::Kern,
-                FormatProperty::Underline,
-                FormatProperty::AltLanguage,
-            ],
-        ),
-        (odp, &[FormatProperty::Kern, FormatProperty::Underline]),
+        (docx, &[FormatProperty::AltLanguage][..]),
+        (odt, &[FormatProperty::Kern, FormatProperty::AltLanguage]),
+        (odp, &[FormatProperty::Kern]),
     ] {
         let host = session.create(format).unwrap();
         let before = session.document(host).unwrap().snapshot().unwrap();
@@ -651,7 +636,7 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
     let document = session.document(host).unwrap();
     let before = document.snapshot().unwrap();
     let page = before.model().slides()[0];
-    let underlined = document
+    let spaced = document
         .edit(before.version(), |tx| {
             let drawing = Drawing {
                 left_emu: 0,
@@ -662,13 +647,13 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
             };
             let id = tx.insert_on_slide(page, drawing)?;
             let format = Format {
-                underline: Some(Underline::Single),
+                spacing: Some(20),
                 ..Format::default()
             };
             tx.set_text_format(id, 0..4, format)
         })
         .unwrap();
-    assert!(session.encode(&underlined, SaveTarget::NewFile).is_err());
+    assert!(session.encode(&spaced, SaveTarget::NewFile).is_err());
 }
 
 /// Flags of runs, details of fonts and the last paragraph mark are not in the model. Text that has

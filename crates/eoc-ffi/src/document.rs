@@ -1051,7 +1051,7 @@ pub unsafe extern "C" fn eoc_document_snapshot(
         let output = unsafe { Place::new(snapshot)? };
         let cell = registry::get::<DocumentCell>(document)?;
         let snapshot = cell.read(|session| Ok(session.document(cell.id)?.snapshot()?))?;
-        let shared = Arc::new(SnapshotCell(snapshot));
+        let shared = Arc::new(SnapshotCell::new(snapshot));
         output.write(registry::insert(cell.engine().handle(), 0, shared)?);
         Ok(())
     })

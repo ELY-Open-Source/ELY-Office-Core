@@ -290,7 +290,10 @@ fn output(
             "full",
         )?;
     } else {
-        let Err(OutputError::BodyOverflow { physical, first }) = printed.select(&selection) else {
+        let Err(OutputError::BodyOverflow {
+            physical, first, ..
+        }) = printed.select(&selection)
+        else {
             return Err(Failure::assertion(STAGE, "unattended"));
         };
         let hidden: Vec<_> = pages.iter().flat_map(|p| &p.overflow).collect();
@@ -338,9 +341,10 @@ fn output(
     )?;
     let pdf = job.pdf(&mut || false).map_err(fail)?;
     const PAGE: &[u8] = b"/Type /Page ";
+    let text = crate::plain::plain(&pdf);
     check(
         pdf.starts_with(b"%PDF-")
-            && pdf.windows(PAGE.len()).filter(|&p| p == PAGE).count() == pages.len(),
+            && text.windows(PAGE.len()).filter(|&p| p == PAGE).count() == pages.len(),
         STAGE,
         "pdf",
     )?;

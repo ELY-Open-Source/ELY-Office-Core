@@ -221,18 +221,23 @@ fn unsupported_or_locked_fields_cannot_be_flattened_by_a_sibling_merge_field() -
             Err(ReferenceError::LockedField(_))
         ));
         assert_eq!(doc.snapshot()?.version(), before.version());
-        for broken in [
-            format!("{SIMPLE}{START}"),
-            format!(r#"{SIMPLE}<w:fldSimple w:instr="MERGEFIELD D \x"/>"#),
-        ] {
-            let bytes = template(class, &broken)?;
-            let (_, doc) = Package::open(&bytes)?;
+        // A field that is not understood stays as it is when the one beside it is filled in. One that
+        // does not end refuses the save.
+        let odd = r#"<w:fldSimple w:instr="MERGEFIELD D \x"/>"#;
+        for (broken, saves) in [(START, false), (odd, true)] {
+            let bytes = template(class, &format!("{SIMPLE}{broken}"))?;
+            let (package, doc) = Package::open(&bytes)?;
             let snapshot = doc.snapshot()?;
-            assert_eq!(
-                snapshot.model().capability(snapshot.model().order()[0])?,
-                Capability::Preserve
-            );
-            assert!(first(&snapshot)?.1.is_empty());
+            let id = snapshot.model().order()[0];
+            assert_eq!(snapshot.model().capability(id)?, Capability::Editable);
+            let references = first(&snapshot)?.1;
+            assert!(references.last().is_some_and(|last| last.is_opaque()));
+            let values = BTreeMap::from([("A D", "1")]);
+            let merged = fill_merge_fields(&doc, &snapshot, &values).unwrap();
+            match package.encode(&merged) {
+                Ok(bytes) => assert!(saves && part(&bytes, MAIN)?.contains(broken)),
+                Err(error) => assert!(!saves && error == Error::Unrepresentable),
+            }
         }
         let unknown = SIMPLE.replace("w:instr=", r#"xmlns:x="urn:x" x:k="1" w:instr="#);
         let bytes = template(class, &unknown)?;

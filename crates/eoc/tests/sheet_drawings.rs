@@ -1,4 +1,6 @@
 //! Pictures, shapes and charts above the cells, from the package to the grid and the page.
+#[path = "../../eoc-export/tests/support/plain.rs"]
+mod plain;
 use std::io::{Cursor, Read, Write};
 
 use eoc::export::PageSelection;
@@ -479,6 +481,7 @@ fn drawings_reach_the_grid_and_the_page_at_the_same_place() -> Result<()> {
         let pages = SheetPages::new(&output, &mut fonts, &options, &all, &mut || false).unwrap();
         assert_eq!(pages.omissions(), std::slice::from_ref(&cloud));
         let pdf = pages.pdf(&mut || false).unwrap();
+        let pdf = plain::plain(&pdf);
         let pdf = String::from_utf8_lossy(&pdf);
         // Only the photo is an image. The chart keeps its axis labels as text.
         assert!(
@@ -1058,7 +1061,7 @@ fn a_formatted_chart_takes_the_colors_of_the_workbook_and_marks_what_is_missing(
     );
     let marked = filled.replacen(
         "<c:val>",
-        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="stdErr"/></c:errBars><c:val>"#,
+        r#"<c:errBars><c:errBarType val="both"/><c:errValType val="cust"/><c:plus><c:numRef><c:f>[1]Far!$A$1:$A$4</c:f></c:numRef></c:plus></c:errBars><c:val>"#,
         1,
     );
     assert!(plain != filled && filled != marked);
@@ -1264,6 +1267,10 @@ fn every_reference_of_a_chart_part_follows_its_cells_even_without_a_drawn_form()
                 moved.contains("$C$4,") && moved.contains("$C$7:$C$8)"),
                 "{moved}"
             );
+            if let SheetGraphic::Chart(now) = &chart(&state).graphic {
+                let series = &now.series[0];
+                assert!(series.error_ranges().eq([series.values; 2]));
+            }
 
             // The rows in front of the chart change no reference, and the part keeps its bytes.
             let other = doc.edit(state.version(), |tx| {
@@ -1370,7 +1377,7 @@ fn a_missing_character_in_a_chart_label_is_printed_and_named_with_sheet_and_char
         tx.replace(front, Object::Table(cells))
     })?;
     for target in [
-        batch::Target::Pdf,
+        batch::Target::Pdf(Default::default()),
         batch::Target::Images {
             options: ImageOptions {
                 dpi: 48,
@@ -1422,8 +1429,9 @@ fn a_missing_character_in_a_chart_label_is_printed_and_named_with_sheet_and_char
             })
             .collect();
         assert_eq!(found, [(front, "Chart", "AB形", "形")], "{target:?}");
-        if target == batch::Target::Pdf {
-            let pdf = String::from_utf8_lossy(&shelf.0);
+        if matches!(target, batch::Target::Pdf(_)) {
+            let pdf = plain::plain(&shelf.0);
+            let pdf = String::from_utf8_lossy(&pdf);
             assert!(pdf.contains("<FEFF004100425F62>"));
         }
     }

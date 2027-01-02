@@ -281,6 +281,7 @@ impl Output<'_> {
                 let instruction = index_instruction(value)?;
                 format!(r#"<w:fldSimple{ns} w:instr="{instruction}"/>"#)
             }
+            ReferenceKind::Kept(_) => return Err(Error::Unrepresentable),
             ReferenceKind::Field(field) => {
                 let instruction = code(&field.instruction)?;
                 let locked = if field.locked {

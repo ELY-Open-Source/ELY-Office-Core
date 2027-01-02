@@ -499,6 +499,11 @@ fn toggle(values: &mut Edges, other: Edges) {
     }
 }
 
+/// What a cell with a logical value holds and shows, as in Excel. Files store other words.
+pub fn logical_text(value: bool) -> &'static str {
+    if value { "TRUE" } else { "FALSE" }
+}
+
 impl Table {
     pub fn same_number_formats(&self, other: &Self, max_bytes: usize) -> Result<bool, TableError> {
         if self.number_formats().eq(other.number_formats())
@@ -854,7 +859,7 @@ impl Table {
             CellValue::Blank | CellValue::Formula(_) => String::new(),
             CellValue::Text(s) | CellValue::Error(s) => s.clone(),
             CellValue::Number(number) => number.to_string(),
-            CellValue::Boolean(value) => if *value { "TRUE" } else { "FALSE" }.into(),
+            CellValue::Boolean(value) => logical_text(*value).into(),
         };
         self.set_typed(row, column, cell, value)
     }

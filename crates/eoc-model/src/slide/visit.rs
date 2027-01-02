@@ -111,6 +111,27 @@ impl Deck {
 }
 
 impl Model {
+    /// Makes every text box a rectangle and returns those that were not.
+    pub fn drop_forms(&mut self) -> Vec<ObjectId> {
+        let formed = |entry: &crate::Entry| {
+            entry
+                .drawing_style
+                .as_ref()
+                .is_some_and(|style| style.form.is_some())
+        };
+        let entries = self.objects.iter().filter(|(_, entry)| formed(entry));
+        let ids: Vec<_> = entries.map(|(&id, _)| id).collect();
+        for id in &ids {
+            if let Some(mut entry) = self.objects.get(id).cloned() {
+                if let Some(style) = &mut entry.drawing_style {
+                    revise(style, |style| style.form = None);
+                }
+                self.objects.insert(*id, entry);
+            }
+        }
+        ids
+    }
+
     /// Passes every fill of a drawing, slide, layout and master to `change`, with the object that
     /// has it. Theme colors are left out.
     pub fn change_fills(&mut self, mut change: impl FnMut(Option<ObjectId>, &mut Fill)) {
@@ -144,6 +165,11 @@ impl Model {
 }
 
 impl Transaction<'_> {
+    /// See [`Model::drop_forms`].
+    pub fn drop_forms(&mut self) -> Vec<ObjectId> {
+        self.0.drop_forms()
+    }
+
     /// See [`Model::change_fills`].
     pub fn change_fills(
         &mut self,

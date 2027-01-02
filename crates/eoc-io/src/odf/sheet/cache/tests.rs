@@ -383,7 +383,6 @@ fn an_earlier_span_or_repeated_row_cannot_share_a_cache_target() -> Result<()> {
         source.replace(gap, "<t:table-row><t:table-cell t:number-matrix-rows-spanned='3' t:number-matrix-columns-spanned='2'/></t:table-row><t:table-row/>"),
         source.replace("<t:table-row>", "<t:table-row t:number-rows-repeated='2'>"),
         source.replace(gap, "").replace("<t:table-row>", "<t:table-row t:number-rows-repeated='3'>"),
-        source.replace("<t:table ", "<t:table t:protected='true' "),
         source.clone() + &tab(NEW, row),
     ] {
         let mut out = book(OdfVersion::V1_3, &tables)?;
@@ -391,6 +390,12 @@ fn an_earlier_span_or_repeated_row_cannot_share_a_cache_target() -> Result<()> {
         assert_eq!(write(&mut out,changed.model(),&changed), Err(Error::Unrepresentable));
         assert!(before.unchanged(&out, CONTENT));
     }
+    // Protection stops the edits of a user, never a calculation.
+    let locked = source.replace("<t:table ", "<t:table t:protected='true' ");
+    let mut out = book(OdfVersion::V1_3, &locked)?;
+    write(&mut out, changed.model(), &changed)?;
+    let text = out.text(CONTENT)?;
+    assert!(text.contains("t:protected='true'") && text.contains(r#"value="1""#));
     Ok(())
 }
 

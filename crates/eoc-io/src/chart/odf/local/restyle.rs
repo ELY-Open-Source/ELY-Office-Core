@@ -5,7 +5,7 @@ use eoc_model::{Chart, Series};
 use roxmltree::Node;
 
 use super::super::look::{Kind, Look, PROPERTIES, SEPARATOR, known, properties};
-use super::super::write::{Names, Numbers, check_dash, point};
+use super::super::write::{Names, Numbers, check_dash, error_key, indicator, point};
 use super::super::{CHART, required, single};
 use super::{Source, attributes};
 use crate::odf::{DRAW, FO, OFFICE, STYLE, SVG};
@@ -64,6 +64,13 @@ fn kept(
 /// Elements that go as a whole and need no other style first.
 fn gone(new: &Chart, horizontal: bool) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
+    for (index, series) in new.series.iter().enumerate() {
+        for across in [true, false] {
+            if !series.look.errors.iter().any(|bars| bars.across == across) {
+                keys.insert(error_key(index, across));
+            }
+        }
+    }
     if new.legend.is_none() {
         keys.insert("L".to_owned());
     }
@@ -97,10 +104,16 @@ impl<'a, 'i> Source<'a, 'i> {
         let mut index = 0;
         for node in self.plot.children() {
             if node.has_tag_name((CHART, "axis")) {
-                let x = node.attribute((CHART, "dimension")) == Some("x");
-                let count = &mut counts[usize::from(!x)];
-                let key = format!("{}{}", if x { "X" } else { "Y" }, ["", "2"][*count % 2]);
-                *count += 1;
+                let dimension = node.attribute((CHART, "dimension"));
+                let x = dimension == Some("x");
+                let key = if dimension == Some("z") {
+                    "Z".to_owned()
+                } else {
+                    let count = &mut counts[usize::from(!x)];
+                    *count += 1;
+                    let suffix = ["", "2"][(*count - 1) % 2];
+                    format!("{}{suffix}", if x { "X" } else { "Y" })
+                };
                 if let Some(title) = single(node, CHART, "title")? {
                     found.insert(format!("T{key}"), title);
                 }
@@ -114,6 +127,13 @@ impl<'a, 'i> Source<'a, 'i> {
                     if let Some(child) = single(node, CHART, tag)? {
                         found.insert(format!("{key}{index}"), child);
                     }
+                }
+                for child in node
+                    .children()
+                    .filter(|n| n.has_tag_name((CHART, "error-indicator")))
+                {
+                    let across = child.attribute((CHART, "dimension")) == Some("x");
+                    found.insert(error_key(index, across), child);
                 }
                 found.insert(format!("S{index}"), node);
                 index += 1;
@@ -296,6 +316,34 @@ impl<'a, 'i> Source<'a, 'i> {
             let node = *targets
                 .get(&format!("S{index}"))
                 .ok_or(Error::Unrepresentable)?;
+            for across in [true, false] {
+                let has = |item: &Series| item.look.errors.iter().any(|b| b.across == across);
+                match (has(a), has(b), targets.get(&error_key(index, across))) {
+                    (true, false, Some(own)) => edits.replace(own.range(), String::new()),
+                    (false, true, None) => {
+                        let xml = indicator(index, across, &names);
+                        let before = |n: &Node<'_, '_>| {
+                            ["domain", "mean-value", "regression-curve"]
+                                .iter()
+                                .any(|tag| n.has_tag_name((CHART, *tag)))
+                        };
+                        match (node.children().rfind(before), node.first_element_child()) {
+                            (Some(last), _) => {
+                                let at = last.range().end;
+                                edits.replace(at..at, xml);
+                            }
+                            (None, Some(first)) => {
+                                let at = first.range().start;
+                                edits.replace(at..at, xml);
+                            }
+                            (None, None) => edits.append(node, xml)?,
+                        }
+                    }
+                    (false, false, _) | (true, true, Some(_)) => {}
+                    // An indicator that was not understood stands where the new one would.
+                    _ => return Err(Error::Unrepresentable),
+                }
+            }
             let mut tail = String::new();
             if a.look.points != b.look.points {
                 let text = |at: &u32, points: &BTreeMap<u32, eoc_model::PointLook>| {

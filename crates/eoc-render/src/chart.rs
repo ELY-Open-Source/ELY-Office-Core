@@ -2,11 +2,14 @@
 
 mod axes;
 mod buttons;
+mod errors;
 mod extended;
 mod ink;
 mod paint;
 mod part;
 mod series;
+mod solid;
+mod table;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -224,6 +227,9 @@ struct Builder<'a> {
     plot: Rect,
     fields: [Option<axes::Field>; 2],
     axes: [Option<ChartAxes>; 2],
+    /// What lies behind the plot area of a chart with depth.
+    depth: Option<solid::Depth>,
+    grid: Option<table::Grid>,
     points: Vec<ChartPoint>,
     labels: Vec<ChartLabel>,
     marks: Vec<Mark>,
@@ -376,8 +382,10 @@ pub fn layout_as(
     };
     let mut style = style.clone();
     let mut color = INK;
+    let mut own_face = false;
     if let Some(style_id) = model.object_style(id)? {
         let format = model.resolve_style(style_id)?;
+        own_face = format.font_family.is_some();
         if let Some([r, g, b]) = format.color_rgb {
             color = [r, g, b, 255];
         }
@@ -408,6 +416,8 @@ pub fn layout_as(
         theme: theme.as_ref(),
         scripts,
         color,
+        own_face,
+        object: Some(id),
     };
     arrange(source, snapshot, fonts, style, size)
 }
@@ -427,6 +437,8 @@ pub fn layout_drawing(
         theme: theme.map(|t| &t.theme).or(snapshot.model().theme()),
         scripts: theme.map(|t| &t.scripts),
         color: INK,
+        own_face: false,
+        object: None,
     };
     arrange(source, snapshot, fonts, style.clone(), size)
 }
@@ -437,13 +449,17 @@ struct Source<'a> {
     theme: Option<&'a Theme>,
     scripts: Option<&'a SlideFonts>,
     color: [u8; 4],
+    /// The style of the object names a font.
+    own_face: bool,
+    /// None for a chart above a worksheet.
+    object: Option<ObjectId>,
 }
 
 fn arrange(
     source: Source<'_>,
     snapshot: &Snapshot,
     fonts: &mut Fonts,
-    style: TextStyle,
+    mut style: TextStyle,
     [width, height]: [u32; 2],
 ) -> Result<ChartLayout> {
     let Source {
@@ -452,13 +468,27 @@ fn arrange(
         theme,
         scripts,
         color,
+        own_face,
+        object,
     } = source;
+    // Text that names no font takes the one for the body of the theme. Without it a font for
+    // another script would come first and draw Latin letters too.
+    let body = theme
+        .map(|theme| &theme.minor)
+        .filter(|name| !name.is_empty());
+    if let Some(name) = body.filter(|_| !own_face) {
+        style.families.retain(|family| family != name);
+        style.families.insert(0, name.clone());
+    }
     if width == 0 || height == 0 {
         return Err(RenderError::InvalidGeometry);
     }
     image::pixel_bytes(width, height).map_err(|_| RenderError::ResourceLimit)?;
     chart.validate()?;
-    let data = snapshot.chart_points(chart)?;
+    let data = match object {
+        Some(id) => snapshot.chart_data(id)?,
+        None => snapshot.chart_points(chart)?,
+    };
     if !(1..=i64::from(i32::MAX)).contains(&style.size_emu) {
         return Err(LayoutError::InvalidMetric.into());
     }
@@ -501,6 +531,8 @@ fn arrange(
         free: whole,
         plot: whole,
         axes: [None; 2],
+        depth: None,
+        grid: None,
         points: Vec::new(),
         labels: Vec::new(),
         marks: Vec::new(),

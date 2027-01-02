@@ -165,7 +165,8 @@ fn sparse_filter_uses_confirmed_formula_results_and_respects_spills_and_blank_ce
     assert_eq!(doc.snapshot().unwrap().version(), start.version());
     let calculated = run(&doc);
     let s = apply_filter(&doc, &calculated, range, rules()).unwrap();
-    assert_eq!(data(&s, id).filters()[0].excluded, [1..2, 3..6]);
+    // Excel 16.0.20625 counts the empty text in row 4 as an empty cell.
+    assert_eq!(data(&s, id).filters()[0].excluded, [1..2, 3..4, 5..6]);
     edit(&doc, |tx| {
         set_value(tx, at(id, WORKSHEET_ROWS - 1, 0), V::Text("x".into()))
     });
@@ -174,8 +175,52 @@ fn sparse_filter_uses_confirmed_formula_results_and_respects_spills_and_blank_ce
     let reapplied = reapply_filters(&doc, &s, id).unwrap();
     assert_eq!(
         data(&reapplied, id).filters()[0].excluded,
-        [1..2, 3..6, WORKSHEET_ROWS - 1..WORKSHEET_ROWS]
+        [1..2, 3..4, 5..6, WORKSHEET_ROWS - 1..WORKSHEET_ROWS]
     );
+}
+
+/// bench/office answers of Excel 16.0.20625 for an empty cell, an empty text from a formula and as
+/// input, a space, a zero and a text in the rows 2 to 8.
+#[test]
+fn empty_texts_and_spaces_are_filtered_like_empty_cells() {
+    let (doc, id) = book();
+    edit(&doc, |tx| {
+        for (row, value) in [
+            V::Blank,
+            V::Formula("=\"\"".into()),
+            V::Text(String::new()),
+            V::Formula("=IF(1,\"\",1)".into()),
+            V::Text(" ".into()),
+            V::Number(0.),
+            V::Text("x".into()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            set_value(tx, at(id, 21 + row as u32, 9), value)?;
+        }
+        Ok(())
+    });
+    let mut start = run(&doc);
+    let not_blank = FilterColumn {
+        column: 0,
+        condition: FilterCondition::Custom {
+            first: criterion(FilterOperator::NotEqual, " "),
+            second: None,
+            and: false,
+        },
+    };
+    for (rule, hidden) in [
+        (values(0, &[], true), 26..28),
+        (not_blank, 21..26),
+        (values(0, &["x"], true), 26..27),
+        (values(0, &["x", "0"], false), 21..26),
+    ] {
+        let state = apply_filter(&doc, &start, area(id, 20, 9, 8, 1), vec![rule.clone()]).unwrap();
+        assert_eq!(data(&state, id).filters()[0].excluded, [hidden], "{rule:?}");
+        doc.undo(state.version()).unwrap();
+        start = run(&doc);
+    }
 }
 
 #[test]
@@ -636,8 +681,9 @@ fn foreign_cells_keep_complete_formulas_results_merges_and_their_look() {
     );
     assert_eq!(to.snapshot().unwrap().version(), version);
 
-    let (next, place) = paste(version, &start, 4, 16).unwrap();
-    assert_eq!(place, area(b, 4, 2, 3, 2));
+    let pasted = paste(version, &start, 4, 16).ok().unwrap();
+    assert_eq!(pasted.area, area(b, 4, 2, 3, 2));
+    let next = pasted.snapshot;
     let sheet = data(&next, b);
     assert_eq!(sheet.value(4, 2), V::Number(2.));
     assert_eq!(sheet.value(4, 3), V::Formula("=C5*3".into()));
@@ -651,7 +697,7 @@ fn foreign_cells_keep_complete_formulas_results_merges_and_their_look() {
 
     // A second paste finds the same style again.
     let count = next.model().style_ids().count();
-    let (again, _) = paste(next.version(), &start, 10, 16).unwrap();
+    let again = paste(next.version(), &start, 10, 16).ok().unwrap().snapshot;
     assert_eq!(again.model().style_ids().count(), count);
     let undone = to.undo(again.version()).unwrap();
     assert_eq!(data(&undone, b).value(10, 2), V::Blank);

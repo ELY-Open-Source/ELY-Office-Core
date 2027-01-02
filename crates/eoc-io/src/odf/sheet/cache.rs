@@ -53,7 +53,7 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
         Some(OFFICE) => a.name() != "value-type" && Some(a.name()) != key,
         Some(TABLE) => match a.name() {
             "number-rows-spanned" | "number-columns-spanned" => !complete,
-            "number-matrix-rows-spanned" | "number-matrix-columns-spanned" => true,
+            "number-matrix-rows-spanned" | "number-matrix-columns-spanned" => a.value() != "1",
             _ => false,
         },
         _ => matches!(a.name(), "formula" | "value-type"),
@@ -277,9 +277,6 @@ fn write_sheet(
     remaining: &mut usize,
     system: DateSystem,
 ) -> Result<()> {
-    if protected(sheet)? {
-        return Err(Error::Unrepresentable);
-    }
     let complete = super::merges::complete(sheet)?;
     let mut matched = 0;
     let mut next_row = 0;

@@ -61,6 +61,10 @@ fn a_report_with_a_slicer_and_a_timeline_loads_changes_and_saves_as_a_pivot() ->
     assert_eq!(layout.filters[1].include, None);
     let both = lines(&[("Ink", 80.), ("Pen", 30.), ("Grand Total", 110.)]);
     assert_eq!(shown(&start)?, both);
+    // West has sales only outside the half year. Excel looks for that at a refresh and dims it once.
+    let start = pivot::refresh(document, &start, at).unwrap();
+    assert_eq!(shown(&start)?, both);
+    assert_eq!(pivot::get(&start, at).unwrap().layout, layout);
     let same = pivot::refresh(document, &start, at).unwrap();
     assert_eq!(same.version(), start.version());
 

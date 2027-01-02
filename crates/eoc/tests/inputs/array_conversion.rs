@@ -86,7 +86,10 @@ fn shared_members_expand_only_for_ods_and_name_the_source_master_in_the_plan() -
                 assert!(current.formula_regions().is_empty());
                 for (r, c, _) in values {
                     assert_eq!(current.formula_kind(r, c), Some(&FormulaKind::Ordinary));
-                    assert_eq!(current.formula(r, c), grid.formula(r, c));
+                    let plain = grid
+                        .formula(r, c)
+                        .map(|source| source.replace("'Sheet2'", "Sheet2"));
+                    assert_eq!(current.formula(r, c), plain.as_deref());
                 }
                 numbers(&copy, &values, false);
                 numbers(&calculate(&reopened, &copy), &values, true);

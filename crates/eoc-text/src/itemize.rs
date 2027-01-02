@@ -3,7 +3,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use unicode_bidi::BidiClass::*;
-use unicode_bidi::{BidiDataSource, BidiInfo, HardcodedBidiData, Level};
+use unicode_bidi::data_source::BidiMatchedOpeningBracket;
+use unicode_bidi::{BidiClass, BidiDataSource, BidiInfo, HardcodedBidiData, Level};
 use unicode_script::{Script, ScriptExtension, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_vo::{Orientation, char_orientation};
@@ -13,6 +14,11 @@ use crate::LayoutError;
 #[cfg(test)]
 mod tests;
 
+/// A letter of a script that runs from right to left.
+pub fn is_leftward_letter(c: char) -> bool {
+    matches!(HardcodedBidiData.bidi_class(c), R | AL)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
     pub bytes: Range<usize>,
@@ -21,15 +27,119 @@ pub(crate) struct Item {
     pub sideways: bool,
 }
 
+/// A character that is shown as a colourful picture, by itself or through the signs behind it.
+pub(crate) fn emoji(cluster: &str) -> bool {
+    !cluster.is_ascii() && EMOJI.is_match(cluster)
+}
+
+/// Signs for which Office has fonts of their own, as ISO 15924 names them: emoji, other signs that
+/// can become emoji, and letters of formulas.
+pub(crate) fn sign(text: &str) -> Option<[u8; 4]> {
+    let first = text.chars().next()?;
+    // The sign of a key is a digit with two marks behind it.
+    if emoji(text) {
+        Some(*b"Zsye")
+    } else if first.is_ascii() {
+        None
+    } else if PICTOGRAPH.is_match(text) {
+        Some(*b"Zsym")
+    } else {
+        matches!(first, '\u{1d400}'..='\u{1d7ff}').then_some(*b"Zmth")
+    }
+}
+
 pub(crate) struct Analysis<'a> {
     pub items: Vec<Item>,
     bidi: BidiInfo<'a>,
+    /// Ends of the stretches whose runs state one direction. Empty where UAX #9 orders the whole paragraph.
+    stretches: Vec<usize>,
+}
+
+/// UAX #9 as Word 16.0.20625 applies it to runs of one stated direction, measured in 138 paragraphs.
+struct Stated {
+    rtl: bool,
+}
+
+impl BidiDataSource for Stated {
+    fn bidi_class(&self, c: char) -> BidiClass {
+        match c {
+            // A slash divides numbers in right-to-left runs, so that the first one stands at the right.
+            '/' if self.rtl => ON,
+            _ => HardcodedBidiData.bidi_class(c),
+        }
+    }
+
+    fn bidi_matched_opening_bracket(&self, _: char) -> Option<BidiMatchedOpeningBracket> {
+        None
+    }
+}
+
+/// Levels of a stretch. Both brackets of a pair go with the side of it that has the direction of what stands
+/// inside, and only without such a side with the direction of the run.
+fn stated_levels(text: &str, rtl: bool) -> Vec<Level> {
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let mut levels = BidiInfo::new_with_data_source(&Stated { rtl }, text, Some(base)).levels;
+    let mut open: Vec<(char, Range<usize>)> = Vec::new();
+    for (at, c) in text.char_indices() {
+        let Some(pair) = HardcodedBidiData.bidi_matched_opening_bracket(c) else {
+            continue;
+        };
+        let here = at..at + c.len_utf8();
+        if pair.is_open {
+            open.push((pair.opening, here));
+            continue;
+        }
+        let found = open
+            .iter()
+            .rev()
+            .take(63)
+            .position(|(opening, _)| *opening == pair.opening);
+        let Some(distance) = found else { continue };
+        open.truncate(open.len() - distance);
+        let Some((_, opening)) = open.pop() else {
+            continue;
+        };
+        let (first, last) = (levels[opening.start], levels[here.start]);
+        if first.is_rtl() != last.is_rtl() {
+            let level = if first.is_rtl() == rtl { last } else { first };
+            levels[opening].fill(level);
+            levels[here].fill(level);
+        }
+    }
+    levels
 }
 
 impl<'a> Analysis<'a> {
-    pub(crate) fn new(text: &'a str, rtl: Option<bool>, vertical: bool) -> Self {
+    /// `stated` gives the direction of runs in order. What it leaves out runs from left to right.
+    pub(crate) fn new(
+        text: &'a str,
+        rtl: Option<bool>,
+        vertical: bool,
+        stated: &[(Range<usize>, bool)],
+    ) -> Self {
         let base = rtl.map(|rtl| if rtl { Level::rtl() } else { Level::ltr() });
-        let bidi = BidiInfo::new(text, base);
+        let mut bidi = BidiInfo::new(text, base);
+        let mut stretches = Vec::new();
+        if !stated.is_empty() && (bidi.has_rtl() || stated.iter().any(|(_, rtl)| *rtl)) {
+            let mut parts: Vec<(Range<usize>, bool)> = Vec::new();
+            let mut add = |bytes: Range<usize>, rtl: bool| match parts.last_mut() {
+                _ if bytes.is_empty() => {}
+                Some(last) if last.1 == rtl => last.0.end = bytes.end,
+                _ => parts.push((bytes, rtl)),
+            };
+            let mut at = 0;
+            for (bytes, rtl) in stated {
+                add(at..bytes.start.max(at), false);
+                add(bytes.start.max(at)..bytes.end.max(at), *rtl);
+                at = at.max(bytes.end);
+            }
+            add(at..text.len(), false);
+            for (bytes, rtl) in parts {
+                let levels = stated_levels(&text[bytes.clone()], rtl);
+                bidi.levels[bytes.clone()].copy_from_slice(&levels);
+                stretches.push(bytes.end);
+            }
+        }
         let mut items = Vec::new();
         let mut context = Context::default();
         let mut isolates = Vec::new();
@@ -37,7 +147,7 @@ impl<'a> Analysis<'a> {
         for (start, cluster) in text.grapheme_indices(true) {
             let first = cluster.chars().next().unwrap();
             let class = bidi.original_classes[start];
-            let emoji = !cluster.is_ascii() && EMOJI.is_match(cluster);
+            let emoji = emoji(cluster);
             let script = if emoji {
                 Script::Common
             } else {
@@ -65,7 +175,11 @@ impl<'a> Analysis<'a> {
             });
         }
         context.resolve(text, &mut items[pending..], Script::Common);
-        Self { items, bidi }
+        Self {
+            items,
+            bidi,
+            stretches,
+        }
     }
 
     // A line can start inside a paragraph. CRLF spans two bidi separators but one grapheme.
@@ -129,13 +243,40 @@ impl<'a> Analysis<'a> {
             }
         }
         levels[trailing..].fill(base);
-        Ok(BidiInfo::reorder_visual(&levels))
+        if self.stretches.is_empty() {
+            return Ok(BidiInfo::reorder_visual(&levels));
+        }
+        // The stretches follow each other in the direction of the paragraph. So do tabs and the spaces at the end.
+        let apart_from = self.stretches.len();
+        let mut groups: Vec<Range<usize>> = Vec::new();
+        let mut last = None;
+        for (index, unit) in units.iter().enumerate() {
+            let apart =
+                index >= trailing || matches!(self.bidi.original_classes[unit.start], S | B);
+            let stretch = self.stretches.partition_point(|&end| end <= unit.start);
+            let key = if apart { apart_from + index } else { stretch };
+            match groups.last_mut() {
+                Some(group) if last == Some(key) => group.end = index + 1,
+                _ => groups.push(index..index + 1),
+            }
+            last = Some(key);
+        }
+        if base.is_rtl() {
+            groups.reverse();
+        }
+        let mut order = Vec::with_capacity(units.len());
+        for group in groups {
+            let inside = BidiInfo::reorder_visual(&levels[group.clone()]);
+            order.extend(inside.into_iter().map(|index| group.start + index));
+        }
+        Ok(order)
     }
 }
 
 static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A(?:\p{Emoji_Presentation}|\p{Emoji}\u{fe0f}|[#*0-9]\u{20e3})").unwrap()
 });
+static PICTOGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\p{Emoji}").unwrap());
 static ENCLOSING_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Me}").unwrap());
 
 // UAX #50 uses the first character's fallback orientation, except for enclosing marks.

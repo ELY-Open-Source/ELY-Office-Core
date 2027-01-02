@@ -803,8 +803,10 @@ impl Frames<'_> {
         )?;
         let first = old.slide_object_settings(id)?;
         let second = new.slide_object_settings(copy)?;
+        // OpenDocument has no shape without a place, so one is hidden there.
+        let frameless = self.odp && old.box_design(id)?.is_some_and(|design| design.frameless);
         require(
-            first.hidden == second.hidden
+            (first.hidden || frameless) == second.hidden
                 && first.lock_position == second.lock_position
                 && first.lock_size == second.lock_size
                 && (first.name.is_empty() || first.name == second.name)
@@ -825,6 +827,7 @@ impl Frames<'_> {
             let p = &mut local.properties;
             p.vertical_overflow = p.vertical_overflow.filter(|v| *v != BoxOverflow::Visible);
             p.clip_horizontal = p.clip_horizontal.filter(|clip| *clip);
+            local.frameless = false;
         }
         let design = design.filter(|d| *d != BoxDesign::default());
         require(design.as_ref() == new.box_design(copy)?)?;
@@ -833,7 +836,8 @@ impl Frames<'_> {
             (Object::Chart(a), Object::Chart(b)) => {
                 let mut expected = slides::structured::rebind(a, &self.objects)?;
                 if self.odp {
-                    expected = crate::chart::plain(&expected, old.chart_theme(id)?.as_ref());
+                    // The colors of the theme are in the chart already.
+                    expected = crate::chart::plain(&expected, None);
                 }
                 require(expected == *b)
             }

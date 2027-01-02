@@ -127,6 +127,18 @@ impl<'a> Shown<'a> {
             .unwrap_or_else(|error| error)
     }
 
+    /// The share of a chosen subtotal, given by its number. Its whole keeps the function of the value.
+    pub fn chosen(&self, show: &PivotShow, measure: usize, row: usize, column: &Line) -> Value {
+        let whole = match show {
+            PivotShow::PercentOfColumn => self.value(&[], column, measure),
+            _ => self.value(&[], &[], measure),
+        };
+        let own = self.columns.id(column);
+        let own = own.and_then(|column| self.values.get(&(row, column))?.get(measure));
+        let own = own.filter(|value| **value != Value::Blank);
+        share(own, whole).unwrap_or_else(|error| error)
+    }
+
     fn compute(
         &mut self,
         show: &PivotShow,

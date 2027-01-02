@@ -9,7 +9,9 @@ use eoc::table::{
     workbook,
 };
 use eoc::{SaveTarget, Session};
-use eoc_io::{Error, FileFormat, OdfVersion, Package, Result, StreamPhase, StreamProgress};
+use eoc_io::{
+    Conformance, Error, FileFormat, OdfVersion, Package, Result, StreamPhase, StreamProgress,
+};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
@@ -436,5 +438,38 @@ fn cancelling_repeated_row_processing_does_not_publish_partial_format_edits() ->
     assert_eq!(result.number_format(ROWS - 1, COLS - 2), Some("0.00"));
     assert_eq!(result.number_format(ROWS - 2, COLS - 1), Some("0.00"));
     assert!(result.same_number_formats(sheet(&changed)?, 16_384)?);
+    Ok(())
+}
+
+#[test]
+fn sheets_named_with_spaces_alone_keep_their_names_in_both_formats() -> Result<()> {
+    const NAMES: [&str; 5] = [" ", "  ", "\u{a0}", "\u{2009}", "\u{3000}"];
+    for format in [
+        FileFormat::Xlsx(Conformance::Transitional),
+        FileFormat::Ods(OdfVersion::V1_4),
+    ] {
+        let (package, doc) = Package::create(format)?;
+        let start = doc.snapshot()?;
+        let first = start.model().order()[0];
+        let state = doc.edit(start.version(), |tx| {
+            for (row, name) in (0..).zip(NAMES) {
+                let other = workbook::add_sheet(tx, name)?;
+                edit::set_value(tx, cell(other, 0, 0), CellValue::Number(f64::from(row)))?;
+                let source = format!("='{name}'!A1+1");
+                edit::set_value(tx, cell(first, row, 0), CellValue::Formula(source))?;
+            }
+            Ok(())
+        })?;
+        let (_, doc) = Package::open(&package.encode(&state)?)?;
+        let read = doc.snapshot()?;
+        let model = read.model();
+        for (row, name) in (0..).zip(NAMES) {
+            let other = model.sheet_by_name(name);
+            assert!(other.is_some(), "{format:?} {name:?}");
+            let formula = workbook::table(model, model.order()[0])?.formula(row, 0);
+            let parsed = eoc::table::formula::parse(formula.unwrap()).unwrap();
+            assert_eq!(parsed.references()[0].sheet.as_deref(), Some(name));
+        }
+    }
     Ok(())
 }

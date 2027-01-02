@@ -261,17 +261,9 @@ impl Editor<'_> {
                         .with("rows", range.row_count)
                         .with("columns", range.column_count));
                 }
-                for (row, values) in (range.first_row..).zip(values) {
-                    self.cancel.check()?;
-                    for (column, input) in (range.first_column..).zip(values) {
-                        let at = CellAddress {
-                            table: range.table,
-                            row,
-                            column,
-                        };
-                        sheet_edit::set_value(tx, at, value(input))?;
-                    }
-                }
+                let values = values.iter().flatten().map(value);
+                let cancelled = || self.cancel.check().is_err();
+                sheet_edit::set_values(tx, range, values, &cancelled)?;
             }
             Operation::SetNumberFormat { sheet, range, code } => {
                 let range = area(tx.model(), sheet, range)?;

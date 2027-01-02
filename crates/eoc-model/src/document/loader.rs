@@ -28,6 +28,8 @@ pub struct Settlement {
     pub tables: Vec<SettledTable>,
     /// Drawings of worksheets whose charts waited for a name.
     pub drawings: Vec<(ObjectId, Vec<SheetDrawing>)>,
+    /// Charts on tabs of their own, by the part of the tab.
+    pub tabs: Vec<(String, Vec<SheetDrawing>)>,
     pub issues: Vec<(DiagnosticKind, Location)>,
     /// Reports that are only kept and waited for their source.
     pub kept: Vec<crate::KeptPivot>,
@@ -84,6 +86,9 @@ impl Model {
                 .map_err(|_| ModelError::InvalidLocation)?;
             self.clear_unresolved(item.table);
             self.replace(item.table, Object::Table(table))?;
+        }
+        for (part, drawings) in &settlement.tabs {
+            self.set_tab_drawings(part, drawings.clone())?;
         }
         for (id, complete) in &settlement.drawings {
             self.settle_drawings(*id, complete)?;
@@ -211,6 +216,7 @@ fn merged(
     model.chart_tables = model.chart_tables.union(chunk.chart_tables.clone());
     model.comments.append(&chunk.comments)?;
     model.workbook.append(&chunk.workbook)?;
+    model.slicer_gaps = model.slicer_gaps.union(chunk.slicer_gaps.clone());
     model.formula_cache = model.formula_cache.union(chunk.formula_cache.clone());
     model.stale_caches = model.stale_caches.union(chunk.stale_caches.clone());
     model.merge_diagnostics(chunk);

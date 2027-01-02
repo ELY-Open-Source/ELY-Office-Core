@@ -1,11 +1,12 @@
 //! The number that text stands for in a formula, by the locale's numbers, currency, fractions, dates and times.
 use super::decimal::parse_number;
-use super::{DateSystem, Locale};
+use super::{CodePage, DateSystem, Locale};
 
 /// What the conversion of text depends on besides the text.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Culture {
     pub locale: Locale,
+    pub page: CodePage,
     pub system: DateSystem,
     /// The year of a date that names only its month and day.
     pub year: i32,

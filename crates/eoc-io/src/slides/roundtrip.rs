@@ -154,7 +154,6 @@ fn refuse_to_lose_connection_animation_or_unknown_anchors() -> Result<()> {
             ),
             "",
         ),
-        (first.replace("<p:sp>", r#"<p:sp u:key="1">"#), ""),
         (format!("{first}{first}"), ""),
     ] {
         let parts = input(Conformance::Strict, &shapes, tail)?;
@@ -183,6 +182,25 @@ fn refuse_to_lose_connection_animation_or_unknown_anchors() -> Result<()> {
         );
         assert_eq!(out.text(PATH)?, parts.text(PATH)?);
     }
+    Ok(())
+}
+
+#[test]
+fn a_deleted_object_takes_its_unknown_markup_with_it() -> Result<()> {
+    let (first, second) = (shape(2, "1"), shape(3, "2"));
+    let marked = first.replace("<p:sp>", r#"<p:sp u:key="1">"#);
+    let parts = input(Conformance::Strict, &format!("{marked}{second}"), "")?;
+    let book = Opc::open(&parts)?;
+    let mut before = Model::default();
+    let mut remaining = crate::MAX_EXPANDED_BYTES;
+    read(&book, 0..1, &mut before, &mut remaining)?;
+    let doc = eoc_model::Document::new(before)?;
+    let start = doc.snapshot()?;
+    let gone = start.model().order()[0];
+    let left = doc.edit(start.version(), |tx| tx.remove(gone).map(drop))?;
+    let mut out = parts.clone();
+    write(&book, start.model(), left.model(), &mut out)?;
+    assert_eq!(out.text(PATH)?, parts.text(PATH)?.replace(&marked, ""));
     Ok(())
 }
 

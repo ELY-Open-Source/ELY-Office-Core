@@ -298,6 +298,7 @@ fn every_object_field_has_a_decision() -> Result<()> {
                 picture_layout,
                 picture_anchor,
                 picture_layer,
+                fitted,
             } = host.entry(copy)?;
             let old = model.entry(id)?;
             assert_eq!(*object, old.object);
@@ -312,7 +313,7 @@ fn every_object_field_has_a_decision() -> Result<()> {
             assert!(style.is_none() && properties.is_none() && revisions.is_none());
             assert!(decided.is_none() && joined.is_none());
             assert!(picture_layout.is_none() && picture_anchor.is_none());
-            assert!(picture_layer.is_none());
+            assert!(picture_layer.is_none() && fitted.is_none());
         }
     }
     Ok(())

@@ -67,6 +67,19 @@ impl NoteSettings {
             suppress_endnotes: self.suppress_endnotes || document.suppress_endnotes,
         }
     }
+
+    /// What Word takes from the section and what from the document, measured in modes 11 to 15.
+    /// Numbers and the place of footnotes count in the section alone, the place of endnotes in the document alone.
+    pub fn in_word(self, document: Self) -> Self {
+        Self {
+            endnotes: NoteNumbering {
+                format: self.endnotes.format.or(Some(NumberFormat::LowerRoman)),
+                ..self.endnotes
+            },
+            endnote_position: document.endnote_position,
+            ..self
+        }
+    }
 }
 
 /// One paragraph of a note body. Unset values inherit from the style and the document defaults.
@@ -92,7 +105,11 @@ pub struct NoteFormat {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NoteRule {
     pub flow: ParagraphFlow,
+    /// Format of the separator itself, which sets the height and the line.
     pub format: Format,
+    pub alignment: Option<Alignment>,
+    /// The paragraph takes its place but draws no line.
+    pub blank: bool,
 }
 
 /// Separators above new and continued notes. An empty list leaves only a hairline.
@@ -154,16 +171,37 @@ impl Model {
         if let Some(style) = self.note_style(paragraph) {
             let (inherited, parent) = self.inherited_paragraph(style)?;
             alignment = alignment.or(inherited.alignment);
-            flow.inherit(&parent);
+            flow.inherit_below_list(&parent);
             format = self.resolve_style(style)?;
         }
         let settings = self.word_settings();
-        flow.inherit(&settings.default_flow);
+        flow.inherit_below_list(&settings.default_flow);
         Ok((
             alignment.or(settings.default_paragraph.alignment),
             flow,
             format,
         ))
+    }
+
+    /// The separator that Word draws above notes when the document names none: a normal paragraph on a single line
+    /// without spacing.
+    pub fn own_separator(&self) -> Result<NoteRule, ModelError> {
+        let (alignment, flow, format) = self.resolved_note(&NoteParagraph::default())?;
+        Ok(NoteRule {
+            flow: ParagraphFlow {
+                before: Some(0),
+                after: Some(0),
+                before_lines: None,
+                after_lines: None,
+                before_auto: None,
+                after_auto: None,
+                line: Some(LineSpacing::Auto(240)),
+                ..flow
+            },
+            format,
+            alignment,
+            ..NoteRule::default()
+        })
     }
 
     /// Line spacing of a table cell, where the normal style overrides the table and its style.

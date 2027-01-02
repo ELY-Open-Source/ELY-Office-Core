@@ -201,6 +201,10 @@ fn table_properties(
             ));
         }
     }
+    if old.right_to_left != new.right_to_left {
+        let value = format!(r#"<w:bidiVisual xmlns:w="{w}"/>"#);
+        changes.push(("bidiVisual", new.right_to_left.then_some(value)));
+    }
     if old.preferred_width != new.preferred_width {
         changes.push((
             "tblW",
@@ -251,6 +255,7 @@ fn table_properties(
             "tblStyle",
             "tblpPr",
             "tblOverlap",
+            "bidiVisual",
             "tblStyleRowBandSize",
             "tblStyleColBandSize",
             "tblW",

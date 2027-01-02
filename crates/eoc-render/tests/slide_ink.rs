@@ -126,8 +126,8 @@ fn spaces_have_no_ink_and_markers_and_right_to_left_text_keep_source_positions()
         alignment: None,
         tab: None,
         format: Default::default(),
-        indent: 360,
-        first_line: -360,
+        indent: Some(360),
+        first_line: Some(-360),
     };
     design.paragraphs.entry(1).or_default().flow.numbering = Some(Numbering {
         instance: "L1".into(),

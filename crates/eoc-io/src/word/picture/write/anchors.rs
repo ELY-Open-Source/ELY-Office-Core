@@ -74,12 +74,13 @@ impl Writer<'_, '_> {
             if word::model_text(self.after, id)? != text {
                 return Err(Error::Unrepresentable);
             }
-            let frames = frames(p, class, &fields)?;
-            let mut current = frames.iter();
+            let objects = word::inline(p, class, &fields, &mut budget)?;
+            let mut current = objects.iter();
             let mut retained = Vec::new();
             for &(key, byte) in ordered {
-                let frame = if layout.frames.contains_key(&key) {
-                    let node = current.next().ok_or(Error::Unrepresentable)?.node;
+                let known = layout.frames.contains_key(&key) || layout.equations.contains_key(&key);
+                let frame = if known {
+                    let node = current.next().ok_or(Error::Unrepresentable)?.node();
                     Some((node, byte_at(&segments, node)))
                 } else {
                     None
@@ -114,16 +115,29 @@ impl Writer<'_, '_> {
                             last = Some(node.range().end);
                         } else {
                             let target = segment(&segments, byte).ok_or(Error::Unrepresentable)?;
-                            if node.parent_element() != segments[target].node.parent_element()
-                                || group.len() != 1
-                            {
+                            let run = segments[target].node.parent_element();
+                            let equation = layout.equations.contains_key(&key);
+                            if !equation && node.parent_element() != run || group.len() != 1 {
                                 return Err(Error::Unrepresentable);
                             }
-                            pending.push_str(&source[node.range()]);
+                            let moved = &source[node.range()];
+                            if equation {
+                                let run = run.ok_or(Error::Unrepresentable)?;
+                                pending.push_str(&between_runs(moved, Some(run), p, w)?);
+                            } else {
+                                pending.push_str(moved);
+                            }
                             edits.replace(node.range(), String::new());
                         }
                     } else {
-                        let picture = self.new_picture(key, layout.layers.get(&key).copied())?;
+                        let picture = if let Object::Equation(value) = model.object(key)? {
+                            let run = segment(&segments, byte)
+                                .and_then(|index| segments[index].node.parent_element());
+                            let math = crate::math::write_omml(value, class)?;
+                            between_runs(&math, run, p, w)?
+                        } else {
+                            self.new_picture(key, layout.layers.get(&key).copied())?
+                        };
                         budget = budget.checked_sub(picture.len()).ok_or(Error::Limit)?;
                         pending.push_str(&picture);
                     }
@@ -185,6 +199,7 @@ fn segment(segments: &[Segment<'_, '_>], byte: usize) -> Option<usize> {
 fn plain(p: Node<'_, '_>, w: &str) -> bool {
     p.children().all(|run| {
         word::whitespace(run)
+            || word::equations::is_math(run)
             || run.has_tag_name((w, "pPr"))
             || run.has_tag_name((w, "r"))
                 && run.children().all(|node| {
@@ -193,6 +208,20 @@ fn plain(p: Node<'_, '_>, w: &str) -> bool {
                         || node.has_tag_name((w, "drawing"))
                 })
     })
+}
+
+/// An equation stands beside runs and not in them, so the run ends before it and goes on after it.
+fn between_runs(
+    math: &str,
+    run: Option<Node<'_, '_>>,
+    paragraph: Node<'_, '_>,
+    w: &str,
+) -> Result<String> {
+    let prefix = word::prefix(run.unwrap_or(paragraph), w)?;
+    let look = run
+        .and_then(|run| run.children().find(|n| n.has_tag_name((w, "rPr"))))
+        .map_or("", |look| &look.document().input_text()[look.range()]);
+    Ok(format!("</{prefix}r>{math}<{prefix}r>{look}"))
 }
 
 fn split(

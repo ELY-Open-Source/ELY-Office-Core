@@ -123,8 +123,8 @@ impl Runs {
         if value.look != 0 {
             push(&mut self.looks, span.clone(), value.look);
         }
-        if value.direction != CellDirection::default() {
-            push(&mut self.directions, span, value.direction);
+        if let Some(direction) = value.direction {
+            push(&mut self.directions, span, direction);
         }
     }
 

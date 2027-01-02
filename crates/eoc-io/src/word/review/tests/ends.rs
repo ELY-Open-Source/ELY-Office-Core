@@ -384,7 +384,7 @@ fn enter_and_removed_ends_are_saved_over_open_changes() -> Result<()> {
             &section(9000),
         ]
         .concat();
-        for edit in 0..6 {
+        for edit in 0..9 {
             let (book, doc) = open(&body)?;
             let start = doc.snapshot()?;
             let (id, next) = (start.model().order()[0], start.model().order()[1]);
@@ -393,6 +393,7 @@ fn enter_and_removed_ends_are_saved_over_open_changes() -> Result<()> {
                     0..3 => {
                         return tx.track_split(id, edit * 2, AUTHOR, Some(TIME)).map(drop);
                     }
+                    6.. => return tx.split_paragraph(id, (edit - 6) * 2).map(drop),
                     3 => ((next, 0), ""),
                     4 => ((next, 2), ""),
                     _ => ((next, 2), "z"),
@@ -411,10 +412,14 @@ fn enter_and_removed_ends_are_saved_over_open_changes() -> Result<()> {
             let found = again.snapshot()?;
             assert_eq!(outline(found.model())?, expected, "{name} {edit}");
             let xml = part(&copy, MAIN)?;
-            if edit > 2 {
+            if (3..6).contains(&edit) {
                 // The earlier properties keep what the model does not know.
                 let earlier = xml.rsplit_once("<w:pPrChange ").map(|(_, rest)| rest);
                 assert!(earlier.is_some_and(|xml| xml.contains("divId")), "{xml}");
+            }
+            if !xml.contains("w:author=") {
+                // Nothing is open any more, so there is nothing to decide.
+                continue;
             }
             for decision in [ReviewDecision::Accept, ReviewDecision::Reject] {
                 let now = doc.snapshot()?;
@@ -441,7 +446,8 @@ fn enter_and_removed_ends_are_saved_over_open_changes() -> Result<()> {
                     let lost = bare
                         .iter()
                         .filter(|run| from_file.iter().any(|t| run.contains(t)));
-                    if decision == ReviewDecision::Reject && std::ptr::eq(decided, &ours) {
+                    let whole = edit < 6 && decision == ReviewDecision::Reject;
+                    if whole && std::ptr::eq(decided, &ours) {
                         assert_eq!(lost.count(), 0, "{name} {edit}: {xml}");
                     }
                 }

@@ -1,5 +1,7 @@
 //! Acceptance flow A27: a page inserted near the end takes a document from 99 to 100 pages.
 
+#[path = "../../eoc-export/tests/support/plain.rs"]
+mod plain;
 use eoc::doc::{
     FieldCommand, FieldId, OutputPage, Pagination, PrintOptions, ReviewView, paginate,
     refresh_fields,
@@ -159,6 +161,7 @@ fn agree(cache: &mut Pagination, snapshot: &Snapshot, options: &PrintOptions, co
         assert!(std::ptr::eq(*printed, shown));
     }
     let pdf = job.pdf(&mut || false).unwrap();
+    let pdf = plain::plain(&pdf);
     let pdf = String::from_utf8_lossy(&pdf);
     assert!(pdf.contains(&format!("/Count {count} ")));
 }

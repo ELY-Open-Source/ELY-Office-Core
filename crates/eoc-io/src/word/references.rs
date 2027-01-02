@@ -6,6 +6,7 @@ mod lists;
 mod merge;
 mod note_format;
 mod notes;
+mod place;
 mod read;
 mod write;
 
@@ -89,7 +90,12 @@ pub(super) fn note_run(run: Node<'_, '_>, w: &str) -> Result<bool> {
     })
 }
 
-pub(super) fn defer(before: &Model, id: ObjectId, p: Node<'_, '_>, w: &str) -> Result<bool> {
+pub(super) fn defer(
+    (before, id): (&Model, ObjectId),
+    after: (&Model, ObjectId),
+    p: Node<'_, '_>,
+    w: &str,
+) -> Result<bool> {
     let properties = before.paragraph_properties(id)?;
     if properties.continues_contents {
         return Ok(true);
@@ -98,7 +104,9 @@ pub(super) fn defer(before: &Model, id: ObjectId, p: Node<'_, '_>, w: &str) -> R
     if refs.is_empty() {
         return Ok(false);
     }
-    if refs.iter().any(fields::control) {
+    if (refs.iter()).any(|r| fields::control(r) || r.is_opaque())
+        || place::applies((before, id), after)?
+    {
         return Ok(true);
     }
     if let [

@@ -1,4 +1,4 @@
-use super::{Change, Result};
+use super::{Change, Result, intersection, translated};
 use crate::formula::{self, Endpoint, Reference, Target, quote_sheet};
 use eoc_model::{CellAddress, CellRange, Model, ModelError, ObjectId};
 
@@ -50,10 +50,110 @@ pub(super) fn shifted(source: &str, from: CellAddress, to: CellAddress) -> Resul
     .map_err(|_| ModelError::InvalidFormula)
 }
 
+/// Which cells a formula speaks for when its references move.
+#[derive(Clone, Copy)]
+pub(super) enum Reach {
+    /// One cell, or cells that all read alike.
+    Cell,
+    /// As many rows and columns of cells from this one on, each with its own relative references.
+    /// Excel follows these only if all they read has moved.
+    Spread(u32, u32),
+    /// Cells beside a cut. Excel loses their relative references to what was cut.
+    Beside,
+}
+
+impl Reach {
+    /// What all the cells read through one reference.
+    pub fn union(self, area: CellRange, reference: &Reference) -> CellRange {
+        let (Self::Spread(rows, columns), &Target::Cells { first, last }) =
+            (self, &reference.target)
+        else {
+            return area;
+        };
+        let last = last.unwrap_or(first);
+        let (down, right) = (rows - 1, columns - 1);
+        let mut union = area;
+        if first.row.is_some() && !(first.absolute_row && last.absolute_row) {
+            union.row_count = union.row_count.saturating_add(down);
+            if first.absolute_row != last.absolute_row
+                && first.absolute_row == (first.row > last.row)
+            {
+                // The fixed end is the lower one, so the cells only shorten the range.
+                union.row_count = area.row_count;
+            }
+        }
+        if first.column.is_some() && !(first.absolute_column && last.absolute_column) {
+            union.column_count = union.column_count.saturating_add(right);
+            if first.absolute_column != last.absolute_column
+                && first.absolute_column == (first.column > last.column)
+            {
+                union.column_count = area.column_count;
+            }
+        }
+        union
+    }
+}
+
+fn relative(reference: &Reference) -> bool {
+    let Target::Cells { first, last } = reference.target else {
+        return false;
+    };
+    let ends = [Some(first), last];
+    ends.into_iter()
+        .flatten()
+        .any(|end| !end.absolute_row || !end.absolute_column)
+}
+
+/// A formula for a rule that only knows its own sheet: prefixes that name one of these are dropped.
+pub(crate) fn localised(model: &Model, source: &str, sheets: [ObjectId; 2]) -> Result<String> {
+    let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
+    let mut text = source.to_owned();
+    for reference in parsed.references().iter().rev() {
+        let own = reference
+            .sheet
+            .as_ref()
+            .and_then(|name| model.sheet_by_name(name));
+        if matches!(reference.target, Target::Cells { .. })
+            && reference.workbook.is_none()
+            && reference.end_sheet.is_none()
+            && own.is_some_and(|id| sheets.contains(&id))
+        {
+            text.replace_range(reference.bytes.start..reference.target_bytes().start, "");
+        }
+    }
+    Ok(text)
+}
+
 impl Change<'_> {
+    /// What a reference reads now.
+    fn followed(
+        self,
+        area: CellRange,
+        reference: &Reference,
+        reach: Reach,
+    ) -> Result<Option<CellRange>> {
+        match (self, reach) {
+            (Self::Transfer { from, to, .. }, Reach::Spread(..)) if relative(reference) => {
+                let union = reach.union(area, reference);
+                if intersection(union, from) == Some(union) {
+                    return Ok(Some(translated(area, from, to)));
+                }
+                let covered = intersection(union, to) == Some(union);
+                Ok((!covered || intersection(union, from).is_some()).then_some(area))
+            }
+            (Self::Swap(swap), Reach::Beside)
+                if relative(reference) && intersection(area, swap.cut()) == Some(area) =>
+            {
+                Ok(None)
+            }
+            _ => self.reference(area),
+        }
+    }
+
     fn subject(self) -> Option<ObjectId> {
         match self {
             Self::Structure { sheet, .. } => Some(sheet),
+            Self::Swap(swap) => Some(swap.range.table),
             Self::Transfer {
                 from, copy: false, ..
             } => Some(from.table),
@@ -68,6 +168,7 @@ impl Change<'_> {
         reference: &Reference,
         owner: Option<ObjectId>,
         next_owner: Option<ObjectId>,
+        reach: Reach,
     ) -> Result<Option<String>> {
         if reference.workbook.is_some() {
             return Ok(None);
@@ -110,26 +211,13 @@ impl Change<'_> {
             let end = model
                 .sheet_by_name(end_name)
                 .ok_or(ModelError::InvalidFormula)?;
+            // Excel leaves a reference over several sheets as it is, whatever moves on one of them.
             if end != id {
-                let index = |id| {
-                    model
-                        .order()
-                        .iter()
-                        .position(|&entry| entry == id)
-                        .ok_or(ModelError::MissingObject(id))
-                };
-                let (a, b, at) = (index(id)?, index(end)?, index(subject)?);
-                if (a.min(b)..=a.max(b)).contains(&at) {
-                    let area = reference.range(subject).ok_or(ModelError::InvalidFormula)?;
-                    if self.reference(area)? != Some(area) {
-                        return Err(ModelError::InvalidRange(area));
-                    }
-                }
                 return Ok(None);
             }
         }
         let old = reference.range(id).ok_or(ModelError::InvalidFormula)?;
-        let mapped = self.reference(old)?;
+        let mapped = self.followed(old, reference, reach)?;
         if mapped == Some(old) && !crossing {
             return Ok(None);
         }
@@ -143,10 +231,12 @@ impl Change<'_> {
         {
             return Err(ModelError::InvalidFormula);
         }
-        let Some(new) = mapped else {
-            return Ok(Some("#REF!".to_owned()));
-        };
         let target = reference.target_bytes();
+        let Some(new) = mapped else {
+            // Excel keeps the name of the sheet that a formula names.
+            let sheet = &original[reference.bytes.start..target.start];
+            return Ok(Some(format!("{sheet}#REF!")));
+        };
         let mut replacement = String::new();
         if id == new.table && !unqualified {
             replacement.push_str(&original[reference.bytes.start..target.start]);
@@ -173,10 +263,20 @@ impl Change<'_> {
         owner: Option<ObjectId>,
         next_owner: Option<ObjectId>,
     ) -> Result<Option<String>> {
+        self.reached(model, source, (owner, next_owner), Reach::Cell)
+    }
+
+    pub(super) fn reached(
+        self,
+        model: &Model,
+        source: &str,
+        (owner, next_owner): (Option<ObjectId>, Option<ObjectId>),
+        reach: Reach,
+    ) -> Result<Option<String>> {
         let parsed = formula::parse(source).map_err(|_| ModelError::InvalidFormula)?;
         let mut rewritten = None;
         for reference in parsed.references().iter().rev() {
-            if let Some(new) = self.target(model, source, reference, owner, next_owner)? {
+            if let Some(new) = self.target(model, source, reference, owner, next_owner, reach)? {
                 rewritten
                     .get_or_insert_with(|| source.to_owned())
                     .replace_range(reference.bytes.clone(), &new);

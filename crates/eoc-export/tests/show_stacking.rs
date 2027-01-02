@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use std::fmt::Write;
 
 use eoc_export::{
@@ -96,7 +98,7 @@ fn image(snapshot: &Snapshot, slide: SlideId) -> ImagePage {
 fn pdf(snapshot: &Snapshot, slide: SlideId) -> String {
     let mut fonts = fonts();
     let output = Output::new(snapshot, &[slide], &mut fonts, &Options::default()).unwrap();
-    String::from_utf8_lossy(&output.pdf(&mut || false).unwrap()).into_owned()
+    String::from_utf8_lossy(&plain::plain(&output.pdf(&mut || false).unwrap())).into_owned()
 }
 
 fn pixel(image: &ImagePage, x: u32, y: u32) -> [u8; 4] {
@@ -500,5 +502,5 @@ fn a_missing_character_in_a_chart_label_is_printed_and_reported() {
         .collect();
     assert_eq!(found, [(id, "AB形", "形")]);
     let pdf = output.pdf(&mut || false).unwrap();
-    assert!(String::from_utf8_lossy(&pdf).contains(&unicode("AB形")));
+    assert!(String::from_utf8_lossy(&plain::plain(&pdf)).contains(&unicode("AB形")));
 }

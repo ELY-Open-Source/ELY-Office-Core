@@ -1,13 +1,71 @@
 //! ODF 1.4 Part 3 §§16.32–16.34, 17.19–17.20.
 use std::sync::Arc;
 
-use eoc_model::{ListLevel, ListSuffix, Marker, NumberFormat};
+use eoc_model::{Alignment, ListLevel, ListSuffix, Marker, NumberFormat};
 use roxmltree::Node;
 
 use super::{points, signed};
 use crate::odf::{STYLE, TEXT, text::FO};
 use crate::xml::escape;
 use crate::{Error, Result};
+
+/// A level that shows its text and no number.
+fn literal(level: &ListLevel) -> bool {
+    level.marker != Marker::Bullet && !level.pattern.contains('%')
+}
+
+/// The levels as ODT holds them, and for each level the names of what it lost.
+pub(crate) fn hold(levels: &[ListLevel]) -> (Vec<ListLevel>, Vec<Vec<&'static str>>) {
+    let held = levels.iter().enumerate().map(|(index, level)| {
+        let depth = index + 1;
+        let mut level = level.clone();
+        let mut lost = Vec::new();
+        if level.restart_after.take().is_some() {
+            lost.push("list-restart");
+        }
+        if level.tab == level.indent || level.suffix != ListSuffix::Tab {
+            level.tab = None;
+        }
+        match level.alignment {
+            Some(Alignment::Start) => level.alignment = None,
+            Some(Alignment::Justify | Alignment::Distribute) => {
+                level.alignment = None;
+                lost.push("list-alignment");
+            }
+            _ => {}
+        }
+        let known = |format| NUMBERS.iter().any(|(number, _)| *number == format);
+        match level.marker {
+            Marker::Bullet => {
+                level.start = 1;
+                if level.pattern.chars().count() != 1 {
+                    level.marker = Marker::Number(NumberFormat::Decimal);
+                }
+            }
+            Marker::Number(format) if !known(format) => {
+                level.marker = Marker::Number(NumberFormat::Decimal);
+                if level.pattern.contains('%') {
+                    lost.push("number-format");
+                }
+            }
+            Marker::Number(_) => {}
+        }
+        if literal(&level) {
+            level.marker = Marker::Number(NumberFormat::Decimal);
+        } else if level.marker != Marker::Bullet && marker(&level, depth).is_err() {
+            // The text before the first and after the last number stays.
+            let digit = |c: char| c == '%' || c.is_ascii_digit();
+            let first = level.pattern.find('%').unwrap_or_default();
+            let last = level.pattern.rfind('%').unwrap_or_default();
+            let prefix = &level.pattern[..first];
+            let suffix = level.pattern[last..].trim_start_matches(digit);
+            level.pattern = format!("{prefix}%{depth}{suffix}");
+            lost.push("list-pattern");
+        }
+        (level, lost)
+    });
+    held.unzip()
+}
 
 const NUMBERS: [(NumberFormat, &str); 5] = [
     (NumberFormat::Decimal, "1"),
@@ -104,6 +162,7 @@ fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
             .ok_or(Error::Unsupported)?;
         let format = NUMBERS
             .iter()
+            .chain(&[(NumberFormat::Decimal, "")])
             .find(|(_, raw)| *raw == kind)
             .map(|(f, _)| *f)
             .ok_or(Error::Unsupported)?;
@@ -122,24 +181,40 @@ fn level(style: Node<'_, '_>, depth: usize) -> Result<ListLevel> {
             .map_err(|_| Error::Unsupported)?;
         (
             Marker::Number(format),
-            format!("{prefix}{}{suffix}", placeholders(depth, count)),
+            if kind.is_empty() {
+                format!("{prefix}{suffix}")
+            } else {
+                format!("{prefix}{}{suffix}", placeholders(depth, count))
+            },
             start,
         )
     } else {
         return Err(Error::Unsupported);
     };
     let (suffix, indent, first_line) = properties(style)?;
+    let child = |name| style.children().find(|n| n.has_tag_name((STYLE, name)));
+    let place = child("list-level-properties");
+    let align = place.and_then(|n| n.attribute((FO, "text-align")));
+    let stop = place
+        .and_then(|n| n.first_element_child())
+        .filter(|_| suffix == ListSuffix::Tab)
+        .and_then(|n| n.attribute((TEXT, "list-tab-stop-position")));
+    let format = child("text-properties").map(super::super::properties::text_properties);
     Ok(ListLevel {
-        tab: None,
-        alignment: None,
-        format: Default::default(),
+        tab: stop.map(signed).transpose()?.filter(|at| *at != indent),
+        alignment: match align {
+            Some("center") => Some(Alignment::Center),
+            Some("end" | "right") => Some(Alignment::End),
+            _ => None,
+        },
+        format: format.and_then(Result::ok).unwrap_or_default(),
         marker,
         pattern,
         start,
         restart_after: None,
         suffix,
-        indent,
-        first_line,
+        indent: Some(indent),
+        first_line: Some(first_line),
     })
 }
 
@@ -185,6 +260,14 @@ fn marker(level: &ListLevel, depth: usize) -> Result<(&'static str, String)> {
                 format!(r#"text:bullet-char="{}""#, escape(&level.pattern)?),
             ))
         }
+        Marker::Number(_) if literal(level) => Ok((
+            "number",
+            format!(
+                r#"style:num-format="" style:num-prefix="{}" text:start-value="{}""#,
+                escape(&level.pattern)?,
+                level.start
+            ),
+        )),
         Marker::Number(format) => {
             let code = NUMBERS
                 .iter()
@@ -217,27 +300,38 @@ pub(in crate::odf) fn xml(levels: &[ListLevel]) -> Result<String> {
     let mut xml = String::new();
     for (index, level) in levels.iter().enumerate() {
         let depth = index + 1;
-        if level.tab.is_some()
-            || level.alignment.is_some()
-            || level.format != eoc_model::Format::default()
-        {
+        let align = match level.alignment {
+            None | Some(Alignment::Start) => "",
+            Some(Alignment::Center) => r#" fo:text-align="center""#,
+            Some(Alignment::End) => r#" fo:text-align="end""#,
+            Some(_) => return Err(Error::Unrepresentable),
+        };
+        if level.tab.is_some() && level.suffix != ListSuffix::Tab {
             return Err(Error::Unrepresentable);
         }
+        let text = if level.format == eoc_model::Format::default() {
+            String::new()
+        } else {
+            let attributes = super::super::properties::text_attributes(&level.format)?;
+            let attributes = super::super::properties::text_xml_attributes(&attributes)?;
+            format!("<style:text-properties{attributes}/>")
+        };
         let (kind, attrs) = marker(level, depth)?;
-        let indent = points(level.indent);
-        let first = points(level.first_line);
+        let indent = points(level.indent.unwrap_or_default());
+        let first = points(level.first_line.unwrap_or_default());
         let suffix = match level.suffix {
             ListSuffix::Space => "space",
             ListSuffix::Nothing => "nothing",
             ListSuffix::Tab => "listtab",
         };
         let tab = if level.suffix == ListSuffix::Tab {
-            format!(r#" text:list-tab-stop-position="{indent}""#)
+            let stop = points(level.tab.or(level.indent).unwrap_or_default());
+            format!(r#" text:list-tab-stop-position="{stop}""#)
         } else {
             String::new()
         };
         xml.push_str(&format!(
-            r#"<text:list-level-style-{kind} text:level="{depth}" {attrs}><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="{suffix}"{tab} fo:margin-left="{indent}" fo:text-indent="{first}"/></style:list-level-properties></text:list-level-style-{kind}>"#
+            r#"<text:list-level-style-{kind} text:level="{depth}" {attrs}><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"{align}><style:list-level-label-alignment text:label-followed-by="{suffix}"{tab} fo:margin-left="{indent}" fo:text-indent="{first}"/></style:list-level-properties>{text}</text:list-level-style-{kind}>"#
         ));
         if xml.len() > crate::MAX_EXPANDED_BYTES {
             return Err(Error::Limit);

@@ -75,6 +75,7 @@ pub fn package(rng: &mut Rng) -> Case {
     let notes = ClipNotes {
         confidential: rng.one_in(2),
         lost_changes: rng.below(9) as u32,
+        lost_rules: rng.below(9) as u32,
     };
     let data = session.pack_clip(&clip, notes).unwrap();
     Case::valid(data, Vec::new())

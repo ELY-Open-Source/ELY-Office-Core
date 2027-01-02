@@ -244,6 +244,31 @@ fn continuous_balanced_columns_resize_the_rule_and_the_tail_on_the_shared_page()
     Ok(())
 }
 
+/// What follows the columns decides whether they end level, so a change there lays them out again.
+#[test]
+fn a_changed_start_of_the_next_section_levels_the_columns_before_it() -> Result<()> {
+    let mut model = prefix()?;
+    model.set_word_settings(WordSettings::default())?;
+    let text = paragraph(&mut model, "B\nC\nD\nE", columns(8))?;
+    let mut tail = section(8, 3000);
+    tail.start = SectionBreak::NextPage;
+    let last = paragraph(&mut model, "F", tail.clone())?;
+    tail.start = SectionBreak::Continuous;
+    let doc = Document::new(model)?;
+    let before = doc.snapshot()?;
+    let edited = doc.edit(before.version(), |tx| {
+        let mut props = tx.model().paragraph_properties(last)?.clone();
+        props.section = Some(Box::new(tail));
+        tx.set_paragraph_properties(last, props)
+    })?;
+    let (original, changed) = history(&doc, &before, &edited, &options())?;
+    for (pages, left) in [(&original, 4), (&changed, 2)] {
+        let lines = pages[4].lines.iter().filter(|line| line.object == text);
+        assert_eq!(lines.filter(|line| line.x == MARGIN).count(), left);
+    }
+    Ok(())
+}
+
 #[test]
 fn growing_the_final_column_group_keeps_full_pages_and_rebalances_the_last_sheet() -> Result<()> {
     let mut model = prefix()?;

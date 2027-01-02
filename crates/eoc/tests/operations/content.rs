@@ -403,7 +403,14 @@ fn storage_returns_written_revision_fingerprint_differences_and_refusals() {
         };
         let fonts = engine.document_fonts(&session, id).unwrap();
         engine
-            .export_document_pdf(Queue::Background, later.clone(), fonts, options, selection)
+            .export_document_pdf(
+                Queue::Background,
+                later.clone(),
+                fonts,
+                options,
+                selection,
+                Default::default(),
+            )
             .unwrap()
             .wait()
     };

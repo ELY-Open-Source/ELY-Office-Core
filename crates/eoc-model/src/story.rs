@@ -1,4 +1,4 @@
-//! A block of a text document belongs to the body or to the story of exactly one table cell.
+//! A block of a text document belongs to the body or to exactly one story outside of it.
 mod cells;
 mod plain;
 
@@ -14,17 +14,45 @@ use crate::{
 
 const MAX_DEPTH: usize = 16;
 
+/// A list of blocks outside of the body order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoryId {
+    Cell(CellAddress),
+}
+
+impl StoryId {
+    /// The object that the story is a part of.
+    pub fn holder(self) -> ObjectId {
+        match self {
+            Self::Cell(cell) => cell.table,
+        }
+    }
+
+    /// Why this story cannot lose its last block.
+    fn emptied(self) -> ModelError {
+        match self {
+            Self::Cell(cell) => ModelError::CellContent(cell),
+        }
+    }
+}
+
+impl From<CellAddress> for StoryId {
+    fn from(cell: CellAddress) -> Self {
+        Self::Cell(cell)
+    }
+}
+
 /// What holds an object that is not in the body order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
-    Cell(CellAddress),
+    Story(StoryId),
     Chart(ObjectId),
 }
 
 impl Owner {
     pub fn object(self) -> ObjectId {
         match self {
-            Self::Cell(cell) => cell.table,
+            Self::Story(story) => story.holder(),
             Self::Chart(chart) => chart,
         }
     }
@@ -34,8 +62,8 @@ impl Owner {
 pub enum Place {
     /// Index in `Model::order`.
     Body(usize),
-    /// Index in the story of a table cell.
-    Cell { cell: CellAddress, index: usize },
+    /// Index in a story outside of the body.
+    Story { story: StoryId, index: usize },
     /// Data of this chart, which is not part of the visible document.
     ChartData(ObjectId),
 }
@@ -86,12 +114,17 @@ impl Model {
         }
     }
 
-    /// The cell that holds this block directly.
-    pub fn cell_of(&self, id: ObjectId) -> Option<CellAddress> {
+    /// The story outside of the body that holds this block directly.
+    pub fn story_of(&self, id: ObjectId) -> Option<StoryId> {
         match self.owners.get(&id) {
-            Some(&Owner::Cell(cell)) => Some(cell),
+            Some(&Owner::Story(story)) => Some(story),
             _ => None,
         }
+    }
+
+    /// The cell that holds this block directly.
+    pub fn cell_of(&self, id: ObjectId) -> Option<CellAddress> {
+        self.story_of(id).map(|StoryId::Cell(cell)| cell)
     }
 
     /// The layout of the cell around a block, which also holds what its table style gives to text.
@@ -116,32 +149,42 @@ impl Model {
         Ok(format)
     }
 
-    pub fn story(&self, cell: CellAddress) -> Result<&[ObjectId], ModelError> {
-        crate::EditTarget::Cell(cell).check(self)?;
-        let Object::Table(table) = self.object(cell.table)? else {
-            return Err(ModelError::InvalidCell(cell));
-        };
-        Ok(table.story(cell.row, cell.column))
+    pub fn story(&self, story: impl Into<StoryId>) -> Result<&[ObjectId], ModelError> {
+        match story.into() {
+            StoryId::Cell(cell) => {
+                crate::EditTarget::Cell(cell).check(self)?;
+                let Object::Table(table) = self.object(cell.table)? else {
+                    return Err(ModelError::InvalidCell(cell));
+                };
+                Ok(table.story(cell.row, cell.column))
+            }
+        }
+    }
+
+    fn story_mut(&mut self, story: StoryId) -> Result<&mut Vec<ObjectId>, ModelError> {
+        match story {
+            StoryId::Cell(cell) => Ok(self.table_mut(cell.table)?.story_mut(cell.row, cell.column)),
+        }
     }
 
     pub fn place(&self, id: ObjectId) -> Result<Place, ModelError> {
         let missing = ModelError::MissingObject(id);
-        let cell = match self.owners.get(&id) {
+        let story = match self.owners.get(&id) {
             None => return self.order.index_of(&id).map(Place::Body).ok_or(missing),
             Some(&Owner::Chart(chart)) => return Ok(Place::ChartData(chart)),
-            Some(&Owner::Cell(cell)) => cell,
+            Some(&Owner::Story(story)) => story,
         };
-        let index = self.story(cell)?.iter().position(|&key| key == id);
-        Ok(Place::Cell {
-            cell,
+        let index = self.story(story)?.iter().position(|&key| key == id);
+        Ok(Place::Story {
+            story,
             index: index.ok_or(missing)?,
         })
     }
 
-    /// The blocks of the same cell, or the whole body.
+    /// The blocks of the same story, or the whole body.
     pub(crate) fn siblings(&self, id: ObjectId) -> Result<&[ObjectId], ModelError> {
-        match self.cell_of(id) {
-            Some(cell) => self.story(cell),
+        match self.story_of(id) {
+            Some(story) => self.story(story),
             None => Ok(self.order()),
         }
     }
@@ -170,20 +213,19 @@ impl Model {
         }
     }
 
-    /// Number of tables around the blocks of this table, itself included.
-    fn table_depth(&self, mut table: ObjectId) -> usize {
+    /// Number of stories around the blocks of this object, its own included.
+    fn story_depth(&self, mut holder: ObjectId) -> usize {
         let mut depth = 1;
-        while let Some(cell) = self.cell_of(table) {
+        while let Some(story) = self.story_of(holder) {
             depth += 1;
-            table = cell.table;
+            holder = story.holder();
         }
         depth
     }
 
-    fn attach(&mut self, cell: CellAddress, index: usize, id: ObjectId) -> Result<(), ModelError> {
-        let table = self.table_mut(cell.table)?;
-        table.story_mut(cell.row, cell.column).insert(index, id);
-        self.owners.insert(id, Owner::Cell(cell));
+    fn attach(&mut self, story: StoryId, index: usize, id: ObjectId) -> Result<(), ModelError> {
+        self.story_mut(story)?.insert(index, id);
+        self.owners.insert(id, Owner::Story(story));
         Ok(())
     }
 
@@ -193,18 +235,22 @@ impl Model {
             return Err(ModelError::InvalidCell(cell));
         };
         let end = table.story(cell.row, cell.column).len();
-        self.attach(cell, end, id)?;
+        self.attach(cell.into(), end, id)?;
         Ok(id)
     }
 
     /// The length of a story that can take blocks. Plain cell text has to become blocks first.
-    fn open_story(&self, cell: CellAddress) -> Result<usize, ModelError> {
-        let invalid = ModelError::InvalidCell(cell);
-        let table = self.document_table(cell.table)?;
-        if !table.is_anchor(cell.row, cell.column) || !table.takes_story(cell.row, cell.column) {
-            return Err(invalid);
+    fn open_story(&self, story: StoryId) -> Result<usize, ModelError> {
+        match story {
+            StoryId::Cell(cell) => {
+                let table = self.document_table(cell.table)?;
+                let (row, column) = (cell.row, cell.column);
+                if !table.is_anchor(row, column) || !table.takes_story(row, column) {
+                    return Err(ModelError::InvalidCell(cell));
+                }
+                Ok(table.story(row, column).len())
+            }
         }
-        Ok(table.story(cell.row, cell.column).len())
     }
 
     /// A table with blocks in any cell needs at least one in every cell when the edit ends.
@@ -214,17 +260,26 @@ impl Model {
         index: usize,
         object: Object,
     ) -> Result<ObjectId, ModelError> {
-        let len = self.open_story(cell)?;
+        self.insert_in_story(cell.into(), index, object)
+    }
+
+    pub fn insert_in_story(
+        &mut self,
+        story: StoryId,
+        index: usize,
+        object: Object,
+    ) -> Result<ObjectId, ModelError> {
+        let len = self.open_story(story)?;
         if index > len {
             return Err(ModelError::InvalidPosition { index, len });
         }
         if let Object::Table(table) = &object
-            && self.table_depth(cell.table) + table.nesting() > MAX_DEPTH
+            && self.story_depth(story.holder()) + table.nesting() > MAX_DEPTH
         {
             return Err(ModelError::ResourceLimit);
         }
         let id = self.create(object, None)?;
-        self.attach(cell, index, id)?;
+        self.attach(story, index, id)?;
         Ok(id)
     }
 
@@ -447,7 +502,7 @@ impl Model {
         let Object::Table(table) = self.object(id)? else {
             return Ok(());
         };
-        if self.cell_of(id).is_some() && self.table_depth(id) + table.nesting() > MAX_DEPTH + 1 {
+        if self.story_of(id).is_some() && self.story_depth(id) + table.nesting() > MAX_DEPTH + 1 {
             return Err(ModelError::ResourceLimit);
         }
         if !table.has_stories() {
@@ -499,7 +554,7 @@ impl Model {
         Ok(())
     }
 
-    /// Removes a block of a cell, or a table together with its cells.
+    /// Removes a block of a story, or a table together with its cells.
     pub(crate) fn remove_tree(&mut self, id: ObjectId) -> Result<Object, ModelError> {
         let mut next = self.fork();
         let object = self.object(id)?.clone();
@@ -507,12 +562,12 @@ impl Model {
             Place::Body(index) => {
                 next.edit_order().remove(index);
             }
-            Place::Cell { cell, index } => {
-                let story = next.table_mut(cell.table)?.story_mut(cell.row, cell.column);
-                if story.len() == 1 {
-                    return Err(ModelError::CellContent(cell));
+            Place::Story { story, index } => {
+                let blocks = next.story_mut(story)?;
+                if blocks.len() == 1 {
+                    return Err(story.emptied());
                 }
-                story.remove(index);
+                blocks.remove(index);
             }
             Place::ChartData(source) => {
                 return Err(ModelError::ObjectInUse { target: id, source });
@@ -580,7 +635,7 @@ impl Model {
         index..index + 1 + count
     }
 
-    /// Moves a block between the body and cells. The index counts without the moved blocks.
+    /// Moves a block between the body and other stories. The index counts without the moved blocks.
     pub fn move_block(&mut self, id: ObjectId, to: Place) -> Result<(), ModelError> {
         let from = self.place(id)?;
         if matches!(from, Place::ChartData(_)) || matches!(to, Place::ChartData(_)) {
@@ -592,19 +647,19 @@ impl Model {
         if self.slide_of(id)?.is_some() || self.sheet(id).is_some() {
             return Err(ModelError::InvalidLocation);
         }
-        if matches!(to, Place::Cell { .. })
+        if matches!(to, Place::Story { .. })
             && matches!(self.object(id)?, Object::Paragraph(_))
             && self.paragraph_properties(id)?.section.is_some()
         {
             return Err(ModelError::InvalidLocation);
         }
-        if let Place::Cell { cell, .. } = to {
-            let mut outer = Some(cell);
-            while let Some(cell) = outer {
-                if cell.table == id {
+        if let Place::Story { story, .. } = to {
+            let mut outer = Some(story);
+            while let Some(story) = outer {
+                if story.holder() == id {
                     return Err(ModelError::SelfReference(id));
                 }
-                outer = self.cell_of(cell.table);
+                outer = self.story_of(story.holder());
             }
         }
         let mut next = self.fork();
@@ -617,24 +672,21 @@ impl Model {
                     .map(|_| order.remove(range.start))
                     .collect::<Vec<_>>()
             }
-            Place::Cell { cell, index } => {
-                let range = self.group(id, self.story(cell)?, index);
-                let story = next.table_mut(cell.table)?.story_mut(cell.row, cell.column);
-                if story.len() == range.len() {
-                    let inside = matches!(to, Place::Cell { cell: target, .. } if target == cell);
-                    return if inside {
-                        Ok(())
-                    } else {
-                        Err(ModelError::CellContent(cell))
-                    };
+            Place::Story { story, index } => {
+                let range = self.group(id, self.story(story)?, index);
+                let blocks = next.story_mut(story)?;
+                if blocks.len() == range.len() {
+                    let inside =
+                        matches!(to, Place::Story { story: target, .. } if target == story);
+                    return if inside { Ok(()) } else { Err(story.emptied()) };
                 }
-                story.drain(range).collect()
+                blocks.drain(range).collect()
             }
             Place::ChartData(_) => return Err(ModelError::InvalidLocation),
         };
         let (index, len) = match to {
             Place::Body(index) => (index, next.order.len()),
-            Place::Cell { cell, index } => (index, next.open_story(cell)?),
+            Place::Story { story, index } => (index, next.open_story(story)?),
             Place::ChartData(_) => return Err(ModelError::InvalidLocation),
         };
         if index > len {
@@ -646,13 +698,13 @@ impl Model {
                     next.owners.remove(&block);
                     next.edit_order().insert(index + offset, block);
                 }
-                Place::Cell { cell, .. } => next.attach(cell, index + offset, block)?,
+                Place::Story { story, .. } => next.attach(story, index + offset, block)?,
                 Place::ChartData(_) => return Err(ModelError::InvalidLocation),
             }
         }
         for block in next.walk_from(&[id]) {
             if matches!(next.object(block)?, Object::Table(_))
-                && next.table_depth(block) > MAX_DEPTH
+                && next.story_depth(block) > MAX_DEPTH
             {
                 return Err(ModelError::ResourceLimit);
             }
@@ -765,7 +817,7 @@ impl Model {
                 };
                 for (index, &block) in story.iter().enumerate() {
                     let copy = next.duplicate_entry(block, false)?;
-                    next.attach(cell, index, copy)?;
+                    next.attach(cell.into(), index, copy)?;
                     made.insert(block, copy);
                     pending.push((block, copy));
                 }
@@ -802,6 +854,17 @@ impl Transaction<'_> {
         Ok(id)
     }
 
+    pub fn insert_in_story(
+        &mut self,
+        story: StoryId,
+        index: usize,
+        object: Object,
+    ) -> Result<ObjectId, ModelError> {
+        let id = self.0.insert_in_story(story, index, object)?;
+        self.mark_added(id);
+        Ok(id)
+    }
+
     /// Turns the text and nested tables of plain cells into blocks. Other tables stay as they are.
     pub fn adopt_cells(&mut self, table: ObjectId) -> Result<(), ModelError> {
         self.0.adopt_cells(table)
@@ -821,7 +884,7 @@ impl Transaction<'_> {
         self.0.edit_table(table, edit)
     }
 
-    /// Moves a block between the body and cells. The index counts without the moved blocks.
+    /// Moves a block between the body and other stories. The index counts without the moved blocks.
     pub fn move_block(&mut self, id: ObjectId, to: Place) -> Result<(), ModelError> {
         self.0.move_block(id, to)
     }

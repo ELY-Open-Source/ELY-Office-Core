@@ -143,7 +143,7 @@ pub(super) fn properties(
         };
         out.push((STYLE, "protect", flags.into()));
     }
-    check(old.clip == new.clip)?;
+    check(old.clip == new.clip && old.form == new.form)?;
     let mut opacity = (new.opacity != old.opacity).then_some(new.opacity);
     if new.opacity != 255
         && (new.opacity != old.opacity

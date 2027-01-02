@@ -229,7 +229,7 @@ fn invalid_workbooks_and_unrepresentable_content_are_rejected() -> Result<()> {
         build(&model, class, &[], false).err(),
         Some(Error::Unrepresentable)
     );
-    for name in ["", " ", "1:2", "'1", "1'", "1/2", "[1]", "1\0", "History"] {
+    for name in ["", "1:2", "'1", "1'", "1/2", "[1]", "1\0", "History"] {
         assert_eq!(
             workbook(class, &[visible(name)]),
             Err(Error::Unrepresentable)

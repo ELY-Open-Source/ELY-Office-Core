@@ -280,3 +280,82 @@ fn stored_and_descending_orders_decide_and_new_or_blank_items_come_last() {
         Err(Error::Table(TableError::InvalidLayout))
     );
 }
+
+#[test]
+fn a_formula_reads_only_the_totals_that_the_report_shows() {
+    use eoc_model::CellValue;
+    let document = new_workbook().unwrap();
+    let mut layout = layout(&document, PivotForm::Compact, true);
+    layout.columns.push(PivotField::new(2));
+    let id = layout.anchor.table;
+    let edited = document
+        .edit(document.snapshot().unwrap().version(), |tx| {
+            for (column, title) in ["K", "P", "M", "N"].into_iter().enumerate() {
+                let at = CellAddress {
+                    table: id,
+                    row: 0,
+                    column: column as u32,
+                };
+                eoc_table::edit::set_value(tx, at, CellValue::Text(title.into()))?;
+            }
+            for (row, (region, item, month, n)) in RECORDS.into_iter().enumerate() {
+                let values = [region, item, month].map(|s| CellValue::Text(s.into()));
+                for (column, value) in values.into_iter().chain([CellValue::Number(n)]).enumerate()
+                {
+                    let at = CellAddress {
+                        table: id,
+                        row: row as u32 + 1,
+                        column: column as u32,
+                    };
+                    eoc_table::edit::set_value(tx, at, value)?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let snapshot = pivot::create(&document, &edited, layout).unwrap();
+    let context = eoc_table::eval::Context {
+        now: 0.0,
+        seed: 1,
+        cell_limit: 1000,
+    };
+    let at = CellAddress {
+        table: id,
+        row: 40,
+        column: 0,
+    };
+    let missing = || Value::Error("#REF!".into());
+    for (arguments, expected) in [
+        ("\"N\",G1", Value::Number(31.)),
+        ("\"sum\",G2", Value::Number(31.)),
+        ("\"N\",G1,\"K\",\"west\"", Value::Number(28.)),
+        ("\"N\",G1,\"P\",\"b\",\"K\",\"West\"", Value::Number(24.)),
+        (
+            "\"N\",G1,\"K\",\"West\",\"P\",\"b\",\"M\",\"X\"",
+            Value::Number(8.),
+        ),
+        (
+            "\"N\",G1,\"K\",\"West\",\"P\",\"a\",\"M\",\"Y\"",
+            Value::Number(0.),
+        ),
+        ("\"N\",G1,\"M\",\"Y\"", Value::Number(18.)),
+        ("\"N\",G1,\"P\",\"b\"", missing()),
+        ("\"N\",G1,\"K\",\"North\"", missing()),
+        ("\"Q\",G1", missing()),
+        ("\"N\",A30", missing()),
+        ("G1,\"West b\"", Value::Number(24.)),
+    ] {
+        let source = format!("=GETPIVOTDATA({arguments})");
+        let output = eoc_table::eval::evaluate(
+            &eoc_table::formula::parse(&source).unwrap(),
+            at,
+            snapshot.model(),
+            &context,
+            |_| Ok(Value::Blank),
+            |_| None,
+            |_| Ok(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(output.values, [expected], "{source}");
+    }
+}

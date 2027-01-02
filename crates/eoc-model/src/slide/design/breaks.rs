@@ -26,7 +26,7 @@ pub(super) fn spacing(
                 .levels
                 .get(usize::from(numbering.level))
                 .ok_or(ModelError::InvalidLocation)?;
-            next.start = Some(level.indent);
+            next.start = Some(level.indent.unwrap_or_default());
         }
         next.page_break_before = None;
         next.column_break_before = None;

@@ -64,23 +64,21 @@ fn xfd_insertions_keep_continuous_formatting_on_both_sides_of_an_override() -> R
             (r, c - 1),
             (r + 1, 0),
             (0, c + 1),
+            // Inserted tracks look like the one before them.
+            (r, c),
+            (r + 1, c),
+            (r, c + 1),
         ] {
             assert!(!grid.is_locked(row, column));
             assert!(grid.is_concealed(row, column));
             assert!(grid.is_wrapped(row, column));
             assert_eq!(grid.direction(row, column), CellDirection::RightToLeft);
         }
-        for (row, column) in [(r, c), (r + 1, c), (r, c + 1), (r + 1, c + 1)] {
-            assert!(grid.is_locked(row, column));
-            assert!(!grid.is_concealed(row, column));
-            assert!(!grid.is_wrapped(row, column));
-            let expected = if row > r && column > c {
-                CellDirection::BottomToTop
-            } else {
-                CellDirection::LeftToRight
-            };
-            assert_eq!(grid.direction(row, column), expected);
-        }
+        let (row, column) = (r + 1, c + 1);
+        assert!(grid.is_locked(row, column));
+        assert!(!grid.is_concealed(row, column));
+        assert!(!grid.is_wrapped(row, column));
+        assert_eq!(grid.direction(row, column), CellDirection::BottomToTop);
         assert_eq!(grid.unlocked().count(), 2);
         assert_eq!(grid.wrapped().count(), 2);
         assert_eq!(grid.directions().count(), 3);
@@ -122,11 +120,7 @@ fn whole_column_formats_support_point_overrides_without_allocating_cells() -> Re
     }
     grid.set_wrap(ROWS - 1..ROWS, COLUMNS - 1..COLUMNS, false)?;
     grid.set_locked(ROWS - 1..ROWS, COLUMNS - 1..COLUMNS, true)?;
-    grid.set_direction(
-        ROWS - 1..ROWS,
-        COLUMNS - 1..COLUMNS,
-        CellDirection::LeftToRight,
-    )?;
+    grid.set_direction(ROWS - 1..ROWS, COLUMNS - 1..COLUMNS, None)?;
     assert!(!grid.is_wrapped(ROWS - 1, COLUMNS - 1));
     assert!(grid.is_locked(ROWS - 1, COLUMNS - 1));
     assert_eq!(
@@ -211,7 +205,7 @@ fn million_row_locks_and_independent_formatting_are_rectangles_not_cell_lists()
     );
     grid.set_locked(rows.clone(), columns.clone(), true)?;
     grid.set_wrap(rows.clone(), columns.clone(), false)?;
-    grid.set_direction(rows, columns, CellDirection::LeftToRight)?;
+    grid.set_direction(rows, columns, None)?;
     assert_eq!(*grid, WorksheetGrid::default());
     assert_eq!(table.cells().count(), 0);
     Ok(())

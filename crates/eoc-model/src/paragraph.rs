@@ -1,5 +1,6 @@
 mod decoration;
 mod frame;
+mod indents;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use crate::{
 
 pub use decoration::*;
 pub use frame::*;
+pub use indents::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineSpacing {
@@ -72,8 +74,9 @@ pub struct ListLevel {
     pub alignment: Option<Alignment>,
     pub tab: Option<i32>,
     pub format: Format,
-    pub indent: i32,
-    pub first_line: i32,
+    /// Nothing when the level leaves the indent to the style of the paragraph.
+    pub indent: Option<i32>,
+    pub first_line: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +98,8 @@ pub struct ParagraphFlow {
     pub start: Option<i32>,
     pub end: Option<i32>,
     pub first_line: Option<i32>,
+    /// Take the place of the distances in twips where they are not zero.
+    pub character_indents: CharacterIndents,
     pub before: Option<u32>,
     pub after: Option<u32>,
     pub before_lines: Option<i32>,
@@ -571,6 +576,32 @@ impl Transaction<'_> {
         properties: ParagraphProperties,
     ) -> Result<(), ModelError> {
         self.0.check_edit_target(crate::EditTarget::Object(id))?;
+        let before = self.0.paragraph_properties(id)?;
+        let old = &before.references;
+        let kept = |references: &[crate::TextReference]| -> Vec<_> {
+            let kinds = references.iter().map(|r| &r.kind);
+            kinds
+                .filter(|kind| matches!(kind, crate::ReferenceKind::Kept(_)))
+                .cloned()
+                .collect()
+        };
+        if kept(old) != kept(&properties.references) {
+            return Err(crate::reference::kept(id));
+        }
+        let known = |new: &crate::TextReference| old.iter().any(|r| r.kind == new.kind);
+        if (properties.references.iter()).any(|new| new.is_opaque() && !known(new)) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let old = &before.flow;
+        let sides = |flow: &ParagraphFlow| (flow.start, flow.end, flow.first_line);
+        let mut properties = properties;
+        if sides(old) != sides(&properties.flow) {
+            let inherited = match self.0.object_style(id)? {
+                Some(style) => self.0.inherited_paragraph(style)?.1,
+                None => ParagraphFlow::default(),
+            };
+            properties.flow.settle_indents(old, &inherited);
+        }
         self.0.set_paragraph_properties(id, properties)
     }
 }
@@ -593,6 +624,7 @@ pub(super) fn rebase(
     for (range, value) in edits {
         if &before[range.clone()] != *value {
             props.check_content(id, range)?;
+            crate::reference::check_kept(&props.references, id, range)?;
         }
     }
     let mut next = (**props).clone();
@@ -604,6 +636,20 @@ pub(super) fn rebase(
             edge(span.bytes.start)
         };
         span.bytes = start..edge(span.bytes.end);
+    }
+    for plain in crate::reference::plain(props, edits) {
+        next.characters = (next.characters.iter())
+            .flat_map(|span| {
+                let (start, end) = (span.bytes.start, span.bytes.end);
+                [start..end.min(plain.start), start.max(plain.end)..end].map(|bytes| {
+                    CharacterStyle {
+                        bytes,
+                        style: span.style,
+                    }
+                })
+            })
+            .filter(|span| span.bytes.start < span.bytes.end)
+            .collect();
     }
     next.characters.retain(|s| !s.bytes.is_empty());
     let mut changes = edits
@@ -637,7 +683,7 @@ pub(super) fn rebase(
         }
         control.bytes = range;
     }
-    crate::reference::rebase(&mut next.references, before, edits);
+    crate::reference::rebase(&mut next.references, &props.controls, before, edits);
     Ok((next != ParagraphProperties::default()).then(|| Arc::new(next)))
 }
 

@@ -445,7 +445,7 @@ fn clearing_middle_of_equal_runs_keeps_neighboring_entity_spelling_and_style_ref
 #[test]
 fn clearing_direct_paragraph_text_and_editing_alignment_keeps_unmodeled_styles_on_a_private_copy()
 -> Result<()> {
-    let shared = r##"<s:style s:name="P" s:family="paragraph"><s:paragraph-properties f:text-align="center" f:margin-left="12pt"/><s:text-properties f:background-color="#123456" s:text-position="super" s:text-underline-style="solid"/></s:style>"##;
+    let shared = r##"<s:style s:name="P" s:family="paragraph"><s:paragraph-properties f:text-align="center" f:margin-left="12pt"/><s:text-properties f:background-color="#123456" s:text-position="super" s:text-blinking="true"/></s:style>"##;
     let auto = format!(
         r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:f="{FO}">{shared}</office:automatic-styles>"#
     );
@@ -475,10 +475,7 @@ fn clearing_direct_paragraph_text_and_editing_alignment_keeps_unmodeled_styles_o
     assert!(source.contains(shared));
     assert!(source.contains(second));
     assert!(source.contains("&#x4E2D;"));
-    assert_eq!(
-        source.matches(r#"s:text-underline-style="solid""#).count(),
-        2
-    );
+    assert_eq!(source.matches(r#"s:text-blinking="true""#).count(), 2);
     let result = doc.snapshot()?;
     for (&old, &new) in changed.model().order().iter().zip(result.model().order()) {
         assert_eq!(changed.model().object(old)?, result.model().object(new)?);

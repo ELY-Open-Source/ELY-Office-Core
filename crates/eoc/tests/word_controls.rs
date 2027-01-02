@@ -351,10 +351,12 @@ fn bound_controls_are_kept_opaque_and_cannot_be_rewritten_through_their_display_
         assert!(source.contains(&inline));
         assert!(source.contains(&block));
         check(&reopened.snapshot()?, "ABZ", &[])?;
-        let invalid = doc.edit(changed.version(), |tx| {
-            tx.replace_utf8(EditTarget::Object(a), &[(1..2, "Q")])
-        })?;
-        assert_eq!(package.encode(&invalid), Err(Error::Unrepresentable));
+        assert!(matches!(
+            doc.edit(changed.version(), |tx| {
+                tx.replace_utf8(EditTarget::Object(a), &[(1..2, "Q")])
+            }),
+            Err(ModelError::Restricted { .. })
+        ));
     }
     Ok(())
 }

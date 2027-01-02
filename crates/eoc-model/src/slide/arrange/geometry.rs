@@ -211,15 +211,38 @@ impl Frame {
         })
     }
 
+    // PowerPoint 16.0.20625, measured at 24 angles and in nested groups: nothing is ever skewed. A
+    // member takes the two factors of its group along its own axes, or along swapped ones when it is
+    // turned by 45 to under 135 or 225 to under 315 degrees.
     fn inside(self, space: SlideRect, outer: Self) -> Self {
         let center = space.center();
         let x = outer.x.map(|v| v / space.width_emu as f64);
         let y = outer.y.map(|v| v / space.height_emu as f64);
         let offset = [self.center[0] - center[0], self.center[1] - center[1]];
+        let angle = self.x[1].atan2(self.x[0]).to_degrees() * 60_000.;
+        let angle = (angle.round() as i64).rem_euclid(180 * 60_000);
+        let mut factors = [x, y].map(|v| v[0].hypot(v[1]));
+        let directions = [x, y].map(|v| {
+            let length = v[0].hypot(v[1]);
+            v.map(|part| part / length)
+        });
+        if (45 * 60_000..135 * 60_000).contains(&angle) {
+            factors.swap(0, 1);
+        }
+        let axis = |own: Point, factor: f64| {
+            apply([0., 0.], directions[0], directions[1], own).map(|v| v * factor)
+        };
+        // Equal factors need no second rounding.
+        let even = (factors[0] - factors[1]).abs() <= 1e-12 * factors[0].max(factors[1]);
+        let [along, across] = if even {
+            [self.x, self.y].map(|own| apply([0., 0.], x, y, own))
+        } else {
+            [axis(self.x, factors[0]), axis(self.y, factors[1])]
+        };
         Self {
             center: apply(outer.center, x, y, offset),
-            x: apply([0., 0.], x, y, self.x),
-            y: apply([0., 0.], x, y, self.y),
+            x: along,
+            y: across,
         }
     }
 
@@ -331,7 +354,7 @@ impl Model {
     }
 
     pub(super) fn world_frame(&self, id: ObjectId) -> Result<(Frame, bool, [bool; 2])> {
-        let mut frame = self.local_frame(id)?;
+        let mut owners = Vec::new();
         let mut current = id;
         let mut visible = true;
         let mut flips = [false; 2];
@@ -347,8 +370,15 @@ impl Model {
             let Some(owner) = self.group_parent(current)? else {
                 break;
             };
-            frame = frame.inside(self.group_space(owner)?, self.local_frame(owner)?);
+            owners.push(owner);
             current = owner;
+        }
+        // The factors of an inner group are those it has on the slide.
+        let mut frame = self.local_frame(current)?;
+        while let Some(owner) = owners.pop() {
+            let member = owners.last().copied().unwrap_or(id);
+            let space = self.group_space(owner)?;
+            frame = self.local_frame(member)?.inside(space, frame);
         }
         Ok((frame, visible, flips))
     }
@@ -380,13 +410,15 @@ impl Model {
             .and_then(|s| s.shadow)
             .filter(|s| visible && s.rgba[3] > 0)
             .map(|s| {
+                let zoom = outline::SlideTransform::new(frame, rect).zoom();
                 let [l, t, r, b] =
-                    outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect);
-                let [x, y] = s.offset_emu.map(|v| v as f64);
-                let blur = s.blur_emu as f64;
+                    outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect, zoom);
+                // A group does not stretch the shadows of its members.
+                let [x, y] = [0, 1].map(|i| s.offset_emu[i] as f64 / zoom[i]);
+                let [wide, high] = zoom.map(|v| s.blur_emu as f64 / v);
                 frame.cover(
                     rect,
-                    [l + x - blur, t + y - blur, r + x + blur, b + y + blur],
+                    [l + x - wide, t + y - high, r + x + wide, b + y + high],
                 )
             })
             .transpose()?;
@@ -501,7 +533,6 @@ impl Model {
         let mut style = self.drawing_style(child)?.cloned().unwrap_or_default();
         let width = frame.x[0].hypot(frame.x[1]);
         let height = frame.y[0].hypot(frame.y[1]);
-        // A single DrawingStyle cannot represent shear from anisotropic scaling after rotation.
         let dot = frame.x[0] * frame.y[0] + frame.x[1] * frame.y[1];
         if dot.abs() > width * height * 1e-12 || width.round() < 1. || height.round() < 1. {
             return Err(ModelError::InvalidLocation);
@@ -520,7 +551,13 @@ impl Model {
         drawing.left_emu = emu(frame.center[0] - drawing.width_emu as f64 * 0.5)?;
         drawing.top_emu = emu(frame.center[1] - drawing.height_emu as f64 * 0.5)?;
         SlideRect::from(&drawing).validate()?;
-        scale_local(&mut drawing, &mut style, old, true)?;
+        // A group leaves the width of lines and the place of shadows as they are.
+        scale_local(&mut drawing, &mut style, old, false)?;
+        let size = [
+            drawing.width_emu as f64 / old.width_emu as f64,
+            drawing.height_emu as f64 / old.height_emu as f64,
+        ];
+        scale_fill(&mut style, size)?;
         Ok((drawing, style))
     }
 }
@@ -544,7 +581,7 @@ pub(in crate::slide) fn scale_local_by(
     sy: f64,
     effects: bool,
 ) -> Result<()> {
-    use crate::{Fill, Segment, VectorPath};
+    use crate::{Segment, VectorPath};
 
     if sx == 1. && sy == 1. {
         return Ok(());
@@ -599,12 +636,19 @@ pub(in crate::slide) fn scale_local_by(
     if let Some(stroke) = &mut style.stroke {
         stroke.width_emu = scale(stroke.width_emu)?;
     }
+    scale_fill(style, [sx, sy])
+}
+
+fn scale_fill(style: &mut DrawingStyle, [sx, sy]: [f64; 2]) -> Result<()> {
+    use crate::Fill;
+
     match &mut style.fill {
         Some(Fill::Radial {
             center, radius_emu, ..
         }) => {
-            point(center)?;
-            *radius_emu = scale(*radius_emu)?;
+            *center = [emu(center[0] as f64 * sx)?, emu(center[1] as f64 * sy)?];
+            // A circle stays one. Its size under unequal factors was not measured.
+            *radius_emu = (emu(*radius_emu as f64 * (sx * sy).sqrt())? as u64).max(1);
         }
         Some(Fill::Linear { angle, .. }) if sx != sy => {
             let (y, x) = turn(*angle);

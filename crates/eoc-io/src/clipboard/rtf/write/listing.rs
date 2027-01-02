@@ -126,6 +126,7 @@ fn level(rule: &ListLevel, start: u32, out: &mut String) {
     let _ = write!(
         out,
         "\\'{length:02x}{text};}}{{\\levelnumbers{places};}}\\fi{}\\li{}}}",
-        rule.first_line, rule.indent
+        rule.first_line.unwrap_or_default(),
+        rule.indent.unwrap_or_default()
     );
 }

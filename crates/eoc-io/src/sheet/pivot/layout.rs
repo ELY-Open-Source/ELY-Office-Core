@@ -1,6 +1,6 @@
 use eoc_model::{
-    CellRange, PivotField, PivotForm, PivotFunction as Function, PivotLayout, PivotMeasure,
-    PivotReport, Table,
+    CalculatedValue, CellRange, PivotAxis, PivotField, PivotForm, PivotFunction as Function,
+    PivotItem, PivotLayout, PivotMeasure, PivotReport, PivotStack, Table,
 };
 use eoc_table::format::DateSystem;
 use eoc_table::pivot::Frame;
@@ -25,6 +25,24 @@ const FUNCTIONS: [(Function, &str); 11] = [
     (Function::Variance, "var"),
     (Function::VarianceP, "varp"),
 ];
+
+/// The attribute of a field and the kind of a line for each chosen subtotal.
+pub(super) const SUBTOTALS: [(Function, &str, &str); 11] = [
+    (Function::Sum, "sumSubtotal", "sum"),
+    (Function::Count, "countASubtotal", "countA"),
+    (Function::Average, "avgSubtotal", "avg"),
+    (Function::Max, "maxSubtotal", "max"),
+    (Function::Min, "minSubtotal", "min"),
+    (Function::Product, "productSubtotal", "product"),
+    (Function::CountNumbers, "countSubtotal", "count"),
+    (Function::StdDev, "stdDevSubtotal", "stdDev"),
+    (Function::StdDevP, "stdDevPSubtotal", "stdDevP"),
+    (Function::Variance, "varSubtotal", "var"),
+    (Function::VarianceP, "varPSubtotal", "varP"),
+];
+
+/// Stands for all items of a field outside the innermost one.
+pub(super) const EVERY: u32 = 1_048_832;
 
 pub(super) fn name(f: Function) -> &'static str {
     FUNCTIONS.iter().find(|(a, _)| *a == f).unwrap().1
@@ -89,7 +107,6 @@ const FIELD_NOTES: &[&str] = &[
 
 // Settings that change the cells of a report. Only the listed value is understood.
 const TABLE_RULES: &[(&str, bool)] = &[
-    ("dataOnRows", false),
     ("mergeItem", false),
     ("gridDropZones", false),
     ("showEmptyRow", false),
@@ -140,8 +157,18 @@ fn measure(
         ],
         &["extLst"],
     )?;
-    let id = index(field, "fld")?;
-    let default = bound.cache.fields().get(id).ok_or(Error::Unsupported)?;
+    let mut id = index(field, "fld")?;
+    let own = bound
+        .fields
+        .get(id)
+        .and_then(|field| field.formula.as_ref());
+    let default = if let Some(own) = own {
+        let before = bound.fields[..id].iter().filter(|field| field.made());
+        id = bound.cache.fields().len() + before.count();
+        &own.name
+    } else {
+        bound.cache.fields().get(id).ok_or(Error::Unsupported)?
+    };
     let kind = field.attribute("subtotal").unwrap_or("sum");
     let function = FUNCTIONS
         .iter()
@@ -184,7 +211,8 @@ fn check_items(
             return Err(Error::InvalidXml);
         }
         let kind = item.attribute("t").unwrap_or("data");
-        if !matches!(kind, "data" | "default" | "grand" | "blank") {
+        let chosen = SUBTOTALS.iter().any(|(.., name)| *name == kind);
+        if !chosen && !matches!(kind, "data" | "default" | "grand" | "blank") {
             return Err(Error::Unsupported);
         }
         for (i, member) in children(item, "x").enumerate() {
@@ -199,6 +227,9 @@ fn check_items(
     count(list, length)
 }
 
+/// The fields of an axis, the keys of their items, and the place of the values among them.
+type Axis = (Vec<PivotField>, harvest::Keys, Option<usize>);
+
 fn axis(
     root: Node<'_, '_>,
     key: &'static str,
@@ -207,7 +238,7 @@ fn axis(
     measures: usize,
     (excel, formats): (bool, &show::Formats),
     budget: &mut usize,
-) -> Result<(Vec<PivotField>, harvest::Keys)> {
+) -> Result<Axis> {
     let (name, items, element) = match key {
         "rowFields" => ("axisRow", "rowItems", "field"),
         "colFields" => ("axisCol", "colItems", "field"),
@@ -216,22 +247,19 @@ fn axis(
     let mut fields = Vec::new();
     let mut keys = Vec::new();
     let mut limits = Vec::new();
-    let mut data = false;
+    let mut data = None;
     if let Some(list) = child(root, key)? {
         known(list, &["count"], &[element])?;
         let mut positions = 0;
         for node in children(list, element) {
-            if data {
-                return Err(Error::Unsupported);
-            }
             positions += 1;
             let (id, selected) = if element == "field" {
                 known(node, &["x"], &[])?;
                 if node.attribute("x") == Some("-2") {
-                    if key != "colFields" || measures == 0 {
+                    if measures == 0 || data.is_some() {
                         return Err(Error::Unsupported);
                     }
-                    data = true;
+                    data = Some(fields.len());
                     limits.push(measures);
                     continue;
                 }
@@ -262,10 +290,7 @@ fn axis(
     if !items.is_empty() {
         check_items(root, items, &limits, measures)?;
     }
-    if key == "colFields" && measures > 1 && !data {
-        return Err(Error::Unsupported);
-    }
-    Ok((fields, keys))
+    Ok((fields, keys, data))
 }
 
 pub(super) fn read(
@@ -289,6 +314,7 @@ pub(super) fn read(
             "compact",
             "compactData",
             "dataPosition",
+            "dataOnRows",
             "outline",
             "outlineData",
             "multipleFieldFilters",
@@ -324,6 +350,11 @@ pub(super) fn read(
         origin(output),
     );
     layout.source_name.clone_from(&bound.source_name);
+    let made = bound
+        .fields
+        .iter()
+        .filter_map(|field| field.formula.clone());
+    layout.calculated = made.collect();
     // Excel stores its "grand totals for rows", the last column, under the name of the columns.
     layout.row_grand_totals = flag(node, "colGrandTotals")?.unwrap_or(true);
     layout.column_grand_totals = flag(node, "rowGrandTotals")?.unwrap_or(true);
@@ -339,19 +370,21 @@ pub(super) fn read(
         return Err(Error::InvalidXml);
     }
     for &pivot in &pivots {
+        let mut names = vec![
+            "axis",
+            "dataField",
+            "defaultSubtotal",
+            "compact",
+            "outline",
+            "showAll",
+            "multipleItemSelectionAllowed",
+            "includeNewItemsInFilter",
+            "measureFilter",
+        ];
+        names.extend(SUBTOTALS.iter().map(|(_, name, _)| *name));
         settings(
             pivot,
-            &[
-                "axis",
-                "dataField",
-                "defaultSubtotal",
-                "compact",
-                "outline",
-                "showAll",
-                "multipleItemSelectionAllowed",
-                "includeNewItemsInFilter",
-                "measureFilter",
-            ],
+            &names,
             FIELD_NOTES,
             FIELD_RULES,
             &["items", "autoSortScope", "extLst"],
@@ -366,10 +399,41 @@ pub(super) fn read(
     }
     let n = layout.values.len();
     let style = (excel, formats);
-    let (rows, row_keys) = axis(node, "rowFields", &pivots, bound, n, style, budget)?;
-    let (columns, column_keys) = axis(node, "colFields", &pivots, bound, n, style, budget)?;
+    let (rows, mut row_keys, above) = axis(node, "rowFields", &pivots, bound, n, style, budget)?;
+    let (columns, mut column_keys, beside) =
+        axis(node, "colFields", &pivots, bound, n, style, budget)?;
     layout.rows = rows;
     layout.columns = columns;
+    let place = match (above, beside) {
+        (Some(place), None) => Some((PivotAxis::Rows, place, &mut row_keys)),
+        (None, Some(place)) if place < layout.columns.len() => {
+            Some((PivotAxis::Columns, place, &mut column_keys))
+        }
+        (None, Some(_)) => None,
+        (None, None) if n < 2 => None,
+        _ => return Err(Error::Unsupported),
+    };
+    if let Some((axis, place, keys)) = place {
+        if !excel || n < 2 {
+            return Err(Error::Unsupported);
+        }
+        let compact = flag(node, "compactData")?.unwrap_or(true);
+        let outline = flag(node, "outlineData")?.unwrap_or(false);
+        let captions = layout.values.iter().map(|value| {
+            let item = PivotItem::try_from(CalculatedValue::Text(value.caption.clone()));
+            item.map(Some).map_err(|_| Error::Unsupported)
+        });
+        keys.insert(place, captions.collect::<Result<_>>()?);
+        layout.stack = Some(PivotStack {
+            axis,
+            position: place as u32,
+            form: match (compact, outline) {
+                (true, _) => PivotForm::Compact,
+                (false, true) => PivotForm::Outline,
+                (false, false) => PivotForm::Tabular,
+            },
+        });
+    }
     layout.pages = axis(node, "pageFields", &pivots, bound, n, style, budget)?.0;
     filters::read(node, &pivots, bound, style, &mut layout, budget)?;
     for (slot, &pivot) in pivots.iter().enumerate() {
@@ -393,6 +457,11 @@ pub(super) fn read(
         return Err(Error::Unsupported);
     }
     if let Some(list) = child(node, "formats")? {
+        // Which cells these looks reach between stacked values is not measured.
+        let chosen = layout.placed().any(|field| !field.totals.is_empty());
+        if layout.stack.is_some() || chosen {
+            return Err(Error::Unsupported);
+        }
         layout.painted = painted::read(list, bound, &pivots, &layout)?;
     }
     let location = child(node, "location")?.ok_or(Error::InvalidXml)?;
@@ -429,7 +498,10 @@ pub(super) fn read(
     if excel {
         let mut report = PivotReport {
             excel1904: formats.system == DateSystem::Excel1904,
-            values_row: n > 1 && layout.columns.is_empty() && first[0] == 2,
+            values_row: n > 1
+                && layout.stack.is_none()
+                && layout.columns.is_empty()
+                && first[0] == 2,
             ..PivotReport::default()
         };
         let frame = Frame::new(&layout, &report);

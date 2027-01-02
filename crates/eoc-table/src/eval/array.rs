@@ -101,6 +101,14 @@ impl Operand {
     }
 }
 
+/// A calculation with an array of one cell gives another one. Only GROUPBY and its kin tell it from a value.
+pub(super) fn sized(result: Operand, array: bool) -> Operand {
+    match result {
+        Operand::Scalar(value) if array => Operand::Array(Grid::one(value)),
+        result => result,
+    }
+}
+
 impl Engine<'_> {
     pub(super) fn selected(&mut self, operand: &Operand, row: u32, column: u32) -> Result<Value> {
         match operand {
@@ -193,6 +201,16 @@ impl Engine<'_> {
         }
     }
 
+    /// The value of a single cell in place of its address.
+    pub(super) fn single(&mut self, operand: Operand) -> Result<Operand> {
+        match &operand {
+            Operand::Areas(areas) if matches!(areas.as_slice(), [one] if Shape::of(*one).single()) => {
+                Ok(Operand::Scalar(self.scalar(operand)?))
+            }
+            _ => Ok(operand),
+        }
+    }
+
     pub(super) fn scalar(&mut self, operand: Operand) -> Result<Value> {
         if let Operand::Areas(ref areas) = operand
             && let [area] = areas.as_slice()
@@ -214,6 +232,7 @@ impl Engine<'_> {
     ) -> Result<Operand> {
         let mut grids = Vec::with_capacity(args.len());
         let mut shape = Shape::ONE;
+        let array = args.iter().any(|arg| matches!(arg, Operand::Array(_)));
         for arg in args {
             let grid = match arg {
                 Operand::Missing => Grid::one(Value::Blank),
@@ -223,7 +242,7 @@ impl Engine<'_> {
             grids.push(grid);
         }
         let mut inputs = Vec::with_capacity(grids.len());
-        self.generate(shape, |row, col| {
+        let result = self.generate(shape, |row, col| {
             inputs.clear();
             inputs.extend(grids.iter().map(|grid| {
                 grid.get(row, col)
@@ -231,7 +250,8 @@ impl Engine<'_> {
                     .unwrap_or_else(|| scalar::error("#N/A"))
             }));
             apply(&inputs)
-        })
+        })?;
+        Ok(sized(result, array))
     }
 
     pub(super) fn unary(&mut self, op: Unary, input: Operand) -> Result<Operand> {
@@ -239,15 +259,17 @@ impl Engine<'_> {
             Unary::Spill => self.spilled(input),
             Unary::ImplicitIntersection => Ok(self.implicit(input)),
             _ => {
+                let array = matches!(input, Operand::Array(_));
                 let grid = self.materialize(input)?;
                 let culture = self.culture;
-                self.generate(grid.shape, |r, c| {
+                let result = self.generate(grid.shape, |r, c| {
                     scalar::unary(
                         op,
                         &grid.values[r as usize * grid.shape.columns as usize + c as usize],
                         culture,
                     )
-                })
+                })?;
+                Ok(sized(result, array))
             }
         }
     }
@@ -267,14 +289,16 @@ impl Engine<'_> {
             Operand::Missing => Operand::Scalar(Value::Blank),
             operand => operand,
         };
+        let array = matches!(a, Operand::Array(_)) || matches!(b, Operand::Array(_));
         let left = self.materialize(given(a))?;
         let right = self.materialize(given(b))?;
         let culture = self.culture;
-        self.generate(left.shape.join(right.shape), |row, col| {
+        let result = self.generate(left.shape.join(right.shape), |row, col| {
             match (left.get(row, col), right.get(row, col)) {
                 (Some(a), Some(b)) => scalar::binary(op, a, b, terminal, culture),
                 _ => scalar::error("#N/A"),
             }
-        })
+        })?;
+        Ok(sized(result, array))
     }
 }

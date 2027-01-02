@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use eoc_model::{SheetProtection, WorksheetGrid};
+use eoc_model::{SheetPermissions, SheetProtection, WorksheetGrid};
 use roxmltree::Node;
 
 use super::{after, child, children, constraints, flag, reference, set_attribute};
@@ -9,12 +9,29 @@ use crate::sheet::area;
 use crate::xml::Edits;
 use crate::{Error, MAX_EXPANDED_BYTES, Result};
 
+/// What is locked unless the attribute says otherwise, then what is free.
+const LOCKED: [&str; 11] = [
+    "formatCells",
+    "formatColumns",
+    "formatRows",
+    "insertColumns",
+    "insertRows",
+    "insertHyperlinks",
+    "deleteColumns",
+    "deleteRows",
+    "sort",
+    "autoFilter",
+    "pivotTables",
+];
+const FREE: [&str; 2] = ["objects", "scenarios"];
+
 fn plain(node: Node<'_, '_>) -> bool {
-    node.attributes()
-        .all(|a| a.namespace().is_none() && a.name() == "sheet")
-        && !node.children().any(|n| {
-            n.is_element() || (n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty()))
-        })
+    node.attributes().all(|a| {
+        a.namespace().is_none()
+            && (a.name() == "sheet" || LOCKED.contains(&a.name()) || FREE.contains(&a.name()))
+    }) && !node
+        .children()
+        .any(|n| n.is_element() || (n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty())))
 }
 
 pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
@@ -27,6 +44,31 @@ pub(super) fn protection(sheet: Node<'_, '_>) -> Result<SheetProtection> {
         SheetProtection::Locked
     } else {
         SheetProtection::Source
+    })
+}
+
+/// The attributes say what is locked. Without one Excel takes its default, which locks everything but
+/// objects and scenarios.
+pub(crate) fn permissions(sheet: Node<'_, '_>) -> Result<SheetPermissions> {
+    let Some(node) = child(sheet, "sheetProtection")? else {
+        return Ok(SheetPermissions::default());
+    };
+    let allowed = |key| -> Result<bool> { Ok(flag(node, key)? == Some(false)) };
+    let free = |key| -> Result<bool> { Ok(flag(node, key)? != Some(true)) };
+    Ok(SheetPermissions {
+        format_cells: allowed("formatCells")?,
+        format_columns: allowed("formatColumns")?,
+        format_rows: allowed("formatRows")?,
+        insert_columns: allowed("insertColumns")?,
+        insert_rows: allowed("insertRows")?,
+        insert_links: allowed("insertHyperlinks")?,
+        delete_columns: allowed("deleteColumns")?,
+        delete_rows: allowed("deleteRows")?,
+        sort: allowed("sort")?,
+        filter: allowed("autoFilter")?,
+        pivots: allowed("pivotTables")?,
+        objects: free("objects")?,
+        scenarios: free("scenarios")?,
     })
 }
 
@@ -215,6 +257,42 @@ pub(super) fn write(
     }
     if !before.unlocked().eq(grid.unlocked()) {
         ranges(sheet, ns, before, grid, edits)?;
+    }
+    Ok(())
+}
+
+/// States what the protection of the worksheet allows, where the file says something else.
+pub(super) fn permit(
+    sheet: Node<'_, '_>,
+    wanted: SheetPermissions,
+    edits: &mut Edits,
+) -> Result<()> {
+    if permissions(sheet)? == wanted {
+        return Ok(());
+    }
+    let Some(node) = child(sheet, "sheetProtection")?.filter(|node| plain(*node)) else {
+        return Err(Error::Unrepresentable);
+    };
+    let cells = [
+        wanted.format_cells,
+        wanted.format_columns,
+        wanted.format_rows,
+        wanted.insert_columns,
+        wanted.insert_rows,
+        wanted.insert_links,
+        wanted.delete_columns,
+        wanted.delete_rows,
+        wanted.sort,
+        wanted.filter,
+        wanted.pivots,
+    ];
+    let locked = LOCKED.into_iter().zip(cells).map(|pair| (pair, true));
+    let free = FREE.into_iter().zip([wanted.objects, wanted.scenarios]);
+    for ((name, allowed), default) in locked.chain(free.map(|pair| (pair, false))) {
+        // Only what differs from the default needs a word, unless the file has one already.
+        if allowed == default || node.has_attribute(name) {
+            set_attribute(node, name, if allowed { "0" } else { "1" }, edits)?;
+        }
     }
     Ok(())
 }

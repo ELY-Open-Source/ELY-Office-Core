@@ -81,8 +81,8 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
         start: 1,
         restart_after: None,
         suffix,
-        indent,
-        first_line: -360,
+        indent: Some(indent),
+        first_line: Some(-360),
     };
     Numbering {
         instance: "EOC".into(),

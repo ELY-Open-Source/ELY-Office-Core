@@ -9,6 +9,7 @@ use crate::{
 };
 
 mod breaks;
+mod fit;
 mod inheritance;
 mod layout;
 mod page;
@@ -17,6 +18,8 @@ pub use layout::*;
 
 /// Slide text without any size, ECMA-376 Part 1 §21.1.2.3.9, in hundredths of a point.
 pub const SLIDE_TEXT_SIZE: u32 = 1_800;
+
+pub(crate) use fit::{FittedText, FoundFits};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlideDesign {
@@ -146,6 +149,8 @@ pub struct Placeholder {
 pub struct BoxDesign {
     pub placeholder: Option<Placeholder>,
     pub inherit_frame: bool,
+    /// No slide, layout or master gives it a place, so it is not shown until it gets one.
+    pub frameless: bool,
     pub edit_prompt: bool,
     pub properties: BoxProperties,
     /// Zero-based paragraphs delimited by LF, including empty paragraphs.
@@ -290,6 +295,7 @@ pub struct ResolvedBox {
     pub rtl_columns: bool,
     pub rotation: i32,
     pub fit: BoxFit,
+    pub(crate) report: fit::Report,
     pub wrap: bool,
     pub vertical_overflow: BoxOverflow,
     pub clip_horizontal: bool,
@@ -411,6 +417,9 @@ impl Model {
         {
             return Err(ModelError::InvalidLocation);
         }
+        if design.frameless && !design.fits_frameless(drawing) {
+            return Err(ModelError::InvalidLocation);
+        }
         design.check_ranges(text)?;
         design.validate(self.slide_theme(page)?)?;
         self.retarget_breaks(id, &design)?;
@@ -437,6 +446,16 @@ impl Transaction<'_> {
 }
 
 impl BoxDesign {
+    pub(super) fn fits_frameless(&self, drawing: &crate::Drawing) -> bool {
+        let none = SlideRect {
+            left_emu: 0,
+            top_emu: 0,
+            width_emu: 0,
+            height_emu: 0,
+        };
+        !self.inherit_frame && SlideRect::from(drawing) == none
+    }
+
     pub(crate) fn override_run(&mut self, range: &Range<usize>, format: &Format) {
         let clear = *format == Format::default();
         let font = clear || format.font_family.is_some();

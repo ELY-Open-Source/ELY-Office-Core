@@ -80,9 +80,9 @@ fn consistent(model: &Model) {
         match model.place(id).unwrap() {
             Place::Body(index) => assert_eq!(model.order()[index], id),
             Place::ChartData(_) => panic!("chart data is not visible"),
-            Place::Cell { cell, index } => {
-                assert_eq!(model.story(cell).unwrap()[index], id);
-                assert_eq!(model.cell_of(id), Some(cell));
+            Place::Story { story, index } => {
+                assert_eq!(model.story(story).unwrap()[index], id);
+                assert_eq!(model.story_of(id), Some(story));
             }
         }
     }
@@ -202,8 +202,8 @@ fn typing_in_a_cell_keeps_anchors_invalidates_the_table_and_undoes() -> Result<(
     assert_eq!(read(back.model()), "0.#A.B.C.D.1.");
     assert_eq!(
         back.model().place(block)?,
-        Place::Cell {
-            cell: at(id, 1, 0),
+        Place::Story {
+            story: at(id, 1, 0).into(),
             index: 0
         }
     );
@@ -344,8 +344,8 @@ fn blocks_move_between_the_body_and_cells_with_their_pictures() -> Result<(), Mo
         tx.set_picture_anchor(image, head, 1)
     })?;
     assert_eq!(read(with.model()), "0.*#A.B.C.D.1.");
-    let inside = Place::Cell {
-        cell: at(id, 0, 1),
+    let inside = Place::Story {
+        story: at(id, 0, 1).into(),
         index: 1,
     };
     let moved = doc.edit(with.version(), |tx| tx.move_block(head, inside))?;
@@ -385,8 +385,8 @@ fn sixteen_levels_fit_and_a_seventeenth_is_refused() -> Result<(), ModelError> {
     assert_eq!(refused, Err(ModelError::ResourceLimit));
     let other = model.insert(cellular())?;
     model.adopt_cells(other)?;
-    let inside = Place::Cell {
-        cell: deepest,
+    let inside = Place::Story {
+        story: deepest.into(),
         index: 1,
     };
     assert_eq!(

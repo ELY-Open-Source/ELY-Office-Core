@@ -8,9 +8,10 @@ use eoc::desk::{
 };
 use eoc::doc::{Pagination, PrintOptions};
 use eoc::model::{
-    Cell, CellAddress, CellRange, Chart, ChartKind, Crop, DocumentId, Drawing, Format, Model,
-    ModelError, Object, ObjectId, ParagraphFormat, Picture, PictureData, Place, Revision,
-    RevisionId, RevisionKind, Series, Shape, Snapshot, Style, StyleId, Table, TableLayout,
+    Alignment, Cell, CellAddress, CellRange, Chart, ChartKind, Crop, DocumentId, Drawing, Format,
+    Model, ModelError, Object, ObjectId, Page, ParagraphFlow, ParagraphFormat, ParagraphProperties,
+    Picture, PictureData, Place, Revision, RevisionId, RevisionKind, Section, Series, Shading,
+    Shape, Snapshot, Style, StyleId, Table, TableLayout, TextFormat,
 };
 use eoc::render::{EMU_PER_LOGICAL_PX, Rect, RenderError, Viewport};
 use eoc::text::{Fonts, TextStyle};
@@ -645,6 +646,91 @@ fn objects_go_before_a_block_into_its_cell_and_the_last_block_stays() {
     }
     let back = snapshot(&host.session, host.id);
     assert_eq!(back.content_id(), base.content_id());
+}
+
+/// Measured in Word 16.0.20625.
+#[test]
+fn a_new_table_fills_its_column_and_takes_the_look_of_the_paragraph_where_it_goes_in() {
+    let (mut model, s) = sample();
+    let style = model.insert_style(Style::default()).unwrap();
+    model.set_style(s.tail, Some(style)).unwrap();
+    let format = ParagraphFormat {
+        alignment: Some(Alignment::Center),
+        ..ParagraphFormat::default()
+    };
+    model.set_paragraph_format(s.tail, format).unwrap();
+    let bold = Format {
+        bold: Some(true),
+        ..Format::default()
+    };
+    let run = TextFormat {
+        bytes: 0..1,
+        format: bold.clone(),
+    };
+    model.record_text_formats(s.tail, &[run]).unwrap();
+    let given = ParagraphProperties {
+        mark: Format {
+            italic: Some(true),
+            ..Format::default()
+        },
+        flow: ParagraphFlow {
+            start: Some(300),
+            end: Some(200),
+            keep_next: Some(true),
+            shading: Some(Shading::default()),
+            ..ParagraphFlow::default()
+        },
+        section: Some(Box::new(Section {
+            page: Page {
+                width: 11907,
+                left: 1580,
+                right: 1480,
+                ..Page::default()
+            },
+            ..Section::default()
+        })),
+        ..ParagraphProperties::default()
+    };
+    model.set_paragraph_properties(s.tail, given).unwrap();
+    let mut host = Host::new(model);
+    host.edit(Operation::InsertTable {
+        before: Some(s.tail),
+        rows: 2,
+        columns: 4,
+    })
+    .unwrap();
+    let now = snapshot(&host.session, host.id);
+    let model = now.model();
+    let Ok(Place::Body(index)) = model.place(s.tail) else {
+        panic!("{:?}", model.place(s.tail));
+    };
+    let id = model.order()[index - 1];
+    let Ok(Object::Table(table)) = model.object(id) else {
+        panic!("no table");
+    };
+    let layout = table.document_layout().unwrap();
+    assert!(layout.fixed);
+    assert_eq!(layout.widths, [2211, 2212, 2212, 2212]);
+    for (row, column) in (0..2).flat_map(|row| (0..4).map(move |column| (row, column))) {
+        let &[block] = model.story(at(id, row, column)).unwrap() else {
+            panic!("{row} {column}");
+        };
+        assert_eq!(model.object(block), Ok(&text("")));
+        assert_eq!(model.object_style(block), Ok(Some(style)));
+        assert_eq!(model.paragraph_format(block), Ok(format));
+        let found = model.paragraph_properties(block).unwrap();
+        let expected = ParagraphProperties {
+            mark: bold.clone(),
+            flow: ParagraphFlow {
+                start: Some(0),
+                end: Some(200),
+                keep_next: Some(true),
+                ..ParagraphFlow::default()
+            },
+            ..ParagraphProperties::default()
+        };
+        assert_eq!(found, &expected);
+    }
 }
 
 #[test]

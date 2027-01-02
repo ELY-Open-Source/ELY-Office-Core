@@ -3,7 +3,7 @@ pub(super) use direct::run as read_format;
 pub(super) mod styles;
 pub(super) use direct::{common_font, record};
 
-use eoc_model::{CharacterStyle, Script, StyleId, StyleKind};
+use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
@@ -95,6 +95,8 @@ fn attr_prefix(parent: Node<'_, '_>, w: &str) -> (String, String) {
 struct Property {
     name: &'static str,
     value: Option<String>,
+    /// One more attribute with a value of its own, such as the color of an underline.
+    second: Option<(&'static str, Option<String>)>,
 }
 
 impl Property {
@@ -102,7 +104,27 @@ impl Property {
         Self {
             name,
             value: Some(value.into()),
+            second: None,
         }
+    }
+
+    /// Whether the element states nothing and can go.
+    fn empty(&self) -> bool {
+        self.value.is_none()
+            && self
+                .second
+                .as_ref()
+                .is_none_or(|(_, value)| value.is_none())
+    }
+
+    /// Attributes with what they have to be.
+    fn pairs(&self) -> Vec<(&'static str, Option<&str>)> {
+        let first = self.keys().iter().map(|&key| (key, self.value.as_deref()));
+        let second = self
+            .second
+            .iter()
+            .map(|(key, value)| (*key, value.as_deref()));
+        first.chain(second).collect()
     }
 
     fn keys(&self) -> &'static [&'static str] {
@@ -122,13 +144,17 @@ impl Property {
                 "cstheme",
                 "csTheme",
             ],
-            "color" => &["themeColor", "themeTint", "themeShade"],
+            "color" | "u" => &["themeColor", "themeTint", "themeShade"],
             _ => &[],
         }
     }
 
     fn same(&self, old: Option<&str>, value: &str) -> bool {
         match self.name {
+            "caps" | "smallCaps" | "strike" | "dstrike" => match old {
+                Some("0" | "false" | "off") => value == "0",
+                _ => value == "1",
+            },
             "b" | "bCs" | "i" | "iCs" | "vanish" => match old {
                 Some("1" | "true" | "on") | None => value == "1",
                 Some("0" | "false" | "off") => value == "0",
@@ -142,8 +168,7 @@ impl Property {
         }
     }
 
-    fn escaped(&self) -> Result<String> {
-        let value = self.value.as_deref().ok_or(Error::Unrepresentable)?;
+    fn escaped(&self, value: &str) -> Result<String> {
         if self.name == "lang" && (value.is_empty() || value.contains(char::is_whitespace)) {
             return Err(Error::Unrepresentable);
         }
@@ -154,7 +179,7 @@ impl Property {
         if !node.children().all(whitespace) {
             return Err(Error::Unrepresentable);
         }
-        let Some(value) = &self.value else {
+        if self.empty() {
             if self.name == "lang" && node.attributes().len() > 1 {
                 let val = node
                     .attribute_node((w, "val"))
@@ -164,22 +189,29 @@ impl Property {
             }
             if node.attributes().any(|a| {
                 a.namespace() != Some(w)
-                    || !(self.keys().contains(&a.name())
+                    || !(self.pairs().iter().any(|(key, _)| *key == a.name())
+                        || self.name == "u" && self.conflicts().contains(&a.name())
                         || self.name == "shd" && a.name() == "val" && a.value() == "clear")
             }) {
                 return Err(Error::Unrepresentable);
             }
             edits.replace(node.range(), String::new());
             return Ok(());
-        };
+        }
         let (name, declaration) = attr_prefix(node, w);
         let mut add = String::new();
-        for &key in self.keys() {
+        for (key, value) in self.pairs() {
             let attr = node.attribute_node((w, key));
+            let Some(value) = value else {
+                if let Some(attr) = attr {
+                    edits.replace(attr.range(), String::new());
+                }
+                continue;
+            };
             if self.same(attr.as_ref().map(|a| a.value()), value) {
                 continue;
             }
-            let escaped = self.escaped()?;
+            let escaped = self.escaped(value)?;
             if let Some(attr) = attr {
                 edits.replace(attr.range_value(), escaped);
             } else {
@@ -193,6 +225,13 @@ impl Property {
             let at = node.range().start + end;
             edits.replace(at..at, declaration + &add);
         }
+        // The theme color of a line stays as long as the line keeps its color.
+        let colored = |(key, value): &(&str, Option<&str>)| {
+            *key == "color" && node.attribute((w, "color")) == *value
+        };
+        if self.name == "u" && self.pairs().iter().any(colored) {
+            return Ok(());
+        }
         for &key in self.conflicts() {
             if let Some(attr) = node.attribute_node((w, key)) {
                 edits.replace(attr.range(), String::new());
@@ -202,11 +241,12 @@ impl Property {
     }
 
     fn create(&self, parent: Node<'_, '_>, w: &str) -> Result<String> {
-        let value = self.escaped()?;
         let (name, declaration) = attr_prefix(parent, w);
         let mut result = format!("<{}{}{declaration}", prefix(parent, w)?, self.name);
-        for &key in self.keys() {
-            result.push_str(&format!(r#" {name}:{key}="{value}""#));
+        for (key, value) in self.pairs() {
+            if let Some(value) = value {
+                result.push_str(&format!(r#" {name}:{key}="{}""#, self.escaped(value)?));
+            }
         }
         if self.name == "shd" {
             result.push_str(&format!(r#" {name}:val="clear""#));
@@ -338,7 +378,7 @@ fn render(
                 property.update(child, w, &mut edits)?;
                 continue;
             }
-            if property.value.is_none() {
+            if property.empty() {
                 continue;
             }
             let pos = order
@@ -355,7 +395,7 @@ fn render(
                 continue;
             }
         }
-        if property.value.is_some() {
+        if !property.empty() {
             tail.push_str(&property.create(existing.unwrap_or(parent), w)?);
         }
     }
@@ -417,7 +457,11 @@ fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<P
             }
             .to_owned()
         });
-        changes.push(Property { name: "jc", value });
+        changes.push(Property {
+            name: "jc",
+            value,
+            second: None,
+        });
     }
     if old.heading_level != new.heading_level {
         if new.heading_level.is_some_and(|level| level.get() > 9) {
@@ -426,6 +470,7 @@ fn paragraph_changes(old: ParagraphFormat, new: ParagraphFormat) -> Result<Vec<P
         changes.push(Property {
             name: "outlineLvl",
             value: new.heading_level.map(|level| (level.get() - 1).to_string()),
+            second: None,
         });
     }
     Ok(changes)
@@ -446,6 +491,7 @@ fn patch_paragraph(
             Property {
                 name: "pStyle",
                 value,
+                second: None,
             },
         );
     }
@@ -533,6 +579,30 @@ fn run_properties(format: &Format) -> Result<Vec<Property>> {
     }
     if let Some(rgb) = format.highlight_rgb {
         changes.push(direct::highlight(rgb));
+    }
+    for (name, value) in [("caps", format.caps), ("smallCaps", format.small_caps)] {
+        if let Some(value) = value {
+            changes.push(Property::set(name, if value { "1" } else { "0" }));
+        }
+    }
+    if let Some(strike) = format.strike {
+        // Word keeps one of the two, and a run states both to turn off what its style has.
+        for (name, kind) in [("strike", Strike::Single), ("dstrike", Strike::Double)] {
+            let on = strike == kind;
+            changes.push(Property::set(name, if on { "1" } else { "0" }));
+        }
+    }
+    if format.underline.is_some() || format.underline_rgb.is_some() {
+        let value = format.underline.map(direct::underline_name);
+        let value = value
+            .map(|name| name.ok_or(Error::Unrepresentable))
+            .transpose()?;
+        let hex = |[r, g, b]: [u8; 3]| format!("{r:02X}{g:02X}{b:02X}");
+        changes.push(Property {
+            name: "u",
+            value: value.map(str::to_owned),
+            second: Some(("color", format.underline_rgb.map(hex))),
+        });
     }
     if let Some(script) = format.script {
         changes.push(Property::set(
@@ -758,6 +828,7 @@ fn patch_run(
                     Property {
                         name: "rStyle",
                         value: style.map(|id| named(source.model, id)).transpose()?,
+                        second: None,
                     },
                 );
             }
@@ -965,11 +1036,12 @@ pub(super) fn write_changed(
             continue;
         };
         let index = fields.partition_point(|range| range.end <= p.range().start);
-        // Changes that are open do not stand in the way of another format of the paragraph.
-        if fields
-            .get(index)
-            .is_some_and(|range| range.start < p.range().end)
-            || p.ancestors().any(wrapper)
+        // Changes that are open do not stand in the way of another format of the paragraph, nor does a
+        // field that began before the paragraph and ends after it.
+        let span = p.range();
+        if fields.get(index).is_some_and(|range| {
+            range.start < span.end && (range.start > span.start || range.end < span.end)
+        }) || p.ancestors().any(wrapper)
             || p.descendants().any(|n| {
                 wrapper(n)
                     || n.tag_name().namespace() == Some(w)
