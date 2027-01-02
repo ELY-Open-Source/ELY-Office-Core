@@ -316,9 +316,17 @@ impl Builder<'_> {
             };
             let mut alt = String::new();
             equation::linear(value, &mut alt, self.cancelled)?;
-            let at = self.position(item.object);
-            let parent = self.holder(self.model.cell_of(item.object))?;
-            let node = self.out.tree.add(parent, Role::Formula, (at, 0))?;
+            let (parent, key) = match self.model.picture_anchor(item.object)? {
+                Some((owner, byte)) => {
+                    self.paragraph(owner)?;
+                    (self.blocks[&owner].node, (byte, 0))
+                }
+                None => {
+                    let parent = self.holder(self.model.cell_of(item.object))?;
+                    (parent, (self.position(item.object), 0))
+                }
+            };
+            let node = self.out.tree.add(parent, Role::Formula, key)?;
             self.out.tree.get_mut(node).alt = Some(alt);
             tags.equations.push((node, (0, 0)));
         }

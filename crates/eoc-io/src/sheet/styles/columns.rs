@@ -33,7 +33,7 @@ fn defaults(grid: &WorksheetGrid) -> Result<BTreeMap<u32, Column<'_>>> {
         .chain(grid.unlocked().map(|(r, c)| (r, c, Attribute::Unlocked)))
         .chain(grid.concealed().map(|(r, c)| (r, c, Attribute::Concealed)))
         .chain(grid.directions().map(|(r, c, d)| {
-            let (reading, rotation) = direction(d);
+            let (reading, rotation) = direction(Some(d));
             (r, c, Attribute::Direction(reading, rotation))
         }))
         .chain(

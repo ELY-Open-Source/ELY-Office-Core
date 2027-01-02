@@ -6,7 +6,7 @@ use super::{
     signature::Signature,
 };
 use crate::formula::Parameter::*;
-use eoc_model::{WORKSHEET_COLUMNS, WORKSHEET_ROWS};
+use eoc_model::{WORKSHEET_COLUMNS, WORKSHEET_ROWS, halves};
 
 type Args = std::vec::IntoIter<Operand>;
 
@@ -58,6 +58,10 @@ pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("WRAPROWS", &[Range, Count, Filler], 2)
         .lifting(0b110)
         .array(),
+    // The stored forms of A1.:.B9, A1.:B9 and A1:.B9.
+    Signature::new("_TRO_ALL", &[Range], 1).array(),
+    Signature::new("_TRO_LEADING", &[Range], 1).array(),
+    Signature::new("_TRO_TRAILING", &[Range], 1).array(),
 ];
 
 fn invalid() -> Value {
@@ -239,8 +243,10 @@ fn wrap(engine: &mut Engine<'_>, mut args: Args, columns: bool) -> Checked<Opera
 
 fn drop(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
     let source = args.next().ok_or_else(invalid)?;
-    if let Operand::Scalar(failure @ Value::Error(_)) = source {
-        return Err(failure.into());
+    match source {
+        Operand::Missing => return Err(invalid().into()),
+        Operand::Scalar(failure @ Value::Error(_)) => return Err(failure.into()),
+        _ => {}
     }
     let rows = optional_number(engine, args.next(), 0)?;
     let columns = optional_number(engine, args.next(), 0)?;
@@ -386,13 +392,19 @@ fn ends(engine: &mut Engine<'_>, input: Option<Operand>) -> Checked<u8> {
     }
 }
 
-fn trim(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
+fn trim_range(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
     let source = args.next().ok_or_else(invalid)?;
     if !matches!(source, Operand::Areas(_)) {
         rectangle(&source)?;
     }
     let rows = ends(engine, args.next())?;
     let columns = ends(engine, args.next())?;
+    trim(engine, vec![source].into_iter(), rows, columns)
+}
+
+/// Cuts the empty lines at the given ends of both axes.
+fn trim(engine: &mut Engine<'_>, mut args: Args, rows: u8, columns: u8) -> Checked<Operand> {
+    let source = args.next().ok_or_else(invalid)?;
     rectangle(&source)?;
     let Operand::Areas(areas) = &source else {
         return Ok(source);
@@ -443,7 +455,7 @@ fn trim(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
 fn delimiters(
     engine: &mut Engine<'_>,
     input: Option<Operand>,
-) -> Checked<std::result::Result<Vec<String>, Value>> {
+) -> Checked<std::result::Result<Vec<Vec<u32>>, Value>> {
     let Some(input) = input.filter(|input| !matches!(input, Operand::Missing)) else {
         return Ok(Ok(Vec::new()));
     };
@@ -454,24 +466,22 @@ fn delimiters(
             return Ok(Err(invalid()));
         }
         engine.charge(mark.len())?;
-        found.push(mark);
+        found.push(halves::letters(&mark, engine.culture.characters));
     }
     Ok(Ok(found))
 }
 
 /// The length of a delimiter at the start of a text.
-fn mark(source: &str, mark: &str, fold: bool) -> Option<usize> {
-    if !fold {
-        return source.starts_with(mark).then_some(mark.len());
-    }
-    let mut rest = source.char_indices();
-    for wanted in mark.chars() {
-        let (_, found) = rest.next()?;
-        if found != wanted && !found.to_lowercase().eq(wanted.to_lowercase()) {
-            return None;
-        }
-    }
-    Some(rest.next().map_or(source.len(), |(index, _)| index))
+fn mark(source: &[u32], mark: &[u32], fold: bool) -> Option<usize> {
+    let same = |(&a, &b): (&u32, &u32)| {
+        a == b
+            || fold
+                && char::from_u32(a)
+                    .zip(char::from_u32(b))
+                    .is_some_and(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
+    };
+    let fits = source.len() >= mark.len() && source.iter().zip(mark).all(same);
+    fits.then_some(mark.len())
 }
 
 fn split(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
@@ -496,12 +506,13 @@ fn split(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
     if source.is_empty() || columns.is_empty() && rows.is_empty() {
         return Err(invalid().into());
     }
+    let source = halves::letters(&source, engine.culture.characters);
     let mut table = vec![Vec::new()];
     let (mut start, mut at) = (0, 0);
     while at <= source.len() {
         engine.steps(1 + columns.len() + rows.len())?;
         // The longest delimiter wins, and one between columns before one between rows.
-        let longest = |marks: &[String]| {
+        let longest = |marks: &[Vec<u32>]| {
             marks
                 .iter()
                 .filter_map(|delimiter| mark(&source[at..], delimiter, fold))
@@ -511,14 +522,14 @@ fn split(engine: &mut Engine<'_>, mut args: Args) -> Checked<Operand> {
         let found = column.max(row);
         let end = at == source.len();
         if found.is_none() && !end {
-            at += source[at..].chars().next().map_or(1, char::len_utf8);
+            at += 1;
             continue;
         }
         let part = &source[start..at];
         if !(ignore && part.is_empty()) {
             engine.charge(part.len() + size_of::<Value>())?;
             if let Some(last) = table.last_mut() {
-                last.push(part.to_owned());
+                last.push(halves::from_letters(part));
             }
         }
         if end {
@@ -567,7 +578,10 @@ pub(super) fn evaluate(
         "HSTACK" | "VSTACK" => stack(engine, args, name == "HSTACK"),
         "TEXTSPLIT" => split(engine, args),
         "TOCOL" | "TOROW" => unfold(engine, args, name == "TOROW"),
-        "TRIMRANGE" => trim(engine, args),
+        "TRIMRANGE" => trim_range(engine, args),
+        "_TRO_ALL" => trim(engine, args, 3, 3),
+        "_TRO_LEADING" => trim(engine, args, 1, 1),
+        "_TRO_TRAILING" => trim(engine, args, 2, 2),
         "WRAPCOLS" | "WRAPROWS" => wrap(engine, args, name == "WRAPCOLS"),
         _ => return Err(EvalError::Unsupported(name.into())),
     })

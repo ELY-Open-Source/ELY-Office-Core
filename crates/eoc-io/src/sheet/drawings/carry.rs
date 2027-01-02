@@ -136,7 +136,7 @@ fn append(groups: &str, path: &str, to: Conformance, out: &mut Parts) -> Result<
     out.set(path, updated)
 }
 
-pub(crate) fn carried(parts: &Parts, to: Conformance) -> Result<Carried> {
+pub(crate) fn carried(parts: &Parts) -> Result<Carried> {
     let book = Opc::open(parts)?;
     let types = xml::parse(parts.text(opc::TYPES)?)?;
     let mut result = Carried::default();
@@ -146,12 +146,9 @@ pub(crate) fn carried(parts: &Parts, to: Conformance) -> Result<Carried> {
         let frame = Blocks::split(book.xml(&path)?, List::Rows)?.frame();
         let doc = xml::parse(&frame)?;
         let sheet = root(&doc, book.class.sheet(), "worksheet")?;
-        let noted = book.single_related(&path, "comments")?.is_some();
         let mut drawing = part(&book, &path, sheet)?;
         if let Some(path) = &drawing {
-            // Excel refuses a strict worksheet whose drawing lacks the boxes of its notes.
-            let noted = to == Conformance::Strict && noted;
-            let alone = !noted && stands_alone(&xml::parse(book.xml(path)?)?, book.class);
+            let alone = stands_alone(&xml::parse(book.xml(path)?)?, book.class);
             match behind(&book, path)?.filter(|_| alone) {
                 Some(found) => needed.extend(found),
                 None => drawing = None,
@@ -309,7 +306,10 @@ pub(crate) fn verify(before: &Model, after: &Model, carried: &Carried) -> Result
         if drawing.is_none() {
             continue;
         }
-        let expected = a.drawings().iter().map(|drawing| bound(drawing, &tables));
+        // Controls are parts of the worksheet, and a conversion names them as a loss.
+        let carried = |d: &&SheetDrawing| !matches!(d.graphic, SheetGraphic::Control(_));
+        let drawings = a.drawings().iter().filter(carried);
+        let expected = drawings.map(|drawing| bound(drawing, &tables));
         if expected.collect::<Result<Vec<_>>>()? != b.drawings() {
             return Err(Error::Unrepresentable);
         }
@@ -332,13 +332,20 @@ fn bound(drawing: &SheetDrawing, tables: &BTreeMap<ObjectId, ObjectId>) -> Resul
         }
         SheetGraphic::Extended(chart) => {
             for series in &mut chart.series {
-                let ranges = [&mut series.values, &mut series.categories];
+                let ranges = [
+                    &mut series.values,
+                    &mut series.categories,
+                    &mut series.name_cells,
+                ];
                 places.extend(ranges.into_iter().flatten().map(|range| &mut range.table));
-                places.extend(series.name_cell.as_mut().map(|cell| &mut cell.table));
             }
             let axes = chart.axes.iter_mut().filter_map(|axis| axis.title.as_mut());
             let titles = chart.title.iter_mut().chain(axes);
             places.extend(titles.filter_map(|title| Some(&mut title.cell.as_mut()?.table)));
+        }
+        // A drawing part with one of these is not carried.
+        SheetGraphic::Control(_) | SheetGraphic::Slicer(_) | SheetGraphic::Timeline(_) => {
+            return Err(Error::Unrepresentable);
         }
         SheetGraphic::Shapes { .. } | SheetGraphic::Unsupported => {}
     }

@@ -183,7 +183,7 @@ fn workbook_order_copies_and_deletion_follow_ids_and_reindex_views() -> Result<(
 }
 
 #[test]
-fn sheet_reorder_preserves_hidden_state_and_names_and_refuses_unknown_extensions() -> Result<()> {
+fn sheet_reorder_preserves_hidden_state_names_and_unknown_extensions() -> Result<()> {
     for (needle, replacement) in [
         (r#"sheetId="1""#, r#"sheetId="1" state="veryHidden""#),
         (
@@ -208,7 +208,8 @@ fn sheet_reorder_preserves_hidden_state_and_names_and_refuses_unknown_extensions
             tx.move_to(edited.model().order()[1], 0)
         })?;
         if replacement.contains("extLst") {
-            assert_eq!(package.encode(&moved), Err(Error::Unrepresentable));
+            let out = Parts::read(&package.encode(&moved)?)?;
+            assert!(out.text("book/a.xml")?.contains(replacement));
             continue;
         }
         let (_, reopened) = crate::Package::open(&package.encode(&moved)?)?;
@@ -334,7 +335,7 @@ fn worksheet_and_shared_strings_only_decode_and_update_the_active_branch() -> Re
 }
 
 #[test]
-fn extension_stays_on_an_addressed_cell_and_cannot_be_erased_with_it() -> Result<()> {
+fn extension_stays_on_an_addressed_cell_that_is_changed_and_emptied() -> Result<()> {
     let marker = r#"<extLst><ext uri="urn:test"><u:k n="7"/></ext></extLst>"#;
     let cell = format!(r#"<c r="B1" xmlns:u="urn:test" u:key="3"><v>5</v>{marker}</c>"#);
     let parts = indexed_book(Conformance::Strict, &cell, "", "")?;
@@ -352,7 +353,10 @@ fn extension_stays_on_an_addressed_cell_and_cannot_be_erased_with_it() -> Result
     let mut new = table.clone();
     new.remove(0, 1).unwrap();
     let deleted = document.edit(edited.version(), |tx| tx.replace(id, Object::Table(new)))?;
-    assert_eq!(package.encode(&deleted), Err(Error::Unrepresentable));
+    let out = Parts::read(&package.encode(&deleted)?)?;
+    let xml = out.text("book/z.xml")?;
+    assert!(xml.contains(r#"u:key="3""#) && xml.contains(marker));
+    assert!(!xml.contains("</is>") && !xml.contains("inlineStr"));
     Ok(())
 }
 
@@ -746,7 +750,7 @@ fn inline_sheet_defers_other_sheet_and_broken_shared_part() -> Result<()> {
 
 #[test]
 fn shared_item_is_decoded_only_when_referenced() -> Result<()> {
-    let strings = format!("<si><t>_xD800_</t></si><si><t>{REVISED}</t></si>");
+    let strings = format!("<si><t>a<b/></t></si><si><t>{REVISED}</t></si>");
     let parts = indexed_book(
         Conformance::Transitional,
         r#"<c t="s"><v>1</v></c>"#,
@@ -778,7 +782,7 @@ fn shared_item_is_decoded_only_when_referenced() -> Result<()> {
 #[test]
 fn malformed_shared_run_is_deferred_and_failed_batches_keep_prior_edits_and_progress() -> Result<()>
 {
-    let strings = r#"<si><t>_x0031_初</t></si><si><r><t>1</t></r><r><t>_xDC00_</t></r></si>
+    let strings = r#"<si><t>_x0031_初</t></si><si><r><t>1</t></r><r><t>2</t><t>3</t></r></si>
         <si><t>_x005F_xD800_</t></si>"#;
     let first = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>2</v></c>"#;
     let later = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>"#;
@@ -855,7 +859,7 @@ fn identical_visible_shared_text_keeps_distinct_indexes_and_runs_across_batch_pu
     let strings = r#"<si><r><rPr><rFont val="A"/><b/></rPr><t>_x0031_初</t></r></si>
         <si><r><rPr><rFont val="B"/><vertAlign val="superscript"/></rPr><t>1</t></r>
         <r><rPr><rFont val="C"/><vertAlign val="subscript"/></rPr><t>初</t></r></si>
-        <si><t>_xD800_</t></si>"#;
+        <si><r/></si>"#;
     let indexed = r#"<c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>0</v></c>"#;
     let first = format!(r#"{indexed}<c r="C1" t="inlineStr"><is><t>{ORIGINAL}</t></is></c>"#);
     let second = r#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>"#;
@@ -900,7 +904,7 @@ fn identical_visible_shared_text_keeps_distinct_indexes_and_runs_across_batch_pu
 #[test]
 fn shared_text_charges_each_cell_across_full_and_incremental_loads() -> Result<()> {
     let cell = r#"<c t="s"><v>0</v></c>"#;
-    let strings = format!("<si><t>{ORIGINAL}</t></si><si><t>_xD800_</t></si>");
+    let strings = format!("<si><t>{ORIGINAL}</t></si><si><r/></si>");
     let parts = indexed_book(Conformance::Transitional, cell, &cell.repeat(2), &strings)?;
     let book = Opc::open(&parts)?;
     let cost = Table::CELL_BYTES + ORIGINAL.len();
@@ -1247,7 +1251,7 @@ fn deletion_preserves_positions_and_lexical_values() -> Result<()> {
     );
     let old = load(&xml, ns)?;
     let values: Vec<_> = old.cells().map(|(_, c)| c.text.as_str()).collect();
-    assert_eq!(values, [ORIGINAL, "1", "#REF!", "2026-01-01", ""]);
+    assert_eq!(values, [ORIGINAL, "TRUE", "#REF!", "2026-01-01", ""]);
     assert_eq!(old.value(8, 4), eoc_model::CellValue::Number(46_023.0));
     let mut new = old.clone();
     new.remove(8, 1).unwrap();
@@ -1255,6 +1259,41 @@ fn deletion_preserves_positions_and_lexical_values() -> Result<()> {
     let (out, _) = update::table(&xml, ns, &old, &new, &[], &Default::default())?;
     assert_eq!(load(&out, ns)?, new);
     assert!(out.contains(r#"t="b"><v>0</v>"#));
+    Ok(())
+}
+
+/// Excel shows a logical value as TRUE or FALSE. The file keeps what it stores.
+#[test]
+fn logical_cells_hold_the_words_excel_shows_and_the_file_keeps_its_own() -> Result<()> {
+    for class in [Conformance::Strict, Conformance::Transitional] {
+        let ns = class.sheet();
+        let xml = format!(
+            r#"<worksheet xmlns="{ns}"><sheetData><row><c t="b"><v>1</v></c><c t="b"><v>0</v></c>
+            <c t="b"><v>true</v></c><c t="b"><v>false</v></c><c t="str"><v>1</v></c></row></sheetData></worksheet>"#
+        );
+        let old = load(&xml, ns)?;
+        let values: Vec<_> = old.cells().map(|(_, c)| c.text.as_str()).collect();
+        assert_eq!(values, ["TRUE", "FALSE", "TRUE", "FALSE", "1"]);
+        let mut new = old.clone();
+        set(&mut new, 0, 0, "FALSE")?;
+        set(&mut new, 0, 3, "1")?;
+        set(&mut new, 0, 4, "TRUE")?;
+        let (out, _) = update::table(&xml, ns, &old, &new, &[], &Default::default())?;
+        assert!(
+            out.contains(r#"<c t="b"><v>0</v></c><c t="b"><v>0</v></c>"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<c t="b"><v>true</v></c><c t="b"><v>1</v></c>"#),
+            "{out}"
+        );
+        let back = load(&out, ns)?;
+        assert_eq!(back, new);
+        let value = |c| back.value(0, c);
+        assert_eq!(value(0), eoc_model::CellValue::Boolean(false));
+        assert_eq!(value(3), eoc_model::CellValue::Boolean(true));
+        assert_eq!(value(4), eoc_model::CellValue::Text("TRUE".into()));
+    }
     Ok(())
 }
 
@@ -1299,11 +1338,16 @@ fn reject_invalid_coordinates_strings_and_namespaces() {
         r#"<row><c r="A1"/><c r="A1"/></row>"#,
         r#"<row><c r="A1" t="s"><v>0</v></c></row>"#,
         r#"<row><c t="inlineStr"><v>2</v></c></row>"#,
-        r#"<row><c t="str"><v>_xD800_</v></c></row>"#,
+        r#"<row><c t="str"><v><b/></v></c></row>"#,
     ] {
         let xml = format!(r#"<worksheet xmlns="{ns}"><sheetData>{data}</sheetData></worksheet>"#);
-        assert!(load(&xml, ns).is_err());
+        assert!(load(&xml, ns).is_err(), "{data}");
     }
+    // Excel writes half a character like this, so it is no fault.
+    let half = r#"<row><c t="str"><v>_xD800_</v></c></row>"#;
+    let xml = format!(r#"<worksheet xmlns="{ns}"><sheetData>{half}</sheetData></worksheet>"#);
+    let text = eoc_model::halves::from_units([0xd800]);
+    assert_eq!(load(&xml, ns).unwrap().cell(0, 0).unwrap().text, text);
     let xml = format!(r#"<worksheet xmlns="{ns}"><sheetData/></worksheet>"#);
     assert_eq!(
         load(&xml, Conformance::Transitional.sheet()),

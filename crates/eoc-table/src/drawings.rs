@@ -1,12 +1,19 @@
 //! Worksheet drawings at their anchors, shared by the grid and the printed page.
 use eoc_model::{
-    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingStyle, EMU_PER_PT, Fill, ObjectId,
-    Picture, Segment, Shape, SheetDrawing, SheetGraphic, Snapshot, Stroke, Table, VectorPath,
+    CellPoint, CellRange, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, EMU_PER_PT, Fill,
+    ModelError, Object, ObjectId, Picture, Segment, Shape, SheetDrawing, SheetGraphic, Snapshot,
+    Stroke, Table, Transaction, VectorPath, WorksheetGrid,
 };
-use eoc_render::{DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart};
-use eoc_text::{FontIssue, Fonts, TextStyle};
+use eoc_render::{
+    DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, GlyphCanvas, Rect, RenderError, Rotation, chart,
+};
+use eoc_text::{FontIssue, Fonts, LineBox, TextStyle};
 
-use crate::grid::Axis;
+use crate::controls;
+use crate::grid::{Axis, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT};
+use crate::look::Look;
+use crate::slicers;
+use crate::timelines;
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -81,6 +88,8 @@ pub(crate) fn cells(
 enum Ink {
     Shapes([u64; 2], Vec<(Drawing, DrawingStyle)>),
     Chart(Box<chart::ChartLayout>, [u32; 2]),
+    /// A control, slicer or timeline with its size in sheet EMUs.
+    Object([f64; 2], Look),
 }
 
 /// One part of a drawing, in the units of the frame it was asked for.
@@ -104,21 +113,154 @@ pub enum Piece<'a> {
         stroke: Option<Stroke>,
         origin: [f64; 2],
     },
+    /// A line whose baseline starts at `origin`, in frame units per EMU along both axes.
+    Text {
+        text: &'a str,
+        line: &'a LineBox,
+        origin: [f64; 2],
+        zoom: [f64; 2],
+        rgba: [u8; 4],
+        clip: Rect,
+    },
+}
+
+/// Keeps the size of drawings that do not resize with the cells, and the place of fixed ones, after
+/// rows or columns got another size or were hidden. A filter does that too.
+pub(crate) fn hold(old: &Table, new: &mut Table) -> std::result::Result<(), ModelError> {
+    let loose = |drawing: &SheetDrawing| {
+        drawing.follow != DrawingFollow::Resize && matches!(drawing.anchor, DrawingAnchor::Cells(_))
+    };
+    let (before, after) = (
+        old.grid().cloned().unwrap_or_default(),
+        new.grid().cloned().unwrap_or_default(),
+    );
+    let same = (&before.rows, &before.columns) == (&after.rows, &after.columns);
+    if same || !new.drawings().iter().any(loose) {
+        return Ok(());
+    }
+    let (rows, columns) = (new.rows(), new.columns());
+    let tracks = |grid: &WorksheetGrid| -> Result<[Axis; 2]> {
+        Ok([
+            Axis::new(columns, &grid.columns, DEFAULT_COLUMN_WIDTH)?,
+            Axis::new(rows, &grid.rows, DEFAULT_ROW_HEIGHT)?,
+        ])
+    };
+    let failed = |_| ModelError::InvalidLocation;
+    let (was, now) = (
+        tracks(&before).map_err(failed)?,
+        tracks(&after).map_err(failed)?,
+    );
+    let mut drawings = new.drawings().to_vec();
+    for drawing in drawings.iter_mut().filter(|drawing| loose(drawing)) {
+        let fixed = drawing.follow == DrawingFollow::Fixed;
+        let DrawingAnchor::Cells([from, to]) = &mut drawing.anchor else {
+            continue;
+        };
+        for side in 0..2 {
+            let index = |point: &CellPoint| [point.column, point.row][side];
+            let place = |axis: &Axis, point: &CellPoint| {
+                let start = axis.edge(index(point));
+                start + point.offset[side].min(axis.edge(index(point) + 1) - start)
+            };
+            let [first, last] = [&*from, &*to].map(|point| place(&was[side], point));
+            let start = if fixed {
+                first
+            } else {
+                place(&now[side], from)
+            };
+            for (point, at) in [(&mut *from, start), (&mut *to, start + (last - first))] {
+                if point_at(&now[side], point, side) == Some(at) {
+                    continue;
+                }
+                let track = now[side].at(at).min([columns, rows][side] - 1);
+                *[&mut point.column, &mut point.row][side] = track;
+                point.offset[side] = at.saturating_sub(now[side].edge(track));
+            }
+        }
+    }
+    new.set_drawings(drawings).map_err(crate::edit::error)
+}
+
+/// Moves a drawing of a worksheet or changes its size. The anchor keeps its kind. A group box takes the
+/// option buttons at its new place, and an option button joins the group there.
+pub fn place(
+    tx: &mut Transaction<'_>,
+    sheet: ObjectId,
+    index: usize,
+    anchor: DrawingAnchor,
+) -> std::result::Result<(), ModelError> {
+    tx.model().check_drawings(sheet)?;
+    let source = crate::workbook::table(tx.model(), sheet)?;
+    let mut drawings = source.drawings().to_vec();
+    let drawing = drawings.get_mut(index).ok_or(ModelError::InvalidLocation)?;
+    if std::mem::discriminant(&drawing.anchor) != std::mem::discriminant(&anchor) {
+        return Err(ModelError::InvalidLocation);
+    }
+    drawing.anchor = anchor;
+    controls::regroup(tx, sheet, drawings, Some(index), |at| at)
+}
+
+/// What every kind of drawing can change apart from its place and its content.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub alt_text: String,
+    /// Only drawings between two cells have a choice.
+    pub follow: DrawingFollow,
+    pub printed: bool,
+}
+
+pub fn change(
+    tx: &mut Transaction<'_>,
+    sheet: ObjectId,
+    index: usize,
+    edit: impl FnOnce(&mut Settings),
+) -> std::result::Result<(), ModelError> {
+    tx.model().check_drawings(sheet)?;
+    let mut next = crate::workbook::table(tx.model(), sheet)?.clone();
+    let mut drawings = next.drawings().to_vec();
+    let drawing = drawings.get_mut(index).ok_or(ModelError::InvalidLocation)?;
+    let old = Settings {
+        alt_text: drawing.alt_text.clone(),
+        follow: drawing.follow,
+        printed: drawing.printed,
+    };
+    let mut new = old.clone();
+    edit(&mut new);
+    let held = matches!(drawing.anchor, DrawingAnchor::Cells(_));
+    // A hidden drawing is never printed.
+    if new.follow != old.follow && !held || new.printed && !drawing.visible {
+        return Err(ModelError::InvalidLocation);
+    }
+    (drawing.alt_text, drawing.follow, drawing.printed) = (new.alt_text, new.follow, new.printed);
+    next.set_drawings(drawings).map_err(crate::edit::error)?;
+    tx.replace(sheet, Object::Table(next))
+}
+
+/// The coordinate of a corner whose offset lies inside its track.
+fn point_at(axis: &Axis, point: &CellPoint, side: usize) -> Option<u64> {
+    let index = [point.column, point.row][side];
+    let (start, end) = (axis.edge(index), axis.edge(index + 1));
+    (point.offset[side] <= end - start).then(|| start + point.offset[side])
 }
 
 /// A drawing whose chart data and text are settled, so every surface shows the same one.
 pub struct Artwork(Ink);
 
 impl Artwork {
-    /// `size` is the anchor's extent in sheet EMUs.
+    /// `index` counts the drawings of the worksheet. `size` is the anchor's extent in sheet EMUs.
     pub fn new(
         form: chart::ChartForm,
         snapshot: &Snapshot,
-        drawing: &SheetDrawing,
+        (sheet, index): (ObjectId, usize),
         size: [f64; 2],
         fonts: &mut Fonts,
         style: &TextStyle,
     ) -> Result<Self> {
+        let drawing = crate::workbook::table(snapshot.model(), sheet)?
+            .drawings()
+            .get(index)
+            .ok_or(RenderError::InvalidGrid)?;
+        let plain = drawing.theme.as_deref().map(|own| &own.theme);
         Ok(Self(match &drawing.graphic {
             SheetGraphic::Shapes { extent, items } => Ink::Shapes(*extent, items.clone()),
             SheetGraphic::Chart(source) => {
@@ -127,6 +269,20 @@ impl Artwork {
                 let layout =
                     chart::layout_drawing(form, snapshot, (source, theme), fonts, style, [w, h])?;
                 Ink::Chart(Box::new(layout), [w, h])
+            }
+            SheetGraphic::Control(control) => {
+                let kind = controls::shown(snapshot, sheet, index)?;
+                let look = controls::look(snapshot, control, &kind, size, fonts, style)?;
+                Ink::Object(size, look)
+            }
+            SheetGraphic::Slicer(slicer) => Ink::Object(
+                size,
+                slicers::look(snapshot, (slicer, plain), size, fonts, style)?,
+            ),
+            SheetGraphic::Timeline(timeline) => {
+                let look =
+                    timelines::look(snapshot.model(), (timeline, plain), size, fonts, style)?;
+                Ink::Object(size, look)
             }
             SheetGraphic::Extended(source) => {
                 let [w, h] = size.map(|v| (v / EMU_PER_LOGICAL_PX as f64).round().max(1.) as u32);
@@ -171,25 +327,36 @@ impl Artwork {
     pub fn complete(&self) -> bool {
         match &self.0 {
             Ink::Chart(layout, _) => layout.complete(),
-            Ink::Shapes(..) => true,
+            Ink::Shapes(..) | Ink::Object(..) => true,
         }
     }
 
-    /// Chart labels that miss a font or a character. The issue counts bytes of the label.
+    /// Labels that miss a font or a character. The issue counts bytes of the label.
     pub fn label_issues(&self) -> impl Iterator<Item = (&str, &FontIssue)> {
-        let layout = match &self.0 {
-            Ink::Chart(layout, _) => Some(layout),
-            Ink::Shapes(..) => None,
+        let found: Vec<(&str, &FontIssue)> = match &self.0 {
+            Ink::Chart(layout, _) => layout
+                .font_issues()
+                .map(|(label, issue)| (label.text.as_str(), issue))
+                .collect(),
+            Ink::Object(_, look) => look
+                .labels
+                .iter()
+                .flat_map(|label| {
+                    label
+                        .layout
+                        .issues
+                        .iter()
+                        .map(|issue| (&*label.text, issue))
+                })
+                .collect(),
+            Ink::Shapes(..) => Vec::new(),
         };
-        layout.into_iter().flat_map(|layout| {
-            let issues = layout.font_issues();
-            issues.map(|(label, issue)| (label.text.as_str(), issue))
-        })
+        found.into_iter()
     }
 
     /// From back to front. `scale` is the number of frame units per EMU of a line width.
     pub fn pieces(&self, frame: Rect, scale: f64) -> Vec<Piece<'_>> {
-        let (extent, items) = match &self.0 {
+        let (extent, items, labels) = match &self.0 {
             Ink::Chart(layout, size) => {
                 return vec![Piece::Chart {
                     layout,
@@ -197,12 +364,14 @@ impl Artwork {
                     frame,
                 }];
             }
-            Ink::Shapes(extent, items) => (extent, items),
+            Ink::Shapes(extent, items) => (extent.map(|v| v as f64), items, &[][..]),
+            Ink::Object(extent, look) => (*extent, &look.shapes, &look.labels[..]),
         };
         let zoom = [
-            (frame.right - frame.left) / extent[0] as f64,
-            (frame.bottom - frame.top) / extent[1] as f64,
+            (frame.right - frame.left) / extent[0],
+            (frame.bottom - frame.top) / extent[1],
         ];
+        let place = |[x, y]: [f64; 2]| [frame.left + x * zoom[0], frame.top + y * zoom[1]];
         let mut pieces = Vec::new();
         for (drawing, style) in items {
             let left = frame.left + drawing.left_emu as f64 * zoom[0];
@@ -240,6 +409,26 @@ impl Artwork {
                 });
             }
         }
+        for label in labels {
+            let Some(line) = label.layout.lines.first() else {
+                continue;
+            };
+            let [x0, y0, x1, y1] = label.clip;
+            let ([left, top], [right, bottom]) = (place([x0, y0]), place([x1, y1]));
+            pieces.push(Piece::Text {
+                text: &label.text,
+                line,
+                origin: place(label.at),
+                zoom,
+                rgba: label.rgba,
+                clip: Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+            });
+        }
         pieces
     }
 
@@ -273,6 +462,32 @@ impl Artwork {
                     stroke,
                     origin,
                 } => canvas.path(&path, fill, stroke, origin, scale)?,
+                Piece::Text {
+                    line,
+                    origin: [x, y],
+                    zoom,
+                    rgba,
+                    clip,
+                    ..
+                } => {
+                    let (width, height) = canvas.size();
+                    let edge = |value: f64, limit: u32| value.clamp(0., limit.into());
+                    let left = edge(clip.left, width).floor() as u32;
+                    let top = edge(clip.top, height).floor() as u32;
+                    let right = edge(clip.right, width).ceil() as u32;
+                    let bottom = edge(clip.bottom, height).ceil() as u32;
+                    if left >= right || top >= bottom {
+                        continue;
+                    }
+                    let mut part =
+                        GlyphCanvas::new(right - left, bottom - top, GlyphCanvas::MAX_BYTES)?;
+                    let origin = DevicePoint {
+                        x: x - f64::from(left),
+                        y: y - f64::from(top),
+                    };
+                    part.stretched_line(fonts, line, origin, zoom, 0, rgba)?;
+                    canvas.image(&part.into_image(), [left.into(), top.into()])?;
+                }
             }
         }
         Ok(())

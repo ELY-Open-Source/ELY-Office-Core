@@ -100,6 +100,7 @@ pub(crate) fn run(case: &Case) -> Outcome {
             RecordSelection::Current(preview),
             &mut fonts,
             &options,
+            &Default::default(),
             &mut || false,
         )
         .map_err(fail)?;

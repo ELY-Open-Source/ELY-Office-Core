@@ -219,11 +219,15 @@ impl Copy<'_> {
                 Location::Object(object) => *object = new,
                 Location::Cells(range) => range.table = new,
                 _ => {
-                    self.lose(
-                        page,
-                        Some(old),
-                        SlideLossKind::Diagnostic(issue.kind, issue.location),
-                    );
+                    let location = issue.location;
+                    let loss = match issue.setting {
+                        Some(name) => SlideLossKind::Markup {
+                            location,
+                            name: name.to_owned(),
+                        },
+                        None => SlideLossKind::Diagnostic(issue.kind, location),
+                    };
+                    self.lose(page, Some(old), loss);
                     continue;
                 }
             }

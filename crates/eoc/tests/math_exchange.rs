@@ -229,7 +229,7 @@ fn five_rounds_in_both_directions_for_every_pair_preserve_the_matrix_and_edited_
             check_layout(
                 &exchanged,
                 &layout,
-                &math::layout(&exchanged, &mut fonts, &style)?,
+                &math::display(&exchanged, &mut fonts, &style)?,
             );
             xml = encode(&exchanged, source);
             let recovered = decode(&xml, source);
@@ -238,7 +238,7 @@ fn five_rounds_in_both_directions_for_every_pair_preserve_the_matrix_and_edited_
             check_layout(
                 &recovered,
                 &layout,
-                &math::layout(&recovered, &mut fonts, &style)?,
+                &math::display(&recovered, &mut fonts, &style)?,
             );
         }
     }

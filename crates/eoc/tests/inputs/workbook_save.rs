@@ -300,6 +300,10 @@ fn failed_automatic_calculation_never_yields_original_bytes_or_uses_a_historical
             );
             assert!(doc.is_modified()?);
             let copy = session.encode(&failed, SaveTarget::NewFile)?;
+            let (round, saved) = plan(&session, &failed, &mut calc, SaveTarget::NewFile).unwrap();
+            assert_eq!(round.failures, failures);
+            assert_eq!(output(saved), copy);
+            let failed = round.snapshot.clone();
             let (_, loaded) = Package::open(&copy)?;
             let opened = loaded.snapshot()?;
             let ref_bad = at(&opened, 1);

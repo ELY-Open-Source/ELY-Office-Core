@@ -1,0 +1,102 @@
+default	copy locked to open	accepted	=#REF!+100|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy open to open	accepted	1|open	1|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy to open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy free sheet to open	accepted	5|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy free sheet to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	cut open to open	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	cut locked to open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	cut open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	fill open from open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+default	fill right into locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	fill down open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	1|open	=A2*10|open	21|locked	|locked	1|open	=A3*10|open	31|locked	|locked	1|open	=A4*10|open	41|locked	|locked
+default	fill down open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	sort open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	sort open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	clear open	accepted	|open	|open	=A1+100|locked	|locked	|open	|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	clear open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	clear empty locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	write open and locked	refused	1|open	9|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	replace open and locked	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	bold open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	bold locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	styled copy	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	1|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	styled cut	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open|bold|red|0.00	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	styled cut free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	|locked|bold|red|0.00|wrap|hidden	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	styled cut to free sheet	accepted	|open	=Free!C1*10|open	=Free!C1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	1|False|True
+default	styled copy to free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	=A2+100|True|False
+default	styled fill	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+default	styled fill down	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	1|open	b|open	21|locked	|locked	1|open	c|open	31|locked	|locked	1|open	d|open	41|locked	|locked
+default	styled sort	refused	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	copy merged to open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	8|open	|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	insert row	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	delete locked row	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+default	insert column	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy locked to open	accepted	=#REF!+100|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy open to open	accepted	1|open	1|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy to open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy free sheet to open	accepted	|open|bold|red|0.00|wrap|hidden	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	copy free sheet to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	cut open to open	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	cut locked to open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	cut open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	fill open from open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+all	fill right into locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	fill down open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	1|open	=A2*10|open	21|locked	|locked	1|open	=A3*10|open	31|locked	|locked	1|open	=A4*10|open	41|locked	|locked
+all	fill down open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	sort open	accepted	4|open	c|open	=A1+100|locked	|locked	3|open	d|open	21|locked	|locked	2|open	b|open	31|locked	|locked	1|open	=A4*10|open	41|locked	|locked
+all	sort open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	clear open	accepted	|open	|open	=A1+100|locked	|locked	|open	|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	clear open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	clear empty locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	write open and locked	refused	1|open	9|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	replace open and locked	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	bold open	accepted	1|open|bold	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	bold locked	accepted	1|open	=A1*10|open	=A1+100|locked|bold	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	styled copy	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	1|open|bold|red|0.00	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	styled cut	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open|bold|red|0.00	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	styled cut free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	|locked|bold|red|0.00|wrap|hidden	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	styled cut to free sheet	accepted	|open	=Free!C1*10|open	=Free!C1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	1|False|True
+all	styled copy to free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	=A2+100|True|False
+all	styled fill	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open|bold|red|0.00	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+all	styled fill down	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	1|open|bold|red|0.00	b|open	21|locked	|locked	1|open|bold|red|0.00	c|open	31|locked	|locked	1|open|bold|red|0.00	d|open	41|locked	|locked
+all	styled sort	accepted	4|open	c|open	=A1+100|locked	|locked	3|open	d|open	21|locked	|locked	2|open	b|open	31|locked	|locked	1|open|bold|red|0.00	=A4*10|open	41|locked	|locked
+all	copy merged to open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	8|open	|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	insert row	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	|open	|open	|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked
+all	delete locked row	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+all	insert column	accepted	1|open	|open	=A1*10|open	=A1+100|locked	2|open	|open	b|open	21|locked	4|open	|open	c|open	31|locked	3|open	|open	d|open	41|locked
+keyed	copy locked to open	accepted	=#REF!+100|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy open to open	accepted	1|open	1|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy to open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy free sheet to open	accepted	5|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy free sheet to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	cut open to open	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	cut locked to open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	cut open to locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	fill open from open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+keyed	fill right into locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	fill down open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	1|open	=A2*10|open	21|locked	|locked	1|open	=A3*10|open	31|locked	|locked	1|open	=A4*10|open	41|locked	|locked
+keyed	fill down open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	sort open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	sort open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	clear open	accepted	|open	|open	=A1+100|locked	|locked	|open	|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	clear open and locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	clear empty locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	write open and locked	refused	1|open	9|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	replace open and locked	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	bold open	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	bold locked	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	styled copy	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	1|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	styled cut	accepted	|open	=B2*10|open	=B2+100|locked	|locked	2|open	1|open|bold|red|0.00	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	styled cut free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	|locked|bold|red|0.00|wrap|hidden	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	styled cut to free sheet	accepted	|open	=Free!C1*10|open	=Free!C1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	1|False|True
+keyed	styled copy to free sheet	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked	=A2+100|True|False
+keyed	styled fill	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	3|open	c|open	31|locked	|locked	4|open	d|open	41|locked	|locked
+keyed	styled fill down	accepted	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	1|open	b|open	21|locked	|locked	1|open	c|open	31|locked	|locked	1|open	d|open	41|locked	|locked
+keyed	styled sort	refused	1|open|bold|red|0.00	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	copy merged to open	accepted	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	8|open	|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	insert row	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	delete locked row	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked
+keyed	insert column	refused	1|open	=A1*10|open	=A1+100|locked	|locked	2|open	b|open	21|locked	|locked	4|open	c|open	31|locked	|locked	3|open	d|open	41|locked	|locked

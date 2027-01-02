@@ -2,11 +2,14 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eoc::model::{
-    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellRange, CellValue, DiagnosticKind,
-    ObjectId, Snapshot,
+    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellKind, CellRange, CellValue,
+    DiagnosticKind, Document, ObjectId, Snapshot,
 };
+use eoc::table::calculation::{Calculator, Command};
+use eoc::table::eval::Context;
 use eoc::table::{edit, pivot, structured, workbook};
 use eoc::{SaveTarget, Session};
 use zip::ZipArchive;
@@ -14,15 +17,74 @@ use zip::ZipArchive;
 /// Reports that are still kept as they are and named as unsupported.
 const KEPT: &[&str] = &[
     "blank_lines",
-    "calculated_field",
     "calculated_item",
     "captions",
     "empty_as_zero",
     "empty_items",
     "grow_blank_date",
     "page_over",
-    "subtotal_functions",
-    "values_rows",
+];
+
+/// Several values among the row fields, or before the last column field.
+const STACKED: [&str; 24] = [
+    "across_first",
+    "across_first_two",
+    "across_middle",
+    "stacked_closed",
+    "stacked_first",
+    "stacked_first_columns",
+    "stacked_last",
+    "stacked_last_columns",
+    "stacked_no_subtotals",
+    "stacked_no_totals",
+    "stacked_only",
+    "stacked_only_columns",
+    "stacked_outline_below",
+    "stacked_outline_first",
+    "stacked_outline_last",
+    "stacked_outline_middle",
+    "stacked_share",
+    "stacked_tabular_first",
+    "stacked_tabular_last",
+    "stacked_tabular_middle",
+    "stacked_two_below",
+    "stacked_two_first",
+    "stacked_two_last",
+    "stacked_two_middle",
+];
+
+/// Fields with chosen or several subtotal functions.
+const TOTALS: [&str; 30] = [
+    "totals_all",
+    "totals_both",
+    "totals_closed",
+    "totals_columns",
+    "totals_cross",
+    "totals_grouped",
+    "totals_inner",
+    "totals_inner_closed",
+    "totals_inner_columns",
+    "totals_inner_cross",
+    "totals_inner_default",
+    "totals_inner_no_grand",
+    "totals_inner_outer",
+    "totals_inner_stacked",
+    "totals_inner_three",
+    "totals_inner_values",
+    "totals_one",
+    "totals_one_tabular",
+    "totals_only_field",
+    "totals_same",
+    "totals_share",
+    "totals_sorted",
+    "totals_stacked",
+    "totals_stacked_first",
+    "totals_three",
+    "totals_two",
+    "totals_two_outline",
+    "totals_two_tabular",
+    "totals_usual_cross",
+    "totals_values",
 ];
 
 type Cells = BTreeMap<(u32, u32), CellValue>;
@@ -99,6 +161,27 @@ fn differences(excel: &Cells, ours: &Cells) -> Vec<String> {
         .collect()
 }
 
+/// A refresh reads only results that EOC calculated itself, so formulas in the source come first.
+fn calculated(document: &Document, state: &Snapshot) -> Snapshot {
+    let formulas = state.model().order().iter().any(|&id| {
+        let sheet = workbook::table(state.model(), id).unwrap();
+        sheet.indexed_cells(CellKind::Formula).next().is_some()
+    });
+    if !formulas {
+        return state.clone();
+    }
+    let context = Context {
+        now: 46_388.0,
+        seed: 1,
+        cell_limit: 4_096,
+    };
+    let report = Calculator::default()
+        .calculate(document, state.version(), Command::Full, context)
+        .unwrap();
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    report.snapshot
+}
+
 fn check(path: &Path) -> Result<(), String> {
     let data = std::fs::read(path).unwrap();
     let mut session = Session::default();
@@ -119,7 +202,8 @@ fn check(path: &Path) -> Result<(), String> {
     };
     let anchor: CellAddress = stored.layout.anchor;
     let output: CellRange = stored.output;
-    let first = pivot::refresh(document, &start, anchor).map_err(|e| format!("refresh {e:?}"))?;
+    let current = calculated(document, &start);
+    let first = pivot::refresh(document, &current, anchor).map_err(|e| format!("refresh {e:?}"))?;
     let found = differences(&excel, &cells(&first));
     if !found.is_empty() {
         return Err(format!(
@@ -371,6 +455,22 @@ fn groups_follow_a_growing_source_as_in_excel() {
         ("painted_total_column", painted.clone()),
         ("painted_total_row", painted.clone()),
         ("painted_values", painted.clone()),
+        (
+            "made_field",
+            vec![((1, 2), number(30.)), ((2, 0), text("Centre"))],
+        ),
+        (
+            "made_field_functions",
+            vec![((1, 2), number(30.)), ((2, 0), text("Centre"))],
+        ),
+        (
+            "made_field_nested",
+            vec![((1, 2), number(30.)), ((2, 0), text("Centre"))],
+        ),
+        (
+            "made_field_zero",
+            vec![((1, 2), number(30.)), ((2, 0), text("Centre"))],
+        ),
         ("source_shared_group", vec![((2, 2), number(30.))]),
         ("source_renamed", vec![((2, 2), number(100.))]),
         ("source_unlisted", vec![((2, 2), number(100.))]),
@@ -436,8 +536,10 @@ fn groups_follow_a_growing_source_as_in_excel() {
             vec![((1, 0), CellValue::Text("Centre".into()))],
         ),
     ];
+    let change = |name| (name, vec![((1, 3), number(30.)), ((2, 0), text("Centre"))]);
+    let stacked = STACKED.into_iter().chain(TOTALS).map(change);
     let mut wrong = Vec::new();
-    for (name, edits) in cases {
+    for (name, edits) in cases.into_iter().chain(stacked) {
         let check = || -> Result<(), String> {
             let open = |path: PathBuf| std::fs::read(path).unwrap();
             let mut session = Session::default();
@@ -607,6 +709,241 @@ fn closing_and_opening_items_gives_the_cells_of_excel() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Moving the values to another place gives the report that Excel made there.
+#[test]
+fn values_move_to_another_place_as_in_excel() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots/before");
+    let load = |name: &str| {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        (session, id)
+    };
+    let layout = |state: &Snapshot| {
+        let sheet = workbook::table(state.model(), report(state)).unwrap();
+        sheet.pivots()[0].layout.clone()
+    };
+    for (from, to) in [
+        ("stacked_last", "stacked_first"),
+        ("stacked_first_columns", "stacked_last_columns"),
+        ("stacked_two_last", "stacked_two_middle"),
+        ("stacked_two_middle", "stacked_two_first"),
+        ("stacked_outline_first", "stacked_outline_last"),
+        ("stacked_tabular_last", "stacked_tabular_middle"),
+    ] {
+        let (excel, id) = load(to);
+        let wanted = excel.document(id).unwrap().snapshot().unwrap();
+        let (session, id) = load(from);
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        let mut moved = layout(&start);
+        assert_ne!(moved.stack, layout(&wanted).stack, "{from}");
+        moved.stack = layout(&wanted).stack;
+        let next = pivot::update(document, &start, moved.clone()).unwrap();
+        let found = differences(&cells(&wanted), &cells(&next));
+        assert!(found.is_empty(), "{from} {to}: {}", found.join("; "));
+        let saved = session.encode(&next, SaveTarget::NewFile).unwrap();
+        let mut other = Session::default();
+        let id = other.open_bytes(&saved).unwrap();
+        let reopened = other.document(id).unwrap().snapshot().unwrap();
+        assert_eq!(cells(&reopened), cells(&next), "{from} {to}");
+        assert_eq!(layout(&reopened).stack, moved.stack, "{from} {to}");
+        // One value alone has no place, and the next one gets it back.
+        let last = moved.values.pop().unwrap();
+        let single = pivot::update(document, &next, moved.clone()).unwrap();
+        let saved = session.encode(&single, SaveTarget::NewFile).unwrap();
+        let mut other = Session::default();
+        let id = other.open_bytes(&saved).unwrap();
+        let reopened = other.document(id).unwrap().snapshot().unwrap();
+        assert_eq!(cells(&reopened), cells(&single), "{from} {to}");
+        moved.values.push(last);
+        let back = pivot::update(document, &single, moved).unwrap();
+        assert_eq!(cells(&back), cells(&next), "{from} {to}");
+    }
+}
+
+/// Excel writes the new name of a sheet into the source of every report, also of those that are only kept.
+#[test]
+fn a_renamed_source_sheet_is_saved_with_its_reports() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    let known = [
+        "form_compact",
+        "group_months",
+        "source_shared",
+        "source_table",
+    ];
+    for name in known.into_iter().chain(KEPT.iter().copied()) {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        let data = start.model().sheet_by_name("Data").unwrap();
+        let renamed = document
+            .edit(start.version(), |tx| {
+                workbook::rename_sheet(tx, data, "All values")
+            })
+            .unwrap();
+        let saved = session.encode(&renamed, SaveTarget::NewFile).unwrap();
+        let caches = parts(&saved, |part| {
+            part.starts_with("xl/pivotCache/pivotCacheDefinition")
+        });
+        assert!(!caches.is_empty(), "{name}");
+        for cache in caches.values() {
+            assert!(!cache.contains(r#"sheet="Data""#), "{name}");
+        }
+        let mut other = Session::default();
+        let second = other.open_bytes(&saved).unwrap();
+        let reopened = other.document(second).unwrap().snapshot().unwrap();
+        assert_eq!(cells(&reopened), cells(&start), "{name}");
+        let sources = |state: &Snapshot| -> Vec<_> {
+            let sheets = state.model().order().iter();
+            let read = sheets.flat_map(|&id| workbook::table(state.model(), id).unwrap().pivots());
+            let read = read.map(|pivot| pivot.layout.source);
+            let kept = state.model().kept_pivots().iter().map(|pivot| pivot.source);
+            let all = read.chain(kept).map(|source| {
+                let sheet = state.model().sheet(source.table).unwrap();
+                (sheet.name.clone(), source.row_count, source.column_count)
+            });
+            all.collect()
+        };
+        assert!(!sources(&reopened).is_empty(), "{name}");
+        let moved = |own: &(String, u32, u32)| own.0 == "All values";
+        assert!(sources(&reopened).iter().all(moved), "{name}");
+        assert_eq!(sources(&reopened), sources(&renamed), "{name}");
+    }
+}
+
+/// The sheets of both reports are loaded before the one with their source.
+#[test]
+fn reports_on_one_cache_part_share_their_records_whichever_sheet_comes_first() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots/joint");
+    for name in ["joint_items", "joint_months", "joint_numbers"] {
+        let bytes = std::fs::read(folder.join(format!("before/{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let state = session.document(id).unwrap().snapshot().unwrap();
+        let names: Vec<_> = state
+            .model()
+            .order()
+            .iter()
+            .map(|&id| state.model().sheet(id).unwrap().name.as_str())
+            .collect();
+        assert_eq!(names, ["Report", "Second", "Data"], "{name}");
+        let [one, two] = ["Report", "Second"].map(|name| {
+            let sheet = state.model().sheet_by_name(name).unwrap();
+            let sheet = workbook::table(state.model(), sheet).unwrap();
+            assert_eq!(sheet.pivots().len(), 1, "{name}");
+            Arc::clone(&sheet.pivots()[0].cache)
+        });
+        assert!(Arc::ptr_eq(&one, &two), "{name}");
+    }
+}
+
+/// Two reports on one cache. In Excel somebody grouped a field or changed a calculated one in the first report.
+#[test]
+fn groups_and_calculated_fields_reach_every_report_on_the_same_cache() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots/joint");
+    let load = |path: PathBuf| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        (session, id)
+    };
+    let layout = |state: &Snapshot, name: &str| {
+        let sheet = state.model().sheet_by_name(name).unwrap();
+        let pivots = workbook::table(state.model(), sheet).unwrap().pivots();
+        assert_eq!(pivots.len(), 1, "{name}");
+        pivots[0].layout.clone()
+    };
+    let shown = |state: &Snapshot, name: &str| -> Cells {
+        let sheet = state.model().sheet_by_name(name).unwrap();
+        let sheet = workbook::table(state.model(), sheet).unwrap();
+        let cells = sheet
+            .cells()
+            .map(|(at, _)| (at, sheet.value(at.0, at.1)))
+            .filter(|(_, value)| *value != CellValue::Blank);
+        cells.collect()
+    };
+    let mut wrong = Vec::new();
+    let mut names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "xlsx"))
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), 23);
+    for name in names {
+        let (excel, id) = load(folder.join(&name));
+        let after = excel.document(id).unwrap().snapshot().unwrap();
+        let (session, id) = load(folder.join("before").join(&name));
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        let kept = [&after, &start].map(|state| state.model().kept_pivots().len());
+        if kept != [0, 0] {
+            wrong.push(format!("{name}: {kept:?} reports are only kept"));
+            continue;
+        }
+        let wanted = layout(&after, "Report");
+        let mut first = layout(&start, "Report");
+        let result = if name.contains("joint_field") {
+            first.calculated = wanted.calculated;
+            first.values = wanted.values;
+            pivot::update(document, &start, first)
+        } else {
+            let field = ["item", "numbers"].map(|part| name.contains(part));
+            let field = match field {
+                [true, _] => 0,
+                [_, true] => 4,
+                _ => 2,
+            };
+            let groups = wanted.placed().filter(|own| own.field == field);
+            let groups = groups.filter(|own| own.group.is_some()).cloned().collect();
+            pivot::group(document, &start, first.anchor, field, groups)
+        };
+        let next = match result {
+            Ok(next) => next,
+            Err(error) => {
+                wrong.push(format!("{name}: {error:?}"));
+                continue;
+            }
+        };
+        let mut compare = |step: &str, state: &Snapshot| {
+            for sheet in ["Report", "Second"] {
+                let found = differences(&shown(&after, sheet), &shown(state, sheet));
+                if !found.is_empty() {
+                    let first = found[..found.len().min(3)].join("; ");
+                    wrong.push(format!(
+                        "{name} {step} {sheet}: {} cells: {first}",
+                        found.len()
+                    ));
+                }
+            }
+        };
+        compare("changed", &next);
+        let saved = match session.encode(&next, SaveTarget::NewFile) {
+            Ok(saved) => saved,
+            Err(error) => {
+                wrong.push(format!("{name}: save {error:?}"));
+                continue;
+            }
+        };
+        let caches = parts(&saved, |part| {
+            part.starts_with("xl/pivotCache/pivotCacheDefinition")
+        });
+        assert_eq!(caches.len(), 1, "{name}");
+        let mut other = Session::default();
+        let id = other.open_bytes(&saved).unwrap();
+        compare("saved", &other.document(id).unwrap().snapshot().unwrap());
+        let back = document.undo(next.version()).unwrap();
+        for sheet in ["Report", "Second"] {
+            assert_eq!(shown(&back, sheet), shown(&start, sheet), "{name}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A report that is only kept must not point at other cells than before, and it says when it is out of date.
 #[test]
 fn kept_reports_follow_their_source_and_say_when_it_has_changed() {
@@ -667,5 +1004,42 @@ fn kept_reports_follow_their_source_and_say_when_it_has_changed() {
         assert_eq!(pivots(&bytes), pivots(&saved), "{name}");
         let back = document.undo(longer.version()).unwrap();
         assert_eq!(back.model().kept_pivots(), start.model().kept_pivots());
+    }
+}
+
+/// A report that is only kept goes with its worksheet, as in Excel, and its cache leaves the file.
+#[test]
+fn a_worksheet_with_a_kept_report_can_be_deleted_and_comes_back() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
+    for name in KEPT {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes).unwrap();
+        let document = session.document(id).unwrap();
+        let start = document.snapshot().unwrap();
+        assert_eq!(start.model().kept_pivots().len(), 1, "{name}");
+        let plan = workbook::removal(&start, report(&start)).unwrap();
+        let after = plan.confirm(document).unwrap();
+        assert!(after.model().kept_pivots().is_empty(), "{name}");
+        assert!(pivot::outdated(&after).unwrap().is_empty(), "{name}");
+        let saved = session.encode(&after, SaveTarget::NewFile).unwrap();
+        let parts = ZipArchive::new(Cursor::new(&saved)).unwrap();
+        for part in parts.file_names() {
+            let part = part.unwrap();
+            assert!(!part.to_lowercase().contains("pivot"), "{name} {part}");
+        }
+        let mut other = Session::default();
+        let second = other.open_bytes(&saved).unwrap();
+        let reopened = other.document(second).unwrap().snapshot().unwrap();
+        assert_eq!(
+            reopened.model().order().len(),
+            start.model().order().len() - 1
+        );
+        let back = document.undo(after.version()).unwrap();
+        assert_eq!(
+            back.model().kept_pivots(),
+            start.model().kept_pivots(),
+            "{name}"
+        );
     }
 }

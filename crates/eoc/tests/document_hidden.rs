@@ -524,7 +524,7 @@ fn word_table_cells_keep_opposite_visibility_at_the_same_row() -> Result<()> {
 
 #[test]
 fn odf_condition_and_shared_automatic_styles_survive_a_local_clear() -> Result<()> {
-    let shared = r#"<s:style s:name="T" s:family="text"><s:text-properties t:display="condition" t:condition="none" s:text-underline-style="solid"/></s:style>"#;
+    let shared = r#"<s:style s:name="T" s:family="text"><s:text-properties t:display="condition" t:condition="none" s:text-blinking="true"/></s:style>"#;
     let other = r#"<text:p><text:span text:style-name='T'>&#66;</text:span></text:p>"#;
     let styles = format!(
         r#"<office:automatic-styles xmlns:s="{STYLE}" xmlns:t="{TEXT}">{shared}</office:automatic-styles>"#
@@ -550,7 +550,7 @@ fn odf_condition_and_shared_automatic_styles_survive_a_local_clear() -> Result<(
         let (saved, reopened) = Package::open(&file.encode(&cleared)?)?;
         let text = part(&saved, CONTENT)?;
         assert!(text.contains(shared) && text.contains(other));
-        assert_eq!(text.matches(r#"s:text-underline-style="solid""#).count(), 2);
+        assert_eq!(text.matches(r#"s:text-blinking="true""#).count(), 2);
         assert_eq!(text.matches(r#"t:condition="none""#).count(), 1);
         let after = reopened.snapshot()?;
         let &[a, b] = after.model().order() else {
@@ -655,7 +655,7 @@ fn editing_a_native_named_style_preserves_the_sheet_defaults_and_unrelated_attri
         } else {
             sheet.replace(
                 r#"text:display="none""#,
-                r#"text:display="condition" text:condition="none" style:text-underline-style="solid""#,
+                r#"text:display="condition" text:condition="none" style:text-blinking="true""#,
             )
         };
         let (source, editor) = Package::open(&replace_part(&bytes, path, &modified)?)?;
@@ -683,7 +683,7 @@ fn editing_a_native_named_style_preserves_the_sheet_defaults_and_unrelated_attri
         if word {
             assert!(written.contains(defaults) && written.contains("x:k='1'"));
         } else {
-            assert!(written.contains(r#"style:text-underline-style="solid""#));
+            assert!(written.contains(r#"style:text-blinking="true""#));
             assert!(written.contains(r#"text:display="true""#));
             assert!(!written.contains("text:condition="));
         }

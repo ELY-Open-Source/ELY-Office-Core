@@ -249,6 +249,17 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             return Err(Error::Unrepresentable);
         }
         let target = model.sheet(id).map_or(previous, |s| s.protection);
+        // Only what the user changed matters. Protecting a worksheet sets the last two options itself.
+        if target != SheetProtection::None
+            && let Some(before) = before
+        {
+            let old = before.sheet_permissions(id).options();
+            let new = model.sheet_permissions(id).options();
+            let changed = old.iter().zip(&new).take(11).find(|(a, b)| a != b);
+            if let Some((_, (option, _))) = changed {
+                return Err(Error::UnsupportedPermission { sheet: id, option });
+            }
+        }
         if previous != target
             || visible.is_some()
             || grid_changed

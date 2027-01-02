@@ -27,7 +27,7 @@ switch ($Step) {
   }
   'excel-open' {
     $x=New-Object -ComObject Excel.Application; $x.DisplayAlerts=$false; $x.Visible=$false; $x.AutomationSecurity=3
-    try { foreach($f in Get-ChildItem "$Root\cut\*.xlsx"){
+    try { foreach($f in Get-ChildItem "$Root\cut\*" -Include *.xlsx, *.ods){
      foreach($mode in 0,1,2){
       $b=$null
       try { $b=$x.Workbooks.Open($f.FullName,0,$true,5,'','',$true,2,',',$false,$false,0,$false,$false,$mode) } catch { "$($f.BaseName)|$mode|ERROR $($_.Exception.Message.Split("`n")[0])"; continue }
@@ -55,7 +55,7 @@ switch ($Step) {
   }
   'word-open' {
     $w=New-Object -ComObject Word.Application; $w.DisplayAlerts=0; $w.Visible=$false; $w.AutomationSecurity=3
-    try { foreach($f in Get-ChildItem "$Root\cut\*.docx"){
+    try { foreach($f in Get-ChildItem "$Root\cut\*" -Include *.docx, *.odt){
      foreach($repair in $false,$true){
       $d=$null; $r=[int]$repair
       try { $d=$w.Documents.Open($f.FullName,$false,$true,$false,'','',$false,'','',0,0,$false,$repair,0,$true) } catch { "$($f.BaseName)|$r|ERROR $($_.Exception.Message.Split("`n")[0])"; continue }
@@ -83,7 +83,7 @@ switch ($Step) {
   }
   'powerpoint-open' {
     $p=New-Object -ComObject PowerPoint.Application; $p.DisplayAlerts=1; $p.AutomationSecurity=3
-    try { foreach($f in Get-ChildItem "$Root\cut\*.pptx"){
+    try { foreach($f in Get-ChildItem "$Root\cut\*" -Include *.pptx, *.odp){
       $d=$null
       try { $d=$p.Presentations.Open($f.FullName,-1,0,0) } catch { "$($f.BaseName)|ERROR $($_.Exception.Message.Split("`n")[0])"; continue }
       if($null -eq $d){"$($f.BaseName)|NULL";continue}
@@ -92,5 +92,20 @@ switch ($Step) {
       try{ $d.SaveCopyAs("$Root\saved\$($f.BaseName).pptx",24) }catch{"   save: $($_.Exception.Message)"}
       $d.Close()
      }} finally { $p.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($p) }
+  }
+  'excel-odf' {
+    $x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false
+    try { $b = $x.Workbooks.Open("$Root\src\book.xlsx"); $b.SaveAs("$Root\src\book.ods", 60); $b.Close($false) }
+    finally { $x.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($x) }
+  }
+  'word-odf' {
+    $w = New-Object -ComObject Word.Application; $w.DisplayAlerts = 0
+    try { $d = $w.Documents.Open("$Root\src\doc.docx"); $d.SaveAs2("$Root\src\doc.odt", 23); $d.Close(0) }
+    finally { $w.Quit(0); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($w) }
+  }
+  'powerpoint-odf' {
+    $p = New-Object -ComObject PowerPoint.Application
+    try { $d = $p.Presentations.Open("$Root\src\deck.pptx", -1, 0, 0); $d.SaveAs("$Root\src\deck.odp", 35); $d.Close() }
+    finally { $p.Quit(); [void][Runtime.InteropServices.Marshal]::ReleaseComObject($p) }
   }
 }

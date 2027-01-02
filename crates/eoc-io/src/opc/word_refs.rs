@@ -200,10 +200,8 @@ fn other<'a>(
     let mut ids = word::paragraph_ids(book, parts, model)?
         .into_iter()
         .peekable();
-    let w = book.class.word();
-    let paragraphs = word::blocks(body, w).filter(|p| p.has_tag_name((w, "p")));
     let mut found = Vec::new();
-    for (i, p) in paragraphs.enumerate() {
+    for (i, p) in word::paragraphs(body, book.class.word()).enumerate() {
         if let Some((_, id)) = ids.next_if(|(at, _)| *at == i)
             && without.object(id).is_err()
         {

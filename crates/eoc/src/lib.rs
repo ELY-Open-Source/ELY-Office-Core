@@ -97,17 +97,17 @@ use std::sync::Arc;
 pub use eoc_doc as doc;
 pub use eoc_export as export;
 pub use eoc_io::{
-    CheckProgress, CleanAction, CleanChange, Conformance, Conversion, ConversionDifference,
-    ConversionEffect, ConversionSubject, DocumentApp, DocumentContent, DocumentDependency,
-    DocumentDependencyKind, DocumentOmission, DocumentPart, DocumentRange, DocumentRangeOptions,
-    DocumentSelection, Encryption, Error as FileError, ExternalGrant, ExternalKind, ExternalLink,
-    ExternalNotice, FileFormat, FontEntry, ImportFormat, Input, LoadBatch, LoadProgress,
-    MacroFreeCopy, MergeData, NotePages, OdfVersion, PartInfo, Probe, Progress, Repair,
-    RepairedCopy, SectionPages, SheetDependency, SheetDependencyKind, SheetOmission, SheetRange,
-    SheetRangeOptions, ShowConflict, ShowConflictKind, SignatureImpact, SlideDependency,
-    SlideDependencyKind, SlideOmission, SlidePasteTarget, SlideRange, SlideRangeOptions, SplitCell,
-    StreamPeaks, StreamPhase, StreamProgress, chart, clipboard, delimited, hold, math, probe,
-    probe_file, repair_copy,
+    ChartDetail, CheckProgress, CleanAction, CleanChange, Conformance, Conversion,
+    ConversionDifference, ConversionEffect, ConversionSubject, DocumentApp, DocumentContent,
+    DocumentDependency, DocumentDependencyKind, DocumentOmission, DocumentPart, DocumentRange,
+    DocumentRangeOptions, DocumentSelection, Encryption, Error as FileError, ExternalGrant,
+    ExternalKind, ExternalLink, ExternalNotice, FileFormat, FontEntry, ImportFormat, Input,
+    LoadBatch, LoadProgress, MacroFreeCopy, MergeData, NotePages, OdfVersion, PartInfo, Probe,
+    Progress, Repair, RepairedCopy, SectionPages, SheetDependency, SheetDependencyKind,
+    SheetOmission, SheetRange, SheetRangeOptions, ShowConflict, ShowConflictKind, SignatureImpact,
+    SlideDependency, SlideDependencyKind, SlideOmission, SlidePasteTarget, SlideRange,
+    SlideRangeOptions, SplitCell, StreamPeaks, StreamPhase, StreamProgress, chart, clipboard,
+    delimited, hold, math, probe, probe_file, repair_copy,
 };
 pub use eoc_model as model;
 pub use eoc_render as render;

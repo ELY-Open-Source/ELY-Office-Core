@@ -12,6 +12,7 @@ pub mod show;
 mod structure;
 pub mod text;
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 use std::ops::RangeInclusive;
 
@@ -20,9 +21,9 @@ use eoc_doc::{
     FieldError, OutputPage, PaginationError, PrintOptions, ReviewView, Statistics,
     paginate_for_print, statistics,
 };
-use eoc_model::{ModelError, Snapshot, UnreadContent, UnreadPlace};
+use eoc_model::{Diagnostic, DiagnosticKind, ModelError, Snapshot, UnreadContent, UnreadPlace};
 use eoc_text::Fonts;
-pub use pdf::{PdfError, PdfFile, PdfOptions, PdfProperties, PdfReport, PdfTime};
+pub use pdf::{PdfError, PdfFile, PdfOptions, PdfPictures, PdfProperties, PdfReport, PdfTime};
 
 #[derive(Debug)]
 pub enum OutputError {
@@ -30,6 +31,8 @@ pub enum OutputError {
     BodyOverflow {
         physical: u32,
         first: eoc_doc::BodyOverflow,
+        /// Every cut on the selected pages comes from the document, not only this first one.
+        by_source: bool,
     },
     /// Text or tables of these pages, or before them, that the document model cannot hold.
     Unread(Vec<UnreadContent>),
@@ -235,23 +238,26 @@ impl<'a> DocumentOutput<'a> {
         let mut pages = Vec::new();
         for index in selection.indices(self.pages.iter().map(|page| page.physical))? {
             let page = &self.pages[index];
-            let n = page.physical;
-            if !selection.allow_clipping
-                && let Some(first) = page.overflow.first()
-            {
-                eprintln!(
-                    "stage=output revision={} physical={n} code=BodyOverflow object={:?} cause={:?} bytes={:?}",
-                    self.snapshot.version().revision,
-                    first.object,
-                    first.cause,
-                    first.bytes
-                );
-                return Err(OutputError::BodyOverflow {
-                    physical: n,
-                    first: first.clone(),
-                });
-            }
             pages.push(page);
+        }
+        let cut = || {
+            pages
+                .iter()
+                .flat_map(|page| page.overflow.iter().map(|o| (page.physical, o)))
+        };
+        if let Some((n, first)) = cut().next().filter(|_| !selection.allow_clipping) {
+            eprintln!(
+                "stage=output revision={} physical={n} code=BodyOverflow object={:?} cause={:?} bytes={:?}",
+                self.snapshot.version().revision,
+                first.object,
+                first.cause,
+                first.bytes
+            );
+            return Err(OutputError::BodyOverflow {
+                physical: n,
+                first: first.clone(),
+                by_source: cut().all(|(_, text)| text.cut_by() == eoc_doc::CutBy::Source),
+            });
         }
         let unread = self.unread(&pages);
         // An object that cannot be drawn leaves a marked box, so nothing goes missing without a trace.
@@ -365,6 +371,20 @@ impl PrintJob<'_> {
     /// Objects shown as a marked box only, and text left out after the caller allowed it.
     pub fn unread(&self) -> &[UnreadContent] {
         &self.unread
+    }
+
+    /// What these pages show without some settings of the file. Settings of text are listed for the
+    /// text on these pages and for headers, footers and notes, all other layout for every selection.
+    pub fn unfinished(&self) -> Vec<Diagnostic> {
+        let lines = self.pages.iter().flat_map(|page| page.lines.iter());
+        let printed: BTreeSet<_> = lines.map(|line| line.object).collect();
+        let on = |issue: &&Diagnostic| {
+            let object = issue.location.object();
+            issue.kind == DiagnosticKind::UnknownLayoutOption
+                && (issue.setting.is_none() || object.is_none_or(|id| printed.contains(&id)))
+        };
+        let model = self.snapshot.model();
+        model.diagnostics().filter(on).cloned().collect()
     }
 
     pub fn pdf(&self, cancelled: &mut dyn FnMut() -> bool) -> Result<Vec<u8>, PdfError> {

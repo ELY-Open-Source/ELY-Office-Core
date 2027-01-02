@@ -233,7 +233,8 @@ impl Paste<'_> {
                 let mut properties = source.paragraph_properties(id)?.clone();
                 properties.references.retain(|r| match &r.kind {
                     ReferenceKind::Bookmark(name) => self.names.insert(name.clone()),
-                    _ => true,
+                    // The markup stays in its own file. The text comes along.
+                    _ => !r.is_opaque(),
                 });
                 let new = self.transfer.insert(tx, id, properties, cell)?;
                 self.placed.insert(id, (new, 0..text.len(), 0));
@@ -325,18 +326,14 @@ impl Paste<'_> {
             let Some(&paragraph) = self.inner.get(paragraph) else {
                 continue;
             };
-            let copy = tx.insert_comment(Comment {
+            let copy = Comment {
                 target: CommentTarget::Text {
                     paragraph,
                     bytes: bytes.clone(),
                 },
                 ..comment.clone()
-            })?;
-            let thread = self.source.comment_thread(id)?;
-            for reply in &thread.replies {
-                tx.reply_to_comment(copy, reply.clone())?;
-            }
-            tx.set_comment_resolved(copy, thread.resolved)?;
+            };
+            tx.copy_comment(copy, self.source.comment_thread(id)?.clone())?;
         }
         Ok(())
     }
@@ -356,17 +353,17 @@ fn without_blocks(table: &Table) -> Result<Table, ModelError> {
     Ok(copy)
 }
 
-/// Puts a pasted picture that is anchored in a cell into that cell, behind its paragraph.
+/// Puts a pasted picture that is anchored outside of the body into that story, behind its paragraph.
 fn settle(tx: &mut Transaction<'_>, picture: ObjectId) -> Result<(), ModelError> {
     let model = tx.model();
     let Some((owner, byte)) = model.picture_anchor(picture)? else {
         return Ok(());
     };
-    let Place::Cell { cell, index } = model.place(owner)? else {
+    let Place::Story { story, index } = model.place(owner)? else {
         return Ok(());
     };
     let mut count = 1;
-    for &next in &model.story(cell)?[index + 1..] {
+    for &next in &model.story(story)?[index + 1..] {
         let anchor = model.picture_anchor(next)?;
         if anchor.is_none_or(|(other, at)| other != owner || at > byte) {
             break;
@@ -374,7 +371,7 @@ fn settle(tx: &mut Transaction<'_>, picture: ObjectId) -> Result<(), ModelError>
         count += 1;
     }
     let index = index + count;
-    tx.move_block(picture, Place::Cell { cell, index })
+    tx.move_block(picture, Place::Story { story, index })
 }
 
 /// Moves the text behind a byte, with its links and pictures, into a new paragraph after it.
@@ -414,10 +411,10 @@ fn split(tx: &mut Transaction<'_>, id: ObjectId, at: usize) -> Result<ObjectId, 
 
 /// Whether only pictures anchored in it follow the paragraph in its cell.
 fn ends_cell(model: &Model, id: ObjectId) -> Result<bool, ModelError> {
-    let Place::Cell { cell, index } = model.place(id)? else {
+    let Place::Story { story, index } = model.place(id)? else {
         return Ok(false);
     };
-    for &next in &model.story(cell)?[index + 1..] {
+    for &next in &model.story(story)?[index + 1..] {
         if model
             .picture_anchor(next)?
             .is_none_or(|(owner, _)| owner != id)

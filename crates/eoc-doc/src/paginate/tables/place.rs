@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use eoc_model::{
     Alignment, BorderStyle, CellBorder, CellLayout, EMU_PER_PT, EMU_PER_TWIP, Table, TableLayout,
+    WordSettings,
 };
 
 use super::{Pager, Result, emu, plus};
@@ -23,8 +24,12 @@ pub(super) fn thickness(line: CellBorder) -> i64 {
 }
 
 /// Inner margins of a cell in Word. Half of a line that is thicker than the margin takes its place.
-pub(super) fn margins(layout: &TableLayout, row: u32, column: u32) -> [u32; 4] {
-    let mut margins = layout.word_cell_margins(row, column);
+pub(super) fn margins(
+    layout: &TableLayout,
+    settings: &WordSettings,
+    (row, column): (u32, u32),
+) -> [u32; 4] {
+    let mut margins = layout.word_cell_margins(settings, row, column);
     if let Some(cell) = layout.cells.get(&(row, column)) {
         for side in [1, 3] {
             let half = cell.borders[side].map_or(0, |line| thickness(line) / 2);
@@ -94,12 +99,19 @@ impl Pager<'_> {
             cell.and_then(|cell| cell.borders[side])
                 .map_or(0, |line| thickness(line) / 2)
         };
-        let text = |column, side: usize| emu(margins(layout, 0, column)[side]);
+        let text = |column, side: usize| {
+            emu(margins(layout, self.model.word_settings(), (0, column))[side])
+        };
         let old = self.words() && self.model.word_settings().mode() < 15;
         Ends {
             lines: [line(columns.start, 3), line(last, 1)],
             texts: old.then(|| [text(columns.start, 3), text(last, 1)]),
         }
+    }
+
+    fn table_indent(&self, layout: Option<&TableLayout>) -> Option<i32> {
+        let own = layout.and_then(|layout| layout.indent);
+        own.or(self.model.word_settings().table_indent)
     }
 
     /// The width that percentages of a table in the body refer to, in twips.
@@ -120,7 +132,7 @@ impl Pager<'_> {
     /// The widest that a table in the body grows by itself, in twips. Its end stays where that of a
     /// table without an indent is.
     pub(super) fn table_room(&self, table: &Table, column: u32) -> u32 {
-        let indent = table.document_layout().and_then(|layout| layout.indent);
+        let indent = self.table_indent(table.document_layout());
         if !self.words() {
             return column;
         }
@@ -139,7 +151,9 @@ impl Pager<'_> {
         let blank = TableLayout::default();
         let layout = table.document_layout().unwrap_or(&blank);
         let spare = place.end - place.start - width;
-        let indent = layout.indent.map(|n| i64::from(n) * EMU_PER_TWIP);
+        let indent = self
+            .table_indent(Some(layout))
+            .map(|n| i64::from(n) * EMU_PER_TWIP);
         let offset = match layout.alignment {
             Some(Alignment::Center) => spare / 2,
             alignment if !self.words() => match alignment {
@@ -159,6 +173,9 @@ impl Pager<'_> {
                 }
             }
         };
+        if layout.right_to_left {
+            return Ok(place.end - offset - width);
+        }
         plus(place.start, offset)
     }
 }

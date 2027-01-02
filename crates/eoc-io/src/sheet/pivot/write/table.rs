@@ -83,6 +83,8 @@ fn axis(
         let kind = match item.kind {
             ItemKind::Detail | ItemKind::Heading => "",
             ItemKind::Subtotal => r#" t="default""#,
+            // Only reports in the layout of Excel have chosen subtotals.
+            ItemKind::Across => return Err(Error::Unrepresentable),
             ItemKind::GrandTotal => r#" t="grand""#,
         };
         for measure in 0..measures.max(1) {

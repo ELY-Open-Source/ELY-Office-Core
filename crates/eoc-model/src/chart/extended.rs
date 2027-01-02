@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     ChartLine, ChartNumberFormat, ChartShape, ChartText, DataLabels, LabelLook, LegendPosition,
-    POINT_LIMIT, Scalar, TickMark, count, number,
+    POINT_LIMIT, Scalar, TickMark, count, levels,
 };
 use crate::{CellAddress, CellRange, ModelError, Snapshot};
 
@@ -94,10 +94,14 @@ pub struct ExtendedLabels {
 pub struct ExtendedSeries {
     pub kind: ExtendedKind,
     pub name: String,
-    pub name_cell: Option<CellAddress>,
+    /// The filled cells make the name together, with a space between them.
+    pub name_cells: Option<CellRange>,
     /// None for a line that follows another series.
     pub values: Option<CellRange>,
+    /// Every row or column is a level of names.
     pub categories: Option<CellRange>,
+    /// The points follow each other in a row instead of a column.
+    pub across: bool,
     pub hidden: bool,
     /// The axes that the file names for it.
     pub axes: Vec<u32>,
@@ -174,8 +178,23 @@ impl ExtendedKind {
 impl ExtendedSeries {
     /// Every range that the series shows.
     pub fn ranges(&self) -> impl Iterator<Item = CellRange> {
-        let name = self.name_cell.map(CellRange::from);
-        [self.values, self.categories, name].into_iter().flatten()
+        [self.values, self.categories, self.name_cells]
+            .into_iter()
+            .flatten()
+    }
+
+    /// The name cells of every level, the innermost first.
+    pub fn category_levels(&self) -> Vec<CellRange> {
+        let names = self.categories;
+        names.map_or_else(Vec::new, |names| levels::lines(names, self.across))
+    }
+
+    fn depth(&self, range: CellRange) -> u32 {
+        if self.across {
+            range.row_count
+        } else {
+            range.column_count
+        }
     }
 }
 
@@ -193,7 +212,6 @@ impl ExtendedChart {
 
     pub fn validate(&self) -> Result<(), ModelError> {
         let valid = |index: usize, series: &ExtendedSeries| {
-            let linear = |range: CellRange| range.row_count == 1 || range.column_count == 1;
             let kind = match &series.kind {
                 ExtendedKind::ParetoLine { owner } => {
                     *owner as usize != index
@@ -214,19 +232,7 @@ impl ExtendedChart {
                     series.values.is_some() && series.categories.is_some()
                 }
             };
-            // Nested names have a line for every value and a column for every level.
-            let names = |values: CellRange, names: CellRange| {
-                if series.kind.nested() {
-                    [names.row_count, names.column_count].contains(&(count(values) as u32))
-                } else {
-                    linear(names) && count(values) == count(names)
-                }
-            };
-            kind && series.values.is_none_or(linear)
-                && series
-                    .values
-                    .zip(series.categories)
-                    .is_none_or(|(values, range)| names(values, range))
+            kind && series.values.is_none_or(|range| series.depth(range) == 1)
         };
         let scale = |axis: &ExtendedAxis| match axis.scale {
             ExtendedScale::Category { gap } => gap.is_none_or(|n| (0. ..=5.).contains(&n.get())),
@@ -262,6 +268,31 @@ impl ExtendedChart {
 }
 
 impl Snapshot {
+    /// The shown texts of several cells as one name, one column after the other.
+    pub fn linked_texts(&self, range: CellRange) -> Result<Option<String>, ModelError> {
+        self.joined_text(range, &mut (256 * 1024 * 1024))
+    }
+
+    fn joined_text(
+        &self,
+        range: CellRange,
+        bytes: &mut usize,
+    ) -> Result<Option<String>, ModelError> {
+        let mut parts = Vec::new();
+        for column in 0..range.column_count {
+            for row in 0..range.row_count {
+                let cell = CellAddress {
+                    table: range.table,
+                    row: range.first_row + row,
+                    column: range.first_column + column,
+                };
+                let text = self.chart_text(cell, bytes, false)?;
+                parts.extend(text.filter(|text| !text.is_empty()));
+            }
+        }
+        Ok((!parts.is_empty()).then(|| parts.join(" ")))
+    }
+
     /// The cells of every series, in the order of the chart.
     pub fn extended_chart_data(
         &self,
@@ -278,57 +309,71 @@ impl Snapshot {
                     .checked_sub(count(range))
                     .ok_or(ModelError::ResourceLimit)?;
             }
-            let name = match series.name_cell {
-                Some(cell) => self
-                    .chart_text(cell, &mut bytes, false)?
-                    .unwrap_or_default(),
+            let name = match series.name_cells {
+                Some(range) => self.joined_text(range, &mut bytes)?.unwrap_or_default(),
                 None => series.name.clone(),
             };
             let values = series.values.map(|range| {
                 self.chart_column(range, |addr| {
                     let text = self.chart_text(addr, &mut bytes, true)?;
-                    let value = text.map(|text| number(&text, addr));
-                    Ok(value.map(|value| value.unwrap_or(0.)))
+                    let value = self.chart_number(addr)?;
+                    Ok(text.map(|_| value.unwrap_or(0.)))
                 })
             });
-            let mut levels = Vec::new();
-            if let Some((values, names)) = series.values.zip(series.categories)
-                && series.kind.nested()
-            {
-                let down = values.column_count == 1 && names.row_count == values.row_count;
-                let depth = if down {
-                    names.column_count
-                } else {
-                    names.row_count
-                };
-                for level in 0..depth {
-                    let line = if down {
-                        CellRange {
-                            first_column: names.first_column + level,
-                            column_count: 1,
-                            ..names
-                        }
+            let mut values = values.transpose()?.unwrap_or_default();
+            let mut names = Vec::new();
+            for range in series.category_levels() {
+                names.push(
+                    self.chart_column(range, |addr| self.chart_text(addr, &mut bytes, false))?,
+                );
+            }
+            let (mut categories, mut levels) = (None, Vec::new());
+            match series.kind {
+                ExtendedKind::Treemap(_) | ExtendedKind::Sunburst => {
+                    let points = names.first().map_or(0, Vec::len);
+                    let name = series.name_cells.map_or(0, count) as usize;
+                    // Excel draws nothing when a value or a name cell has no group.
+                    if values.len().max(name) <= points {
+                        values.resize(points, None);
+                        names.reverse();
+                        levels = names;
                     } else {
-                        CellRange {
-                            first_row: names.first_row + level,
-                            row_count: 1,
-                            ..names
-                        }
-                    };
-                    let line =
-                        self.chart_column(line, |addr| self.chart_text(addr, &mut bytes, false))?;
-                    levels.push(line);
+                        values.clear();
+                    }
+                }
+                // Excel adds up by the outermost names, and counts them without a value for each.
+                ExtendedKind::Categories => {
+                    categories = names.pop();
+                    let points = categories.as_ref().map_or(0, Vec::len);
+                    if values.len() != points {
+                        values = vec![Some(1.); points];
+                    }
+                }
+                _ => {
+                    categories = (!names.is_empty()).then(|| names.swap_remove(0));
+                    let name = series.name_cells.map_or(0, count) as usize;
+                    let points = categories.as_ref().map_or(0, Vec::len).max(name);
+                    let drawn = matches!(
+                        series.kind,
+                        ExtendedKind::Waterfall { .. } | ExtendedKind::Funnel
+                    );
+                    if values.len() < points && drawn {
+                        values.fill(None);
+                    }
+                    let points = points.max(values.len());
+                    if !matches!(series.kind, ExtendedKind::Histogram(_)) {
+                        values.resize(points, None);
+                    }
+                    if let Some(names) = &mut categories {
+                        names.resize(points, None);
+                    }
                 }
             }
-            let flat = series.categories.filter(|_| !series.kind.nested());
-            let categories = flat.map(|range| {
-                self.chart_column(range, |addr| self.chart_text(addr, &mut bytes, false))
-            });
             let format = series.values.map(|range| self.chart_format(range));
             data.push(ExtendedData {
                 name,
-                values: values.transpose()?.unwrap_or_default(),
-                categories: categories.transpose()?,
+                values,
+                categories,
                 levels,
                 value_format: format.transpose()?.flatten(),
             });

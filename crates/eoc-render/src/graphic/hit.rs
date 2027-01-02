@@ -294,7 +294,13 @@ fn regions(
         let [width, height] = rows
             .as_ref()
             .map_or([content.width, content.height], |(size, _)| *size);
-        let mut area = rectangle(width as f64 / zoom[0], height as f64 / zoom[1], transform);
+        let size = [width as f64 / zoom[0], height as f64 / zoom[1]];
+        let mut area = rectangle(size[0], size[1], transform);
+        if let Some(form) = &content.style.form {
+            let layout = form.layout(size.map(|v| v.round() as u64));
+            let path = layout.ok_or(RenderError::InvalidGeometry)?.outline();
+            area.lines = flatten(&path, transform);
+        }
         area.fill = content.style.fill.as_ref().is_some_and(opaque);
         let mut result = vec![body(area.stroked(stroke(&content.style)))];
         let mirrored = transform.mirrored();

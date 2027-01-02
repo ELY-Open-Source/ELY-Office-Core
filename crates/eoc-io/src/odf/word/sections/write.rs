@@ -9,7 +9,7 @@ use super::{
     headers::{self, Pages},
     page,
 };
-use crate::odf::{self, CONTENT, OFFICE, STYLE, STYLES, TEXT};
+use crate::odf::{self, CONTENT, FO, OFFICE, STYLE, STYLES, TEXT};
 use crate::xml::{self, Edits};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -118,6 +118,7 @@ impl Additions {
         paragraph: Node<'_, '_>,
         master: Option<&str>,
         number: Option<u32>,
+        side: Option<&str>,
         edits: &mut Edits,
     ) -> Result<()> {
         if protected(paragraph)?
@@ -129,12 +130,17 @@ impl Additions {
         let name = self.name("Section")?;
         let base = paragraph.attribute((TEXT, "style-name"));
         let number = number.map(|n| n.to_string());
-        let page_attr = match number.as_deref() {
-            Some(value) => format!(
-                r#"<style:paragraph-properties xmlns:style="{STYLE}" style:page-number="{value}"/>"#
-            ),
-            None => String::new(),
-        };
+        let mut page_attr = String::new();
+        if let Some(value) = number.as_deref() {
+            page_attr.push_str(&format!(r#" style:page-number="{value}""#));
+        }
+        if let Some(side) = side {
+            page_attr.push_str(&format!(r#" xmlns:fo="{FO}" fo:break-before="{side}""#));
+        }
+        if !page_attr.is_empty() {
+            page_attr =
+                format!(r#"<style:paragraph-properties xmlns:style="{STYLE}"{page_attr}/>"#);
+        }
         if let Some(original) = base.and_then(|key| catalog.automatic.get(key)) {
             let original = original.ok_or(Error::Unrepresentable)?;
             if original.descendants().any(|node| {
@@ -159,6 +165,14 @@ impl Additions {
                     &[("page-number", number.as_deref())],
                     &mut local,
                 )?;
+                // Another break is a setting of the paragraph. The page style holds the side too.
+                let sided = match props.attribute((FO, "break-before")) {
+                    Some("odd-page" | "even-page") => true,
+                    own => own.is_none() && side.is_some(),
+                };
+                if sided {
+                    attributes(props, FO, "fo", &[("break-before", side)], &mut local)?;
+                }
             } else if !page_attr.is_empty() {
                 if let Some(node) = original.first_element_child() {
                     let at = node.range().start;
@@ -197,7 +211,12 @@ impl Additions {
     }
 }
 
-fn automatic(root: Node<'_, '_>, xml: String, next: &str, edits: &mut Edits) -> Result<String> {
+pub(super) fn automatic(
+    root: Node<'_, '_>,
+    xml: String,
+    next: &str,
+    edits: &mut Edits,
+) -> Result<String> {
     if let Some(container) = child(root, OFFICE, "automatic-styles")? {
         edits.append(container, xml)?;
         return Ok(String::new());
@@ -228,15 +247,21 @@ pub(in crate::odf::word) fn write(
     ids: &[(usize, ObjectId)],
 ) -> Result<()> {
     let mut changed = BTreeSet::new();
+    let mut flowing = false;
     for &(_, id) in ids {
         let old = if matches!(before.object(id), Ok(Object::Paragraph(_))) {
             before.paragraph_properties(id)?.section.as_deref()
         } else {
             None
         };
-        if old != after.paragraph_properties(id)?.section.as_deref() {
+        let new = after.paragraph_properties(id)?.section.as_deref();
+        flowing |= old != new && (within_page(old) || within_page(new));
+        if paged(old) != paged(new) {
             changed.insert(id);
         }
+    }
+    if flowing {
+        check_columns(out, after, ids)?;
     }
     if changed.is_empty() {
         return Ok(());
@@ -269,7 +294,7 @@ pub(in crate::odf::word) fn write(
         let Some((_, id)) = targets.next_if(|entry| entry.0 == index) else {
             continue;
         };
-        let target = after.paragraph_properties(id)?.section.as_deref();
+        let target = paged(after.paragraph_properties(id)?.section.as_deref());
         if changed.contains(&id) {
             if index > 0 && additions.masters.is_empty() && catalog.default.is_none() {
                 additions.master(None, version)?;
@@ -295,6 +320,7 @@ pub(in crate::odf::word) fn write(
                 p,
                 master.as_deref(),
                 target.and_then(|s| s.number_start),
+                target.and_then(|s| side(s, version)),
                 &mut edits,
             )?;
         }
@@ -327,6 +353,60 @@ pub(in crate::odf::word) fn write(
     out.set(CONTENT, updated)?;
     odf::add_styles(out, styles)?;
     out.check_size()
+}
+
+/// ODF 1.4 names the side of the page on which a section begins, as Word reads it.
+fn side(section: &Section, version: &str) -> Option<&'static str> {
+    match section.start {
+        SectionBreak::OddPage if version == "1.4" => Some("odd-page"),
+        SectionBreak::EvenPage if version == "1.4" => Some("even-page"),
+        _ => None,
+    }
+}
+
+fn within_page(section: Option<&Section>) -> bool {
+    section.is_some_and(|section| section.start == SectionBreak::Continuous)
+}
+
+/// Leaves out a section that begins within a page, because page styles do not hold it.
+fn paged(section: Option<&Section>) -> Option<&Section> {
+    section.filter(|section| !within_page(Some(section)))
+}
+
+/// Sections within a page follow from the markup around the text, which edits here do not change.
+fn check_columns(out: &Parts, after: &Model, ids: &[(usize, ObjectId)]) -> Result<()> {
+    let doc = xml::parse(out.text(CONTENT)?)?;
+    let root = doc.root_element();
+    let version = root
+        .attribute((OFFICE, "version"))
+        .ok_or(Error::InvalidPackage)?;
+    let blank =
+        format!(r#"<office:document-styles xmlns:office="{OFFICE}" office:version="{version}"/>"#);
+    let sheet = if out.contains(STYLES) {
+        odf::styles(out, version)?
+    } else {
+        xml::parse(&blank)?
+    };
+    let catalog = Catalog::new(root, sheet.root_element())?;
+    let body = odf::body(root, DocumentApp::Doc)?;
+    let all: Vec<_> = units(body).collect();
+    let mut remaining = MAX_EXPANDED_BYTES;
+    let pages = super::pages(&catalog, &all, None, &mut remaining)?;
+    let begins = super::columns::read(&catalog, body, &pages, &mut remaining)?;
+    for &(index, id) in ids {
+        let found = begins.get(index).and_then(Option::as_ref);
+        let wanted = after.paragraph_properties(id)?.section.as_deref();
+        let same = match (wanted, found) {
+            (Some(a), Some(b)) if within_page(wanted) && within_page(found) => {
+                a.columns == b.columns && a.separator == b.separator
+            }
+            _ => within_page(wanted) == within_page(found),
+        };
+        if !same {
+            return Err(Error::Unrepresentable);
+        }
+    }
+    Ok(())
 }
 
 /// The sections of the file as it was, each with the master page that holds it.
@@ -376,7 +456,7 @@ fn verify(
         if let Some(section) = &mut actual {
             catalog.number(p, section)?;
         }
-        if actual.as_ref() != model.paragraph_properties(id)?.section.as_deref() {
+        if actual.as_ref() != paged(model.paragraph_properties(id)?.section.as_deref()) {
             return Err(Error::Unrepresentable);
         }
     }

@@ -1,18 +1,23 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ::eoc_worker::{Affected, Clocks, Custody, IdlePool, Instance, KeptEvent, SessionKey};
+use ::eoc_worker::{
+    Affected, Clocks, Custody, IdlePool, Instance, KeepError, KeptEvent, LostBranch, Restored,
+    SessionKey, Settlement,
+};
 use eoc::desk::{Answer, Basis, Command, Operation, Query, Question, Request as Edit};
-use eoc::recovery::Limits;
-use eoc::{DocumentApp, SaveTarget, Session};
+use eoc::recovery::{self, BranchId, Limits, Store};
+use eoc::storage::{Target, TargetError};
+use eoc::{Access, Credential, DocumentApp, SaveTarget, Session};
 
 use crate::abi::*;
+use crate::buffer::Buffer;
 use crate::engine::{Engine, event, in_callback};
 use crate::failure::{Failure, contain, guard};
-use crate::raw::{Output, Place, input, text};
+use crate::raw::{Output, Place, bytes, input, text, value};
 use crate::registry;
 
 const POLL: Duration = Duration::from_millis(250);
@@ -28,7 +33,12 @@ struct Host<'a> {
     issued: u64,
     /// An edit has not been taken into the schedule of the recovery points yet.
     edited: bool,
+    store: Store,
+    /// What an earlier process left behind and nobody has asked for yet.
+    lost: Option<VecDeque<LostEntry>>,
 }
+
+type LostEntry = (LostBranch, Option<PathBuf>);
 
 type Request = Box<dyn for<'a> FnOnce(&mut Host<'a>) + Send>;
 
@@ -115,11 +125,127 @@ impl Host<'_> {
             return Ok(());
         }
         for (key, event) in self.instance.poll(&clocks(started))? {
-            if let KeptEvent::Point(Err(error)) = event {
-                eprintln!("stage=ffi_point session={} error={error:?}", key.number());
-            }
+            self.tell(key, event);
         }
         Ok(())
+    }
+
+    fn tell(&self, key: SessionKey, event: KeptEvent) {
+        let (kind, result) = match event {
+            KeptEvent::Point(result) => {
+                let revision = result.map(|written| written.version.revision);
+                (EOC_EVENT_WORKER_POINT, revision)
+            }
+            KeptEvent::Save(result) => (EOC_EVENT_WORKER_SAVED, result.map(|saved| saved.revision)),
+            KeptEvent::Overdue { revision, .. } => (EOC_EVENT_WORKER_UNPROTECTED, Ok(revision)),
+            KeptEvent::Failed(error) => (EOC_EVENT_WORKER_POINT, Err(error)),
+        };
+        let mut told = crate::engine::event(kind, self.worker);
+        told.document = self.number(key);
+        match result {
+            Ok(revision) => told.current.revision = revision,
+            Err(error) => {
+                eprintln!(
+                    "stage=ffi_keep session={} kind={kind} error={error:?}",
+                    key.number()
+                );
+                let failure = Failure::from(error);
+                (told.status, told.commit) = (failure.status, failure.commit);
+            }
+        }
+        self.engine.publish(told);
+    }
+
+    /// Nobody can save any more, so what is not in a file goes into a recovery point.
+    fn keep_all(&mut self) {
+        let clocks = clocks(self.started);
+        for (document, key) in std::mem::take(&mut self.documents) {
+            let kept = match self.instance.close(key) {
+                Err(KeepError::Recovery(recovery::Error::Unsaved { .. })) => {
+                    self.instance.write_point(key, &clocks)
+                }
+                closed => closed,
+            };
+            if let Err(error) = kept {
+                eprintln!("stage=ffi_keep_last document={document} error={error:?}");
+            }
+        }
+    }
+
+    fn issue(&mut self, key: SessionKey) -> u64 {
+        let known = self.number(key);
+        if known != 0 {
+            return known;
+        }
+        self.issued += 1;
+        self.documents.insert(self.issued, key);
+        self.issued
+    }
+
+    fn info(&mut self, document: u64) -> Result<eoc_worker_document_info, Failure> {
+        let key = self.key(document)?;
+        let state = self.instance.file_state(key)?;
+        let recovered = self
+            .instance
+            .recovered(key)?
+            .map(|recovered| recovered.from);
+        Ok(eoc_worker_document_info {
+            size: 0,
+            version: 0,
+            document,
+            revision: state.version.revision,
+            saved_revision: state.saved.revision,
+            modified: state.is_modified().into(),
+            read_only: (state.access == Access::ReadOnly).into(),
+            has_file: self.instance.file_path(key)?.is_some().into(),
+            recovered: match recovered {
+                None => EOC_RECOVERED_NONE,
+                Some(Restored::File) => EOC_RECOVERED_FILE,
+                Some(Restored::Point) => EOC_RECOVERED_POINT,
+            },
+            unsettled: self.instance.open_operation(key)?.is_some().into(),
+            reserved: 0,
+        })
+    }
+
+    fn save_as(&mut self, document: u64, path: &Path, replace: bool) -> Result<(), Failure> {
+        let key = self.key(document)?;
+        let own = self.instance.file_path(key)?;
+        // Files that do not exist yet have no canonical path and cannot be the document's own.
+        if own.is_some_and(|own| same_file(own, path)) {
+            self.instance.save(key)?;
+            return Ok(());
+        }
+        let target = match Target::new_file(path) {
+            Err(TargetError::Exists) if replace => Target::existing(path)?,
+            target => target?,
+        };
+        self.instance.save_as(key, target)?;
+        Ok(())
+    }
+
+    fn next_lost(&mut self) -> Result<Option<LostEntry>, Failure> {
+        if self.lost.is_none() {
+            let listed = self.store.branches()?;
+            let found = self.instance.recover_lost(elapsed(self.started))?;
+            let found = found.into_iter().map(|lost| {
+                let listed = listed.iter().find(|listed| listed.id == lost.0);
+                let path = listed.and_then(|listed| listed.target.clone());
+                (lost, path)
+            });
+            self.lost = Some(found.collect());
+        }
+        let waiting = self.lost.iter_mut().flatten().count();
+        for _ in 0..waiting {
+            let next = self.lost.as_mut().and_then(VecDeque::pop_front);
+            // A branch whose content was in its file has nothing to show.
+            if let Some(next) = next
+                && !matches!(next.0.1, Ok(None))
+            {
+                return Ok(Some(next));
+            }
+        }
+        Ok(None)
     }
 
     fn state(&mut self, document: u64) -> Result<eoc_worker_state, Failure> {
@@ -129,7 +255,7 @@ impl Host<'_> {
             basis: Basis::revision(revision),
             query: Query::Info,
         };
-        let Answer::Info(info) = self.instance.ask(key, &question).map_err(kept)? else {
+        let Answer::Info(info) = self.instance.ask(key, &question)? else {
             return Err(Failure::internal("worker.answer"));
         };
         Ok(describe(document, revision, info.objects as u64))
@@ -142,7 +268,7 @@ impl Host<'_> {
             view: None,
             command,
         };
-        self.instance.apply(key, &request).map_err(kept)?;
+        self.instance.apply(key, &request)?;
         self.edited = true;
         Ok(())
     }
@@ -155,15 +281,13 @@ impl Host<'_> {
             session.encode(&snapshot, SaveTarget::NewFile)
         })?;
         let now = elapsed(self.started);
-        let key = self.instance.open_untitled(&data, now).map_err(kept)?;
-        self.issued += 1;
-        self.documents.insert(self.issued, key);
-        Ok(self.issued)
+        let key = self.instance.open_untitled(&data, now)?;
+        Ok(self.issue(key))
     }
 }
 
-fn kept(error: ::eoc_worker::KeepError) -> Failure {
-    ::eoc_worker::Error::from(error).into()
+fn same_file(own: &Path, other: &Path) -> bool {
+    matches!((own.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn elapsed(since: Instant) -> u64 {
@@ -215,14 +339,14 @@ fn serve(engine: &Arc<Engine>, startup: Startup) -> Result<(), Failure> {
         Limits::default(),
     );
     let started = custody.map_err(::eoc_worker::Error::from);
-    let started = started
-        .and_then(|custody| Instance::start(&pool, app, custody))
-        .and_then(|mut instance| {
-            instance.set_compute_limit(engine.slots())?;
-            Ok(instance)
-        });
-    let instance = match started {
-        Ok(instance) => instance,
+    let started = started.and_then(|custody| {
+        let store = custody.store.clone();
+        let mut instance = Instance::start(&pool, app, custody)?;
+        instance.set_compute_limit(engine.slots())?;
+        Ok((instance, store))
+    });
+    let (instance, store) = match started {
+        Ok(started) => started,
         Err(error) => return refuse(&startup.ready, error),
     };
     startup.ready.send(Ok(())).map_err(|_| ended())?;
@@ -235,6 +359,8 @@ fn serve(engine: &Arc<Engine>, startup: Startup) -> Result<(), Failure> {
         documents: BTreeMap::new(),
         issued: 0,
         edited: false,
+        store,
+        lost: None,
     };
     loop {
         match startup.incoming.recv_timeout(POLL) {
@@ -249,6 +375,7 @@ fn serve(engine: &Arc<Engine>, startup: Startup) -> Result<(), Failure> {
             eprintln!("stage=ffi_worker_keep error={error:?}");
         }
     }
+    host.keep_all();
     // Take note of a process that already ended, which leaves nothing to shut down.
     host.report()?;
     Ok(host.instance.shutdown()?)
@@ -404,7 +531,7 @@ pub extern "C" fn eoc_worker_write_point(worker: eoc_worker, document: u64) -> e
         registry::get::<WorkerCell>(worker)?.call(move |host| {
             let key = host.key(document)?;
             let clocks = clocks(host.started);
-            host.instance.write_point(key, &clocks).map_err(kept)
+            Ok(host.instance.write_point(key, &clocks)?)
         })
     })
 }
@@ -429,16 +556,234 @@ pub unsafe extern "C" fn eoc_worker_recover(
     })
 }
 
+/// Empty text for a credential means that none was given.
+fn credential(bytes: &[u8]) -> Option<Credential> {
+    (!bytes.is_empty()).then(|| Credential::new(bytes.to_vec()))
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn eoc_worker_close_document(worker: eoc_worker, document: u64) -> eoc_status {
+pub unsafe extern "C" fn eoc_worker_open_file(
+    worker: eoc_worker,
+    options: *const eoc_worker_file_options,
+    document: *mut u64,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires readable options and a writable number.
+        let (options, output) = unsafe { (input(options)?, Place::new(document)?) };
+        // SAFETY: eoc.h requires the path to stay readable until this call returns.
+        let path = PathBuf::from(unsafe { text(options.path, options.path_length)? });
+        // SAFETY: eoc.h requires the credential to stay readable until this call returns.
+        let secret = unsafe { bytes(options.credential, options.credential_length)? };
+        let secret = credential(secret);
+        output.write(registry::get::<WorkerCell>(worker)?.call(move |host| {
+            let now = elapsed(host.started);
+            let opened = match secret {
+                Some(secret) => host.instance.open_protected_file(&path, secret, now),
+                None => host.instance.open_file(&path, now),
+            };
+            Ok(host.issue(opened?.key()))
+        })?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_document_info_get(
+    worker: eoc_worker,
+    document: u64,
+    info: *mut eoc_worker_document_info,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a writable sized struct.
+        let output = unsafe { Output::new(info)? };
+        let cell = registry::get::<WorkerCell>(worker)?;
+        output.write(cell.call(move |host| host.info(document))?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_save(
+    worker: eoc_worker,
+    document: u64,
+    info: *mut eoc_worker_document_info,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a writable sized struct.
+        let output = unsafe { Output::new(info)? };
+        output.write(registry::get::<WorkerCell>(worker)?.call(move |host| {
+            let key = host.key(document)?;
+            host.instance.save(key)?;
+            host.info(document)
+        })?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_save_as(
+    worker: eoc_worker,
+    document: u64,
+    path: *const c_char,
+    length: u64,
+    replace: u32,
+    info: *mut eoc_worker_document_info,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a readable path and a writable sized struct.
+        let (path, output) = unsafe { (text(path, length)?, Output::new(info)?) };
+        if replace > 1 {
+            return Err(Failure::argument("worker.replace"));
+        }
+        let path = PathBuf::from(path);
+        output.write(registry::get::<WorkerCell>(worker)?.call(move |host| {
+            host.save_as(document, &path, replace == 1)?;
+            host.info(document)
+        })?);
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eoc_worker_set_autosave(
+    worker: eoc_worker,
+    document: u64,
+    milliseconds: u64,
+) -> eoc_status {
     guard(|| {
         registry::get::<WorkerCell>(worker)?.call(move |host| {
             let key = host.key(document)?;
-            host.instance.discard(key).map_err(kept)?;
+            if milliseconds == 0 {
+                host.instance.autosave(key)?.disable();
+                return Ok(());
+            }
+            let state = host.instance.file_state(key)?;
+            host.instance.autosave(key)?.enable(&state, milliseconds)?;
+            // The schedule takes a change made before this into account.
+            host.edited = true;
+            Ok(())
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_settle(
+    worker: eoc_worker,
+    document: u64,
+    result: *mut u32,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a writable number.
+        let output = unsafe { Place::new(result)? };
+        let settled = registry::get::<WorkerCell>(worker)?.call(move |host| {
+            let key = host.key(document)?;
+            Ok(host.instance.settle(key)?)
+        })?;
+        output.write(match settled {
+            Settlement::Committed => EOC_SAVE_COMMITTED,
+            Settlement::NotCommitted => EOC_SAVE_NOT_COMMITTED,
+            Settlement::InProgress => EOC_SAVE_IN_PROGRESS,
+            Settlement::Unknown => EOC_SAVE_UNKNOWN,
+        });
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_recover_lost(
+    worker: eoc_worker,
+    lost: *mut eoc_worker_lost,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires a writable sized struct.
+        let output = unsafe { Output::new(lost)? };
+        let next = registry::get::<WorkerCell>(worker)?.call(|host| {
+            let Some(((branch, result), path)) = host.next_lost()? else {
+                return Ok(None);
+            };
+            let opened = result.map_err(Failure::from);
+            let (document, status) = match opened {
+                Ok(Some(key)) => (host.issue(key), EOC_OK),
+                Ok(None) => (0, EOC_OK),
+                Err(failure) => (0, failure.status),
+            };
+            Ok(Some((branch.to_bytes(), document, status, path)))
+        })?;
+        let (branch, document, status, path) = next.unwrap_or(([0; 16], 0, EOC_OK, None));
+        let path = path.map(|path| path.to_string_lossy().into_owned().into_bytes());
+        let path = path.map(|path| registry::insert_buffer(Buffer::Bytes(path)));
+        let word = |from: usize| {
+            let mut word = [0; 8];
+            word.copy_from_slice(&branch[from..from + 8]);
+            u64::from_ne_bytes(word)
+        };
+        output.write(eoc_worker_lost {
+            size: 0,
+            version: 0,
+            branch: [word(0), word(8)],
+            document,
+            path: path.transpose()?.unwrap_or_default(),
+            status,
+            reserved: 0,
+        });
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eoc_worker_recover_branch(
+    worker: eoc_worker,
+    branch: *const u64,
+    credential: *const u8,
+    credential_length: u64,
+    document: *mut u64,
+) -> eoc_status {
+    guard(|| {
+        // SAFETY: eoc.h requires two readable numbers, a readable credential and a writable number.
+        let (branch, secret, output) = unsafe {
+            (
+                value(branch.cast::<[u64; 2]>())?,
+                bytes(credential, credential_length)?,
+                Place::new(document)?,
+            )
+        };
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&branch[0].to_ne_bytes());
+        id[8..].copy_from_slice(&branch[1].to_ne_bytes());
+        let secret = self::credential(secret);
+        output.write(registry::get::<WorkerCell>(worker)?.call(move |host| {
+            let now = elapsed(host.started);
+            let id = BranchId::from_bytes(id);
+            let key = host.instance.recover_branch(id, secret, now)?;
+            Ok(key.map_or(0, |key| host.issue(key)))
+        })?);
+        Ok(())
+    })
+}
+
+fn close_document(worker: eoc_worker, document: u64, discard: bool) -> eoc_status {
+    guard(|| {
+        registry::get::<WorkerCell>(worker)?.call(move |host| {
+            let key = host.key(document)?;
+            if discard {
+                host.instance.discard(key)?;
+            } else {
+                host.instance.close(key)?;
+            }
             host.documents.remove(&document);
             Ok(())
         })
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eoc_worker_close_document(worker: eoc_worker, document: u64) -> eoc_status {
+    close_document(worker, document, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eoc_worker_discard_document(worker: eoc_worker, document: u64) -> eoc_status {
+    close_document(worker, document, true)
 }
 
 #[unsafe(no_mangle)]

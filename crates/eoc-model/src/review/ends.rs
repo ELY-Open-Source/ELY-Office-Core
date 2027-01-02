@@ -101,7 +101,7 @@ impl Model {
     fn beside(&self, id: ObjectId, forward: bool) -> Result<Option<ObjectId>, ModelError> {
         let (story, mut index) = match self.place(id)? {
             Place::Body(index) => (None, index),
-            Place::Cell { cell, index } => (Some(self.story(cell)?), index),
+            Place::Story { story, index } => (Some(self.story(story)?), index),
             Place::ChartData(_) => return Ok(None),
         };
         loop {
@@ -267,6 +267,37 @@ impl Transaction<'_> {
         Ok(places)
     }
 
+    /// Starts a new paragraph at a byte without tracking, and returns the one that holds the text
+    /// behind it. Open changes of the text are divided, and those of the old end stay with the rear one.
+    pub fn split_paragraph(&mut self, id: ObjectId, at: usize) -> Result<ObjectId, ModelError> {
+        if self.model().revisions(id)?.is_empty() {
+            return self.divide_paragraph(id, at, false);
+        }
+        let mut front = sequence(self.model(), id)?;
+        let mut rear = front.divide(at)?;
+        if at > 0 {
+            // Word gives up an open change of format when the paragraph is divided.
+            rear.paragraph = None;
+        }
+        self.set_changes(id, None)?;
+        let next = self.divide_paragraph(id, at, true)?;
+        self.set_halves(next, &front, &rear)?;
+        Ok(next)
+    }
+
+    fn set_halves(
+        &mut self,
+        next: ObjectId,
+        front: &Sequence,
+        rear: &Sequence,
+    ) -> Result<(), ModelError> {
+        let before = self.model().paragraph_beside(next, false)?;
+        let before = before.ok_or(ModelError::InternalError)?;
+        self.set_changes(before, Some(front))?;
+        self.set_changes(next, Some(rear))?;
+        self.0.relink_changes(before)
+    }
+
     /// Starts a new paragraph at a byte with tracking, and returns the one that holds the text behind
     /// it. Only the new end is marked. Everything that belongs to the old end stays with the rear one.
     pub fn track_split(
@@ -284,7 +315,9 @@ impl Transaction<'_> {
         let mut front = sequence(model, id)?;
         let open = front.paragraph.clone();
         // Word puts new text behind removed text, and a new end behind a removed one.
-        let mut rear = if at == len && front.end.removed.is_some() {
+        let behind = at == len && front.end.removed.is_some();
+        let stays = !behind && !model.revisions(id)?.is_empty();
+        let mut rear = if behind {
             let mut rear = Sequence::default();
             rear.mark_end(mark, false);
             rear
@@ -294,17 +327,13 @@ impl Transaction<'_> {
             rear
         };
         self.set_changes(id, None)?;
-        let next = self.split_paragraph(id, at)?;
-        let before = self.model().paragraph_beside(next, false)?;
-        let before = before.ok_or(ModelError::InternalError)?;
+        let next = self.divide_paragraph(id, at, stays)?;
         // At the end the new paragraph can have the style that follows the old one.
         let new = format_of(self.model(), next)?;
         if at == len && !same_look(&old, &new) {
             rear.paragraph = reformatted(open, old, &new, (author, created_unix_ms))?;
         }
-        self.set_changes(before, Some(&front))?;
-        self.set_changes(next, Some(&rear))?;
-        self.0.relink_changes(before)?;
+        self.set_halves(next, &front, &rear)?;
         Ok(next)
     }
 

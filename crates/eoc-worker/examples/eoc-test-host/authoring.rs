@@ -629,7 +629,7 @@ pub fn desktop(case: &Case) -> Outcome {
     )
     .map_err(fail)?;
     let pdf = output.pdf(&mut || false).map_err(fail)?;
-    let pdf = String::from_utf8_lossy(&pdf).into_owned();
+    let pdf = String::from_utf8_lossy(&crate::plain::plain(&pdf)).into_owned();
     let want = &case.observe["pdf"];
     let words = pdf_text(&pdf).ok_or_else(|| Failure::assertion("pdf", "text"))?;
     let heading = settle(text(&want["title_text"]))?;

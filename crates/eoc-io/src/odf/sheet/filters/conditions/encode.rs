@@ -78,7 +78,7 @@ fn disjunction(rule: &FilterCondition) -> bool {
     match rule {
         FilterCondition::Values { items, blank } => *blank && !items.is_empty(),
         FilterCondition::Custom { second, and, .. } => second.is_some() && !and,
-        FilterCondition::Preserved => false,
+        FilterCondition::Dates { .. } | FilterCondition::Preserved => false,
     }
 }
 
@@ -120,7 +120,9 @@ pub(in crate::odf::sheet::filters) fn filter(columns: &[FilterColumn]) -> Result
                     custom(&mut xml, column, c)?;
                 }
             }
-            FilterCondition::Preserved => return Err(Error::Unrepresentable),
+            FilterCondition::Dates { .. } | FilterCondition::Preserved => {
+                return Err(Error::Unrepresentable);
+            }
         }
         if or {
             append(&mut xml, "</table:filter-or>")?;

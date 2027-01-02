@@ -177,7 +177,7 @@ fn preserve_string_whitespace_and_validate_calendar_dates() -> Result<()> {
             current.replace("23:59", "24:00"),
             current.replace("125Z", "Z"),
             current.replace("preserve", "other"),
-            current.replace("_x000D_", "_xD800_"),
+            current.replace("_x000D_", "&#1;"),
             current.replace("_x000D_", &"a".repeat(32_768)),
         ] {
             assert!(found[0].write(&mut parts, invalid.as_bytes()).is_err());

@@ -79,6 +79,10 @@ fn definition(
                 .and_then(|r| r.attribute((w, "themeColor")))
                 .and_then(theme::color)
                 .filter(|slot| t.colors.contains_key(slot));
+            if info.theme_color.is_some() {
+                // The style follows the theme instead of the color it had when it was saved.
+                style.format.color_rgb = None;
+            }
         }
     }
     Ok((info, style))
@@ -240,6 +244,7 @@ fn patch(
         let p = Property {
             name: "basedOn",
             value: style.parent.map(|p| named(after, p)).transpose()?,
+            second: None,
         };
         if let Some(base) = unique(node, w, "basedOn")? {
             let mut change = Edits::default();
@@ -253,6 +258,7 @@ fn patch(
         let p = Property {
             name: "next",
             value: info.next.clone(),
+            second: None,
         };
         if let Some(next) = unique(node, w, "next")? {
             let mut change = Edits::default();

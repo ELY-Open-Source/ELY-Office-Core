@@ -73,6 +73,8 @@ impl<'a> Catalog<'a> {
             }
             return Ok(result);
         };
+        // The threads of remarks that are gone say nothing about the empty ones in their place.
+        let extended = extended.filter(|_| !book.parts.absent(&path));
         let main = Part::open(book, path, w, "comments")?;
         let mut extensions = BTreeMap::new();
         if let Some(part) = &extended {
@@ -152,7 +154,10 @@ impl<'a> Catalog<'a> {
             .as_ref()
             .ok_or(Error::Unsupported)?
             .node(note.node)?;
-        let (author, date) = metadata(node, w)?;
+        let (author, date) = match node.attribute((w, "author")) {
+            Some("") => ("", created(node, w)?),
+            _ => metadata(node, w)?,
+        };
         let created_unix_ms = date.ok_or(Error::Unsupported)?;
         charge(budget, author.len())?;
         let mut text = String::new();
@@ -181,7 +186,7 @@ impl<'a> Catalog<'a> {
             }
             append(&mut text, &collect(p, w)?.text, budget)?;
         }
-        if text.trim().is_empty() {
+        if !text.is_empty() && text.trim().is_empty() {
             return Err(Error::Unsupported);
         }
         Ok(CommentReply {

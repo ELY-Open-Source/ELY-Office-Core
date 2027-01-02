@@ -28,8 +28,11 @@ impl Comments {
             .map(|(&at, &id)| (at, id))
     }
 
-    fn copy_note(&mut self, source: CommentId, to: CellAddress) -> Result<(), ModelError> {
-        let visible = *self.notes.get(&source).ok_or(ModelError::ReadOnly)?;
+    fn copy(&mut self, source: CommentId, to: CellAddress) -> Result<(), ModelError> {
+        let visible = self.notes.get(&source).copied();
+        if visible.is_none() && !self.cell_threads {
+            return Err(ModelError::ReadOnly);
+        }
         if self.cells.contains_key(&to) {
             return Err(ModelError::DuplicateCell(to));
         }
@@ -41,7 +44,14 @@ impl Comments {
         let mut copy = original.as_ref().clone();
         copy.target = CommentTarget::Cell(to);
         self.cells.insert(to, id);
-        self.notes.insert(id, visible);
+        if let Some(visible) = visible {
+            self.notes.insert(id, visible);
+            let first = self.sources.get(&source).copied().unwrap_or(source);
+            self.sources.insert(id, first);
+        } else {
+            let thread = self.threads.get(&source).cloned().unwrap_or_default();
+            self.threads.insert(id, thread);
+        }
         self.by_id.insert(id, Arc::new(copy));
         Ok(())
     }
@@ -57,7 +67,7 @@ impl Comments {
         }
         let mut next = self.clone();
         for (at, id) in self.sheet_entries(source) {
-            next.copy_note(id, CellAddress { table: copy, ..at })?;
+            next.copy(id, CellAddress { table: copy, ..at })?;
         }
         *self = next;
         Ok(())
@@ -107,18 +117,21 @@ impl Transaction<'_> {
                 {
                     return Err(ModelError::CommentInUse(id));
                 }
-            } else if copy || !next.comments.notes.contains_key(&id) {
+            } else if copy || !next.comments.notes.contains_key(&id) && !next.comments.cell_threads
+            {
                 return Err(ModelError::ReadOnly);
             }
         }
         for &(id, target) in changes {
             let Some(to) = target else {
                 next.comments.notes.remove(&id);
+                next.comments.threads.remove(&id);
+                next.comments.sources.remove(&id);
                 next.comments.by_id.remove(&id);
                 continue;
             };
             if copy {
-                next.comments.copy_note(id, to)?;
+                next.comments.copy(id, to)?;
             } else {
                 if next.comments.cells.insert(to, id).is_some() {
                     return Err(ModelError::DuplicateCell(to));

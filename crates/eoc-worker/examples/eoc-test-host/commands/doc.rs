@@ -151,8 +151,8 @@ fn levels(first: u32, nested: bool, marker: Marker) -> Arc<[ListLevel]> {
             alignment: None,
             tab: None,
             format: Format::default(),
-            indent: 720 * n as i32,
-            first_line: -360,
+            indent: Some(720 * n as i32),
+            first_line: Some(-360),
         })
         .collect()
 }

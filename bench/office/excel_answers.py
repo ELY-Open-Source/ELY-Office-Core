@@ -201,7 +201,7 @@ def freeze():
             if case[2] in edge:
                 continue
             # These answers depend on the place of the cell, which is another one in the frozen workbook.
-            if re.search(r"\b(ROW|COLUMN)\(\)", case[2]) or "e:#SPILL!" in case[3]:
+            if re.search(r"\b(ROW|COLUMN)(\(\)|,vf\(\))", case[2]) or "e:#SPILL!" in case[3]:
                 continue
             new = {(key, old) for key in behaviours(case)} - seen
             if new:

@@ -421,3 +421,28 @@ fn nested_names_form_the_groups_that_excel_shows() {
     let negative = tree(&[(&["A", "x"], 10.), (&["A", "y"], -5.)]);
     assert_eq!(negative, ["A 10 #0", ".x 10 #1", ".y 0 #2"]);
 }
+
+#[test]
+fn rows_without_a_value_group_the_rows_below_them_in_a_single_column() {
+    let tree = |rows: &[(&str, Option<f64>)]| {
+        let names = rows.iter().map(|(name, _)| name);
+        let names = names.map(|name| (!name.is_empty()).then(|| (*name).to_owned()));
+        let values: Vec<_> = rows.iter().map(|(_, value)| *value).collect();
+        let mut out = Vec::new();
+        outline(&branches(&[names.collect()], &values), 0, &mut out);
+        out
+    };
+    let middle = tree(&[
+        ("a", Some(3.)),
+        ("b", None),
+        ("c", Some(12.)),
+        ("d", Some(25.)),
+    ]);
+    assert_eq!(middle, ["a 3 #0", "b 37 #1", ".c 12 #2", ".d 25 #3"]);
+    let two = tree(&[("a", None), ("b", Some(5.)), ("c", None), ("d", Some(25.))]);
+    assert_eq!(two, ["a 5 #0", ".b 5 #1", "c 25 #2", ".d 25 #3"]);
+    let last = tree(&[("a", Some(3.)), ("b", None)]);
+    assert_eq!(last, ["a 3 #0", "b 0 #1"]);
+    let nameless = tree(&[("a", Some(3.)), ("", Some(7.)), ("c", Some(0.))]);
+    assert_eq!(nameless, ["a 3 #0", " 7 #1", "c 0 #2"]);
+}

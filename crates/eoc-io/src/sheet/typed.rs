@@ -7,16 +7,22 @@ use crate::{
     xml::{self, Edits},
 };
 
-pub(super) fn formula_xml(source: &str) -> Result<String> {
-    let stored;
-    let formula = if source.contains(['(', '@', '#']) {
-        stored =
-            eoc_table::formula::to_excel_formula(source).map_err(|_| Error::Unrepresentable)?;
-        stored.as_str()
+/// The text of a formula in the file, before it is escaped.
+pub(super) fn stored_formula(source: &str) -> Result<String> {
+    let mut stored = if source.contains(['(', '@', '#']) {
+        eoc_table::formula::to_excel_formula(source).map_err(|_| Error::Unrepresentable)?
     } else {
-        source
+        source.to_owned()
     };
-    xml::escape(formula.strip_prefix('=').ok_or(Error::InvalidXml)?)
+    if !stored.starts_with('=') {
+        return Err(Error::InvalidXml);
+    }
+    stored.remove(0);
+    Ok(stored)
+}
+
+pub(super) fn formula_xml(source: &str) -> Result<String> {
+    xml::escape(&stored_formula(source)?)
 }
 
 pub(super) fn read(

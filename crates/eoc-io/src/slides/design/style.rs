@@ -3,7 +3,11 @@
 use eoc_model::{ChartColor, ColorChange, ColorSource, ColorStop, Stroke};
 
 use super::{decode::Decoder, *};
-use crate::slides::art::patterns::{DOT_EMU, PATTERNS};
+use crate::slides::art::{
+    form,
+    patterns::{DOT_EMU, PATTERNS},
+    presets,
+};
 use crate::word::theme::explicit;
 
 const FILLS: [&str; 6] = [
@@ -411,19 +415,53 @@ pub(super) fn apply(
             style.fill = look.fill;
         }
         style.stroke = look.stroke;
+        let text = super::super::art::is_text(model, id)?;
+        let a = decoder.class.drawing();
+        let props = child(shape, p, "spPr")?.filter(|_| text);
+        let mut unread = None;
+        if let Some(props) = props {
+            if let Some(outline) = child(props, a, "custGeom")? {
+                let size = [drawing.width_emu, drawing.height_emu];
+                style.form = form::read(outline, None, a)?
+                    .filter(|form| form.layout(size).is_some())
+                    .map(Arc::new);
+                if style.form.is_none() {
+                    unread = Some((DiagnosticKind::UnsupportedObject, outline.range()));
+                }
+            } else if let Some(preset) = child(props, a, "prstGeom")?
+                && let Some(name) = preset.attribute("prst").filter(|name| *name != "rect")
+            {
+                style.form = presets::preset(name);
+                let adjusted = child(preset, a, "avLst")?
+                    .is_some_and(|list| xml::children(list).any(|n| n.is_element()));
+                // Without a measured outline the box stays a rectangle, and an adjusted preset
+                // has its default outline.
+                if style.form.is_none() || adjusted {
+                    unread = Some((DiagnosticKind::UnknownLayoutOption, preset.range()));
+                }
+            }
+        }
         model.record_drawing_style(id, style)?;
         if !placeholder
             && let Some(color) = look.text
-            && super::super::art::is_text(model, id)?
+            && text
         {
             model.record_style_color(id, color)?;
         }
+        let source = |bytes| Location::Source {
+            part: Arc::from(path),
+            bytes,
+            object: Some(id),
+        };
         if let Some(bytes) = look.unread {
-            model.report_paint(Location::Source {
-                part: Arc::from(path),
-                bytes,
-                object: Some(id),
-            })?;
+            model.report_paint(source(bytes))?;
+        }
+        match unread {
+            Some((DiagnosticKind::UnknownLayoutOption, bytes)) => {
+                model.report_paint(source(bytes))?;
+            }
+            Some((kind, bytes)) => model.report(kind, source(bytes))?,
+            None => {}
         }
     }
     Ok(())

@@ -1,15 +1,16 @@
 //! OpenDocument Part 3 §§16.5–16.15 and 17.2–17.5. A paragraph style selects a master page.
-mod headers;
+pub(super) mod columns;
+pub(super) mod headers;
 mod page;
 mod write;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use eoc_model::{Model, ObjectId, RunningPages, Section};
+use eoc_model::{Model, ObjectId, RunningPages, Section, SectionBreak};
 use roxmltree::Node;
 
-use crate::odf::{self, OFFICE, STYLE, STYLES, TEXT};
+use crate::odf::{self, FO, OFFICE, STYLE, STYLES, TABLE, TEXT};
 use crate::{Error, MAX_EXPANDED_BYTES, Parts, Result};
 
 pub(super) use write::write;
@@ -25,11 +26,16 @@ fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Result<Option<Node
 
 type Names<'a, 'i> = BTreeMap<&'a str, Option<Node<'a, 'i>>>;
 
-fn styles<'a, 'i>(root: Node<'a, 'i>, group: &str, key: &str) -> Result<Names<'a, 'i>> {
+fn styles<'a, 'i>(
+    root: Node<'a, 'i>,
+    group: &str,
+    key: &str,
+    family: Option<&str>,
+) -> Result<Names<'a, 'i>> {
     let mut result = BTreeMap::new();
     if let Some(parent) = child(root, OFFICE, group)? {
         for style in parent.children().filter(|n| n.has_tag_name((STYLE, key))) {
-            if key == "style" && style.attribute((STYLE, "family")) != Some("paragraph") {
+            if style.attribute((STYLE, "family")) != family {
                 continue;
             }
             if let Some(name) = style.attribute((STYLE, "name")) {
@@ -46,6 +52,8 @@ fn styles<'a, 'i>(root: Node<'a, 'i>, group: &str, key: &str) -> Result<Names<'a
 struct Catalog<'a, 'i> {
     automatic: Names<'a, 'i>,
     common: Names<'a, 'i>,
+    /// Styles for sections of the text, which hold columns.
+    areas: [Names<'a, 'i>; 2],
     layouts: Names<'a, 'i>,
     masters: Names<'a, 'i>,
     default: Option<&'a str>,
@@ -61,10 +69,14 @@ impl<'a, 'i> Catalog<'a, 'i> {
             })
             .and_then(|node| node.attribute((STYLE, "name")));
         Ok(Self {
-            automatic: styles(root, "automatic-styles", "style")?,
-            common: styles(sheet, "styles", "style")?,
-            layouts: styles(sheet, "automatic-styles", "page-layout")?,
-            masters: styles(sheet, "master-styles", "master-page")?,
+            automatic: styles(root, "automatic-styles", "style", Some("paragraph"))?,
+            common: styles(sheet, "styles", "style", Some("paragraph"))?,
+            areas: [
+                styles(root, "automatic-styles", "style", Some("section"))?,
+                styles(sheet, "styles", "style", Some("section"))?,
+            ],
+            layouts: styles(sheet, "automatic-styles", "page-layout", None)?,
+            masters: styles(sheet, "master-styles", "master-page", None)?,
             default,
         })
     }
@@ -101,6 +113,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
             .ok_or(Error::InvalidPackage)
     }
 
+    /// The side of the page and the page number that the paragraph itself states.
     fn number(&self, p: Node<'_, '_>, section: &mut Section) -> Result<()> {
         if let Some(style) = p
             .attribute((TEXT, "style-name"))
@@ -108,13 +121,19 @@ impl<'a, 'i> Catalog<'a, 'i> {
             .copied()
             .flatten()
             && let Some(props) = child(style, STYLE, "paragraph-properties")?
-            && let Some(value) = props.attribute((STYLE, "page-number"))
         {
-            section.number_start = if value == "auto" {
-                None
-            } else {
-                Some(value.parse().map_err(|_| Error::InvalidPackage)?)
-            };
+            match props.attribute((FO, "break-before")) {
+                Some("odd-page") => section.start = SectionBreak::OddPage,
+                Some("even-page") => section.start = SectionBreak::EvenPage,
+                _ => {}
+            }
+            match props.attribute((STYLE, "page-number")) {
+                None => {}
+                Some("auto") => section.number_start = None,
+                Some(value) => {
+                    section.number_start = Some(value.parse().map_err(|_| Error::InvalidPackage)?);
+                }
+            }
         }
         Ok(())
     }
@@ -190,7 +209,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 || regular.columns != section.columns
                 || regular.separator != section.separator
                 || regular.number_format != section.number_format
-                || regular.start != eoc_model::SectionBreak::NextPage
+                || regular.start != SectionBreak::NextPage
                 || regular.different_first
                 || section.different_first
                 || following
@@ -240,9 +259,20 @@ pub(super) fn read(
     let catalog = Catalog::new(root, sheet.root_element())?;
     let body = odf::body(root, crate::DocumentApp::Doc)?;
     let initial = super::units(body).next();
+    // A table at the start of the document can begin its first page style.
+    let lead = super::body_units(body)
+        .next()
+        .and_then(|n| n.attribute((TABLE, "style-name")))
+        .and_then(|name| catalog.automatic.get(name).copied().flatten())
+        .and_then(|style| style.attribute((STYLE, "master-page-name")));
     let mut remaining = MAX_EXPANDED_BYTES;
     for &(p, id) in paragraphs {
-        let Some(name) = catalog.master_name(p, Some(p) == initial)? else {
+        if model.cell_of(id).is_some() {
+            continue;
+        }
+        let first = Some(p) == initial;
+        let own = catalog.master_name(p, first && lead.is_none())?;
+        let Some(name) = own.or(lead.filter(|_| first)) else {
             continue;
         };
         let mut props = model.paragraph_properties(id)?.clone();
@@ -256,5 +286,44 @@ pub(super) fn read(
             catalog.unread(name, id, model)?;
         }
     }
+    if !columns::present(body) {
+        return Ok(());
+    }
+    let all: Vec<_> = super::units(body).collect();
+    let pages = pages(&catalog, &all, lead, &mut remaining)?;
+    let begins = columns::read(&catalog, body, &pages, &mut remaining)?;
+    let places: BTreeMap<_, _> = all.iter().map(|p| p.range().start).zip(begins).collect();
+    for &(p, id) in paragraphs {
+        if let Some(Some(section)) = places.get(&p.range().start)
+            && model.cell_of(id).is_none()
+        {
+            let mut props = model.paragraph_properties(id)?.clone();
+            props.section = Some(Box::new(section.clone()));
+            model.set_paragraph_properties(id, props)?;
+        }
+    }
     Ok(())
+}
+
+/// The sections that page styles give to these paragraphs.
+fn pages(
+    catalog: &Catalog<'_, '_>,
+    paragraphs: &[Node<'_, '_>],
+    lead: Option<&str>,
+    remaining: &mut usize,
+) -> Result<Vec<Option<Section>>> {
+    let mut found = Vec::new();
+    for (index, &p) in paragraphs.iter().enumerate() {
+        let first = index == 0;
+        let own = catalog.master_name(p, first && lead.is_none())?;
+        let mut section = None;
+        if let Some(name) = own.or(lead.filter(|_| first)) {
+            section = catalog.section(name, remaining)?;
+            if let Some(section) = &mut section {
+                catalog.number(p, section)?;
+            }
+        }
+        found.push(section);
+    }
+    Ok(found)
 }

@@ -3,7 +3,7 @@ use super::{
     TextStyle, caps, special,
 };
 use crate::FontStyle;
-use crate::itemize::Item;
+use crate::itemize::{Item, sign};
 use crate::shape::{Candidates, Request};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_vo::{Orientation, char_orientation};
@@ -26,6 +26,10 @@ pub(super) struct Run<'a> {
 fn ignored(c: char) -> bool {
     matches!(c,'\u{034f}'|'\u{061c}'|'\u{180b}'..='\u{180f}'|'\u{200b}'..='\u{200f}'
         |'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{fe00}'..='\u{fe0f}'|'\u{feff}'|'\u{e0000}'..='\u{e0fff}')
+}
+
+fn private(c: char) -> bool {
+    matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{ffffd}' | '\u{100000}'..='\u{10fffd}')
 }
 
 fn matches(fonts: &Fonts, id: FontId, span: &str) -> Result<bool, LayoutError> {
@@ -64,7 +68,8 @@ impl Choice {
             if office && name.is_some() && family.replace(name) == Some(name) {
                 continue;
             }
-            if office && word && name.is_none() {
+            // Nor does it look into other fonts for a character that each font defines by itself.
+            if office && name.is_none() && (word || text.starts_with(private)) {
                 return Ok(None);
             }
             let kept = previous.take_if(|_| name.is_none());
@@ -102,6 +107,7 @@ impl Choice {
         let Some(&(primary, Some(_))) = self.candidates.first() else {
             return Ok(None);
         };
+        let script = sign(text).unwrap_or(script);
         for id in fonts.helpers(primary, script, self.style, self.drawing) {
             if matches(fonts, id, text)? {
                 return Ok(Some(id));
@@ -326,7 +332,8 @@ pub(super) fn resolve<'a>(
                 control,
                 inline_box,
                 issue: if control { None } else { issue },
-                small: !control && caps::small(&text[item.bytes.clone()], style),
+                small: !control
+                    && caps::small(&text[item.bytes.clone()], style, paragraph.word_metrics),
             };
             if &text[run.bytes.clone()] == "\u{ad}"
                 && let Some(previous) = runs.last()

@@ -30,6 +30,55 @@ fn imported(source: &[u8], options: &Options) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
+/// The answers of Excel 16.0.20625 for the same fields of a CSV and of tab-separated text.
+#[test]
+fn logical_words_become_logical_values_as_in_excel() -> Result<()> {
+    let logical = [
+        ("TRUE", true),
+        ("FALSE", false),
+        ("true", true),
+        ("False", false),
+        ("tRuE", true),
+        ("\"TRUE\"", true),
+        ("\"FALSE\"", false),
+    ];
+    let text = [
+        " TRUE",
+        "TRUE ",
+        "'TRUE",
+        "T",
+        "F",
+        "YES",
+        "NO",
+        "WAHR",
+        "VRAI",
+        "TRUE.",
+        "TRUE FALSE",
+        "\u{ff34}\u{ff32}\u{ff35}\u{ff25}",
+    ];
+    for dialect in [Dialect::CSV, Dialect::TSV] {
+        let fields = logical.iter().map(|(field, _)| *field).chain(text);
+        let source: String = fields.map(|field| format!("{field}\r\n")).collect();
+        let snapshot = imported(source.as_bytes(), &Options::new(dialect))?;
+        let id = snapshot.model().order()[0];
+        let table = workbook::table(snapshot.model(), id)?;
+        for (row, (field, value)) in (0..).zip(logical) {
+            assert_eq!(table.value(row, 0), V::Boolean(value), "{field}");
+            let word = if value { "TRUE" } else { "FALSE" };
+            assert_eq!(table.cell(row, 0).unwrap().text, word, "{field}");
+        }
+        for (row, field) in (logical.len() as u32..).zip(text) {
+            assert_eq!(table.value(row, 0), V::Text(field.into()));
+        }
+    }
+    let mut options = Options::new(Dialect::CSV);
+    options.columns = vec![Kind::Text];
+    let snapshot = imported(b"true\r\n", &options)?;
+    let table = workbook::table(snapshot.model(), snapshot.model().order()[0])?;
+    assert_eq!(table.value(0, 0), V::Text("true".into()));
+    Ok(())
+}
+
 #[test]
 fn split_records_prompt_for_an_explicit_table_without_guessing_plain_text() -> Result<()> {
     let csv = b"\"A,B,C\";D\r\n1;2";

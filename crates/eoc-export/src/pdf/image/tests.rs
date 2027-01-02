@@ -1,5 +1,5 @@
 use super::*;
-use crate::PdfOptions;
+use crate::{PdfOptions, PdfPictures};
 use eoc_doc::WrapRect;
 use eoc_model::{Document, Drawing, EMU_PER_PT, Snapshot};
 use eoc_render::picture_data;
@@ -85,18 +85,26 @@ fn sample_of(
 }
 
 fn encode(snapshot: &Snapshot, page: &OutputPage) -> Result<Vec<u8>> {
+    encode_as(snapshot, page, PdfPictures::Lossless)
+}
+
+fn encode_as(snapshot: &Snapshot, page: &OutputPage, pictures: PdfPictures) -> Result<Vec<u8>> {
+    let options = PdfOptions {
+        pictures,
+        ..PdfOptions::default()
+    };
     super::super::tracked(|uses| {
         super::super::encode(
             snapshot,
             &Fonts::default(),
             &[page],
-            &PdfOptions::default(),
+            &options,
             uses,
             &mut || false,
         )
     })
     .1
-    .map(|file| file.bytes)
+    .map(|file| super::super::tests::plain::plain(&file.bytes))
 }
 
 fn contains(output: &[u8], bytes: &[u8]) -> bool {
@@ -455,4 +463,140 @@ fn a_repeated_picture_is_stored_once() {
     // A page names each resource once.
     assert_eq!(count(&pdf, b"/XObject << /Im"), 1);
     assert_eq!(count(&pdf, b" 0 R /Im"), 0);
+}
+
+// What Word 16.0.20625 made of pictures that are two inches wide.
+#[test]
+fn detail_is_reduced_where_word_reduces_it() {
+    let inch = 914_400.;
+    for (samples, length, expected) in [
+        (300, 2., 300),
+        (540, 2., 540),
+        (550, 2., 400),
+        (602, 2., 400),
+        (602, 3., 602),
+        (1600, 2., 400),
+        (412, 1.5, 412),
+        (1600, 1600. / 432., 740),
+        (5, 0.001, 1),
+    ] {
+        assert_eq!(
+            reduced::target(samples, length * inch),
+            expected,
+            "{samples} {length}"
+        );
+    }
+}
+
+fn large(format: ::image::ImageFormat) -> Vec<u8> {
+    let mut data = std::io::Cursor::new(Vec::new());
+    ::image::RgbImage::from_fn(400, 200, |x, y| {
+        // Detail that neither form of compression can leave out.
+        let mixed = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77);
+        let noise = (mixed ^ (mixed >> 15)).wrapping_mul(0x2C1B_3C6D) >> 26;
+        ::image::Rgb([(x / 2) as u8, y as u8, noise as u8])
+    })
+    .write_to(&mut data, format)
+    .unwrap();
+    data.into_inner()
+}
+
+#[test]
+fn reduced_pictures_become_small_jpeg_data_and_lossless_stays_the_default() {
+    use ::image::ImageFormat::{Jpeg, Png};
+    for (format, filter) in [(Jpeg, &b"/DCTDecode"[..]), (Png, b"/FlateDecode")] {
+        let (snapshot, mut page) =
+            sample_of(&large(format), Default::default(), Crop::default(), 20, 30);
+        let full = encode(&snapshot, &page).unwrap();
+        assert!(contains(&full, b"/Width 400 /Height 200"));
+        // 40 by 20 points at 200 samples per inch.
+        let small = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
+        assert!(contains(&small, b"/Width 111 /Height 55"));
+        assert!(stream(&small, b"/DCTDecode").len() < stream(&full, filter).len() / 2);
+        let kept = ::image::load_from_memory(stream(&small, b"/DCTDecode"))
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(kept.dimensions(), (111, 55));
+        // The middle has the mean color of the samples around it.
+        let [r, g, _] = kept.get_pixel(55, 27).0;
+        assert!(r.abs_diff(100) < 8 && g.abs_diff(100) < 8, "{r} {g}");
+        // The same picture at another size needs other samples.
+        let mut second = page.images[0];
+        (second.width, second.height) = (20 * PT, 10 * PT);
+        page.images.push(second);
+        let both = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
+        assert!(contains(&both, b"/Width 111 ") && contains(&both, b"/Width 55 /Height 27"));
+        assert_eq!(
+            count(&encode(&snapshot, &page).unwrap(), b"/Subtype /Image"),
+            1
+        );
+    }
+}
+
+#[test]
+fn reduced_cuts_leave_their_hidden_part_out_and_keep_transparency() {
+    let mut picture = ::image::RgbaImage::new(400, 200);
+    for (x, _, pixel) in picture.enumerate_pixels_mut() {
+        // The left half is hidden later, the last quarter is transparent white.
+        pixel.0 = match x {
+            0..200 => [0, 0, 255, 255],
+            200..300 => [250, 120, (x % 50) as u8, 255],
+            _ => [255, 255, 255, 0],
+        };
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    picture
+        .write_to(&mut png, ::image::ImageFormat::Png)
+        .unwrap();
+    let page = ImagePage {
+        width: 400,
+        height: 200,
+        rgba: picture.into_raw(),
+    };
+    let axis = |samples: Range<usize>, size| Axis {
+        samples,
+        start: 0.,
+        size,
+    };
+    let mut never = || false;
+    let mut out = Writer::new(&mut never).unwrap();
+    let (x, y) = (axis(200..400, 1.), axis(0..200, 1.));
+    let made = pixels(&mut out, page, &x, &y, &[]).unwrap();
+    let mut small = reduced::shrink(&mut out, &made, [50, 50]).unwrap();
+    assert!(!small.opaque);
+    let alpha = &small.alpha[..50];
+    assert!(alpha[..25].iter().all(|&a| a == 255) && alpha[25..].iter().all(|&a| a == 0));
+    assert!(
+        small.rgb.as_chunks::<3>().0[..25]
+            .iter()
+            .all(|c| c[0] == 250 && c[1] == 120)
+    );
+    let (data, gray) = reduced::jpeg(&mut small).unwrap();
+    assert!(!gray);
+    let kept = ::image::load_from_memory(&data).unwrap().into_rgb8();
+    for (x, _, color) in kept.enumerate_pixels().filter(|(x, _, _)| *x < 25) {
+        // No dark rim beside the transparent part, no blue from the hidden one.
+        assert!(color[0] > 225 && color[2] < 70, "{x} {color:?}");
+    }
+    let crop = Crop::new(50_000, 0, 0, 0).unwrap();
+    let (snapshot, page) = sample_of(png.get_ref(), Default::default(), crop, 20, 30);
+    let pdf = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
+    assert!(contains(&pdf, b"/SMask ") && contains(&pdf, b"/Width 111 /Height 55"));
+}
+
+#[test]
+fn a_palette_keeps_every_sample() {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 400, 200);
+    encoder.set_color(png::ColorType::Indexed);
+    encoder.set_palette(vec![0, 0, 0, 255, 0, 0, 0, 255, 0]);
+    let mut writer = encoder.write_header().unwrap();
+    let rows: Vec<u8> = (0..400 * 200).map(|i| (i / 7 % 3) as u8).collect();
+    writer.write_image_data(&rows).unwrap();
+    writer.finish().unwrap();
+    assert!(reduced::has_palette(&data));
+    let (snapshot, page) = sample_of(&data, Default::default(), Crop::default(), 20, 30);
+    let pdf = encode_as(&snapshot, &page, PdfPictures::Reduced).unwrap();
+    assert!(pdf == encode(&snapshot, &page).unwrap());
+    assert!(contains(&pdf, b"/Width 400 /Height 200"));
 }

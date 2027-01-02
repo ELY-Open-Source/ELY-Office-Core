@@ -194,7 +194,7 @@ impl Pager<'_> {
         }
         let mut width = 1;
         for (id, line) in lines {
-            let flow = self.model.resolved_paragraph(id)?.1;
+            let flow = self.resolved_paragraph(id)?.1;
             let indents = [flow.start, flow.end, flow.first_line];
             let indents: i64 = indents.iter().flatten().map(|&n| emu(n.max(0))).sum();
             width = width.max(line + indents);
@@ -321,7 +321,7 @@ impl Pager<'_> {
     fn frame_edges(&self, context: &Body, members: &[ObjectId]) -> Result<[i64; 2]> {
         let mut reach = [0; 2];
         for &id in members {
-            let flow = self.model.resolved_paragraph(id)?.1;
+            let flow = self.resolved_paragraph(id)?.1;
             if let Some(look) = context.decoration(self.model, id, &flow)? {
                 for (side, edge) in reach.iter_mut().zip(look.reach()) {
                     *side = edge.max(*side);

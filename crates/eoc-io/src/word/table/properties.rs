@@ -39,6 +39,7 @@ fn honoured(node: Node<'_, '_>, w: &'static str) -> bool {
         | "tblStyleColBandSize"
         | "tblpPr"
         | "tblOverlap"
+        | "bidiVisual"
         | "gridSpan"
         | "vMerge"
         | "hMerge"
@@ -123,7 +124,7 @@ fn value<'a>(parent: Node<'a, '_>, w: &str, name: &str) -> Result<Option<&'a str
         .transpose()
 }
 
-fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
+pub(super) fn flag(parent: Node<'_, '_>, w: &str, name: &str) -> Result<bool> {
     match one(parent, w, name)? {
         None => Ok(false),
         Some(node) => on(node.attribute((w, "val")), true),

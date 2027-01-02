@@ -192,11 +192,11 @@ fn failures_in_one_item_leave_the_others_complete_and_publish_nothing_of_their_o
         format: Format::Jpeg(80),
     };
     let load = |index| match index {
-        0 => Ok(document(text_pages(3), Target::Pdf)),
+        0 => Ok(document(text_pages(3), Target::Pdf(Default::default()))),
         1 => Err("load"),
         2 => Ok(workbook(images())),
         3 => Ok(presentation(&[RED, BLUE], images())),
-        4 => Ok(workbook(Target::Pdf)),
+        4 => Ok(workbook(Target::Pdf(Default::default()))),
         5 => Ok(presentation(&[RED], images())),
         6 => Ok(presentation(&[RED, BLUE, RED], print.clone())),
         _ => unreachable!(),
@@ -297,7 +297,7 @@ fn a_long_document_stops_between_laid_out_pages() {
     let mut disk = Disk::default();
     let state = text_pages(40);
     let mut last = 0;
-    let load = |_| Ok::<_, ()>(document(state.clone(), Target::Pdf));
+    let load = |_| Ok::<_, ()>(document(state.clone(), Target::Pdf(Default::default())));
     let outcomes = run(1, load, &mut disk, &mut |progress| {
         if let Stage::Layout { pages } = progress.stage {
             last = pages;

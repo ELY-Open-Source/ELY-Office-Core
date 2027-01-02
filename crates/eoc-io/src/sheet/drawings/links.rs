@@ -101,13 +101,42 @@ pub(super) fn read(
     (found, untracked)
 }
 
-/// Write the new ranges and sheet names over the old ones.
+/// The stored points of a reference whose cells are now others. Excel fails on some charts without them.
+fn points(cache: Node<'_, '_>, c: &str, values: &[Option<String>]) -> Result<String> {
+    let name = cache.tag_name().name();
+    let numeric = match name {
+        "numCache" => true,
+        "strCache" => false,
+        _ => return Ok(String::new()),
+    };
+    let mut text = format!(r#"<c:{name} xmlns:c="{c}">"#);
+    if numeric {
+        let code = elements(cache).find(|n| n.has_tag_name((c, "formatCode")));
+        let code = code.and_then(|n| n.text()).unwrap_or("General");
+        text.push_str(&format!("<c:formatCode>{}</c:formatCode>", escape(code)?));
+    }
+    text.push_str(&format!(r#"<c:ptCount val="{}"/>"#, values.len()));
+    for (index, value) in values.iter().enumerate() {
+        let known = value
+            .as_deref()
+            .filter(|value| !numeric || value.parse::<f64>().is_ok_and(f64::is_finite));
+        if let Some(value) = known {
+            let value = escape(value)?;
+            text.push_str(&format!(r#"<c:pt idx="{index}"><c:v>{value}</c:v></c:pt>"#));
+        }
+    }
+    text.push_str(&format!("</c:{name}>"));
+    Ok(text)
+}
+
+/// Write the new ranges and sheet names over the old ones. `cells` gives the texts of a range.
 pub(super) fn follow(
     source: &str,
     class: Conformance,
     drawn: bool,
     [old, new]: [&[CellRange]; 2],
     [was, now]: [Names<'_>; 2],
+    cells: &dyn Fn(CellRange) -> Vec<Option<String>>,
 ) -> Result<String> {
     if old.len() != new.len() {
         return Err(Error::Unrepresentable);
@@ -140,21 +169,25 @@ pub(super) fn follow(
         if next == &ranges[..] && !ranges.iter().any(|range| renamed(range.table)) {
             continue;
         }
-        let cells = next
+        let names = next
             .iter()
             .map(|range| chart::reference(*range, now, false))
             .collect::<Result<Vec<_>>>()?;
-        let text = if let [only] = &cells[..] {
+        let text = if let [only] = &names[..] {
             only.clone()
         } else {
-            format!("({})", cells.join(","))
+            format!("({})", names.join(","))
         };
         edits.set_inner(node, escape(&text)?)?;
         let size = |range: &CellRange| (range.row_count, range.column_count);
         if !next.iter().map(size).eq(ranges.iter().map(size)) {
             let parent = node.parent().ok_or(Error::InvalidXml)?;
+            let values: Vec<_> = next.iter().flat_map(|range| cells(*range)).collect();
             for cache in elements(parent).filter(|n| n.tag_name().name().ends_with("Cache")) {
-                edits.replace(cache.range(), String::new());
+                edits.replace(
+                    cache.range(),
+                    points(cache, chart::namespace(class), &values)?,
+                );
             }
         }
     }
@@ -190,10 +223,13 @@ mod tests {
             assert!(found.len() == 3 && !untracked);
             let same = [&found[..], &found[..]];
             assert_eq!(
-                follow(&source, class, false, same, [&was, &now])?,
+                follow(&source, class, false, same, [&was, &now], &|_| Vec::new())?,
                 part("(&apos;New name&apos;!$C$2,&apos;New name&apos;!$C$5:$C$6)")
             );
-            assert_eq!(follow(&source, class, false, same, [&was, &was])?, source);
+            assert_eq!(
+                follow(&source, class, false, same, [&was, &was], &|_| Vec::new())?,
+                source
+            );
 
             let source = part("Data!$C$X");
             let doc = xml::parse(&source)?;
@@ -201,7 +237,7 @@ mod tests {
             assert!(found.len() == 1 && untracked);
             let same = [&found[..], &found[..]];
             assert_eq!(
-                follow(&source, class, false, same, [&was, &now]),
+                follow(&source, class, false, same, [&was, &now], &|_| Vec::new()),
                 Err(Error::Unrepresentable)
             );
         }

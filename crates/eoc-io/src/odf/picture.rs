@@ -206,14 +206,16 @@ impl<'a, 'i> Reader<'a, 'i> {
             if let Some(data) = self.cache.get(&name) {
                 data.clone()
             } else {
-                let media = self
-                    .manifest
-                    .get(&name)
-                    .and_then(Option::as_deref)
-                    .ok_or(Error::InvalidPackage)?;
+                let media = match self.manifest.get(&name).and_then(Option::as_deref) {
+                    Some(media) => media,
+                    None if self.parts.absent(&name) => "",
+                    None => return Err(Error::InvalidPackage),
+                };
                 let bytes = self.parts.bytes(&name)?;
                 budget = budget.checked_sub(bytes.len()).ok_or(Error::Limit)?;
-                check_type(ImageFormat::detect(bytes)?, media)?;
+                if !self.parts.absent(&name) {
+                    check_type(ImageFormat::detect(bytes)?, media)?;
+                }
                 let data = stored_picture(Arc::from(bytes))?;
                 *remaining -= bytes.len();
                 self.cache.insert(name, data.clone());
@@ -224,7 +226,9 @@ impl<'a, 'i> Reader<'a, 'i> {
             if !matches!(attr.namespace(), Some(DRAW | super::LOEXT)) {
                 return Err(Error::Unrepresentable);
             }
-            check_type(ImageFormat::detect(data.bytes())?, attr.value())?;
+            if data.bytes() != crate::opc::missing::PICTURE {
+                check_type(ImageFormat::detect(data.bytes())?, attr.value())?;
+            }
         }
         let mut drawing = Drawing {
             left_emu,

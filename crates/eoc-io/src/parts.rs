@@ -85,6 +85,8 @@ pub(crate) struct Parts {
     pub(super) pasted: Arc<[BTreeMap<eoc_model::SlideId, eoc_model::SlideId>]>,
     pub(crate) gaps: Arc<[crate::opc::missing::Gap]>,
     stand_ins: BTreeMap<String, StandIn>,
+    /// Parts that refer to others without a relationship part: one such id, and whether it is reported.
+    unlinked: Arc<std::sync::Mutex<BTreeMap<String, (String, bool)>>>,
     // The archive bytes and their directory, shared by every copy of this package.
     _source: Arc<(Option<Shared>, Charge)>,
 }
@@ -405,6 +407,7 @@ impl Parts {
             pasted: Arc::default(),
             gaps: Arc::default(),
             stand_ins: BTreeMap::new(),
+            unlinked: Default::default(),
         })
     }
 
@@ -482,6 +485,60 @@ impl Parts {
         Ok(())
     }
 
+    pub(crate) fn note_unlinked(&self, from: &str, id: &str) {
+        if let Ok(mut noted) = self.unlinked.lock() {
+            noted
+                .entry(from.to_owned())
+                .or_insert_with(|| (id.to_owned(), false));
+        }
+    }
+
+    pub(crate) fn lost_links(&self) -> bool {
+        self.unlinked.lock().is_ok_and(|noted| !noted.is_empty())
+    }
+
+    /// The parts of that kind that are not reported yet.
+    pub(crate) fn unlinked(&self) -> Vec<(String, String)> {
+        self.unlinked.lock().map_or_else(
+            |_| Vec::new(),
+            |noted| {
+                noted
+                    .iter()
+                    .filter(|(_, (_, told))| !told)
+                    .map(|(from, (id, _))| (from.clone(), id.clone()))
+                    .collect()
+            },
+        )
+    }
+
+    /// The names of all parts that the package names and lacks.
+    pub(crate) fn missing(&self) -> Vec<String> {
+        let mut names: Vec<_> = self.gaps.iter().map(|gap| gap.target.clone()).collect();
+        if let Ok(noted) = self.unlinked.lock() {
+            names.extend(noted.keys().map(|from| {
+                // A part without its links lacks the part that holds them.
+                let links = crate::opc::relationship::path(from);
+                if self.contains(from) && !self.absent(from) && self.contains(crate::opc::TYPES) {
+                    links
+                } else {
+                    from.clone()
+                }
+            }));
+        }
+        names.retain(|name| self.stored(name).is_none());
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    pub(crate) fn settle_unlinked(&self, from: &str) {
+        if let Ok(mut noted) = self.unlinked.lock()
+            && let Some((_, told)) = noted.get_mut(from)
+        {
+            *told = true;
+        }
+    }
+
     fn standing_in(&self, name: &str) -> Option<&StandIn> {
         self.stand_ins.get(name).filter(|item| {
             self.files
@@ -492,8 +549,10 @@ impl Parts {
 
     /// True for a part that the package names and lacks.
     pub(crate) fn absent(&self, name: &str) -> bool {
-        self.standing_in(name)
-            .is_some_and(|item| item.stored.is_none())
+        crate::opc::missing::spare_bytes(name).is_some()
+            || self
+                .standing_in(name)
+                .is_some_and(|item| item.stored.is_none())
     }
 
     /// The part as it is written, without regard to a stand-in.
@@ -557,7 +616,10 @@ impl Parts {
     }
 
     pub(crate) fn bytes(&self, name: &str) -> Result<&[u8]> {
-        self.payload(self.files.get(name))
+        match crate::opc::missing::spare_bytes(name) {
+            Some(bytes) => Ok(bytes),
+            None => self.payload(self.files.get(name)),
+        }
     }
 
     fn stored_bytes(&self, name: &str) -> Result<&[u8]> {
@@ -701,7 +763,7 @@ impl Parts {
         let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         zip.set_raw_comment(self.comment().into())?;
-        if self.contains("mimetype") {
+        if self.contains("mimetype") && !self.absent("mimetype") {
             let mime = self.bytes("mimetype")?;
             zip.start_file("mimetype", stored)?;
             write_payload(&mut zip, mime)?;

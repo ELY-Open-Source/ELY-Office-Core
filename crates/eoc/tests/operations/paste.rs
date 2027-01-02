@@ -57,8 +57,8 @@ fn list() -> (Snapshot, Vec<ObjectId>) {
             alignment: None,
             tab: None,
             format: Format::default(),
-            indent: 720,
-            first_line: -360,
+            indent: Some(720),
+            first_line: Some(-360),
         }]
         .into(),
         level: 0,

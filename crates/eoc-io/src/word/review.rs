@@ -61,12 +61,14 @@ fn metadata<'a>(n: Node<'a, '_>, w: &str) -> Result<(&'a str, Option<i64>)> {
         .attribute((w, "author"))
         .filter(|s| !s.trim().is_empty())
         .ok_or(Error::Unsupported)?;
-    let date = n
-        .attribute((w, "date"))
+    Ok((author, created(n, w)?))
+}
+
+fn created(n: Node<'_, '_>, w: &str) -> Result<Option<i64>> {
+    n.attribute((w, "date"))
         .map(crate::timestamp::parse)
         .transpose()
-        .map_err(|_| Error::Unsupported)?;
-    Ok((author, date))
+        .map_err(|_| Error::Unsupported)
 }
 
 fn edge(segments: &[Segment<'_, '_>], position: usize) -> usize {

@@ -1,0 +1,23 @@
+"""Write tests/fixtures/objects/activex.xlsx, since Excel inserts no ActiveX control under its default settings."""
+import zipfile
+src=zipfile.ZipFile('tests/fixtures/objects/cell_checkbox.xlsx')
+R='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+P='http://schemas.openxmlformats.org/package/2006/relationships'
+H='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+S='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+keep={n:src.read(n).decode('utf8') for n in ('_rels/.rels','xl/theme/theme1.xml','docProps/core.xml','docProps/app.xml')}
+anchor='<anchor><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor>'
+files={
+'[Content_Types].xml':H+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/xl/activeX/activeX1.xml" ContentType="application/vnd.ms-office.activeX+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>',
+'_rels/.rels':keep['_rels/.rels'],
+'xl/workbook.xml':H+f'<workbook xmlns="{S}" xmlns:r="{R}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+'xl/_rels/workbook.xml.rels':H+f'<Relationships xmlns="{P}"><Relationship Id="rId1" Type="{R}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{R}/theme" Target="theme/theme1.xml"/></Relationships>',
+'xl/worksheets/sheet1.xml':H+f'<worksheet xmlns="{S}" xmlns:r="{R}" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><sheetData><row r="1"><c r="D1" t="b"><v>1</v></c></row></sheetData><legacyDrawing r:id="rId1"/><mc:AlternateContent><mc:Choice Requires="x14"><controls><control shapeId="1025" r:id="rId2" name="CheckBox1"><controlPr defaultSize="0" autoLine="0" linkedCell="D1">{anchor}</controlPr></control></controls></mc:Choice></mc:AlternateContent></worksheet>',
+'xl/worksheets/_rels/sheet1.xml.rels':H+f'<Relationships xmlns="{P}"><Relationship Id="rId1" Type="{R}/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rId2" Type="{R}/control" Target="../activeX/activeX1.xml"/></Relationships>',
+'xl/drawings/vmlDrawing1.vml':'<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/><o:lock v:ext="edit" shapetype="t"/></v:shapetype><v:shape id="CheckBox1" o:spid="_x0000_s1025" type="#_x0000_t201" style="position:absolute;margin-left:48pt;margin-top:15pt;width:96pt;height:30pt;z-index:1"><x:ClientData ObjectType="Pict"><x:SizeWithCells/><x:CF>Pict</x:CF><x:AutoPict/><x:MapOCX/></x:ClientData></v:shape></xml>',
+'xl/activeX/activeX1.xml':H+'<ax:ocx ax:classid="{8BD21D40-EC42-11CE-9E0D-00AA006002F3}" ax:persistence="persistPropertyBag" xmlns:ax="http://schemas.microsoft.com/office/2006/activeX"><ax:ocxPr ax:name="Caption" ax:value="Kept"/><ax:ocxPr ax:name="Value" ax:value="1"/></ax:ocx>',
+'xl/theme/theme1.xml':keep['xl/theme/theme1.xml'],'docProps/core.xml':keep['docProps/core.xml'],'docProps/app.xml':keep['docProps/app.xml'],
+}
+with zipfile.ZipFile('tests/fixtures/objects/activex.xlsx','w',zipfile.ZIP_DEFLATED) as z:
+    for n,t in files.items():
+        i=zipfile.ZipInfo(n,(1980,1,1,0,0,0)); i.compress_type=zipfile.ZIP_DEFLATED; z.writestr(i,t.encode('utf8'))

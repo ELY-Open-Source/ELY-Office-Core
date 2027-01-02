@@ -313,7 +313,7 @@ impl Builder<'_> {
         let text: Arc<str> = value.into();
         let color = color.or(base.color_rgb).unwrap_or_default();
         for line in shaped.lines {
-            crate::show::layout::check_line(&line, self.remaining)?;
+            crate::show::layout::charge_line(&line, self.remaining)?;
             if line.advance > limit || line.thickness <= 0 {
                 return Err(Error::TextOverflow(self.id));
             }

@@ -44,4 +44,25 @@ def searching(c):
     c.product("HLOOKUP", [keys, tables, (["1", "2", "3", "1.9", "{1,2}"], ["0", "-1", "9", '"2"', '"x"', "TRUE", "#N/A", "", "D!A1"]), (["TRUE", "FALSE", "0", "1"], ["", '"x"', "#N/A", "2"])], 1400, [3, 4])
 
 
-GROUPS = (addresses, picking, shaping, searching)
+def asked(c):
+    kinds = ["address", "col", "contents", "format", "parentheses", "color", "prefix", "protect", "row", "type", "width"]
+    cells = ["D!A1", "D!B3", "D!B5", "D!B6", "D!C4", "D!D2:F9", "D!C6", "D!I1", "INDEX(D!A1:B9,3,2)", "(D!A1,D!E1)"]
+    for kind in kinds:
+        for place in cells:
+            if kind != "address":
+                c.call("CELL", [f'"{kind}"', place], (8, 8))
+    for args in (['"bogus"', "D!A1"], ['""', "D!A1"], ["1", "D!A1"], ['"ROW"', "D!A5"], ['{"row","col"}', "D!F7"], ["1/0", "D!A1"], ['"row "', "D!A1"]):
+        c.call("CELL", args, (8, 8))
+    # numfile and recalc depend on the workbook that asks.
+    for kind in ('"memavail"', '"bogus"', '""', "1", "1/0", '{"memused","totmem"}'):
+        c.call("INFO", [kind], (8, 8))
+    for name in ("ASC", "DBCS"):
+        for value in ('"ＡＢＣ　１２ア"', '"ABC 12ｱ"', "12", "TRUE", "1/0", "D!B5", "D!A1:A3", "", '""'):
+            c.call(name, [value], (8, 8))
+    for place in ("D!A1", "D!D1:D3", "D!B5", "(D!A1,D!B1)"):
+        c.call("PHONETIC", [place], (1, 1))
+    for args in (['"x"', "D!A1"], ['"x"', "D!A1", '"y"', "1"], ["1/0", "D!A1"], ['"x"', "#N/A"], ['"x"', "(D!A1,D!B1)"]):
+        c.call("GETPIVOTDATA", args, (1, 1))
+
+
+GROUPS = (addresses, picking, shaping, searching, asked)

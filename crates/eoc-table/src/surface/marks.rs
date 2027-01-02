@@ -34,6 +34,7 @@ impl CellOverlay {
             fill: None,
             mark,
             size: size * EMU_PER_PT / 100,
+            spark: None,
         }))
     }
 

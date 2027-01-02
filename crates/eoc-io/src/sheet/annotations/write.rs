@@ -46,6 +46,14 @@ pub(super) fn pair(range: CellRange) -> String {
     format!("{a}:{b}")
 }
 
+/// Whether formulas are the same in the form of the file.
+fn same(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a == b || stored_formula(a).is_ok_and(|a| stored_formula(b).is_ok_and(|b| a == b))
+        })
+}
+
 fn apply_rule(
     rows: &[&SheetRule],
     key: &Rule<'_, '_>,
@@ -56,10 +64,9 @@ fn apply_rule(
     let first = rows.first().ok_or(Error::Unrepresentable)?;
     if native::update(key, first, edits, styles)? {
         for (slot, formula) in key.formulas.iter().zip(&first.formulas) {
-            slot.replace(
-                edits,
-                formula.strip_prefix('=').ok_or(Error::Unrepresentable)?,
-            )?;
+            if formula.strip_prefix('=') != Some(slot.raw.as_str()) {
+                slot.replace(edits, &stored_formula(formula)?)?;
+            }
         }
     }
     for row in rows {
@@ -189,7 +196,10 @@ fn scope(
     let Some((_, primary, _)) = parts
         .iter()
         .filter(|(_, rows, copy)| !copy && !rows.is_empty())
-        .min_by_key(|(_, rows, _)| !original_ranges(source, rows))
+        .min_by_key(|(rule, rows, _)| {
+            // Only a rule that the model knows can leave the others.
+            (!rule.settings.is_fixed(), !original_ranges(source, rows))
+        })
     else {
         return Ok(false);
     };
@@ -385,7 +395,7 @@ pub(super) fn verify(
             .any(|(a, b)| {
                 a.kind != b.kind
                     || a.range != b.range
-                    || a.formulas != b.formulas
+                    || !same(&a.formulas, &b.formulas)
                     || a.settings != b.settings
             })
         || value

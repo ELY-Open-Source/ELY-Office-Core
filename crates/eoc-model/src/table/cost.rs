@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{CellLayout, CellLook, SheetDrawing, Table, WorksheetGrid};
+use super::{CellLayout, CellLook, SheetDrawing, SheetLink, Table, WorksheetGrid};
 use crate::memory::Cost;
 
 fn unshared<'a, T: ?Sized>(
@@ -87,8 +87,17 @@ impl Table {
                 cost.block(Arc::as_ptr(&pivot.cache) as usize, pivot.cache.bytes());
             }
         }
+        if let Some(value) = unshared(&self.pivot_looks, other.map(|t| &t.pivot_looks)) {
+            cost.add(size_of_val(&**value));
+            for look in value.iter() {
+                cost.add(size_of_val(look.rows.as_slice()) + size_of_val(look.columns.as_slice()));
+            }
+        }
         if let Some(value) = unshared(&self.print, other.map(|t| &t.print)) {
             cost.add(size_of_val(&**value));
+        }
+        if let Some(value) = unshared(&self.links, other.map(|t| &t.links)) {
+            cost.add(value.iter().map(SheetLink::bytes).sum());
         }
         if let Some(value) = unshared(&self.drawings, other.map(|t| &t.drawings)) {
             cost.add(value.iter().map(SheetDrawing::bytes).sum());

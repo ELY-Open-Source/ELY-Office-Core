@@ -1,7 +1,7 @@
 use eoc_model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, ModelError, Object,
-    ObjectId, RuleKind, Series, SheetAnnotations, SheetRule, Sparkline, WORKSHEET_COLUMNS,
-    WORKSHEET_ROWS,
+    CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, ErrorAmount, ErrorBars,
+    ErrorSides, ErrorSource, ModelError, Object, ObjectId, RuleKind, Series, SheetAnnotations,
+    SheetRule, Sparkline, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc_table::{edit::*, remap::*, workbook::*};
 
@@ -41,6 +41,7 @@ fn spark(anchor: CellAddress, source: CellRange) -> Sparkline {
         anchor,
         source,
         absolute: [false; 4],
+        look: None,
     }
 }
 
@@ -93,6 +94,16 @@ fn row_and_column_edits_update_all_dependent_objects_in_one_history_step() -> Re
         let mut series = Series::new(String::new(), ChartKind::Column, values);
         series.categories = Some(area(a, 1, 0, 3, 1));
         series.name_cell = Some(cell(a, 0, 1));
+        series.look.errors = vec![ErrorBars {
+            across: false,
+            sides: ErrorSides::Both,
+            amount: ErrorAmount::Own {
+                plus: Some(ErrorSource::Cells(values)),
+                minus: Some(ErrorSource::Cells(area(a, 1, 0, 3, 1))),
+            },
+            capped: true,
+            line: None,
+        }];
         tx.insert(Object::Chart(Chart::new(String::new(), vec![series])))?;
         Ok(())
     })?;
@@ -132,6 +143,11 @@ fn row_and_column_edits_update_all_dependent_objects_in_one_history_step() -> Re
     assert_eq!(object.series[0].values, values);
     assert_eq!(object.series[0].categories, Some(area(a, 1, 0, 4, 1)));
     assert_eq!(object.series[0].name_cell, Some(cell(a, 0, 2)));
+    assert!(
+        object.series[0]
+            .error_ranges()
+            .eq([values, area(a, 1, 0, 4, 1)])
+    );
     assert_eq!(
         moved.chart_data(chart)?.series[0].values,
         [Some(1.), None, Some(2.), Some(3.)]
@@ -213,10 +229,10 @@ fn cross_sheet_moves_preserve_inputs_and_copy_shifts_only_relative_coordinates()
     assert!(!first.grid().unwrap().is_wrapped(1, 1));
     assert_eq!(first.formula(0, 3), Some("='S 2'!E4"));
     assert_eq!(second.formula(0, 0), Some("='S 2'!$E4"));
-    assert_eq!(second.formula(3, 5), Some("=$E4+E$4+'Sheet1'!A1"));
+    assert_eq!(second.formula(3, 5), Some("=$E4+E$4+Sheet1!A1"));
     assert_eq!(second.cell(4, 5).unwrap().column_span, 2);
     assert!(second.grid().unwrap().is_wrapped(4, 6));
-    assert_eq!(second.annotations().rules[0].formulas, ["=$E4>'Sheet1'!A1"]);
+    assert_eq!(second.annotations().rules[0].formulas, ["=$B4>D3"]);
     assert_eq!(
         second.annotations().sparklines,
         [spark(cell(b, 3, 6), area(b, 3, 4, 2, 1))]
@@ -241,10 +257,7 @@ fn cross_sheet_moves_preserve_inputs_and_copy_shifts_only_relative_coordinates()
     })?;
     let name = parted.model().defined_name(None, "Tax").unwrap();
     assert_eq!(name.formula, "='S 2'!E5:E5");
-    assert_eq!(
-        table(parted.model(), a)?.formula(0, 3),
-        Some("='Sheet1'!B1")
-    );
+    assert_eq!(table(parted.model(), a)?.formula(0, 3), Some("=Sheet1!B1"));
     Ok(())
 }
 
@@ -445,17 +458,17 @@ fn sheet_copy_rebinds_its_own_sources_and_moving_a_3d_endpoint_across_the_other_
         cloned.annotations().sparklines,
         [spark(cell(copy, 0, 1), area(copy, 0, 0, 2, 1))]
     );
-    assert!(matches!(
-        doc.edit(before.version(), |tx| resize(
-            tx,
-            first,
-            Axis::Rows,
-            0,
-            1,
-            Resize::Insert
-        )),
-        Err(ModelError::InvalidRange(_))
-    ));
+    // Excel leaves the reference over several sheets as it is.
+    let over = |state: &eoc_model::Snapshot| {
+        let sheet = table(state.model(), a).unwrap();
+        sheet.formula(0, 0).map(str::to_owned)
+    };
+    let grown = doc.edit(before.version(), |tx| {
+        resize(tx, first, Axis::Rows, 0, 1, Resize::Insert)
+    })?;
+    assert!(over(&before).is_some());
+    assert_eq!(over(&grown), over(&before));
+    let before = doc.undo(grown.version())?;
     let crossed = doc.edit(before.version(), |tx| {
         move_sheet(tx, first, 3)?;
         rename_sheet(tx, first, "O'Brien")?;
@@ -527,7 +540,7 @@ fn sparkline_copy_obeys_mixed_anchors_but_insert_and_cut_follow_the_source()
             id,
             SheetAnnotations {
                 rules: vec![],
-                sparklines: vec![original],
+                sparklines: vec![original.clone()],
             },
         )?;
         copy_range(tx, area(id, 2, 4, 1, 1), cell(id, 4, 5))
@@ -538,7 +551,7 @@ fn sparkline_copy_obeys_mixed_anchors_but_insert_and_cut_follow_the_source()
         Sparkline {
             anchor: cell(id, 4, 5),
             source: area(id, 4, 0, 1, 4),
-            ..original
+            ..original.clone()
         }
     );
     let moved = doc.edit(copied.version(), |tx| {
@@ -552,7 +565,7 @@ fn sparkline_copy_obeys_mixed_anchors_but_insert_and_cut_follow_the_source()
         Sparkline {
             anchor: cell(id, 2, 5),
             source: area(id, 7, 1, 1, 2),
-            ..original
+            ..original.clone()
         }
     );
     assert_eq!(
@@ -560,8 +573,82 @@ fn sparkline_copy_obeys_mixed_anchors_but_insert_and_cut_follow_the_source()
         Sparkline {
             anchor: cell(id, 4, 6),
             source: area(id, 4, 2, 1, 3),
-            ..original
+            ..original.clone()
         }
     );
+    Ok(())
+}
+
+// Asked of Excel 16.0.20625 with rows, columns and cells of the first, the middle and the last sheet.
+#[test]
+fn references_over_several_sheets_stay_as_they_are_when_one_sheet_changes() -> Result<(), ModelError>
+{
+    let doc = new_workbook()?;
+    let empty = doc.snapshot()?;
+    let first = empty.model().order()[0];
+    let over = "=SUM(Sheet1:S3!E1)+SUM(Sheet1:S3!$E$2:$F$6)";
+    let before = doc.edit(empty.version(), |tx| {
+        add_sheet(tx, "S2")?;
+        let last = add_sheet(tx, "S3")?;
+        for sheet in [first, last] {
+            set_value(tx, cell(sheet, 19, 9), CellValue::Formula(over.into()))?;
+        }
+        define_name(tx, None, "Three", "=SUM(Sheet1:S3!$E$2:$E$6)")
+    })?;
+    let sheets = before.model().order().to_vec();
+    for &id in &sheets {
+        for (axis, at, op) in [
+            (Axis::Columns, 1, Resize::Insert),
+            (Axis::Columns, 4, Resize::Delete),
+            (Axis::Rows, 0, Resize::Insert),
+            (Axis::Rows, 2, Resize::Delete),
+        ] {
+            let after = doc.edit(doc.snapshot()?.version(), |tx| {
+                resize(tx, id, axis, at, 1, op)
+            })?;
+            let found: Vec<_> = sheets
+                .iter()
+                .flat_map(|&sheet| {
+                    let table = table(after.model(), sheet).unwrap();
+                    table
+                        .cells()
+                        .filter_map(|((row, column), _)| table.formula(row, column))
+                })
+                .collect();
+            assert_eq!(found, [over, over]);
+            let name = after.model().defined_names().next().unwrap();
+            assert_eq!(name.formula, "=SUM(Sheet1:S3!$E$2:$E$6)");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_deleted_reference_keeps_the_name_of_its_sheet_as_in_excel() -> Result<(), ModelError> {
+    let doc = new_workbook()?;
+    let empty = doc.snapshot()?;
+    let a = empty.model().order()[0];
+    let before = doc.edit(empty.version(), |tx| {
+        let b = add_sheet(tx, "S2")?;
+        for (sheet, formula) in [(b, "=Sheet1!B2"), (a, "=B2+Sheet1!$B$2:$C$2")] {
+            set_value(tx, cell(sheet, 5, 0), CellValue::Formula(formula.into()))?;
+        }
+        define_name(tx, None, "Qty", "=Sheet1!$B$2:$C$2")
+    })?;
+    let b = before.model().order()[1];
+    let after = doc.edit(before.version(), |tx| {
+        resize(tx, a, Axis::Rows, 1, 1, Resize::Delete)
+    })?;
+    assert_eq!(
+        table(after.model(), b)?.formula(5, 0),
+        Some("=Sheet1!#REF!")
+    );
+    assert_eq!(
+        table(after.model(), a)?.formula(4, 0),
+        Some("=#REF!+Sheet1!#REF!")
+    );
+    // Excel reads a name that holds only the error as =#REF!#REF!.
+    let name = after.model().defined_name(None, "Qty").unwrap();
+    assert_eq!(name.formula, format!("=Sheet1!{}", "#REF!"));
     Ok(())
 }

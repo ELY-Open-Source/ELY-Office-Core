@@ -269,6 +269,7 @@ impl Capture {
         }
         if batch.autofit {
             fit(&preview, range, view, fonts, style, &mut draft)?;
+            crate::drawings::hold(table(model, sheet)?, &mut draft)?;
         }
         let result = doc.edit(self.version, |tx| tx.replace(sheet, Object::Table(draft)))?;
         eprintln!(

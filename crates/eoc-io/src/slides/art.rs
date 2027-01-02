@@ -448,8 +448,10 @@ impl Read {
 }
 
 pub(super) mod attributes;
+pub(super) mod form;
 pub(in crate::slides) mod line;
 pub(super) mod patterns;
+pub(super) mod presets;
 mod write;
 pub(crate) use write::complete;
 pub(super) use write::write;

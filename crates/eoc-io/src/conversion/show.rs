@@ -1,10 +1,14 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use eoc_model::{
-    AnimationBuild, AnimationEffect, AnimationStart, ChartKind, DiagnosticKind, Impact, Location,
-    MediaCall, MediaSource, Model, MotionOrigin, Object, ObjectId, ShowAction, ShowKind, ShowPages,
-    SlideAnimation, SlideId, SlideTransition, Snapshot, TransitionEffect,
+    AnimationBuild, AnimationEffect, AnimationStart, BarShape, ChartKind, DiagnosticKind, Location,
+    MediaCall, MediaSource, Model, ModelError, MotionOrigin, Object, ObjectId, ShowAction,
+    ShowKind, ShowPages, SlideAnimation, SlideId, SlideTransition, Snapshot, Transaction,
+    TransitionEffect,
 };
 
-use super::{ConversionDifference, ConversionEffect, ConversionSubject};
+use super::{ChartDetail, ConversionDifference, ConversionEffect, ConversionSubject};
+use crate::chart::listed_or_several;
 use crate::{DocumentApp, Error, FileFormat, Input, Package, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +34,8 @@ pub enum ShowConflictKind {
     SourceMarkup(DiagnosticKind),
 }
 
-/// Something the target format cannot store, so encoding to it is refused.
+/// Something the target format cannot store. Saving such an edit is refused. A conversion leaves it
+/// out and names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShowConflict {
     pub slide: Option<SlideId>,
@@ -236,6 +241,155 @@ pub(super) fn chart_titles(
     Ok(())
 }
 
+/// ODF 1.2 to 1.4 have no data table, no angles for charts with depth, and fewer error bars.
+pub(super) fn chart_details(
+    model: &Model,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<()> {
+    for &id in model.order() {
+        let Object::Chart(chart) = model.object(id)? else {
+            continue;
+        };
+        let series = || chart.series.iter().map(|series| &series.look);
+        let errors = || series().flat_map(|look| &look.errors);
+        let highest = |body| matches!(body, BarShape::ConeToMax | BarShape::PyramidToMax);
+        for (detail, lost, effect) in [
+            (
+                ChartDetail::DataTable,
+                chart.look.table.is_some(),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::View,
+                chart.look.view.is_some(),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::BodyToMaximum,
+                series().any(|look| look.solid.is_some_and(highest)),
+                ConversionEffect::Flatten,
+            ),
+            (
+                ChartDetail::ErrorBars,
+                errors().any(listed_or_several),
+                ConversionEffect::Discard,
+            ),
+            (
+                ChartDetail::OpenErrorBars,
+                errors().any(|bars| !bars.capped && !listed_or_several(bars)),
+                ConversionEffect::Flatten,
+            ),
+        ] {
+            if lost {
+                differences.push(ConversionDifference {
+                    subject: ConversionSubject::ChartDetail { chart: id, detail },
+                    effect,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn listed(model: &Model, odp: bool, converts: bool, foreign: bool) -> Result<Vec<ShowConflict>> {
+    let mut found = Vec::new();
+    setup(model, odp, &mut |kind| {
+        found.push(ShowConflict {
+            slide: None,
+            object: None,
+            source: None,
+            kind,
+        })
+    });
+    pages(model, odp, converts, foreign, &mut found)?;
+    Ok(found)
+}
+
+/// Leaves out what the target cannot store and names it.
+pub(super) fn settle(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    odp: bool,
+    foreign: bool,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let named = listed(source.model(), odp, true, foreign)?;
+    if named.is_empty() {
+        return Ok(materialized);
+    }
+    let base = materialized.as_ref().unwrap_or(source);
+    let found = listed(base.model(), odp, true, foreign)?;
+    let output = base.preview_edit(|tx| leave_out(tx, &found))?;
+    differences.extend(named.into_iter().map(|conflict| {
+        let effect = match conflict.kind {
+            ShowConflictKind::MixedAdvanceClick | ShowConflictKind::PageRange => {
+                ConversionEffect::Flatten
+            }
+            _ => ConversionEffect::Discard,
+        };
+        ConversionDifference {
+            subject: ConversionSubject::Show(conflict),
+            effect,
+        }
+    }));
+    Ok(Some(output))
+}
+
+fn leave_out(
+    tx: &mut Transaction<'_>,
+    found: &[ShowConflict],
+) -> std::result::Result<(), ModelError> {
+    use ShowConflictKind::*;
+    let mut setup = tx.model().show_setup().clone();
+    let mut animations = BTreeMap::<SlideId, BTreeSet<usize>>::new();
+    for conflict in found {
+        match (conflict.kind, conflict.slide, conflict.object) {
+            (Kiosk, ..) => {
+                setup.kind = ShowKind::default();
+                // A kiosk starts again at its end.
+                setup.repeat = true;
+            }
+            (Scrollbar, ..) => setup.kind = ShowKind::Window { scrollbar: false },
+            (PageRange, ..) => {
+                if let ShowPages::Range { last, .. } = &mut setup.pages {
+                    *last = None;
+                }
+            }
+            (Pause, ..) => setup.pause_ms = 0,
+            (AnimationsOff, ..) => setup.animations = true,
+            (NarrationOff, ..) => setup.narration = true,
+            (UnknownTransition, Some(slide), _) => tx.discard_unknown_transition(slide)?,
+            (MixedAdvanceClick, Some(slide), _) => {
+                let first = tx.model().slides()[0];
+                let advance_click = tx.model().slide_transition(first)?.advance_click;
+                let own = *tx.model().slide_transition(slide)?;
+                let same = SlideTransition {
+                    advance_click,
+                    ..own
+                };
+                tx.set_slide_transition(slide, same)?;
+            }
+            (Animation(index), Some(slide), _) => {
+                animations.entry(slide).or_default().insert(index);
+            }
+            (CustomShowAction, _, Some(object)) => tx.set_show_action(object, None)?,
+            // The picture of the medium stays.
+            (MediaSource, _, Some(object)) => tx.set_slide_media(object, None)?,
+            _ => {}
+        }
+    }
+    for (slide, lost) in animations {
+        let all = tx.model().slide_animations(slide)?.iter().enumerate();
+        let kept = all.filter(|(index, _)| !lost.contains(index));
+        let kept = kept.map(|(_, item)| item.clone()).collect();
+        tx.set_slide_animations(slide, kept)?;
+    }
+    if setup != *tx.model().show_setup() {
+        tx.set_show_setup(setup)?;
+    }
+    Ok(())
+}
+
 impl Package {
     /// Lists every transition, animation, action and show option that `target` cannot hold.
     pub fn show_conflicts(
@@ -255,22 +409,13 @@ impl Package {
         );
         // An import lists its unknown effects as conversion differences and drops them.
         let foreign = converts && !matches!(self.input, Input::Import(_));
-        let mut found = Vec::new();
-        setup(model, odp, &mut |kind| {
-            found.push(ShowConflict {
-                slide: None,
-                object: None,
-                source: None,
-                kind,
-            })
-        });
-        pages(model, odp, converts, foreign, &mut found)?;
+        let mut found = listed(model, odp, converts, foreign)?;
         if converts {
             for issue in model.diagnostics() {
                 if matches!(
                     issue.kind,
                     DiagnosticKind::UnknownLayoutOption | DiagnosticKind::UnresolvedDependency
-                ) && issue.impact != Impact::PaintIncomplete
+                ) && !issue.is_look()
                 {
                     let object = issue.location.object();
                     let owner = object.map(|id| model.slide_of(id)).transpose()?.flatten();

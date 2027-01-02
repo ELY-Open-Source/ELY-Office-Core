@@ -1,4 +1,4 @@
-use eoc_model::{CharacterStyle, Script, StyleId, StyleKind};
+use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind, Underline};
 
 use super::*;
 
@@ -52,6 +52,32 @@ pub(in crate::word) fn common_font<'a>(font: Node<'a, '_>, w: &str) -> Option<&'
     Some(ascii)
 }
 
+const UNDERLINES: [(&str, Underline); 18] = [
+    ("none", Underline::None),
+    ("single", Underline::Single),
+    ("double", Underline::Double),
+    ("words", Underline::Words),
+    ("thick", Underline::Heavy),
+    ("dotted", Underline::Dotted),
+    ("dottedHeavy", Underline::DottedHeavy),
+    ("dash", Underline::Dash),
+    ("dashedHeavy", Underline::DashHeavy),
+    ("dashLong", Underline::DashLong),
+    ("dashLongHeavy", Underline::DashLongHeavy),
+    ("dotDash", Underline::DotDash),
+    ("dashDotHeavy", Underline::DotDashHeavy),
+    ("dotDotDash", Underline::DotDotDash),
+    ("dashDotDotHeavy", Underline::DotDotDashHeavy),
+    ("wave", Underline::Wavy),
+    ("wavyHeavy", Underline::WavyHeavy),
+    ("wavyDouble", Underline::WavyDouble),
+];
+
+pub(super) fn underline_name(line: Underline) -> Option<&'static str> {
+    let same = |(_, known): &&(&str, Underline)| *known == line;
+    UNDERLINES.iter().find(same).map(|(name, _)| *name)
+}
+
 fn half_points(raw: &str) -> Result<i32> {
     if let Ok(value) = raw.trim_ascii().parse() {
         return Ok(value);
@@ -102,8 +128,8 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
     let language = one(pr, w, "lang")?
         .and_then(|lang| lang.attribute((w, "val")))
         .map(str::to_owned);
+    // Beside a theme color, tinted or not, Word keeps the color that it comes to.
     let color_rgb = child(pr, w, "color")
-        .filter(|c| !c.has_attribute((w, "themeColor")))
         .and_then(|c| c.attribute((w, "val")))
         .and_then(rgb);
     let size = number("sz")?
@@ -130,7 +156,23 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         Some("subscript") => Some(Script::Subscript),
         _ => None,
     };
+    let line = one(pr, w, "u")?;
+    let underline = line
+        .and_then(|n| n.attribute((w, "val")))
+        .and_then(|name| UNDERLINES.iter().find(|(known, _)| *known == name))
+        .map(|(_, line)| *line);
+    let strike = match (bit("dstrike")?, bit("strike")?) {
+        (Some(true), _) => Some(Strike::Double),
+        (_, Some(true)) => Some(Strike::Single),
+        (None, None) => None,
+        _ => Some(Strike::None),
+    };
     Ok(Format {
+        underline,
+        underline_rgb: line.and_then(|n| n.attribute((w, "color"))).and_then(rgb),
+        strike,
+        caps: bit("caps")?,
+        small_caps: bit("smallCaps")?,
         spacing,
         position,
         kern,
@@ -256,12 +298,24 @@ pub(super) fn changes(old: &Format, new: &Format) -> Result<Vec<Property>> {
     for &name in RUN_ORDER {
         let old = previous.iter().find(|p| p.name == name);
         let new = target.iter_mut().find(|p| p.name == name);
-        if old.and_then(|p| p.value.as_ref()) == new.as_ref().and_then(|p| p.value.as_ref()) {
+        let state = |p: Option<&Property>| p.map(|p| (p.value.clone(), p.second.clone()));
+        if state(old) == state(new.as_deref()) {
             continue;
         }
-        result.push(Property {
-            name,
-            value: new.and_then(|p| p.value.take()),
+        let second = old
+            .and_then(|p| p.second.as_ref())
+            .map(|(key, _)| (*key, None));
+        result.push(match new {
+            Some(new) => Property {
+                name,
+                value: new.value.take(),
+                second: new.second.take(),
+            },
+            None => Property {
+                name,
+                value: None,
+                second,
+            },
         });
     }
     Ok(result)

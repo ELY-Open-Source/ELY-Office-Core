@@ -51,8 +51,7 @@ fn change(
     if !range.fits(sheet) {
         return Err(ModelError::InvalidRange(range));
     }
-    tx.model()
-        .check_edit_target(EditTarget::Object(range.table))?;
+    tx.model().check_formats(range.table)?;
     let mut next = sheet.clone();
     let anchored = sheet.grid().is_some_and(|grid| grid.anchor_borders);
     // Outlines are edited on the outer cells, then return to where this worksheet keeps them.

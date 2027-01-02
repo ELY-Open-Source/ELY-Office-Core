@@ -3,7 +3,7 @@ use std::collections::btree_map::Entry;
 use super::*;
 use eoc_model::{
     BoxOverflow, DrawingStyle, Fill, MediaKind, Numbering, Object, ResolvedBox, Shape,
-    SlideGeometry, SlideObjectLayer, TextFormat, VectorPath,
+    SlideObjectLayer, TextFormat, VectorPath,
 };
 use eoc_render::{Rotation, SlideTextLine, layout_slide_text};
 use eoc_text::{FontId, FontIssueKind};
@@ -89,19 +89,6 @@ pub(crate) fn format_at(formats: &[TextFormat], at: usize) -> Option<&eoc_model:
         .get(i)
         .filter(|r| r.bytes.contains(&at))
         .map(|r| &r.format)
-}
-
-fn fits_group(parent: &SlideGeometry, child: &SlideGeometry) -> Result<bool> {
-    for point in child.corners_emu {
-        if parent
-            .local_fraction(point)?
-            .into_iter()
-            .any(|v| !(-1e-12..=1. + 1e-12).contains(&v))
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 fn fits_text(row: &Line, bounds: SlideRect, rotation: i32) -> bool {
@@ -359,7 +346,6 @@ pub(super) fn read(
     }
     let mut items = Vec::new();
     let mut roots = Vec::new();
-    let mut groups = BTreeMap::new();
     let mut skip = None;
     for layer in layers {
         checkpoint(cancelled)?;
@@ -428,16 +414,6 @@ pub(super) fn read(
             skip = Some(layer.depth);
             continue;
         };
-        if let Some(parent) = layer.parent
-            && !fits_group(
-                groups
-                    .get(&parent)
-                    .ok_or(Error::UnsupportedObject(parent))?,
-                &geometry,
-            )?
-        {
-            return Err(Error::UnsupportedObject(id));
-        }
         let right = visible
             .left_emu
             .checked_add_unsigned(visible.width_emu)
@@ -489,7 +465,6 @@ pub(super) fn read(
                 if !item.style.transform_only() {
                     return Err(Error::UnsupportedObject(id));
                 }
-                groups.insert(id, geometry);
                 item.ink = Ink::Group;
             }
             Shape::Rectangle => {}

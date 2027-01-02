@@ -135,6 +135,11 @@ impl Model {
                 .map(|kept| kept.bytes() + kept.cache.as_ref().map_or(0, |cache| cache.bytes()))
                 .sum::<usize>()
             + self
+                .slicer_gaps
+                .iter()
+                .map(|(cache, items)| cache.len() + size_of_val(&items[..]))
+                .sum::<usize>()
+            + self
                 .workbook_links()
                 .filter_map(|(slot, _)| self.linked_cells(slot))
                 .flat_map(|sheets| sheets.values())

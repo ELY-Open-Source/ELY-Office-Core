@@ -762,3 +762,41 @@ fn a_table_that_fails_on_a_later_page_keeps_the_rows_above() -> Result<()> {
     assert_eq!(shown, [(1, "A"), (2, "C")]);
     Ok(())
 }
+
+/// Measured in Word 16.0.20625 in compatibility modes 12 and 15.
+#[test]
+fn the_empty_paragraph_between_a_nested_table_and_the_end_of_its_cell_has_no_height() -> Result<()>
+{
+    let next = |word: bool, rest: &[&str]| -> Result<i64> {
+        let mut model = Model::default();
+        if word {
+            model.set_word_settings(WordSettings {
+                compatibility_mode: Some(15),
+                ..WordSettings::default()
+            })?;
+        }
+        let id = model.insert(Object::Table(grid(2, &[2000], &[])?))?;
+        for (index, value) in (0..).zip(rest) {
+            let block = model.insert_in_cell(at(id, 0, 0), index, text(value))?;
+            let exact = ParagraphFlow {
+                line: Some(LineSpacing::Exact(400)),
+                before: Some(100),
+                after: Some(200),
+                ..ParagraphFlow::default()
+            };
+            flow(&mut model, block, exact)?;
+        }
+        let inner = model.insert_in_cell(at(id, 0, 0), 0, Object::Table(grid(1, &[900], &[])?))?;
+        model.insert_in_cell(at(inner, 0, 0), 0, text("I"))?;
+        model.insert_in_cell(at(id, 1, 0), 0, text("N"))?;
+        paragraph(&mut model, "X", section(20, 2400))?;
+        let (_, pages) = printed_pages(model)?;
+        let line = places(&pages).into_iter().find(|line| line.3 == "N");
+        Ok(line.unwrap().2 / EMU_PER_TWIP)
+    };
+    let one = next(true, &[""])?;
+    assert_eq!(next(true, &["x"])? - one, 700);
+    assert_eq!(next(true, &["", ""])? - one, 1400 - 100);
+    assert_eq!(next(false, &[""])? - one, 700);
+    Ok(())
+}

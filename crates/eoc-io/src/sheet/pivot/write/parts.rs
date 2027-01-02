@@ -220,6 +220,17 @@ pub(super) fn definition(
                 }
                 None => {}
             }
+        } else if let Some(own) = slot
+            .made
+            .and_then(|made| report.layout.calculated.get(made))
+        {
+            if !names.insert(own.name.to_lowercase()) {
+                return Err(Error::Unrepresentable);
+            }
+            let (own, formula) = (name(&own.name)?, name(&own.formula)?);
+            xml.push_str(&format!(
+                r#"<cacheField name="{own}" numFmtId="0" formula="{formula}" databaseField="0">"#
+            ));
         } else {
             let label = match &slot.name {
                 Some(own) if names.insert(own.to_lowercase()) => own.clone(),

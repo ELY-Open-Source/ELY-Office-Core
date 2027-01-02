@@ -218,7 +218,7 @@ impl<'a> Value<'a> {
             && region.anchor() == (row, column)
             && !matches!(region.kind, eoc_model::FormulaKind::Shared { .. })
         {
-            if super::matrix::kind(source)? != region.kind {
+            if !super::matrix::fits(source, &region.kind)? {
                 return Err(Error::Unrepresentable);
             }
             Some((region.rows.len(), region.columns.len()))

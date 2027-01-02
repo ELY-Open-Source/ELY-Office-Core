@@ -53,6 +53,7 @@ impl Run {
         let (a, b) = (self.cluster(), other.cluster());
         a.font == b.font
             && a.axes == b.axes
+            && a.synthesis == b.synthesis
             && a.sideways == b.sideways
             && a.glyphs.len() == b.glyphs.len()
             && a.glyphs.iter().zip(&b.glyphs).all(|(x, y)| x.id == y.id)
@@ -134,6 +135,7 @@ impl Runs {
                         advance: cluster.advance,
                         hanging: 0,
                         metrics: row.line.metrics,
+                        text_metrics: row.line.text_metrics,
                         ascent: row.line.ascent,
                         thickness: row.line.thickness,
                         clusters: vec![cluster].into(),

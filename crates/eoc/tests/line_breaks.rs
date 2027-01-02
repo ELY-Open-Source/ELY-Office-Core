@@ -133,17 +133,20 @@ fn a_protected_sheet_takes_the_wrapping_of_an_entry_and_no_other_format() -> Res
     let undone = doc.undo(state2.version())?;
     assert!(!wrapped(&undone, 0, 0) && undone.version() != state.version());
     assert!(enter(&doc, at(id, 3, 3), text("a\nb")).is_err());
-    // The same wrapping beside the entry, or without a break, stays refused.
-    for (column, value) in [(1, "a\nb"), (0, "ab")] {
-        let refused = doc.edit(doc.snapshot()?.version(), |tx| {
+    // Cutting brings the formats of a cell along with its contents in Excel, so both together are taken. Wrapping
+    // beside the entry, or without new contents, stays refused.
+    for (column, value, taken) in [(1, "a\nb", false), (0, "", false), (0, "ab", true)] {
+        let result = doc.edit(doc.snapshot()?.version(), |tx| {
             let mut next = workbook::table(tx.model(), id)?.clone();
-            next.set_value(0, 0, text(value)).unwrap();
+            if !value.is_empty() {
+                next.set_value(0, 0, text(value)).unwrap();
+            }
             next.grid_mut()
                 .set_wrap(0..1, column..column + 1, true)
                 .unwrap();
             tx.replace(id, eoc::model::Object::Table(next))
         });
-        assert!(refused.is_err(), "{column} {value:?}");
+        assert_eq!(result.is_ok(), taken, "{column} {value:?}");
     }
     Ok(())
 }

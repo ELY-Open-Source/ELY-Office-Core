@@ -1,5 +1,5 @@
 use super::{FontId, Fonts};
-use crate::{Axis, LayoutError};
+use crate::{Axis, Glyph, LayoutError, is_picture};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 
 #[derive(Default)]
@@ -41,6 +41,16 @@ impl OutlineBuilder for Outline {
 }
 
 impl Fonts {
+    /// Whether one of these glyphs is a picture, for which only a box can be drawn.
+    pub(crate) fn has_picture(&self, font: FontId, glyphs: &[Glyph]) -> Result<bool, LayoutError> {
+        if !self.info(font)?.pictures {
+            return Ok(false);
+        }
+        let face =
+            Face::parse(self.bytes(font)?, font.index).map_err(|_| LayoutError::InvalidFont)?;
+        Ok(glyphs.iter().any(|g| is_picture(&face, GlyphId(g.id))))
+    }
+
     /// Probe the actual glyph-zero outline at the supplied design coordinates.
     pub fn has_notdef(&self, font: FontId, axes: &[Axis]) -> Result<bool, LayoutError> {
         let info = self.info(font)?;

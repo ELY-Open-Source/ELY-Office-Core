@@ -1,3 +1,5 @@
+use eoc_model::halves;
+
 use super::{Engine, Grid, Operand, Result, Shape, Value, scalar, start};
 use crate::format::{Culture, display, round_number};
 use scalar::{Scalar, error, number};
@@ -41,22 +43,17 @@ fn apply(name: &str, args: &[Value], culture: Culture) -> Scalar<Value> {
             }
             number(n.log10())
         }
-        "LEN" => {
-            let text = text(a)?;
-            let count = if culture.characters {
-                text.chars().count()
-            } else {
-                text.encode_utf16().count()
-            };
-            number(count as f64)
-        }
+        "LEN" => number(halves::count(&text(a)?, culture.characters) as f64),
         "LEFT" => {
             let mut s = text(a)?;
             let length = args.get(1).map(numeric).transpose()?.unwrap_or(1.0);
             if length < 0.0 {
                 return Err(error("#VALUE!"));
             }
-            if let Some((end, _)) = s.char_indices().nth(length as usize) {
+            if halves::has_halves(&s) {
+                let letters = halves::letters(&s, true);
+                s = halves::from_letters(&letters[..letters.len().min(length as usize)]);
+            } else if let Some((end, _)) = s.char_indices().nth(length as usize) {
                 s.truncate(end);
             }
             Value::Text(s)
@@ -104,7 +101,7 @@ struct Joined {
 impl Joined {
     fn append(&mut self, value: &Value) -> Scalar<()> {
         let part = scalar::text(value, self.culture)?;
-        self.units += part.encode_utf16().take(32768).count();
+        self.units += halves::count(&part, false);
         if self.units > 32767 {
             return Err(error("#VALUE!"));
         }
@@ -182,6 +179,6 @@ impl Engine<'_> {
             }
         }
         self.charge(joined.result.len())?;
-        Ok(Operand::Scalar(Value::Text(joined.result)))
+        Ok(Operand::Scalar(Value::Text(halves::join(joined.result))))
     }
 }

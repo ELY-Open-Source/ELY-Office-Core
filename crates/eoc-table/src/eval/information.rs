@@ -4,12 +4,18 @@ use super::special::plain;
 use super::{Engine, EvalError, Operand, Result, Value, scalar, start};
 use crate::format::Culture;
 use crate::formula::Parameter;
-use crate::formula::Parameter::Reference;
+use crate::formula::Parameter::{InfoType, Reference};
 use scalar::{Scalar, error, error_rank, number};
 
+mod cell;
+
 pub(super) const SIGNATURES: &[Signature] = &[
+    Signature::new("CELL", &[InfoType, Reference], 1)
+        .lifting(1)
+        .volatile(),
     Signature::new("ERROR.TYPE", &[Parameter::Value], 1),
     Signature::new("FORMULATEXT", &[Reference], 1),
+    Signature::new("INFO", &[InfoType], 1).lifting(1).volatile(),
     Signature::new("ISERR", &[Parameter::Value], 1),
     Signature::new("ISERROR", &[Parameter::Value], 1),
     Signature::new("ISEVEN", &[Parameter::Value], 1),
@@ -21,6 +27,7 @@ pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("ISODD", &[Parameter::Value], 1),
     Signature::new("ISTEXT", &[Parameter::Value], 1),
     Signature::new("N", &[Parameter::Value], 1),
+    Signature::new("PHONETIC", &[Reference], 1),
     Signature::new("SHEET", &[Reference], 0),
     Signature::new("SHEETS", &[Reference], 0),
     Signature::new("TYPE", &[Parameter::Value], 1),
@@ -86,6 +93,13 @@ impl Engine<'_> {
                     _ => number(0.0),
                 })
             }
+            "CELL" => self.cell(args),
+            "INFO" => self.info(args),
+            // Text without a phonetic guide has none to show. This engine keeps no guides.
+            "PHONETIC" => match args.remove(0) {
+                Operand::Areas(_) => Ok(Operand::error("#N/A")),
+                _ => Ok(Operand::error("#VALUE!")),
+            },
             "TYPE" => self.type_code(args.remove(0)),
             "ISFORMULA" => self.is_formula(args.remove(0)),
             "FORMULATEXT" => self.formula_text(args.remove(0)),

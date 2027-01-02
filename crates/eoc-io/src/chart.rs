@@ -9,7 +9,7 @@ mod tests;
 
 pub(crate) use embedded::{EmbeddedChart, Embedding, bind, open_embedded};
 pub use embedded::{read_embedded, write_embedded};
-pub(crate) use odf::{local, plain, read_noted};
+pub(crate) use odf::{listed_or_several, local, plain, read_noted};
 pub use odf::{read_odf, write_odf};
 pub(crate) use ooxml::{
     CHARTEX, Names, Notes, Styles, Target, namespace, patch, patch_extended, read_bound,
@@ -19,6 +19,7 @@ pub use ooxml::{read_ooxml, write_ooxml};
 
 use crate::{Error, Result, sheet};
 use eoc_model::{CellRange, ObjectId};
+use eoc_table::formula::{quote_sheet, quoted_sheet};
 
 fn binding<'a>(sheets: &[(ObjectId, &'a str)], id: ObjectId, odf: bool) -> Result<&'a str> {
     let mut entries = sheets.iter().filter(|(table, _)| *table == id);
@@ -115,7 +116,7 @@ pub(crate) fn reference(
     sheets: &[(ObjectId, &str)],
     odf: bool,
 ) -> Result<String> {
-    let name = binding(sheets, range.table, odf)?.replace('\'', "''");
+    let name = binding(sheets, range.table, odf)?;
     let bottom = range
         .first_row
         .checked_add(range.row_count)
@@ -139,9 +140,9 @@ pub(crate) fn reference(
         label
     };
     let mut out = if odf {
-        format!("$'{name}'.")
+        format!("${}.", quoted_sheet(name))
     } else {
-        format!("'{name}'!")
+        format!("{}!", quote_sheet(name))
     };
     out.push_str(&cell(range.first_row, range.first_column));
     if range.column_count > 1 || range.row_count > 1 {

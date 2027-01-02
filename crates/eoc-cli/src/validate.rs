@@ -102,6 +102,7 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<(Value, bool)> {
             "source": origin,
             "valid": false,
             "repairs": fixed.repairs.iter().map(repair).collect::<Vec<_>>(),
+            "missing": fixed.missing,
             "outputs": [describe(&output)],
         });
         return Ok((value, true));

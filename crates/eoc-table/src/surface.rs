@@ -1,11 +1,13 @@
 //! Resolved fills and borders of the shown cells. The grid and the printed page both use this.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use eoc_model::{BorderLine, CellBorders, CellFill, Table, TableLooks, WorksheetGrid};
 use eoc_render::{CellArea, CellLine, CellScene, LineRun, MergeIndex, Rect, RenderError};
 
-use crate::grid::Axis;
+use crate::grid::{Axis, CheckBoxes};
 use crate::rules::CellMark;
+use crate::sparks::Spark;
 
 mod marks;
 
@@ -30,6 +32,8 @@ pub(crate) struct Tracks<'a> {
     pub around: [Option<u32>; 2],
     /// The first edge has no room before it.
     pub inside: bool,
+    /// Everything drawn is moved to where Excel prints fills, which sparklines do not follow.
+    pub settled: bool,
 }
 
 impl Tracks<'_> {
@@ -70,7 +74,7 @@ impl Tracks<'_> {
     }
 }
 
-/// What conditional formats add to one cell.
+/// What conditional formats and sparklines add to one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellOverlay {
     /// Covers the cell's own fill.
@@ -78,6 +82,7 @@ pub struct CellOverlay {
     pub mark: CellMark,
     /// Type size of the cell in EMU, which icons follow.
     pub size: i64,
+    pub spark: Option<Arc<Spark>>,
 }
 
 struct Lines<'a> {
@@ -159,13 +164,14 @@ fn wider(lines: [Option<BorderLine>; 2]) -> u32 {
 }
 
 /// `gridline` separates the cells without a fill where no border does.
+/// The color beside the check boxes is the ink of cells without one.
 pub(crate) fn scene(
     table: &Table,
     tables: &TableLooks<'_>,
     merges: &MergeIndex,
-    rows: &Tracks<'_>,
-    columns: &Tracks<'_>,
+    [rows, columns]: [&Tracks<'_>; 2],
     gridline: Option<BorderLine>,
+    (boxes, ink): (&CheckBoxes, [u8; 3]),
     mut conditional: impl FnMut(u32, u32) -> Option<CellOverlay>,
 ) -> Result<CellScene> {
     let (height, width) = (rows.shown.len(), columns.shown.len());
@@ -187,6 +193,7 @@ pub(crate) fn scene(
     let [left, right] = columns.bounds();
     let [top, bottom] = rows.bounds();
     let mut diagonals = Vec::new();
+    let mut marks = Vec::new();
     let mut filled = BTreeSet::new();
     for (i, row) in rows.shown.iter().enumerate() {
         for (j, column) in columns.shown.iter().enumerate() {
@@ -204,7 +211,7 @@ pub(crate) fn scene(
             let (r, c) = (merged_rows.start, merged_columns.start);
             let look = grid.look(r, c);
             let overlay = conditional(r, c).unwrap_or_default();
-            let marked = overlay.mark != CellMark::default();
+            let marked = overlay.mark != CellMark::default() || overlay.spark.is_some();
             let fill = overlay
                 .fill
                 .map(CellFill::Solid)
@@ -212,7 +219,8 @@ pub(crate) fn scene(
                 .or_else(|| tables.fill(r, c).map(CellFill::Solid));
             let borders = look.map(|look| look.borders).unwrap_or_default();
             let crossed = borders.down.is_some() || borders.up.is_some();
-            if fill.is_none() && !marked && !crossed {
+            let check_box = boxes.get(&(r, c));
+            if fill.is_none() && !marked && !crossed && check_box.is_none() {
                 continue;
             }
             let [x0, x1] = columns.frame(column, merged_columns.start, merged_columns.end);
@@ -229,6 +237,11 @@ pub(crate) fn scene(
                 right: x1.min(right),
                 bottom: y1.min(bottom),
             };
+            if let Some(check_box) = check_box {
+                let alignment = look.map(|look| look.alignment).unwrap_or_default();
+                let outline = check_box.outline(&frame, &alignment, rows.scale.abs());
+                marks.extend(check_box.lines(&outline, &clip, ink, columns.scale < 0.));
+            }
             if let Some(fill) = fill {
                 filled.insert((r, c));
                 scene.areas.push(CellArea {
@@ -241,6 +254,14 @@ pub(crate) fn scene(
                 let alignment = look.map(|look| look.alignment).unwrap_or_default();
                 let scale = rows.scale.abs();
                 marks::draw(&overlay, &alignment, [frame, clip], scale, &mut scene);
+                if let Some(spark) = &overlay.spark {
+                    spark.draw(
+                        &frame,
+                        &clip,
+                        [scale, f64::from(u8::from(rows.settled))],
+                        &mut scene,
+                    );
+                }
             }
             for (run, line) in [(LineRun::Down, borders.down), (LineRun::Up, borders.up)] {
                 if let Some(line) = line {
@@ -262,6 +283,7 @@ pub(crate) fn scene(
             .looks()
             .any(|(_, _, look)| look.borders != CellBorders::default())
     {
+        scene.lines = marks;
         return Ok(scene);
     }
     let lines = Lines {
@@ -358,5 +380,6 @@ pub(crate) fn scene(
     edges.sort_by_key(|edge| (edge.line.width_emu, edge.line.style));
     scene.lines = diagonals;
     scene.lines.extend(edges);
+    scene.lines.extend(marks);
     Ok(scene)
 }

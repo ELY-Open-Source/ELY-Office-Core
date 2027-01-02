@@ -1,3 +1,5 @@
+#[path = "support/plain.rs"]
+mod plain;
 use eoc_export::show::{Error, Mode, Options, Order, Output};
 use eoc_io::{Conformance, FileFormat, OdfVersion, Package};
 use eoc_model::{
@@ -34,7 +36,7 @@ fn bytes(value: &str) -> String {
 }
 
 fn pdf(output: &Output<'_>) -> String {
-    let data = output.pdf(&mut || false).unwrap();
+    let data = plain::plain(&output.pdf(&mut || false).unwrap());
     let text = String::from_utf8_lossy(&data);
     assert!(text.starts_with("%PDF-1.7"));
     assert!(text.contains("/ToUnicode") && text.contains("/ActualText"));

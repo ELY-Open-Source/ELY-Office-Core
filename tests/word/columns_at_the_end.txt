@@ -1,0 +1,29 @@
+Word levels columns only above a continuous section, so at the end of the document they fill one after the other.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== section
+<w:pgSz w:w="6000" w:h="6000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:num="2" w:space="200"/>
+=== body
+<w:p><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">four</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">five</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">six</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">seven</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 52.34 | 36.00:two
+1 | 68.69 | 36.00:three
+1 | 85.03 | 36.00:four
+1 | 101.38 | 36.00:five
+1 | 117.72 | 36.00:six
+1 | 134.06 | 36.00:seven
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 52.50 | 36.02:two
+1 | 68.50 | 36.02:three
+1 | 85.00 | 36.02:four
+1 | 101.50 | 36.02:five
+1 | 117.50 | 36.02:six
+1 | 134.00 | 36.02:seven

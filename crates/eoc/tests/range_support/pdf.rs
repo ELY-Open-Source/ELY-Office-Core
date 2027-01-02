@@ -3,8 +3,12 @@ use std::collections::BTreeMap;
 
 use super::scan;
 
+#[path = "../../../eoc-export/tests/support/plain.rs"]
+mod plain;
+
 /// Page text, decoded from the glyph codes through each font's own character map.
 pub fn printed(pdf: &[u8]) -> String {
+    let pdf = plain::plain(pdf);
     let source: String = pdf.iter().map(|&b| char::from(b)).collect();
     let mut objects = BTreeMap::new();
     for part in source.split("\nendobj\n") {
@@ -59,6 +63,9 @@ pub fn check(pdf: &[u8], shown: &[&str], private: &[&str]) {
     let count = |s: &[u8]| pdf.windows(s.len()).filter(|w| w == &s).count();
     assert_eq!(count(b"%%EOF"), 1);
     assert_eq!(count(b"startxref"), 1);
+    let text = printed(pdf);
+    let pdf = &plain::plain(pdf)[..];
+    let count = |s: &[u8]| pdf.windows(s.len()).filter(|w| w == &s).count();
     for key in [
         "/Info",
         "/Metadata",
@@ -69,7 +76,6 @@ pub fn check(pdf: &[u8], shown: &[&str], private: &[&str]) {
     ] {
         assert_eq!(count(key.as_bytes()), 0, "{key}");
     }
-    let text = printed(pdf);
     for value in shown {
         assert!(text.contains(value), "{value} {text}");
     }

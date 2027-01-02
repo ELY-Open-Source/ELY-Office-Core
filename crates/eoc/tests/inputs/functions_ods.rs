@@ -13,6 +13,15 @@ const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 
 type Case = (&'static str, &'static str, [Value; 2]);
 
+/// Excel 16.0.20625 stores these as a matrix of one cell when it saves the cases as ODS, and the others as plain
+/// formulas. Without the matrix it shows IFS and SWITCH as =@IFS(…) and =@SWITCH(…).
+const MATRICES: [&str; 4] = [
+    "=SUM(FILTER(A1:A4,A1:A4>2))",
+    "=IFS(A1>3,8,A1>0,7)",
+    "=SWITCH(A1,3,6,4,8,0)",
+    "=LET(x,FILTER(A1:A4,A1:A4>1),SUM(TAKE(SORT(UNIQUE(x),1,-1),2)))",
+];
+
 fn cases() -> Vec<Case> {
     use Value::{Boolean, Number, Text};
     vec![
@@ -43,7 +52,7 @@ fn cases() -> Vec<Case> {
         ),
         (
             "=LET(x,A1,x+1)",
-            "COM.MICROSOFT.LET(x;[.A1];x+1)",
+            "COM.MICROSOFT.LET(_xlpm.x;[.A1];_xlpm.x+1)",
             [Number(4.), Number(5.)],
         ),
         (
@@ -108,7 +117,7 @@ fn cases() -> Vec<Case> {
         ),
         (
             "=LET(x,FILTER(A1:A4,A1:A4>1),SUM(TAKE(SORT(UNIQUE(x),1,-1),2)))",
-            "COM.MICROSOFT.LET(x;COM.MICROSOFT.FILTER([.A1:.A4];[.A1:.A4]>1);SUM(COM.MICROSOFT.TAKE(COM.MICROSOFT.SORT(COM.MICROSOFT.UNIQUE(x);1;-1);2)))",
+            "COM.MICROSOFT.LET(_xlpm.x;COM.MICROSOFT.FILTER([.A1:.A4];[.A1:.A4]>1);SUM(COM.MICROSOFT.TAKE(COM.MICROSOFT.SORT(COM.MICROSOFT.UNIQUE(_xlpm.x);1;-1);2)))",
             [Number(5.), Number(7.)],
         ),
     ]
@@ -149,7 +158,8 @@ fn check_xml(bytes: &[u8], cases: &[Case], pass: usize) -> Result<()> {
             "number-matrix-columns-spanned",
             "number-matrix-rows-spanned",
         ] {
-            assert!(!cell.has_attribute((TABLE, attr)), "{source}");
+            let span = MATRICES.contains(source).then_some("1");
+            assert_eq!(cell.attribute((TABLE, attr)), span, "{source}");
         }
         let (kind, key, value) = match &results[pass] {
             Value::Number(n) => ("float", "value", n.to_string()),

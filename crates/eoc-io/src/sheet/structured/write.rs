@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use super::{child, children, filters, id, root};
-use crate::sheet::{encode_name, reference};
+use crate::sheet::{encode_name, reference, typed::formula_xml};
 use crate::{
     Error, MAX_EXPANDED_BYTES, Parts, Result,
     opc::{self, Opc},
@@ -50,12 +50,8 @@ fn custom(column: &StructuredColumn) -> Option<&str> {
     }
 }
 
-fn body(source: &str) -> Result<String> {
-    escape(source.strip_prefix('=').ok_or(Error::Unrepresentable)?)
-}
-
 fn formula(key: &str, source: &str, array: bool, ns: &str) -> Result<String> {
-    let text = body(source)?;
+    let text = formula_xml(source)?;
     let array = if array { r#" array="1""# } else { "" };
     let space = xml::space(&text);
     Ok(format!(
@@ -211,7 +207,8 @@ pub(in crate::sheet) fn write(
                 if let Some(next) = after.get(&key) {
                     let changed_filter = old.and_then(|b| criteria(b, key)) != criteria(new, key);
                     if prev != next || changed_filter {
-                        let updated = patch::update(node, prev, next, new, changed_filter, ns)?;
+                        let sheets = [old.ok_or(Error::Unrepresentable)?, new];
+                        let updated = patch::update(node, prev, next, sheets, changed_filter, ns)?;
                         out.set(&part, updated)?;
                     }
                 } else {

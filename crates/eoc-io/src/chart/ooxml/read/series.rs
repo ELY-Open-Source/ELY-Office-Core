@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    CategorySpan, CellAddress, CellRange, ChartKind, ChartMarker, DataLabels, LabelLook,
-    LabelPosition, MarkerSymbol, PivotSeries, PointLabel, PointLook, Scalar, Series, Trendline,
+    CategorySpan, CellAddress, CellRange, ChartKind, ChartMarker, DataLabels, ErrorAmount,
+    ErrorBars, ErrorSides, ErrorSource, LabelLook, LabelPosition, MarkerSymbol, PivotSeries,
+    PointLabel, PointLook, Scalar, Series, Trendline,
 };
 use roxmltree::Node;
 
@@ -446,6 +447,82 @@ impl Reader<'_, '_> {
         Ok((range, cache))
     }
 
+    /// None for bars whose amounts stand where they cannot be read.
+    fn error_bars(&mut self, node: Node<'_, '_>) -> Result<Option<ErrorBars>> {
+        let scope = self.scope;
+        let mut fields = scope.chart(node);
+        let across = match fields.optional_val("errDir", "y")? {
+            None | Some("y") => false,
+            Some("x") => true,
+            _ => return Err(Error::InvalidXml),
+        };
+        let sides = match fields.optional_val("errBarType", "both")? {
+            None | Some("both") => ErrorSides::Both,
+            Some("plus") => ErrorSides::Plus,
+            Some("minus") => ErrorSides::Minus,
+            _ => return Err(Error::InvalidXml),
+        };
+        let kind = fields.optional_val("errValType", "fixedVal")?;
+        let capped = !fields.flag("noEndCap")?.unwrap_or(false);
+        let mut own = [None, None];
+        if kind == Some("cust") {
+            for (slot, tag) in own.iter_mut().zip(["plus", "minus"]) {
+                if let Some(node) = fields.take(tag) {
+                    match self.error_source(node) {
+                        Ok(source) => *slot = Some(source),
+                        Err(Error::Limit) => return Err(Error::Limit),
+                        // Cells of another file or a name keep these bars in the file only.
+                        Err(_) => return Ok(None),
+                    }
+                }
+            }
+        }
+        let value: Option<f64> = fields.optional_number("val")?;
+        let value = value.map(|v| Scalar::new(v).map_err(|_| Error::InvalidXml));
+        let value = || value.unwrap_or(Err(Error::InvalidXml));
+        let amount = match kind {
+            None | Some("fixedVal") => ErrorAmount::Fixed(value()?),
+            Some("percentage") => ErrorAmount::Percent(value()?),
+            Some("stdDev") => ErrorAmount::Deviations(value()?),
+            Some("stdErr") => ErrorAmount::Standard,
+            Some("cust") => {
+                let [plus, minus] = own;
+                ErrorAmount::Own { plus, minus }
+            }
+            _ => return Err(Error::InvalidXml),
+        };
+        let line = scope.shape(fields.take("spPr"))?.line;
+        fields.extensions();
+        fields.end()?;
+        Ok(Some(ErrorBars {
+            across,
+            sides,
+            amount,
+            capped,
+            line,
+        }))
+    }
+
+    fn error_source(&mut self, node: Node<'_, '_>) -> Result<ErrorSource> {
+        const MOST: u32 = 65_536;
+        let scope = self.scope;
+        let mut fields = scope.chart(node);
+        let source = if let Some(list) = fields.take("numLit") {
+            let stored = cache(scope, list, Source::Numbers, MOST, true)?;
+            let number = |text: Option<String>| {
+                let value = text?.trim().parse().ok()?;
+                Scalar::new(value).ok()
+            };
+            let values = stored.list(stored.count as usize).into_iter().map(number);
+            ErrorSource::List(values.collect())
+        } else {
+            let (range, _) = self.reference(fields.require("numRef")?, Source::Numbers)?;
+            ErrorSource::Cells(range)
+        };
+        fields.end()?;
+        Ok(source)
+    }
+
     fn name(&mut self, parent: &mut Fields<'_, '_, '_>) -> Result<(String, Option<CellRange>)> {
         let Some(node) = parent.take("tx") else {
             return Ok((String::new(), None));
@@ -504,10 +581,17 @@ impl Reader<'_, '_> {
         while let Some(node) = fields.take("trendline") {
             trends.push(node);
         }
-        fields.leave("errBars", true);
+        let mut errors = Vec::new();
+        while let Some(node) = fields.take("errBars") {
+            match self.error_bars(node)? {
+                Some(bars) => errors.push(bars),
+                None => scope.note(node, true),
+            }
+        }
         let scatter = kind == ChartKind::Scatter;
         let categories = if scatter {
-            Some(self.source(fields.require("xVal")?, true)?)
+            // Excel stores the places as text if one of them is a text.
+            Some(self.source(fields.require("xVal")?, false)?)
         } else {
             fields
                 .take("cat")
@@ -517,7 +601,8 @@ impl Reader<'_, '_> {
         let values = self.source(fields.require(if scatter { "yVal" } else { "val" })?, true)?;
         let smooth = matches!(kind, ChartKind::Line | ChartKind::Scatter)
             && fields.flag("smooth")?.unwrap_or(false);
-        fields.leave("shape", false);
+        let solid = fields.optional_val("shape", "box")?;
+        let solid = solid.map(super::bar_shape).transpose()?;
         fields.extensions();
         fields.end()?;
         let (area, values) = values;
@@ -537,7 +622,9 @@ impl Reader<'_, '_> {
         series.look.marker = marks;
         series.look.explosion = explosion;
         series.look.smooth = smooth;
+        series.look.solid = solid;
         series.look.invert_negative = invert;
+        series.look.errors = errors;
         let count = series.point_count();
         for (index, (look, _)) in points {
             // A shorter range leaves formatting behind that Office ignores.

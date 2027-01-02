@@ -102,7 +102,7 @@ impl Evaluator<'_> {
                     })
                     .sum();
                 let empty = cells.saturating_sub(values.len() as u64);
-                let culture = eval::culture(model, self.context, eval::locale(model)?);
+                let culture = eval::culture(model, self.context, eval::locale(model)?.into());
                 let mut repeats = eval::Repeats::new(culture, empty);
                 for value in &values {
                     repeats.add(value);

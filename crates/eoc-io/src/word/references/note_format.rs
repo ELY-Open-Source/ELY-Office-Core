@@ -2,7 +2,9 @@
 use super::*;
 use crate::word::sections::one;
 use crate::word::{Paragraph, flow, properties};
-use eoc_model::{Format, NoteParagraph, NoteRule, NoteRules, ParagraphFlow, TextFormat};
+use eoc_model::{
+    Format, NoteParagraph, NoteRule, NoteRules, ParagraphFlow, TextFormat, UnreadKind, UnreadPlace,
+};
 
 const NOTE_KINDS: [notes::Kind; 2] = [notes::Kind::Foot, notes::Kind::End];
 
@@ -195,6 +197,37 @@ pub(super) fn paragraphs(note: &Note, w: &str) -> Result<Vec<Output>> {
     Ok(result)
 }
 
+/// A paragraph of a separator, and the text in it that is not drawn.
+fn separator(
+    model: &Model,
+    p: Node<'_, '_>,
+    w: &str,
+) -> Result<(NoteRule, Option<std::ops::Range<usize>>)> {
+    let (alignment, flow, mut format) = model.resolved_note(&paragraph(p, w, 0)?)?;
+    let shown = |n: &Node<'_, '_>| n.tag_name().namespace() == Some(w) && xml::selected(*n);
+    let sign = p
+        .descendants()
+        .find(|n| shown(n) && matches!(n.tag_name().name(), "separator" | "continuationSeparator"));
+    // The paragraph mark adds nothing beside a sign, not even a height of its own.
+    if let Some(run) = sign.and_then(|n| n.parent_element())
+        && let Some(pr) = one(run, w, "rPr")?
+    {
+        format.overlay(&properties::read_format(pr, w)?);
+    }
+    let text = p.descendants().any(|n| {
+        shown(&n) && n.tag_name().name() == "t" && n.text().is_some_and(|t| !t.is_empty())
+    });
+    Ok((
+        NoteRule {
+            flow,
+            format,
+            alignment,
+            blank: sign.is_none(),
+        },
+        text.then(|| p.range()),
+    ))
+}
+
 impl<'a> Reader<'a> {
     /// Record the separators after the styles, since their height follows from both.
     pub(in crate::word) fn separators(
@@ -202,8 +235,10 @@ impl<'a> Reader<'a> {
         book: &Opc<'a>,
         model: &mut Model,
         remaining: &mut usize,
+        opens: bool,
     ) -> Result<()> {
         let w = book.class.word();
+        let named = notes::named(book)?;
         let mut rules = NoteRules::default();
         for kind in NOTE_KINDS {
             for (tag, continued) in [("separator", false), ("continuationSeparator", true)] {
@@ -213,13 +248,27 @@ impl<'a> Reader<'a> {
                     (notes::Kind::End, false) => &mut rules.endnote,
                     (notes::Kind::End, true) => &mut rules.endnote_continuation,
                 };
-                let Some(note) = self.special_note(book, kind, tag)? else {
+                let Some(note) = self.notes.special(book, kind, tag, &named[kind as usize])? else {
                     continue;
                 };
+                let Some(note) = note else {
+                    target.push(model.own_separator()?);
+                    continue;
+                };
+                let mut words = Vec::new();
                 for p in xml::children(note).filter(|n| n.has_tag_name((w, "p"))) {
                     charge(remaining, size_of::<NoteRule>())?;
-                    let (_, flow, format) = model.resolved_note(&paragraph(p, w, 0)?)?;
-                    target.push(NoteRule { flow, format });
+                    let (rule, text) = separator(model, p, w)?;
+                    target.push(rule);
+                    words.extend(text);
+                }
+                if opens && !words.is_empty() {
+                    let part = self.notes.path(kind).ok_or(Error::InvalidPackage)?;
+                    let recorder = crate::word::unread::Recorder::new(part);
+                    for bytes in words {
+                        let item = crate::word::unread::Found::unplaced(UnreadKind::Note, bytes);
+                        recorder.add(model, UnreadPlace::After(None), item)?;
+                    }
                 }
             }
         }

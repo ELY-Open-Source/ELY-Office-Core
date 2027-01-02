@@ -31,7 +31,7 @@ impl Formats {
         {
             for item in children(list, "numFmt") {
                 let id = number(attr(item, "numFmtId")?)?;
-                codes.insert(id, strings::decode(attr(item, "formatCode")?)?);
+                codes.insert(id, strings::decode_format(attr(item, "formatCode")?)?);
             }
         }
         Ok(Self { codes, system })

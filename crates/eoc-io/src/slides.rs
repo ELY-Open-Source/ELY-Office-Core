@@ -335,6 +335,8 @@ fn diagnose(
     }
     let a = book.class.drawing();
     let line = object.is_some() && art::line::read(shape, book.class)?.is_some();
+    // The outline of a text box is read with its design, which reports what it does not know.
+    let text = object.map(|id| art::is_text(model, id)).transpose()? == Some(true);
     let mut report = |kind, node: Node<'_, '_>| {
         model.report(
             kind,
@@ -354,6 +356,7 @@ fn diagnose(
     {
         if object.is_some()
             && !line
+            && !text
             && node.has_tag_name((a, "custGeom"))
             && !shape.has_tag_name((book.class.presentation(), "grpSp"))
         {
@@ -447,13 +450,23 @@ pub(crate) fn read(
             let (left_emu, top_emu, width_emu, height_emu) = match bounds(shape, book.class)? {
                 Some(position) => position,
                 None => {
-                    let index = placeholder(shape, p)?.ok_or(Error::Unsupported)?;
-                    layout_path
+                    let index = placeholder(shape, p)?;
+                    let inherited = layout_path
                         .as_ref()
                         .and_then(|path| layouts.get(path))
-                        .and_then(|map| map.get(&index))
-                        .copied()
-                        .ok_or(Error::Unsupported)?
+                        .and_then(|map| map.get(&index?))
+                        .copied();
+                    // PowerPoint keeps a shape without any frame and does not draw it, see
+                    // tests/powerpoint/placeholder_frames.tsv of the eoc crate.
+                    if inherited.is_none() {
+                        let location = Location::Source {
+                            part: Arc::clone(&part),
+                            bytes: shape.range(),
+                            object: None,
+                        };
+                        model.report_off_slide(page, location, Impact::NotOnSlide)?;
+                    }
+                    inherited.unwrap_or_default()
                 }
             };
             let mut fonts = Vec::new();

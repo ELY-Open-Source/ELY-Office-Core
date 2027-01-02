@@ -176,6 +176,17 @@ fn paint(
             }
         }
     }
+    if old.form != new.form {
+        let text = match &new.form {
+            Some(form) => super::form::write(form, a)?,
+            None => format!(r#"<a:prstGeom xmlns:a="{a}" prst="rect"><a:avLst/></a:prstGeom>"#),
+        };
+        let outline = children(props)
+            .find(|n| n.has_tag_name((a, "custGeom")) || n.has_tag_name((a, "prstGeom")));
+        // A placeholder without an outline of its own takes that of its layout.
+        let outline = outline.ok_or(Error::Unrepresentable)?;
+        edits.replace(outline.range(), text);
+    }
     if old.fill != new.fill {
         let text = match &new.fill {
             None => format!(r#"<a:noFill xmlns:a="{a}"/>"#),

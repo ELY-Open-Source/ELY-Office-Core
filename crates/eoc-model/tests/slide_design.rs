@@ -320,8 +320,8 @@ fn list() -> Numbering {
         alignment: Some(Alignment::Start),
         tab: None,
         format: Format::default(),
-        indent: 20,
-        first_line: -20,
+        indent: Some(20),
+        first_line: Some(-20),
     };
     Numbering {
         instance: "1".into(),

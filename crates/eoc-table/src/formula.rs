@@ -6,6 +6,7 @@ mod notation;
 mod open;
 mod operators;
 mod parser;
+mod quotes;
 mod reference;
 mod storage;
 mod stored;
@@ -20,8 +21,11 @@ pub use eoc_model::valid_sheet_name;
 use eoc_model::{WORKSHEET_COLUMNS as COLUMNS, WORKSHEET_ROWS as ROWS};
 pub use notation::Notation;
 pub use open::{from_open_formula, to_open_formula};
+pub use quotes::{quote_sheet, quoted_sheet};
 pub(crate) use reference::parameter_name;
-pub use reference::{Endpoint, Reference, Target, quote_sheet, shift, transpose, valid_name};
+pub use reference::{Endpoint, Reference, Target, shift, transpose, valid_name};
+pub(crate) use storage::entered;
+pub(crate) use structured::escaped;
 pub use structured::{Item, Structured};
 
 pub(crate) fn microsoft_extension(name: &str) -> bool {

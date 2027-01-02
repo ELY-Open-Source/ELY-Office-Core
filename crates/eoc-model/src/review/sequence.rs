@@ -523,7 +523,8 @@ impl Sequence {
     /// Divides the paragraph at a byte of its final text and returns the rear part. The changes of
     /// the paragraph's own format and of its end go with that.
     pub fn divide(&mut self, at: usize) -> Result<Self, ModelError> {
-        let index = self.cut(at)?;
+        // At the start nothing stays in front, also not the removed text that stands there.
+        let index = if at == 0 { 0 } else { self.cut(at)? };
         self.check_moves(&(index..index))?;
         let moved = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| m.moved);
         if moved(&self.end.inserted) || moved(&self.end.removed) {

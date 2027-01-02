@@ -58,7 +58,7 @@ impl Paints {
             real(left),
             real(top)
         );
-        let id = out.stream(&attrs, cell.as_bytes())?;
+        let id = out.text(&attrs, cell.as_bytes())?;
         write!(self.patterns, " /P{id} {id} 0 R")?;
         self.opacity(
             page,

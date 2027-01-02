@@ -3,7 +3,7 @@ use std::slice;
 
 use unicode_bidi::BidiInfo;
 
-use super::Analysis;
+use super::{Analysis, sign};
 use crate::LayoutError;
 
 fn units(analysis: &Analysis<'_>) -> Vec<Range<usize>> {
@@ -15,7 +15,7 @@ fn units(analysis: &Analysis<'_>) -> Vec<Range<usize>> {
 }
 
 fn scripts(text: &str) -> Vec<[u8; 4]> {
-    Analysis::new(text, None, false)
+    Analysis::new(text, None, false, &[])
         .items
         .into_iter()
         .map(|item| item.script)
@@ -23,7 +23,7 @@ fn scripts(text: &str) -> Vec<[u8; 4]> {
 }
 
 fn check(text: &str, rtl: Option<bool>, levels: &[u8], order: &[usize]) {
-    let analysis = Analysis::new(text, rtl, false);
+    let analysis = Analysis::new(text, rtl, false, &[]);
     let actual: Vec<_> = analysis.items.iter().map(|item| item.level).collect();
     assert_eq!(actual, levels);
     assert_eq!(analysis.visual_order(&units(&analysis)).unwrap(), order);
@@ -47,7 +47,7 @@ fn grapheme_bytes_keep_marks_indic_conjuncts_flags_and_joiners() {
         "\r\n",
     ];
     let text = clusters.concat();
-    let analysis = Analysis::new(&text, None, false);
+    let analysis = Analysis::new(&text, None, false, &[]);
     let mut pos = 0;
     assert_eq!(analysis.items.len(), clusters.len());
     for (item, cluster) in analysis.items.iter().zip(clusters) {
@@ -107,8 +107,8 @@ fn closing_punctuation_uses_the_outer_script_even_after_nested_runs() {
 #[test]
 fn vertical_orientation_is_uniform_across_the_grapheme() {
     let text = "A\u{301}中。〈あー한Ａ3אa\u{20dd}1\u{fe0f}\u{20e3}👩🏽\u{200d}💻";
-    let vertical = Analysis::new(text, None, true);
-    let horizontal = Analysis::new(text, None, false);
+    let vertical = Analysis::new(text, None, true, &[]);
+    let horizontal = Analysis::new(text, None, false, &[]);
     let rotated: Vec<_> = vertical.items.iter().map(|item| item.sideways).collect();
     assert_eq!(
         rotated,
@@ -150,7 +150,7 @@ fn isolates_and_overrides_retain_logical_indices_for_invisible_controls() {
 
 #[test]
 fn wrapping_resets_trailing_spaces_without_changing_paragraph_levels() {
-    let analysis = Analysis::new("Aאב גדZ", None, false);
+    let analysis = Analysis::new("Aאב גדZ", None, false, &[]);
     let line = units(&analysis);
     assert_eq!(analysis.items[3].level, 1);
     assert_eq!(analysis.visual_order(&line[..4]).unwrap(), [0, 2, 1, 3]);
@@ -158,11 +158,11 @@ fn wrapping_resets_trailing_spaces_without_changing_paragraph_levels() {
     assert_eq!(analysis.visual_order(&line).unwrap(), [0, 5, 4, 3, 2, 1, 6]);
     assert_eq!(analysis.items[3].level, 1);
 
-    let rtl = Analysis::new("אab cdב", None, false);
+    let rtl = Analysis::new("אab cdב", None, false, &[]);
     let line = units(&rtl);
     assert_eq!(rtl.items[3].level, 2);
     assert_eq!(rtl.visual_order(&line[..4]).unwrap(), [3, 1, 2, 0]);
-    let tab = Analysis::new("Aאב \tגדZ", None, false);
+    let tab = Analysis::new("Aאב \tגדZ", None, false, &[]);
     assert_eq!(
         tab.visual_order(&units(&tab)).unwrap(),
         [0, 2, 1, 3, 4, 6, 5, 7]
@@ -171,7 +171,7 @@ fn wrapping_resets_trailing_spaces_without_changing_paragraph_levels() {
 
 #[test]
 fn each_paragraph_including_its_terminator_has_its_own_base_level() {
-    let analysis = Analysis::new("אב\r\nA12\u{2029}ب١٢", None, false);
+    let analysis = Analysis::new("אב\r\nA12\u{2029}ب١٢", None, false, &[]);
     let line = units(&analysis);
     assert_eq!(analysis.visual_order(&line[..3]).unwrap(), [2, 1, 0]);
     assert_eq!(analysis.visual_order(&line[3..7]).unwrap(), [0, 1, 2, 3]);
@@ -181,7 +181,7 @@ fn each_paragraph_including_its_terminator_has_its_own_base_level() {
 
 #[test]
 fn shaped_groups_remain_atomic_and_indices_are_relative_to_the_line() {
-    let analysis = Analysis::new("אfiב漢字ג", None, false);
+    let analysis = Analysis::new("אfiב漢字ג", None, false, &[]);
     let grouped = [0..2, 2..4, 4..6, 6..12, 12..14];
     assert_eq!(analysis.visual_order(&grouped).unwrap(), [4, 3, 2, 1, 0]);
     assert_eq!(analysis.visual_order(&grouped[2..]).unwrap(), [2, 1, 0]);
@@ -189,7 +189,7 @@ fn shaped_groups_remain_atomic_and_indices_are_relative_to_the_line() {
 
 #[test]
 fn invalid_units_reject_gaps_overlaps_split_graphemes_and_overflow() {
-    let analysis = Analysis::new("a\u{301}中b\r\n", None, false);
+    let analysis = Analysis::new("a\u{301}中b\r\n", None, false, &[]);
     for range in [
         0..0,
         0..1,
@@ -224,7 +224,7 @@ fn every_wrap_matches_the_reference_l1_levels_at_unit_starts() {
         "A\u{202b}ب\u{64e} \u{ad}١٢\u{202c} Z",
         "Aא \u{301}ב\u{200d}\u{200b}גד\u{2028}Z",
     ] {
-        let analysis = Analysis::new(text, None, false);
+        let analysis = Analysis::new(text, None, false, &[]);
         let line = units(&analysis);
         let reference = BidiInfo::new(text, None);
         for i in 0..line.len() {
@@ -239,5 +239,111 @@ fn every_wrap_matches_the_reference_l1_levels_at_unit_starts() {
                 );
             }
         }
+    }
+}
+
+/// The signs whose fonts were read from the PDFs of Word, Excel and PowerPoint 16.0.20625.
+#[test]
+fn signs_with_fonts_of_their_own_are_told_apart() {
+    for text in ["😀", "👨‍👩‍👧", "☺️", "❤️", "🇨🇳", "👍🏽", "1️⃣", "⌚", "✔️"]
+    {
+        assert_eq!(sign(text), Some(*b"Zsye"), "{text}");
+    }
+    for text in ["☺", "❤", "✈", "✔"] {
+        assert_eq!(sign(text), Some(*b"Zsym"), "{text}");
+    }
+    assert_eq!(sign("𝒜"), Some(*b"Zmth"));
+    for text in ["", "1", "#", "a", "→", "∑", "■", "☆", "①", "汉", "\u{e123}"] {
+        assert_eq!(sign(text), None, "{text}");
+    }
+}
+
+/// Word 16.0.20625, in paragraphs from right to left. Uppercase letters stand for Hebrew ones.
+#[test]
+fn runs_of_a_stated_direction_are_ordered_as_in_word() {
+    let hebrew = |text: &str| -> String {
+        let letter = |c: char| char::from_u32(c as u32 - 'A' as u32 + 0x5d0).unwrap();
+        text.chars()
+            .map(|c| if c.is_ascii_uppercase() { letter(c) } else { c })
+            .collect()
+    };
+    let latin = |c: char| match c as u32 {
+        code @ 0x5d0..=0x5ea => char::from_u32(code - 0x5d0 + 'A' as u32).unwrap(),
+        _ => c,
+    };
+    let shown = |base: bool, runs: &[(&str, bool)]| -> String {
+        let mut text = String::new();
+        let mut stated = Vec::new();
+        for (run, rtl) in runs {
+            let start = text.len();
+            text.push_str(&hebrew(run));
+            stated.push((start..text.len(), *rtl));
+        }
+        let analysis = Analysis::new(&text, Some(base), false, &stated);
+        let units: Vec<_> = analysis.items.iter().map(|i| i.bytes.clone()).collect();
+        let order = analysis.visual_order(&units).unwrap();
+        let signs = order.iter().map(|&i| &text[units[i].clone()]);
+        signs
+            .flat_map(str::chars)
+            .map(latin)
+            .filter(|c| *c != ' ')
+            .collect()
+    };
+    for (text, plain, stated) in [
+        ("AB CD.", "DCBA.", ".DCBA"),
+        ("(AB) CD", "DC)BA(", "DC)BA("),
+        ("AB (CD)", ")DC(BA", ")DC(BA"),
+        ("AB (abc)", "BA(abc)", ")abc(BA"),
+        ("abc (AB)", "abc(BA)", ")BA(abc"),
+        ("(abc) AB", "(abc)BA", "BA)abc("),
+        ("(AB (abc) CD)", "(BA(abc)DC)", ")DC)abc(BA("),
+        ("(abc) 123 AB CD", "(abc)123DCBA", "DCBA(abc)123"),
+        ("AB, CD!", "DC,BA!", "!DC,BA"),
+        ("AB abc CD.", "BAabcDC.", ".DCabcBA"),
+        ("AB 12/34-5 CD", "DC12/34-5BA", "DC34-5/12BA"),
+        ("AB 12.5", "12.5BA", "12.5BA"),
+        ("AB 50%", "50%BA", "50%BA"),
+        ("12:30 AB", "12:30BA", "BA12:30"),
+        ("- AB", "-BA", "BA-"),
+        ("1. AB", "1.BA", "BA.1"),
+        ("abc def.", "abcdef.", ".abcdef"),
+    ] {
+        assert_eq!(shown(true, &[(text, false)]), plain, "{text}");
+        assert_eq!(shown(false, &[(text, false)]), plain, "{text}");
+        assert_eq!(shown(true, &[(text, true)]), stated, "{text}");
+        assert_eq!(shown(false, &[(text, true)]), stated, "{text}");
+    }
+    // Runs of one direction go together, and others follow in the direction of the paragraph.
+    for (runs, left, right) in [
+        (
+            [("AB CD", true), (".", false), ("", true)],
+            "DCBA.",
+            ".DCBA",
+        ),
+        (
+            [("AB", true), (" - ", false), ("CD", true)],
+            "BA-DC",
+            "DC-BA",
+        ),
+        (
+            [("AB", false), (" - ", true), ("CD", false)],
+            "BA-DC",
+            "DC-BA",
+        ),
+        (
+            [("AB ", true), ("123", false), (" CD", true)],
+            "BA123DC",
+            "DC123BA",
+        ),
+        (
+            [("abc", false), (". ", true), ("def", false)],
+            "abc.def",
+            "def.abc",
+        ),
+        ([("AB ", true), ("CD", true), ("", false)], "DCBA", "DCBA"),
+        ([("AB ", false), ("CD", false), ("", true)], "DCBA", "DCBA"),
+    ] {
+        assert_eq!(shown(false, &runs), left, "{runs:?}");
+        assert_eq!(shown(true, &runs), right, "{runs:?}");
     }
 }

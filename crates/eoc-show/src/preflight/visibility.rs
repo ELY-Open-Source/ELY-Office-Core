@@ -245,7 +245,12 @@ impl Page<'_> {
             }
             Shape::Path(_) | Shape::Connector { .. } => return Ok(None),
         };
-        if !filled && !picture {
+        // The box around an outline says nothing about what the outline covers.
+        let formed = self
+            .model
+            .drawing_style(id)?
+            .is_some_and(|s| s.form.is_some());
+        if !filled && !picture || formed {
             return Ok(None);
         }
         Ok(Some(Cover {

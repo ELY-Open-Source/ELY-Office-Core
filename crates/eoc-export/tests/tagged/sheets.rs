@@ -260,7 +260,7 @@ fn headers_and_headings_are_artifacts_and_cell_decoration_stays_vector() {
     let all = PageSelection::default();
     let pages = SheetPages::new(&outputs, &mut fonts, &options, &all, &mut || false).unwrap();
     let bytes = pages.pdf(&mut || false).unwrap();
-    let raw = String::from_utf8_lossy(&bytes).into_owned();
+    let raw = String::from_utf8_lossy(&super::plain::plain(&bytes)).into_owned();
     // A dash of 6 and 2 logical pixels, a hatch and an axial ramp.
     assert!(raw.contains("[4.5 1.5]") && raw.contains("0 0 1 RG"));
     assert!(raw.contains("/PatternType 1") && raw.contains("/ShadingType 2"));

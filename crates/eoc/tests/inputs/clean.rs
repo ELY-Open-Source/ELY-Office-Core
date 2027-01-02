@@ -1,15 +1,15 @@
 use super::*;
 use eoc::{CleanAction, CleanChange};
 
-const MAN: &str = "[Content_Types].xml";
+pub(super) const MAN: &str = "[Content_Types].xml";
 const MAIN_RELS: &str = "entry/_rels/body.xml.rels";
-const DOCM: &str = "application/vnd.ms-word.document.macroEnabled.main+xml";
-const XLSM: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
-const PPTM: &str = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml";
-const BOOK: &str = "application/vnd.ms-excel.sheet.macroEnabled.12";
+pub(super) const DOCM: &str = "application/vnd.ms-word.document.macroEnabled.main+xml";
+pub(super) const XLSM: &str = "application/vnd.ms-excel.sheet.macroEnabled.main+xml";
+pub(super) const PPTM: &str = "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml";
+pub(super) const BOOK: &str = "application/vnd.ms-excel.sheet.macroEnabled.12";
 const PACKAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
 
-fn project(source: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn project(source: &[u8]) -> Result<Vec<u8>> {
     let types = part(source, MAN)?.replace(
         "</m:Types>",
         r#"
@@ -35,7 +35,7 @@ fn project(source: &[u8]) -> Result<Vec<u8>> {
     )
 }
 
-fn embed(source: &[u8], name: &str, kind: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn embed(source: &[u8], name: &str, kind: &str, bytes: &[u8]) -> Result<Vec<u8>> {
     let types = part(source, MAN)?.replace(
         "</m:Types>",
         &format!(r#"<m:Override PartName="/aux/{name}" ContentType="{kind}"/></m:Types>"#),

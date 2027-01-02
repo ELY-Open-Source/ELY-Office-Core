@@ -168,8 +168,8 @@ fn a25_every_mode_keeps_its_breaks_when_the_font_comes_back_and_the_file_is_reop
                                 alignment: None,
                                 tab: None,
                                 format: Format::default(),
-                                indent: 720,
-                                first_line: -360,
+                                indent: Some(720),
+                                first_line: Some(-360),
                             }]
                             .into(),
                             level: 0,

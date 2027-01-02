@@ -49,9 +49,35 @@ pub(in crate::word) fn implicit_formats(
     let original = model_text(before, old)?;
     let new = model_text(after, id)?;
     let single = [(0..original.len(), 0..new.len())];
+    let marks: Vec<_> = (before.paragraph_properties(old)?.references.iter())
+        .zip(&after.paragraph_properties(id)?.references)
+        .filter(|(a, b)| a.kind == b.kind && !matches!(a.kind, ReferenceKind::Bookmark(_)))
+        .collect();
     for (from, to) in after.text_edits(id).unwrap_or(&single) {
-        if !to.is_empty() && styles(before, old, from)? != styles(after, id, to)? {
-            return Ok(false);
+        let grown = to.len().saturating_sub(from.len());
+        // Text typed beside a link has no format, although it continues the run of the link.
+        let gap = marks.iter().find_map(|(a, b)| {
+            let (a, b) = (&a.bytes, &b.bytes);
+            let behind = a.end > from.start
+                && a.end <= from.end
+                && a.end - from.start + to.start == b.end
+                && b.end + grown <= to.end;
+            let front = a.start == 0 && from.start == 0 && b.start == grown && grown <= to.end;
+            let gap = if behind {
+                b.end..b.end + grown
+            } else {
+                0..grown
+            };
+            (grown > 0 && (behind || front)).then_some(gap)
+        });
+        let gap = match gap {
+            Some(gap) if styles(after, id, &gap)? == (None, None) => gap,
+            _ => to.end..to.end,
+        };
+        for part in [to.start..gap.start, gap.end..to.end] {
+            if !part.is_empty() && styles(before, old, from)? != styles(after, id, &part)? {
+                return Ok(false);
+            }
         }
     }
     Ok(true)

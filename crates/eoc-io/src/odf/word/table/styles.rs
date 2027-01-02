@@ -26,6 +26,7 @@ pub(super) struct Values {
     pub width: Option<u32>,
     pub align: Option<Alignment>,
     pub indent: Option<i32>,
+    pub right_to_left: bool,
     pub optimal: Option<bool>,
     pub row: RowLayout,
     pub cell: CellLayout,
@@ -272,7 +273,7 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
             || !matches!(
                 a.name(),
                 "name" | "display-name" | "parent-style-name" | "family"
-            )
+            ) && (family, a.name()) != ("table", "master-page-name")
     }) {
         return Err(Error::Unsupported);
     }
@@ -312,6 +313,10 @@ fn apply(style: Node<'_, '_>, family: &str, modern: bool, result: &mut Values) -
                         (Some(TABLE), "border-model", "collapsing")
                         | (Some(STYLE), "may-break-between-rows", "true" | "1")
                         | (Some(TABLE), "align", "left") => {}
+                        (Some(STYLE), "writing-mode", "lr-tb" | "lr") => {}
+                        (Some(STYLE), "writing-mode", "rl-tb" | "rl") => {
+                            result.right_to_left = true
+                        }
                         (Some(TABLE), "align", "center") => result.align = Some(Alignment::Center),
                         (Some(TABLE), "align", "right") => result.align = Some(Alignment::End),
                         (Some(FO), "margin-left", v) if twips(v)? != 0 => {

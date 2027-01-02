@@ -336,6 +336,15 @@ impl Model {
         self.follow_changes(id).map(drop)
     }
 
+    /// Replaces the changes of a paragraph, for a new file that holds fewer kinds of them.
+    pub fn replace_revisions(
+        &mut self,
+        id: ObjectId,
+        revisions: Vec<Revision>,
+    ) -> Result<(), ModelError> {
+        install(self, id, revisions)
+    }
+
     /// Adds the list that the paragraph was in before its format changed.
     pub fn record_prior_numbering(
         &mut self,

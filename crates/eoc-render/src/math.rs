@@ -225,6 +225,7 @@ struct Builder<'a> {
     fonts: &'a mut Fonts,
     styles: [TextStyle; 3],
     metrics: [Metrics; 3],
+    display: bool,
     remaining: usize,
     path: Vec<usize>,
     issues: Vec<(Vec<usize>, FontIssue)>,
@@ -245,7 +246,7 @@ impl Builder<'_> {
         let mut node = Node::default();
         for (i, child) in eq.children().enumerate() {
             let reduced = match eq {
-                Equation::Fraction { .. } => 1,
+                Equation::Fraction { .. } => usize::from(!self.display),
                 Equation::Power { .. } | Equation::Subscript { .. } | Equation::Scripts { .. }
                     if i > 0 =>
                 {
@@ -313,13 +314,30 @@ impl Builder<'_> {
 }
 
 /// Shape each atom with the same font catalog and style as the surrounding text.
+/// An equation beside text, whose fractions are smaller than the text.
 pub fn layout(equation: &Equation, fonts: &mut Fonts, style: &TextStyle) -> Result<MathLayout> {
+    build(equation, fonts, style, false)
+}
+
+/// An equation in a paragraph of its own. Word 16 keeps all its fractions in the size of the place
+/// where they stand, also one in another fraction.
+pub fn display(equation: &Equation, fonts: &mut Fonts, style: &TextStyle) -> Result<MathLayout> {
+    build(equation, fonts, style, true)
+}
+
+fn build(
+    equation: &Equation,
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    display: bool,
+) -> Result<MathLayout> {
     equation.validate()?;
     let (styles, metrics) = font::sizes(fonts, style)?;
     let mut builder = Builder {
         fonts,
         styles,
         metrics,
+        display,
         remaining: image::MAX_PIXEL_BYTES,
         path: Vec::new(),
         issues: Vec::new(),

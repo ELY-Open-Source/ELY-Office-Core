@@ -15,7 +15,50 @@ pub enum ReferenceKind {
     Footnote(Note),
     Endnote(Note),
     IndexEntry(String),
+    /// A field whose instruction can be one that EOC does not know. Such a field is never updated.
     Field(BodyField),
+    Kept(KeptMarkup),
+}
+
+/// Inline markup that is written back as it stands. Text beside it can be edited.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeptMarkup {
+    /// The start of a field, with its instruction, that ends in a later paragraph.
+    FieldStart,
+    /// The end of a field that starts in an earlier paragraph.
+    FieldEnd,
+    /// A whole field. Its text cannot be changed here.
+    Field,
+    /// A whole control. Its text cannot be changed here.
+    Control,
+}
+
+impl TextReference {
+    /// Whether only the file says what this is.
+    pub fn is_opaque(&self) -> bool {
+        match &self.kind {
+            ReferenceKind::Kept(_) => true,
+            ReferenceKind::Field(field) => field.code().is_none(),
+            _ => false,
+        }
+    }
+
+    /// Text typed at the end of a control goes into it, and so into the link or bookmark around it.
+    fn held(&self, controls: &[crate::ContentControl]) -> bool {
+        let around = |control: &crate::ContentControl| {
+            control.bytes.end == self.bytes.end && self.bytes.start <= control.bytes.start
+        };
+        matches!(
+            self.kind,
+            ReferenceKind::Bookmark(_) | ReferenceKind::Hyperlink(_)
+        ) && controls.iter().any(around)
+    }
+
+    /// An open contents list goes on in the text typed at its end. Everything else ends before it.
+    fn goes_on(&self) -> bool {
+        matches!(&self.kind, ReferenceKind::Field(field)
+            if matches!(field.code(), Some(FieldCode::TableOfContents { .. })))
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -202,17 +245,21 @@ impl crate::Model {
         first: crate::ObjectId,
     ) -> Result<Vec<crate::ObjectId>, ModelError> {
         let start = match self.place(first)? {
-            crate::Place::Body(index) | crate::Place::Cell { index, .. } => index,
+            crate::Place::Body(index) | crate::Place::Story { index, .. } => index,
             crate::Place::ChartData(_) => return Err(ModelError::InvalidLocation),
         };
         let mut result = vec![first];
         for &id in self.siblings(first)?.iter().skip(start + 1) {
-            if !matches!(self.object(id)?, crate::Object::Paragraph(_))
-                || !self.paragraph_properties(id)?.continues_contents
-            {
-                break;
+            match self.object(id)? {
+                crate::Object::Paragraph(_)
+                    if self.paragraph_properties(id)?.continues_contents =>
+                {
+                    result.push(id);
+                }
+                // A table may stand between two entries.
+                crate::Object::Table(_) => {}
+                _ => break,
             }
-            result.push(id);
         }
         Ok(result)
     }
@@ -256,7 +303,10 @@ pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), M
                     return Err(ModelError::InvalidLocation);
                 }
                 ends.push(bytes.end);
-                field.code().is_some()
+                name(&field.instruction)
+            }
+            ReferenceKind::Kept(kind) => {
+                bytes.is_empty() || matches!(kind, KeptMarkup::Field | KeptMarkup::Control)
             }
         };
         if !valid {
@@ -266,8 +316,71 @@ pub(super) fn validate(references: &[TextReference], text: &str) -> Result<(), M
     Ok(())
 }
 
+/// Refuses a change of text inside kept markup or across it.
+pub(super) fn check_kept(
+    references: &[TextReference],
+    id: crate::ObjectId,
+    range: &Range<usize>,
+) -> Result<(), ModelError> {
+    let hit = references.iter().any(|r| {
+        matches!(r.kind, ReferenceKind::Kept(_))
+            && range.start < r.bytes.end
+            && r.bytes.start < range.end
+    });
+    if hit { Err(kept(id)) } else { Ok(()) }
+}
+
+pub(super) fn kept(id: crate::ObjectId) -> ModelError {
+    ModelError::Restricted {
+        object: Some(id),
+        level: crate::Capability::Preserve,
+        reason: crate::DiagnosticKind::UnsupportedObject,
+    }
+}
+
+/// Starts of fields that go on behind the paragraph, less the ends of fields from before it.
+pub(super) fn open_fields(references: &[TextReference]) -> isize {
+    references
+        .iter()
+        .map(|r| match r.kind {
+            ReferenceKind::Kept(KeptMarkup::FieldStart) => 1,
+            ReferenceKind::Kept(KeptMarkup::FieldEnd) => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Text typed right behind a link or a kept control, or in front of a link that starts the
+/// paragraph, has no format.
+/// The ranges refer to the new text.
+pub(super) fn plain(
+    properties: &crate::ParagraphProperties,
+    edits: &[(Range<usize>, &str)],
+) -> Vec<Range<usize>> {
+    let (references, controls) = (&properties.references, &properties.controls);
+    let (mut old, mut new) = (0, 0);
+    let mut plain = Vec::new();
+    for (range, value) in edits {
+        let at = new + (range.start - old);
+        (old, new) = (range.end, at + value.len());
+        let beside = |link: &TextReference| match link.kind {
+            ReferenceKind::Hyperlink(_) => {
+                link.bytes.end == range.start && !link.held(controls)
+                    || link.bytes.start == 0 && range.start == 0
+            }
+            ReferenceKind::Kept(KeptMarkup::Control) => link.bytes.end == range.start,
+            _ => false,
+        };
+        if range.is_empty() && !value.is_empty() && references.iter().any(beside) {
+            plain.push(at..new);
+        }
+    }
+    plain
+}
+
 pub(super) fn rebase(
     references: &mut Vec<TextReference>,
+    controls: &[crate::ContentControl],
     before: &str,
     edits: &[(Range<usize>, &str)],
 ) {
@@ -280,14 +393,39 @@ pub(super) fn rebase(
         endpoints.push((reference.bytes.end, i, true));
     }
     endpoints.sort_unstable();
+    let empty: Vec<_> = references.iter().map(|r| r.bytes.is_empty()).collect();
+    let held: Vec<_> = references.iter().map(|r| r.held(controls)).collect();
+    let typed = |at| {
+        let found = edits.iter().find(|(r, _)| r.is_empty() && r.start == at);
+        found.map_or(0, |(_, value)| value.len())
+    };
     let mut edge = crate::runs::map_edges(edits, before);
+    let mut last = 0;
     for (at, i, end) in endpoints {
-        let byte = edge(at);
+        let mut byte = edge(at);
         let entry = &mut references[i];
+        if !entry.goes_on() {
+            // Text typed at the start of a bookmark goes into it, and never in front of an empty one.
+            let bookmark = matches!(entry.kind, ReferenceKind::Bookmark(_));
+            // Any other mark without text is behind the letters before it, so only the end of the text is clear.
+            let stays = if end && !empty[i] {
+                !held[i]
+            } else {
+                let inside = |c: &crate::ContentControl| !c.bytes.is_empty() && c.bytes.end == at;
+                bookmark && !controls.iter().any(inside) || empty[i] && at == before.len()
+            };
+            if stays && (at > 0 || before.is_empty()) {
+                byte -= typed(at);
+            } else if !end && !bookmark && !empty[i] && at == 0 {
+                byte += typed(0);
+            }
+        }
         if end {
-            entry.bytes.end = byte;
+            entry.bytes.end = byte.max(entry.bytes.start);
         } else {
-            entry.bytes.start = byte;
+            // A mark inside of one that the text was typed in front of moves with it.
+            last = last.max(byte);
+            entry.bytes.start = last;
         }
     }
     references.retain(|r| !r.bytes.is_empty() || !matches!(r.kind, ReferenceKind::Hyperlink(_)));

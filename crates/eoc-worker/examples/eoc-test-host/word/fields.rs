@@ -262,9 +262,10 @@ fn printed(case: &Case, source: &Snapshot, fonts: &mut Fonts, options: &PrintOpt
     contents(computed, toc, text(&case.observe["rebuild"])?, "rebuild")?;
     let pdf = job.pdf(&mut || false).map_err(fail)?;
     const PAGE: &[u8] = b"/Type /Page ";
+    let text = crate::plain::plain(&pdf);
     check(
         pdf.starts_with(b"%PDF-")
-            && pdf.windows(PAGE.len()).filter(|&p| p == PAGE).count() == pages.len(),
+            && text.windows(PAGE.len()).filter(|&p| p == PAGE).count() == pages.len(),
         STAGE,
         "pdf",
     )

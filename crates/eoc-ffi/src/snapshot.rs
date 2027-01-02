@@ -1,5 +1,9 @@
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
+
 use eoc::model::{
-    CalculatedValue, CalculationState, CellAddress, CellValue, EditTarget, Object, Snapshot,
+    CalculatedValue, CalculationState, CellAddress, CellValue, EditTarget, Object, Snapshot, halves,
 };
 
 use crate::abi::*;
@@ -8,7 +12,29 @@ use crate::failure::{Failure, guard};
 use crate::raw::{Output, Place, value};
 use crate::registry;
 
-pub(crate) struct SnapshotCell(pub(crate) Snapshot);
+pub(crate) struct SnapshotCell(pub(crate) Snapshot, Mutex<BTreeSet<Box<str>>>);
+
+impl SnapshotCell {
+    pub(crate) fn new(snapshot: Snapshot) -> Self {
+        Self(snapshot, Mutex::default())
+    }
+
+    /// A text of the snapshot for the caller. One that looks different outside a workbook is kept until the
+    /// handle is released.
+    fn lend(&self, text: &str) -> eoc_text {
+        let Cow::Owned(outside) = halves::visible(text) else {
+            return lend(text);
+        };
+        let mut kept = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        let outside = outside.into_boxed_str();
+        if let Some(known) = kept.get(&outside) {
+            return lend(known);
+        }
+        let lent = lend(&outside);
+        kept.insert(outside);
+        lent
+    }
+}
 
 fn lend(text: &str) -> eoc_text {
     eoc_text {
@@ -39,7 +65,8 @@ fn result(value: &CalculatedValue) -> (u32, f64, &str) {
     }
 }
 
-fn read_cell(snapshot: &Snapshot, cell: CellAddress) -> Result<eoc_cell_result, Failure> {
+fn read_cell(holder: &SnapshotCell, cell: CellAddress) -> Result<eoc_cell_result, Failure> {
+    let snapshot = &holder.0;
     let model = snapshot.model();
     let source = EditTarget::Cell(cell).text(model)?;
     let Object::Table(table) = model.object(cell.table)? else {
@@ -69,7 +96,7 @@ fn read_cell(snapshot: &Snapshot, cell: CellAddress) -> Result<eoc_cell_result, 
         state,
         value_kind,
         number,
-        text: lend(text),
+        text: holder.lend(text),
     })
 }
 
@@ -151,7 +178,7 @@ pub unsafe extern "C" fn eoc_snapshot_text(
             }
             _ => None,
         };
-        output.write(lend(source.unwrap_or(text)));
+        output.write(snapshot.lend(source.unwrap_or(text)));
         Ok(())
     })
 }
@@ -169,7 +196,7 @@ pub unsafe extern "C" fn eoc_snapshot_cell(
         let EditTarget::Cell(cell) = self::target(snapshot.0.model(), at)? else {
             return Err(Failure::argument("snapshot.cell"));
         };
-        output.write(read_cell(&snapshot.0, cell)?);
+        output.write(read_cell(&snapshot, cell)?);
         Ok(())
     })
 }
@@ -177,4 +204,21 @@ pub unsafe extern "C" fn eoc_snapshot_cell(
 #[unsafe(no_mangle)]
 pub extern "C" fn eoc_snapshot_release(snapshot: eoc_snapshot) -> eoc_status {
     guard(|| registry::remove::<SnapshotCell>(snapshot).map(drop))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_half_is_lent_as_the_replacement_character_and_other_text_as_it_is() {
+        let document = eoc::model::Document::new(eoc::model::Model::default()).unwrap();
+        let holder = SnapshotCell::new(document.snapshot().unwrap());
+        let plain = "r\u{10f000}s";
+        assert_eq!(holder.lend(plain).data, plain.as_ptr().cast());
+        let half = format!("a{}", halves::from_units([0xd83d]));
+        let (first, second) = (holder.lend(&half), holder.lend(&half));
+        assert_eq!((first.data, first.length), (second.data, 4));
+        assert!(holder.1.lock().unwrap().contains("a\u{fffd}"));
+    }
 }

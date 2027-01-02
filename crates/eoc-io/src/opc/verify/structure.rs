@@ -190,7 +190,7 @@ pub(crate) fn check_word_structure(original: &Parts, out: &Parts) -> Result<()> 
             writable.insert(path);
         }
     }
-    if types(&new, &BTreeMap::new(), Template::Keep, &added)? != original.text(TYPES)?
+    if types(&new, Template::Keep, &added)? != original.text(TYPES)?
         || original.names().any(|p| !out.contains(p))
     {
         return Err(Error::Unrepresentable);

@@ -20,6 +20,18 @@ pub(super) struct Found {
     flows: bool,
 }
 
+impl Found {
+    /// Something that the text makes no room for.
+    pub(super) fn unplaced(kind: UnreadKind, bytes: Range<usize>) -> Self {
+        Self {
+            kind,
+            bytes,
+            size: [0; 2],
+            flows: false,
+        }
+    }
+}
+
 fn shape(node: Node<'_, '_>) -> UnreadKind {
     // Shapes often carry an empty text box, which loses nothing.
     let texts = node.descendants().any(|n| match n.tag_name().name() {

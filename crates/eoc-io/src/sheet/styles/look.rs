@@ -12,7 +12,9 @@ use crate::sheet::constraints::flag;
 use crate::word::theme;
 use crate::xml::finite_number;
 
+mod features;
 mod write;
+pub(super) use features::{Features, set_complement};
 pub(super) use write::{Lists, attributes, color, rotation};
 
 type Rgb = [u8; 3];
@@ -47,6 +49,8 @@ struct Palettes {
     /// The major and the minor Latin font of the theme.
     fonts: [Option<String>; 2],
     indexed: Vec<Rgb>,
+    /// For each format complement, whether it stands for a check box.
+    boxes: Vec<bool>,
 }
 
 /// Theme and indexed colors of one workbook.
@@ -61,6 +65,7 @@ impl Colors {
             palettes.theme = Some(theme::sheet_colors(doc.root_element(), book.class));
             palettes.fonts = theme::sheet_fonts(doc.root_element(), book.class)?;
         }
+        palettes.boxes = Features::read(book)?.boxes;
         if let Some(root) = styles
             && let Some(colors) = child(root, "colors")?
             && let Some(list) = child(colors, "indexedColors")?
@@ -75,7 +80,11 @@ impl Colors {
     }
 
     // `automatic` stands for the system color of this use of the element.
-    pub(super) fn resolve(&self, node: Option<Node<'_, '_>>, automatic: Rgb) -> Result<Rgb> {
+    pub(in crate::sheet) fn resolve(
+        &self,
+        node: Option<Node<'_, '_>>,
+        automatic: Rgb,
+    ) -> Result<Rgb> {
         let Some(node) = node else {
             return Ok(automatic);
         };
@@ -435,6 +444,8 @@ impl<'a> Looks<'a> {
                 None => CellBorders::default(),
             },
             alignment: aligned.map(alignment).transpose()?.unwrap_or_default(),
+            check_box: features::complement(format)?
+                .is_some_and(|i| self.colors.0.boxes.get(i as usize) == Some(&true)),
         };
         if look != CellLook::default() {
             let look = Arc::new(look);

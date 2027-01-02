@@ -6,28 +6,29 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc::desk::{
-    Answer, Availability, Basis, CalculationReport, Command, Composing, CopyReport, Edit, Figure,
-    Geometry, Hit, Info, Inputs, ObjectInfo, ObjectKind, Operation, PageCount, Quad, Query,
-    Question, Request, Revision, Scope, SearchFor, Selected, SlideInfo, TrackedEdit, Update,
-    ViewReport, Words,
+    Answer, Availability, Basis, CalculationReport, ClipHtml, ClipRtf, Command, Composing,
+    CopyReport, Edit, Figure, Geometry, Hit, Info, Inputs, ObjectInfo, ObjectKind, Operation,
+    PageCount, Quad, Query, Question, Request, Revision, Scope, SearchFor, Selected, SlideInfo,
+    TrackedEdit, Update, ViewReport, Words,
 };
 use eoc::doc::ReviewView;
 use eoc::model::{
     AlignTo, Alignment, AnchorAlign, AnimationDirection, BLOCK_ROWS, CalculatedValue,
-    CalculationState, Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet, Comment,
-    CommentId, CommentReply, CommentTarget, CommentThread, Crop, CustomShow, DropCap, ExternalId,
-    Format, FrameHeight, FrameWrap, HorizontalOrigin, LayerOrder, LineSpacing, ListLevel,
-    ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering, ObjectId, PageMove,
-    ParagraphBorder, ParagraphBorders, ParagraphFlow, ParagraphFormat, PriorParagraph, RemovedPart,
-    RevealPattern, ReviewDecision, Revision as TextRevision, RevisionId, RevisionKind, RuleStyle,
-    Script, Segment, ShadePattern, Shading, SheetVisibility, ShowAction, ShowKind, ShowPages,
-    ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect, SlideResize, SlideSection, SlideSetup,
-    SlideSize, SlideTransition, Strike, Style, StyleId, TabAlignment, TabLeader, TabStop,
-    TextFormat, TextFrame, TransitionEffect, TransitionSpeed, Underline, VectorPath,
-    VerticalOrigin,
+    CalculationState, Capability, CellAddress, CellRange, CellSet, CellValue, ChangeSet,
+    CharacterIndents, Comment, CommentId, CommentReply, CommentTarget, CommentThread, Crop,
+    CustomShow, DropCap, ExternalId, Format, FrameHeight, FrameWrap, HorizontalOrigin, LayerOrder,
+    LineSpacing, ListLevel, ListSuffix, Marker, MatchSize, MorphMode, NumberFormat, Numbering,
+    ObjectId, PageMove, ParagraphBorder, ParagraphBorders, ParagraphFlow, ParagraphFormat,
+    PriorParagraph, RemovedPart, RevealPattern, ReviewDecision, Revision as TextRevision,
+    RevisionId, RevisionKind, RuleStyle, Script, Segment, ShadePattern, Shading, SheetVisibility,
+    ShowAction, ShowKind, ShowPages, ShowSetup, SlideAlign, SlideAxis, SlideId, SlideRect,
+    SlideResize, SlideSection, SlideSetup, SlideSize, SlideTransition, Strike, Style, StyleId,
+    TabAlignment, TabLeader, TabStop, TextFormat, TextFrame, TransitionEffect, TransitionSpeed,
+    Underline, VectorPath, VerticalOrigin,
 };
 use eoc::render::{DevicePoint, DeviceRect, Point, Rect, Viewport};
 use eoc::table::edit::{Axis, Resize};
+use eoc::table::format::Locale;
 use eoc::table::remap::SortKey;
 use eoc::{
     Action, Boundary, CompositionId, Conformance, DeleteDirection, Direction, DisabledReason,
@@ -491,6 +492,20 @@ impl<T: Wire> Wire for Range<T> {
     }
 }
 
+impl Wire for Locale {
+    fn put(&self, body: &mut Body) {
+        self.tag().to_owned().put(body);
+    }
+
+    fn take(fields: &mut Fields<'_>) -> Result<Self> {
+        let tag = String::take(fields)?;
+        let known = Self::from_tag(&tag).ok();
+        known
+            .filter(|known| known.tag() == tag)
+            .ok_or(Error::Corrupt)
+    }
+}
+
 impl Wire for [u8; 3] {
     fn put(&self, body: &mut Body) {
         let [red, green, blue] = *self;
@@ -621,8 +636,8 @@ records! {
     SearchFor { pattern, options, scope }
     Format {
         spacing, width_percent, position, kern, snap_to_grid, bold, italic, hidden, language,
-        font_family, font_size_hundredths_pt, color_rgb, script, highlight_rgb, underline, strike,
-        caps, small_caps, baseline, alt_language
+        font_family, font_size_hundredths_pt, color_rgb, script, highlight_rgb, underline,
+        underline_rgb, strike, caps, small_caps, baseline, alt_language
     }
     Inputs { calculation, external }
     Basis { revision, inputs }
@@ -639,12 +654,14 @@ records! {
     }
     DeviceRect { x, y, width, height }
     Update {
-        version, changes, actions, view, areas, replaced, copied, left_out, lost_changes,
+        version, changes, actions, view, areas, replaced, copied, left_out, lost_changes, changed_rules,
         calculated
     }
     CalculationReport { evaluated, failed, cycles, pending }
     PageCount { confirmed, total }
-    CopyReport { clip, pictures, confidential, lost_changes }
+    CopyReport { clip, pictures, confidential, lost_changes, left_out }
+    ClipHtml { text, fragment, left_out }
+    ClipRtf { data, left_out }
     Words { chart_title, picture }
     Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
     ObjectInfo { id, slide, cell, kind }
@@ -668,12 +685,13 @@ records! {
     RemovedPart { revision, bytes, previous }
     PriorParagraph { style, format, flow }
     ParagraphFlow {
-        start, end, first_line, before, after, before_lines, after_lines, before_auto, after_auto,
+        start, end, first_line, character_indents, before, after, before_lines, after_lines, before_auto, after_auto,
         contextual_spacing, snap_to_grid, kinsoku, word_wrap, overflow_punct, top_line_punct,
         auto_space_de, auto_space_dn, bidi, adjust_right_indent, suppress_auto_hyphens, line, tabs,
         numbering, suppress_numbering, page_break_before, column_break_before, keep_next,
         keep_lines, widow_control, borders, shading, frame
     }
+    CharacterIndents { start, end, first_line }
     TabStop { position, alignment, leader }
     SortKey { column, descending }
     SlideSize { width_emu, height_emu }
@@ -925,7 +943,9 @@ choices! {
         64 => GroupObjects { 0: selected },
         65 => SplitGroups { 0: selected },
         66 => ConnectObjects { start: start, end: end },
-        68 => InsertParagraphAfter { after: after, text: text }
+        67 => InsertThread { 0: comment },
+        68 => InsertParagraphAfter { after: after, text: text },
+        69 => InsertCut { source: source, before: before, axis: axis }
     }
     Command {
         0 => AttachView { 0: layout },
@@ -970,7 +990,9 @@ choices! {
         39 => Track { edit: edit, author: author, created_unix_ms: created_unix_ms },
         40 => HoldClip { 0: data },
         41 => SetAddress { 0: address },
-        42 => SetWords { 0: words }
+        42 => SetWords { 0: words },
+        43 => HoldHtml { text: text, fragment: fragment, locale: locale, year: year },
+        44 => HoldRtf { 0: data }
     }
     Action {
         0 => Undo, 1 => Redo, 2 => Copy, 3 => Cut, 4 => Paste, 5 => DeleteBackward,
@@ -1004,7 +1026,9 @@ choices! {
         17 => ReviewItems,
         18 => ClipPackage { 0: clip },
         19 => Object { 0: id },
-        20 => Blocks { 0: cell }
+        20 => Blocks { 0: cell },
+        21 => ClipHtml { 0: clip },
+        22 => ClipRtf { 0: clip }
     }
     Answer {
         0 => Info { 0: info },
@@ -1024,7 +1048,9 @@ choices! {
         14 => Picture { 0: bytes },
         15 => Pages { 0: count },
         16 => ReviewItems { 0: items },
-        17 => ClipPackage { 0: data }
+        17 => ClipPackage { 0: data },
+        18 => ClipHtml { 0: html },
+        19 => ClipRtf { 0: rtf }
     }
     ObjectKind {
         0 => Paragraph { bytes: bytes },
@@ -1167,8 +1193,8 @@ mod tests {
                 strike: Some(Strike::Double),
                 ..Format::default()
             },
-            indent: 720,
-            first_line: -360,
+            indent: Some(720),
+            first_line: Some(-360),
         };
         let flow = ParagraphFlow {
             first_line: Some(-5),
@@ -1255,6 +1281,16 @@ mod tests {
         assert_eq!(decode::<Vec<TextRevision>>(&bytes).unwrap(), revisions);
         for end in 0..bytes.len() {
             assert!(decode::<Vec<TextRevision>>(&bytes[..end]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_language_travels_as_its_tag_and_only_in_its_own_spelling() {
+        for locale in [Locale::EnUs, Locale::ZhCn, Locale::DeDe] {
+            assert_eq!(decode::<Locale>(&encode(&locale)).unwrap(), locale);
+        }
+        for text in ["zh-cn", "xx-XX", ""] {
+            assert!(decode::<Locale>(&encode(&text.to_owned())).is_err());
         }
     }
 
@@ -1376,9 +1412,11 @@ mod tests {
                 pictures: 2,
                 confidential: true,
                 lost_changes: 7,
+                left_out: 4,
             }),
             left_out: 3,
             lost_changes: 5,
+            changed_rules: 6,
             calculated: Some(CalculationReport {
                 evaluated: 4,
                 failed: 3,

@@ -36,6 +36,7 @@ pub use geometry::{
     DEFAULT_TILE_TWIPS, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, EMU_PER_TWIP,
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX, nearest,
 };
+pub use graphic::{ColorGlyph, color_glyph};
 pub use graphic::{
     GlyphCanvas, LineRules, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk,
     SlideTextLine, TextRule, blended, gradient_color, layout_slide_text, pattern_color,

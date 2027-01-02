@@ -1,4 +1,5 @@
 //! Worksheet validation and conditional formatting use the same snapshot and reference parser as cells.
+pub(crate) mod carry;
 mod expression;
 mod icons;
 mod marks;
@@ -97,6 +98,11 @@ fn check(sheet: &eoc_model::Table, current: Option<usize>, rule: &SheetRule) -> 
                         || !current.is_some_and(|i| {
                             sheet.annotations().rules[i].shares_condition(other)
                         })) =>
+            {
+                return Err(ModelError::InvalidLocation);
+            }
+            (RuleSettings::Conditional(a), fixed)
+                if fixed.is_fixed() && fixed.priority() == Some(a.priority) =>
             {
                 return Err(ModelError::InvalidLocation);
             }

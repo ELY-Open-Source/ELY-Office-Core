@@ -20,12 +20,17 @@ fn formulas(first: f64) -> Vec<(String, Value)> {
             ("SUMSQ", first * first + 4.),
             ("AVERAGE", (first + 2.) / 2.),
         ] {
-            tests.push((format!("={function}({source})"), Value::Number(n)));
+            // Excel reaches several sheets only through a written reference, never through a text.
+            let value = match function {
+                _ if source == DIRECT => Value::Number(n),
+                "COUNT" => Value::Number(0.),
+                "COUNTA" => Value::Number(1.),
+                _ => Value::Error("#REF!".into()),
+            };
+            tests.push((format!("={function}({source})"), value));
         }
-        tests.push((
-            format!("=INDEX({source},1,1)"),
-            Value::Error("#VALUE!".into()),
-        ));
+        let index = if source == DIRECT { "#VALUE!" } else { "#REF!" };
+        tests.push((format!("=INDEX({source},1,1)"), Value::Error(index.into())));
         let missing = source.replace("S3", "S9");
         tests.push((format!("=SUM({missing})"), Value::Error("#REF!".into())));
     }
@@ -98,7 +103,7 @@ fn verify(report: &Report, refreshed: Option<f64>) -> Result<()> {
             Some(source.as_str()),
             "{source}"
         );
-        if refreshed.is_some() {
+        if refreshed.is_some() || source.contains("INDIRECT") {
             assert_eq!(report.failures.get(&at), None, "{source}");
             assert_eq!(snapshot.confirmed_result(at), Some(expected), "{source}");
         } else {
@@ -112,7 +117,11 @@ fn verify(report: &Report, refreshed: Option<f64>) -> Result<()> {
     }
     assert_eq!(
         report.failures.len(),
-        if refreshed.is_none() { tests.len() } else { 0 }
+        if refreshed.is_none() {
+            tests.len() / 2
+        } else {
+            0
+        }
     );
     Ok(())
 }

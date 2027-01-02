@@ -120,6 +120,7 @@ fn a_formula_point_leaves_other_inputs_and_the_chart_editable() -> Result<(), Mo
             value_format: None,
             category_format: None,
             hidden: Vec::new(),
+            errors: Vec::new(),
         }]
     );
     let title = renamed(&current, id)?;

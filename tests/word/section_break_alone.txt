@@ -1,0 +1,38 @@
+A paragraph that holds nothing but the break at the end of its section has no height in Word. At the beginning of a section it has.
+=== settings
+<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
+=== section
+<w:type w:val="continuous"/><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:space="720"/>
+=== body
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr><w:r><w:t xml:space="preserve">one</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="600" w:after="200"/><w:sectPr><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr><w:r><w:t xml:space="preserve">two</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr><w:r><w:t xml:space="preserve">three</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:num="2" w:space="200"/></w:sectPr></w:pPr></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr><w:r><w:t xml:space="preserve">four</w:t></w:r></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/></w:pPr></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="200"/><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/><w:cols w:space="720"/></w:sectPr></w:pPr></w:p>
+<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:t xml:space="preserve">five</w:t></w:r></w:p>
+=== lines
+1 | 36.00 | 36.00:one
+1 | 36.00
+1 | 62.34 | 36.00:two
+1 | 62.34 | 155.00:three
+1 | 62.34
+1 | 88.69 | 36.00:four
+1 | 115.03
+1 | 115.03
+1 | 141.38
+1 | 167.72 | 36.00:five
+=== word 16.0.20625
+1 | 36.00 | 36.02:one
+1 | 36.00 | 65.50:\n
+1 | 62.50 | 36.02:two
+1 | 62.50 | 155.11:three
+1 | 62.50 | 193.00:\n
+1 | 88.50 | 36.02:four
+1 | 115.00 | 36.00:
+1 | 115.00 | 44.00:\n
+1 | 141.50 | 36.00:\n
+1 | 167.50 | 36.02:five

@@ -2,9 +2,10 @@ use eoc_model::{CommentReply, CommentThread};
 
 use super::*;
 
-const NS: &str = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
+pub(super) const NS: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments";
 
-fn guid(value: &str) -> Result<String> {
+pub(super) fn guid(value: &str) -> Result<String> {
     let body = value
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
@@ -35,7 +36,9 @@ pub(super) fn marker(name: &str) -> Result<Option<String>> {
 }
 
 pub(super) fn people(book: &Opc<'_>) -> Result<BTreeMap<String, String>> {
-    let path = related(book, book.main, PERSON_REL)?.ok_or(Error::InvalidPackage)?;
+    let path = book
+        .single_related(book.main, "person")?
+        .ok_or(Error::InvalidPackage)?;
     let doc = part(book, &path, PERSONS)?;
     let list = root(&doc, NS, "personList")?;
     let mut people = BTreeMap::new();
@@ -189,4 +192,41 @@ pub(super) fn read(
         model.record_cell_thread(comment.ok_or(Error::InvalidXml)?, thread)?;
     }
     Ok(())
+}
+
+/// New ids for the messages of a sheet that is copied.
+pub(in crate::sheet) fn fresh_ids(
+    book: &Opc<'_>,
+    from: &str,
+    to: &str,
+) -> Result<BTreeMap<String, String>> {
+    let Some(path) = book.single_related(from, "threadedComment")? else {
+        return Ok(BTreeMap::new());
+    };
+    let mut ids = super::write::messages::Ids::read(book)?;
+    let doc = part(book, &path, THREADS)?;
+    children(root(&doc, NS, "ThreadedComments")?, "threadedComment")
+        .map(|node| {
+            let id = guid(required(node, "id")?)?;
+            let new = ids.create(&["copy", to, &id]);
+            Ok((id, new))
+        })
+        .collect()
+}
+
+pub(in crate::sheet) fn rename_ids(text: &str, ids: &BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let known = rest
+            .get(..38)
+            .and_then(|id| ids.get(&id.to_ascii_uppercase()));
+        let (next, length) = known.map_or(("{", 1), |id| (id, 38));
+        out.push_str(next);
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
 }

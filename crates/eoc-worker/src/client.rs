@@ -39,6 +39,12 @@ pub struct SessionHandle {
     token: u128,
 }
 
+impl SessionHandle {
+    pub(super) fn token(self) -> u128 {
+        self.token
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DocumentHandle {
     generation: u128,
@@ -136,6 +142,8 @@ pub struct Worker {
     /// The compute limit the host chose. A new link repeats it.
     slots: Option<NonZeroUsize>,
     link: Owner,
+    /// The session whose request an earlier link took down, until a new link works.
+    broken_off: Option<u128>,
     alive: bool,
     generation: u128,
     last_query: u64,
@@ -179,6 +187,7 @@ impl Worker {
             messages: 0,
             slots: None,
             link,
+            broken_off: None,
             alive: true,
             generation: 0,
             last_query: 0,
@@ -236,6 +245,17 @@ impl Worker {
         self.link.share()
     }
 
+    /// The session whose request the lost process was working on, if it was working on one.
+    pub(super) fn interrupted(&self) -> Option<u128> {
+        let found = self.link.interrupted();
+        found
+            .unwrap_or_else(|error| {
+                eprintln!("stage=interrupted_request error={error:?}");
+                None
+            })
+            .or(self.broken_off)
+    }
+
     pub(super) fn exited(&mut self) -> Result<bool, Error> {
         Ok(self.child.try_wait()?.is_some())
     }
@@ -291,6 +311,7 @@ impl Worker {
         let next = lifeline.reopen(&self.child)?;
         let link = Owner::open(next.channel)?;
         let old = std::mem::replace(&mut self.link, link);
+        self.broken_off = old.interrupted()?;
         // Results kept by the worker may follow its greeting at once.
         self.link
             .activate(self.generation, self.handshake.max_in_flight)?;
@@ -320,6 +341,7 @@ impl Worker {
             self.reconcile(session)?;
         }
         self.send_slots()?;
+        self.broken_off = None;
         eprintln!("stage=reconnected pid={}", self.pid());
         Ok(())
     }

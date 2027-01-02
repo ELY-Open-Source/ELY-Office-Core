@@ -1,12 +1,15 @@
 //! A PivotTable reads a versioned source and publishes its layout, cache and cells in one edit.
 mod aggregate;
 mod axis;
+mod calculated;
 mod charts;
 mod form;
 mod grouping;
+mod joint;
 mod keep;
 mod kept;
 mod limit;
+mod look;
 mod output;
 mod painted;
 mod report;
@@ -14,6 +17,7 @@ mod resize;
 pub(crate) use resize::{rename_source, resize};
 mod show;
 mod source;
+mod stacked;
 #[cfg(test)]
 mod tests;
 
@@ -21,19 +25,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eoc_model::{
-    CellAddress, CellRange, Document, ModelError, Object, PivotCache, PivotLayout, PivotTable,
-    Snapshot, TableError, Transaction, tasks,
+    CellAddress, CellRange, Document, ModelError, Object, PivotCache, PivotField, PivotLayout,
+    PivotTable, Snapshot, TableError, Transaction, tasks,
 };
 
 use crate::workbook::table;
 pub use axis::{arrange_keys, grouped_items};
-pub use form::{Frame, label_text, repeated};
+pub use form::{Frame, function_word, label_text, repeated};
 pub use grouping::{Grouping, date_pattern, word_count};
 pub use keep::{Keep, Keys};
-pub(crate) use kept::renamed;
 pub use kept::{Outdated, outdated};
+pub(crate) use kept::{projected, renamed};
+pub(crate) use report::side_by_side;
 pub use report::{AxisItem, ItemKind, Report, summarize, summarize_until};
 pub use source::{Status, fields, named_source, status};
+pub use stacked::unstacked;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -46,6 +52,8 @@ pub enum Error {
     InvalidHeader(CellAddress),
     HeaderChanged(CellAddress),
     Grouping(u32),
+    /// The formula of this calculated field cannot be read.
+    Formula(u32),
     CacheUnavailable,
 }
 
@@ -117,12 +125,15 @@ pub fn create_until(
 }
 
 /// Changes to field order, grouping or filtering use the current cache. Changing source reads it anew.
+/// New groups and calculated fields reach the other reports on the same records. A group that the
+/// layout leaves out stays with them; `group` takes it away.
 pub fn update(doc: &Document, base: &Snapshot, layout: PivotLayout) -> Result<Snapshot> {
     update_all(doc, base, vec![layout])
 }
 
 /// Changes several reports in one edit, as one slicer does. When one is refused, none changes.
 pub fn update_all(doc: &Document, base: &Snapshot, layouts: Vec<PivotLayout>) -> Result<Snapshot> {
+    let layouts = crate::slicers::spread(base.model(), layouts)?;
     update_with(doc, base, layouts, None)
 }
 
@@ -137,6 +148,29 @@ pub(crate) fn update_with(
     layouts: Vec<PivotLayout>,
     also: Option<Also<'_>>,
 ) -> Result<Snapshot> {
+    change(doc, base, layouts, also, None)
+}
+
+/// Gives a source field these groups and no others, from the outer to the inner one. None at all
+/// ungroups it. As in Excel, every report on the same records changes with it.
+pub fn group(
+    doc: &Document,
+    base: &Snapshot,
+    anchor: CellAddress,
+    field: u32,
+    groups: Vec<PivotField>,
+) -> Result<Snapshot> {
+    let layout = joint::regroup(&get(base, anchor)?.layout, field, groups)?;
+    change(doc, base, vec![layout], None, Some(field))
+}
+
+fn change(
+    doc: &Document,
+    base: &Snapshot,
+    layouts: Vec<PivotLayout>,
+    also: Option<Also<'_>>,
+    regrouped: Option<u32>,
+) -> Result<Snapshot> {
     let latest = doc.checked_snapshot(base.version())?;
     let stop = AtomicBool::new(false);
     let mut drafts = Vec::<output::Draft>::with_capacity(layouts.len());
@@ -148,6 +182,9 @@ pub(crate) fn update_with(
         }
         let cache = if layout.source == previous.layout.source {
             Arc::clone(&previous.cache)
+        } else if crate::slicers::controls_others(latest.model(), previous) {
+            // Excel refuses another source until the other connections are released.
+            return Err(ModelError::InvalidCell(layout.anchor).into());
         } else {
             Arc::new(source::read(&latest, layout.source, &stop)?)
         };
@@ -157,6 +194,7 @@ pub(crate) fn update_with(
             old: Some(previous.output),
         });
     }
+    joint::spread(latest.model(), &mut drafts, regrouped)?;
     output::publish(doc, &latest, drafts, also, &stop)
 }
 
@@ -223,7 +261,12 @@ fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Resu
             rebind(&mut dates.field)?;
         }
         for measure in &mut layout.values {
-            rebind(&mut measure.field)?;
+            // Calculated fields follow those of the source.
+            let old = previous.cache.fields().len() as u32;
+            match measure.field.checked_sub(old) {
+                Some(own) => measure.field = cache.fields().len() as u32 + own,
+                None => rebind(&mut measure.field)?,
+            }
         }
     }
     Ok(layout)

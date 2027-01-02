@@ -1,5 +1,6 @@
 //! A frame borrows exactly one worksheet snapshot. Scroll offsets and sizes are in EMUs.
 mod axis;
+mod boxes;
 mod damage;
 mod metrics;
 mod paint;
@@ -12,6 +13,7 @@ use std::ops::Range;
 
 use crate::format::{DateSystem, Locale};
 pub(crate) use axis::Axis;
+pub use boxes::{CheckBox, CheckBoxes, check_boxes};
 use eoc_model::{
     CellAddress, CellDirection, CellRange, GridPanes, Object, ObjectId, Snapshot, Table, Version,
     WorksheetGrid,
@@ -21,11 +23,13 @@ use eoc_render::{
 };
 pub use metrics::ColumnMetrics;
 pub use paint::{
-    CELL_INSET, CellFrame, CellText, GridTile, PlacedText, general, shape_cell, shown_text,
+    CELL_INSET, CellFrame, CellText, GridTile, PlacedText, Spot, general, shape_cell, shown_text,
 };
-pub(crate) use paint::{natural_width, shown_value};
+pub(crate) use paint::{PRINTED_SHIFT, natural_width, printed_units, shown_value};
 use panes::Pane;
-pub use place::{Placement, TextFrame, centered_columns, is_empty, line_rules, place};
+pub use place::{
+    Margins, Placement, TextFrame, centered_columns, is_empty, line_rules, place, stands_right,
+};
 pub use rows::{LinePlace, RowMetrics};
 pub(crate) use rows::{RowLines, typed_lines};
 
@@ -212,6 +216,7 @@ impl GridView {
             prefetched: Vec::new(),
             drawings: Vec::new(),
             skipped: Vec::new(),
+            sparks: crate::sparks::Sparks::default(),
             tables: snapshot.model().table_looks(table),
             lines,
         };
@@ -252,6 +257,9 @@ impl GridView {
             }
             layout.skipped = rules.skipped().cloned().collect();
         }
+        if !table.annotations().sparklines.is_empty() {
+            layout.sparks = layout.read_sparks()?;
+        }
         layout.place_drawings()?;
         Ok(layout)
     }
@@ -267,7 +275,7 @@ pub struct GridCell {
     pub selected: bool,
     pub locked: bool,
     pub wrap: bool,
-    pub direction: CellDirection,
+    pub direction: Option<CellDirection>,
     pub conditional: Option<Box<eoc_model::ConditionalStyle>>,
     /// A data bar or an icon.
     pub mark: Option<Box<crate::surface::CellOverlay>>,
@@ -291,6 +299,7 @@ pub struct GridLayout<'a> {
     prefetched: Vec<CellAddress>,
     drawings: Vec<paint::GridDrawing>,
     skipped: Vec<crate::rules::SkippedRule>,
+    sparks: crate::sparks::Sparks,
     tables: eoc_model::TableLooks<'a>,
     lines: Option<RowLines>,
 }
@@ -450,7 +459,7 @@ impl GridLayout<'_> {
                         selected: selection.is_some_and(|s| s.contains(ar, ac)),
                         locked: grid.is_locked(ar, ac),
                         wrap: grid.is_wrapped(ar, ac),
-                        direction: grid.direction(ar, ac),
+                        direction: grid.stated_direction(ar, ac),
                         conditional: None,
                         mark: None,
                     });

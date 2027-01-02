@@ -7,7 +7,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use eoc_model::memory::{MemoryError, Room, Scope, collect, on_behalf};
-use eoc_model::{ObjectId, UnreadContent, Version};
+use eoc_model::{Diagnostic, ObjectId, UnreadContent, Version};
 use eoc_render::{ImagePage, RenderError};
 use eoc_text::Fonts;
 
@@ -452,6 +452,15 @@ impl<'a> PageSet<'a> {
         }
     }
 
+    /// What the selected pages show without some settings of the file. Worksheets list theirs apart.
+    pub fn unfinished(&self) -> Vec<Diagnostic> {
+        match &self.source {
+            Source::Document(job) => job.unfinished(),
+            Source::Slides(pages) => pages.output.unfinished().cloned().collect(),
+            Source::Sheets(_) => Vec::new(),
+        }
+    }
+
     pub fn pages(&self) -> Vec<PageInfo> {
         match &self.source {
             Source::Document(job) => job
@@ -556,19 +565,19 @@ impl<'a> PageSet<'a> {
     /// One attempt of `embed`. A text document brings the trace of all its pages.
     pub(crate) fn embedded(
         &self,
+        options: &PdfOptions,
         rounds: &mut Rounds,
         document: Option<Trace>,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Option<PdfFile>> {
-        let options = PdfOptions::default();
         let (uses, result) = match &self.source {
-            Source::Document(job) => job.encoded(&options, cancelled),
+            Source::Document(job) => job.encoded(options, cancelled),
             Source::Slides(pages) => {
-                let (mut uses, result) = pages.output.encoded(&options, cancelled);
+                let (mut uses, result) = pages.output.encoded(options, cancelled);
                 uses.renumber(&pages.physical);
                 (uses, result)
             }
-            Source::Sheets(pages) => pages.encoded(&options, cancelled),
+            Source::Sheets(pages) => pages.encoded(options, cancelled),
         };
         let trace = match &self.source {
             Source::Document(_) => document.unwrap_or_default(),

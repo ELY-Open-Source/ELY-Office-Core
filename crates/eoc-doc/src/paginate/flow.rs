@@ -15,7 +15,7 @@ use super::{
     emu,
     output::fits,
     runs::{Content, Measured},
-    spacing::{Previous, height, line_pitch, natural, set_height},
+    spacing::{Previous, height, line_pitch, natural, set_height, sizes},
 };
 use crate::wrap::place_frame;
 use crate::{ListLabel, PlacedPicture, WrapContext, text_intervals};
@@ -195,7 +195,7 @@ impl Pager<'_> {
     ) -> Result<Continuation> {
         let id = content.object;
         self.charge(content.text.len())?;
-        if self.y > self.vertical().start || self.column != 0 {
+        if self.y != self.vertical().start || self.column != 0 {
             if flow.page_break_before == Some(true) {
                 self.new_page()?;
                 self.region.begins = Begins::OwnBreak;
@@ -206,7 +206,7 @@ impl Pager<'_> {
         }
         self.prepare_notes(&mut content)?;
         content.exact = matches!(flow.line, Some(LineSpacing::Exact(_)));
-        content.rtl = flow.bidi;
+        content.rtl = self.direction(flow);
         content.hyphenate(self.model, self.options, flow);
         self.character_grid(&mut content, &self.section)?;
         let shift = self.number_offset(&content, label, flow)?;
@@ -215,6 +215,15 @@ impl Pager<'_> {
             .or_else(|| label.map(|l| l.first_line))
             .unwrap_or(0))
             - shift;
+        let column = self.horizontal();
+        let start = emu(flow.start.or_else(|| label.map(|l| l.indent)).unwrap_or(0));
+        let room = column.end - column.start - start - first.max(0) - emu(flow.end.unwrap_or(0));
+        for (id, item) in &mut content.inline {
+            // Word gives a wide equation a line of its own and lets it run over the edge.
+            if matches!(self.model.object(*id)?, Object::Equation(_)) {
+                item.advance = item.advance.min(room.max(1));
+            }
+        }
         let style = self.model.object_style(id)?;
         let mark = content
             .mark_style
@@ -222,7 +231,7 @@ impl Pager<'_> {
             .unwrap_or(&self.options.default_style);
         let marker = self.mark_metrics(mark)?;
         content.marker = Some(marker);
-        let estimate = height(self.model, marker.0, flow.line, grid, false)?.0;
+        let estimate = height(self.model, (marker.0, marker.0), flow.line, grid, false)?.0;
         let anchors = Anchors::new(&content, pictures);
         let postpone = match content.breaks.get(&0) {
             Some(Break::Page) => true,
@@ -408,7 +417,7 @@ impl Pager<'_> {
                 state.lines = self.shape_body(content, state.byte, state.graphemes, p)?;
                 for measured in &mut state.lines {
                     let line = &mut measured.line;
-                    let dimensions = height(self.model, line.metrics, flow.line, grid, false)?;
+                    let dimensions = height(self.model, sizes(line), flow.line, grid, false)?;
                     set_height(line, dimensions);
                 }
                 state.prior = Some((width, origin));
@@ -419,7 +428,7 @@ impl Pager<'_> {
                 .ok_or(PaginationError::InvalidGeometry)?
                 .line;
             let at_top = self.y == body.start && self.column == 0;
-            let dimensions = height(self.model, line.metrics, flow.line, grid, at_top)?;
+            let dimensions = height(self.model, sizes(line), flow.line, grid, at_top)?;
             let h = dimensions.0;
             let single = natural(line.metrics)?;
             let look = content.decoration;
@@ -698,7 +707,12 @@ impl Pager<'_> {
         let format = inherited.as_ref().unwrap_or(self.model.default_format());
         let mut style = eoc_render::text_style(&self.options.default_style, format);
         super::typography::word_features(self.model, &mut style);
-        let layout = eoc_render::math::layout(equation, self.fonts, &style)
+        let layout = if self.model.equation_stands_alone(object)? {
+            eoc_render::math::display
+        } else {
+            eoc_render::math::layout
+        };
+        let layout = layout(equation, self.fonts, &style)
             .map_err(|reason| PaginationError::Render { object, reason })?;
         let (mut metrics, fallback) = self.mark_metrics(&style)?;
         metrics.include(eoc_text::LineMetrics {
@@ -736,13 +750,20 @@ impl Pager<'_> {
         self.flush_gap();
         let (formula, metrics, fallback) = self.math(object, equation)?;
         let width = formula.0.width_emu();
-        let (h, ascent) = height(self.model, metrics, None, line_pitch(&self.section), false)?;
+        let (h, ascent) = height(
+            self.model,
+            (metrics, metrics),
+            None,
+            line_pitch(&self.section),
+            false,
+        )?;
         let mut scans = 0;
         let band = loop {
             self.fit(object, h)?;
             let column = self.horizontal();
+            // Word lets a wide equation run over the edge of its column.
             if width > column.end - column.start {
-                return Err(PaginationError::Overflow(object));
+                break column;
             }
             if let Some(area) = self.band(object, 0, 0, self.y..self.y + h)?
                 && area.end - area.start >= width
@@ -756,7 +777,8 @@ impl Pager<'_> {
             self.y += h;
         };
         self.marker_fallback(self.pages.len() - 1, object, fallback)?;
-        self.print_math(object, formula, band.start, self.y + ascent)?;
+        let x = band.start + (band.end - band.start - width).max(0) / 2;
+        self.print_math(object, formula, x, self.y + ascent)?;
         self.y += h;
         Ok(())
     }
@@ -791,8 +813,13 @@ impl Pager<'_> {
                 );
                 self.mark_metrics(&style)?
             };
-            let (height, ascent) =
-                height(self.model, metrics, None, line_pitch(&self.section), false)?;
+            let (height, ascent) = height(
+                self.model,
+                (metrics, metrics),
+                None,
+                line_pitch(&self.section),
+                false,
+            )?;
             self.fit(object, height)?;
             self.marker_fallback(self.pages.len() - 1, object, fallback)?;
             (self.y..self.y + height, self.y + ascent)

@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, OnceLock};
 
+use super::pivoted::{PivotLook, Pivoted};
 use super::{BorderLine, GridTracks, LineStyle, StructuredTable, Table, TableAppearance};
-use crate::{EMU_PER_LOGICAL_PX, Format, Model};
+use crate::{CellRange, EMU_PER_LOGICAL_PX, Format, Model, ObjectId};
 
-type Rgb = [u8; 3];
+pub(super) type Rgb = [u8; 3];
 
 /// The scheme that Excel gives a workbook without a theme, in the order of cell colors.
 const OFFICE: [Rgb; 12] = [
@@ -87,37 +88,55 @@ pub fn sheet_tint(base: [u8; 3], tint: f64) -> [u8; 3] {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Tone {
+pub(super) struct Tone {
     slot: usize,
     tint: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Line {
-    pixels: u32,
-    style: LineStyle,
-    tone: Tone,
+pub(super) struct Line {
+    pub pixels: u32,
+    pub style: LineStyle,
+    pub tone: Tone,
+}
+
+impl Line {
+    pub(super) fn border(&self, rgb: Rgb) -> BorderLine {
+        BorderLine {
+            width_emu: self.pixels * EMU_PER_LOGICAL_PX as u32,
+            style: self.style,
+            rgb,
+        }
+    }
 }
 
 /// Lines stand in the order left, top, bottom, right, between columns, between rows.
 #[derive(Clone, Copy, Debug)]
-struct Element {
+pub(super) struct Element {
     bold: bool,
     font: Option<Tone>,
     fill: Option<Tone>,
-    lines: [Option<Line>; 6],
+    pub lines: [Option<Line>; 6],
+    /// Lines of weaker parts that this one takes away.
+    pub cleared: [bool; 6],
 }
 
-const LEFT: usize = 0;
-const TOP: usize = 1;
-const BOTTOM: usize = 2;
-const RIGHT: usize = 3;
-const COLUMNS: usize = 4;
-const ROWS: usize = 5;
+impl Element {
+    pub(super) const LEFT: usize = 0;
+    pub(super) const TOP: usize = 1;
+    pub(super) const BOTTOM: usize = 2;
+    pub(super) const RIGHT: usize = 3;
+    pub(super) const COLUMNS: usize = 4;
+    pub(super) const ROWS: usize = 5;
+}
 
 type Style = [Option<Element>; 9];
+/// The elements of each style by the numbers of Excel.
+pub(super) type Styles<const COUNT: usize> = BTreeMap<&'static str, [Option<Element>; COUNT]>;
 
-static BUILT_IN: LazyLock<BTreeMap<&str, Style>> = LazyLock::new(|| {
+static BUILT_IN: LazyLock<Styles<9>> = LazyLock::new(|| parse_styles(include_str!("styles.tsv")));
+
+pub(super) fn parse_styles<const COUNT: usize>(text: &'static str) -> Styles<COUNT> {
     let tone = |text: &str| {
         let (slot, tint) = text.split_once(':')?;
         Some(Tone {
@@ -140,23 +159,24 @@ static BUILT_IN: LazyLock<BTreeMap<&str, Style>> = LazyLock::new(|| {
         })
     };
     let mut styles = BTreeMap::new();
-    for row in include_str!("styles.tsv").lines().skip(1) {
+    for row in text.lines().skip(1) {
         let fields: Vec<_> = row.split('\t').collect();
         let [name, element, bold, font, fill, lines @ ..] = &fields[..] else {
             continue;
         };
-        let style: &mut Style = styles.entry(*name).or_insert([None; 9]);
+        let style: &mut [Option<Element>; COUNT] = styles.entry(*name).or_insert([None; COUNT]);
         if let Some(slot) = element.parse().ok().and_then(|i: usize| style.get_mut(i)) {
             *slot = Some(Element {
                 bold: *bold == "1",
                 font: tone(font),
                 fill: tone(fill),
                 lines: std::array::from_fn(|i| lines.get(i).and_then(|text| line(text))),
+                cleared: std::array::from_fn(|i| lines.get(i) == Some(&"none")),
             });
         }
     }
     styles
-});
+}
 
 /// Parts of a table from the strongest to the weakest. A part without a property leaves it to the next.
 #[derive(Clone, Copy)]
@@ -322,6 +342,8 @@ pub struct TableLooks<'a> {
     palette: SheetPalette,
     tables: Vec<Styled<'a>>,
     unknown: Vec<&'a StructuredTable>,
+    pivots: Vec<Pivoted<'a>>,
+    unknown_pivots: Vec<&'a PivotLook>,
 }
 
 impl<'a> TableLooks<'a> {
@@ -330,7 +352,15 @@ impl<'a> TableLooks<'a> {
             palette: model.sheet_palette().cloned().unwrap_or_default(),
             tables: Vec::new(),
             unknown: Vec::new(),
+            pivots: Vec::new(),
+            unknown_pivots: Vec::new(),
         };
+        for look in sheet.pivot_looks() {
+            match Pivoted::new(look) {
+                Some(pivot) => looks.pivots.push(pivot),
+                None => looks.unknown_pivots.push(look),
+            }
+        }
         let grid = sheet.grid();
         for table in sheet.structured_tables() {
             let Some(options) = &table.appearance else {
@@ -352,12 +382,26 @@ impl<'a> TableLooks<'a> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tables.is_empty()
+        self.tables.is_empty() && self.pivots.is_empty()
     }
 
     /// Tables whose style is not built in. They are shown without it.
     pub fn unknown(&self) -> &[&'a StructuredTable] {
         &self.unknown
+    }
+
+    /// The same for pivot tables, as ranges of one worksheet.
+    pub fn unknown_pivots(&self, sheet: ObjectId) -> impl Iterator<Item = CellRange> + '_ {
+        self.unknown_pivots.iter().map(move |look| {
+            let (rows, columns) = look.rows_and_columns();
+            CellRange {
+                table: sheet,
+                first_row: rows.start,
+                first_column: columns.start,
+                row_count: rows.end - rows.start,
+                column_count: columns.end - columns.start,
+            }
+        })
     }
 
     fn color(&self, tone: Tone) -> Rgb {
@@ -366,9 +410,12 @@ impl<'a> TableLooks<'a> {
     }
 
     fn find<T>(&self, at: (u32, u32), property: impl Fn(&Element) -> Option<T>) -> Option<T> {
-        self.tables
-            .iter()
-            .find_map(|table| table.find(at, &property))
+        let tables = self.tables.iter();
+        let found = tables.filter_map(|table| table.find(at, &property)).next();
+        found.or_else(|| {
+            let mut pivots = self.pivots.iter();
+            pivots.find_map(|pivot| pivot.find(at, &property))
+        })
     }
 
     pub fn fill(&self, row: u32, column: u32) -> Option<Rgb> {
@@ -397,9 +444,9 @@ impl<'a> TableLooks<'a> {
         level: bool,
     ) -> Option<BorderLine> {
         let [before, after, between] = if level {
-            [TOP, BOTTOM, ROWS]
+            [Element::TOP, Element::BOTTOM, Element::ROWS]
         } else {
-            [LEFT, RIGHT, COLUMNS]
+            [Element::LEFT, Element::RIGHT, Element::COLUMNS]
         };
         let line = self.tables.iter().find_map(|table| {
             LAYERS.into_iter().find_map(|layer| {
@@ -420,12 +467,12 @@ impl<'a> TableLooks<'a> {
                     region.element?.lines[after]
                 })
             })
-        })?;
-        Some(BorderLine {
-            width_emu: line.pixels * EMU_PER_LOGICAL_PX as u32,
-            style: line.style,
-            rgb: self.color(line.tone),
-        })
+        });
+        if let Some(line) = line {
+            return Some(line.border(self.color(line.tone)));
+        }
+        let mut pivots = self.pivots.iter();
+        pivots.find_map(|pivot| pivot.line(first, second, level, |tone| self.color(tone)))
     }
 }
 

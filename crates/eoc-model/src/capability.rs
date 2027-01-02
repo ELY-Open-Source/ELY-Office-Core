@@ -2,8 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::diagnostics::Output;
 use crate::{
-    CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Impact, Location, Model,
-    ModelError, Object, ObjectId,
+    CellAddress, ChangeSet, CommentTarget, Diagnostic, DiagnosticKind, Location, Model, ModelError,
+    Object, ObjectId,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -95,8 +95,25 @@ impl ChangeSet {
         a.same_sheet_settings(b) || a.same_but_line_breaks(b, cells)
     }
 
-    fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = CellAddress> {
+    pub(crate) fn table_cells(&self, id: ObjectId) -> impl Iterator<Item = CellAddress> {
         self.cells.table(id)
+    }
+
+    /// Changes of the objects above the cells of a worksheet and of single cells, and nothing else.
+    fn beside_cells(&self, id: ObjectId, before: &Model, after: &Model) -> bool {
+        let (Some(old), Some(new)) = (before.objects.get(&id), after.objects.get(&id)) else {
+            return false;
+        };
+        let (Object::Table(a), Object::Table(b)) = (old.object.as_ref(), new.object.as_ref())
+        else {
+            return false;
+        };
+        !self.reordered.contains(&id)
+            && a.drawings() != b.drawings()
+            && a.document_layout() == b.document_layout()
+            && a.same_cell_settings(b)
+            && old.style == new.style
+            && self.styles.is_empty()
     }
 
     fn local_cells(&self, id: ObjectId, before: &Model, after: &Model) -> bool {
@@ -155,9 +172,12 @@ impl Model {
     // A slide object carries its own frame, so other opaque parts of the deck do not depend on it.
     fn slide_place_is_exact(&self, id: ObjectId) -> bool {
         self.objects.get(&id).is_some_and(|e| e.slide.is_some())
-            && !self.issues.get(&Some(id)).into_iter().flatten().any(|d| {
-                d.kind == DiagnosticKind::UnknownLayoutOption && d.impact != Impact::PaintIncomplete
-            })
+            && !self
+                .issues
+                .get(&Some(id))
+                .into_iter()
+                .flatten()
+                .any(|d| d.kind == DiagnosticKind::UnknownLayoutOption && !d.is_look())
     }
 
     fn object_restriction(&self, id: ObjectId) -> Result<Option<&Diagnostic>, ModelError> {
@@ -233,6 +253,18 @@ impl Model {
         changes: &ChangeSet,
         calculation: bool,
     ) -> Option<&Diagnostic> {
+        let permits = |id| self.permits(other, changes, id);
+        self.restriction_where(other, changes, calculation, &permits)
+    }
+
+    /// `permits` tells whether the protection of a worksheet allows its part of the change.
+    fn restriction_where(
+        &self,
+        other: &Model,
+        changes: &ChangeSet,
+        calculation: bool,
+        permits: &dyn Fn(ObjectId) -> bool,
+    ) -> Option<&Diagnostic> {
         if self.issues.is_empty() || changes.is_empty() {
             return None;
         }
@@ -259,6 +291,12 @@ impl Model {
                     return false;
                 }
                 match (&issue.kind, &issue.location) {
+                    // A tab without cells keeps its place by itself.
+                    (DiagnosticKind::UnsupportedObject, Location::Source { part, .. })
+                        if self.other_tabs().iter().any(|tab| tab.part == **part) =>
+                    {
+                        false
+                    }
                     (DiagnosticKind::Loading, _)
                     | (DiagnosticKind::ProtectedStructure, _)
                     | (DiagnosticKind::UnsupportedObject, Location::Source { .. }) => structural,
@@ -279,13 +317,33 @@ impl Model {
             let Some(entry) = self.objects.get(&id) else {
                 continue;
             };
+            // The protection of the worksheet allows exactly this change.
+            let permitted = self.sheet(id).is_some() && permits(id);
+            let gone = self.sheet(id).is_some() && !other.objects.contains_key(&id);
             if let Some(issues) = self.issues.get(&Some(id)) {
                 let local = changes.local_cells(id, self, other);
+                let beside = changes.beside_cells(id, self, other);
                 for issue in issues {
-                    if untouched(issue) || (calculation && passes(issue) && local) {
+                    if untouched(issue)
+                        || (calculation && passes(issue) && local)
+                        || permitted && issue.kind == DiagnosticKind::ProtectedRegion
+                    {
+                        continue;
+                    }
+                    // What is only kept goes with its worksheet, because nothing is left beside it.
+                    if gone
+                        && issue.kind == DiagnosticKind::UnsupportedObject
+                        && issue.level == Capability::Preserve
+                    {
                         continue;
                     }
                     if matches!(issue.location, Location::Cells(range) if local && !changes.touches(self,range))
+                    {
+                        continue;
+                    }
+                    // The lock of a cell guards that cell and not the objects above it.
+                    if issue.kind == DiagnosticKind::ProtectedRegion
+                        && matches!(issue.location, Location::Cells(range) if beside && !changes.touches(self,range))
                     {
                         continue;
                     }
@@ -300,7 +358,8 @@ impl Model {
                         for issue in issues {
                             // A chart reads a formula result. Its cell still guards direct writes.
                             if issue.output == Some(Output::Formula)
-                                || calculation && issue.kind == DiagnosticKind::ProtectedRegion
+                                || issue.kind == DiagnosticKind::ProtectedRegion
+                                    && (calculation || permits(values.table))
                             {
                                 continue;
                             }
@@ -347,12 +406,48 @@ impl Model {
         before.check_changes(&next, changes)
     }
 
+    /// A field that runs over several paragraphs loses both of its ends or none.
+    fn check_field_ends(&self, after: &Model, changes: &ChangeSet) -> Result<(), ModelError> {
+        let open = |model: &Model, id| {
+            let properties = model.paragraph_properties(id);
+            properties.map_or(0, |p| crate::reference::open_fields(&p.references))
+        };
+        let mut balance = 0;
+        let mut first = None;
+        let ids = [&changes.removed, &changes.updated, &changes.inserted];
+        for &id in ids.into_iter().flatten() {
+            let change = open(after, id) - open(self, id);
+            balance += change;
+            if change != 0 {
+                first.get_or_insert(id);
+            }
+        }
+        let moved = (changes.reordered.iter()).find(|&&id| open(self, id) != 0);
+        match moved.copied().or(first.filter(|_| balance != 0)) {
+            Some(id) => Err(crate::reference::kept(id)),
+            None => Ok(()),
+        }
+    }
+
+    /// Compare as the work of a conversion, which worksheets protected without a secret do not stop.
+    pub(crate) fn check_projection(
+        &self,
+        after: &Model,
+        changes: &ChangeSet,
+    ) -> Result<(), ModelError> {
+        let [mut before, mut next] = [self.fork(), after.fork()];
+        before.open_sheets();
+        next.open_sheets();
+        before.check_changes(&next, changes)
+    }
+
     pub(crate) fn check_changes(
         &self,
         after: &Model,
         changes: &ChangeSet,
     ) -> Result<(), ModelError> {
         self.check_sheet_changes(after, changes)?;
+        self.check_field_ends(after, changes)?;
         after.check_animation_edits(self, changes)?;
         for &id in changes.inserted.iter().chain(&changes.updated) {
             if after.objects.contains_key(&id) {
@@ -368,15 +463,18 @@ impl Model {
         let next = if std::ptr::eq(self, after) {
             None
         } else {
-            after.restriction(self, changes, false)
+            // Cells that arrive locked do not forbid the change that brought them.
+            let permits = |id| self.permits(after, changes, id) || after.permits(self, changes, id);
+            after.restriction_where(self, changes, false, &permits)
         };
         if let Some(d) = before.into_iter().chain(next).max_by_key(|d| d.level) {
             return Err(d.error());
         }
-        // A sheet projection may move a thread but cannot replace, edit or remove it.
+        // Where the format cannot store them, a thread may move but not be replaced, edited or removed.
         for key in &changes.comments {
             if let Some(old) = self.comments.by_id.get(key)
                 && matches!(old.target, CommentTarget::Cell(_))
+                && !self.comments.cell_threads
                 && self.comments.threads.contains_key(key)
                 && (after.comments.threads.get(key) != self.comments.threads.get(key)
                     || after.comments.notes.contains_key(key)

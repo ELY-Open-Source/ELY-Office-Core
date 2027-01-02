@@ -1,4 +1,6 @@
 //! Printed headers, footers and heading labels in page EMUs.
+use std::num::NonZeroU16;
+
 use eoc_model::{Banner, BannerItem, BannerRun, CalculatedValue, Format, TextFormat, Underline};
 use eoc_render::{MAX_EMU, styled_ranges, text_style};
 use eoc_table::format::{DateSystem, Locale, NumberFormat};
@@ -90,6 +92,12 @@ pub(super) struct Band {
     pub edge: i64,
     pub footer: bool,
     pub percent: u16,
+    /// Letters take the widths of Excel's printer.
+    pub printed: bool,
+}
+
+fn printed(percent: u16, on: bool) -> Option<NonZeroU16> {
+    NonZeroU16::new(percent).filter(|_| on)
 }
 
 pub(super) fn place(
@@ -130,7 +138,8 @@ pub(super) fn place(
             .iter()
             .map(|run| text_style(style, &run.format).size_emu);
         let size = sizes.max().unwrap_or(style.size_emu);
-        let paragraph = Paragraph::new(MAX_EMU as i64, size * 6 / 5);
+        let mut paragraph = Paragraph::new(MAX_EMU as i64, size * 6 / 5);
+        paragraph.print_percent = printed(band.percent, band.printed);
         let layout = fonts
             .layout(&text, style, &ranges, &paragraph)
             .map_err(|error| SheetError::Geometry(error.into()))?;
@@ -180,11 +189,12 @@ pub(super) fn place(
 pub(super) fn label(
     text: &str,
     rect: PrintRect,
-    percent: u16,
+    (percent, exact): (u16, bool),
     fonts: &mut Fonts,
     style: &TextStyle,
 ) -> Result<PlacedMark> {
-    let paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu * 6 / 5);
+    let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu * 6 / 5);
+    paragraph.print_percent = printed(percent, exact);
     let layout = fonts
         .layout(text, style, &[], &paragraph)
         .map_err(|error| SheetError::Geometry(error.into()))?;

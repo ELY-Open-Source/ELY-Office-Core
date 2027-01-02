@@ -429,3 +429,28 @@ fn ambiguous_runs_and_unrepresentable_values_refuse_encoding_and_undo_cleanly() 
     assert_eq!(package.encode(&updated), Err(Error::Unrepresentable));
     Ok(())
 }
+
+/// Word stores what a theme color comes to with its tint or shade. The binding stays when something else changes.
+#[test]
+fn text_in_a_shaded_theme_color_has_the_color_that_is_stored_with_it() -> Result<()> {
+    let binding = r#"<w:color w:val="0F4761" w:themeColor="accent1" w:themeShade="BF"/>"#;
+    let body = format!(r#"<w:p><w:r><w:rPr>{binding}</w:rPr><w:t>ab</w:t></w:r></w:p>"#);
+    for class in [Strict, Transitional] {
+        let (package, doc) = open(class, xml_document(class, &body))?;
+        let before = doc.snapshot()?;
+        let id = before.model().order()[0];
+        let formats = before.model().text_formats(id)?;
+        assert_eq!(formats[0].format.color_rgb, Some([0x0f, 0x47, 0x61]));
+        let updated = doc.edit(before.version(), |tx| {
+            let bold = Format {
+                bold: Some(true),
+                ..Default::default()
+            };
+            tx.set_text_format(id, 0..2, bold)
+        })?;
+        let (copy, _) = Package::open(&package.encode(&updated)?)?;
+        let source = std::str::from_utf8(copy.part(MAIN)?).map_err(|_| Error::InvalidXml)?;
+        assert!(source.contains(binding));
+    }
+    Ok(())
+}

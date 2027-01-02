@@ -1,12 +1,14 @@
 use super::*;
-use eoc::model::{CalculatedValue, CellAddress, CellValue, Comment, CommentId, CommentTarget};
+use eoc::model::{
+    CalculatedValue, CellAddress, CellRange, CellValue, Comment, CommentId, CommentTarget,
+};
 use eoc::table::{
     calculation::{Calculator, Command},
     edit,
     eval::Context,
     workbook,
 };
-use eoc_io::{ConversionEffect, ConversionSubject};
+use eoc_io::{ConversionEffect, ConversionSubject, SheetRangeOptions};
 
 fn sheets() -> impl Iterator<Item = FileFormat> {
     formats().filter(|f| f.app() == Table)
@@ -146,30 +148,67 @@ fn every_sheet_profile_keeps_notes_on_reordered_sheets_even_at_identical_address
 }
 
 #[test]
-fn a_strict_copy_names_every_note_that_excel_does_not_show() -> Result<()> {
+fn a_strict_copy_names_every_shown_note_that_excel_hides() -> Result<()> {
     for format in sheets() {
         let bytes = source(format)?;
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
         let state = session.document(file)?.snapshot()?;
-        let [a, b] = [state.model().order()[0], state.model().order()[1]];
+        let a = state.model().order()[0];
         for target in sheets().filter(|&other| other != format) {
             let plan = session.plan_conversion(&state, target)?;
             let named = plan.differences().iter().filter_map(|diff| {
                 let ConversionSubject::Note(cell) = diff.subject else {
                     return None;
                 };
-                assert_eq!(diff.effect, ConversionEffect::Discard);
+                assert_eq!(diff.effect, ConversionEffect::Flatten);
                 Some(cell)
             });
-            let mut named: Vec<_> = named.collect();
-            named.sort_by_key(|cell| (cell.table != a, cell.row));
+            let named: Vec<_> = named.collect();
             if target == Xlsx(Strict) {
-                assert_eq!(named, [at(a, 2, 1), at(b, 0, 0), at(b, 2, 1)], "{format:?}");
+                assert_eq!(named, [at(a, 2, 1)], "{format:?}");
                 assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
             } else {
                 assert_eq!(named, [], "{format:?} {target:?}");
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_part_of_a_workbook_keeps_its_notes_in_both_classes() -> Result<()> {
+    for class in [Strict, Transitional] {
+        let (package, document) = Package::open(&source(Xlsx(Transitional))?)?;
+        let state = document.snapshot()?;
+        let [a, b] = [state.model().order()[0], state.model().order()[1]];
+        for (table, shown) in [(a, true), (b, false)] {
+            let range = CellRange {
+                table,
+                first_row: 0,
+                first_column: 0,
+                row_count: 5,
+                column_count: 5,
+            };
+            let options = SheetRangeOptions {
+                comments: true,
+                ..Default::default()
+            };
+            let plan = package.plan_sheet_range(&state, &[range], Xlsx(class), options)?;
+            let named = plan
+                .differences()
+                .iter()
+                .filter_map(|diff| match diff.subject {
+                    ConversionSubject::Note(cell) => Some(cell),
+                    _ => None,
+                });
+            let expected = (shown && class == Strict).then(|| at(a, 2, 1));
+            assert!(named.eq(expected), "{class:?}");
+            let bytes = plan.encode()?;
+            let copy = reopened(&bytes, Xlsx(class))?;
+            assert_eq!(copy.model().comments().count(), if shown { 1 } else { 2 });
+            let comments = part(&bytes, "xl/comments1.xml")?;
+            assert_eq!(comments.contains(r#"shapeId="1025""#), class == Strict);
         }
     }
     Ok(())

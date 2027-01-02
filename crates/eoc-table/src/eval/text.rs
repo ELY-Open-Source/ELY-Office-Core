@@ -1,13 +1,14 @@
 //! Text functions. Positions count characters or UTF-16 units, as the compatibility version of the workbook says.
 use super::signature::Signature;
-use super::{Engine, EvalError, Operand, Result, Shape, Value, scalar, start};
-use crate::format::{Culture, Locale, display, general, round_number};
+use super::{Engine, EvalError, Operand, Result, Shape, Value, pages, scalar, start};
+use crate::format::{CodePage, Culture, Locale, display, general, round_number};
 use crate::formula::Parameter;
 use crate::formula::Parameter::{
     DecimalSeparator, Delimiter, Digits, GroupSeparator, IfMissing, IgnoreEmpty, Length, MatchEnd,
     MatchMode, NoSeparators, Number, Occurrence, Range, Replacement, Searched, Start, Strict, Text,
     Times,
 };
+use eoc_model::halves;
 use scalar::{Scalar, error, number};
 
 mod baht;
@@ -15,11 +16,13 @@ mod split;
 
 pub(super) const SIGNATURES: &[Signature] = &[
     Signature::new("ARRAYTOTEXT", &[Range, Strict], 1).lifting(0b10),
+    Signature::new("ASC", &[Text], 1),
     Signature::new("BAHTTEXT", &[Number], 1),
     Signature::new("CHAR", &[Number], 1),
     Signature::new("CLEAN", &[Text], 1),
     Signature::new("CODE", &[Text], 1),
     Signature::new("CONCATENATE", &[Text], 1).repeating(1, 255),
+    Signature::new("DBCS", &[Text], 1),
     Signature::new("DOLLAR", &[Number, Digits], 1),
     Signature::new("EXACT", &[Text, Text], 2),
     Signature::new("FIND", &[Searched, Text, Start], 2),
@@ -79,21 +82,15 @@ const AMOUNT: usize = 255;
 /// The functions that cut a text take no larger position or count.
 const REACH: f64 = i32::MAX as f64;
 
-/// Windows-1252 from 0x80 to 0x9F. Positions without a character keep their control code.
-const WINDOWS: [char; 32] = [
-    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
-    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
-];
-
 fn invalid() -> Value {
     error("#VALUE!")
 }
 
 fn fitting(text: String) -> Scalar<Value> {
-    if text.encode_utf16().take(LONGEST + 1).count() > LONGEST {
+    if halves::count(&text, false) > LONGEST {
         return Err(invalid());
     }
-    Ok(Value::Text(text))
+    Ok(Value::Text(halves::join(text)))
 }
 
 /// Letters that change into several ones, such as "ß", stay as they are.
@@ -115,19 +112,11 @@ fn lower(c: char) -> char {
     }
 }
 
-/// How much a character adds to a position.
-fn measure(c: char, culture: Culture) -> usize {
-    if culture.characters { 1 } else { c.len_utf16() }
-}
-
-/// The columns of a character in the functions whose names end in B.
-fn width(c: char, culture: Culture) -> usize {
-    let double = matches!(
-        culture.locale,
-        Locale::ZhCn | Locale::ZhTw | Locale::ZhHk | Locale::JaJp
-    );
-    let single = c.is_ascii() || matches!(c, '\u{ff61}'..='\u{ff9f}');
-    c.len_utf16() * (1 + usize::from(double && !single))
+/// The columns of a letter in the functions whose names end in B.
+fn width(letter: u32, culture: Culture) -> usize {
+    let double = culture.page.is_double_byte();
+    let single = matches!(letter, 0..=0x7f | 0xff61..=0xff9f);
+    (1 + usize::from(letter > 0xffff)) * (1 + usize::from(double && !single))
 }
 
 struct Inputs<'a> {
@@ -138,6 +127,15 @@ struct Inputs<'a> {
 impl Inputs<'_> {
     fn text(&self, index: usize) -> Scalar<String> {
         scalar::text(&self.values[index], self.culture)
+    }
+
+    /// What positions count: characters, or UTF-16 units in the workbooks of older versions.
+    fn letters(&self, index: usize, fold: bool) -> Scalar<Vec<u32>> {
+        let mut text = self.text(index)?;
+        if fold {
+            text = text.chars().map(upper).collect();
+        }
+        Ok(halves::letters(&text, self.culture.characters))
     }
 
     fn number(&self, index: usize, default: f64) -> Scalar<f64> {
@@ -154,6 +152,14 @@ impl Inputs<'_> {
             return Err(invalid());
         }
         Ok(n as usize)
+    }
+
+    /// What cannot be read as a number comes before what is out of range.
+    fn numbers(&self, places: std::ops::Range<usize>) -> Scalar<()> {
+        for index in places {
+            self.number(index, 0.0)?;
+        }
+        Ok(())
     }
 
     /// A count for the functions that refuse one beyond the longest text by far.
@@ -177,36 +183,33 @@ impl Inputs<'_> {
 }
 
 /// The byte where the first characters that fit the count end.
-fn prefix(text: &str, count: usize, size: impl Fn(char) -> usize) -> usize {
+/// Where the letters end that fit into a size.
+fn prefix(text: &[u32], count: usize, size: impl Fn(u32) -> usize) -> usize {
     let mut used = 0;
-    for (at, c) in text.char_indices() {
-        used += size(c);
-        if used > count {
-            return at;
-        }
-    }
-    text.len()
+    let fits = text.iter().position(|&letter| {
+        used += size(letter);
+        used > count
+    });
+    fits.unwrap_or(text.len())
 }
 
 fn middle(
-    text: &str,
+    text: &[u32],
     first: usize,
     count: usize,
-    size: impl Fn(char) -> usize,
+    size: impl Fn(u32) -> usize,
 ) -> std::ops::Range<usize> {
     let from = prefix(text, first, &size);
     from..from + prefix(&text[from..], count, size)
 }
 
-fn right(text: &str, count: usize, size: impl Fn(char) -> usize) -> &str {
+fn right(text: &[u32], count: usize, size: impl Fn(u32) -> usize) -> &[u32] {
     let mut used = 0;
-    for (at, c) in text.char_indices().rev() {
-        used += size(c);
-        if used > count {
-            return &text[at + c.len_utf8()..];
-        }
-    }
-    text
+    let last = text.iter().rposition(|&letter| {
+        used += size(letter);
+        used > count
+    });
+    &text[last.map_or(0, |at| at + 1)..]
 }
 
 fn proper(text: &str) -> String {
@@ -225,23 +228,30 @@ fn trimmed(text: &str) -> String {
     words.join(" ")
 }
 
-/// None stands for any one character.
-type Mask = Vec<Option<char>>;
+/// None stands for any one letter.
+type Mask = Vec<Option<u32>>;
 
 /// The parts of a search text between its asterisks.
-fn masks(pattern: &str) -> Vec<Mask> {
+fn masks(pattern: &[u32]) -> Vec<Mask> {
+    const ANY: u32 = '*' as u32;
+    const ONE: u32 = '?' as u32;
+    const PLAIN: u32 = '~' as u32;
     let mut parts = vec![Mask::new()];
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        let item = match c {
-            '*' => {
+    let mut letters = pattern.iter().copied().peekable();
+    while let Some(letter) = letters.next() {
+        let item = match letter {
+            ANY => {
                 parts.push(Mask::new());
                 continue;
             }
-            '?' => None,
-            '~' if chars.peek().is_none() => continue,
-            '~' => Some(chars.next_if(|c| matches!(c, '*' | '?' | '~')).unwrap_or(c)),
-            other => Some(upper(other)),
+            ONE => None,
+            PLAIN if letters.peek().is_none() => continue,
+            PLAIN => Some(
+                letters
+                    .next_if(|letter| matches!(*letter, ANY | ONE | PLAIN))
+                    .unwrap_or(letter),
+            ),
+            other => Some(other),
         };
         if let Some(part) = parts.last_mut() {
             part.push(item);
@@ -250,16 +260,16 @@ fn masks(pattern: &str) -> Vec<Mask> {
     parts
 }
 
-fn locate(part: &[Option<char>], text: &[char], from: usize) -> Option<usize> {
+fn locate(part: &[Option<u32>], text: &[u32], from: usize) -> Option<usize> {
     let last = text.len().checked_sub(part.len())?;
     (from..=last).find(|&at| {
         part.iter()
             .zip(&text[at..])
-            .all(|(mask, c)| mask.is_none_or(|mask| mask == *c))
+            .all(|(mask, letter)| mask.is_none_or(|mask| mask == *letter))
     })
 }
 
-fn search(pattern: &str, text: &[char], from: usize) -> Option<usize> {
+fn search(pattern: &[u32], text: &[u32], from: usize) -> Option<usize> {
     let parts = masks(pattern);
     let (first, rest) = parts.split_first()?;
     let found = locate(first, text, from)?;
@@ -273,21 +283,16 @@ fn search(pattern: &str, text: &[char], from: usize) -> Option<usize> {
 
 /// FIND compares exactly, SEARCH ignores case and knows wildcards.
 fn find(inputs: &Inputs<'_>, exact: bool, bytes: bool) -> Scalar<Value> {
-    let size = |c: char| {
+    let size = |letter| {
         if bytes {
-            width(c, inputs.culture)
+            width(letter, inputs.culture)
         } else {
-            measure(c, inputs.culture)
+            1
         }
     };
-    let needle = inputs.text(0)?;
-    let text = inputs.text(1)?;
+    let needle = inputs.letters(0, !exact)?;
+    let text = inputs.letters(1, !exact)?;
     let from = inputs.position(2, 1.0)?;
-    let text: Vec<char> = if exact {
-        text.chars().collect()
-    } else {
-        text.chars().map(upper).collect()
-    };
     let mut passed = 0;
     let mut first = 0;
     while passed < from {
@@ -299,7 +304,7 @@ fn find(inputs: &Inputs<'_>, exact: bool, bytes: bool) -> Scalar<Value> {
         return Err(invalid());
     }
     let found = if exact {
-        let needle: Mask = needle.chars().map(Some).collect();
+        let needle: Mask = needle.into_iter().map(Some).collect();
         locate(&needle, &text, from)
     } else {
         search(&needle, &text, from)
@@ -307,6 +312,24 @@ fn find(inputs: &Inputs<'_>, exact: bool, bytes: bool) -> Scalar<Value> {
     found
         .map(|at| number(text[..at].iter().map(|&c| size(c)).sum::<usize>() as f64 + 1.0))
         .ok_or_else(invalid)
+}
+
+/// Every place of `old`, or only one of them, with `new` instead.
+fn exchanged(text: &[u32], old: &[u32], new: &[u32], which: Option<usize>) -> Vec<u32> {
+    let mut result = Vec::with_capacity(text.len());
+    let (mut at, mut passed) = (0, 0);
+    while at < text.len() {
+        if text[at..].starts_with(old) {
+            let chosen = which.is_none_or(|which| which == passed);
+            result.extend_from_slice(if chosen { new } else { old });
+            passed += 1;
+            at += old.len();
+        } else {
+            result.push(text[at]);
+            at += 1;
+        }
+    }
+    result
 }
 
 fn substitute(inputs: &Inputs<'_>) -> Scalar<Value> {
@@ -320,6 +343,16 @@ fn substitute(inputs: &Inputs<'_>) -> Scalar<Value> {
     };
     if old.is_empty() {
         return Ok(Value::Text(text));
+    }
+    // Half a character is found inside whole ones too.
+    if halves::has_halves(&old) {
+        let text = inputs.letters(0, false)?;
+        return fitting(halves::from_letters(&exchanged(
+            &text,
+            &inputs.letters(1, false)?,
+            &inputs.letters(2, false)?,
+            which,
+        )));
     }
     let Some(which) = which else {
         let count = text.matches(&old).count();
@@ -337,19 +370,21 @@ fn substitute(inputs: &Inputs<'_>) -> Scalar<Value> {
 }
 
 fn replace(inputs: &Inputs<'_>, bytes: bool) -> Scalar<Value> {
-    let text = inputs.text(0)?;
+    let text = inputs.letters(0, false)?;
+    inputs.numbers(1..3)?;
+    let new = inputs.text(3)?;
     let first = inputs.limited(1)?.checked_sub(1).ok_or_else(invalid)?;
     let count = inputs.limited(2)?;
-    let new = inputs.text(3)?;
-    let size = |c| {
+    let size = |letter| {
         if bytes {
-            width(c, inputs.culture)
+            width(letter, inputs.culture)
         } else {
-            measure(c, inputs.culture)
+            1
         }
     };
     let cut = middle(&text, first, count, size);
-    fitting(format!("{}{new}{}", &text[..cut.start], &text[cut.end..]))
+    let [before, after] = [&text[..cut.start], &text[cut.end..]].map(halves::from_letters);
+    fitting(format!("{before}{new}{after}"))
 }
 
 /// FIXED and DOLLAR: the format code that shows the rounded number.
@@ -361,10 +396,12 @@ fn rounded(inputs: &Inputs<'_>, money: bool) -> Scalar<Value> {
         return Err(invalid());
     }
     let places = places.max(-400.0) as i32;
-    // Dollars show the brackets of a negative amount even if nothing else is left of it.
-    let brackets = money && inputs.culture.locale == Locale::EnUs && value < 0.0;
-    let value = if brackets { -value } else { value };
+    let negative = value < 0.0;
     let value = round_number(value, places).map_err(|_| error("#NUM!"))?;
+    // Dollars show the brackets of a negative amount even if no digit is left of it.
+    let brackets =
+        money && inputs.culture.locale == Locale::EnUs && negative && (places >= 0 || value != 0.0);
+    let value = if brackets { value.abs() } else { value };
     let mut digits = String::from(if plain { "0" } else { "#,##0" });
     if places > 0 {
         digits.push('.');
@@ -402,6 +439,9 @@ fn separator(inputs: &Inputs<'_>, index: usize, default: char) -> Scalar<char> {
 fn number_value(inputs: &Inputs<'_>) -> Scalar<Value> {
     let text = inputs.text(0)?;
     let locale = inputs.culture.locale;
+    for index in 1..inputs.values.len() {
+        inputs.text(index)?;
+    }
     let decimal = separator(inputs, 1, locale.decimal())?;
     let mut group = separator(inputs, 2, locale.group())?;
     if decimal == group && inputs.values.len() < 3 {
@@ -427,35 +467,22 @@ fn number_value(inputs: &Inputs<'_>) -> Scalar<Value> {
     }
     // What is left reads like an amount that is typed into a formula.
     let value = match source.as_str() {
-        "" | "." => 0.0,
+        "" => 0.0,
+        "." => return Err(invalid()),
         source if source.contains(['/', ':']) => return Err(invalid()),
         source => scalar::parse_in(source, Culture::default())?,
     };
     Ok(number(value / 100f64.powi(percents as i32)))
 }
 
-fn character(code: f64) -> Scalar<Value> {
+fn character(code: f64, page: CodePage) -> Scalar<Value> {
     let code = code.trunc();
-    if !(1.0..=255.0).contains(&code) {
+    if !(1.0..=f64::from(u16::MAX)).contains(&code) {
         return Err(invalid());
     }
-    let code = code as u8;
-    let c = match code {
-        0x80..=0x9f => WINDOWS[usize::from(code - 0x80)],
-        _ => char::from(code),
-    };
-    Ok(Value::Text(c.to_string()))
-}
-
-fn code(text: &str) -> Scalar<Value> {
-    let c = text.chars().next().ok_or_else(invalid)?;
-    let code = match WINDOWS.iter().position(|&known| known == c) {
-        Some(at) => 0x80 + at as u32,
-        None if u32::from(c) <= 0xff => u32::from(c),
-        // A character outside the code page reads as a question mark.
-        None => u32::from('?'),
-    };
-    Ok(number(f64::from(code)))
+    pages::character(page, code as u16)
+        .map(|c| Value::Text(c.to_string()))
+        .ok_or_else(invalid)
 }
 
 fn unicode_character(code: f64) -> Scalar<Value> {
@@ -490,34 +517,43 @@ fn strictness(inputs: &Inputs<'_>) -> Scalar<bool> {
 }
 
 fn apply(name: &str, inputs: &Inputs<'_>) -> Scalar<Value> {
-    let plain = |_| 1;
-    let bytes = |c| width(c, inputs.culture);
+    let plain = |_: u32| 1;
+    let bytes = |letter| width(letter, inputs.culture);
     match name {
         "MID" | "MIDB" => {
-            let text = inputs.text(0)?;
+            let text = inputs.letters(0, false)?;
+            inputs.numbers(1..3)?;
             let first = inputs.limited(1)?.checked_sub(1).ok_or_else(invalid)?;
             let count = inputs.limited(2)?;
             let part = if name == "MID" {
-                middle(&text, first, count, |c| measure(c, inputs.culture))
+                middle(&text, first, count, plain)
             } else {
                 middle(&text, first, count, bytes)
             };
-            Ok(Value::Text(text[part].to_owned()))
+            Ok(Value::Text(halves::from_letters(&text[part])))
         }
         "RIGHT" | "RIGHTB" | "LEFTB" => {
-            let text = inputs.text(0)?;
+            // These count whole characters in every workbook.
+            let text = halves::letters(&inputs.text(0)?, true);
             let count = inputs.count(1, 1.0)?;
-            Ok(Value::Text(match name {
-                "RIGHT" => right(&text, count, plain).to_owned(),
-                "RIGHTB" => right(&text, count, bytes).to_owned(),
-                _ => text[..prefix(&text, count, bytes)].to_owned(),
-            }))
+            Ok(Value::Text(halves::from_letters(match name {
+                "RIGHT" => right(&text, count, plain),
+                "RIGHTB" => right(&text, count, bytes),
+                _ => {
+                    let size = |letter| bytes(letter) / (1 + usize::from(letter > 0xffff));
+                    &text[..prefix(&text, count, size)]
+                }
+            })))
         }
         "LENB" => {
-            let text = inputs.text(0)?;
-            let count: usize = text.chars().map(bytes).sum();
+            let text = inputs.letters(0, false)?;
+            let count: usize = text.into_iter().map(bytes).sum();
             Ok(number(count as f64))
         }
+        // Only a page with double-width letters converts them.
+        "ASC" | "DBCS" if !inputs.culture.page.is_double_byte() => Ok(Value::Text(inputs.text(0)?)),
+        "ASC" => fitting(pages::narrow(&inputs.text(0)?)),
+        "DBCS" => Ok(Value::Text(pages::wide(&inputs.text(0)?))),
         "UPPER" => Ok(Value::Text(inputs.text(0)?.chars().map(upper).collect())),
         "LOWER" => Ok(Value::Text(inputs.text(0)?.chars().map(lower).collect())),
         "PROPER" => Ok(Value::Text(proper(&inputs.text(0)?))),
@@ -538,9 +574,7 @@ fn apply(name: &str, inputs: &Inputs<'_>) -> Scalar<Value> {
         "REPT" => {
             let text = inputs.text(0)?;
             let count = inputs.count(1, 0.0)?;
-            if text
-                .encode_utf16()
-                .count()
+            if halves::count(&text, false)
                 .checked_mul(count)
                 .is_none_or(|size| size > LONGEST)
             {
@@ -549,18 +583,26 @@ fn apply(name: &str, inputs: &Inputs<'_>) -> Scalar<Value> {
             Ok(Value::Text(if text.is_empty() {
                 text
             } else {
-                text.repeat(count)
+                halves::join(text.repeat(count))
             }))
         }
-        "CHAR" => character(inputs.number(0, 0.0)?),
-        "CODE" => code(&inputs.text(0)?),
-        "UNICHAR" => unicode_character(inputs.number(0, 0.0)?),
-        "UNICODE" => inputs
+        "CHAR" => character(inputs.number(0, 0.0)?, inputs.culture.page),
+        "CODE" => inputs
             .text(0)?
             .chars()
             .next()
-            .map(|c| number(f64::from(u32::from(c))))
+            .map(|c| number(f64::from(pages::code(inputs.culture.page, c))))
             .ok_or_else(invalid),
+        "UNICHAR" => unicode_character(inputs.number(0, 0.0)?),
+        "UNICODE" => {
+            let text = halves::letters(&inputs.text(0)?, true);
+            let first = text
+                .first()
+                .filter(|first| !matches!(first, 0xd800..0xdc00));
+            first
+                .map(|&first| number(f64::from(first)))
+                .ok_or_else(invalid)
+        }
         "VALUE" => match &inputs.values[0] {
             Value::Boolean(_) => Err(invalid()),
             value => scalar::numeric(value, inputs.culture).map(number),
@@ -601,16 +643,8 @@ impl Engine<'_> {
                 if name == "FIXED" && matches!(args.get(1), Some(Operand::Missing)) {
                     args[1] = Operand::Scalar(Value::Number(2.0));
                 }
-                let strict = matches!(
-                    name,
-                    "MID" | "MIDB" | "REPLACE" | "REPLACEB" | "NUMBERVALUE"
-                );
                 self.map_scalars(args, |values| {
-                    let error = values.iter().find(|v| matches!(v, Value::Error(_)));
-                    match error.filter(|_| strict) {
-                        Some(error) => error.clone(),
-                        None => apply(name, &Inputs { values, culture }).unwrap_or_else(|e| e),
-                    }
+                    apply(name, &Inputs { values, culture }).unwrap_or_else(|e| e)
                 })
             }
         }

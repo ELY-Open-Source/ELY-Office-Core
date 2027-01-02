@@ -12,6 +12,8 @@ use image::{ImageDecoder, metadata::Orientation};
 pub(in crate::pdf) struct Stored {
     data: PictureData,
     samples: [Range<usize>; 2],
+    /// Samples in the file, which can be fewer.
+    size: [usize; 2],
     pub(super) id: usize,
     pub(super) turn: Option<&'static str>,
 }
@@ -20,19 +22,25 @@ impl Stored {
     pub(super) fn new(
         data: &PictureData,
         samples: [Range<usize>; 2],
-        id: usize,
-        turn: Option<&'static str>,
+        size: [usize; 2],
+        (id, turn): (usize, Option<&'static str>),
     ) -> Self {
         Self {
             data: data.clone(),
             samples,
+            size,
             id,
             turn,
         }
     }
 
-    pub(super) fn holds(&self, data: &PictureData, samples: &[Range<usize>; 2]) -> bool {
-        &self.samples == samples && &self.data == data
+    pub(super) fn holds(
+        &self,
+        data: &PictureData,
+        samples: &[Range<usize>; 2],
+        size: [usize; 2],
+    ) -> bool {
+        &self.samples == samples && self.size == size && &self.data == data
     }
 }
 

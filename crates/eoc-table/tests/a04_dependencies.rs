@@ -246,6 +246,7 @@ fn a04_every_cell_matches_the_reference_after_each_step_and_a_forced_calculation
     Ok(())
 }
 
+/// Every value was read from Excel 16.0.20625 with the same formulas, free and blocked.
 #[test]
 fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Result {
     let spill = Value::Error("#SPILL!".into());
@@ -261,6 +262,7 @@ fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Res
                 (1, 0, "=ROWS(D1#)"),
                 (0, 3, source),
                 (0, 7, "=@D1#"),
+                (0, 9, "=D1#"),
             ] {
                 set_value(tx, at(id, row, column), formula(text))?;
             }
@@ -282,8 +284,8 @@ fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Res
                 2
             };
             let count = rows * columns;
-            let (total, height, single) = if blocked {
-                (spill.clone(), number(1.), spill.clone())
+            let (total, height, single, corner) = if blocked {
+                (spill.clone(), number(1.), spill.clone(), spill.clone())
             } else {
                 let total = number(f64::from(count * (count + 1) / 2));
                 // H1 meets the array in no row or column when it has several of both.
@@ -292,7 +294,7 @@ fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Res
                 } else {
                     Value::Error("#VALUE!".into())
                 };
-                (total, number(f64::from(rows)), single)
+                (total, number(f64::from(rows)), single, number(1.))
             };
             // The calculator that saw every step, then new ones that know nothing yet.
             for (new, command) in [
@@ -306,7 +308,12 @@ fn a04_a_spill_reference_waits_for_an_array_that_is_calculated_after_it() -> Res
                 } else {
                     run(&mut kept, command)
                 };
-                for (row, column, value) in [(0, 0, &total), (1, 0, &height), (0, 7, &single)] {
+                for (row, column, value) in [
+                    (0, 0, &total),
+                    (1, 0, &height),
+                    (0, 7, &single),
+                    (0, 9, &corner),
+                ] {
                     let got = seen.confirmed_result(at(id, row, column));
                     assert_eq!(got, Some(value), "{source} {rows} {blocked} {row} {column}");
                 }

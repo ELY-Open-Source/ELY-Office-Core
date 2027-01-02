@@ -68,6 +68,10 @@ impl Notes {
         self.area.as_ref().map_or(0, |area| area.reserved)
     }
 
+    pub(super) fn holds_text(&self) -> bool {
+        self.area.as_ref().is_some_and(Area::holds_text)
+    }
+
     pub(super) fn has_footnotes(&self) -> bool {
         self.has_footnotes
     }
@@ -88,7 +92,12 @@ fn note(model: &Model, object: ObjectId, index: usize) -> Result<(&Note, bool)> 
 
 impl Pager<'_> {
     fn note_settings(&self) -> NoteSettings {
-        self.section.notes.inherit(self.model.word_settings().notes)
+        let document = self.model.word_settings().notes;
+        if self.model.has_word_settings() {
+            self.section.notes.in_word(document)
+        } else {
+            self.section.notes.inherit(document)
+        }
     }
 
     pub(super) fn reserve_notes(

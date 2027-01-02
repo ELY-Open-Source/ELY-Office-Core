@@ -14,10 +14,18 @@ use crate::{Error, MAX_EXPANDED_BYTES, Result};
 const HEIGHT: &str = "number-rows-spanned";
 const WIDTH: &str = "number-columns-spanned";
 
+const MATRIX: [&str; 2] = [
+    "number-matrix-rows-spanned",
+    "number-matrix-columns-spanned",
+];
+
+/// A matrix of one cell is a formula like any other.
 pub(super) fn ordinary(cell: Node<'_, '_>) -> bool {
     (cell.has_attribute((TABLE, HEIGHT)) || cell.has_attribute((TABLE, WIDTH)))
-        && !cell.has_attribute((TABLE, "number-matrix-rows-spanned"))
-        && !cell.has_attribute((TABLE, "number-matrix-columns-spanned"))
+        && MATRIX.iter().all(|&name| {
+            cell.attribute((TABLE, name))
+                .is_none_or(|count| count == "1")
+        })
 }
 
 type Corners = BTreeMap<(u32, u32), i64>;
@@ -109,10 +117,12 @@ fn plain(cell: Node<'_, '_>) -> Result<bool> {
         return Ok(false);
     }
     if cell.attributes().any(|a| match a.namespace() {
-        Some(TABLE) => !matches!(
-            a.name(),
-            COLUMN_REPEAT | HEIGHT | WIDTH | "style-name" | "formula"
-        ),
+        Some(TABLE) => {
+            !matches!(
+                a.name(),
+                COLUMN_REPEAT | HEIGHT | WIDTH | "style-name" | "formula"
+            ) && !(MATRIX.contains(&a.name()) && a.value() == "1")
+        }
         Some(OFFICE) => !matches!(
             a.name(),
             "value-type" | "string-value" | "value" | "boolean-value" | "error"

@@ -356,7 +356,8 @@ pub(super) fn plain_text(clip: &Clip) -> Result<String> {
         });
         cells.collect::<Vec<_>>().join("\t")
     });
-    Ok(rows.collect::<Vec<_>>().join("\n"))
+    let text = rows.collect::<Vec<_>>().join("\n");
+    Ok(crate::model::halves::visible(&text).into_owned())
 }
 
 /// Lines become rows and tabs separate cells.
@@ -473,6 +474,7 @@ fn emphasis(format: &Format) -> Format {
         color_rgb: format.color_rgb,
         highlight_rgb: format.highlight_rgb,
         underline: format.underline,
+        underline_rgb: format.underline_rgb,
         strike: format.strike,
         caps: format.caps,
         small_caps: format.small_caps,

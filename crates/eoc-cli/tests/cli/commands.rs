@@ -678,7 +678,10 @@ fn text_and_workbook_pages_render_as_png_and_jpeg() {
     assert_eq!(run.exit, 0, "{}", run.body);
     let layout = &run.body["result"]["layout"];
     assert_eq!(layout["pages"], json!([1]));
-    let probe = layout["font_issues"].as_array().unwrap().iter();
+    let issues = layout["font_issues"].as_array().unwrap();
+    let distinct: std::collections::HashSet<_> = issues.iter().collect();
+    assert_eq!(distinct.len(), issues.len());
+    let probe = issues.iter();
     let mut probe = probe.filter(|issue| issue["requested"] == "EOCMissingFontFixture");
     assert_eq!(
         probe.next().unwrap()["location"]["bookmarks"],
@@ -823,7 +826,10 @@ fn text_that_an_exact_row_cuts_off_is_named_and_printed_like_word_when_allowed()
         args.extend(allow);
         eoc(&args, None)
     };
-    failed(&run(&[]), 22, "LossySave", "BodyOverflow");
+    let refused = run(&[]);
+    failed(&refused, 22, "LossySave", "BodyOverflow");
+    assert_eq!(refused.body["error"]["cause"], "FixedRow");
+    assert_eq!(refused.body["error"]["cut_by"], "source");
     let allowed = run(&["--allow-omissions"]);
     assert_eq!(allowed.exit, 0, "{}", allowed.body);
     let clipped = &allowed.body["result"]["report"]["clipped_text"];
@@ -835,6 +841,7 @@ fn text_that_an_exact_row_cuts_off_is_named_and_printed_like_word_when_allowed()
     );
     assert_eq!(clipped[0]["page"], 1);
     assert_eq!(clipped[0]["cause"], "FixedRow");
+    assert_eq!(clipped[0]["cut_by"], "source");
     assert_eq!(clipped[0]["at"]["cell"], "A1");
 }
 
@@ -858,13 +865,17 @@ fn playback_a_format_cannot_store_is_listed_and_hidden_content_is_reported() {
     let source = folder.put("deck.pptx", bytes);
     let out = folder.path("deck.odp");
     let run = eoc(&["convert", &source, "--to", "odp", "--out", &out], None);
-    failed(&run, 10, "Unsupported", "ShowConflicts");
-    let conflicts = run.body["error"]["conflicts"].as_array().unwrap();
-    assert!(
-        conflicts.iter().any(|c| c["kind"] == "NarrationOff"),
-        "{conflicts:?}"
-    );
+    failed(&run, 22, "LossySave", "ConfirmationRequired");
+    let lost = run.body["error"]["differences"].as_array().unwrap();
+    let named = |c: &Value| c["subject"] == "Show" && c["at"]["kind"] == "NarrationOff";
+    assert!(lost.iter().any(named), "{lost:?}");
     assert_eq!(folder.files(), ["deck.pptx"]);
+    let plan = run.body["error"]["plan"].as_str().unwrap();
+    let confirmed = ["--confirm-loss", plan];
+    let args = ["convert", &source, "--to", "odp", "--out", &out];
+    let run = eoc(&[&args[..], &confirmed].concat(), None);
+    assert_eq!(run.exit, 0, "{}", run.body);
+    assert_eq!(folder.files().len(), 2);
 
     let run = eoc(&["validate", &source, "--no-system-fonts"], None);
     assert_eq!(run.exit, 0, "{}", run.body);

@@ -10,7 +10,7 @@ use super::super::{
     PrintedRect, emu,
     output::fits,
     runs::Measured,
-    spacing::{height, line_pitch, set_height},
+    spacing::{height, line_pitch, set_height, sizes},
 };
 use super::{Content, Entry, Pager, PaginationError, Result};
 
@@ -156,6 +156,13 @@ impl Task {
         let mut runs = note.format.runs.iter().peekable();
         for (index, source) in sources.iter().enumerate() {
             let (alignment, mut flow, format) = model.resolved_note(source)?;
+            let mut first = format.clone();
+            let opens = |run: &&eoc_model::TextFormat| run.bytes.contains(&source.start);
+            // The number of the note stands before the text of its first paragraph.
+            if let Some(run) = note.format.runs.iter().find(opens).filter(|_| index != 0) {
+                first.overlay(&run.format);
+            }
+            model.measure_note_indents(&first, pager.section.grid.as_ref(), &mut flow)?;
             if pager.options.show_full_content
                 && let Some(LineSpacing::Exact(size)) = flow.line
             {
@@ -170,7 +177,7 @@ impl Task {
             if index == 0 {
                 content.color = format.color_rgb.unwrap_or([0; 3]);
                 content.mark_style = Some(plain.clone());
-                content.rtl = flow.bidi;
+                content.rtl = pager.direction(&flow);
                 let mut mark = format.clone();
                 mark.script = Some(Script::Superscript);
                 style(0..entry.label.len(), eoc_render::text_style(base, &mark));
@@ -244,7 +251,7 @@ impl Task {
             for mut measured in shaped {
                 let line = &mut measured.line;
                 let single = super::super::spacing::natural(line.metrics)?;
-                let geometry = height(pager.model, line.metrics, flow.line, grid, false)?;
+                let geometry = height(pager.model, sizes(line), flow.line, grid, false)?;
                 set_height(line, geometry);
                 pager.charge(
                     size_of::<Line>()
@@ -334,48 +341,121 @@ impl Task {
     }
 }
 
+/// The separator above notes: the height of its paragraphs and the lines that they draw.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Separator {
+    pub height: i64,
+    strokes: Vec<Stroke>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Stroke {
+    top: i64,
+    thickness: i64,
+    /// Indents from the left and right edges of the note column.
+    sides: (i64, i64),
+    /// Share of the free width to the left of the line, in halves.
+    left: i64,
+    color: [u8; 3],
+}
+
+/// The separator of Word is two inches long.
+const SEPARATOR: i64 = 2880 * eoc_model::EMU_PER_TWIP;
+
 impl Pager<'_> {
-    /// Height of the separator paragraphs, or None when the document defines none.
-    pub(super) fn rule_height(&mut self, rules: &[NoteRule]) -> Result<Option<i64>> {
-        if rules.is_empty() {
+    /// The separator paragraphs. Without any, Word draws one of its own, also above the first note that is added
+    /// to a document. Other documents have no height for it.
+    pub(super) fn separator(&mut self, rules: &[NoteRule]) -> Result<Option<Separator>> {
+        let own;
+        let rules = if !rules.is_empty() {
+            rules
+        } else if self.model.has_word_settings() {
+            own = [self.model.own_separator()?];
+            &own
+        } else {
             return Ok(None);
-        }
+        };
         let grid = line_pitch(&self.section);
-        let mut total = 0;
-        for NoteRule { flow, format } in rules {
+        let mut result = Separator::default();
+        for rule in rules {
+            let NoteRule { flow, format, .. } = rule;
             let style = eoc_render::text_style(&self.options.default_style, format);
             let (metrics, _) = self.mark_metrics(&style)?;
             let grid = grid.filter(|_| flow.snap_to_grid != Some(false));
             let single = super::super::spacing::natural(metrics)?;
-            total += height(self.model, metrics, flow.line, grid, false)?.0
-                + self.space(flow, true, single)?
-                + self.space(flow, false, single)?;
+            let (height, ascent) = height(self.model, (metrics, metrics), flow.line, grid, false)?;
+            result.height += self.space(flow, true, single)?;
+            if !rule.blank {
+                // Word draws it where a line through text of this font would be.
+                let marked = self.mark_fonts(&style);
+                let [above, thickness] = self.fonts.strike_line(&marked)?;
+                let start = emu(flow.start.unwrap_or(0)) + emu(flow.first_line.unwrap_or(0));
+                let end = emu(flow.end.unwrap_or(0));
+                let rtl = flow.bidi == Some(true);
+                result.strokes.push(Stroke {
+                    top: result.height + ascent - above,
+                    thickness,
+                    sides: if rtl { (end, start) } else { (start, end) },
+                    left: match rule.alignment {
+                        Some(Alignment::Center) => 1,
+                        Some(Alignment::End) => 2 * i64::from(!rtl),
+                        _ => 2 * i64::from(rtl),
+                    },
+                    color: format.color_rgb.unwrap_or([0; 3]),
+                });
+            }
+            result.height += height + self.space(flow, false, single)?;
         }
-        Ok(Some(total))
+        Ok(Some(result))
     }
 
-    // ISO §17.11 uses a partial rule for a new note and the full text width for a continuation.
-    pub(super) fn note_rule(
+    /// Draws the separator from `top` on, across the whole band above a note that goes on.
+    pub(super) fn draw_separator(
         &mut self,
         band: &Range<i64>,
-        y: i64,
-        continuation: bool,
+        top: i64,
+        separator: Option<&Separator>,
+        whole: bool,
     ) -> Result<()> {
-        let width = band.end - band.start;
-        self.rect(
-            self.pages.len() - 1,
-            PrintedRect {
-                x: band.start,
-                y,
-                width: if continuation {
-                    width
-                } else {
-                    (width / 3).max(1)
+        let word = self.model.has_word_settings();
+        // ISO §17.11 uses a partial rule for a new note and the full text width for a continuation.
+        let plain = Stroke {
+            top: separator.map_or(0, |separator| separator.height / 2),
+            thickness: emu(1),
+            sides: (0, 0),
+            left: 0,
+            color: [0; 3],
+        };
+        let strokes = match separator {
+            Some(separator) if word => separator.strokes.as_slice(),
+            _ => std::slice::from_ref(&plain),
+        };
+        for stroke in strokes {
+            let left = band.start + stroke.sides.0;
+            let room = band.end - stroke.sides.1 - left;
+            let width = if whole {
+                room
+            } else if word {
+                room.min(SEPARATOR)
+            } else {
+                room / 3
+            };
+            if room <= 0 {
+                continue;
+            }
+            let width = width.max(1);
+            self.rect(
+                self.pages.len() - 1,
+                PrintedRect {
+                    x: left + (room - width) * stroke.left / 2,
+                    y: top + stroke.top,
+                    width,
+                    height: stroke.thickness,
+                    color: stroke.color,
                 },
-                height: emu(1),
-                color: [0; 3],
-            },
-        )
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn place_endnotes(&mut self, entries: Vec<Entry>) -> Result<()> {
@@ -392,14 +472,15 @@ impl Pager<'_> {
                 let room = self.vertical().end - self.y;
                 let continued = row.continuation();
                 let rule = if previous.is_some() {
-                    Some(0)
+                    None
                 } else if continued {
-                    self.rule_height(&rules.endnote_continuation)?
+                    self.separator(&rules.endnote_continuation)?
                 } else {
-                    self.rule_height(&rules.endnote)?
+                    self.separator(&rules.endnote)?
                 };
+                let space = rule.as_ref().map(|rule| rule.height);
                 let gap = row.gap(previous.as_ref());
-                if h + gap + rule.unwrap_or(0) > room && self.y > self.vertical().start || h > room
+                if h + gap + space.unwrap_or(0) > room && self.y > self.vertical().start || h > room
                 {
                     if h > emu(self.layout.body_y.end - self.layout.body_y.start) {
                         return Err(task.overflow());
@@ -410,12 +491,11 @@ impl Pager<'_> {
                 }
                 if previous.is_none() {
                     // Without a separator paragraph, only spare leading is used for the rule.
-                    let space = match rule {
+                    let space = match space {
                         Some(height) => height.min(room - h),
                         None => (room % h).min(emu(10)),
                     };
-                    let middle = rule.map_or(0, |_| space / 2);
-                    self.note_rule(&band, self.y + middle, continued)?;
+                    self.draw_separator(&band, self.y, rule.as_ref(), continued)?;
                     self.y += space;
                 }
                 self.y += gap.min(self.vertical().end - self.y - h);

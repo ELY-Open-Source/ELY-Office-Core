@@ -1,4 +1,4 @@
-use crate::{Drawing, EditTarget, Model, ModelError, Object, ObjectId, Shape, SlideId};
+use crate::{Drawing, EditTarget, Form, Model, ModelError, Object, ObjectId, Shape, SlideId};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -76,6 +76,8 @@ pub struct Shadow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawingStyle {
+    /// The outline of a text box that is not a plain rectangle.
+    pub form: Option<Arc<Form>>,
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
     pub opacity: u8,
@@ -89,6 +91,7 @@ pub struct DrawingStyle {
 impl Default for DrawingStyle {
     fn default() -> Self {
         Self {
+            form: None,
             fill: None,
             stroke: None,
             opacity: 255,

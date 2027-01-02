@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_doc::{PaginationError, PrintOptions, paginate_for_print};
-use eoc_model::{SlideId, Snapshot, UnreadContent};
+use eoc_model::{Diagnostic, SlideId, Snapshot, UnreadContent};
 use eoc_render::RenderError;
 use eoc_text::{FontId, FontIssue, Fonts, LayoutError, LineBox};
 
@@ -316,7 +316,6 @@ fn lacks_font(error: &PageError) -> bool {
         PageError::Sheet(SheetError::Text(_, error) | SheetError::Geometry(error))
         | PageError::Render(error) => render(error),
         PageError::Show(error) => match error {
-            show::Error::MissingGlyph => true,
             show::Error::Text(error) => layout(error),
             show::Error::Render(error) => render(error),
             show::Error::Pdf(error) => pdf(error),
@@ -374,6 +373,8 @@ pub struct DocumentPdf {
     pub metrics: PaginationMetrics,
     /// Left out after the selection allowed it, or shown as a marked box.
     pub unread: Vec<UnreadContent>,
+    /// Shown without some settings of the file.
+    pub unfinished: Vec<Diagnostic>,
     pub embedding: EmbeddingReport,
 }
 
@@ -400,6 +401,7 @@ impl DocumentPdf {
                 pages: job.pages().iter().map(|page| page.physical).collect(),
                 metrics: output.metrics().clone(),
                 unread: job.unread().to_vec(),
+                unfinished: job.unfinished(),
                 embedding: EmbeddingReport::default(),
             }))
         })?;

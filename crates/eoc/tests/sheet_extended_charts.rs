@@ -10,7 +10,7 @@ use eoc::render::chart::{ChartLayout, LabelKind, extended_layout};
 use eoc::table::{edit, workbook};
 use eoc::text::{ChartWord, Fonts, TextStyle};
 use eoc::{SaveTarget, Session};
-use eoc_io::{Conformance, ConversionSubject, DocumentApp, Error, Package, Result};
+use eoc_io::{Conformance, ConversionSubject, DocumentApp, Package, Result};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const WATERFALL: &str = include_str!("../../../tests/fixtures/charts/excel-waterfall.xml");
@@ -171,12 +171,13 @@ fn chart(state: &Snapshot) -> ExtendedChart {
 /// The same chart over another worksheet, to compare charts of two documents.
 fn on(mut chart: ExtendedChart, table: ObjectId) -> ExtendedChart {
     for series in &mut chart.series {
-        let ranges = [&mut series.values, &mut series.categories];
+        let ranges = [
+            &mut series.values,
+            &mut series.categories,
+            &mut series.name_cells,
+        ];
         for range in ranges.into_iter().flatten() {
             range.table = table;
-        }
-        if let Some(cell) = &mut series.name_cell {
-            cell.table = table;
         }
     }
     chart
@@ -363,7 +364,7 @@ fn a_chart_follows_inserted_rows_through_its_hidden_names() -> Result<()> {
         let series = &chart(state).series[0];
         let first = [series.values, series.categories].map(|range| range.unwrap().first_row);
         assert_eq!(first, [3, 3]);
-        assert_eq!(series.name_cell.unwrap().row, 2);
+        assert_eq!(series.name_cells.unwrap().first_row, 2);
     };
     check(&next);
     let saved = session.encode(&next, SaveTarget::NewFile)?;
@@ -586,8 +587,8 @@ fn a_chart_on_a_renamed_sheet_shows_its_cells_and_no_file_gets_the_old_name() ->
             workbook::rename_sheet(tx, id, "Profit & loss")
         })?;
         assert_eq!(labels(&next), labels(&state));
-        let saved = session.encode(&next, SaveTarget::NewFile);
-        assert_eq!(saved.err(), Some(Error::Unrepresentable));
+        let saved = session.encode(&next, SaveTarget::NewFile)?;
+        assert_eq!(labels(&open(&saved)?), labels(&state));
         let back = doc.undo(next.version())?;
         let saved = session.encode(&back, SaveTarget::NewFile)?;
         assert_eq!(labels(&open(&saved)?), labels(&state));
@@ -636,7 +637,7 @@ fn a_chart_moves_between_strict_and_transitional() -> Result<()> {
 }
 
 #[test]
-fn a_strict_sheet_with_a_note_goes_without_its_chart_and_the_plan_names_it() -> Result<()> {
+fn a_note_beside_a_chart_has_its_numbered_box_in_the_drawing_of_a_strict_sheet() -> Result<()> {
     let mut session = Session::default();
     let file = session.open_bytes(&waterfall())?;
     let doc = session.document(file)?;
@@ -655,12 +656,28 @@ fn a_strict_sheet_with_a_note_goes_without_its_chart_and_the_plan_names_it() -> 
     let bytes = session.encode(&next, SaveTarget::NewFile)?;
     assert_eq!(labels(&open(&bytes)?), labels(&state));
     let (strict, lost) = converted(&bytes, Conformance::Strict)?;
-    for path in [CHART, DRAWING] {
-        assert!(lost.iter().any(|part| part == path), "{path} {lost:?}");
+    assert!(
+        !lost.iter().any(|path| path == CHART || path == DRAWING),
+        "{lost:?}"
+    );
+    // Excel opens the file only when the note names its box.
+    let note = |bytes: &[u8]| part(bytes, "xl/comments1.xml");
+    assert!(
+        note(&strict).contains(r#"shapeId="1025""#),
+        "{}",
+        note(&strict)
+    );
+    let drawing = part(&strict, DRAWING);
+    assert_eq!(drawing.matches(r#"id="1025""#).count(), 1, "{drawing}");
+    let sheet1 = part(&strict, "xl/worksheets/sheet1.xml");
+    assert_eq!(sheet1.matches("<drawing ").count(), 1, "{sheet1}");
+    let (back, _) = converted(&strict, Conformance::Transitional)?;
+    assert!(!part(&back, DRAWING).contains(r#"id="1025""#));
+    for bytes in [&strict, &back] {
+        let state = open(bytes)?;
+        assert_eq!(table(&state).drawings().len(), 1);
+        assert_eq!(state.model().comments().count(), 1);
     }
-    let strict = open(&strict)?;
-    assert!(table(&strict).drawings().is_empty());
-    assert_eq!(strict.model().comments().count(), 1);
     Ok(())
 }
 
@@ -738,5 +755,282 @@ fn a_chart_of_a_sheet_that_loads_later_is_marked_until_it_is_completed() -> Resu
     assert!(!complete.untracked && !complete.partial);
     assert_eq!(labels(&loaded), labels(&whole));
     assert!(labels(&loaded).contains(&"280".to_owned()));
+    Ok(())
+}
+
+/// The chart over cells of its own, with the ranges of its categories, name and values.
+fn over(chart: &str, cells: &[(u32, u32, CellValue)], names: [&str; 3]) -> Result<Vec<u8>> {
+    let mut session = Session::default();
+    let file = session.create(DocumentApp::Table.ooxml(Conformance::Transitional))?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let table = sheet(&state);
+    let state = doc.edit(state.version(), |tx| {
+        for (row, column, value) in cells {
+            let at = CellAddress {
+                table,
+                row: *row,
+                column: *column,
+            };
+            edit::set_value(tx, at, value.clone())?;
+        }
+        Ok(())
+    })?;
+    let bytes = session.encode(&state, SaveTarget::NewFile)?;
+    let name = &state.model().sheet(table).unwrap().name;
+    Ok(charted(&bytes, name, chart, names))
+}
+
+fn word(text: &str) -> CellValue {
+    CellValue::Text(text.into())
+}
+
+fn ticks(state: &Snapshot) -> Vec<String> {
+    let layout = draw(state);
+    let names = texts(&layout, |kind| {
+        matches!(kind, LabelKind::Tick { x: true, .. })
+    });
+    names.into_iter().map(str::to_owned).collect()
+}
+
+#[test]
+fn a_series_is_named_by_all_filled_cells_of_its_range() -> Result<()> {
+    let cells = [
+        (0, 1, word("Sales")),
+        (1, 1, CellValue::Number(40.)),
+        (3, 1, word("net")),
+        (4, 0, word("a")),
+        (5, 0, word("b")),
+        (6, 0, word("c")),
+        (7, 0, word("d")),
+        (4, 1, CellValue::Number(30.)),
+        (5, 1, CellValue::Number(12.)),
+        (6, 1, CellValue::Number(25.)),
+        (7, 1, CellValue::Number(9.)),
+    ];
+    let bytes = over(WATERFALL, &cells, ["$A$5:$A$8", "$B$1:$B$4", "$B$5:$B$8"])?;
+    let mut session = Session::default();
+    let file = session.open_bytes(&bytes)?;
+    let doc = session.document(file)?;
+    let state = doc.snapshot()?;
+    let named = |state: &Snapshot| {
+        state.extended_chart_data(&chart(state)).unwrap()[0]
+            .name
+            .clone()
+    };
+    assert_eq!(named(&state), "Sales 40 net");
+    let next = doc.edit(state.version(), |tx| {
+        let at = CellAddress {
+            table: sheet(&state),
+            row: 2,
+            column: 1,
+        };
+        edit::set_value(tx, at, word("& more"))
+    })?;
+    let saved = session.encode(&next, SaveTarget::NewFile)?;
+    assert!(part(&saved, CHART).contains(":v>Sales 40 &amp; more net<"));
+    assert_eq!(named(&open(&saved)?), "Sales 40 & more net");
+    Ok(())
+}
+
+#[test]
+fn several_columns_of_names_are_levels_and_each_kind_shows_its_own() -> Result<()> {
+    let rows = [
+        (Some("Fruit"), "Apple", 30.),
+        (Some("Fruit"), "Pear", 12.),
+        (Some("Bread"), "Rye", 25.),
+        (None, "Oat", 6.),
+    ];
+    let mut cells = vec![(0, 2, word("Sales"))];
+    for (row, (group, item, value)) in (1..).zip(rows) {
+        cells.extend(group.map(|group| (row, 0, word(group))));
+        cells.push((row, 1, word(item)));
+        cells.push((row, 2, CellValue::Number(value)));
+    }
+    let names = ["$A$2:$B$5", "$C$1", "$C$2:$C$5"];
+    for chart in [WATERFALL, BOX] {
+        let state = open(&over(chart, &cells, names)?)?;
+        assert_eq!(ticks(&state), ["Apple", "Pear", "Rye", "Oat"]);
+    }
+    let state = open(&over(PARETO, &cells, names)?)?;
+    let data = state.extended_chart_data(&chart(&state)).unwrap();
+    let groups = ["Fruit", "Fruit", "Bread"].map(|name| Some(name.to_owned()));
+    let groups: Vec<_> = groups.into_iter().chain([None]).collect();
+    assert_eq!(data[0].categories.as_deref(), Some(&groups[..]));
+    Ok(())
+}
+
+#[test]
+fn points_in_a_row_need_their_direction_in_the_file() -> Result<()> {
+    let mut cells = vec![(1, 0, word("Sales"))];
+    for (column, (name, value)) in (1..).zip(STEPS) {
+        cells.push((0, column, word(name)));
+        cells.push((1, column, CellValue::Number(value)));
+    }
+    let names = ["$B$1:$G$1", "$A$2", "$B$2:$G$2"];
+    let across = WATERFALL.replace("<cx:f>_xlchart.v1.0", r#"<cx:f dir="row">_xlchart.v1.0"#);
+    let across = across.replace("<cx:f>_xlchart.v1.2", r#"<cx:f dir="row">_xlchart.v1.2"#);
+    assert_ne!(across, WATERFALL);
+    let bytes = over(&across, &cells, names)?;
+    let state = open(&bytes)?;
+    assert!(chart(&state).series[0].across);
+    assert_eq!(ticks(&state), STEPS.map(|(name, _)| name));
+    // Without the names the data of the series is written anew.
+    let (saved, _) = edited(&bytes, |chart| chart.series[0].categories = None)?;
+    assert_eq!(part(&saved, CHART).matches(r#"dir="row""#).count(), 1);
+    assert_eq!(draw(&open(&saved)?).points().len(), 6);
+
+    // Without it Excel takes the cells as levels of one point.
+    let state = open(&over(WATERFALL, &cells, names)?)?;
+    assert!(matches!(
+        table(&state).drawings()[0].graphic,
+        SheetGraphic::Shapes { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn ranges_of_different_lengths_give_the_points_that_excel_shows() -> Result<()> {
+    let cells: Vec<_> = [("a", 30.), ("b", 12.), ("a", 25.), ("d", 6.)]
+        .into_iter()
+        .zip(1..)
+        .flat_map(|((name, value), row)| [(row, 0, word(name)), (row, 1, CellValue::Number(value))])
+        .collect();
+    let values = |chart_part, names| -> Result<_> {
+        let state = open(&over(chart_part, &cells, names)?)?;
+        let mut data = state.extended_chart_data(&chart(&state)).unwrap();
+        Ok(data.swap_remove(0))
+    };
+    let short = ["$A$2:$A$5", "$B$1", "$B$2:$B$3"];
+    assert_eq!(values(WATERFALL, short)?.values, [None; 4]);
+    assert_eq!(values(FUNNEL, short)?.values, [None; 4]);
+    assert_eq!(
+        values(BOX, short)?.values,
+        [Some(30.), Some(12.), None, None]
+    );
+    assert_eq!(values(PARETO, short)?.values, [Some(1.); 4]);
+    let long = values(WATERFALL, ["$A$2:$A$3", "$B$1", "$B$2:$B$5"])?;
+    assert_eq!(long.values, [30., 12., 25., 6.].map(Some));
+    assert_eq!(long.categories.unwrap()[2..], [None, None]);
+    // A name from more cells than points counts as a longer range.
+    let named = values(WATERFALL, ["$A$2:$A$3", "$D$1:$D$3", "$B$2:$B$3"])?;
+    assert_eq!(named.values, [None; 3]);
+    Ok(())
+}
+
+/// The chart with labels that show name, category and value.
+fn labelled(chart: &str) -> String {
+    let start = chart.find("<cx:dataLabels").unwrap_or(chart.len());
+    let end = chart.find("</cx:dataLabels>");
+    let end = end.map_or(start, |end| end + "</cx:dataLabels>".len());
+    let bare = format!("{}{}", &chart[..start], &chart[end..]);
+    let shown = r#"<cx:dataLabels><cx:visibility seriesName="1" categoryName="1" value="1"/></cx:dataLabels><cx:dataId "#;
+    bare.replacen("<cx:dataId ", shown, 1)
+}
+
+fn told(chart: &str, cells: &[(u32, u32, CellValue)], names: [&str; 3]) -> Result<Vec<String>> {
+    let state = open(&over(&labelled(chart), cells, names)?)?;
+    let layout = draw(&state);
+    let texts = texts(&layout, |kind| matches!(kind, LabelKind::Data(_)));
+    Ok(texts.into_iter().map(str::to_owned).collect())
+}
+
+#[test]
+fn a_label_numbers_the_point_that_has_no_name() -> Result<()> {
+    let cells = [
+        (0, 1, word("S")),
+        (1, 0, word("a")),
+        (1, 1, CellValue::Number(30.)),
+        (2, 1, CellValue::Number(12.)),
+    ];
+    let names = ["$A$2:$A$3", "$B$1", "$B$2:$B$3"];
+    assert_eq!(told(WATERFALL, &cells, names)?, ["S, a, 30", "S, 2, 12"]);
+    assert_eq!(told(FUNNEL, &cells, names)?, ["S, a, 30", "S, 2, 12"]);
+    let boxes = told(BOX, &cells, names)?;
+    assert!(boxes.contains(&"S, a, 30".to_owned()), "{boxes:?}");
+    assert!(boxes.contains(&"S, 2, 12".to_owned()), "{boxes:?}");
+    Ok(())
+}
+
+#[test]
+fn digits_stored_as_text_count_as_zero() -> Result<()> {
+    let cells = [
+        (0, 1, word("S")),
+        (1, 0, word("a")),
+        (1, 1, CellValue::Number(30.)),
+        (2, 0, word("b")),
+        (2, 1, word("99")),
+    ];
+    let state = open(&over(
+        WATERFALL,
+        &cells,
+        ["$A$2:$A$3", "$B$1", "$B$2:$B$3"],
+    )?)?;
+    let data = state.extended_chart_data(&chart(&state)).unwrap();
+    assert_eq!(data[0].values, [Some(30.), Some(0.)]);
+    Ok(())
+}
+
+#[test]
+fn one_point_is_enough_for_a_chart() -> Result<()> {
+    let cells = [
+        (0, 1, word("S")),
+        (1, 0, word("a")),
+        (1, 1, CellValue::Number(30.)),
+    ];
+    let names = ["$A$2", "$B$1", "$B$2"];
+    assert_eq!(told(PARETO, &cells, names)?, ["S, a, 30"]);
+    // The axis of a box without spread ends at 1, and its labels stand at the edge.
+    let boxes = told(BOX, &cells, names)?;
+    assert!(!boxes.is_empty() && boxes.iter().all(|text| text == "S, a, 30"));
+    Ok(())
+}
+
+#[test]
+fn only_the_items_of_a_sunburst_show_their_values() -> Result<()> {
+    let cells = [
+        (0, 2, word("S")),
+        (1, 0, word("g")),
+        (1, 1, word("a")),
+        (1, 2, CellValue::Number(30.)),
+        (2, 0, word("g")),
+        (2, 1, word("b")),
+        (2, 2, CellValue::Number(12.)),
+    ];
+    let texts = told(SUNBURST, &cells, ["$A$2:$B$3", "$C$1", "$C$2:$C$3"])?;
+    // A long text stands in several lines.
+    let all = texts.concat().replace(' ', "");
+    for item in ["S,a,30", "S,b,12", "S,g"] {
+        assert!(all.contains(item), "{all}");
+    }
+    assert!(!all.contains("42"), "{all}");
+    Ok(())
+}
+
+#[test]
+fn an_empty_group_keeps_its_color_in_tiles_only() -> Result<()> {
+    let values = [("a", 3.), ("b", 0.), ("c", 12.)];
+    let mut cells = vec![(0, 1, word("S"))];
+    for (row, (name, value)) in (1..).zip(values) {
+        cells.push((row, 0, word(name)));
+        cells.push((row, 1, CellValue::Number(value)));
+    }
+    let colors = |chart_part: &str| -> Result<Vec<_>> {
+        let state = open(&over(
+            chart_part,
+            &cells,
+            ["$A$2:$A$4", "$B$1", "$B$2:$B$4"],
+        )?)?;
+        let layout = draw(&state);
+        let points = layout.points().iter();
+        Ok(points.map(|point| (point.point, point.rgba)).collect())
+    };
+    let (tiles, rings) = (colors(TREEMAP)?, colors(SUNBURST)?);
+    let of = |list: &[(usize, [u8; 4])], index| {
+        let found = list.iter().find(|(point, _)| *point == index);
+        found.unwrap().1
+    };
+    assert_eq!(of(&tiles, 0), of(&rings, 0));
+    assert_ne!(of(&tiles, 2), of(&rings, 2));
     Ok(())
 }

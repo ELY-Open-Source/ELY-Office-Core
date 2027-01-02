@@ -169,7 +169,17 @@ impl Look {
                     || f.format.strike.is_some()
             })
         });
-        let mut look = Self::plain(rect, Body::Rectangle);
+        let body = match &style.form {
+            Some(form) => {
+                let outline = form
+                    .layout(size)
+                    .ok_or(ModelError::InvalidLocation)?
+                    .outline();
+                Body::Path(Outline::path(&outline, size.map(|v| v as f64)))
+            }
+            None => Body::Rectangle,
+        };
+        let mut look = Self::plain(rect, body);
         look.content = size.map(|v| v as f64);
         look.fill = style.fill.clone().unwrap_or(CLEAR);
         look.stroke = style.stroke;

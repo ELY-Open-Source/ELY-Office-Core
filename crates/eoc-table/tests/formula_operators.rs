@@ -42,9 +42,10 @@ fn explicit_symbols_use_storage_calls_without_rewriting_syntax_inside_other_toke
             "=SUM(SORT(A1:A2)#)",
             "=SUM(_xlfn.ANCHORARRAY(_xlfn._xlws.SORT(A1:A2)))",
         ),
+        // Excel 16.0.20625 reads TabA[@K] in a file as #REF! and stores the long form.
         (
             "=SUM(TabA[@K],TabA[[#Headers],[K]],A1#)",
-            "=SUM(TabA[@K],TabA[[#Headers],[K]],_xlfn.ANCHORARRAY(A1))",
+            "=SUM(TabA[[#This Row],[K]],TabA[[#Headers],[K]],_xlfn.ANCHORARRAY(A1))",
         ),
         (
             r##"=IF(@B:B,"@A1#",#REF!)"##,
@@ -147,7 +148,7 @@ fn open_extensions_recover_grouping_whitespace_and_bound_names() {
         ),
         (
             "=LET(x,A1,@x#)",
-            "of:=COM.MICROSOFT.LET(x;[.A1];COM.MICROSOFT.SINGLE(COM.MICROSOFT.ANCHORARRAY(x)))",
+            "of:=COM.MICROSOFT.LET(_xlpm.x;[.A1];COM.MICROSOFT.SINGLE(COM.MICROSOFT.ANCHORARRAY(_xlpm.x)))",
         ),
         (
             "=@SEQUENCE(2)",

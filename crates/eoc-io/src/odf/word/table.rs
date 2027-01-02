@@ -1,5 +1,6 @@
 //! ODF 1.2 Part 1 and 1.3/1.4 Part 3 §§9.1, 17.15–18 and 20.
 mod read;
+pub(in crate::odf::word) mod stories;
 mod styles;
 #[cfg(test)]
 mod tests;

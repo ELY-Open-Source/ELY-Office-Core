@@ -225,9 +225,17 @@ impl<'a> Index<'a> {
             || properties.references.iter().any(|r| {
                 matches!(
                     r.kind,
-                    eoc_model::ReferenceKind::Field(_) | eoc_model::ReferenceKind::IndexEntry(_)
+                    eoc_model::ReferenceKind::Field(_)
+                        | eoc_model::ReferenceKind::IndexEntry(_)
+                        | eoc_model::ReferenceKind::Kept(_)
                 )
             });
+        // The reader has named these controls. What their properties hold is kept with them.
+        let controls = if fields {
+            super::controls::opaque(p, w)?
+        } else {
+            Vec::new()
+        };
         if self.protected_node(p, w) {
             self.report(model, DiagnosticKind::ProtectedRegion, p, Some(id))?;
         }
@@ -286,6 +294,14 @@ impl<'a> Index<'a> {
                 if fields
                     && node.tag_name().namespace() == Some(w)
                     && matches!(node.tag_name().name(), "fldSimple" | "fldChar")
+                {
+                    continue;
+                }
+                let of_control = |c: &Node<'_, '_>| {
+                    c.range().start <= node.range().start && node.range().end <= c.range().end
+                };
+                if node.ancestors().any(|n| n.has_tag_name((w, "sdtPr")))
+                    && controls.iter().any(of_control)
                 {
                     continue;
                 }

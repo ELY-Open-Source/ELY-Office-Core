@@ -27,7 +27,13 @@ pub(super) fn crosses_choice(slide: Node<'_, '_>) -> bool {
         .any(|n| n.has_tag_name((MC, "AlternateContent")))
 }
 
-fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Result<()> {
+/// PowerPoint tells the versions of an object apart by this entry. A copy gets one when it is saved there.
+fn version(node: Node<'_, '_>, class: Conformance) -> bool {
+    node.has_tag_name((class.drawing(), "ext"))
+        && node.attribute("uri") == Some("{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}")
+}
+
+fn verify_copy(shape: Node<'_, '_>, class: Conformance) -> Result<()> {
     let props = properties(shape, class)?;
     let p = class.presentation();
     let a = class.drawing();
@@ -45,17 +51,16 @@ fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Res
         {
             continue;
         }
-        if node.has_tag_name((MC, "AlternateContent"))
-            || (!deleting && node.has_tag_name((p, "ph")))
-            || (deleting && ![Some(p), Some(a)].contains(&node.tag_name().namespace()))
-        {
+        if node.parent_element().is_some_and(|n| version(n, class)) {
+            continue;
+        }
+        if node.has_tag_name((MC, "AlternateContent")) || node.has_tag_name((p, "ph")) {
             return Err(Error::Unrepresentable);
         }
         for attr in node.attributes() {
             if attr.namespace() == Some(class.rel())
                 || (node == props && attr.namespace().is_none() && attr.name() == "id")
-                || (!deleting
-                    && attr.namespace().is_none()
+                || (attr.namespace().is_none()
                     && attr.name() == "id"
                     && super::media::track(shape, node, class))
                 || (attr.namespace().is_none()
@@ -66,10 +71,6 @@ fn verify_anchor(shape: Node<'_, '_>, class: Conformance, deleting: bool) -> Res
             }
             if attr.name().eq_ignore_ascii_case("id")
                 || attr.name().eq_ignore_ascii_case("creationId")
-                || (deleting
-                    && attr.namespace().is_some_and(|s| {
-                        ![p, a, "http://www.w3.org/XML/1998/namespace"].contains(&s)
-                    }))
             {
                 return Err(Error::Unrepresentable);
             }
@@ -112,14 +113,16 @@ pub(super) fn check_slots(
         }
     }
     let mut deleted = BTreeSet::new();
+    let mut gone = Vec::new();
     for (i, &(shape, _)) in slots.iter().enumerate() {
         let value = id(properties(shape, class)?)?;
         if removed.contains(&i) {
-            verify_anchor(shape, class, true)?;
             deleted.insert(value);
+            gone.push(shape.range());
         }
     }
-    for node in root.descendants().filter(Node::is_element) {
+    let stays = |n: &Node<'_, '_>| !gone.iter().any(|range| range.contains(&n.range().start));
+    for node in root.descendants().filter(|n| n.is_element() && stays(n)) {
         let connector = node.has_tag_name((class.drawing(), "stCxn"))
             || node.has_tag_name((class.drawing(), "endCxn"));
         for attr in node.attributes() {
@@ -169,7 +172,12 @@ pub(super) fn copy(
     next_id: u32,
     edits: &mut Edits,
 ) -> Result<()> {
-    verify_anchor(shape, class, false)?;
+    verify_copy(shape, class)?;
+    for entry in shape.descendants().filter(|n| version(*n, class)) {
+        let only = |n: &Node<'_, '_>| n.children().filter(Node::is_element).count() == 1;
+        let whole = entry.parent_element().filter(only).unwrap_or(entry);
+        edits.replace(whole.range(), String::new());
+    }
     let id = properties(shape, class)?
         .attribute_node("id")
         .ok_or(Error::Unrepresentable)?;

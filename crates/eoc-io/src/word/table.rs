@@ -202,6 +202,10 @@ impl Reader<'_, '_, '_> {
                 indent: defaults.rules.indent,
                 lines: defaults.lines(),
                 fixed: defaults.fixed,
+                right_to_left: pr
+                    .map(|n| properties::flag(n, w, "bidiVisual"))
+                    .transpose()?
+                    .unwrap_or_default(),
                 preferred_width: pr
                     .map(|n| geometry::width(n, w, "tblW"))
                     .transpose()?

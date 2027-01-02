@@ -14,14 +14,19 @@ pub(super) struct Format {
     concealed: bool,
     wrapped: bool,
     direction: Option<CellDirection>,
+    /// Turned by an angle that a cell of the grid cannot have.
+    tilted: bool,
 }
 
 impl Format {
     pub(super) fn parse(data: &[u8]) -> Result<Self> {
         check(data.len() == 20 && data[8] >> 6 != 3)?;
         let direction = match data[7] {
-            0 if data[8] >> 6 == 2 => Some(CellDirection::RightToLeft),
-            0 => Some(CellDirection::LeftToRight),
+            0 => match data[8] >> 6 {
+                1 => Some(CellDirection::LeftToRight),
+                2 => Some(CellDirection::RightToLeft),
+                _ => None,
+            },
             90 => Some(CellDirection::BottomToTop),
             180 | 255 => Some(CellDirection::TopToBottom),
             1..=179 => None,
@@ -34,6 +39,7 @@ impl Format {
             concealed: data[4] & 2 != 0,
             wrapped: data[6] & 8 != 0,
             direction,
+            tilted: !matches!(data[7], 0 | 90 | 180 | 255),
         })
     }
 }
@@ -125,7 +131,9 @@ impl View {
         }
         let format = formats.get(usize::from(xf)).ok_or(Error::InvalidPackage)?;
         check(xf >= 15 && !format.style)?;
-        let direction = format.direction.ok_or(Error::Unrepresentable)?;
+        if format.tilted {
+            return Err(Error::Unrepresentable);
+        }
         let (r, c) = (rows.start, cols.start);
         let range = rows.len() != 1 || cols.len() != 1;
         if range || self.grid.is_locked(r, c) != format.locked {
@@ -143,9 +151,9 @@ impl View {
             self.grid
                 .set_wrap(rows.clone(), cols.clone(), format.wrapped)?;
         }
-        if range || self.grid.direction(r, c) != direction {
+        if range || self.grid.stated_direction(r, c) != format.direction {
             charge(remaining, 24)?;
-            self.grid.set_direction(rows, cols, direction)?;
+            self.grid.set_direction(rows, cols, format.direction)?;
         }
         Ok(())
     }

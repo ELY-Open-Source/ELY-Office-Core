@@ -1,0 +1,496 @@
+# Microsoft 365 16.0.20625.20254 on Windows 11, from bench/office/font_styles.py. Strokes are parts of the type size.
+app	font	faces	style	drawn	stroke	slant
+excel	Calibri	400,400i,700,700i	b	700		
+excel	Calibri	400,400i,700,700i	bi	700i		
+excel	Calibri	400,400i,700,700i	i	400i		
+excel	Calibri	400,400i,700,700i	r	400		
+excel	Calibri Light	300,300i	b	300	35	
+excel	Calibri Light	300,300i	bi	300i	35	
+excel	Calibri Light	300,300i	i	300i		
+excel	Calibri Light	300,300i	r	300		
+excel	Cambria Math	400	b	400	35	
+excel	Cambria Math	400	bi	400	35	0.33
+excel	Cambria Math	400	i	400		0.33
+excel	Cambria Math	400	r	400		
+excel	DengXian	400,700	b	700		
+excel	DengXian	400,700	bi	700		0.33
+excel	DengXian	400,700	i	400		0.33
+excel	DengXian	400,700	r	400		
+excel	DengXian Light	300	b	300	35	
+excel	DengXian Light	300	bi	300	35	0.33
+excel	DengXian Light	300	i	300		0.33
+excel	DengXian Light	300	r	300		
+excel	FangSong	400	b	400	35	
+excel	FangSong	400	bi	400	35	0.33
+excel	FangSong	400	i	400		0.33
+excel	FangSong	400	r	400		
+excel	Gabriola	400	b	400	35	
+excel	Gabriola	400	bi	400	35	0.33
+excel	Gabriola	400	i	400		0.33
+excel	Gabriola	400	r	400		
+excel	Garamond	400,400i,700	b	700		
+excel	Garamond	400,400i,700	bi	700		0.33
+excel	Garamond	400,400i,700	i	400i		
+excel	Garamond	400,400i,700	r	400		
+excel	Impact	400	b	400	35	
+excel	Impact	400	bi	400	35	0.33
+excel	Impact	400	i	400		0.33
+excel	Impact	400	r	400		
+excel	KaiTi	400	b	400	35	
+excel	KaiTi	400	bi	400	35	0.33
+excel	KaiTi	400	i	400		0.33
+excel	KaiTi	400	r	400		
+excel	Lucida Sans Unicode	400	b	400	35	
+excel	Lucida Sans Unicode	400	bi	400	35	0.33
+excel	Lucida Sans Unicode	400	i	400		0.33
+excel	Lucida Sans Unicode	400	r	400		
+excel	MS Gothic	400	b	400	35	
+excel	MS Gothic	400	bi	400	35	0.33
+excel	MS Gothic	400	i	400		0.33
+excel	MS Gothic	400	r	400		
+excel	Malgun Gothic	400,700	b	700		
+excel	Malgun Gothic	400,700	bi	700		0.33
+excel	Malgun Gothic	400,700	i	400		0.33
+excel	Malgun Gothic	400,700	r	400		
+excel	Microsoft YaHei	400,700	b	700		
+excel	Microsoft YaHei	400,700	bi	700		0.33
+excel	Microsoft YaHei	400,700	i	400		0.33
+excel	Microsoft YaHei	400,700	r	400		
+excel	STXihei	400	b	400	35	
+excel	STXihei	400	bi	400	35	0.33
+excel	STXihei	400	i	400		0.33
+excel	STXihei	400	r	400		
+excel	Segoe UI Light	300,300i	b	300	35	
+excel	Segoe UI Light	300,300i	bi	300i	35	
+excel	Segoe UI Light	300,300i	i	300i		
+excel	Segoe UI Light	300,300i	r	300		
+excel	Segoe UI Semibold	600,600i	b	600		
+excel	Segoe UI Semibold	600,600i	bi	600i		
+excel	Segoe UI Semibold	600,600i	i	600i		
+excel	Segoe UI Semibold	600,600i	r	600		
+excel	Segoe UI Symbol	400	b	400	35	
+excel	Segoe UI Symbol	400	bi	400	35	0.33
+excel	Segoe UI Symbol	400	i	400		0.33
+excel	Segoe UI Symbol	400	r	400		
+excel	SimHei	400	b	400	35	
+excel	SimHei	400	bi	400	35	0.33
+excel	SimHei	400	i	400		0.33
+excel	SimHei	400	r	400		
+excel	SimSun	400	b	400	35	
+excel	SimSun	400	bi	400	35	0.33
+excel	SimSun	400	i	400		0.33
+excel	SimSun	400	r	400		
+excel	Tahoma	400,700	b	700		
+excel	Tahoma	400,700	bi	700		0.33
+excel	Tahoma	400,700	i	400		0.33
+excel	Tahoma	400,700	r	400		
+powerpoint	Calibri	400,400i,700,700i	b	700		
+powerpoint	Calibri	400,400i,700,700i	bi	700i		
+powerpoint	Calibri	400,400i,700,700i	i	400i		
+powerpoint	Calibri	400,400i,700,700i	r	400		
+powerpoint	Calibri Light	300,300i	b	300	35	
+powerpoint	Calibri Light	300,300i	bi	300i	35	
+powerpoint	Calibri Light	300,300i	i	300i		
+powerpoint	Calibri Light	300,300i	r	300		
+powerpoint	Cambria Math	400	b	400	35	
+powerpoint	Cambria Math	400	bi	400	35	0.33
+powerpoint	Cambria Math	400	i	400		0.33
+powerpoint	Cambria Math	400	r	400		
+powerpoint	DengXian	400,700	b	700		
+powerpoint	DengXian	400,700	bi	700		0.33
+powerpoint	DengXian	400,700	i	400		0.33
+powerpoint	DengXian	400,700	r	400		
+powerpoint	DengXian Light	300	b	300	35	
+powerpoint	DengXian Light	300	bi	300	35	0.33
+powerpoint	DengXian Light	300	i	300		0.33
+powerpoint	DengXian Light	300	r	300		
+powerpoint	FangSong	400	b	400	35	
+powerpoint	FangSong	400	bi	400	35	0.33
+powerpoint	FangSong	400	i	400		0.33
+powerpoint	FangSong	400	r	400		
+powerpoint	Gabriola	400	b	400	35	
+powerpoint	Gabriola	400	bi	400	35	0.33
+powerpoint	Gabriola	400	i	400		0.33
+powerpoint	Gabriola	400	r	400		
+powerpoint	Garamond	400,400i,700	b	700		
+powerpoint	Garamond	400,400i,700	bi	700		0.33
+powerpoint	Garamond	400,400i,700	i	400i		
+powerpoint	Garamond	400,400i,700	r	400		
+powerpoint	Impact	400	b	400	35	
+powerpoint	Impact	400	bi	400	35	0.33
+powerpoint	Impact	400	i	400		0.33
+powerpoint	Impact	400	r	400		
+powerpoint	KaiTi	400	b	400	35	
+powerpoint	KaiTi	400	bi	400	35	0.33
+powerpoint	KaiTi	400	i	400		0.33
+powerpoint	KaiTi	400	r	400		
+powerpoint	Lucida Sans Unicode	400	b	400	35	
+powerpoint	Lucida Sans Unicode	400	bi	400	35	0.33
+powerpoint	Lucida Sans Unicode	400	i	400		0.33
+powerpoint	Lucida Sans Unicode	400	r	400		
+powerpoint	MS Gothic	400	b	400	35	
+powerpoint	MS Gothic	400	bi	400	35	0.33
+powerpoint	MS Gothic	400	i	400		0.33
+powerpoint	MS Gothic	400	r	400		
+powerpoint	Malgun Gothic	400,700	b	700		
+powerpoint	Malgun Gothic	400,700	bi	700		0.33
+powerpoint	Malgun Gothic	400,700	i	400		0.33
+powerpoint	Malgun Gothic	400,700	r	400		
+powerpoint	Microsoft YaHei	400,700	b	700		
+powerpoint	Microsoft YaHei	400,700	bi	700		0.33
+powerpoint	Microsoft YaHei	400,700	i	400		0.33
+powerpoint	Microsoft YaHei	400,700	r	400		
+powerpoint	STXihei	400	b	400	35	
+powerpoint	STXihei	400	bi	400	35	0.33
+powerpoint	STXihei	400	i	400		0.33
+powerpoint	STXihei	400	r	400		
+powerpoint	Segoe UI Light	300,300i	b	300	35	
+powerpoint	Segoe UI Light	300,300i	bi	300i	35	
+powerpoint	Segoe UI Light	300,300i	i	300i		
+powerpoint	Segoe UI Light	300,300i	r	300		
+powerpoint	Segoe UI Semibold	600,600i	b	600		
+powerpoint	Segoe UI Semibold	600,600i	bi	600i		
+powerpoint	Segoe UI Semibold	600,600i	i	600i		
+powerpoint	Segoe UI Semibold	600,600i	r	600		
+powerpoint	Segoe UI Symbol	400	b	400	35	
+powerpoint	Segoe UI Symbol	400	bi	400	35	0.33
+powerpoint	Segoe UI Symbol	400	i	400		0.33
+powerpoint	Segoe UI Symbol	400	r	400		
+powerpoint	SimHei	400	b	400	35	
+powerpoint	SimHei	400	bi	400	35	0.33
+powerpoint	SimHei	400	i	400		0.33
+powerpoint	SimHei	400	r	400		
+powerpoint	SimSun	400	b	400	35	
+powerpoint	SimSun	400	bi	400	35	0.33
+powerpoint	SimSun	400	i	400		0.33
+powerpoint	SimSun	400	r	400		
+powerpoint	Tahoma	400,700	b	700		
+powerpoint	Tahoma	400,700	bi	700		0.33
+powerpoint	Tahoma	400,700	i	400		0.33
+powerpoint	Tahoma	400,700	r	400		
+word	Calibri	400,400i,700,700i	b	700		
+word	Calibri	400,400i,700,700i	bi	700i		
+word	Calibri	400,400i,700,700i	i	400i		
+word	Calibri	400,400i,700,700i	r	400		
+word	Calibri Light	300,300i	b	300	35	
+word	Calibri Light	300,300i	bi	300i	35	
+word	Calibri Light	300,300i	i	300i		
+word	Calibri Light	300,300i	r	300		
+word	Cambria Math	400	b	400	35	
+word	Cambria Math	400	bi	400	35	0.33
+word	Cambria Math	400	i	400		0.33
+word	Cambria Math	400	r	400		
+word	DengXian	400,700	b	700		
+word	DengXian	400,700	bi	700		0.33
+word	DengXian	400,700	i	400		0.33
+word	DengXian	400,700	r	400		
+word	DengXian Light	300	b	300	35	
+word	DengXian Light	300	bi	300	35	0.33
+word	DengXian Light	300	i	300		0.33
+word	DengXian Light	300	r	300		
+word	FangSong	400	b	400	35	
+word	FangSong	400	bi	400	35	0.33
+word	FangSong	400	i	400		0.33
+word	FangSong	400	r	400		
+word	Gabriola	400	b	400	35	
+word	Gabriola	400	bi	400	35	0.33
+word	Gabriola	400	i	400		0.33
+word	Gabriola	400	r	400		
+word	Garamond	400,400i,700	b	700		
+word	Garamond	400,400i,700	bi	700		0.33
+word	Garamond	400,400i,700	i	400i		
+word	Garamond	400,400i,700	r	400		
+word	Impact	400	b	400	35	
+word	Impact	400	bi	400	35	0.33
+word	Impact	400	i	400		0.33
+word	Impact	400	r	400		
+word	KaiTi	400	b	400	35	
+word	KaiTi	400	bi	400	35	0.33
+word	KaiTi	400	i	400		0.33
+word	KaiTi	400	r	400		
+word	Lucida Sans Unicode	400	b	400	35	
+word	Lucida Sans Unicode	400	bi	400	35	0.33
+word	Lucida Sans Unicode	400	i	400		0.33
+word	Lucida Sans Unicode	400	r	400		
+word	MS Gothic	400	b	400	35	
+word	MS Gothic	400	bi	400	35	0.33
+word	MS Gothic	400	i	400		0.33
+word	MS Gothic	400	r	400		
+word	Malgun Gothic	400,700	b	700		
+word	Malgun Gothic	400,700	bi	700		0.33
+word	Malgun Gothic	400,700	i	400		0.33
+word	Malgun Gothic	400,700	r	400		
+word	Microsoft YaHei	400,700	b	700		
+word	Microsoft YaHei	400,700	bi	700		0.33
+word	Microsoft YaHei	400,700	i	400		0.33
+word	Microsoft YaHei	400,700	r	400		
+word	STXihei	400	b	400	35	
+word	STXihei	400	bi	400	35	0.33
+word	STXihei	400	i	400		0.33
+word	STXihei	400	r	400		
+word	Segoe UI Light	300,300i	b	300	35	
+word	Segoe UI Light	300,300i	bi	300i	35	
+word	Segoe UI Light	300,300i	i	300i		
+word	Segoe UI Light	300,300i	r	300		
+word	Segoe UI Semibold	600,600i	b	600		
+word	Segoe UI Semibold	600,600i	bi	600i		
+word	Segoe UI Semibold	600,600i	i	600i		
+word	Segoe UI Semibold	600,600i	r	600		
+word	Segoe UI Symbol	400	b	400	35	
+word	Segoe UI Symbol	400	bi	400	35	0.33
+word	Segoe UI Symbol	400	i	400		0.33
+word	Segoe UI Symbol	400	r	400		
+word	SimHei	400	b	400	35	
+word	SimHei	400	bi	400	35	0.33
+word	SimHei	400	i	400		0.33
+word	SimHei	400	r	400		
+word	SimSun	400	b	400	35	
+word	SimSun	400	bi	400	35	0.33
+word	SimSun	400	i	400		0.33
+word	SimSun	400	r	400		
+word	Tahoma	400,700	b	700		
+word	Tahoma	400,700	bi	700		0.33
+word	Tahoma	400,700	i	400		0.33
+word	Tahoma	400,700	r	400		
+# Width of several letters n in 1/600 inch, plain and bold, for fonts without a bold.
+app	font	units	advance	size	letters	plain	bold
+word	SimSun	256	128	8	68	2268.4	2287.4
+word	SimSun	256	128	9	60	2253.4	2269.4
+word	SimSun	256	128	10.5	52	2277.4	2294.4
+word	SimSun	256	128	12	45	2251.4	2270.4
+word	SimSun	256	128	14	39	2277.4	2294.4
+word	SimSun	256	128	16	34	2268.4	2287.4
+word	SimSun	256	128	18	30	2251.4	2269.4
+word	SimSun	256	128	22	24	2201.4	2218.4
+word	SimSun	256	128	26	21	2277.4	2295.4
+word	SimSun	256	128	36	15	2251.4	2268.4
+word	SimHei	256	128	8	68	2268.4	2287.4
+word	SimHei	256	128	9	60	2253.4	2269.4
+word	SimHei	256	128	10.5	52	2277.4	2294.4
+word	SimHei	256	128	12	45	2251.4	2270.4
+word	SimHei	256	128	14	39	2277.4	2294.4
+word	SimHei	256	128	16	34	2268.4	2287.4
+word	SimHei	256	128	18	30	2251.4	2269.4
+word	SimHei	256	128	22	24	2201.4	2218.4
+word	SimHei	256	128	26	21	2277.4	2295.4
+word	SimHei	256	128	36	15	2251.4	2268.4
+word	KaiTi	256	128	8	68	2268.4	2287.4
+word	KaiTi	256	128	9	60	2253.4	2269.4
+word	KaiTi	256	128	10.5	52	2277.4	2294.4
+word	KaiTi	256	128	12	45	2251.4	2270.4
+word	KaiTi	256	128	14	39	2277.4	2294.4
+word	KaiTi	256	128	16	34	2268.4	2287.4
+word	KaiTi	256	128	18	30	2251.4	2269.4
+word	KaiTi	256	128	22	24	2201.4	2218.4
+word	KaiTi	256	128	26	21	2277.4	2295.4
+word	KaiTi	256	128	36	15	2251.4	2268.4
+word	DengXian Light	2048	1096	8	68	2428.4	2430.4
+word	DengXian Light	2048	1096	9	60	2408.4	2411.4
+word	DengXian Light	2048	1096	10.5	52	2436.4	2439.4
+word	DengXian Light	2048	1096	12	45	2410.4	2413.4
+word	DengXian Light	2048	1096	14	39	2437.4	2440.4
+word	DengXian Light	2048	1096	16	34	2427.4	2430.4
+word	DengXian Light	2048	1096	18	30	2408.4	2412.4
+word	DengXian Light	2048	1096	22	24	2355.4	2359.4
+word	DengXian Light	2048	1096	26	21	2436.4	2440.4
+word	DengXian Light	2048	1096	36	15	2410.4	2412.4
+word	Calibri Light	2048	1064	8	68	2358.4	2359.4
+word	Calibri Light	2048	1064	9	60	2339.4	2342.4
+word	Calibri Light	2048	1064	10.5	52	2365.4	2369.4
+word	Calibri Light	2048	1064	12	45	2339.4	2342.4
+word	Calibri Light	2048	1064	14	39	2365.4	2369.4
+word	Calibri Light	2048	1064	16	34	2356.4	2360.4
+word	Calibri Light	2048	1064	18	30	2339.4	2342.4
+word	Calibri Light	2048	1064	22	24	2286.4	2289.4
+word	Calibri Light	2048	1064	26	21	2365.4	2368.4
+word	Calibri Light	2048	1064	36	15	2339.4	2342.4
+word	Segoe UI Symbol	2048	1159	8	68	2568.4	2571.4
+word	Segoe UI Symbol	2048	1159	9	60	2547.4	2551.4
+word	Segoe UI Symbol	2048	1159	10.5	52	2575.4	2578.4
+word	Segoe UI Symbol	2048	1159	12	45	2549.4	2552.4
+word	Segoe UI Symbol	2048	1159	14	39	2575.4	2578.4
+word	Segoe UI Symbol	2048	1159	16	34	2566.4	2569.4
+word	Segoe UI Symbol	2048	1159	18	30	2549.4	2551.4
+word	Segoe UI Symbol	2048	1159	22	24	2492.4	2495.4
+word	Segoe UI Symbol	2048	1159	26	21	2576.4	2578.4
+word	Segoe UI Symbol	2048	1159	36	15	2548.4	2550.4
+word	Lucida Sans Unicode	2048	1271	8	68	2816.4	2818.4
+word	Lucida Sans Unicode	2048	1271	9	60	2795.4	2797.4
+word	Lucida Sans Unicode	2048	1271	10.5	52	2826.4	2828.4
+word	Lucida Sans Unicode	2048	1271	12	45	2793.4	2797.4
+word	Lucida Sans Unicode	2048	1271	14	39	2826.4	2830.4
+word	Lucida Sans Unicode	2048	1271	16	34	2815.4	2818.4
+word	Lucida Sans Unicode	2048	1271	18	30	2793.4	2798.4
+word	Lucida Sans Unicode	2048	1271	22	24	2732.4	2735.4
+word	Lucida Sans Unicode	2048	1271	26	21	2825.4	2829.4
+word	Lucida Sans Unicode	2048	1271	36	15	2793.4	2798.4
+word	Impact	2048	1071	8	68	2372.4	2376.4
+word	Impact	2048	1071	9	60	2353.4	2357.4
+word	Impact	2048	1071	10.5	52	2381.4	2384.4
+word	Impact	2048	1071	12	45	2354.4	2358.4
+word	Impact	2048	1071	14	39	2380.4	2383.4
+word	Impact	2048	1071	16	34	2372.4	2375.4
+word	Impact	2048	1071	18	30	2354.4	2358.4
+word	Impact	2048	1071	22	24	2303.4	2305.4
+word	Impact	2048	1071	26	21	2381.4	2385.4
+word	Impact	2048	1071	36	15	2354.4	2357.4
+excel	SimSun	256	128	8	67	2278.0	2345.0
+excel	SimSun	256	128	9	59	2242.0	2301.0
+excel	SimSun	256	128	10.5	51	2244.0	2295.0
+excel	SimSun	256	128	12	44	2200.0	2244.0
+excel	SimSun	256	128	14	38	2242.0	2280.0
+excel	SimSun	256	128	16	33	2211.0	2244.0
+excel	SimSun	256	128	18	29	2175.0	2204.0
+excel	SimSun	256	128	22	23	2116.0	2139.0
+excel	SimSun	256	128	26	20	2180.0	2200.0
+excel	SimSun	256	128	36	14	2100.0	2114.0
+excel	SimHei	256	128	8	67	2278.0	2345.0
+excel	SimHei	256	128	9	59	2242.0	2301.0
+excel	SimHei	256	128	10.5	51	2244.0	2295.0
+excel	SimHei	256	128	12	44	2200.0	2244.0
+excel	SimHei	256	128	14	38	2242.0	2280.0
+excel	SimHei	256	128	16	33	2211.0	2244.0
+excel	SimHei	256	128	18	29	2175.0	2204.0
+excel	SimHei	256	128	22	23	2116.0	2139.0
+excel	SimHei	256	128	26	20	2180.0	2200.0
+excel	SimHei	256	128	36	14	2100.0	2114.0
+excel	KaiTi	256	128	8	67	2278.0	2345.0
+excel	KaiTi	256	128	9	59	2242.0	2301.0
+excel	KaiTi	256	128	10.5	51	2244.0	2295.0
+excel	KaiTi	256	128	12	44	2200.0	2244.0
+excel	KaiTi	256	128	14	38	2242.0	2280.0
+excel	KaiTi	256	128	16	33	2211.0	2244.0
+excel	KaiTi	256	128	18	29	2175.0	2204.0
+excel	KaiTi	256	128	22	23	2116.0	2139.0
+excel	KaiTi	256	128	26	20	2180.0	2200.0
+excel	KaiTi	256	128	36	14	2100.0	2114.0
+excel	DengXian Light	2048	1096	8	67	2412.0	2479.2
+excel	DengXian Light	2048	1096	9	59	2360.0	2419.0
+excel	DengXian Light	2048	1096	10.5	51	2397.0	2447.8
+excel	DengXian Light	2048	1096	12	44	2376.0	2420.0
+excel	DengXian Light	2048	1096	14	38	2394.0	2432.1
+excel	DengXian Light	2048	1096	16	33	2343.0	2375.9
+excel	DengXian Light	2048	1096	18	29	2320.0	2349.0
+excel	DengXian Light	2048	1096	22	23	2254.0	2276.9
+excel	DengXian Light	2048	1096	26	20	2320.0	2340.1
+excel	DengXian Light	2048	1096	36	14	2254.0	2268.0
+excel	Calibri Light	2048	1064	8	67	2345.0	2345.0
+excel	Calibri Light	2048	1064	9	59	2301.0	2301.0
+excel	Calibri Light	2048	1064	10.5	51	2346.0	2346.0
+excel	Calibri Light	2048	1064	12	44	2288.0	2288.0
+excel	Calibri Light	2048	1064	14	38	2318.0	2318.0
+excel	Calibri Light	2048	1064	16	33	2277.0	2277.0
+excel	Calibri Light	2048	1064	18	29	2262.0	2262.0
+excel	Calibri Light	2048	1064	22	23	2185.0	2185.0
+excel	Calibri Light	2048	1064	26	20	2260.0	2240.0
+excel	Calibri Light	2048	1064	36	14	2184.0	2156.0
+excel	Segoe UI Symbol	2048	1159	8	67	2546.0	2612.8
+excel	Segoe UI Symbol	2048	1159	9	59	2478.0	2537.0
+excel	Segoe UI Symbol	2048	1159	10.5	51	2550.0	2601.0
+excel	Segoe UI Symbol	2048	1159	12	44	2508.0	2552.0
+excel	Segoe UI Symbol	2048	1159	14	38	2508.0	2546.0
+excel	Segoe UI Symbol	2048	1159	16	33	2475.0	2508.0
+excel	Segoe UI Symbol	2048	1159	18	29	2465.0	2494.0
+excel	Segoe UI Symbol	2048	1159	22	23	2392.0	2415.1
+excel	Segoe UI Symbol	2048	1159	26	20	2460.0	2479.9
+excel	Segoe UI Symbol	2048	1159	36	14	2380.0	2394.0
+excel	Lucida Sans Unicode	2048	1271	8	67	2814.0	2880.9
+excel	Lucida Sans Unicode	2048	1271	9	59	2773.0	2832.0
+excel	Lucida Sans Unicode	2048	1271	10.5	51	2805.0	2855.9
+excel	Lucida Sans Unicode	2048	1271	12	44	2728.0	2772.0
+excel	Lucida Sans Unicode	2048	1271	14	38	2774.0	2812.0
+excel	Lucida Sans Unicode	2048	1271	16	33	2739.0	2772.0
+excel	Lucida Sans Unicode	2048	1271	18	29	2697.0	2726.0
+excel	Lucida Sans Unicode	2048	1271	22	23	2622.0	2645.0
+excel	Lucida Sans Unicode	2048	1271	26	20	2700.0	2720.0
+excel	Lucida Sans Unicode	2048	1271	36	14	2604.0	2618.0
+excel	Impact	2048	1071	8	67	2345.0	2412.0
+excel	Impact	2048	1071	9	59	2301.0	2360.0
+excel	Impact	2048	1071	10.5	51	2346.0	2397.0
+excel	Impact	2048	1071	12	44	2288.0	2332.0
+excel	Impact	2048	1071	14	38	2318.0	2356.0
+excel	Impact	2048	1071	16	33	2310.0	2343.0
+excel	Impact	2048	1071	18	29	2262.0	2291.0
+excel	Impact	2048	1071	22	23	2208.0	2231.0
+excel	Impact	2048	1071	26	20	2260.0	2280.0
+excel	Impact	2048	1071	36	14	2198.0	2212.0
+powerpoint	SimSun	256	128	8	67	2233.1	2233.1
+powerpoint	SimSun	256	128	9	59	2210.8	2210.8
+powerpoint	SimSun	256	128	10.5	51	2232.4	2232.4
+powerpoint	SimSun	256	128	12	44	2200.0	2200.0
+powerpoint	SimSun	256	128	14	38	2215.9	2215.9
+powerpoint	SimSun	256	128	16	33	2197.4	2229.1
+powerpoint	SimSun	256	128	18	29	2175.0	2204.0
+powerpoint	SimSun	256	128	22	23	2107.4	2129.6
+powerpoint	SimSun	256	128	26	20	2166.7	2185.2
+powerpoint	SimSun	256	128	36	14	2100.0	2114.0
+powerpoint	SimHei	256	128	8	67	2233.1	2233.1
+powerpoint	SimHei	256	128	9	59	2210.8	2210.8
+powerpoint	SimHei	256	128	10.5	51	2232.4	2232.4
+powerpoint	SimHei	256	128	12	44	2200.0	2200.0
+powerpoint	SimHei	256	128	14	38	2215.9	2215.9
+powerpoint	SimHei	256	128	16	33	2197.4	2230.0
+powerpoint	SimHei	256	128	18	29	2175.0	2204.0
+powerpoint	SimHei	256	128	22	23	2107.4	2129.6
+powerpoint	SimHei	256	128	26	20	2166.7	2185.2
+powerpoint	SimHei	256	128	36	14	2100.0	2114.0
+powerpoint	KaiTi	256	128	8	67	2233.1	2233.1
+powerpoint	KaiTi	256	128	9	59	2210.8	2210.8
+powerpoint	KaiTi	256	128	10.5	51	2232.4	2232.4
+powerpoint	KaiTi	256	128	12	44	2200.0	2200.0
+powerpoint	KaiTi	256	128	14	38	2215.9	2215.9
+powerpoint	KaiTi	256	128	16	33	2197.4	2230.0
+powerpoint	KaiTi	256	128	18	29	2175.0	2204.0
+powerpoint	KaiTi	256	128	22	23	2107.4	2129.6
+powerpoint	KaiTi	256	128	26	20	2166.7	2185.2
+powerpoint	KaiTi	256	128	36	14	2100.0	2114.0
+powerpoint	DengXian Light	2048	1096	8	67	2373.3	2373.3
+powerpoint	DengXian Light	2048	1096	9	59	2387.0	2394.7
+powerpoint	DengXian Light	2048	1096	10.5	51	2391.0	2391.0
+powerpoint	DengXian Light	2048	1096	12	44	2337.4	2337.4
+powerpoint	DengXian Light	2048	1096	14	38	2371.9	2371.9
+powerpoint	DengXian Light	2048	1096	16	33	2363.5	2366.9
+powerpoint	DengXian Light	2048	1096	18	29	2320.0	2325.6
+powerpoint	DengXian Light	2048	1096	22	23	2252.2	2252.2
+powerpoint	DengXian Light	2048	1096	26	20	2313.2	2313.2
+powerpoint	DengXian Light	2048	1096	36	14	2246.1	2246.1
+powerpoint	Calibri Light	2048	1064	8	67	2303.6	2303.6
+powerpoint	Calibri Light	2048	1064	9	59	2274.7	2274.7
+powerpoint	Calibri Light	2048	1064	10.5	51	2335.5	2283.7
+powerpoint	Calibri Light	2048	1064	12	44	2288.0	2246.0
+powerpoint	Calibri Light	2048	1064	14	38	2295.8	2256.6
+powerpoint	Calibri Light	2048	1064	16	33	2294.7	2234.4
+powerpoint	Calibri Light	2048	1064	18	29	2262.0	2207.2
+powerpoint	Calibri Light	2048	1064	22	23	2181.5	2157.9
+powerpoint	Calibri Light	2048	1064	26	20	2250.3	2210.1
+powerpoint	Calibri Light	2048	1064	36	14	2184.0	2143.8
+powerpoint	Segoe UI Symbol	2048	1159	8	67	2512.0	2512.0
+powerpoint	Segoe UI Symbol	2048	1159	9	59	2509.5	2515.8
+powerpoint	Segoe UI Symbol	2048	1159	10.5	51	2550.0	2550.0
+powerpoint	Segoe UI Symbol	2048	1159	12	44	2473.9	2473.9
+powerpoint	Segoe UI Symbol	2048	1159	14	38	2494.4	2494.4
+powerpoint	Segoe UI Symbol	2048	1159	16	33	2475.0	2508.0
+powerpoint	Segoe UI Symbol	2048	1159	18	29	2447.4	2475.4
+powerpoint	Segoe UI Symbol	2048	1159	22	23	2392.0	2394.4
+powerpoint	Segoe UI Symbol	2048	1159	26	20	2457.1	2457.1
+powerpoint	Segoe UI Symbol	2048	1159	36	14	2377.2	2377.8
+powerpoint	Lucida Sans Unicode	2048	1271	8	67	2789.5	2789.5
+powerpoint	Lucida Sans Unicode	2048	1271	9	59	2763.2	2763.2
+powerpoint	Lucida Sans Unicode	2048	1271	10.5	51	2763.6	2763.6
+powerpoint	Lucida Sans Unicode	2048	1271	12	44	2741.5	2747.9
+powerpoint	Lucida Sans Unicode	2048	1271	14	38	2770.9	2770.9
+powerpoint	Lucida Sans Unicode	2048	1271	16	33	2716.0	2746.1
+powerpoint	Lucida Sans Unicode	2048	1271	18	29	2688.8	2688.8
+powerpoint	Lucida Sans Unicode	2048	1271	22	23	2611.8	2611.8
+powerpoint	Lucida Sans Unicode	2048	1271	26	20	2688.0	2688.0
+powerpoint	Lucida Sans Unicode	2048	1271	36	14	2604.0	2610.0
+powerpoint	Impact	2048	1071	8	67	2303.8	2371.4
+powerpoint	Impact	2048	1071	9	59	2325.3	2332.5
+powerpoint	Impact	2048	1071	10.5	51	2338.1	2338.1
+powerpoint	Impact	2048	1071	12	44	2288.0	2291.6
+powerpoint	Impact	2048	1071	14	38	2327.4	2333.6
+powerpoint	Impact	2048	1071	16	33	2299.4	2299.4
+powerpoint	Impact	2048	1071	18	29	2262.0	2265.6
+powerpoint	Impact	2048	1071	22	23	2203.7	2203.7
+powerpoint	Impact	2048	1071	26	20	2263.5	2270.7
+powerpoint	Impact	2048	1071	36	14	2198.0	2200.5

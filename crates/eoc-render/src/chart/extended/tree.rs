@@ -2,8 +2,8 @@
 use std::f64::consts::TAU;
 
 use eoc_model::{
-    Branch, ChartColor, ChartFill, ChartShape, ColorChange, ExtendedData, ExtendedLabels,
-    GroupLabels, ThemeColor, branches,
+    Branch, ChartColor, ChartFill, ChartShape, ColorChange, ExtendedData, ExtendedKind,
+    ExtendedLabels, GroupLabels, ThemeColor, branches,
 };
 
 use super::super::ink::{Font, Ink, formatted};
@@ -131,6 +131,13 @@ struct Tree<'a> {
     line: f64,
 }
 
+/// The place of a group among the colors. In a sunburst an empty group takes none.
+fn palette(all: &[Branch], group: &Branch, rings: bool) -> usize {
+    let colored = all.iter().filter(|other| !rings || other.size > 0.);
+    let place = colored.take_while(|other| other.index != group.index);
+    place.count()
+}
+
 /// What a node takes from the ones around it.
 #[derive(Clone, Copy)]
 struct Look<'a> {
@@ -140,11 +147,15 @@ struct Look<'a> {
 
 impl<'b> Painter<'_, 'b> {
     pub(super) fn tree_keys(&self, series: usize, cells: &ExtendedData) -> Vec<Key> {
+        let rings = matches!(self.chart.series[series].kind, ExtendedKind::Sunburst);
         let groups = branches(&cells.levels, &cells.values);
-        let keys = groups.iter().enumerate().filter(|(_, group)| group.outer);
-        keys.map(|(color, group)| {
+        let keys = groups.iter().filter(|group| group.outer);
+        keys.map(|group| {
+            let color = palette(&groups, group, rings);
             let point = Some(group.index as u32);
-            Key::series(group.name.clone(), series).painted(color, point)
+            let mut key = Key::series(group.name.clone(), series).painted(color, point);
+            key.plain = rings && group.size <= 0.;
+            key
         })
         .collect()
     }
@@ -188,13 +199,16 @@ impl<'b> Painter<'_, 'b> {
         let (locale, system) = (self.builder.locale, self.builder.system);
         let parts = super::text::Parts {
             series: &tree.cells.name,
-            category: &branch.name,
+            category: &super::text::name_or_number(&branch.name, branch.index),
             value: formatted(branch.size, code.unwrap_or("General"), locale, system)
                 .unwrap_or_else(|| branch.size.to_string()),
             percent: None,
         };
         let separator = look.separator.as_deref().unwrap_or(", ");
-        super::text::data_text(labels.shown, parts, separator)
+        let mut shown = labels.shown;
+        // A group has no value of its own.
+        shown.value &= branch.children.is_empty();
+        super::text::data_text(shown, parts, separator)
     }
 
     pub(super) fn treemap(
@@ -225,9 +239,8 @@ impl<'b> Painter<'_, 'b> {
         let found = sorted(&all, leaves);
         let sizes: Vec<f64> = found.iter().map(|(_, size)| *size).collect();
         for ((branch, _), mut area) in found.iter().zip(tiles(&sizes, plot)) {
-            let color = all.iter().position(|group| group.index == branch.index);
             let look = Look {
-                color: color.unwrap_or(0),
+                color: palette(&all, branch, false),
                 own: None,
             };
             let look = self.inherited(series, branch, look);
@@ -280,7 +293,8 @@ impl<'b> Painter<'_, 'b> {
                 series,
                 point: Some(branch.index),
             };
-            self.tile_text(&tree, &branch.name, room, hit)?;
+            let text = self.tree_text(&tree, branch);
+            self.tile_text(&tree, &text, room, hit)?;
         }
         Ok(())
     }
@@ -435,9 +449,8 @@ impl<'b> Painter<'_, 'b> {
         let ring = radius / (levels + 1) as f64;
         let mut from = 0.;
         for (branch, size) in clockwise(&all) {
-            let color = all.iter().position(|group| group.index == branch.index);
             let look = Look {
-                color: color.unwrap_or(0),
+                color: palette(&all, branch, true),
                 own: None,
             };
             let turn = size / total * TAU;

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ttf_parser::{Face, PlatformId, Style, Tag, name::Name, name_id};
 
-use crate::{LayoutError, LineMetrics, shape::scale_metric};
+use crate::{LayoutError, LineMetrics, Shift, Synthesis, shape::scale_metric};
 
 #[cfg(test)]
 mod tests;
@@ -70,6 +70,8 @@ pub struct FaceInfo {
     oblique: Option<f32>,
     /// The version of the font in 65536ths, `fontRevision` of the head table.
     pub revision: i32,
+    /// Whether some glyphs may be pictures without an outline.
+    pub(crate) pictures: bool,
     /// The class of the design that the OS/2 table declares, zeros without one.
     pub(crate) panose: [u8; 10],
     /// The code pages that the OS/2 table declares, zero without one.
@@ -78,6 +80,21 @@ pub struct FaceInfo {
     pub(crate) identity: Option<String>,
     /// What Word adds to the ascent and descent of this face, and the units of its em.
     word: [i32; 3],
+    /// Ascent and descent of the glyphs alone, size and offset of superscript, then of subscript, and
+    /// the units of the em.
+    raised: [i32; 7],
+    /// Ascent and descent of a line in Word, in hundredths of font units.
+    word_line: [i32; 2],
+    east_asian: bool,
+}
+
+impl FaceInfo {
+    const KOREAN: u32 = 1 << 19 | 1 << 21;
+    const CHINESE_OR_JAPANESE: u32 = 1 << 17 | 1 << 18 | 1 << 20;
+
+    pub(crate) fn is_korean_only(&self) -> bool {
+        self.pages & Self::KOREAN != 0 && self.pages & Self::CHINESE_OR_JAPANESE == 0
+    }
 }
 
 /// Ascent and descent of a line in Word for an East Asian font, in hundredths of font units.
@@ -114,6 +131,23 @@ fn typographic(face: &Face<'_>) -> bool {
     let table = face.raw_face().table(Tag::from_bytes(b"OS/2"));
     let flags = table.and_then(|os2| os2.get(62..64)?.first_chunk::<2>());
     flags.is_some_and(|bytes| u16::from_be_bytes(*bytes) & 0x80 != 0)
+}
+
+/// Ascent and descent that `word_line` starts from, in font units.
+fn word_ink(face: &Face<'_>) -> [i32; 2] {
+    match face.tables().os2 {
+        Some(os2) if east_asian(face) || !typographic(face) => [
+            i32::from(os2.windows_ascender()),
+            -i32::from(os2.windows_descender()),
+        ],
+        _ => [i32::from(face.ascender()), -i32::from(face.descender())],
+    }
+}
+
+/// Word sets reduced text in half points.
+pub(crate) fn half_points(size_emu: i64) -> i64 {
+    const HALF: i64 = 6_350;
+    ((size_emu + HALF / 2) / HALF).max(1) * HALF
 }
 
 /// Whether OS/2 names one of the code pages 932, 936, 949, 950 or 1361.
@@ -278,6 +312,9 @@ impl FaceInfo {
             width,
             oblique,
             revision,
+            pictures: [b"SVG ", b"sbix", b"CBDT"]
+                .iter()
+                .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some()),
             panose,
             pages,
             identity,
@@ -289,7 +326,57 @@ impl FaceInfo {
                     100 * i32::from(face.units_per_em()),
                 ]
             },
+            word_line: word_line(face),
+            raised: {
+                let [above, below] = word_ink(face);
+                let script = |found: Option<ttf_parser::ScriptMetrics>| {
+                    found.map_or([0; 2], |m| [m.y_size, m.y_offset].map(i32::from))
+                };
+                let [size, rise] = script(face.superscript_metrics());
+                let [low_size, fall] = script(face.subscript_metrics());
+                let units = i32::from(face.units_per_em());
+                [above, below, size, rise, low_size, fall, units]
+            },
+            east_asian: east_asian(face),
         })
+    }
+
+    /// Whether the font names an East Asian code page. Word draws underlines of such fonts by other rules.
+    pub fn is_east_asian(&self) -> bool {
+        self.east_asian
+    }
+
+    /// Size and rise of superscript or subscript in Word 16.0.20625, both in half points. They come
+    /// from the font, and the text stays within the ascent and descent of its line.
+    pub(crate) fn word_script(
+        &self,
+        size_emu: i64,
+        lowered: bool,
+    ) -> Result<Option<Shift>, LayoutError> {
+        let [above, below, size, rise, low_size, fall, units] = self.raised;
+        let [line_above, line_below] = self.word_line;
+        let (own, offset, ink, line) = if lowered {
+            (low_size, fall, below, line_below)
+        } else {
+            (size, rise, above, line_above)
+        };
+        if own <= 0 || size_emu <= 0 {
+            return Ok(None);
+        }
+        let small = half_points(scale_metric(own, size_emu, units)?);
+        let line = scale_metric(line, size_emu, self.word[2])?;
+        let room = (line - scale_metric(ink, small, units)?).max(0);
+        let shift = match scale_metric(offset, size_emu, units)?.clamp(0, room) {
+            0 => 0,
+            shift => half_points(shift),
+        };
+        let share = |value: i64| i32::try_from((value * 100_000 + size_emu / 2) / size_emu);
+        let invalid = |_| LayoutError::InvalidMetric;
+        let rise = share(shift).map_err(invalid)?;
+        Ok(Some(Shift {
+            size: share(small).map_err(invalid)?.unsigned_abs(),
+            rise: if lowered { -rise } else { rise },
+        }))
     }
 
     /// Turns the plain metrics of a run in this face into those that Word gives its line.
@@ -333,6 +420,29 @@ impl FaceInfo {
             tag: ITALIC,
             value: if self.style.italic { 1.0 } else { 0.0 },
         }
+    }
+
+    /// What of a bold or italic style this face cannot give. Windows leaves a semibold as it is.
+    pub(crate) fn lacks(&self, requested: FontStyle) -> Synthesis {
+        const BOLD: u16 = 600;
+        let wanted = f32::from(requested.weight);
+        let weight = self
+            .axis(WEIGHT)
+            .map_or(f32::from(self.style.weight), |a| a.at(wanted).value);
+        Synthesis {
+            bold: requested.weight >= BOLD && weight < f32::from(BOLD),
+            italic: requested.italic && self.slope(true).value == 0.0,
+        }
+    }
+
+    /// Whether the font calls itself monospaced, in the fourth number of its PANOSE class.
+    pub(crate) fn monospaced(&self) -> bool {
+        self.panose[3] == 9
+    }
+
+    /// One font unit at this type size.
+    pub(crate) fn unit(&self, size_emu: i64) -> Result<i64, LayoutError> {
+        scale_metric(100, size_emu, self.word[2])
     }
 
     /// CSS Fonts 4 selects width, slope and weight in that order.

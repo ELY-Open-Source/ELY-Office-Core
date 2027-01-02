@@ -27,6 +27,8 @@ pub enum Repair {
 pub struct RepairedCopy {
     pub bytes: Vec<u8>,
     pub repairs: Vec<Repair>,
+    /// Parts that the file names and lacks, so that the copy lacks them too.
+    pub missing: Vec<String>,
 }
 
 pub fn repair_copy(bytes: &[u8]) -> Result<RepairedCopy> {
@@ -50,10 +52,6 @@ fn repair(mut parts: Parts) -> Result<RepairedCopy> {
     };
     let bytes = parts.encode()?;
     let (package, document) = Package::open(&bytes)?;
-    // A file that also lacks parts is not offered as a repaired one.
-    if !package.parts.gaps.is_empty() {
-        return Err(Error::InvalidPackage);
-    }
     if document.is_read_only() {
         return Err(Error::ReadOnly);
     }
@@ -64,6 +62,7 @@ fn repair(mut parts: Parts) -> Result<RepairedCopy> {
     Ok(RepairedCopy {
         bytes,
         repairs: vec![item],
+        missing: package.parts.missing(),
     })
 }
 

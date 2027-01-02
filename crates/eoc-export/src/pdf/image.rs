@@ -1,4 +1,4 @@
-use super::{Id, PdfError, Result, Writer, points};
+use super::{Id, PdfError, PdfPictures, Result, Writer, points};
 use eoc_doc::{OutputPage, PrintedImage};
 use eoc_model::{Crop, DrawingStyle, Model, Object, Picture, PictureData, Shape};
 use eoc_render::{ImageError, ImagePage, Rotation, decode_image_with_fonts};
@@ -6,6 +6,7 @@ use eoc_text::Fonts;
 use std::fmt::Write;
 use std::ops::Range;
 
+mod reduced;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -248,25 +249,51 @@ fn row_span(vertices: &[Point], row: usize, width: usize) -> Range<usize> {
     sample_edge(lo, width).floor() as usize..sample_edge(hi, width).ceil() as usize
 }
 
+/// Colors and coverage of a picture, row by row. Invisible samples are black.
+struct Samples {
+    size: [usize; 2],
+    rgb: Vec<u8>,
+    alpha: Vec<u8>,
+    opaque: bool,
+}
+
+impl Samples {
+    fn room(size: [usize; 2], len: usize) -> Result<Self> {
+        let mut rgb = Vec::new();
+        let mut alpha = Vec::new();
+        rgb.try_reserve_exact(len.checked_mul(3).ok_or(PdfError::ResourceLimit)?)
+            .map_err(|_| PdfError::ResourceLimit)?;
+        alpha
+            .try_reserve_exact(len)
+            .map_err(|_| PdfError::ResourceLimit)?;
+        Ok(Self {
+            size,
+            rgb,
+            alpha,
+            opaque: true,
+        })
+    }
+
+    fn push(&mut self, [r, g, b, a]: [u8; 4]) {
+        self.rgb
+            .extend_from_slice(&if a == 0 { [0; 3] } else { [r, g, b] });
+        self.alpha.push(a);
+        self.opaque &= a == 255;
+    }
+}
+
 fn pixels(
     out: &mut Writer<'_>,
     page: ImagePage,
     x: &Axis,
     y: &Axis,
     visible: &[Point],
-) -> Result<Id> {
+) -> Result<Samples> {
     let width = x.samples.len();
     let height = y.samples.len();
     let len = width.checked_mul(height).ok_or(PdfError::ResourceLimit)?;
-    let mut rgb = Vec::new();
-    let mut alpha = Vec::new();
-    rgb.try_reserve_exact(len.checked_mul(3).ok_or(PdfError::ResourceLimit)?)
-        .map_err(|_| PdfError::ResourceLimit)?;
-    alpha
-        .try_reserve_exact(len)
-        .map_err(|_| PdfError::ResourceLimit)?;
+    let mut made = Samples::room([width, height], len)?;
     let source = page.rgba.as_chunks::<4>().0;
-    let mut opaque = true;
     for row in y.samples.clone() {
         if row.is_multiple_of(128) {
             out.check()?;
@@ -277,45 +304,31 @@ fn pixels(
             if index != 0 && index.is_multiple_of(65536) {
                 out.check()?;
             }
-            let a = if coverage.contains(&index) { a } else { 0 };
-            rgb.extend_from_slice(&if a == 0 { [0; 3] } else { [r, g, b] });
-            alpha.push(a);
-            opaque &= a == 255;
+            made.push([r, g, b, if coverage.contains(&index) { a } else { 0 }]);
         }
     }
-    drop(page);
-    store(out, [width, height], &rgb, &alpha, opaque)
+    Ok(made)
 }
 
-fn store(
-    out: &mut Writer<'_>,
-    [width, height]: [usize; 2],
-    rgb: &[u8],
-    alpha: &[u8],
-    opaque: bool,
-) -> Result<Id> {
-    let base = format!(
-        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true"
-    );
-    let mask = if opaque {
-        String::new()
-    } else {
-        let id = samples(
-            out,
-            &format!("{base} /ColorSpace /DeviceGray"),
-            alpha,
-            width,
-            1,
-        )?;
-        format!(" /SMask {id} 0 R")
-    };
-    samples(
-        out,
-        &format!("{base} /ColorSpace /DeviceRGB{mask}"),
-        rgb,
-        width,
-        3,
+fn attributes([width, height]: [usize; 2], space: &str) -> String {
+    format!(
+        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true /ColorSpace /{space}"
     )
+}
+
+fn mask(out: &mut Writer<'_>, made: &Samples) -> Result<String> {
+    if made.opaque {
+        return Ok(String::new());
+    }
+    let attrs = attributes(made.size, "DeviceGray");
+    let id = samples(out, &attrs, &made.alpha, made.size[0], 1)?;
+    Ok(format!(" /SMask {id} 0 R"))
+}
+
+fn store(out: &mut Writer<'_>, made: &Samples) -> Result<Id> {
+    let mask = mask(out, made)?;
+    let attrs = attributes(made.size, "DeviceRGB") + &mask;
+    samples(out, &attrs, &made.rgb, made.size[0], 3)
 }
 
 fn samples(
@@ -332,46 +345,62 @@ fn samples(
 }
 
 /// A photograph that is shown whole keeps its own data. A cut one would take its hidden part along.
-fn photograph(
-    out: &mut Writer<'_>,
-    data: &PictureData,
-    [x, y]: &[Range<usize>; 2],
-) -> Result<Option<(Id, Option<&'static str>)>> {
+fn photograph(data: &PictureData, [x, y]: &[Range<usize>; 2]) -> Option<stored::Photograph> {
     let whole =
         (x.clone(), y.clone()) == (0..data.width_px() as usize, 0..data.height_px() as usize);
-    let Some(found) = whole.then(|| stored::photograph(data.bytes())).flatten() else {
-        return Ok(None);
+    whole.then(|| stored::photograph(data.bytes())).flatten()
+}
+
+fn jpeg(out: &mut Writer<'_>, size: [usize; 2], gray: bool, mask: &str, data: &[u8]) -> Result<Id> {
+    let space = if gray { "DeviceGray" } else { "DeviceRGB" };
+    let attrs = attributes(size, space) + mask + " /Filter /DCTDecode";
+    out.stream(&attrs, data)
+}
+
+/// Writes at most `size` samples, as JPEG where no lossless form or data at hand is smaller.
+fn reduced(
+    out: &mut Writer<'_>,
+    made: Samples,
+    size: [usize; 2],
+    own: Option<stored::Photograph>,
+) -> Result<(Id, Option<&'static str>)> {
+    let own = own.filter(|_| made.size == size);
+    let mut made = match made.size == size {
+        true => made,
+        false => reduced::shrink(out, &made, size)?,
     };
-    let [width, height] = found.size;
-    let space = if found.gray {
-        "DeviceGray"
-    } else {
-        "DeviceRGB"
+    out.check()?;
+    let exact = stored::packed(out, &made.rgb, size[0], 3)?;
+    let exact = exact.map_or(made.rgb.len(), |(_, data)| data.len());
+    let Some((data, gray)) = reduced::jpeg(&mut made) else {
+        return Ok((store(out, &made)?, None));
     };
-    let attrs = format!(
-        " /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 /Interpolate true /ColorSpace /{space} /Filter /DCTDecode"
-    );
-    Ok(Some((out.stream(&attrs, &found.data)?, found.turn)))
+    if let Some(own) = own.filter(|own| own.data.len() <= data.len().min(exact)) {
+        let size = own.size.map(|side| side as usize);
+        return Ok((jpeg(out, size, own.gray, "", &own.data)?, own.turn));
+    }
+    if exact <= data.len() {
+        return Ok((store(out, &made)?, None));
+    }
+    let mask = mask(out, &made)?;
+    Ok((jpeg(out, size, gray, &mask, &data)?, None))
 }
 
 /// A finished surface as an image object.
 pub(super) fn surface(out: &mut Writer<'_>, page: &ImagePage) -> Result<Id> {
-    let pixels = page.rgba.as_chunks::<4>().0;
-    let mut rgb = Vec::new();
-    let mut alpha = Vec::new();
-    rgb.try_reserve_exact(pixels.len() * 3)
-        .map_err(|_| PdfError::ResourceLimit)?;
-    alpha
-        .try_reserve_exact(pixels.len())
-        .map_err(|_| PdfError::ResourceLimit)?;
-    for &[r, g, b, a] in pixels {
-        rgb.extend_from_slice(&[r, g, b]);
-        alpha.push(a);
+    straight(out, [page.width, page.height], &page.rgba)
+}
+
+/// Straight colours and their opacity as an image object.
+pub(super) fn straight(out: &mut Writer<'_>, size: [u32; 2], rgba: &[u8]) -> Result<Id> {
+    let pixels = rgba.as_chunks::<4>().0;
+    let size = size.map(|side| side as usize);
+    let mut made = Samples::room(size, pixels.len())?;
+    for &pixel in pixels {
+        made.push(pixel);
     }
     out.check()?;
-    let opaque = alpha.iter().all(|&a| a == 255);
-    let size = [page.width as usize, page.height as usize];
-    store(out, size, &rgb, &alpha, opaque)
+    store(out, &made)
 }
 
 pub(super) struct Placed {
@@ -488,11 +517,20 @@ pub(super) fn picture(
         }
     }
     let samples = [x.samples.clone(), y.samples.clone()];
+    let full = [x.samples.len(), y.samples.len()];
+    let fewer = out.pictures_as == PdfPictures::Reduced && !reduced::has_palette(data.bytes());
+    let size = match fewer {
+        true => [
+            reduced::target(full[0], x.size),
+            reduced::target(full[1], y.size),
+        ],
+        false => full,
+    };
     let known = (visible.is_empty())
         .then(|| {
             out.pictures
                 .iter()
-                .find(|known| known.holds(data, &samples))
+                .find(|known| known.holds(data, &samples, size))
         })
         .flatten()
         .map(|known| (known.id, known.turn));
@@ -514,16 +552,25 @@ pub(super) fn picture(
         });
     }
     out.check()?;
-    let made = match visible.is_empty() {
-        true => photograph(out, data, &samples)?,
+    let own = match visible.is_empty() {
+        true => photograph(data, &samples),
         false => None,
     };
-    let made = match made {
-        Some(made) => made,
-        None => (pixels(out, decoded.page, &x, &y, &visible)?, None),
+    let made = match own {
+        Some(own) if !fewer => {
+            let size = own.size.map(|side| side as usize);
+            (jpeg(out, size, own.gray, "", &own.data)?, own.turn)
+        }
+        own => {
+            let made = pixels(out, decoded.page, &x, &y, &visible)?;
+            match fewer {
+                true => reduced(out, made, size, own)?,
+                false => (store(out, &made)?, None),
+            }
+        }
     };
     if visible.is_empty() {
-        let stored = Stored::new(data, samples, made.0, made.1);
+        let stored = Stored::new(data, samples, size, made);
         out.pictures.push(stored);
     }
     Ok(place(made))

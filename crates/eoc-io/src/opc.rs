@@ -4,7 +4,9 @@ pub(crate) mod class;
 mod table;
 pub(crate) use table::{attach_sheet_table, remove_sheet_table, unlink as unlink_part};
 pub(crate) mod pivot;
-pub(crate) use attach::{attach_part, attach_word_hyperlinks, attach_word_xml};
+pub(crate) use attach::{
+    attach_part, attach_sheet_hyperlinks, attach_word_hyperlinks, attach_word_xml,
+};
 pub(crate) mod clean;
 pub(crate) mod fonts;
 pub(crate) mod missing;
@@ -12,7 +14,7 @@ pub(crate) mod pages;
 pub(crate) mod picture;
 pub(crate) mod relationship;
 mod reservation;
-mod sheet_refs;
+pub(crate) mod sheet_refs;
 mod slide_refs;
 pub(crate) mod triggers;
 mod verify;
@@ -21,7 +23,7 @@ mod word_refs;
 
 use std::collections::BTreeMap;
 
-use eoc_model::Model;
+use eoc_model::{Model, TabKind};
 use relationship::{Relation, Relations};
 use roxmltree::{Document, Node};
 
@@ -49,6 +51,12 @@ pub(crate) const CONTENT_TYPES: [(DocumentApp, &str, &str, &str); 3] = [
         "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml",
         "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml",
     ),
+];
+
+/// MS-OFFMACRO2 and MS-XLSX name these relations of macro sheets outside the standard.
+const MACRO_SHEETS: [&str; 2] = [
+    "http://schemas.microsoft.com/office/2006/relationships/xlMacrosheet",
+    "http://schemas.microsoft.com/office/2006/relationships/xlIntlMacrosheet",
 ];
 
 fn main_type(app: DocumentApp) -> &'static str {
@@ -290,7 +298,8 @@ impl<'a> Opc<'a> {
             has_macros |= kind == "application/vnd.ms-office.vbaProject";
         }
         for link in links.values().flat_map(|entries| entries.values()) {
-            has_macros |= link.kind.ends_with("/vbaProject");
+            has_macros |=
+                link.kind.ends_with("/vbaProject") || MACRO_SHEETS.contains(&link.kind.as_str());
         }
         let tree = parse(parts.text(main)?)?;
         let doc = tree.root_element();
@@ -392,13 +401,42 @@ impl<'a> Opc<'a> {
     }
 
     pub(crate) fn related(&self, from: &str, id: &str, kind: &str) -> Result<String> {
-        let rel = self
-            .links
-            .get(from)
-            .and_then(|links| links.get(id))
-            .filter(|r| r.matches(self.class, kind))
-            .ok_or(Error::InvalidPackage)?;
-        rel.internal(from, self.parts)
+        let rel = self.links.get(from).and_then(|links| links.get(id));
+        if rel.is_none()
+            && self.unlinked(from)
+            && let Some(spare) = missing::spare(self.class, kind, id)
+        {
+            self.parts.note_unlinked(from, id);
+            return Ok(spare);
+        }
+        rel.filter(|r| r.matches(self.class, kind))
+            .ok_or(Error::InvalidPackage)?
+            .internal(from, self.parts)
+    }
+
+    /// True for a part whose relationships are not in the file.
+    pub(crate) fn unlinked(&self, from: &str) -> bool {
+        let name = relationship::path(from);
+        !self.parts.contains(&name) || self.parts.absent(&name)
+    }
+
+    /// The part of a workbook tab. Worksheets have no kind.
+    pub(crate) fn tab(&self, id: &str) -> Result<(Option<TabKind>, String)> {
+        let Some(rel) = self.links.get(self.main).and_then(|links| links.get(id)) else {
+            return Ok((None, self.related(self.main, id, "worksheet")?));
+        };
+        let kind = if rel.matches(self.class, "worksheet") {
+            None
+        } else if rel.matches(self.class, "chartsheet") {
+            Some(TabKind::Chart)
+        } else if rel.matches(self.class, "dialogsheet") {
+            Some(TabKind::Dialog)
+        } else if MACRO_SHEETS.contains(&rel.kind.as_str()) {
+            Some(TabKind::Macro)
+        } else {
+            return Err(Error::InvalidPackage);
+        };
+        Ok((kind, rel.internal(self.main, self.parts)?))
     }
 
     pub(crate) fn move_revision(&self, name: &str) -> Result<eoc_model::RevisionId> {
@@ -420,6 +458,16 @@ impl<'a> Opc<'a> {
             return Err(Error::InvalidPackage);
         }
         Ok(target)
+    }
+
+    /// The targets of every internal link of this kind.
+    pub(crate) fn all_related(&self, from: &str, kind: &str) -> Vec<String> {
+        let links = self.links.get(from).into_iter();
+        links
+            .flat_map(|links| links.values())
+            .filter(|link| link.matches(self.class, kind))
+            .filter_map(|link| link.internal(from, self.parts).ok())
+            .collect()
     }
 
     pub(crate) fn load_images(&self, from: &str, root: Node<'_, '_>) -> Result<()> {
@@ -451,6 +499,8 @@ impl<'a> Opc<'a> {
                         let name = rel.internal(from, self.parts)?;
                         self.parts.bytes(&name)?;
                     }
+                } else if picture && !attr.value().is_empty() && self.unlinked(from) {
+                    self.parts.note_unlinked(from, attr.value());
                 } else if picture && !attr.value().is_empty() {
                     return Err(Error::InvalidPackage);
                 }
@@ -525,11 +575,16 @@ impl<'a> Opc<'a> {
     }
 
     pub(super) fn write(&self, before: &Model, after: &Model, out: &mut Parts) -> Result<()> {
+        // Without the links of the workbook nobody knows which part holds which sheet.
+        if self.input.app() == DocumentApp::Table && self.unlinked(self.main) {
+            return Err(Error::Unrepresentable);
+        }
         if matches!(self.input, Input::Template(_)) {
             self.declare_document(out)?;
         }
+        let mut late = word::Late::default();
         match self.input.app() {
-            DocumentApp::Doc => word::write(self, before, after, out),
+            DocumentApp::Doc => word::write(self, before, after, out).map(|formats| late = formats),
             DocumentApp::Table => sheet::write(self, before, after, out)
                 .inspect_err(|code| eprintln!("stage=worksheet_write code={code:?}")),
             DocumentApp::Show => slides::write(self, before, after, out),
@@ -582,7 +637,7 @@ impl<'a> Opc<'a> {
             }
         }
         if self.input.app() == DocumentApp::Doc {
-            word::write_structure(self, before, after, out)?;
+            word::write_structure(self, before, after, &late, out)?;
         } else if self.input.app() == DocumentApp::Table {
             sheet::styles::write(before, after, out)?;
             sheet::links::write(self, before, after, out)?;

@@ -75,7 +75,7 @@ fn serialize(model: &Model, rule: &SheetRule) -> Result<String> {
     if !r.fits(super::super::table(model, r.table)?) {
         return Err(Error::Unrepresentable);
     }
-    let name = formula::quote_sheet(&model.sheet(r.table).ok_or(Error::Unrepresentable)?.name);
+    let name = formula::quoted_sheet(&model.sheet(r.table).ok_or(Error::Unrepresentable)?.name);
     let a = crate::sheet::reference(r.first_row, r.first_column);
     let b = crate::sheet::reference(
         r.first_row + r.row_count - 1,

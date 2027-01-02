@@ -47,7 +47,7 @@ fn value<'a>(node: Node<'a, '_>) -> Result<&'a str> {
     node.attribute("val").ok_or(Error::InvalidXml)
 }
 
-fn boolean(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
+pub(super) fn boolean(node: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
     node.attribute(name)
         .map(|s| match s.trim() {
             "1" | "true" => Ok(true),
@@ -184,15 +184,18 @@ pub(super) fn read(
     start: usize,
     members: &[BTreeMap<usize, ObjectId>],
 ) -> Result<()> {
-    let active: Vec<_> = paths(book)?
-        .into_iter()
+    let all = paths(book)?;
+    let active: Vec<_> = all
+        .iter()
         .skip(start)
         .take(model.slides().len())
+        .cloned()
         .collect();
     if active.len() != model.slides().len() || active.len() != members.len() {
         return Err(Error::InvalidSlideIndex);
     }
-    let mut catalog = catalog::Catalog::load(book, &active)?;
+    // Every block of slides needs the same design, also when a slide uses a layout that no master lists.
+    let mut catalog = catalog::Catalog::load(book, &all)?;
     model.set_slide_design(std::mem::take(&mut catalog.design))?;
     for path in &catalog.incomplete {
         let doc = parse(book.xml(path)?)?;
@@ -240,7 +243,7 @@ pub(super) fn read(
             return Err(Error::InvalidSlideIndex);
         }
         let mut bound = BTreeSet::new();
-        for (id, (shape, body)) in objects.into_iter().zip(shapes) {
+        for (&id, (shape, body)) in objects.iter().zip(shapes) {
             let key = placeholder(shape, p, model.slide_layout(page)?)?;
             if let Some(index) = key.and_then(|k| k.index)
                 && !bound.insert(index)
@@ -251,7 +254,21 @@ pub(super) fn read(
             let (mut design, formats) = decoder.body(body)?;
             design.placeholder = key;
             design.edit_prompt = prompt(shape, p)?;
-            design.inherit_frame = key.is_some() && super::bounds(shape, book.class)?.is_none();
+            if super::bounds(shape, book.class)?.is_none() {
+                let ((left_emu, top_emu, width_emu, height_emu), _) = crate::textbox(model, id)?;
+                let drawn = SlideRect {
+                    left_emu,
+                    top_emu,
+                    width_emu,
+                    height_emu,
+                };
+                let frame = key
+                    .map(|key| model.placeholder_frame(page, key))
+                    .transpose()?
+                    .flatten();
+                design.inherit_frame = frame == Some(drawn);
+                design.frameless = !design.inherit_frame;
+            }
             let props = required(shape, p, "spPr")?;
             design.properties.fill = frames::local_fill(&mut decoder, shape, props, key.is_some())?;
             if text(body, book.class.drawing())? != crate::textbox(model, id)?.1 {
@@ -262,6 +279,7 @@ pub(super) fn read(
             }
             model.record_text_formats(id, &formats)?;
             model.record_box_design(id, design)?;
+            undrawn(model, path, body, book.class.drawing(), id)?;
         }
         style::apply(
             model,
@@ -270,6 +288,46 @@ pub(super) fn read(
             tree(&doc, p, "sld")?,
             &members[index],
         )?;
+        for id in objects {
+            model.record_fitted_text(id)?;
+        }
+    }
+    Ok(())
+}
+
+/// Names run settings that change the picture and are not drawn. `kumimoji` lays the numbers of
+/// vertical East Asian text across the line and does nothing elsewhere.
+fn undrawn(model: &mut Model, path: &str, body: Node<'_, '_>, a: &str, id: ObjectId) -> Result<()> {
+    for name in ["kumimoji", "normalizeH"] {
+        for run in body.descendants().filter(|n| n.has_tag_name((a, "r"))) {
+            let Some(props) = child(run, a, "rPr")? else {
+                continue;
+            };
+            if boolean(props, name)? != Some(true) {
+                continue;
+            }
+            let text = child(run, a, "t")?.and_then(|t| t.text()).unwrap_or("");
+            let seen = if name == "kumimoji" {
+                text.contains(|c: char| c.is_ascii_digit())
+                    && model.effective_box(id).is_ok_and(|value| {
+                        matches!(
+                            value.writing,
+                            BoxWriting::EastAsianVertical | BoxWriting::MongolianVertical
+                        )
+                    })
+            } else {
+                !text.trim().is_empty()
+            };
+            if seen {
+                let location = Location::Source {
+                    part: Arc::from(path),
+                    bytes: props.range(),
+                    object: Some(id),
+                };
+                model.report_text_setting(name, location)?;
+                break;
+            }
+        }
     }
     Ok(())
 }

@@ -86,6 +86,7 @@ impl Package {
             return Err(Error::InvalidRange);
         }
         crate::opc::missing::fill(&mut parts)?;
+        odf::missing::fill(&mut parts)?;
         let mut model = Model::default();
         let end = first.unwrap_or(usize::MAX);
         let (probe, book) = probe::inspect(&parts, None)?;
@@ -102,14 +103,18 @@ impl Package {
                 crate::opc::missing::report_pages(book, &mut model, 0)?;
                 total
             }
-            None => odf::read_range(
-                &parts,
-                probe.input.app(),
-                0..end,
-                &mut model,
-                &mut remaining,
-            )?,
+            None => {
+                odf::missing::report(&parts, &mut model)?;
+                odf::read_range(
+                    &parts,
+                    probe.input.app(),
+                    0..end,
+                    &mut model,
+                    &mut remaining,
+                )?
+            }
         };
+        crate::opc::missing::report_boxes(&parts, &mut model)?;
         let show_settings = if probe.input.app() == DocumentApp::Show {
             let records = parts
                 .check_show_comment()
@@ -349,6 +354,7 @@ impl Package {
         if total != self.body.total {
             return Err(Error::SourceChanged);
         }
+        crate::opc::missing::report_boxes(parts, &mut model)?;
         let mut navigation = None;
         if self.input.app() == DocumentApp::Show {
             crate::deck::bind(&mut model, start, end, &self.show_settings)?;

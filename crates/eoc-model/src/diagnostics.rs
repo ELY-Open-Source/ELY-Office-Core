@@ -80,8 +80,10 @@ pub enum Impact {
     NotOnSlide,
     /// Notes or comments of the slide are not read in full. The slide itself is complete.
     NotesIncomplete,
-    /// A fill or line is not drawn. Place, size and text of the object are exact.
+    /// The outline, a fill or a line is not drawn as stated. Place, size and text are complete.
     PaintIncomplete,
+    /// A setting of text is not drawn. The text is read in full and can be edited.
+    TextIncomplete,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +103,8 @@ pub struct Diagnostic {
     /// The preset that the file states for an animation effect, such as an ODF preset-id or
     /// the class and number of PresentationML.
     pub effect: Option<Arc<str>>,
+    /// The setting of text that is not drawn, as in the markup, for example `w:em` or `kumimoji`.
+    pub setting: Option<&'static str>,
     pub impact: Impact,
     pub level: Capability,
     pub actions: &'static [DiagnosticAction],
@@ -154,12 +158,21 @@ impl Diagnostic {
             location,
             source_slide: None,
             effect: None,
+            setting: None,
             level,
             impact,
             actions,
             output: None,
             blocks_save,
         }
+    }
+
+    /// Only the look misses something. Nothing is refused or locked because of it.
+    pub fn is_look(&self) -> bool {
+        matches!(
+            self.impact,
+            Impact::PaintIncomplete | Impact::TextIncomplete
+        )
     }
 }
 
@@ -184,11 +197,36 @@ impl Model {
         self.add_issue(issue, None)
     }
 
-    /// Records a fill or line that is kept in the source but not drawn.
+    /// Names markup in the text of a paragraph that is only kept. The text beside it can be edited.
+    pub fn report_kept_markup(&mut self, location: Location) -> Result<(), ModelError> {
+        let object = location.object().ok_or(ModelError::InvalidLocation)?;
+        self.paragraph_properties(object)?;
+        let mut issue = Diagnostic::new(DiagnosticKind::UnsupportedObject, location);
+        issue.level = Capability::Editable;
+        self.add_issue(issue, None)
+    }
+
+    /// Records an outline, fill or line that is kept in the source but not drawn as stated.
     pub fn report_paint(&mut self, location: Location) -> Result<(), ModelError> {
         location.object().ok_or(ModelError::InvalidLocation)?;
         let mut issue = Diagnostic::new(DiagnosticKind::UnknownLayoutOption, location);
         issue.impact = Impact::PaintIncomplete;
+        self.add_issue(issue, None)
+    }
+
+    /// Names a setting of text that is kept in the source but not drawn. The location has no object
+    /// for text outside the body, such as a header or a note.
+    pub fn report_text_setting(
+        &mut self,
+        name: &'static str,
+        location: Location,
+    ) -> Result<(), ModelError> {
+        if !matches!(location, Location::Source { .. }) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let mut issue = Diagnostic::new(DiagnosticKind::UnknownLayoutOption, location);
+        issue.impact = Impact::TextIncomplete;
+        issue.setting = Some(name);
         self.add_issue(issue, None)
     }
 
@@ -198,6 +236,25 @@ impl Model {
         self.paragraph_properties(id)?;
         let kind = DiagnosticKind::ProtectedRegion;
         self.record_issue(kind, location, Some(Output::Generated))
+    }
+
+    /// Forgets what the source file can only keep. Protection by the author stays.
+    pub(crate) fn release(&mut self) {
+        for (id, rows) in self.issues.clone().iter() {
+            let rest: Vector<_> = rows
+                .iter()
+                .filter(|d| {
+                    d.kind != DiagnosticKind::UnsupportedObject
+                        && d.output != Some(Output::Generated)
+                })
+                .cloned()
+                .collect();
+            if rest.is_empty() {
+                self.issues.remove(id);
+            } else {
+                self.issues.insert(*id, rest);
+            }
+        }
     }
 
     fn is_generated(&self, id: ObjectId) -> bool {
@@ -445,10 +502,13 @@ impl Model {
     }
 
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
-        self.issues
-            .values()
-            .flat_map(|rows| rows.iter())
+        self.reported()
             .chain(self.workbook.locked.values().flatten())
+    }
+
+    /// The same without the locks of worksheets that are protected without a secret.
+    pub fn reported(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.issues.values().flat_map(|rows| rows.iter())
     }
 
     pub(super) fn copy_diagnostics(&mut self, id: ObjectId, copy: ObjectId) {
@@ -497,7 +557,12 @@ impl Model {
             if let Some(rows) = model.issues.get(&None) {
                 for issue in rows {
                     if issue.kind != DiagnosticKind::Loading
-                        && seen.insert((issue.kind, &issue.location, issue.source_slide))
+                        && seen.insert((
+                            issue.kind,
+                            &issue.location,
+                            issue.source_slide,
+                            issue.setting,
+                        ))
                     {
                         combined.push_back(issue.clone());
                     }
@@ -1126,7 +1191,7 @@ impl Model {
                 .or(format.font_family.as_deref());
             format = effective(&format, &explicit, family);
         }
-        if !table.structured_tables().is_empty() {
+        if !table.structured_tables().is_empty() || !table.pivot_looks().is_empty() {
             format.overlay(&self.table_looks(table).format(cell.row, cell.column));
         }
         if let Some(grid) = table.grid() {

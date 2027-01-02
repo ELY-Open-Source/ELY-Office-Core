@@ -7,7 +7,8 @@ mod storage;
 pub use storage::Glyphs;
 
 use crate::itemize::Analysis;
-use crate::{Axis, FontId, FontStyle, Fonts};
+use crate::{Axis, FontId, FontStyle, Fonts, Synthesis};
+use std::num::NonZeroU16;
 use std::ops::Range;
 
 use eoc_model::Shared;
@@ -86,6 +87,10 @@ pub struct TextStyle {
     pub script: Option<[u8; 4]>,
     /// Text of a shape or a chart. Excel replaces missing fonts there as PowerPoint does.
     pub drawing: bool,
+    /// The direction that Word orders this run in. None leaves the order to UAX #9 alone.
+    pub rtl: Option<bool>,
+    /// Pair kerning is on as Word understands it, whatever the font features say.
+    pub pair_kerning: bool,
     pub axes: Vec<Axis>,
     pub features: Vec<Feature>,
 }
@@ -106,6 +111,8 @@ impl Default for TextStyle {
             language: "und".into(),
             script: None,
             drawing: false,
+            rtl: None,
+            pair_kerning: false,
             axes: Vec::new(),
             features: Vec::new(),
         }
@@ -230,6 +237,9 @@ pub struct Paragraph {
     /// mark stays in the fallback font of the text before it, and without `kinsoku` marks may leave
     /// ideographs but never a word.
     pub slide: bool,
+    /// Lay text out for a page that Excel prints at this percentage: type size and letters take
+    /// whole units of a printer with 600 dpi. All results stay those of a page at full size.
+    pub print_percent: Option<NonZeroU16>,
     /// Take ascent and descent of a font as Word does, not as the font states them.
     pub word_metrics: bool,
     /// Plain starting tabs relative to the line origin.
@@ -245,6 +255,10 @@ pub struct Paragraph {
     pub no_hyphen_on_first_line: bool,
     pub compress: bool,
     pub compress_kana: bool,
+    /// Close up two East Asian marks in a row where both have pair kerning, as Word does.
+    pub close_pairs: bool,
+    /// So many bytes at the start are a list label. In Word it makes its line higher, but never deeper.
+    pub label_bytes: usize,
     pub top_line_punct: bool,
     pub printer: Option<std::sync::Arc<crate::PrinterMetrics>>,
     pub justify: Justification,
@@ -272,6 +286,7 @@ impl Paragraph {
             vertical: false,
             upright: false,
             slide: false,
+            print_percent: None,
             word_metrics: false,
             tabs: Vec::new(),
             tab_stops: Vec::new(),
@@ -282,6 +297,8 @@ impl Paragraph {
             no_hyphen_on_first_line: false,
             compress: true,
             compress_kana: false,
+            close_pairs: false,
+            label_bytes: 0,
             top_line_punct: false,
             printer: None,
             justify: Justification::None,
@@ -343,6 +360,8 @@ pub struct Cluster {
     /// Effective horizontal em before sideways rotation, or an inline object's advance.
     pub x_size_emu: i64,
     pub axes: std::sync::Arc<[Axis]>,
+    /// The style that the face lacks and that is drawn instead.
+    pub synthesis: Synthesis,
     pub glyphs: Glyphs,
 }
 
@@ -388,6 +407,8 @@ pub struct LineBox {
     /// Allowed terminal punctuation overhang, excluding trailing spaces.
     pub hanging: i64,
     pub metrics: LineMetrics,
+    /// The text alone, without inline objects and as if nothing were raised. Zero where there is no text.
+    pub text_metrics: LineMetrics,
     /// Baseline position relative to the top of this line after spacing.
     pub ascent: i64,
     pub thickness: i64,
@@ -419,7 +440,7 @@ pub struct TextLayout {
 }
 
 fn special(c: char) -> bool {
-    matches!(c,'\t'..='\r'|'\u{1c}'..='\u{1e}'|'\u{85}'|'\u{ad}'|'\u{200b}'|'\u{2028}'|'\u{2029}'|'\u{2060}'|'\u{feff}')
+    matches!(c,'\t'..='\r'|'\u{1c}'..='\u{1f}'|'\u{85}'|'\u{ad}'|'\u{200b}'|'\u{2028}'|'\u{2029}'|'\u{2060}'|'\u{feff}')
 }
 
 impl Fonts {
@@ -438,6 +459,16 @@ impl Fonts {
         let candidates = self.ranked(&style.families, style.style, style.drawing);
         let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
         let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
+        let plain;
+        let style = if word && style.baseline != Baseline::Normal {
+            plain = TextStyle {
+                baseline: Baseline::Normal,
+                ..style.clone()
+            };
+            &plain
+        } else {
+            style
+        };
         let mut metrics = self.run_metrics(font, style, false, &axes)?;
         if word {
             let size = metrics.y_size;
@@ -450,6 +481,31 @@ impl Fonts {
             return Ok((metrics.line, Some(font)));
         };
         Ok((face.adjust_line(metrics.line)?, None))
+    }
+
+    /// The line through text of this style: its top edge above the baseline and its thickness, as the font states them.
+    pub fn strike_line(&mut self, style: &TextStyle) -> Result<[i64; 2], LayoutError> {
+        style.validate()?;
+        let candidates = self.ranked(&style.families, style.style, style.drawing);
+        let &(font, _) = candidates.first().ok_or(LayoutError::MissingFont)?;
+        let axes = self.info(font)?.resolve_axes(style.style, &style.axes)?;
+        let metrics = self.run_metrics(font, style, false, &axes)?;
+        let bytes = self.bytes(font)?;
+        let mut face =
+            ttf_parser::Face::parse(bytes, font.index).map_err(|_| LayoutError::InvalidFont)?;
+        for axis in &axes {
+            face.set_variation(ttf_parser::Tag::from_bytes(&axis.tag), axis.value)
+                .ok_or(LayoutError::InvalidStyle)?;
+        }
+        let units = i32::from(face.units_per_em());
+        let (top, thickness) = face
+            .strikeout_metrics()
+            .filter(|line| line.thickness > 0)
+            .map_or((units * 13 / 50, units / 20), |line| {
+                (i32::from(line.position), i32::from(line.thickness))
+            });
+        let scale = |value| crate::shape::scale_metric(value, metrics.y_size, units);
+        Ok([scale(top)? + metrics.rise, scale(thickness)?.max(1)])
     }
 
     pub fn layout(
@@ -469,7 +525,18 @@ impl Fonts {
             return Err(LayoutError::InvalidMetric);
         }
         style.validate()?;
-        let analysis = Analysis::new(text, paragraph.rtl, paragraph.vertical);
+        let mut stated = Vec::new();
+        if style.rtl.is_some() || ranges.iter().any(|range| range.style.rtl.is_some()) {
+            let plain = style.rtl == Some(true);
+            let mut at = 0;
+            for range in ranges {
+                stated.push((at..range.bytes.start, plain));
+                stated.push((range.bytes.clone(), range.style.rtl == Some(true)));
+                at = range.bytes.end;
+            }
+            stated.push((at..text.len(), plain));
+        }
+        let analysis = Analysis::new(text, paragraph.rtl, paragraph.vertical, &stated);
         let runs = resolve::resolve(self, text, &analysis, style, ranges, paragraph)?;
         let original = compose::compose(self, text, &analysis, &runs, paragraph, style, &[])?;
         if paragraph.hyphens.is_empty()

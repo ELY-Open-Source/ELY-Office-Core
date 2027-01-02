@@ -3,7 +3,7 @@ use eoc_model::{
 };
 use eoc_table::{
     eval::{Context, evaluate},
-    formula::{ErrorKind, parse, to_excel_formula},
+    formula::{ErrorKind, from_excel_formula, parse, to_excel_formula},
 };
 
 fn check(input: &str, expected: &str) {
@@ -44,6 +44,10 @@ fn only_supported_future_functions_get_their_storage_prefixes() {
          +SUM(_xlfn.BYROW(A1:B2,_xleta.SUM))+_xlfn.BYROW(A1:B2,Total)",
     );
     check(
+        r#"=ENCODEURL("a b")&FILTERXML(A1,"//b")"#,
+        r#"=_xlfn.ENCODEURL("a b")&_xlfn.FILTERXML(A1,"//b")"#,
+    );
+    check(
         "=  xMatch(1,\tUnIqUe($A$1:$A$4)) \r\n",
         "=  _xlfn.xMatch(1,\t_xlfn.UnIqUe($A$1:$A$4)) \r\n",
     );
@@ -59,6 +63,50 @@ fn only_supported_future_functions_get_their_storage_prefixes() {
     ] {
         check(unchanged, unchanged);
     }
+}
+
+/// Excel 16.0.20625 stores and shows them so. It reads `[@Amount]` in a file as #REF!.
+#[test]
+fn references_to_the_own_row_have_a_long_form_in_the_file() {
+    for (shown, stored) in [
+        ("=[@Amount]*2", "=[[#This Row],[Amount]]*2"),
+        ("=Sales[@Amount]*2", "=Sales[[#This Row],[Amount]]*2"),
+        ("=Sales[@]", "=Sales[#This Row]"),
+        ("=SUM(Sales[@])", "=SUM(Sales[#This Row])"),
+        (
+            "=SUM(Sales[@[Amount]:[Units]])",
+            "=SUM(Sales[[#This Row],[Amount]:[Units]])",
+        ),
+        (
+            "=Sales[@Amount]:Sales[@Units]",
+            "=Sales[[#This Row],[Amount]]:Sales[[#This Row],[Units]]",
+        ),
+        ("=Sales[@[Unit price]]", "=Sales[[#This Row],[Unit price]]"),
+        (
+            "=Sales[@[a''b '[x']'#'@]]",
+            "=Sales[[#This Row],[a''b '[x']'#'@]]",
+        ),
+        (
+            "=XLOOKUP([@Amount],[Amount],[Units])",
+            "=_xlfn.XLOOKUP([[#This Row],[Amount]],[Amount],[Units])",
+        ),
+        (
+            "=LET(x,[@Amount],x*Sales[@Units])",
+            "=_xlfn.LET(_xlpm.x,[[#This Row],[Amount]],_xlpm.x*Sales[[#This Row],[Units]])",
+        ),
+        ("=@Sales[Amount]", "=_xlfn.SINGLE(Sales[Amount])"),
+    ] {
+        check(shown, stored);
+        assert_eq!(from_excel_formula(stored).unwrap(), shown, "{stored}");
+        assert_eq!(from_excel_formula(shown).unwrap(), shown);
+    }
+    let bare = "=Sales[[#This Row],[a''b '[x']'#@]]";
+    let shown = from_excel_formula(bare).unwrap();
+    assert_eq!(shown, "=Sales[@[a''b '[x']'#'@]]");
+    check(
+        "=Sales[@ Amount]+\"[@Amount]\"&[1]Data!A1",
+        "=Sales[[#This Row],[Amount]]+\"[@Amount]\"&[1]Data!A1",
+    );
 }
 
 #[test]
@@ -101,10 +149,10 @@ fn parameters_may_be_called_r_and_c() {
 }
 
 #[test]
-fn local_callable_hides_a_builtin_only_within_its_lexical_scope() {
+fn a_call_reaches_the_builtin_although_a_parameter_has_its_name() {
     check(
         "=LET(SORT,LAMBDA(n,n+1),sort(2))+SORT(A1:A2)",
-        "=_xlfn.LET(_xlpm.SORT,_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1),_xlpm.sort(2))+_xlfn._xlws.SORT(A1:A2)",
+        "=_xlfn.LET(_xlpm.SORT,_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1),_xlfn._xlws.sort(2))+_xlfn._xlws.SORT(A1:A2)",
     );
     check(
         "=LET(f,LAMBDA(x,x*2),F(3)+f(2))",
@@ -138,7 +186,14 @@ fn prefixed_formulas_reparse_and_evaluate_with_the_same_parameter_bindings() {
     for (formula, expected) in [
         ("=LET(x,5,f,LAMBDA(y,x+y),f(2)+x)", 12.0),
         ("=LAMBDA(x,LET(x,x+1,x))(4)", 5.0),
-        ("=LET(SORT,LAMBDA(n,n+1),SORT(2))", 3.0),
+        ("=LET(SORT,LAMBDA(n,n+1),SORT(2))", 2.0),
+        (
+            "=_xlfn.LET(_xlpm.SORT,_xlfn.LAMBDA(_xlpm.n,_xlpm.n+1),_xlpm.SORT(2))",
+            3.0,
+        ),
+        ("=LET(ABS,SQRT,ABS(16))", 16.0),
+        ("=LAMBDA(SUM,SUM(3,4))(MAX)", 7.0),
+        ("=LET(MAX,LAMBDA(v,v+1),SUM(MAP({1,2},MAX)))", 5.0),
         ("=SUM(MAKEARRAY(2,3,LAMBDA(r,c,r*c)))", 18.0),
         ("=LAMBDA([r],r+1)(5)", 6.0),
         ("=LAMBDA(r,LET(c,2,r*c))(5)", 10.0),

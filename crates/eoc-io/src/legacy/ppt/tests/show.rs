@@ -5,7 +5,7 @@ use eoc_model::{
 };
 
 use super::*;
-use crate::{Conformance, Error, FileFormat, OdfVersion, Package};
+use crate::{Conformance, ConversionSubject, Error, FileFormat, OdfVersion, Package};
 
 fn click(action: u8, jump: u8, link_type: u8, flags: u8, link: u32, name: Option<&str>) -> Vec<u8> {
     let mut data = numbers(&[0, link]);
@@ -292,11 +292,29 @@ fn clicks_bind_across_batches_and_unusable_targets_keep_their_location() -> Resu
     let link = saved.model().slide_link(saved.model().order()[3])?;
     assert_eq!(link, Some(saved.model().slides()[1]));
     let odp = FileFormat::Odp(OdfVersion::V1_4);
-    assert_eq!(whole.show_conflicts(&state, odp)?.len(), 4);
-    assert_eq!(
-        whole.plan_conversion(&state, odp)?.encode_confirmed().err(),
-        Some(Error::Unrepresentable)
-    );
+    let conflicts = whole.show_conflicts(&state, odp)?;
+    assert_eq!(conflicts.len(), 4);
+    // Each of them is named, and confirming takes it out.
+    let plan = whole.plan_conversion(&state, odp)?;
+    assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+    let named: Vec<_> = plan
+        .differences()
+        .iter()
+        .filter_map(|change| match &change.subject {
+            ConversionSubject::Show(conflict) => Some(conflict.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, conflicts);
+    let (converted, doc) = Package::open(&plan.encode_confirmed()?)?;
+    let after = doc.snapshot()?;
+    assert_eq!(converted.show_conflicts(&after, odp)?, []);
+    let setup = after.model().show_setup();
+    assert!(!matches!(setup.kind, ShowKind::Kiosk { .. }));
+    assert!(setup.repeat && setup.animations && setup.narration && !setup.timings);
+    assert_eq!(setup.pages, ShowPages::Custom("ABC".into()));
+    let link = after.model().slide_link(after.model().order()[3])?;
+    assert_eq!(link, Some(after.model().slides()[1]));
     Ok(())
 }
 

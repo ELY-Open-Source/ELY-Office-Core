@@ -4,8 +4,9 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    ChangeSet, CommentTarget, HeaderRun, Model, ModelError, NoteParagraph, Object, ObjectId,
-    ParagraphProperties, ReferenceKind, RevisionKind, Section, Snapshot, StyleId, TextReference,
+    ChangeSet, CommentTarget, HeaderRun, Model, ModelError, NoteParagraph, Object, ObjectId, Page,
+    ParagraphProperties, ReferenceKind, RevisionKind, Section, SectionBreak, Snapshot, StyleId,
+    TextReference,
 };
 
 use super::{PaginationError, PrintOptions, Result, runs::Content};
@@ -183,7 +184,7 @@ impl<'a> Story<'a> {
     ) -> Result<Option<&'a ParagraphProperties>> {
         match self.model.object(id) {
             Ok(Object::Paragraph(_)) => Ok(Some(self.model.paragraph_properties(id)?)),
-            Ok(Object::Drawing(_)) => {
+            Ok(Object::Drawing(_) | Object::Equation(_)) => {
                 if let Some((owner, _)) = self.model.picture_anchor(id)? {
                     anchors.insert(owner);
                 }
@@ -299,6 +300,27 @@ fn character_styles(
     Ok(())
 }
 
+/// How the section after each one begins, which decides whether its columns end level.
+fn followers(model: &Model) -> Result<BTreeMap<ObjectId, Option<(SectionBreak, Page)>>> {
+    let mut found = BTreeMap::new();
+    let mut open = None;
+    for &id in model.order() {
+        let section = match model.object(id)? {
+            Object::Paragraph(_) => model.paragraph_properties(id)?.section.as_deref(),
+            _ => None,
+        };
+        if open.is_some() && section.is_none() {
+            continue;
+        }
+        if let (Some(before), Some(section)) = (open, section) {
+            found.insert(before, Some((section.start, section.page)));
+        }
+        open = Some(id);
+        found.insert(id, None);
+    }
+    Ok(found)
+}
+
 fn slots(section: &Section) -> [Option<&[HeaderRun]>; 6] {
     [
         section.header.odd.as_deref(),
@@ -360,6 +382,12 @@ impl<'a> Links<'a> {
         }
         let mut old = BTreeMap::new();
         if self.sections {
+            let earlier = followers(before.model)?;
+            let now = followers(after.model)?;
+            let changed = now
+                .iter()
+                .filter(|(id, next)| earlier.get(id) != Some(next));
+            affected.extend(changed.map(|(&id, _)| id));
             scan(
                 before.model,
                 |id, state, _| {

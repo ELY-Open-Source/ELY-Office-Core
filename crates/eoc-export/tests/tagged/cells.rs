@@ -234,12 +234,15 @@ fn a_table_that_cannot_be_drawn_stops_the_output_until_it_may_be_left_out() {
     let snapshot = finish(model);
     let mut fonts = fonts();
     let output = DocumentOutput::new(&snapshot, &mut fonts, &options()).unwrap();
-    let Err(OutputError::BodyOverflow { first, .. }) = output.select(&PageSelection::default())
+    let Err(OutputError::BodyOverflow {
+        first, by_source, ..
+    }) = output.select(&PageSelection::default())
     else {
         panic!("printed without the table");
     };
     let expected = (table, OverflowCause::UndrawnTable);
     assert_eq!((first.object, first.cause), expected);
+    assert!(!by_source);
     let allowed = PageSelection {
         allow_clipping: true,
         ..PageSelection::default()

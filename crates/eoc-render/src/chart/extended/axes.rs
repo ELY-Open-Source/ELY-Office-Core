@@ -260,11 +260,12 @@ impl<'b> Painter<'_, 'b> {
             let height = outer.bottom - outer.top;
             let next = self.arrange(texts, height, slot, name_line, &name_font)?;
             let mut same = names.as_ref().is_some_and(|old| old.height == next.height);
-            if let Arrangement::Turned(angle @ 30.) = next.arrangement
-                && let Some(first) = next.widths.first()
-            {
-                // The first name must not leave the chart.
-                let needed = outer.left + 2. + first * angle.to_radians().cos() - slot / 2.;
+            if let Arrangement::Turned(angle) = next.arrangement {
+                // The first name must not leave the chart. Excel keeps this room even when the
+                // narrower bars then need a steeper angle.
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let reach = next.first * cos + name_line * sin / 2.;
+                let needed = outer.left + reach - slot / 2.;
                 same &= needed <= plot.left + 0.5;
                 push = push.max(needed);
             }

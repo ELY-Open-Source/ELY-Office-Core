@@ -1,3 +1,5 @@
+use eoc_model::ParagraphFlow;
+
 use super::*;
 use properties::{align_name, attributes, text_attributes};
 use text::FO;
@@ -16,7 +18,7 @@ fn flow_value(meta: &NamedStyle) -> Result<flow::Value> {
     if meta.flow.numbering.is_some() || meta.theme_color.is_some() || meta.theme_font.is_some() {
         return Err(Error::Unrepresentable);
     }
-    flow::Value::new(
+    flow::Value::text(
         &meta.flow,
         meta.paragraph.alignment.map(align_name).transpose()?,
     )
@@ -167,13 +169,14 @@ fn update(
         changes.push(("default-outline-level", outline.as_deref()));
     }
     attributes(node, STYLE, "style", &changes, edits)?;
+    flow::check_version(node.document().root_element(), &previous.flow, &meta.flow)?;
     let old_flow = flow_value(previous)?;
     let new_flow = flow_value(meta)?;
     let format = child(node, STYLE, "text-properties")?;
     let mut additions = String::new();
     if old_flow != new_flow {
         if let Some(props) = child(node, STYLE, "paragraph-properties")? {
-            if flow::read(props).is_err() {
+            if flow::read_text(props).is_err() {
                 return Err(Error::Unrepresentable);
             }
             new_flow.patch(&old_flow, props, edits)?;
@@ -261,6 +264,7 @@ fn declarations(
             }
         } else {
             let (meta, style) = flatten(after, meta, style)?;
+            flow::check_version(sheet, &ParagraphFlow::default(), &meta.flow)?;
             let style = create(&meta, &style, [parent, next])?;
             if additions.len() + style.len() > MAX_EXPANDED_BYTES {
                 return Err(Error::Limit);

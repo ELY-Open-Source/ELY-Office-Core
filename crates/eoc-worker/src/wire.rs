@@ -213,6 +213,22 @@ impl Op {
         self.locates() || self == Self::Shutdown
     }
 
+    /// Questions about numbers the worker keeps. They touch no content that could bring it down.
+    pub(super) fn routine(self) -> bool {
+        use Op::*;
+        matches!(
+            self,
+            OpenSession
+                | CloseSession
+                | FileStatus
+                | MarkSaved
+                | Quotas
+                | SetLimits
+                | Sync
+                | Outcome
+        )
+    }
+
     /// Refusals of these requests name the place or the quota that caused them.
     pub(super) fn locates(self) -> bool {
         use Op::*;

@@ -547,6 +547,9 @@ impl Model {
                 {
                     return Err(ModelError::InvalidLocation);
                 }
+                if properties.frameless && !properties.fits_frameless(drawing) {
+                    return Err(ModelError::InvalidLocation);
+                }
             }
         }
         Ok(())
@@ -555,7 +558,10 @@ impl Model {
     pub fn effective_box(&self, id: ObjectId) -> Result<ResolvedBox> {
         let entry = self.entry(id)?;
         let page = entry.slide.ok_or(ModelError::InvalidLocation)?;
-        self.resolve_slide_box(page, Some(id), &entry.object, entry.box_design.as_deref())
+        let mut found =
+            self.resolve_slide_box(page, Some(id), &entry.object, entry.box_design.as_deref())?;
+        found.report = super::fit::Report::new(self, id, entry);
+        Ok(found)
     }
 
     pub fn slide_object_visible(&self, id: ObjectId) -> Result<bool> {
@@ -565,7 +571,7 @@ impl Model {
         let Some(design) = self.box_design(id)? else {
             return Ok(true);
         };
-        if design.edit_prompt {
+        if design.edit_prompt || design.frameless {
             return Ok(false);
         }
         let Some(key) = design.placeholder else {
@@ -615,6 +621,8 @@ impl Model {
         if let Some(run) = first.formats.first().filter(|run| run.bytes.start == 0) {
             first.format.overlay(&run.format);
         }
+        // The value of a field is not the text of the file.
+        content.report.forget();
         content.paragraphs.clear();
         let mut start = 0;
         for line in value.split('\n') {
@@ -787,6 +795,7 @@ impl Model {
             rtl_columns: false,
             rotation: 0,
             fit: Default::default(),
+            report: Default::default(),
             wrap: true,
             vertical_overflow: Default::default(),
             clip_horizontal: false,

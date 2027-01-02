@@ -443,8 +443,8 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
                 start: 3,
                 restart_after: None,
                 suffix: ListSuffix::Tab,
-                indent: 720,
-                first_line: -360,
+                indent: Some(720),
+                first_line: Some(-360),
             },
             ListLevel {
                 tab: None,
@@ -455,8 +455,8 @@ fn numbered(level: u8, restart: Option<u32>) -> Numbering {
                 start: 1,
                 restart_after: Some(1),
                 suffix: ListSuffix::Space,
-                indent: 1440,
-                first_line: -360,
+                indent: Some(1440),
+                first_line: Some(-360),
             },
         ]
         .into(),

@@ -27,7 +27,8 @@ SLIDES = "crates/eoc-worker/examples/eoc-slides/"
 WORD = "crates/eoc-worker/examples/eoc-word/"
 SHEET = "crates/eoc-worker/examples/eoc-sheet/"
 RESAVE = "crates/eoc-worker/examples/eoc-resave/"
-DUMPS = (SLIDES, WORD, SHEET, RESAVE)
+EDITS = "crates/eoc-worker/examples/eoc-edits/"
+DUMPS = (SLIDES, WORD, SHEET, RESAVE, EDITS)
 SHOW_CODEC = "crates/eoc-io/src/keep.rs"
 FFI = "crates/eoc-ffi/src/"
 CLI = "crates/eoc-cli/src/"
@@ -274,12 +275,13 @@ class WorkspaceBoundary(unittest.TestCase):
         check_product(unit + symbol + path + path.replace(b"/", b"\\"))
         check_product(b"_rels/.relsofficeDocument\0text:sofficeDocument" + b"stylesoffice:document-styles")
         check_product(b"struct variant Operation::HideSlide with 2 elementsOfficeAgileOpenDocument")
+        check_product(b"788696607DAptosOffice</p:spTree>MustUnderstand" + b"DAptosOffice\xc0\x0b</p:spTree>\0")
         for image in (
             b"soffice.exe\0" + unit, unit + b"SOFFICE", unit + "soffice".encode("utf-16-le"),
             b"\0msoffice_crypto.dll\0", b"msoffice_crypto", b"\0msoffice_crypto.fake-cgu.0\0",
             unit[:-1] + b".exe\0", unit + b"\0libsofficeapp.so", b"x" + unit[1:],
             symbol + b"\0soffice", b"_15msoffice_crypto", b"\0ab_15msoffice_crypto", b"soffice_15msoffice_crypto", symbol.replace(b"msoffice", b"xsoffice"),
-            b"soffice --headless", b"/usr/bin/soffice\0", b"soffice:8100", b"sofficedocument", b"\0sOfficeAgile", b"elementsOffice ",
+            b"soffice --headless", b"/usr/bin/soffice\0", b"soffice:8100", b"sofficedocument", b"\0sOfficeAgile", b"elementsOffice ", b"AptosOffice\0soffice", b"aptossoffice\0",
             b"msoffice-crypto", path.replace(b"/src/cfb", b"/soffice"), path.replace(b"/msoffice", b"/soffice"),
         ):
             with self.subTest(image=image), self.assertRaises(ValueError):

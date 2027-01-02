@@ -94,21 +94,35 @@ fn nested_offsets_scales_turns_and_flips_compose_and_invert_level_by_level() -> 
         [d[0] + x * cos - y * sin, d[1] + x * sin + y * cos]
     };
     let transform = model.slide_transform(leaf)?;
+    // The middle follows its groups. The member itself is only flipped and turned, never skewed. Its
+    // sizes come from PowerPoint's rule: the inner group is turned by 90 degrees and takes the factors
+    // 1.2 and 8/3 swapped, so it is 800 by 120, and the member takes 800/100 and 120/50.
+    let middle = level(
+        [20., 10.],
+        rect(0, 0, 40, 20),
+        rect(120, 210, 40, 20),
+        &flip(true, false, 30),
+    );
+    let middle = level(
+        middle,
+        rect(100, 200, 100, 50),
+        rect(1_000, 500, 300, 100),
+        &flip(false, true, 90),
+    );
+    let middle = level(
+        middle,
+        rect(900, 400, 500, 300),
+        rect(-50, 40, 600, 800),
+        &flip(true, false, -45),
+    );
     for at in [[0., 0.], [40., 0.], [40., 20.], [7., 13.]] {
-        let own = rect(120, 210, 40, 20);
-        let p = level(at, rect(0, 0, 40, 20), own, &flip(true, false, 30));
-        let p = level(
-            p,
-            rect(100, 200, 100, 50),
-            rect(1_000, 500, 300, 100),
-            &flip(false, true, 90),
-        );
-        let p = level(
-            p,
-            rect(900, 400, 500, 300),
-            rect(-50, 40, 600, 800),
-            &flip(true, false, -45),
-        );
+        let turn =
+            |p, style: &DrawingStyle| level(p, rect(-1, -1, 2, 2), rect(-1, -1, 2, 2), style);
+        let p = [(at[0] - 20.) * 8., (at[1] - 10.) * 2.4];
+        let p = turn(p, &flip(true, false, 30));
+        let p = turn(p, &flip(false, true, 90));
+        let p = turn(p, &flip(true, false, -45));
+        let p = [middle[0] + p[0], middle[1] + p[1]];
         near(transform.apply(at), p);
         near(transform.invert(p)?, at);
     }

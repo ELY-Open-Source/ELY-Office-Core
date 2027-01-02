@@ -915,6 +915,12 @@ fn sheets_merge_fill_grow_sort_and_copy() {
             },
         ]))?;
         assert_eq!(trace.text(EditTarget::Cell(cell(sheet, 2, 8)))?, "1");
+        trace.edit(Command::Transaction(vec![Operation::InsertCut {
+            source: area(2, 8, 1, 1),
+            before: cell(sheet, 4, 8),
+            axis: Axis::Rows,
+        }]))?;
+        assert_eq!(trace.text(EditTarget::Cell(cell(sheet, 3, 8)))?, "1");
         let copy = trace.objects()?[1].id;
         trace.edit(Command::Transaction(vec![
             Operation::SetSheetVisibility {

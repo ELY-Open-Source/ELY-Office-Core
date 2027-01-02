@@ -71,6 +71,8 @@ pub struct Format {
     pub script: Option<Script>,
     pub highlight_rgb: Option<[u8; 3]>,
     pub underline: Option<Underline>,
+    /// The color of the underline where it is not that of the text.
+    pub underline_rgb: Option<[u8; 3]>,
     pub strike: Option<Strike>,
     /// Show small letters as capitals. The text keeps its letters.
     pub caps: Option<bool>,
@@ -201,6 +203,7 @@ impl Model {
             resolved.script = resolved.script.or(format.script);
             resolved.highlight_rgb = resolved.highlight_rgb.or(format.highlight_rgb);
             resolved.underline = resolved.underline.or(format.underline);
+            resolved.underline_rgb = resolved.underline_rgb.or(format.underline_rgb);
             resolved.strike = resolved.strike.or(format.strike);
             resolved.caps = resolved.caps.or(format.caps);
             resolved.small_caps = resolved.small_caps.or(format.small_caps);

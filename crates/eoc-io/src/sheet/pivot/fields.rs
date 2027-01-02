@@ -336,6 +336,16 @@ pub(super) fn field(
         }
     }
     result.subtotal = flag(node, "defaultSubtotal")?.unwrap_or(true);
+    for (function, name, _) in super::layout::SUBTOTALS {
+        if flag(node, name)? == Some(true) {
+            // Other programs give these a meaning that is not measured.
+            if !excel {
+                return Err(Error::Unsupported);
+            }
+            result.totals.push(function);
+            result.subtotal = true;
+        }
+    }
     result.group = binding.group.clone();
     result.texts = binding.texts.clone();
     let Some(list) = child(node, "items")? else {
@@ -378,6 +388,14 @@ pub(super) fn field(
                     result.closed.push(key.clone());
                 }
                 keys.push(Some(key.clone()));
+            }
+            // One entry for each chosen subtotal.
+            name if super::layout::SUBTOTALS
+                .iter()
+                .any(|(.., own)| *own == name) =>
+            {
+                items.push(None);
+                keys.push(None);
             }
             _ => return Err(Error::Unsupported),
         }

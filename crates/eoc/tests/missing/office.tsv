@@ -1,38 +1,62 @@
 # Microsoft Excel, Word and PowerPoint 16.0.20625 with the file as it is (-) or without the named part.
 # file, part, what Office does (repairs: opens only with its repair), what it then shows, what EOC shows where that differs
 book	-	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	_rels/.rels	refuses		refused
 book	docProps/app.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	docProps/core.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/_rels/workbook.xml.rels	repairs	Data:-/0/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2= D1=
 book	xl/calcChain.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/charts/chart1.xml	refuses		Data:box+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/comments1.xml	opens	Data:chart+picture+shape/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/drawings/_rels/drawing1.xml.rels	refuses		Data:box+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/drawings/drawing1.xml	repairs	Data:-/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
-book	xl/drawings/vmlDrawing1.vml	repairs	Data:chart+picture+shape/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/drawings/vmlDrawing1.vml	repairs	Data:chart+picture+shape/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/media/image1.png	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/pivotCache/pivotCacheDefinition1.xml	refuses		Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
-book	xl/pivotCache/pivotCacheRecords1.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotCache/pivotCacheRecords1.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/pivotTables/_rels/pivotTable1.xml.rels	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/pivotTables/pivotTable1.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
 book	xl/sharedStrings.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=10
 book	xl/styles.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/tables/table1.xml	refuses		Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/0 A2=A D1=10
 book	xl/theme/theme1.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/worksheets/_rels/sheet1.xml.rels	repairs	Data:-/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
+book	xl/worksheets/_rels/sheet2.xml.rels	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10
+book	xl/worksheets/_rels/sheet3.xml.rels	refuses		Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/0 A2=A D1=10
 book	xl/worksheets/sheet1.xml	repairs	Data:-/0/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=	Data:-/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2= D1=
 book	xl/worksheets/sheet2.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/0/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10
 book	xl/worksheets/sheet3.xml	repairs	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/0 A2=A D1=10
 deck	-	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	_rels/.rels	refuses		refused
 deck	docProps/app.xml	opens	[title+picture+shape/1/note text] [title+chart/0/]
 deck	docProps/core.xml	opens	[title+picture+shape/1/note text] [title+chart/0/]
 deck	docProps/thumbnail.jpeg	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/_rels/presentation.xml.rels	refuses		[title+picture+shape/0/note text] [title+chart/0/]
 deck	ppt/authors.xml	refuses		[title+picture+shape/0/note text] [title+chart/0/]
+deck	ppt/charts/_rels/chart1.xml.rels	refuses		[title+picture+shape/1/note text] [title+box/0/]
 deck	ppt/charts/chart1.xml	refuses		[title+picture+shape/1/note text] [title+box/0/]
 deck	ppt/charts/colors1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/charts/style1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/comments/modernComment_100_200CB369.xml	refuses		[title+picture+shape/0/note text] [title+chart/0/]
 deck	ppt/embeddings/Microsoft_Excel_Worksheet.xlsx	refuses		[title+picture+shape/1/note text] [title+box/0/]
 deck	ppt/media/image1.png	opens	[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/notesMasters/_rels/notesMaster1.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/notesMasters/notesMaster1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/notesSlides/_rels/notesSlide1.xml.rels	opens	[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/notesSlides/notesSlide1.xml	refuses		[title+picture+shape/1/] [title+chart/0/]
 deck	ppt/presProps.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout1.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout10.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout11.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout2.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout3.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout4.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout5.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout6.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout7.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout8.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideLayouts/_rels/slideLayout9.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideLayouts/slideLayout1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideLayouts/slideLayout10.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideLayouts/slideLayout11.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
@@ -44,7 +68,10 @@ deck	ppt/slideLayouts/slideLayout6.xml	refuses		[title+picture+shape/1/note text
 deck	ppt/slideLayouts/slideLayout7.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideLayouts/slideLayout8.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideLayouts/slideLayout9.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slideMasters/_rels/slideMaster1.xml.rels	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/slideMasters/slideMaster1.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
+deck	ppt/slides/_rels/slide1.xml.rels	refuses		[title+picture+shape/0/note text] [title+chart/0/]
+deck	ppt/slides/_rels/slide2.xml.rels	refuses		[title+picture+shape/1/note text] [title+box/0/]
 deck	ppt/slides/slide1.xml	refuses		[/1/note text] [title+chart/0/]
 deck	ppt/slides/slide2.xml	refuses		[title+picture+shape/1/note text] [/0/]
 deck	ppt/tableStyles.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
@@ -52,12 +79,15 @@ deck	ppt/theme/theme1.xml	refuses		[title+picture+shape/1/note text] [title+char
 deck	ppt/theme/theme2.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 deck	ppt/viewProps.xml	refuses		[title+picture+shape/1/note text] [title+chart/0/]
 doc	-	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	_rels/.rels	refuses		refused
 doc	docProps/app.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	docProps/core.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
+doc	word/_rels/document.xml.rels	refuses		paragraphs=5 remarks=1 notes=1 picture+box head= list=1.
+doc	word/charts/_rels/chart1.xml.rels	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/charts/chart1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/charts/colors1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/charts/style1.xml	refuses		paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
-doc	word/comments.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=0 notes=1 picture+box head=head text list=1.
+doc	word/comments.xml	repairs	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/commentsExtended.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/commentsExtensible.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.
 doc	word/commentsIds.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box head=head text list=1.

@@ -612,8 +612,8 @@ fn list_numbers_continue_and_counted_fields_keep_their_printed_text() {
             alignment: None,
             tab: None,
             format: Format::default(),
-            indent: 720,
-            first_line: -360,
+            indent: Some(720),
+            first_line: Some(-360),
         }]
         .into(),
         level: 0,

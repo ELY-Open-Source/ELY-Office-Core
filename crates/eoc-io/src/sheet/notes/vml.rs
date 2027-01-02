@@ -1,7 +1,7 @@
 use super::*;
 use crate::opc::picture::set_attribute;
 
-const V: &str = "urn:schemas-microsoft-com:vml";
+pub(super) const V: &str = "urn:schemas-microsoft-com:vml";
 const X: &str = "urn:schemas-microsoft-com:office:excel";
 const O: &str = "urn:schemas-microsoft-com:office:office";
 const NOTE_TYPE: &str = "_x0000_t202";
@@ -74,6 +74,45 @@ pub(super) fn visibility(doc: &Document<'_>) -> Result<BTreeMap<Cell, bool>> {
         .collect()
 }
 
+/// The shapes of the notes for use in another part.
+pub(super) fn shapes(doc: &Document<'_>) -> Result<BTreeMap<Cell, Result<String>>> {
+    Ok(notes(doc)?
+        .into_iter()
+        .map(|(at, note)| {
+            let related = note
+                .shape
+                .descendants()
+                .flat_map(|n| n.attributes())
+                .any(|a| {
+                    a.name() == "relid"
+                        || a.namespace()
+                            .is_some_and(|ns| ns.ends_with("/relationships"))
+                });
+            let shape = if related {
+                Err(Error::Unrepresentable)
+            } else {
+                standalone(note.shape)
+            };
+            (at, shape)
+        })
+        .collect())
+}
+
+fn carried(raw: &str, from: Item<'_>, to: Item<'_>, id: &str) -> Result<String> {
+    let doc = xml::parse(raw)?;
+    let (_, note) = notes(&doc)?.pop_first().ok_or(Error::InvalidXml)?;
+    let mut edits = Edits::default();
+    set_attribute(note.shape, "id", id, &mut edits)?;
+    if let Some(attr) = note.shape.attribute_node((O, "spid")) {
+        edits.replace(attr.range_value(), id.to_owned());
+    }
+    relocate(note, from.cell, to.cell, &mut edits)?;
+    if from.visible != to.visible {
+        show(note, to.visible.ok_or(Error::Unrepresentable)?, &mut edits)?;
+    }
+    edits.apply(raw)
+}
+
 pub(super) fn empty(doc: &Document<'_>) -> bool {
     let root = doc.root_element();
     let declaration = note_type();
@@ -82,35 +121,6 @@ pub(super) fn empty(doc: &Document<'_>) -> bool {
             n.is_text() && n.text().is_some_and(|s| s.trim().is_empty())
                 || n.has_tag_name((V, "shapetype")) && doc.input_text()[n.range()] == declaration
         })
-}
-
-pub(super) fn only_notes(doc: &Document<'_>) -> Result<bool> {
-    let notes = notes(doc)?;
-    if !doc.root_element().has_tag_name("xml")
-        || notes.values().any(|n| {
-            n.shape.parent() != Some(doc.root_element())
-                || n.shape
-                    .children()
-                    .filter(|c| c.has_tag_name((X, "ClientData")))
-                    .count()
-                    != 1
-        })
-    {
-        return Ok(false);
-    }
-    let positions: BTreeSet<_> = notes.values().map(|n| n.shape.range().start).collect();
-    Ok(doc
-        .root_element()
-        .children()
-        .filter(Node::is_element)
-        .all(|n| {
-            positions.contains(&n.range().start)
-                || n.has_tag_name((V, "shapetype")) && n.attribute("id") == Some(NOTE_TYPE)
-                || n.has_tag_name((O, "shapelayout"))
-        })
-        && !doc.descendants().any(|n| {
-            n.has_tag_name((X, "ClientData")) && n.attribute("ObjectType") != Some("Note")
-        }))
 }
 
 fn show(note: Note<'_, '_>, shown: bool, edits: &mut Edits) -> Result<()> {
@@ -207,7 +217,12 @@ fn note_type() -> String {
     )
 }
 
-fn append(root: Node<'_, '_>, new: BTreeMap<Cell, bool>, edits: &mut Edits) -> Result<()> {
+fn append(
+    root: Node<'_, '_>,
+    new: BTreeMap<Cell, bool>,
+    plan: &Plan<'_>,
+    edits: &mut Edits,
+) -> Result<()> {
     if new.is_empty() {
         return Ok(());
     }
@@ -234,7 +249,18 @@ fn append(root: Node<'_, '_>, new: BTreeMap<Cell, bool>, edits: &mut Edits) -> R
         .filter(|n| !ids.contains(n.as_str()));
     for (at, shown) in new {
         let id = available.next().ok_or(Error::Limit)?;
-        push(&mut extra, &shape(&id, at, shown))?;
+        let source = plan
+            .carried
+            .get(&at)
+            .and_then(|note| Some((note.shape.as_deref()?, note.previous)));
+        let markup = match source {
+            Some((raw, previous)) => {
+                let note = plan.added.get(&at).ok_or(Error::Unrepresentable)?;
+                carried(raw, previous, *note, &id)?
+            }
+            None => shape(&id, at, shown),
+        };
+        push(&mut extra, &markup)?;
     }
     edits.append(root, extra)
 }
@@ -273,13 +299,6 @@ pub(super) fn apply(
                 return Err(Error::Unrepresentable);
             }
             let Some(next) = change.next else {
-                if change.transfer {
-                    let id = note.shape.attribute("id").ok_or(Error::Unrepresentable)?;
-                    let shown = change.previous.visible.ok_or(Error::Unrepresentable)?;
-                    if doc.input_text()[note.shape.range()] != shape(id, at, shown) {
-                        return Err(Error::Unrepresentable);
-                    }
-                }
                 edits.replace(note.shape.range(), String::new());
                 continue;
             };
@@ -302,7 +321,8 @@ pub(super) fn apply(
     }
     if class == Conformance::Transitional {
         for (&at, note) in &plan.added {
-            new.insert(at, note.visible.ok_or(Error::Unrepresentable)?);
+            // The note of a thread has a box as well, always hidden.
+            new.insert(at, note.visible.unwrap_or(false));
         }
     }
     let occupied = |at: &Cell| notes.contains_key(at) && !plan.changes.contains_key(at);
@@ -316,9 +336,9 @@ pub(super) fn apply(
     {
         return Err(Error::Unrepresentable);
     }
-    append(root, new, &mut edits)?;
+    append(root, new, plan, &mut edits)?;
     let changed = edits.apply(doc.input_text())?;
-    if changed == doc.input_text() && (!plan.copy || existing.is_none()) {
+    if changed == doc.input_text() {
         Ok(None)
     } else {
         Ok(Some(changed))

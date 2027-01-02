@@ -281,3 +281,164 @@ fn an_automatic_title_without_a_text_is_a_named_loss_in_odp() -> Result<()> {
     }
     Ok(())
 }
+
+/// Charts with depth, error bars and a table of values reach ODP with what its standard holds.
+#[test]
+fn charts_keep_in_odp_what_the_standard_holds_and_the_rest_is_named() -> Result<()> {
+    use eoc::ChartDetail::{self, View};
+    use eoc::ChartDetail::{BodyToMaximum, DataTable as Values, ErrorBars as Bars, OpenErrorBars};
+    use eoc::model::{
+        BarShape, DataTable, ErrorAmount, ErrorBars, ErrorSides, ErrorSource, Scalar, View3d,
+    };
+    let bars = |amount, capped| ErrorBars {
+        across: false,
+        sides: ErrorSides::Both,
+        amount,
+        capped,
+        line: None,
+    };
+    let ten = Scalar::new(10.)?;
+    let deep = |chart: &mut Chart, body| {
+        chart.series[0].look.solid = Some(body);
+        chart.look.view = Some(View3d {
+            right_angled: true,
+            elevation: 30,
+            rotation: 40,
+            ..View3d::default()
+        });
+    };
+    type Change<'a> = &'a dyn Fn(&mut Chart);
+    let changes: [(Change<'_>, &[ChartDetail]); 7] = [
+        (&|_| {}, &[]),
+        (
+            &|chart| chart.series[0].look.errors = vec![bars(ErrorAmount::Percent(ten), true)],
+            &[],
+        ),
+        (
+            &|chart| {
+                chart.series[0].look.errors = vec![bars(ErrorAmount::Standard, false)];
+                chart.look.table = Some(DataTable::default());
+            },
+            &[Values, OpenErrorBars],
+        ),
+        (
+            &|chart| chart.series[0].look.errors = vec![bars(ErrorAmount::Deviations(ten), true)],
+            &[Bars],
+        ),
+        (
+            &|chart| {
+                let plus = Some(ErrorSource::List(vec![Some(ten)]));
+                let own = ErrorAmount::Own { plus, minus: None };
+                chart.series[0].look.errors = vec![bars(own, true)];
+            },
+            &[Bars],
+        ),
+        (&|chart| deep(chart, BarShape::Box), &[View]),
+        (
+            &|chart| deep(chart, BarShape::ConeToMax),
+            &[View, BodyToMaximum],
+        ),
+    ];
+    for (index, (change, lost)) in changes.into_iter().enumerate() {
+        let mut session = Session::default();
+        let id = session.open_bytes(&deck()?)?;
+        let document = session.document(id)?;
+        let start = document.snapshot()?;
+        let chart = *start.model().order().last().unwrap();
+        let Object::Chart(mut value) = start.model().object(chart)?.clone() else {
+            panic!()
+        };
+        change(&mut value);
+        let wanted = value.clone();
+        let state = document.edit(start.version(), |tx| {
+            tx.replace(chart, Object::Chart(value))
+        })?;
+        for version in [OdfVersion::V1_2, OdfVersion::V1_3, OdfVersion::V1_4] {
+            let plan = session.plan_conversion(&state, FileFormat::Odp(version))?;
+            let named: Vec<_> = plan
+                .differences()
+                .iter()
+                .filter_map(|d| match d.subject {
+                    eoc::ConversionSubject::ChartDetail { chart: own, detail } => {
+                        assert_eq!(own, chart);
+                        Some(detail)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(named, lost, "case {index}");
+            let saved = plan.encode_confirmed()?;
+            let mut reader = Session::default();
+            let id = reader.open_bytes(&saved)?;
+            let reopened = reader.document(id)?.snapshot()?;
+            let model = reopened.model();
+            let found = model.order().iter().find_map(|&id| match model.object(id) {
+                Ok(Object::Chart(chart)) => Some(chart),
+                _ => None,
+            });
+            let found = found.expect("the chart is read again");
+            assert_eq!(found.look.view.is_some(), wanted.look.view.is_some());
+            let amounts = |chart: &Chart| -> Vec<ErrorAmount> {
+                let errors = chart.series[0].look.errors.iter();
+                errors.map(|bars| bars.amount.clone()).collect()
+            };
+            // Without its theme a presentation would show other colors than before.
+            let fill = &found.series[0].look.shape.fill;
+            assert!(
+                matches!(fill, Some(eoc::model::ChartFill::Solid(_))),
+                "{fill:?}"
+            );
+            if lost.contains(&Bars) {
+                assert!(amounts(found).is_empty());
+            } else {
+                assert_eq!(amounts(found), amounts(&wanted));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn typed_names_and_the_shown_pie_reach_odp_and_the_rest_is_a_named_loss() -> Result<()> {
+    use eoc::ConversionSubject::{HiddenSeries, SeriesNames};
+    for (kind, kept, hidden) in [(ChartKind::Column, 2, 0), (ChartKind::Pie, 1, 1)] {
+        let mut session = Session::default();
+        let id = session.open_bytes(&deck()?)?;
+        let document = session.document(id)?;
+        let start = document.snapshot()?;
+        let id = *start.model().order().last().unwrap();
+        let Object::Chart(mut value) = start.model().object(id)?.clone() else {
+            panic!()
+        };
+        if kind == ChartKind::Pie {
+            value.primary = Default::default();
+        }
+        value.look = Default::default();
+        value.series[0].kind = kind;
+        value.series[0].look = Default::default();
+        let mut second = value.series[0].clone();
+        second.name = "BC".into();
+        value.series.push(second);
+        let state = document.edit(start.version(), |tx| tx.replace(id, Object::Chart(value)))?;
+        let wanted = state.chart_data(id)?.series;
+        let plan = session.plan_conversion(&state, FileFormat::Odp(OdfVersion::V1_4Extended))?;
+        let subjects = plan.differences().iter().map(|d| &d.subject);
+        let lost = |subject| subjects.clone().filter(|&found| *found == subject).count();
+        assert_eq!(lost(HiddenSeries(id)), hidden, "{kind:?}");
+        assert_eq!(lost(SeriesNames(id)), 0);
+        assert!(plan.encode().is_err());
+        let bytes = plan.encode_confirmed()?;
+        let mut reader = Session::default();
+        let file = reader.open_bytes(&bytes)?;
+        let shown = reader.document(file)?.snapshot()?;
+        let id = *shown.model().order().last().unwrap();
+        let data = shown.chart_data(id)?.series;
+        assert_eq!(data.len(), kept, "{kind:?}");
+        for (actual, expected) in data.iter().zip(&wanted) {
+            assert_eq!(actual.name, expected.name);
+            assert_eq!(actual.values, expected.values);
+            assert_eq!(actual.categories, expected.categories);
+        }
+    }
+    Ok(())
+}

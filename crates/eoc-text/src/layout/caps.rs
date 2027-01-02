@@ -29,9 +29,9 @@ pub(super) fn shown<'a>(text: &'a str, style: &TextStyle) -> Cow<'a, str> {
     }
 }
 
-/// Whether a character becomes a smaller capital.
-pub(super) fn small(text: &str, style: &TextStyle) -> bool {
-    style.caps == Caps::Small && capital(text, &style.language) != text
+/// Whether a character becomes smaller. Word 16.0.20625 does that to spaces too, PowerPoint does not.
+pub(super) fn small(text: &str, style: &TextStyle, word: bool) -> bool {
+    style.caps == Caps::Small && (word && text == " " || capital(text, &style.language) != text)
 }
 
 /// Gives clusters shaped from the capitals of `text` their place in `text` itself.

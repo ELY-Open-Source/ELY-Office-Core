@@ -554,7 +554,8 @@ fn a_block_that_changes_its_place_is_one_move_even_out_of_a_deleted_table() -> R
         let (doc, base, id, moving) = build()?;
         let cell = at(id, row, column);
         let moved = doc.edit(base.version(), |tx| {
-            tx.move_block(moving, Place::Cell { cell, index: 0 })
+            let story = cell.into();
+            tx.move_block(moving, Place::Story { story, index: 0 })
         })?;
         for (a, b) in [(&base, &moved), (&moved, &base)] {
             let changes = compare(a, b)?;

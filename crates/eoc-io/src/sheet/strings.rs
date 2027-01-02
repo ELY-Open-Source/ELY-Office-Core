@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use eoc_model::memory::{self, Category, Charge};
 use eoc_model::quota::{self, Quota};
-use eoc_model::{Format, Table, TextFormat};
+use eoc_model::{Format, Table, TextFormat, halves};
 use roxmltree::Node;
 
 use super::styles::{Colors, Face};
@@ -115,6 +115,7 @@ fn unit(value: &str) -> Option<u16> {
     hex_prefix(value.get(..7)?.strip_suffix('_')?)
 }
 
+/// Excel writes half a character, which its older workbooks can cut off, like a control character.
 pub(crate) fn decode(mut value: &str) -> Result<String> {
     let mut text = String::new();
     text.try_reserve_exact(value.len())
@@ -122,25 +123,25 @@ pub(crate) fn decode(mut value: &str) -> Result<String> {
     while let Some(at) = value.find("_x") {
         text.push_str(&value[..at]);
         value = &value[at..];
-        let Some(high) = unit(value) else {
+        let Some(code) = unit(value) else {
             text.push('_');
             value = &value[1..];
             continue;
         };
         value = &value[7..];
-        let scalar = if (0xd800..=0xdbff).contains(&high) {
-            let low = unit(value)
-                .filter(|x| (0xdc00..=0xdfff).contains(x))
-                .ok_or(Error::InvalidXml)?;
-            value = &value[7..];
-            0x10000 + (u32::from(high - 0xd800) << 10) + u32::from(low - 0xdc00)
-        } else {
-            u32::from(high)
-        };
-        text.push(char::from_u32(scalar).ok_or(Error::InvalidXml)?);
+        text.push_str(&halves::from_units([code]));
     }
     text.push_str(value);
-    Ok(text)
+    Ok(halves::join(text))
+}
+
+/// Only texts keep halves of characters, so a number format with one stays an error.
+pub(crate) fn decode_format(value: &str) -> Result<String> {
+    let code = decode(value)?;
+    if halves::has_halves(&code) {
+        return Err(Error::InvalidXml);
+    }
+    Ok(code)
 }
 
 fn escaped(ch: char) -> bool {
@@ -148,21 +149,39 @@ fn escaped(ch: char) -> bool {
 }
 
 pub(crate) fn encode(text: &str) -> Result<String> {
-    if text.encode_utf16().take(32_768).count() > 32_767 {
+    if halves::count(text, false) > 32_767 {
         return Err(Error::Unrepresentable);
     }
     let mut value = String::new();
+    if halves::has_halves(text) {
+        let pieces = halves::pieces(text);
+        for (at, piece) in pieces.iter().enumerate() {
+            match piece {
+                Ok(part) => encode_part(part, at + 1 < pieces.len(), &mut value),
+                Err(unit) => value.push_str(&format!("_x{unit:04X}_")),
+            }
+        }
+    } else {
+        encode_part(text, false, &mut value);
+    }
+    xml::escape(&value)
+}
+
+/// `half` tells that half a character follows, whose code starts with an underscore.
+fn encode_part(text: &str, half: bool, value: &mut String) {
     for (index, ch) in text.char_indices() {
         let literal = ch == '_'
             && hex_prefix(&text[index..]).is_some()
-            && text[index + 6..].starts_with(|next| next == '_' || escaped(next));
+            && match text[index + 6..].chars().next() {
+                Some(next) => next == '_' || escaped(next),
+                None => half,
+            };
         if literal || escaped(ch) {
             value.push_str(&format!("_x{:04X}_", u32::from(ch)));
         } else {
             value.push(ch);
         }
     }
-    xml::escape(&value)
 }
 
 pub(super) fn value(node: Node<'_, '_>) -> Result<String> {

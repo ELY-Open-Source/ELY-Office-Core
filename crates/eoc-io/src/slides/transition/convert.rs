@@ -1,6 +1,8 @@
 use super::tests::{CLASSES, sample, values};
 use super::*;
-use crate::{FileFormat, Input, OdfVersion, Package, odf};
+use crate::{
+    ConversionSubject, FileFormat, Input, OdfVersion, Package, ShowConflictKind as Loss, odf,
+};
 
 use odf::slides::transition::tests::{VERSIONS, unknown};
 
@@ -65,23 +67,38 @@ fn native_presets_survive_both_conversions_without_conflating_duration_and_dwell
     Ok(())
 }
 
-fn refused(source: &Parts, target: FileFormat) -> Result<()> {
+/// Confirming takes out what the target cannot hold, and every loss has a name. The source keeps it.
+fn named_loss(source: &Parts, target: FileFormat, loss: Loss) -> Result<()> {
     let (package, doc) = Package::open(&source.encode()?)?;
     let initial = doc.snapshot()?;
-    let result = package
-        .plan_conversion(&initial, target)
-        .and_then(|plan| plan.encode_confirmed());
-    assert!(matches!(
-        result,
-        Err(Error::Unrepresentable | Error::ReadOnly)
-    ));
+    let plan = package.plan_conversion(&initial, target)?;
+    assert_eq!(plan.encode().err(), Some(Error::ConfirmationRequired));
+    let named: Vec<_> = plan
+        .differences()
+        .iter()
+        .filter_map(|change| match &change.subject {
+            ConversionSubject::Show(conflict) => Some(conflict.kind),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, [loss]);
+    let (_, converted) = Package::open(&plan.encode_confirmed()?)?;
+    let converted = converted.snapshot()?;
+    let model = converted.model();
+    assert_eq!(model.slides().len(), initial.model().slides().len());
+    let first = model.slide_transition(model.slides()[0])?.advance_click;
+    for &slide in model.slides() {
+        let transition = model.slide_transition(slide)?;
+        assert_ne!(transition.effect, TransitionEffect::Unknown);
+        assert_eq!(transition.advance_click, first);
+    }
     assert_eq!(doc.snapshot()?.version(), initial.version());
     assert_eq!(values(initial.model())?, values(doc.snapshot()?.model())?);
     Ok(())
 }
 
 #[test]
-fn mixed_click_rules_and_opaque_effects_cannot_be_erased_by_confirming_a_conversion() -> Result<()>
+fn mixed_click_rules_and_opaque_effects_are_named_before_a_conversion_takes_them_out() -> Result<()>
 {
     for class in CLASSES {
         let pptx = FileFormat::Pptx(class);
@@ -90,7 +107,7 @@ fn mixed_click_rules_and_opaque_effects_cannot_be_erased_by_confirming_a_convers
             class,
             r#"<p:transition spd="med"><p:newsflash/></p:transition>"#,
         )?;
-        refused(&wheel, odp)?;
+        named_loss(&wheel, odp, Loss::UnknownTransition)?;
         let (package, doc) = Package::create(pptx)?;
         let first = doc.snapshot()?;
         let edited = doc.edit(first.version(), |tx| {
@@ -106,9 +123,10 @@ fn mixed_click_rules_and_opaque_effects_cannot_be_erased_by_confirming_a_convers
             }
             Ok(())
         })?;
-        refused(&Parts::read(&package.encode(&edited)?)?, odp)?;
+        let mixed = Parts::read(&package.encode(&edited)?)?;
+        named_loss(&mixed, odp, Loss::MixedAdvanceClick)?;
         let (parts, _) = unknown(OdfVersion::V1_4)?;
-        refused(&parts, pptx)?;
+        named_loss(&parts, pptx, Loss::UnknownTransition)?;
     }
     Ok(())
 }

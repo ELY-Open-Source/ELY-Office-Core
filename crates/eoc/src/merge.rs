@@ -156,6 +156,7 @@ impl MailMerge {
         records: RecordSelection,
         fonts: &mut Fonts,
         options: &PrintOptions,
+        pdf: &PdfOptions,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<MergeFile>, MergeError> {
         self.generate(records, cancelled, |_, snapshot, cancelled| {
@@ -164,7 +165,7 @@ impl MailMerge {
                 fonts,
                 options,
                 &PageSelection::default(),
-                &PdfOptions::default(),
+                pdf,
                 &mut |_| {},
                 cancelled,
             )

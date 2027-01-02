@@ -136,6 +136,7 @@ fn misplaced(bytes: &[u8], before: &BTreeMap<String, CalculatedValue>, xlsx: boo
         .unwrap();
     let model = saved.model();
     let whole = model.calculation_settings().full_calc_on_load;
+    let held = named_results(&saved);
     let mut found = Vec::new();
     for &id in model.order() {
         let table = workbook::table(model, id).unwrap();
@@ -150,16 +151,18 @@ fn misplaced(bytes: &[u8], before: &BTreeMap<String, CalculatedValue>, xlsx: boo
             {
                 found.push(format!("{text}, not marked"));
             }
-            let Some(last) = table
-                .number_format(row, column)
-                .and_then(|name| before.get(name))
-            else {
+            let Some(name) = table.number_format(row, column) else {
+                continue;
+            };
+            let Some(last) = before.get(name) else {
                 continue;
             };
             let spills = table
                 .formula_region(row, column)
                 .is_some_and(|group| group.kind == FormulaKind::Dynamic);
-            if stored.is_some_and(|stored| stored != last) || xlsx && stored.is_none() && !spills {
+            // A table fills an inserted row with a formula that has the format of its neighbour and no result yet.
+            let lost = stored.is_none() && !spills && !held.contains_key(name);
+            if stored.is_some_and(|stored| stored != last) || xlsx && lost {
                 found.push(format!("{text}, last {last:?}"));
             }
         }

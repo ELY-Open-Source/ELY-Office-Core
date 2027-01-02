@@ -190,11 +190,27 @@ impl<'a> Instance<'a> {
         Ok(())
     }
 
+    /// The document whose own request was running when the process ended.
+    ///
+    /// Something else may have ended the process, and then no document is at fault.
+    fn culprit(&self, worker: &Worker) -> Option<SessionKey> {
+        let session = worker.interrupted()?;
+        let restoring = self.restoring.filter(|r| r.session.token() == session);
+        restoring.map(|r| r.key).or_else(|| {
+            let bound = |record: &Record| record.binding.map(|binding| binding.session.token());
+            let mut sessions = self.sessions.iter();
+            sessions
+                .find(|(_, record)| bound(record) == Some(session))
+                .map(|(&key, _)| key)
+        })
+    }
+
     /// Notes the loss of the worker. `unknown` says that it was lost during an edit of `cause`.
     fn invalidate(&mut self, cause: Option<SessionKey>, unknown: bool) {
         let Some(worker) = self.worker.take() else {
             return;
         };
+        let culprit = self.culprit(&worker);
         let restoring = self.restoring.take().map(|r| r.key);
         self.listed = None;
         let start = self.affected.len();
@@ -202,7 +218,7 @@ impl<'a> Instance<'a> {
             if record.binding.take().is_none() && Some(key) != restoring {
                 continue;
             }
-            if Some(key) == cause {
+            if Some(key) == culprit {
                 record.interruption = match record.interruption {
                     Interruption::None if restoring == Some(key) => Interruption::Recovery,
                     Interruption::None => Interruption::Request,
@@ -219,17 +235,18 @@ impl<'a> Instance<'a> {
                 recovery: record.kept.branch(),
             });
         }
-        if let Some(key) = cause
+        if let Some(key) = culprit
             && self.sessions[&key].interruption != Interruption::Isolated
         {
             self.pending.push_back(key);
         }
         eprintln!(
-            "stage=instance_exit pid={} affected={} pending={} session={:?}",
+            "stage=instance_exit pid={} affected={} pending={} request={:?} running={:?}",
             worker.pid(),
             self.affected.len() - start,
             self.pending.len(),
-            cause.map(|key| key.number)
+            cause.map(|key| key.number),
+            culprit.map(|key| key.number)
         );
     }
 

@@ -85,7 +85,9 @@ fn identify(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Probe> {
             extension_conflict: conflict(input, extension),
         });
     }
-    inspect(&crate::encryption::unprotected(bytes)?, extension).map(|(probe, _)| probe)
+    let mut parts = crate::encryption::unprotected(bytes)?;
+    odf::missing::fill(&mut parts)?;
+    inspect(&parts, extension).map(|(probe, _)| probe)
 }
 
 pub(super) fn inspect<'a>(

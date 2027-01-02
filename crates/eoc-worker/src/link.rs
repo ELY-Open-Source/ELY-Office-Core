@@ -17,6 +17,9 @@ use crate::{Error, MAX_IN_FLIGHT, REQUEST_WINDOW};
 
 pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the rest of what a lost process had answered may take to arrive.
+const DRAIN: Duration = Duration::from_secs(1);
+
 /// Events a host may leave unread before the session continues from a snapshot.
 const FEED_LIMIT: usize = 256;
 
@@ -73,6 +76,11 @@ pub(super) enum Next {
 }
 
 struct Waiting {
+    op: Op,
+    /// Requests of all sessions run in this order.
+    order: u64,
+    /// Whether the whole request left, so that the worker can have begun with it.
+    sent: bool,
     bytes: u64,
     answer: Option<Frame>,
 }
@@ -83,6 +91,7 @@ struct State {
     limit: usize,
     greeting: Option<Frame>,
     waiting: HashMap<Lane, Waiting>,
+    begun: u64,
     streams: HashMap<StreamKey, Incoming>,
     feeds: HashMap<u128, Feed>,
     last_query: u64,
@@ -105,6 +114,18 @@ fn past(state: &State, request: u64) -> Result<(), Error> {
 }
 
 impl State {
+    fn expect(&mut self, frame: &Frame, sent: bool, answer: Option<Frame>) {
+        self.begun += 1;
+        let waiting = Waiting {
+            op: frame.op,
+            order: self.begun,
+            sent,
+            bytes: frame.size() as u64,
+            answer,
+        };
+        self.waiting.insert(frame.lane(), waiting);
+    }
+
     fn chunk(&mut self, frame: &Frame) -> Result<(), Error> {
         let mut fields = Fields(&frame.payload);
         let offset = fields.u64()?;
@@ -195,6 +216,7 @@ impl Link {
                 limit: MAX_IN_FLIGHT as usize,
                 greeting: None,
                 waiting: HashMap::new(),
+                begun: 0,
                 streams: HashMap::new(),
                 feeds: HashMap::new(),
                 last_query: 0,
@@ -286,8 +308,15 @@ impl Link {
 
     fn write(&self, mut channel: Channel) {
         while let Some(mut frame) = self.next_output() {
+            let lane = frame.lane();
             let written = frame.write(&mut channel);
             frame.scrub();
+            if written.is_ok()
+                && let Ok(mut state) = self.lock()
+                && let Some(waiting) = state.waiting.get_mut(&lane)
+            {
+                waiting.sent = true;
+            }
             if let Err(error) = written {
                 self.fail(Fault::of(&error));
                 return;
@@ -316,6 +345,24 @@ impl Link {
             .map_err(|_| Error::InternalError)?
             .take();
         Ok(())
+    }
+
+    /// The session whose request a lost process was working on. Call this once the process is gone.
+    ///
+    /// Requests run one after another, so it is the oldest one that left and got no answer.
+    pub(super) fn interrupted(&self) -> Result<Option<u128>, Error> {
+        // Answers that arrived before the end are still being read.
+        match self.wait_for(DRAIN, |state| state.fault.is_some()) {
+            Ok(_) | Err(Error::Timeout) => {}
+            Err(error) => return Err(error),
+        }
+        self.close()?;
+        let state = self.lock()?;
+        let open = (state.waiting.iter()).filter(|(_, w)| w.sent && w.answer.is_none());
+        let oldest = open.min_by_key(|(_, waiting)| waiting.order);
+        Ok(oldest
+            .filter(|(_, waiting)| !waiting.op.routine())
+            .map(|(lane, _)| lane.session))
     }
 
     pub(super) fn greet(&self, frame: Frame) -> Result<Frame, Error> {
@@ -392,13 +439,7 @@ impl Link {
             }
             Bulk::Upload(data) => state.outbox.stream(key, data, 0),
         }
-        state.waiting.insert(
-            lane,
-            Waiting {
-                bytes: size,
-                answer: None,
-            },
-        );
+        state.expect(&frame, false, None);
         state.outbox.reply(frame);
         self.output.notify_all();
         Ok(())
@@ -428,13 +469,7 @@ impl Link {
 
     /// Continues to expect the answer of a write that an earlier link carried.
     pub(super) fn expect(&self, frame: &Frame, answer: Option<Frame>) -> Result<(), Error> {
-        self.lock()?.waiting.insert(
-            frame.lane(),
-            Waiting {
-                bytes: frame.size() as u64,
-                answer,
-            },
-        );
+        self.lock()?.expect(frame, true, answer);
         Ok(())
     }
 
@@ -659,5 +694,81 @@ impl Drop for Transfer {
             state.outbox.notice(cancel_frame(self.generation, lane));
             self.link.output.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    fn pair() -> (Channel, Channel) {
+        let name = crate::launch::random_id().unwrap().to_le_bytes();
+        let (host, worker) = crate::windows::endpoints(name).unwrap();
+        (Channel::new(host).unwrap(), Channel::new(worker).unwrap())
+    }
+
+    #[cfg(unix)]
+    fn pair() -> (Channel, Channel) {
+        let (host, worker) = crate::unix::pair().unwrap();
+        (Channel::new(host).unwrap(), Channel::new(worker).unwrap())
+    }
+
+    fn request(op: Op, session: u128, number: u64) -> Frame {
+        let mut frame = Frame::new(op, number, 9);
+        (frame.session, frame.document) = (session, 1);
+        frame
+    }
+
+    /// Sends the requests in order, answers some of them and ends the worker's side.
+    fn lost(requests: &[(Op, u128)], answered: &[usize]) -> Option<u128> {
+        let (host, mut worker) = pair();
+        let link = Link::open(host).unwrap();
+        link.activate(9, MAX_IN_FLIGHT).unwrap();
+        let frames = requests.iter().zip(1..);
+        let frames: Vec<_> = frames.map(|(&(op, s), n)| request(op, s, n)).collect();
+        for frame in &frames {
+            link.begin(frame.clone(), Bulk::None).unwrap();
+        }
+        for frame in &frames {
+            let got = Frame::read(&mut worker, false).unwrap();
+            assert_eq!(got.lane(), frame.lane());
+        }
+        // A link takes the first frame it reads for the greeting.
+        let mut greeting = Frame::new(Op::Start, 1, 9);
+        greeting.hello = Some(crate::local_handshake());
+        greeting.write(&mut worker).unwrap();
+        for &index in answered {
+            frames[index].write(&mut worker).unwrap();
+        }
+        drop(worker);
+        link.interrupted().unwrap()
+    }
+
+    #[test]
+    fn only_the_request_that_ran_is_named_when_a_worker_is_lost() {
+        use Op::{Apply, Ask, Capture, FileStatus};
+
+        assert_eq!(lost(&[], &[]), None);
+        assert_eq!(lost(&[(Apply, 1)], &[]), Some(1));
+        assert_eq!(lost(&[(Apply, 1)], &[0]), None);
+        // The worker takes one request after the other, so the later ones had not begun.
+        assert_eq!(lost(&[(Capture, 2), (Apply, 1)], &[]), Some(2));
+        assert_eq!(lost(&[(Capture, 2), (Apply, 1)], &[0]), Some(1));
+        assert_eq!(lost(&[(Capture, 2), (FileStatus, 1)], &[]), Some(2));
+        assert_eq!(lost(&[(FileStatus, 1), (Ask, 2)], &[]), None);
+        assert_eq!(lost(&[(FileStatus, 1)], &[]), None);
+    }
+
+    #[test]
+    fn a_request_that_never_left_is_not_named() {
+        let (host, worker) = pair();
+        let link = Link::open(host).unwrap();
+        link.activate(9, MAX_IN_FLIGHT).unwrap();
+        drop(worker);
+        // The end may be noticed before or after the request is queued.
+        let begun = link.begin(request(Op::Apply, 1, 1), Bulk::None);
+        assert!(matches!(begun, Ok(()) | Err(Error::Io(_))));
+        assert_eq!(link.interrupted().unwrap(), None);
     }
 }

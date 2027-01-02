@@ -280,6 +280,20 @@ fn condition_kind(node: Node<'_, '_>, kind: RuleKind) -> ConditionKind {
     }
 }
 
+pub(super) fn preserved(
+    condition: ConditionKind,
+    node: Node<'_, '_>,
+    kind: RuleKind,
+) -> RuleSettings {
+    let place = node
+        .attribute("priority")
+        .filter(|_| kind == RuleKind::ConditionalFormat);
+    RuleSettings::Preserved {
+        kind: condition,
+        priority: place.and_then(|text| text.parse().ok()),
+    }
+}
+
 pub(super) fn settings(
     node: Node<'_, '_>,
     kind: RuleKind,
@@ -292,7 +306,7 @@ pub(super) fn settings(
             _ => conditional(node, styles),
         },
     } {
-        Err(Error::Unsupported) => Ok(RuleSettings::Preserved(condition_kind(node, kind))),
+        Err(Error::Unsupported) => Ok(preserved(condition_kind(node, kind), node, kind)),
         result => result,
     }
 }
