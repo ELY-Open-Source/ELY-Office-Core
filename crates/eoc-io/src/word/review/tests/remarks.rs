@@ -322,3 +322,181 @@ fn a_new_answer_is_marked_in_the_text_because_word_shows_no_other() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn a_removed_paragraph_takes_its_changes_and_comments_out_of_the_file() -> Result<()> {
+    let (start, end) = (starts(), ends([7, 8]));
+    let held = p(
+        "del",
+        &[start, inserted("new"), run("KK"), deleted("xx"), end].concat(),
+    );
+    let body = [p("", &run("First")), held, p("", &run("End"))].concat();
+    let (book, doc) = file(&body)?;
+    let base = doc.snapshot()?;
+    let id = base.model().order()[1];
+    let gone = doc.edit(base.version(), |tx| tx.remove(id).map(drop))?;
+    let (copy, again) = Package::open(&book.encode(&gone)?)?;
+    assert_eq!(
+        shown(again.snapshot()?.model())?,
+        ("First|End".to_owned(), None)
+    );
+    let main = part(&copy, MAIN)?;
+    assert!(
+        !main.contains("comment") && !main.contains("w:author="),
+        "{main}"
+    );
+    assert!(!part(&copy, COMMENTS)?.contains("<w:comment "));
+    let back = doc.undo(gone.version())?;
+    assert_eq!(part_of(&book, &back)?, part(&book, MAIN)?);
+    Ok(())
+}
+
+#[test]
+fn plain_removal_is_saved_with_what_word_leaves_of_the_comment() -> Result<()> {
+    type Edit =
+        fn(&mut eoc_model::Transaction<'_>, &[ObjectId]) -> std::result::Result<(), ModelError>;
+    let (start, end) = (starts(), ends([7, 8]));
+    let cell = |inner: String| format!("<w:tc><w:tcPr/>{}</w:tc>", p("", &inner));
+    let rows = [
+        [run("11"), run("12")],
+        [[start.clone(), run("21"), end.clone()].concat(), run("22")],
+        [run("31"), run("32")],
+    ];
+    let rows = rows.map(|cells| format!("<w:tr>{}</w:tr>", cells.map(cell).concat()));
+    let table = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid>{}</w:tbl>"#,
+        rows.concat()
+    );
+    let line = |parts: &[&str]| p("", &parts.concat());
+    let (aa, xx, kk) = (run("AA"), run("xxxx"), run("KK"));
+    let cases: [(&str, String, Edit, &str, Option<&str>); 13] = [
+        (
+            "all of it",
+            line(&[&aa, &start, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "")]),
+            "First|AAKK|End",
+            None,
+        ),
+        (
+            "its start",
+            line(&[&aa, &start, &xx, &kk, &end]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "")]),
+            "First|AAKK|End",
+            Some("KK"),
+        ),
+        (
+            "its end",
+            line(&[&start, &aa, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "")]),
+            "First|AAKK|End",
+            Some("AA"),
+        ),
+        (
+            "more than it",
+            line(&[&aa, &start, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(1..7, "")]),
+            "First|AK|End",
+            None,
+        ),
+        (
+            "typed over",
+            line(&[&aa, &start, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "new")]),
+            "First|AAnewKK|End",
+            None,
+        ),
+        (
+            "typed over in the middle",
+            line(&[&start, &aa, &xx, &kk, &end]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "new")]),
+            "First|AAnewKK|End",
+            Some("AAnewKK"),
+        ),
+        (
+            "typed over its end",
+            line(&[&start, &aa, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "new")]),
+            "First|AAnewKK|End",
+            Some("AA"),
+        ),
+        (
+            "typed over its start",
+            line(&[&aa, &start, &xx, &kk, &end]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(2..6, "new")]),
+            "First|AAnewKK|End",
+            Some("KK"),
+        ),
+        (
+            "typed across its end",
+            line(&[&start, &aa, &xx, &end, &kk]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(4..7, "new")]),
+            "First|AAxxnewK|End",
+            Some("AAxx"),
+        ),
+        (
+            "typed across its start",
+            line(&[&aa, &start, &xx, &kk, &end]),
+            |tx, ids| tx.replace_utf8(EditTarget::Object(ids[1]), &[(1..4, "new")]),
+            "First|AnewxxKK|End",
+            Some("xxKK"),
+        ),
+        (
+            "the paragraph",
+            line(&[&aa, &start, &xx, &end, &kk]),
+            |tx, ids| tx.remove(ids[1]).map(drop),
+            "First|End",
+            None,
+        ),
+        (
+            "the row",
+            table.clone(),
+            |tx, ids| tx.delete_table_rows(ids[1], 1, 1),
+            "First|11|12|31|32|End",
+            None,
+        ),
+        (
+            "the table",
+            table,
+            |tx, ids| tx.remove(ids[1]).map(drop),
+            "First|End",
+            None,
+        ),
+    ];
+    for (name, middle, edit, text, under) in cases {
+        let body = [p("", &run("First")), middle, p("", &run("End"))].concat();
+        let (book, doc) = file(&body)?;
+        let base = doc.snapshot()?;
+        let original = part_of(&book, &base)?;
+        let ids = base.model().order().to_vec();
+        let edited = doc.edit(base.version(), |tx| edit(tx, &ids))?;
+        let expected = (text.to_owned(), under.map(|under| (under.to_owned(), 1)));
+        assert_eq!(shown(edited.model())?, expected, "{name}");
+        let saved = book.encode(&edited);
+        let saved = saved.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let (copy, again) = Package::open(&saved)?;
+        assert_eq!(shown(again.snapshot()?.model())?, expected, "{name}");
+        let count = if under.is_some() { 2 } else { 0 };
+        let main = part(&copy, MAIN)?;
+        assert_eq!(
+            main.matches("<w:commentReference ").count(),
+            count,
+            "{name}: {main}"
+        );
+        assert_eq!(
+            part(&copy, COMMENTS)?.matches("<w:comment ").count(),
+            count,
+            "{name}"
+        );
+        // Undo brings the comment back with its answer and all marks, also after that save.
+        let back = doc.undo(edited.version())?;
+        assert_eq!(shown(back.model())?, shown(base.model())?, "{name}");
+        assert_eq!(part_of(&book, &back)?, original, "{name}");
+        let (copy, _) = Package::open(&book.encode(&back)?)?;
+        assert_eq!(
+            part(&copy, COMMENTS)?.matches("<w:comment ").count(),
+            2,
+            "{name}"
+        );
+    }
+    Ok(())
+}

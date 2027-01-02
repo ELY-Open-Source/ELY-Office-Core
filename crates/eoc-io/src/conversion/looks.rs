@@ -3,9 +3,10 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use eoc_model::{
-    BannerItem, BorderLine, CellAddress, CellDirection, CellFill, CellHorizontal, CellLook,
-    CellVertical, FillPattern, LineStyle, Object, ObjectId, PrintScale, SheetAnnotations,
-    SheetBanners, SheetPrintSettings, Snapshot, Table, Underline, WorksheetGrid,
+    BannerItem, BorderLine, CellAddress, CellFill, CellHorizontal, CellLook, CellVertical,
+    FillPattern, GridTracks, LineStyle, Object, ObjectId, PrintScale, SheetAnnotations,
+    SheetBanners, SheetPrintSettings, Snapshot, Table, Underline, WorksheetGrid, digits_from_width,
+    width_from_digits,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
@@ -78,7 +79,6 @@ fn to_ods(look: &mut CellLook) {
         CellVertical::Justify | CellVertical::Distributed => CellVertical::Center,
         value => value,
     };
-    alignment.stacked = false;
     look.check_box = false;
     look.font.underline = look.font.underline.map(|line| match line {
         Underline::Accounting => Underline::Single,
@@ -161,14 +161,11 @@ fn project(
             to_xlsx(&mut next);
         }
         if next != **look {
-            changes.push((rows, columns, look.alignment.stacked, Arc::new(next)));
+            changes.push((rows, columns, Arc::new(next)));
         }
     }
-    for (rows, columns, stacked, look) in changes {
+    for (rows, columns, look) in changes {
         note(rows.clone(), columns.clone());
-        if stacked && open {
-            grid.set_direction(rows.clone(), columns.clone(), CellDirection::TopToBottom)?;
-        }
         grid.set_look(rows, columns, Some(look))?;
     }
     Ok(Some(grid))
@@ -224,7 +221,28 @@ fn banners(settings: &mut SheetPrintSettings, target: FileFormat) -> bool {
     !original.is_empty() && (lost || same != original)
 }
 
-/// The snapshot to convert, with every look in a form the target stores exactly.
+/// Widths that an XLSX can store, at most 1/512 of a digit from the given ones.
+fn widths(columns: &GridTracks) -> Result<GridTracks> {
+    let near = |size: u64| {
+        let stored = digits_from_width(size).and_then(width_from_digits);
+        stored.filter(|&stored| stored > 0 && stored != size)
+    };
+    let mut output = columns.clone();
+    if let Some(size) = columns.default_size().and_then(near) {
+        output.set_default_size(Some(size))?;
+    }
+    for (range, size) in columns.sizes() {
+        if let Some(size) = near(size) {
+            output.set_size(range, Some(size))?;
+        }
+    }
+    for range in columns.fitted() {
+        output.set_fitted(range)?;
+    }
+    Ok(output)
+}
+
+/// The snapshot to convert, with every look and width in a form the target stores exactly.
 pub(super) fn plan(
     source: &Snapshot,
     materialized: Option<Snapshot>,
@@ -241,6 +259,12 @@ pub(super) fn plan(
         let mut output = table.clone();
         if let Some(grid) = project(origin, table, open, differences)? {
             *output.grid_mut() = grid;
+        }
+        if !open && let Some(grid) = table.grid() {
+            let columns = widths(&grid.columns)?;
+            if columns != grid.columns {
+                output.grid_mut().columns = columns;
+            }
         }
         let mut settings = table.print_settings().clone();
         if banners(&mut settings, target) {

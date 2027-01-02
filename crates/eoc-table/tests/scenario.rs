@@ -7,9 +7,10 @@ use eoc_model::{
 use eoc_table::calculation::{
     Calculator, Command, DataTable, Error, Failure, Mode, Report, stale_caches,
 };
-use eoc_table::edit::set_value;
+use eoc_table::edit::{Axis, Resize, resize, set_value};
 use eoc_table::eval::Context;
-use eoc_table::workbook::{new_workbook, table};
+use eoc_table::remap::move_range;
+use eoc_table::workbook::{add_sheet, new_workbook, table};
 
 const CONTEXT: Context = Context {
     now: 45888.75,
@@ -890,4 +891,36 @@ fn selecting_an_uncomputed_legacy_array_member_refreshes_its_entire_group() {
         number(&selected.snapshot, cell(id, 2, c), n);
     }
     assert!(selected.snapshot.confirmed_result(cell(id, 0, 7)).is_none());
+}
+
+/// Excel 16.0.20625 shows the error in all results after one of the inputs was deleted or cut to
+/// another sheet.
+#[test]
+fn a_table_whose_input_cell_goes_shows_the_reference_error() {
+    for deleted in [true, false] {
+        let (doc, spec) = two_variables();
+        let id = sheet(&doc);
+        let base = doc.snapshot().unwrap();
+        let start = doc.edit(base.version(), |tx| spec.insert(tx)).unwrap();
+        let mut results = spec.results;
+        let after = doc
+            .edit(start.version(), |tx| {
+                if deleted {
+                    results.first_row -= 1;
+                    return resize(tx, id, Axis::Rows, 0, 1, Resize::Delete);
+                }
+                let other = add_sheet(tx, "Other")?;
+                move_range(tx, area(cell(id, 1, 0), 1, 1), cell(other, 0, 0)).map(drop)
+            })
+            .unwrap();
+        let shown = table(after.model(), id).unwrap();
+        assert!(shown.formula_regions().is_empty());
+        for row in results.first_row..results.first_row + 2 {
+            for column in results.first_column..results.first_column + 2 {
+                assert_eq!(shown.value(row, column), CellValue::Error("#REF!".into()));
+            }
+        }
+        let back = doc.undo(after.version()).unwrap();
+        assert_eq!(back.content_id(), start.content_id());
+    }
 }

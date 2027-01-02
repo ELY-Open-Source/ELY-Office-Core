@@ -303,6 +303,7 @@ fn neighbours_share_an_underline_but_not_a_strike() {
     let (short, _, width) = rules(&parts, word);
     let trailing = LineRules::Word {
         trailing_spaces: true,
+        asian: Default::default(),
     };
     let (long, ..) = rules(&parts, trailing);
     assert!(short[0][1] < width - 1. && (long[0][1] - width).abs() < 0.01);
@@ -340,4 +341,59 @@ fn small_capitals_have_small_spaces() {
         .map(|c| c.size_emu as f64 / PT)
         .collect();
     assert_eq!(sizes, [24., 19., 19., 24., 19., 19.]);
+}
+
+/// Word 16.0.20625: the signs stand over or under the middle of each letter, and spaces have none. The line
+/// says on which side it needs room for them.
+#[test]
+fn signs_of_emphasis_stand_at_the_middle_of_each_letter() {
+    use eoc_model::Emphasis::{Circle, Comma, Dot, UnderDot};
+    use eoc_render::AsianText;
+    use eoc_text::Marks;
+
+    let mut fonts = Fonts::default();
+    fonts
+        .add_embedded(Arc::from(font(1000., false, &[])))
+        .unwrap();
+    // Lowest and highest place of each sign in parts of the type size.
+    for (emphasis, language, low, high) in [
+        (Dot, "zh-CN", -0.373, -0.243),
+        (Dot, "ja-JP", 1.207, 1.333),
+        (Dot, "ko-KR", 0.992, 1.088),
+        (Dot, "zh-TW", 0.804, 1.004),
+        (UnderDot, "ja-JP", -0.373, -0.243),
+        (Comma, "zh-CN", 1.205, 1.441),
+        (Circle, "zh-CN", 0.966, 1.166),
+    ] {
+        let format = Format {
+            emphasis: Some(emphasis),
+            color_rgb: Some([1, 2, 3]),
+            ..Format::default()
+        };
+        let formats = [run(0, 3, format)];
+        let line = layout(&mut fonts, "H HH", 10., &formats);
+        let under = emphasis == UnderDot;
+        let beside = !under;
+        assert_eq!(line.marks, Marks { under, beside });
+        let rules = LineRules::Word {
+            trailing_spaces: false,
+            asian: AsianText::of(Some(language)),
+        };
+        let found = text_rules(&fonts, &line, &formats, rules).unwrap();
+        assert_eq!(found.len(), 2, "{emphasis:?}");
+        for (rule, letter) in found.iter().zip([0, 2]) {
+            assert_eq!(rule.rgb, Some([1, 2, 3]));
+            let cluster = &line.clusters[letter];
+            let edge = |axis: usize, side: f64| {
+                let places = rule.corners.iter().map(|corner| side * corner[axis]);
+                side * places.fold(f64::MIN, f64::max)
+            };
+            let size = cluster.size_emu as f64;
+            let middle = cluster.start as f64 + cluster.advance as f64 / 2.;
+            let aside = (edge(0, 1.) + edge(0, -1.)) / 2. - middle;
+            assert!(aside.abs() < 0.06 * size, "{emphasis:?} {language}");
+            assert!((edge(1, -1.) / size - low).abs() < 0.002);
+            assert!((edge(1, 1.) / size - high).abs() < 0.002);
+        }
+    }
 }

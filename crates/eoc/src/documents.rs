@@ -14,6 +14,7 @@ use crate::{
 };
 
 /// A credential for work that outlives the caller's buffer. It is cleared on drop.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credential(Zeroizing<Vec<u8>>);
 
 impl Credential {
@@ -23,6 +24,12 @@ impl Credential {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+}
+
+impl std::fmt::Debug for Credential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Credential(..)")
     }
 }
 

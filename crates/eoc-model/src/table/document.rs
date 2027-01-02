@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{Cell, Table, TableError};
 use crate::{
-    Alignment, AnchorAlign, CellText, Fill, Format, HorizontalOrigin, LineSpacing, ObjectId,
-    ParagraphFlow, VerticalOrigin, WordSettings,
+    Alignment, AnchorAlign, CellText, ComplexValues, Fill, Format, HorizontalOrigin, LineSpacing,
+    ObjectId, ParagraphFlow, VerticalOrigin, WordSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,6 +123,66 @@ pub enum CellDirection {
     BottomToTop,
 }
 
+impl CellDirection {
+    pub fn is_turned(self) -> bool {
+        matches!(self, Self::TopToBottom | Self::BottomToTop)
+    }
+}
+
+/// What a cell of a sheet states about its text: a quarter turn, the order of the letters, or both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CellReading {
+    direction: CellDirection,
+    leftward: Option<bool>,
+}
+
+impl CellReading {
+    /// `turn` counts only as a quarter turn. `None` stands for a cell that states nothing.
+    pub fn new(turn: Option<CellDirection>, leftward: Option<bool>) -> Option<Self> {
+        let direction = match (turn.filter(|turn| turn.is_turned()), leftward) {
+            (Some(turn), _) => turn,
+            (None, Some(true)) => CellDirection::RightToLeft,
+            (None, Some(false)) => CellDirection::LeftToRight,
+            (None, None) => return None,
+        };
+        Some(Self {
+            direction,
+            leftward,
+        })
+    }
+
+    pub fn direction(self) -> CellDirection {
+        self.direction
+    }
+
+    /// Whether the letters run from right to left. `None` leaves it to the text.
+    pub fn leftward(self) -> Option<bool> {
+        self.leftward
+    }
+}
+
+impl Default for CellReading {
+    fn default() -> Self {
+        CellDirection::default().into()
+    }
+}
+
+impl From<CellDirection> for CellReading {
+    fn from(direction: CellDirection) -> Self {
+        let leftward = (!direction.is_turned()).then_some(direction == CellDirection::RightToLeft);
+        Self {
+            direction,
+            leftward,
+        }
+    }
+}
+
+impl From<CellDirection> for Option<CellReading> {
+    fn from(direction: CellDirection) -> Self {
+        Some(direction.into())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum VerticalAlign {
     #[default]
@@ -137,6 +197,8 @@ pub struct CellLayout {
     /// Top, right, bottom and left inner margins in twips. Missing sides inherit independently.
     pub margins: [Option<u32>; 4],
     pub format: Format,
+    /// What the table style says for runs of complex scripts.
+    pub complex: ComplexValues,
     pub horizontal: Option<Alignment>,
     /// Line spacing from the table style or the cell's own paragraphs.
     pub line: Option<LineSpacing>,

@@ -66,6 +66,15 @@ pub enum Caps {
     Small,
 }
 
+/// Signs of emphasis at the letters, which need room beside their line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Marks {
+    /// Below the letters in every language.
+    pub under: bool,
+    /// On the side that the language of the text has for them.
+    pub beside: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub families: Vec<String>,
@@ -87,10 +96,13 @@ pub struct TextStyle {
     pub script: Option<[u8; 4]>,
     /// Text of a shape or a chart. Excel replaces missing fonts there as PowerPoint does.
     pub drawing: bool,
+    pub marks: Marks,
     /// The direction that Word orders this run in. None leaves the order to UAX #9 alone.
     pub rtl: Option<bool>,
     /// Pair kerning is on as Word understands it, whatever the font features say.
     pub pair_kerning: bool,
+    /// Word shapes the text by the OpenType tables of the font alone. An old kern table then does not count.
+    pub opentype: bool,
     pub axes: Vec<Axis>,
     pub features: Vec<Feature>,
 }
@@ -111,8 +123,10 @@ impl Default for TextStyle {
             language: "und".into(),
             script: None,
             drawing: false,
+            marks: Marks::default(),
             rtl: None,
             pair_kerning: false,
+            opentype: false,
             axes: Vec::new(),
             features: Vec::new(),
         }
@@ -220,6 +234,8 @@ pub struct InlineBox {
     /// UTF-8 start in the text passed to Fonts::layout.
     pub byte: usize,
     pub advance: i64,
+    /// The end of the advance that is left out where a line ends behind the object.
+    pub gap: i64,
     pub ascent: i64,
     pub descent: i64,
 }
@@ -415,6 +431,8 @@ pub struct LineBox {
     pub clusters: Shared<Cluster>,
     pub ruby: Vec<RubyBox>,
     pub hyphenated: bool,
+    /// The signs of emphasis in this line, whose room is not part of its metrics yet.
+    pub marks: Marks,
 }
 
 impl LineBox {

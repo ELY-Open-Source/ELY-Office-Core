@@ -280,7 +280,7 @@ fn insertion_and_deletion_map_all_metadata_and_keep_old_table_snapshots_unchange
     assert_eq!(grid.unlocked().next(), Some((1..10, 6..11)));
     assert_eq!(
         grid.directions().next(),
-        Some((3..7, 7..12, CellDirection::RightToLeft))
+        Some((3..7, 7..12, CellDirection::RightToLeft.into()))
     );
     assert_eq!(grid.wrapped().next(), Some((1..9, 0..2)));
     assert_eq!(

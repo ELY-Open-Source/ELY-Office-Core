@@ -1,6 +1,6 @@
 use eoc_model::{
-    ColorStop, Crop, DrawingStyle, Effects, Fill, Model, ModelError, MorphMode, Object, ObjectId,
-    Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
+    ColorStop, Crop, DrawingStyle, Effects, Fill, LineJoin, Model, ModelError, MorphMode, Object,
+    ObjectId, Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
 };
 use eoc_render::gradient_color;
 use eoc_text::Fonts;
@@ -33,6 +33,7 @@ pub(super) struct Look {
     pub opacity: f64,
     pub fill: Fill,
     pub stroke: Option<Stroke>,
+    pub join: LineJoin,
     pub shadow: Option<Shadow>,
     pub clip: Option<Outline>,
     pub body: Body,
@@ -58,6 +59,7 @@ impl Look {
             opacity: 1.,
             fill: CLEAR,
             stroke: None,
+            join: LineJoin::default(),
             shadow: None,
             clip: None,
             body,
@@ -97,7 +99,9 @@ impl Look {
         let size = [rect.width_emu as f64, rect.height_emu as f64];
         let mut look = match &drawing.shape {
             Shape::TextBox(_) => return Self::boxed(model, fonts, id, rect, &style, hidden),
-            Shape::Group(_) => return Err(Error::UnsupportedObject(id).into()),
+            Shape::Group(_) | Shape::StoryBox(_) => {
+                return Err(Error::UnsupportedObject(id).into());
+            }
             Shape::Rectangle => Self::plain(rect, Body::Rectangle),
             Shape::Ellipse => Self::plain(rect, Body::Ellipse),
             Shape::Path(path) => Self::plain(rect, Body::Path(Outline::path(path, size))),
@@ -113,6 +117,7 @@ impl Look {
             look.fill = CLEAR;
         }
         look.stroke = style.stroke;
+        look.join = style.join;
         look.shadow = style.shadow;
         look.clip = style.clip.as_ref().map(|path| Outline::path(path, size));
         look.turn(&style);
@@ -190,6 +195,7 @@ impl Look {
         look.content = size.map(|v| v as f64);
         look.fill = style.fill.clone().unwrap_or(CLEAR);
         look.stroke = style.stroke;
+        look.join = style.join;
         look.shadow = style.shadow;
         look.clip = style
             .clip
@@ -449,6 +455,13 @@ fn faint([r, g, b, _]: [u8; 4]) -> [u8; 4] {
 impl Pair {
     pub fn new(a: &Look, b: &Look, mode: MorphMode) -> std::result::Result<Self, Reason> {
         let (mut from, mut to) = (a.clone(), b.clone());
+        // A picture as a fill does not turn into another fill.
+        let pictured = [a, b]
+            .iter()
+            .any(|look| matches!(look.fill, Fill::Picture(_)));
+        if pictured && a.fill != b.fill {
+            return Err(Reason::Fill);
+        }
         match (&a.body, &b.body) {
             (Body::Rectangle, Body::Rectangle)
             | (Body::Ellipse, Body::Ellipse)

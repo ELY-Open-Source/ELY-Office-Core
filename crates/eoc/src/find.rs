@@ -71,7 +71,7 @@ fn scan(
     };
     match scope {
         FindScope::Document => {
-            for id in model.walk() {
+            for id in model.walk_text() {
                 match model.object(id)? {
                     object if has_text(object) => collect(EditTarget::Object(id), None)?,
                     // The blocks in the cells of other tables follow on their own.

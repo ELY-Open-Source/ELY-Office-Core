@@ -1,7 +1,10 @@
 //! Project the formula records separately from the sparse storage of their cells.
 use std::collections::BTreeMap;
 
-use eoc_model::{CellRange, FormulaKind, FormulaRegion, Model, ModelError, ObjectId, Table};
+use eoc_model::{
+    CellRange, CellValue, FormulaKind, FormulaRegion, LOST_REFERENCE, Model, ModelError, ObjectId,
+    Table,
+};
 
 use super::{
     Change, Result, Tables, contains, error, first, intersection, pending, single, table,
@@ -216,6 +219,37 @@ pub(crate) fn rewritten(before: &Table, after: &mut Table) -> Result<()> {
         true
     });
     after.set_formula_regions(regions).map_err(error)
+}
+
+/// A what-if table without one of its input cells can never be calculated again. Its results show the
+/// error of Excel, which keeps the dead formula behind them. `landed` are cells that come from another
+/// sheet: a table that moved away from its inputs is refused.
+pub(super) fn release_tables(
+    model: &Model,
+    id: ObjectId,
+    draft: &mut Table,
+    landed: Option<CellRange>,
+) -> Result<()> {
+    let lost = |group: &FormulaRegion| {
+        let area = group.range(id);
+        group.kind == FormulaKind::DataTable
+            && landed.is_none_or(|cells| intersection(area, cells).is_none())
+            && DataTable::lost_input(model, draft, area)
+    };
+    let (gone, left): (Vec<_>, Vec<_>) = draft.formula_regions().iter().cloned().partition(lost);
+    if gone.is_empty() {
+        return Ok(());
+    }
+    draft.set_formula_regions(left).map_err(error)?;
+    for group in gone {
+        for row in group.rows.clone() {
+            for column in group.columns.clone() {
+                let value = CellValue::Error(LOST_REFERENCE.into());
+                draft.set_value(row, column, value).map_err(error)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_tables(model: &Model, id: ObjectId, draft: &Table) -> Result<()> {

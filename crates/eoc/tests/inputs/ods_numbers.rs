@@ -141,7 +141,7 @@ fn optional_decimals_engineering_and_bounded_fractions_require_odf_13() -> Resul
             for code in &codes[..4] {
                 assert_eq!(
                     formatted(format, &[*code]),
-                    Err(Error::Unrepresentable),
+                    Err(Error::Model(eoc::model::FormatLoss::NumberFormat.into())),
                     "{code}"
                 );
             }

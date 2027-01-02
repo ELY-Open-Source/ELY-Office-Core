@@ -1,7 +1,7 @@
 use super::*;
 use eoc::model::{
     CalculatedValue, CellAddress, CellRange, CellValue, Document, StructuredTable, TableTotal,
-    TotalFunction,
+    TotalFunction, Transaction,
 };
 use eoc::table::{
     calculation::{Calculator, Command},
@@ -826,13 +826,25 @@ fn query_columns(bytes: &[u8]) -> Result<String> {
     let gone: Vec<_> = gone.iter().map(|field| field["name"].as_str()).collect();
     let refresh = &named(&query, "queryTableRefresh")[0];
     let end = |key: &str| refresh.get(key).map_or("0", String::as_str);
+    let book = part(bytes, "xl/workbook.xml")?;
+    let name = named_cells(&book).unwrap();
     Ok(format!(
-        "{fields} gone {} next {} left {} right {}",
+        "{fields} gone {} next {} left {} right {} name {}",
         gone.join(","),
         refresh["nextId"],
         end("unboundColumnsLeft"),
-        end("unboundColumnsRight")
+        end("unboundColumnsRight"),
+        name.strip_prefix("Data!").unwrap()
     ))
+}
+
+/// The cells of the hidden name of a query.
+fn named_cells(book: &str) -> Option<String> {
+    let doc = xml(book);
+    let mut names = doc.descendants();
+    let name = names.find(|n| n.attribute("name") == Some("ExternalData_1"))?;
+    assert_eq!(name.attribute("localSheetId"), Some("0"));
+    Some(name.text().unwrap().to_owned())
 }
 
 fn xml(text: &str) -> roxmltree::Document<'_> {
@@ -846,46 +858,61 @@ fn columns_come_and_go_in_tables_of_a_query_or_an_xml_map() -> Result<()> {
     let folder =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/objects");
     type Case<'a> = (&'a str, &'a [(u32, Resize)], &'a str);
-    let cases: [Case<'_>; 10] = [
+    let cases: [Case<'_>; 13] = [
         (
             "table_query",
             &[(1, Insert)],
-            "Item,-,Units gone  next 4 left 0 right 0",
+            "Item,-,Units gone  next 4 left 0 right 0 name $A$1:$C$4",
         ),
         (
             "table_query",
             &[(0, Delete)],
-            "Units gone Item next 3 left 0 right 0",
+            "Units gone Item next 3 left 0 right 0 name $A$1:$A$4",
         ),
         (
             "table_query",
             &[(1, Delete)],
-            "Item gone Units next 3 left 0 right 0",
+            "Item gone Units next 3 left 0 right 0 name $A$1:$A$4",
         ),
         (
             "table_query",
             &[(1, Insert), (0, Delete)],
-            "-,Units gone Item next 4 left 1 right 0",
+            "-,Units gone Item next 4 left 1 right 0 name $B$1:$B$4",
+        ),
+        (
+            "table_query",
+            &[(1, Insert), (2, Delete)],
+            "Item,- gone Units next 4 left 0 right 1 name $A$1:$A$4",
+        ),
+        (
+            "table_query",
+            &[(1, Insert), (1, Insert), (0, Delete)],
+            "-,-,Units gone Item next 5 left 2 right 0 name $C$1:$C$4",
+        ),
+        (
+            "table_query_column",
+            &[(1, Insert), (0, Delete)],
+            "-,Units,- gone Item next 5 left 1 right 1 name $B$1:$B$4",
         ),
         (
             "table_query_column",
             &[(1, Insert)],
-            "Item,-,Units,- gone  next 5 left 0 right 1",
+            "Item,-,Units,- gone  next 5 left 0 right 1 name $A$1:$C$4",
         ),
         (
             "table_query_column",
             &[(0, Delete)],
-            "Units,- gone Item next 4 left 0 right 1",
+            "Units,- gone Item next 4 left 0 right 1 name $A$1:$A$4",
         ),
         (
             "table_query_column",
             &[(1, Delete)],
-            "Item,- gone Units next 4 left 0 right 1",
+            "Item,- gone Units next 4 left 0 right 1 name $A$1:$A$4",
         ),
         (
             "table_query_column",
             &[(2, Delete)],
-            "Item,Units gone  next 4 left 0 right 0",
+            "Item,Units gone  next 4 left 0 right 0 name $A$1:$B$4",
         ),
         ("table_xml", &[(1, Insert)], "item,-,units"),
         ("table_xml", &[(0, Delete)], "units"),
@@ -942,6 +969,93 @@ fn columns_come_and_go_in_tables_of_a_query_or_an_xml_map() -> Result<()> {
             assert_eq!(opened.snapshot()?.model().order().len(), 1);
         }
     }
+    Ok(())
+}
+
+/// Excel 16.0.20625 does the same: the table stays as a plain one or goes, the connection and the map stay.
+#[test]
+fn a_table_without_a_column_of_its_source_is_a_plain_one() -> Result<()> {
+    use Resize::{Delete, Insert};
+    let folder =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/objects");
+    for (name, width) in [
+        ("table_query", 2),
+        ("table_query_column", 3),
+        ("table_xml", 2),
+    ] {
+        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
+        let mut session = Session::default();
+        let id = session.open_bytes(&bytes)?;
+        let doc = session.document(id)?;
+        let start = doc.snapshot()?;
+        let sheet = start.model().order()[0];
+        let table = workbook::table(start.model(), sheet)?.structured_tables()[0].id;
+        let column = |tx: &mut Transaction<'_>, at, count, how| {
+            edit::resize(tx, sheet, Axis::Columns, at, count, how)
+        };
+        for case in ["new columns", "no columns", "no table"] {
+            let base = doc.snapshot()?;
+            let next = doc.edit(base.version(), |tx| match case {
+                "new columns" => {
+                    column(tx, 1, 1, Insert)?;
+                    column(tx, 0, 1, Delete)?;
+                    column(tx, 1, 1, Delete)
+                }
+                "no columns" => column(tx, 0, width, Delete),
+                _ => tables::remove(tx, sheet, table),
+            })?;
+            let saved = session.encode(&next, SaveTarget::NewFile)?;
+            let mut archive = ZipArchive::new(Cursor::new(saved.clone())).unwrap();
+            let mut has = |path: &str| archive.by_name(path).is_ok();
+            assert!(!has("xl/queryTables/queryTable1.xml"), "{name} {case}");
+            assert!(!has("xl/tables/_rels/table1.xml.rels"), "{name} {case}");
+            assert!(has("xl/connections.xml") || has("xl/xmlMaps.xml"));
+            assert_eq!(has(TABLE_PART), case == "new columns", "{name} {case}");
+            if case == "new columns" {
+                let table = part(&saved, TABLE_PART)?;
+                for key in ["tableType", "uniqueName", "queryTableFieldId"] {
+                    assert!(!table.contains(key), "{name} {table}");
+                }
+            }
+            let cells = named_cells(&part(&saved, "xl/workbook.xml")?);
+            assert!(
+                cells.is_none_or(|cells| cells == "Data!#REF!"),
+                "{name} {case}"
+            );
+            let (_, opened) = Package::open(&saved)?;
+            let reopened = opened.snapshot()?;
+            let left = workbook::table(reopened.model(), reopened.model().order()[0])?;
+            assert_eq!(
+                left.structured_tables().len(),
+                usize::from(case == "new columns")
+            );
+            doc.undo(next.version())?;
+        }
+    }
+    Ok(())
+}
+
+/// The name stays on the columns of the query when a later change writes it again.
+#[test]
+fn the_name_of_a_query_follows_its_sheet_after_a_column_has_gone() -> Result<()> {
+    let bytes = include_bytes!("../../../../tests/fixtures/objects/table_query.xlsx");
+    let mut session = Session::default();
+    let id = session.open_bytes(bytes)?;
+    let doc = session.document(id)?;
+    let start = doc.snapshot()?;
+    let sheet = start.model().order()[0];
+    let narrow = doc.edit(start.version(), |tx| {
+        edit::resize(tx, sheet, Axis::Columns, 1, 1, Resize::Insert)?;
+        edit::resize(tx, sheet, Axis::Columns, 0, 1, Resize::Delete)
+    })?;
+    session.encode(&narrow, SaveTarget::NewFile)?;
+    let renamed = doc.edit(narrow.version(), |tx| {
+        workbook::rename_sheet(tx, sheet, "A & B")?;
+        edit::resize(tx, sheet, Axis::Rows, 2, 1, Resize::Insert)
+    })?;
+    let saved = session.encode(&renamed, SaveTarget::NewFile)?;
+    let cells = named_cells(&part(&saved, "xl/workbook.xml")?);
+    assert_eq!(cells.as_deref(), Some("'A & B'!$B$1:$B$5"));
     Ok(())
 }
 

@@ -42,7 +42,7 @@ pub(super) struct Formats<'a> {
     pub(super) wrapped: BTreeSet<u32>,
     pub(super) bold: BTreeSet<u32>,
     pub(super) faces: Vec<u32>,
-    pub(super) directions: BTreeMap<u32, eoc_model::CellDirection>,
+    pub(super) directions: BTreeMap<u32, eoc_model::CellReading>,
     pub(super) looks: super::styles::Looks<'a>,
 }
 
@@ -190,17 +190,17 @@ impl Formats<'_> {
                 self.wrapped.insert(key);
             }
             use eoc_model::CellDirection::*;
-            let direction = match (
-                alignment.attribute("readingOrder"),
-                alignment.attribute("textRotation"),
-            ) {
-                (_, Some("90")) => Some(BottomToTop),
-                (_, Some("180")) => Some(TopToBottom),
-                (Some("2"), _) => Some(RightToLeft),
-                (Some("1"), _) => Some(LeftToRight),
+            let turn = match alignment.attribute("textRotation") {
+                Some("90") => Some(BottomToTop),
+                Some("180") => Some(TopToBottom),
                 _ => None,
             };
-            if let Some(direction) = direction {
+            let leftward = match alignment.attribute("readingOrder") {
+                Some("2") => Some(true),
+                Some("1") => Some(false),
+                _ => None,
+            };
+            if let Some(direction) = eoc_model::CellReading::new(turn, leftward) {
                 self.directions.insert(key, direction);
             }
         }

@@ -2,19 +2,23 @@ mod columns;
 mod font;
 mod look;
 mod numbers;
+mod tables;
 pub(crate) use font::Face;
 use font::FontList;
 pub(in crate::sheet) use font::of_new_workbook;
 pub(super) use look::{Colors, INDENT, Looks};
+pub(super) use look::{rule_borders, rule_borders_xml, rule_fill, rule_fill_xml, stated_color};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;
+pub(super) use tables::read as table_styles;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    CellAlignment, CellBorders, CellDirection, CellLook, Model, Object, Table, WorksheetGrid,
+    CellAlignment, CellBorders, CellDirection, CellLook, CellReading, Model, Object, Table,
+    WorksheetGrid,
 };
 use roxmltree::Node;
 
@@ -76,17 +80,21 @@ fn changed(actual: &WorksheetGrid, wanted: &WorksheetGrid) -> Result<BTreeSet<Ad
     differences(actual.wrapped().chain(wanted.wrapped()), &mut keys)?;
     differences(actual.unlocked().chain(wanted.unlocked()), &mut keys)?;
     differences(actual.concealed().chain(wanted.concealed()), &mut keys)?;
-    for direction in [
-        CellDirection::LeftToRight,
-        CellDirection::RightToLeft,
-        CellDirection::TopToBottom,
-        CellDirection::BottomToTop,
-    ] {
+    let turns = [
+        None,
+        Some(CellDirection::TopToBottom),
+        Some(CellDirection::BottomToTop),
+    ];
+    let readings = turns.into_iter().flat_map(|turn| {
+        let orders = [None, Some(false), Some(true)].into_iter();
+        orders.filter_map(move |leftward| CellReading::new(turn, leftward))
+    });
+    for reading in readings {
         differences(
             actual
                 .directions()
                 .chain(wanted.directions())
-                .filter_map(|(r, c, v)| (v == direction).then_some((r, c))),
+                .filter_map(|(r, c, v)| (v == reading).then_some((r, c))),
             &mut keys,
         )?;
     }
@@ -129,19 +137,24 @@ struct Records {
     complement: Option<Option<u32>>,
 }
 
-fn direction(value: Option<CellDirection>) -> (u8, u8) {
-    match value {
-        None => (0, 0),
-        Some(CellDirection::LeftToRight) => (1, 0),
-        Some(CellDirection::RightToLeft) => (2, 0),
-        Some(CellDirection::BottomToTop) => (0, 90),
-        Some(CellDirection::TopToBottom) => (0, 180),
-    }
+/// The values of `readingOrder` and `textRotation`.
+fn direction(value: Option<CellReading>) -> (u8, u8) {
+    let order = match value.and_then(CellReading::leftward) {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    };
+    let turn = match value.map(CellReading::direction) {
+        Some(CellDirection::BottomToTop) => 90,
+        Some(CellDirection::TopToBottom) => 180,
+        _ => 0,
+    };
+    (order, turn)
 }
 
 impl Format {
     fn for_cell(index: u32, grid: &WorksheetGrid, r: u32, c: u32) -> Self {
-        let (reading, rotation) = direction(grid.stated_direction(r, c));
+        let (reading, rotation) = direction(grid.reading(r, c));
         Self {
             index,
             number: 0,

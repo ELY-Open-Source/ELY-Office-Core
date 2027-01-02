@@ -3,7 +3,7 @@ mod digits;
 mod regions;
 mod tracks;
 
-use super::{BorderLine, CellDirection, CellLook, LookPart, TableError};
+use super::{BorderLine, CellDirection, CellLook, CellReading, LookPart, TableError};
 pub use digits::{digits_from_width, width_from_digits};
 use regions::Regions;
 use std::ops::Range;
@@ -37,24 +37,24 @@ pub struct WorksheetGrid {
     concealed: Regions<()>,
     wrapped: Regions<()>,
     bold: Regions<()>,
-    directions: Regions<CellDirection>,
+    directions: Regions<CellReading>,
     numbers: Regions<Arc<str>>,
     looks: Regions<Arc<CellLook>>,
 }
 
 impl WorksheetGrid {
-    /// Effective numbers may be stored on individual cells or on the grid.
+    /// Effective numbers may be stored on individual cells or on the grid. The same cells may be cut into other ranges.
     pub fn same_layout(&self, other: &Self) -> bool {
         self.rows == other.rows
             && self.columns == other.columns
             && self.rtl == other.rtl
             && self.panes == other.panes
-            && self.unlocked == other.unlocked
-            && self.concealed == other.concealed
-            && self.wrapped == other.wrapped
-            && self.bold == other.bold
-            && self.directions == other.directions
-            && self.looks == other.looks
+            && self.unlocked.covers_same(&other.unlocked)
+            && self.concealed.covers_same(&other.concealed)
+            && self.wrapped.covers_same(&other.wrapped)
+            && self.bold.covers_same(&other.bold)
+            && self.directions.covers_same(&other.directions)
+            && self.looks.covers_same(&other.looks)
     }
 
     /// Whether nothing differs but the attributes of these cells. With `formats` the look of every cell may differ too,
@@ -201,11 +201,13 @@ impl WorksheetGrid {
     }
 
     pub fn direction(&self, row: u32, column: u32) -> CellDirection {
-        self.stated_direction(row, column).unwrap_or_default()
+        self.reading(row, column)
+            .map(CellReading::direction)
+            .unwrap_or_default()
     }
 
     /// `None` leaves the order of a text to its first letter.
-    pub fn stated_direction(&self, row: u32, column: u32) -> Option<CellDirection> {
+    pub fn reading(&self, row: u32, column: u32) -> Option<CellReading> {
         self.directions.get(row, column).copied()
     }
 
@@ -214,12 +216,12 @@ impl WorksheetGrid {
         &mut self,
         rows: Range<u32>,
         columns: Range<u32>,
-        direction: impl Into<Option<CellDirection>>,
+        direction: impl Into<Option<CellReading>>,
     ) -> Result<(), TableError> {
         self.directions.set(rows, columns, direction.into())
     }
 
-    pub fn directions(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, CellDirection)> + '_ {
+    pub fn directions(&self) -> impl Iterator<Item = (Range<u32>, Range<u32>, CellReading)> + '_ {
         self.directions
             .iter()
             .map(|(r, c, &direction)| (r, c, direction))

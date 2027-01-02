@@ -1,7 +1,7 @@
 use eoc_model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, Chart, ChartKind, ErrorAmount, ErrorBars,
-    ErrorSides, ErrorSource, ModelError, Object, ObjectId, RuleKind, Series, SheetAnnotations,
-    SheetRule, Sparkline, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    CalculatedValue, CellAddress, CellFill, CellRange, CellValue, Chart, ChartKind, ErrorAmount,
+    ErrorBars, ErrorSides, ErrorSource, ModelError, Object, ObjectId, RuleKind, Series,
+    SheetAnnotations, SheetRule, Sparkline, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc_table::{edit::*, remap::*, workbook::*};
 
@@ -140,7 +140,7 @@ fn row_and_column_edits_update_all_dependent_objects_in_one_history_step() -> Re
     let Object::Chart(object) = m.object(chart)? else {
         unreachable!()
     };
-    assert_eq!(object.series[0].values, values);
+    assert_eq!(object.series[0].values, Some(values));
     assert_eq!(object.series[0].categories, Some(area(a, 1, 0, 4, 1)));
     assert_eq!(object.series[0].name_cell, Some(cell(a, 0, 2)));
     assert!(
@@ -650,5 +650,87 @@ fn a_deleted_reference_keeps_the_name_of_its_sheet_as_in_excel() -> Result<(), M
     // Excel reads a name that holds only the error as =#REF!#REF!.
     let name = after.model().defined_name(None, "Qty").unwrap();
     assert_eq!(name.formula, format!("=Sheet1!{}", "#REF!"));
+    Ok(())
+}
+
+/// Excel 16.0.20625 made the same copies. A part with the value stays merged, any other part takes only
+/// the format.
+#[test]
+fn a_copied_part_of_a_merged_area_is_merged_when_it_has_the_value() -> Result<(), ModelError> {
+    type Case<'a> = ([u32; 4], &'a [(u32, u32, &'a str, [u32; 2])], usize);
+    let cases: [Case<'_>; 9] = [
+        ([1, 1, 3, 3], &[(9, 7, "=G13+1", [3, 3])], 9),
+        (
+            [0, 0, 2, 2],
+            &[(9, 7, "a", [1, 1]), (10, 8, "=H14+1", [1, 1])],
+            1,
+        ),
+        ([1, 1, 3, 1], &[(9, 7, "=G13+1", [3, 1])], 3),
+        ([1, 1, 1, 3], &[(9, 7, "=G13+1", [1, 3])], 3),
+        ([1, 1, 3, 2], &[(9, 7, "=G13+1", [3, 2])], 6),
+        ([2, 2, 4, 3], &[(11, 7, "=G9*2", [1, 1])], 4),
+        ([2, 2, 1, 1], &[], 1),
+        ([1, 3, 3, 1], &[], 3),
+        (
+            [1, 0, 4, 3],
+            &[
+                (9, 8, "=H13+1", [3, 2]),
+                (12, 7, "7", [1, 1]),
+                (12, 9, "=I10*2", [1, 1]),
+            ],
+            6,
+        ),
+    ];
+    for to_other in [false, true] {
+        let doc = new_workbook()?;
+        let empty = doc.snapshot()?;
+        let id = empty.model().order()[0];
+        let start = doc.edit(empty.version(), |tx| {
+            add_sheet(tx, "Other")?;
+            set_value(tx, cell(id, 0, 0), CellValue::Text("a".into()))?;
+            set_value(tx, cell(id, 1, 1), CellValue::Formula("=A5+1".into()))?;
+            set_value(tx, cell(id, 4, 0), CellValue::Number(7.))?;
+            set_value(tx, cell(id, 4, 2), CellValue::Formula("=B2*2".into()))?;
+            update_look(tx, area(id, 1, 1, 3, 3), |look| {
+                look.fill = Some(CellFill::Solid([255, 0, 0]));
+            })?;
+            merge(tx, area(id, 1, 1, 3, 3))
+        })?;
+        let place = start.model().order()[usize::from(to_other)];
+        let mut base = start;
+        for ([row, column, rows, columns], wanted, filled) in cases {
+            let after = doc.edit(base.version(), |tx| {
+                let source = area(id, row, column, rows, columns);
+                copy_range(tx, source, cell(place, 9, 7)).map(drop)
+            })?;
+            let shown = table(after.model(), place)?;
+            let mut found = Vec::new();
+            let mut fills = 0;
+            for r in 8..16 {
+                for c in 6..13 {
+                    let look = shown.grid().and_then(|grid| grid.look(r, c));
+                    fills += usize::from(look.is_some_and(|look| look.fill.is_some()));
+                    let text = match shown.value(r, c) {
+                        CellValue::Blank => continue,
+                        CellValue::Formula(text) | CellValue::Text(text) => text,
+                        CellValue::Number(number) => number.to_string(),
+                        other => panic!("{other:?}"),
+                    };
+                    let own = shown.cell(r, c).unwrap();
+                    found.push((r, c, text, [own.row_span, own.column_span]));
+                }
+            }
+            let parts = shown.merged_cells().filter(|((row, _), _)| *row >= 8);
+            let spans = found.iter().filter(|(.., span)| *span != [1, 1]);
+            assert_eq!(parts.count(), spans.count());
+            let name = format!("{row} {column} {rows} {columns} {to_other}");
+            let wanted: Vec<_> = wanted
+                .iter()
+                .map(|(r, c, text, span)| (*r, *c, (*text).to_owned(), *span))
+                .collect();
+            assert_eq!((found, fills), (wanted, filled), "{name}");
+            base = doc.undo(after.version())?;
+        }
+    }
     Ok(())
 }

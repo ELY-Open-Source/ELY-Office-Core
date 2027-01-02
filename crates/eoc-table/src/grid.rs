@@ -7,6 +7,7 @@ mod paint;
 mod panes;
 mod place;
 mod rows;
+mod turned;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -15,23 +16,25 @@ use crate::format::{DateSystem, Locale};
 pub(crate) use axis::Axis;
 pub use boxes::{CheckBox, CheckBoxes, check_boxes};
 use eoc_model::{
-    CellAddress, CellDirection, CellRange, GridPanes, Object, ObjectId, Snapshot, Table, Version,
+    CellAddress, CellRange, CellReading, GridPanes, Object, ObjectId, Snapshot, Table, Version,
     WorksheetGrid,
 };
 use eoc_render::{
     DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, MergeIndex, Point, Rect, RenderError, Viewport,
 };
 pub use metrics::ColumnMetrics;
+pub use paint::digit_width;
 pub use paint::{
     CELL_INSET, CellFrame, CellText, GridTile, PlacedText, Spot, general, shape_cell, shown_text,
 };
-pub(crate) use paint::{PRINTED_SHIFT, natural_width, printed_units, printed_width, shown_value};
+pub(crate) use paint::{PRINTED_SHIFT, natural_width, printed_units, shown_value};
 use panes::Pane;
 pub use place::{
     Margins, Placement, TextFrame, centered_columns, is_empty, line_rules, place, stands_right,
 };
-pub use rows::{LinePlace, RowMetrics};
+pub use rows::{LinePlace, RowMetrics, banner_lines};
 pub(crate) use rows::{RowLines, heading_line, typed_lines};
+pub use turned::Turns;
 
 type Result<T> = std::result::Result<T, RenderError>;
 
@@ -119,6 +122,8 @@ pub struct GridView {
     /// The leading and top split panes scroll independently of the trailing panes.
     pub leading_scroll: Point,
     pub selection: Option<Selection>,
+    /// The place of the pointer. The item of a slicer under it is shown lit.
+    pub pointer: Option<DevicePoint>,
     /// Number of additional visible tracks on each side, capped by MAX_PREFETCH and cell_limit.
     pub prefetch: u32,
     /// Work budget across all panes. Only visible cells are mandatory.
@@ -146,6 +151,7 @@ impl GridView {
             scroll: Point::default(),
             leading_scroll: Point::default(),
             selection: None,
+            pointer: None,
             prefetch: 0,
             cell_limit: 262_144,
         })
@@ -219,6 +225,7 @@ impl GridView {
             sparks: crate::sparks::Sparks::default(),
             tables: snapshot.model().table_looks(table),
             lines,
+            pointer: self.pointer,
         };
         let selection = self
             .selection
@@ -249,7 +256,7 @@ impl GridView {
                         _ => RenderError::InvalidGrid,
                     }
                 })?;
-                if style != eoc_model::ConditionalStyle::default() {
+                if style != eoc_model::RuleLook::default() {
                     cell.conditional = Some(Box::new(style));
                 }
                 cell.mark = crate::surface::CellOverlay::new(snapshot.model(), cell.address, mark)?
@@ -275,8 +282,8 @@ pub struct GridCell {
     pub selected: bool,
     pub locked: bool,
     pub wrap: bool,
-    pub direction: Option<CellDirection>,
-    pub conditional: Option<Box<eoc_model::ConditionalStyle>>,
+    pub reading: Option<CellReading>,
+    pub conditional: Option<Box<eoc_model::RuleLook>>,
     /// A data bar or an icon.
     pub mark: Option<Box<crate::surface::CellOverlay>>,
 }
@@ -302,6 +309,7 @@ pub struct GridLayout<'a> {
     sparks: crate::sparks::Sparks,
     tables: eoc_model::TableLooks<'a>,
     lines: Option<RowLines>,
+    pointer: Option<DevicePoint>,
 }
 
 impl GridLayout<'_> {
@@ -459,7 +467,7 @@ impl GridLayout<'_> {
                         selected: selection.is_some_and(|s| s.contains(ar, ac)),
                         locked: grid.is_locked(ar, ac),
                         wrap: grid.is_wrapped(ar, ac),
-                        direction: grid.stated_direction(ar, ac),
+                        reading: grid.reading(ar, ac),
                         conditional: None,
                         mark: None,
                     });

@@ -40,11 +40,13 @@ pub use links::*;
 pub use look::*;
 pub use name::valid_sheet_name;
 pub use pivot::*;
-pub use pivoted::{PivotLabels, PivotLine, PivotLineKind, PivotLook, is_pivot_style};
+pub use pivoted::{PivotCount, PivotLabels, PivotLine, PivotLineKind, PivotLook, is_pivot_style};
 pub use print::*;
 pub use slicers::*;
 pub use structured::*;
-pub use styled::{SheetPalette, TableLooks, sheet_tint};
+pub use styled::{
+    SheetPalette, StyleColor, StyleLine, StylePart, TableLooks, TableStyle, TableStyles, sheet_tint,
+};
 pub use values::{CellKind, CellValue, MovedFormula, PlacedFormula, logical_text};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -121,6 +123,7 @@ pub struct Table {
     structured: Option<Arc<Vec<StructuredTable>>>,
     pivots: Option<Arc<[PivotTable]>>,
     pivot_looks: Option<Arc<[PivotLook]>>,
+    pivot_counts: Option<Arc<[PivotCount]>>,
     print: Option<Arc<SheetPrintSettings>>,
     drawings: Option<Arc<[SheetDrawing]>>,
     links: Option<Arc<[SheetLink]>>,
@@ -144,6 +147,7 @@ impl Table {
             structured: None,
             pivots: None,
             pivot_looks: None,
+            pivot_counts: None,
             print: None,
             drawings: None,
             links: None,
@@ -249,6 +253,7 @@ impl Table {
             && self.filters == other.filters
             && self.pivots == other.pivots
             && self.pivot_looks == other.pivot_looks
+            && self.pivot_counts == other.pivot_counts
             && self.print == other.print
             && self.links == other.links
             && self.structured == other.structured

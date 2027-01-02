@@ -384,7 +384,7 @@ fn style_aliases_and_vertical_stack_respect_row_over_column_and_explicit_cell() 
     )?;
     let before = document.snapshot()?;
     let grid = first(&before)?.grid().unwrap();
-    assert_eq!(grid.direction(0, 0), CellDirection::TopToBottom);
+    assert!(grid.look(0, 0).unwrap().alignment.stacked && grid.reading(0, 0).is_none());
     assert!(grid.is_wrapped(0, 1) && !grid.is_wrapped(0, 0));
     assert_eq!(grid.direction(0, 1), CellDirection::LeftToRight);
     assert_eq!(grid.direction(1, 1), CellDirection::RightToLeft);

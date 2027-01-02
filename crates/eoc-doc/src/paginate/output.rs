@@ -139,7 +139,10 @@ impl Pager<'_> {
             self.fonts,
             &line,
             &content.formats,
-            eoc_render::LineRules::Word { trailing_spaces },
+            eoc_render::LineRules::Word {
+                trailing_spaces,
+                asian: super::spacing::asian_text(self.model),
+            },
         )
         .map_err(|reason| PaginationError::Render {
             object: content.object,
@@ -168,11 +171,32 @@ impl Pager<'_> {
                 let (id, item) = content.inline[object];
                 if page + 1 != self.pages.len()
                     || !cluster.glyphs.is_empty()
-                    || cluster.advance < item.advance
+                    || cluster.advance < item.advance - item.gap
                 {
                     return Err(PaginationError::InvalidGeometry);
                 }
-                self.emit_inline(id, &item, x + cluster.start, y..y + h, baseline)?;
+                let before = content.inline[..object].iter().rev();
+                let part = before.take_while(|(other, _)| *other == id).count();
+                let parts = content.parts.get(&id);
+                if let Some(parts) = parts {
+                    let first = object - part;
+                    let last = &content.inline[first + parts.each.len() - 1].1;
+                    let inside = |byte| (line.bytes.start..line.bytes.end).contains(&byte);
+                    let whole = inside(content.inline[first].1.byte) && inside(last.byte);
+                    let at = x + cluster.start;
+                    match &parts.whole {
+                        Some(formula) if whole && part == 0 => {
+                            self.print_math(id, formula.clone(), at, baseline)?;
+                        }
+                        Some(_) if whole => {}
+                        _ => {
+                            let (offset, formula) = &parts.each[part];
+                            self.print_math(id, formula.clone(), at + offset, baseline)?;
+                        }
+                    }
+                } else {
+                    self.emit_inline(id, &item, x + cluster.start, y..y + h, baseline)?;
+                }
                 continue;
             }
             let run = content.formats.partition_point(|f| f.bytes.end <= at);

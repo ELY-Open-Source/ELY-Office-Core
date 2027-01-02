@@ -1,0 +1,217 @@
+row	column	text	turn	order	vertical	wrap	letters
+1	1	latin	90	-5002	-4107	False	L.
+1	2	hebrew	90	-5002	-4107	False	.A
+1	3	latin_first	90	-5002	-4107	False	LA
+1	4	hebrew_first	90	-5002	-4107	False	LA
+1	5	digits_first	90	-5002	-4107	False	9A
+1	6	arabic_first	90	-5002	-4107	False	LA
+2	1	latin	90	-5002	-4160	False	L.
+2	2	hebrew	90	-5002	-4160	False	.A
+2	3	latin_first	90	-5002	-4160	False	LA
+2	4	hebrew_first	90	-5002	-4160	False	LA
+2	5	digits_first	90	-5002	-4160	False	9A
+2	6	arabic_first	90	-5002	-4160	False	LA
+3	1	latin	90	-5003	-4107	False	L.
+3	2	hebrew	90	-5003	-4107	False	A.
+3	3	latin_first	90	-5003	-4107	False	LA
+3	4	hebrew_first	90	-5003	-4107	False	AL
+3	5	digits_first	90	-5003	-4107	False	9A
+3	6	arabic_first	90	-5003	-4107	False	AL
+4	1	latin	90	-5003	-4160	False	L.
+4	2	hebrew	90	-5003	-4160	False	A.
+4	3	latin_first	90	-5003	-4160	False	LA
+4	4	hebrew_first	90	-5003	-4160	False	AL
+4	5	digits_first	90	-5003	-4160	False	9A
+4	6	arabic_first	90	-5003	-4160	False	AL
+5	1	latin	90	-5004	-4107	False	.L
+5	2	hebrew	90	-5004	-4107	False	.A
+5	3	latin_first	90	-5004	-4107	False	AL
+5	4	hebrew_first	90	-5004	-4107	False	LA
+5	5	digits_first	90	-5004	-4107	False	A9
+5	6	arabic_first	90	-5004	-4107	False	LA
+6	1	latin	90	-5004	-4160	False	.L
+6	2	hebrew	90	-5004	-4160	False	.A
+6	3	latin_first	90	-5004	-4160	False	AL
+6	4	hebrew_first	90	-5004	-4160	False	LA
+6	5	digits_first	90	-5004	-4160	False	A9
+6	6	arabic_first	90	-5004	-4160	False	LA
+7	1	latin	-90	-5002	-4107	False	L.
+7	2	hebrew	-90	-5002	-4107	False	.A
+7	3	latin_first	-90	-5002	-4107	False	LA
+7	4	hebrew_first	-90	-5002	-4107	False	LA
+7	5	digits_first	-90	-5002	-4107	False	9A
+7	6	arabic_first	-90	-5002	-4107	False	LA
+8	1	latin	-90	-5002	-4160	False	L.
+8	2	hebrew	-90	-5002	-4160	False	.A
+8	3	latin_first	-90	-5002	-4160	False	LA
+8	4	hebrew_first	-90	-5002	-4160	False	LA
+8	5	digits_first	-90	-5002	-4160	False	9A
+8	6	arabic_first	-90	-5002	-4160	False	LA
+9	1	latin	-90	-5003	-4107	False	L.
+9	2	hebrew	-90	-5003	-4107	False	A.
+9	3	latin_first	-90	-5003	-4107	False	LA
+9	4	hebrew_first	-90	-5003	-4107	False	AL
+9	5	digits_first	-90	-5003	-4107	False	9A
+9	6	arabic_first	-90	-5003	-4107	False	AL
+10	1	latin	-90	-5003	-4160	False	L.
+10	2	hebrew	-90	-5003	-4160	False	A.
+10	3	latin_first	-90	-5003	-4160	False	LA
+10	4	hebrew_first	-90	-5003	-4160	False	AL
+10	5	digits_first	-90	-5003	-4160	False	9A
+10	6	arabic_first	-90	-5003	-4160	False	AL
+11	1	latin	-90	-5004	-4107	False	.L
+11	2	hebrew	-90	-5004	-4107	False	.A
+11	3	latin_first	-90	-5004	-4107	False	AL
+11	4	hebrew_first	-90	-5004	-4107	False	LA
+11	5	digits_first	-90	-5004	-4107	False	A9
+11	6	arabic_first	-90	-5004	-4107	False	LA
+12	1	latin	-90	-5004	-4160	False	.L
+12	2	hebrew	-90	-5004	-4160	False	.A
+12	3	latin_first	-90	-5004	-4160	False	AL
+12	4	hebrew_first	-90	-5004	-4160	False	LA
+12	5	digits_first	-90	-5004	-4160	False	A9
+12	6	arabic_first	-90	-5004	-4160	False	LA
+13	1	latin	45	-5002	-4107	False	
+13	2	hebrew	45	-5002	-4107	False	
+13	3	latin_first	45	-5002	-4107	False	
+13	4	hebrew_first	45	-5002	-4107	False	
+13	5	digits_first	45	-5002	-4107	False	
+13	6	arabic_first	45	-5002	-4107	False	
+14	1	latin	45	-5002	-4160	False	
+14	2	hebrew	45	-5002	-4160	False	
+14	3	latin_first	45	-5002	-4160	False	
+14	4	hebrew_first	45	-5002	-4160	False	
+14	5	digits_first	45	-5002	-4160	False	
+14	6	arabic_first	45	-5002	-4160	False	
+15	1	latin	45	-5003	-4107	False	
+15	2	hebrew	45	-5003	-4107	False	
+15	3	latin_first	45	-5003	-4107	False	
+15	4	hebrew_first	45	-5003	-4107	False	
+15	5	digits_first	45	-5003	-4107	False	
+15	6	arabic_first	45	-5003	-4107	False	
+16	1	latin	45	-5003	-4160	False	
+16	2	hebrew	45	-5003	-4160	False	
+16	3	latin_first	45	-5003	-4160	False	
+16	4	hebrew_first	45	-5003	-4160	False	
+16	5	digits_first	45	-5003	-4160	False	
+16	6	arabic_first	45	-5003	-4160	False	
+17	1	latin	45	-5004	-4107	False	
+17	2	hebrew	45	-5004	-4107	False	
+17	3	latin_first	45	-5004	-4107	False	
+17	4	hebrew_first	45	-5004	-4107	False	
+17	5	digits_first	45	-5004	-4107	False	
+17	6	arabic_first	45	-5004	-4107	False	
+18	1	latin	45	-5004	-4160	False	
+18	2	hebrew	45	-5004	-4160	False	
+18	3	latin_first	45	-5004	-4160	False	
+18	4	hebrew_first	45	-5004	-4160	False	
+18	5	digits_first	45	-5004	-4160	False	
+18	6	arabic_first	45	-5004	-4160	False	
+19	1	latin	-30	-5002	-4107	False	
+19	2	hebrew	-30	-5002	-4107	False	
+19	3	latin_first	-30	-5002	-4107	False	
+19	4	hebrew_first	-30	-5002	-4107	False	
+19	5	digits_first	-30	-5002	-4107	False	
+19	6	arabic_first	-30	-5002	-4107	False	
+20	1	latin	-30	-5002	-4160	False	
+20	2	hebrew	-30	-5002	-4160	False	
+20	3	latin_first	-30	-5002	-4160	False	
+20	4	hebrew_first	-30	-5002	-4160	False	
+20	5	digits_first	-30	-5002	-4160	False	
+20	6	arabic_first	-30	-5002	-4160	False	
+21	1	latin	-30	-5003	-4107	False	
+21	2	hebrew	-30	-5003	-4107	False	
+21	3	latin_first	-30	-5003	-4107	False	
+21	4	hebrew_first	-30	-5003	-4107	False	
+21	5	digits_first	-30	-5003	-4107	False	
+21	6	arabic_first	-30	-5003	-4107	False	
+22	1	latin	-30	-5003	-4160	False	
+22	2	hebrew	-30	-5003	-4160	False	
+22	3	latin_first	-30	-5003	-4160	False	
+22	4	hebrew_first	-30	-5003	-4160	False	
+22	5	digits_first	-30	-5003	-4160	False	
+22	6	arabic_first	-30	-5003	-4160	False	
+23	1	latin	-30	-5004	-4107	False	
+23	2	hebrew	-30	-5004	-4107	False	
+23	3	latin_first	-30	-5004	-4107	False	
+23	4	hebrew_first	-30	-5004	-4107	False	
+23	5	digits_first	-30	-5004	-4107	False	
+23	6	arabic_first	-30	-5004	-4107	False	
+24	1	latin	-30	-5004	-4160	False	
+24	2	hebrew	-30	-5004	-4160	False	
+24	3	latin_first	-30	-5004	-4160	False	
+24	4	hebrew_first	-30	-5004	-4160	False	
+24	5	digits_first	-30	-5004	-4160	False	
+24	6	arabic_first	-30	-5004	-4160	False	
+25	1	latin	-4166	-5002	-4107	False	
+25	2	hebrew	-4166	-5002	-4107	False	
+25	3	latin_first	-4166	-5002	-4107	False	
+25	4	hebrew_first	-4166	-5002	-4107	False	
+25	5	digits_first	-4166	-5002	-4107	False	
+25	6	arabic_first	-4166	-5002	-4107	False	
+26	1	latin	-4166	-5002	-4160	False	
+26	2	hebrew	-4166	-5002	-4160	False	
+26	3	latin_first	-4166	-5002	-4160	False	
+26	4	hebrew_first	-4166	-5002	-4160	False	
+26	5	digits_first	-4166	-5002	-4160	False	
+26	6	arabic_first	-4166	-5002	-4160	False	
+27	1	latin	-4166	-5003	-4107	False	
+27	2	hebrew	-4166	-5003	-4107	False	
+27	3	latin_first	-4166	-5003	-4107	False	
+27	4	hebrew_first	-4166	-5003	-4107	False	
+27	5	digits_first	-4166	-5003	-4107	False	
+27	6	arabic_first	-4166	-5003	-4107	False	
+28	1	latin	-4166	-5003	-4160	False	
+28	2	hebrew	-4166	-5003	-4160	False	
+28	3	latin_first	-4166	-5003	-4160	False	
+28	4	hebrew_first	-4166	-5003	-4160	False	
+28	5	digits_first	-4166	-5003	-4160	False	
+28	6	arabic_first	-4166	-5003	-4160	False	
+29	1	latin	-4166	-5004	-4107	False	
+29	2	hebrew	-4166	-5004	-4107	False	
+29	3	latin_first	-4166	-5004	-4107	False	
+29	4	hebrew_first	-4166	-5004	-4107	False	
+29	5	digits_first	-4166	-5004	-4107	False	
+29	6	arabic_first	-4166	-5004	-4107	False	
+30	1	latin	-4166	-5004	-4160	False	
+30	2	hebrew	-4166	-5004	-4160	False	
+30	3	latin_first	-4166	-5004	-4160	False	
+30	4	hebrew_first	-4166	-5004	-4160	False	
+30	5	digits_first	-4166	-5004	-4160	False	
+30	6	arabic_first	-4166	-5004	-4160	False	
+31	1	latin	0	-5002	-4107	False	L.
+31	2	hebrew	0	-5002	-4107	False	.A
+31	3	latin_first	0	-5002	-4107	False	LA
+31	4	hebrew_first	0	-5002	-4107	False	LA
+31	5	digits_first	0	-5002	-4107	False	9A
+31	6	arabic_first	0	-5002	-4107	False	LA
+32	1	latin	0	-5002	-4160	False	L.
+32	2	hebrew	0	-5002	-4160	False	.A
+32	3	latin_first	0	-5002	-4160	False	LA
+32	4	hebrew_first	0	-5002	-4160	False	LA
+32	5	digits_first	0	-5002	-4160	False	9A
+32	6	arabic_first	0	-5002	-4160	False	LA
+33	1	latin	0	-5003	-4107	False	L.
+33	2	hebrew	0	-5003	-4107	False	A.
+33	3	latin_first	0	-5003	-4107	False	LA
+33	4	hebrew_first	0	-5003	-4107	False	AL
+33	5	digits_first	0	-5003	-4107	False	9A
+33	6	arabic_first	0	-5003	-4107	False	AL
+34	1	latin	0	-5003	-4160	False	L.
+34	2	hebrew	0	-5003	-4160	False	A.
+34	3	latin_first	0	-5003	-4160	False	LA
+34	4	hebrew_first	0	-5003	-4160	False	AL
+34	5	digits_first	0	-5003	-4160	False	9A
+34	6	arabic_first	0	-5003	-4160	False	AL
+35	1	latin	0	-5004	-4107	False	.L
+35	2	hebrew	0	-5004	-4107	False	.A
+35	3	latin_first	0	-5004	-4107	False	AL
+35	4	hebrew_first	0	-5004	-4107	False	LA
+35	5	digits_first	0	-5004	-4107	False	A9
+35	6	arabic_first	0	-5004	-4107	False	LA
+36	1	latin	0	-5004	-4160	False	.L
+36	2	hebrew	0	-5004	-4160	False	.A
+36	3	latin_first	0	-5004	-4160	False	AL
+36	4	hebrew_first	0	-5004	-4160	False	LA
+36	5	digits_first	0	-5004	-4160	False	A9
+36	6	arabic_first	0	-5004	-4160	False	LA

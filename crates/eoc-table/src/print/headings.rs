@@ -10,7 +10,7 @@ use eoc_text::Fonts;
 
 use super::overhang::Ruler;
 use super::{PrintPage, PrintPlan, PrintRect};
-use crate::grid::{DEFAULT_ROW_HEIGHT, heading_line, printed_units, printed_width};
+use crate::grid::{DEFAULT_ROW_HEIGHT, digit_width, heading_line, printed_units};
 
 /// Excel lays pages out in this part of an inch.
 pub(super) const UNIT: u64 = 914_400 / 600;
@@ -75,7 +75,7 @@ pub(super) fn sizes(
     let own = has_own_font(model, ruler.fonts);
     let sizes = scales.filter_map(NonZeroU16::new).map(|percent| {
         let unit = printed_units(1, percent);
-        let digit = printed_width(ruler.fonts, "0", &style, Some(percent))?;
+        let digit = digit_width(ruler.fonts, &style, Some(percent))?;
         let digit = (digit + unit / 2) / unit;
         // At least three digits with the margins of a cell.
         let width = digits.max(3) as i64 * digit + 2 * ((digit + 3) / 4) + 8;

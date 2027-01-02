@@ -1,4 +1,5 @@
 //! Worksheet fills and borders. Every pixel depends on its global position only, so tiles meet.
+use std::num::NonZeroU16;
 use std::ops::Range;
 
 use eoc_model::{BorderLine, CellFill, ColorStop, FillPattern, LineStyle};
@@ -53,6 +54,8 @@ pub struct CellLine {
 pub struct CellScene {
     /// Where the sheet begins. Patterns and dashes start here on every surface.
     pub origin: [f64; 2],
+    /// Set on a page that Excel prints at this percentage: dashes start at the corner of the paper.
+    pub paper: Option<NonZeroU16>,
     pub areas: Vec<CellArea>,
     /// Painted over the areas and below the lines.
     pub shapes: Vec<CellShape>,
@@ -137,8 +140,33 @@ pub fn pattern_bits(pattern: FillPattern) -> [u8; 4] {
     }
 }
 
+/// Eight rows of the tile that Excel 16.0.20625 prints. Its pixels have 1/600 inch at every scale of the page, and the
+/// tiles begin at the corner of the paper. See bench/office/excel_patterns.ps1.
+pub fn printed_bits(pattern: FillPattern) -> [u8; 8] {
+    let rows: u64 = match pattern {
+        FillPattern::DarkGray => 0xaa_55_aa_55_aa_55_aa_55,
+        FillPattern::MediumGray => 0x88_22_88_22_88_22_88_22,
+        FillPattern::LightGray => 0x88_00_22_00_88_00_22_00,
+        FillPattern::Gray125 => 0x80_00_08_00_80_00_08_00,
+        FillPattern::Gray0625 => 0x80_00_00_00_08_00_00_00,
+        FillPattern::DarkHorizontal => 0xff_ff_ff_ff_00_00_00_00,
+        FillPattern::DarkVertical => 0xf0_f0_f0_f0_f0_f0_f0_f0,
+        FillPattern::DarkDown => 0xf0_78_3c_1e_0f_87_c3_e1,
+        FillPattern::DarkUp => 0x3c_78_f0_e1_c3_87_0f_1e,
+        FillPattern::DarkGrid => 0xf0_f0_f0_f0_0f_0f_0f_0f,
+        FillPattern::DarkTrellis => 0xff_7e_3c_7e_ff_e7_c3_e7,
+        FillPattern::LightHorizontal => 0xff_ff_00_00_00_00_00_00,
+        FillPattern::LightVertical => 0xc0_c0_c0_c0_c0_c0_c0_c0,
+        FillPattern::LightDown => 0xc0_60_30_18_0c_06_03_81,
+        FillPattern::LightUp => 0x18_30_60_c0_81_03_06_0c,
+        FillPattern::LightGrid => 0xff_ff_c0_c0_c0_c0_c0_c0,
+        FillPattern::LightTrellis => 0xd8_70_70_d8_8d_07_07_8d,
+    };
+    rows.to_be_bytes()
+}
+
 /// Alternating drawn and open lengths in logical pixels. A solid line has none.
-pub fn dash_lengths(style: LineStyle) -> &'static [u32] {
+fn dash_lengths(style: LineStyle) -> &'static [u32] {
     match style {
         LineStyle::Hair => &[1, 1],
         LineStyle::Dotted => &[2, 2],
@@ -150,26 +178,79 @@ pub fn dash_lengths(style: LineStyle) -> &'static [u32] {
     }
 }
 
+/// How a line is interrupted, in EMUs of a line width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dashes {
+    /// Drawn and open in turn. A solid line has none.
+    pub lengths: Vec<f64>,
+    /// From the start of all patterns to the first length, at the upper or left side of the line. A slanted
+    /// line begins earlier by its width at the other side.
+    pub start: f64,
+}
+
+/// On paper Excel 16.0.20625 makes every length of whole units, eight for a pixel at full size. There a dotted line has
+/// half the length and a thin dashed one starts four units late. See bench/office/excel_line_styles.ps1.
+pub fn dashes(line: &BorderLine, paper: Option<NonZeroU16>) -> Dashes {
+    const UNIT: f64 = 914_400. / 600.;
+    let pixel = EMU_PER_LOGICAL_PX as f64;
+    let Some(percent) = paper.map(|percent| f64::from(percent.get())) else {
+        let lengths = dash_lengths(line.style).iter();
+        return Dashes {
+            lengths: lengths.map(|&n| f64::from(n) * pixel).collect(),
+            start: 0.,
+        };
+    };
+    let width = f64::from(line.width_emu);
+    let pixels: &[u32] = match line.style {
+        LineStyle::Dotted => &[1, 1],
+        LineStyle::Dashed if width < 1.5 * pixel => &[3, 1],
+        LineStyle::Dashed => &[9, 3],
+        LineStyle::SlantDashDot => dash_lengths(LineStyle::DashDot),
+        style => dash_lengths(style),
+    };
+    let full = percent == 100.;
+    let (units, start) = match line.style {
+        LineStyle::Dotted if full => (4., 0.),
+        LineStyle::Dashed if full && width < 1.5 * pixel => (8., 4. * UNIT),
+        LineStyle::SlantDashDot => (8., width),
+        _ => (8., 0.),
+    };
+    let whole = |n: u32| (f64::from(n) * units * percent / 100.).round();
+    let mut lengths: Vec<_> = pixels.iter().map(|&n| whole(n)).collect();
+    if line.style == LineStyle::Dashed {
+        // Here the period is rounded, and the gap is what the dash leaves.
+        lengths[1] = whole(pixels.iter().sum()) - lengths[0];
+    }
+    for length in &mut lengths {
+        *length *= UNIT * 100. / percent;
+    }
+    Dashes { lengths, start }
+}
+
 struct Dash {
     lengths: Vec<i64>,
     period: i64,
+    start: i64,
 }
 
 impl Dash {
-    fn new(style: LineStyle, unit: f64) -> Self {
-        let lengths: Vec<_> = dash_lengths(style)
-            .iter()
-            .map(|&n| ((f64::from(n) * unit).round() as i64).max(1))
-            .collect();
-        let period = lengths.iter().sum();
-        Self { lengths, period }
+    /// `emu` is the number of pixels for one EMU of a line width.
+    fn new(line: &BorderLine, paper: Option<NonZeroU16>, emu: f64) -> Self {
+        let dashes = dashes(line, paper);
+        let lengths = dashes.lengths.iter();
+        let lengths: Vec<_> = lengths.map(|n| ((n * emu).round() as i64).max(1)).collect();
+        Self {
+            period: lengths.iter().sum(),
+            lengths,
+            start: (dashes.start * emu).round() as i64,
+        }
     }
 
     fn drawn(&self, position: i64) -> bool {
         if self.period == 0 {
             return true;
         }
-        let mut rest = position.rem_euclid(self.period);
+        let mut rest = (position - self.start).rem_euclid(self.period);
         for (i, length) in self.lengths.iter().enumerate() {
             if rest < *length {
                 return i % 2 == 0;
@@ -308,7 +389,7 @@ impl CellSurface {
             if index % 256 == 255 && step() {
                 return Ok(false);
             }
-            self.area(area, origin, target)?;
+            self.area(area, (origin, scene.paper.is_some()), target)?;
         }
         for (index, shape) in scene.shapes.iter().enumerate() {
             if index % 256 == 255 && step() {
@@ -321,8 +402,10 @@ impl CellSurface {
                 return Ok(false);
             }
             match line.run {
-                LineRun::Horizontal | LineRun::Vertical => self.edge(line, origin, target),
-                LineRun::Down | LineRun::Up => self.diagonal(line, target),
+                LineRun::Horizontal | LineRun::Vertical => {
+                    self.edge(line, (origin, scene.paper), target)
+                }
+                LineRun::Down | LineRun::Up => self.diagonal(line, scene.paper, target),
             }
         }
         Ok(true)
@@ -390,7 +473,12 @@ impl CellSurface {
         }
     }
 
-    fn area(&self, area: &CellArea, start: [i64; 2], target: &mut CellTarget<'_>) -> Result<()> {
+    fn area(
+        &self,
+        area: &CellArea,
+        (start, printed): ([i64; 2], bool),
+        target: &mut CellTarget<'_>,
+    ) -> Result<()> {
         let window = target.window();
         let [columns, rows] = self.covered(&area.rect);
         let columns = meet(&columns, &window[0]);
@@ -400,10 +488,34 @@ impl CellSurface {
         }
         let gradient = Gradient::new(&area.fill);
         let cell = self.unit().round().max(1.) as i64;
+        let unit = self.scale * (914_400. / 600.);
         for y in rows {
             let row = target.row(&columns, y);
             match &area.fill {
                 CellFill::Solid(rgb) => row.fill(opaque(*rgb)),
+                CellFill::Pattern {
+                    pattern,
+                    ink,
+                    paper,
+                } if printed => {
+                    let tile = printed_bits(*pattern);
+                    row.fill(opaque(*paper));
+                    if unit < 1. {
+                        // Several pixels of the tile share one of the picture.
+                        let drawn: u32 = tile.iter().map(|row| row.count_ones()).sum();
+                        for pixel in row {
+                            blend(pixel, *ink, f64::from(drawn) / 64.);
+                        }
+                        continue;
+                    }
+                    let place = |v: i64| ((v as f64 + 0.5) / unit).floor().rem_euclid(8.) as usize;
+                    let line = tile[place(y)];
+                    for (x, pixel) in columns.clone().zip(row) {
+                        if line & (128 >> place(x)) != 0 {
+                            *pixel = opaque(*ink);
+                        }
+                    }
+                }
                 CellFill::Pattern {
                     pattern,
                     ink,
@@ -432,7 +544,12 @@ impl CellSurface {
         Ok(())
     }
 
-    fn edge(&self, item: &CellLine, origin: [i64; 2], target: &mut CellTarget<'_>) {
+    fn edge(
+        &self,
+        item: &CellLine,
+        (origin, paper): ([i64; 2], Option<NonZeroU16>),
+        target: &mut CellTarget<'_>,
+    ) {
         let level = item.run == LineRun::Horizontal;
         let width = self.width(item.line.width_emu);
         let at = if level {
@@ -450,8 +567,12 @@ impl CellSurface {
         let before = self.width(item.joins[0]);
         let after = self.width(item.joins[1]);
         let run = run.start - (before + 1) / 2..run.end + after / 2;
-        let dash = Dash::new(item.line.style, self.unit());
-        let origin = origin[usize::from(!level)];
+        let dash = Dash::new(&item.line, paper, self.emu);
+        let origin = if paper.is_some() {
+            0
+        } else {
+            origin[usize::from(!level)]
+        };
         let window = target.window();
         for (strip, rgb) in strips(&item.line, width).into_iter().flatten() {
             for offset in strip {
@@ -487,7 +608,7 @@ impl CellSurface {
         }
     }
 
-    fn diagonal(&self, item: &CellLine, target: &mut CellTarget<'_>) {
+    fn diagonal(&self, item: &CellLine, paper: Option<NonZeroU16>, target: &mut CellTarget<'_>) {
         let frame = &item.frame;
         let [left, top, right, bottom] =
             [frame.left, frame.top, frame.right, frame.bottom].map(|v| v * self.scale);
@@ -506,7 +627,7 @@ impl CellSurface {
             return;
         }
         let width = self.width(item.line.width_emu) as f64;
-        let dash = Dash::new(item.line.style, self.unit());
+        let dash = Dash::new(&item.line, paper, self.emu);
         for y in meet(&rows, &window[1]) {
             let row = target.row(&columns, y);
             for (x, pixel) in columns.clone().zip(row) {

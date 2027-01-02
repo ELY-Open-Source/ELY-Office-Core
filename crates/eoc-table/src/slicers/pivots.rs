@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use eoc_model::format::{DateSystem, Locale, NumberFormat};
 use eoc_model::{
-    CalculatedValue, CellAddress, Document, Model, ModelError, ObjectId, PivotCache, PivotField,
-    PivotGroup, PivotItem, PivotLayout, PivotRest, PivotSource, PivotTable, Slicer, SlicerMarks,
-    SlicerSource, Snapshot, Transaction,
+    CalculatedValue, CellAddress, Document, Model, ModelError, Object, ObjectId, PivotCache,
+    PivotField, PivotGroup, PivotItem, PivotLayout, PivotRest, PivotSource, PivotTable,
+    SheetGraphic, Slicer, SlicerMarks, SlicerSource, Snapshot, Transaction,
 };
 
 use super::links::relink;
@@ -69,7 +69,14 @@ impl Own {
         if self.name.is_some() {
             return Err(ModelError::InvalidLocation);
         }
-        layout.filters.push(PivotField::new(self.field));
+        // Excel takes the headings from the form of all fields, also of those on no axis.
+        layout.filters.push(PivotField {
+            form: layout
+                .rows
+                .first()
+                .map_or_else(Default::default, |row| row.form),
+            ..PivotField::new(self.field)
+        });
         Ok(())
     }
 
@@ -240,10 +247,104 @@ pub(crate) fn gaps(
     found
 }
 
-pub(crate) fn check_gaps(tx: &mut Transaction<'_>, changed: &[CellAddress], recheck: Recheck<'_>) {
-    for (cache, empty) in gaps(tx.model(), changed, recheck) {
-        tx.set_slicer_gaps(&cache, empty);
+pub(crate) fn check_gaps(
+    tx: &mut Transaction<'_>,
+    changed: &[CellAddress],
+    recheck: Recheck<'_>,
+) -> Result<()> {
+    let found = gaps(tx.model(), changed, recheck);
+    for (cache, empty) in &found {
+        tx.set_slicer_gaps(cache, empty.clone());
     }
+    for (cache, source) in unsorted(tx.model(), changed, recheck, &found) {
+        relink(tx, &cache, &source)?;
+    }
+    Ok(())
+}
+
+/// Takes the remembered order away from the slicers of a loaded workbook that show their items sorted.
+pub fn drop_sorted_orders(model: &mut Model) -> Result<()> {
+    for id in model.order().to_vec() {
+        let Ok(sheet) = table(model, id) else {
+            continue;
+        };
+        let mut drawings = sheet.drawings().to_vec();
+        let mut changed = false;
+        for drawing in &mut drawings {
+            let SheetGraphic::Slicer(slicer) = &mut drawing.graphic else {
+                continue;
+            };
+            let SlicerSource::Pivots(source) = &slicer.source else {
+                continue;
+            };
+            if source.order.is_some() && resorting(model, slicer, source).is_none() {
+                let sorted = PivotSource {
+                    order: None,
+                    ..source.clone()
+                };
+                slicer.source = SlicerSource::Pivots(sorted);
+                changed = true;
+            }
+        }
+        if changed {
+            let mut next = sheet.clone();
+            next.set_drawings(drawings)
+                .map_err(|_| ModelError::InvalidLocation)?;
+            model.replace(id, Object::Table(next))?;
+        }
+    }
+    Ok(())
+}
+
+/// The source without its remembered order, when that shows the items in other places.
+fn resorting(model: &Model, slicer: &Slicer, source: &PivotSource) -> Option<PivotSource> {
+    let sorted = PivotSource {
+        order: None,
+        ..source.clone()
+    };
+    let texts = |source: &PivotSource| -> Result<Vec<String>> {
+        let items = items(model, source, slicer)?;
+        Ok(items.into_iter().map(|item| item.text).collect())
+    };
+    // A slicer whose field is gone keeps what it has.
+    let (old, new) = (texts(source).ok()?, texts(&sorted).ok()?);
+    (old != new).then_some(sorted)
+}
+
+/// The slicers that still show an older order where the changed pivot tables make Excel sort anew.
+/// `found` has those whose items without data have changed.
+pub(crate) fn unsorted(
+    model: &Model,
+    changed: &[CellAddress],
+    recheck: Recheck<'_>,
+    found: &[(String, Vec<PivotItem>)],
+) -> Vec<(String, PivotSource)> {
+    let mut stale: Vec<(String, PivotSource)> = Vec::new();
+    for (_, cache, source) in super::objects(model) {
+        let Some(SlicerSource::Pivots(source)) = source else {
+            continue;
+        };
+        let concerned = match recheck {
+            Recheck::All => {
+                let all = reports(model, source);
+                let mut anchors = all.iter().map(|pivot| pivot.layout.anchor);
+                anchors.any(|anchor| changed.contains(&anchor))
+            }
+            Recheck::Only(own) => own == cache,
+            Recheck::Others(_) => found.iter().any(|(name, _)| name == cache),
+            Recheck::Nobody => false,
+        };
+        if !concerned || source.order.is_none() || stale.iter().any(|(name, _)| name == cache) {
+            continue;
+        }
+        let Some(slicer) = super::links::slicer_on(model, cache) else {
+            continue;
+        };
+        if let Some(sorted) = resorting(model, slicer, source) {
+            stale.push((cache.to_owned(), sorted));
+        }
+    }
+    stale
 }
 
 /// The number format of the source column, in which a slicer shows dates and numbers.
@@ -312,7 +413,7 @@ pub(super) fn items(
             Some(caption) => caption,
             None => text(&value, &format, system)?,
         };
-        let key = text.to_uppercase();
+        let key = eoc_model::folded(&text);
         if let Some(&index) = known.get(&key) {
             let item = &mut items[index];
             item.chosen |= chosen;
@@ -347,6 +448,14 @@ pub(super) fn items(
     // Without a report the items keep the order that they had last.
     if source.rest.is_none() {
         arrange(&mut items, slicer);
+        if let Some(order) = &source.order {
+            let places: HashMap<_, usize> = order.iter().zip(0..).collect();
+            let place = |item: &SlicerItem| {
+                let all = item.values.iter().filter_map(|value| places.get(value));
+                all.min().copied().unwrap_or(usize::MAX)
+            };
+            items.sort_by_key(place);
+        }
     }
     Ok(items)
 }
@@ -435,10 +544,7 @@ pub(crate) fn filter(
     if same {
         return doc.checked_snapshot(source.version());
     }
-    let also = Box::new(move |tx: &mut Transaction<'_>| {
-        check_gaps(tx, &changed, recheck);
-        Ok(())
-    });
+    let also = Box::new(move |tx: &mut Transaction<'_>| check_gaps(tx, &changed, recheck));
     pivot::update_with(doc, source, layouts, Some(also)).map_err(failed)
 }
 
@@ -465,6 +571,7 @@ pub(crate) fn controlled(
         pivots: vec![(at.table, layout.name.clone())],
         field: own.name.unwrap_or(field),
         rest: None,
+        order: None,
     };
     Ok((source, layout))
 }
@@ -535,8 +642,7 @@ pub(crate) fn release(
     let drop = Box::new(move |tx: &mut Transaction<'_>| {
         drop_object(tx, sheet, index)?;
         let recheck = if timed { Recheck::Nobody } else { Recheck::All };
-        check_gaps(tx, &changed, recheck);
-        Ok(())
+        check_gaps(tx, &changed, recheck)
     });
     pivot::update_with(doc, source, layouts, Some(drop)).map_err(failed)
 }

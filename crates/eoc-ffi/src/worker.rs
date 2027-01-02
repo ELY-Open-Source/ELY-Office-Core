@@ -2,6 +2,7 @@ mod background;
 mod clip;
 mod content;
 mod input;
+mod operation;
 mod view;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +37,7 @@ pub use background::*;
 pub use clip::*;
 pub use content::*;
 pub use input::*;
+pub use operation::*;
 pub use view::*;
 
 const POLL: Duration = Duration::from_millis(250);

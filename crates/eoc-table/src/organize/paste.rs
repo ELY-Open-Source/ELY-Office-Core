@@ -66,7 +66,7 @@ pub(crate) fn copy_look(
         set(grid.set_locked(area().0, area().1, source.is_locked(r, c)))?;
     }
     set(grid.set_concealed(area().0, area().1, source.is_concealed(r, c)))?;
-    set(grid.set_direction(area().0, area().1, source.stated_direction(r, c)))?;
+    set(grid.set_direction(area().0, area().1, source.reading(r, c)))?;
     set(grid.set_bold(area().0, area().1, source.is_bold(r, c)))?;
     set(grid.set_wrap(area().0, area().1, source.is_wrapped(r, c)))?;
     let look = source.look(r, c).cloned().map(std::sync::Arc::new);

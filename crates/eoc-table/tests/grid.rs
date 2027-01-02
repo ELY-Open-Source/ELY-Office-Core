@@ -99,7 +99,7 @@ fn separate_frozen_views_keep_their_own_selection_and_hit_the_far_corner() -> Re
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].address, anchor);
         assert!(selected[0].wrap && !selected[0].locked);
-        assert_eq!(selected[0].direction, Some(CellDirection::BottomToTop));
+        assert_eq!(selected[0].reading, Some(CellDirection::BottomToTop.into()));
         assert_eq!(
             selected[0].clip,
             DeviceRect {

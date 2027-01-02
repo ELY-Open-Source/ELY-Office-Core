@@ -27,8 +27,8 @@ use std::num::NonZeroU64;
 
 pub use caret::{CaretLine, Flow};
 pub use cell::{
-    CellArea, CellLine, CellScene, CellShape, CellSurface, CellTarget, LineRun, dash_lengths,
-    pattern_bits, relief,
+    CellArea, CellLine, CellScene, CellShape, CellSurface, CellTarget, Dashes, LineRun, dashes,
+    pattern_bits, printed_bits, relief,
 };
 pub use cpu::{CpuTile, Layer};
 pub use display::{Command, DisplayList, Draw, FrameKey, Overlay, Part, Target};
@@ -37,16 +37,17 @@ pub use geometry::{
     MAX_EMU, Point, Rect, Rotation, TWIPS_PER_INCH, TWIPS_PER_LOGICAL_PX, nearest,
 };
 pub use graphic::{
-    CastShadow, CenterAxis, EffectPicture, GlyphCanvas, LineRules, Pictured, PositionedSlideLine,
-    SlideHit, SlideHitMap, SlideRegion, SlideTextInk, SlideTextLine, TextRule, blended,
-    gradient_color, layout_slide_text, pattern_color, slide_pictures, styled_ranges, text_rules,
-    text_style,
+    AsianText, CastShadow, CenterAxis, EffectPicture, FillPicture, GlyphCanvas, LineRules, Medium,
+    Pictured, PositionedSlideLine, SlideHit, SlideHitMap, SlideRegion, SlideTextInk, SlideTextLine,
+    TextRule, blended, gradient_color, layout_slide_text, pattern_color, slide_pictures,
+    styled_ranges, text_rules, text_style,
 };
 pub use graphic::{ColorGlyph, color_glyph};
 pub use grid::{Grid, MergeIndex};
 pub use image::{
     DecodedImage, ImageError, ImageFormat, ImageNotice, ImagePage, MAX_PIXEL_BYTES, check_picture,
-    decode_image, decode_image_with_fonts, decode_picture, picture_data, stored_picture,
+    decode_image, decode_image_with_fonts, decode_picture, picture_data, picture_density,
+    stored_picture,
 };
 pub use passage::{Passage, blend};
 pub use scene::{

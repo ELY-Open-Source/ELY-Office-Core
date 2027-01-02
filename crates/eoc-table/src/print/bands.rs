@@ -202,6 +202,8 @@ pub(super) fn pages(
     let (width, height) = settings.page_size();
     let [top, right, bottom, left] = settings.margins;
     let manual = matches!(settings.scale, PrintScale::Percent(_));
+    // Excel 16.0.20625 keeps this free before the lower and the right margin. See bench/office/excel_page_fit.ps1.
+    let spare = if exact { 7 * 914_400 / 600 } else { 0 };
     let layout = Layout {
         heads,
         rows: Tracks {
@@ -209,7 +211,7 @@ pub(super) fn pages(
             title: settings.repeat_rows.as_ref().and_then(|r| visible(rows, r)),
             breaks: if manual { &settings.row_breaks } else { &[] },
             head: 0,
-            available: height - top - bottom,
+            available: (height - top - bottom).saturating_sub(spare),
         },
         columns: Tracks {
             axis: columns.clone(),
@@ -219,7 +221,7 @@ pub(super) fn pages(
                 .and_then(|r| visible(columns, r)),
             breaks: if manual { &settings.column_breaks } else { &[] },
             head: 0,
-            available: width - left - right,
+            available: (width - left - right).saturating_sub(spare),
         },
         areas,
         exact,

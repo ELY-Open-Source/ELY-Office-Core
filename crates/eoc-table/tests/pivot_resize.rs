@@ -198,9 +198,8 @@ fn unsupported_field_header_or_output_changes_are_rejected_as_one_edit() {
     let (doc, snapshot, source, anchor) = create(false);
     let before = pivot::get(&snapshot, anchor).unwrap();
     for (sheet, axis, pos, count, op) in [
-        (source.table, Columns, 3, 1, Insert),
-        (source.table, Columns, 2, 1, Delete),
-        (source.table, Columns, 3, 2, Delete),
+        (source.table, Columns, 2, 2, Delete),
+        (source.table, Columns, 1, 4, Delete),
         (source.table, Rows, 2, 2, Delete),
         (source.table, Rows, 4, 3, Delete),
         (anchor.table, Rows, 11, 1, Insert),
@@ -243,6 +242,40 @@ fn unsupported_field_header_or_output_changes_are_rejected_as_one_edit() {
         })
         .unwrap();
     assert_eq!(pivot::get(&unrelated, anchor).unwrap(), before);
+}
+
+#[test]
+fn a_source_gets_wider_or_narrower_while_the_report_stays_until_a_refresh() {
+    let (doc, snapshot, source, anchor) = create(false);
+    let before = pivot::get(&snapshot, anchor).unwrap();
+    let mut base = snapshot.clone();
+    for (pos, count, op, first, columns, lines, values) in [
+        (3, 1, Insert, 2, 3, 1, 1),
+        (2, 1, Delete, 2, 1, 0, 1),
+        (1, 2, Delete, 1, 1, 0, 1),
+        (3, 2, Delete, 2, 1, 1, 0),
+    ] {
+        let resized = doc
+            .edit(base.version(), |tx| {
+                resize(tx, source.table, Columns, pos, count, op)
+            })
+            .unwrap();
+        let after = pivot::get(&resized, anchor).unwrap();
+        let own = after.layout.source;
+        assert_eq!((own.first_column, own.column_count), (first, columns));
+        assert_eq!(after.layout.width, 2);
+        assert_eq!(after.output, before.output);
+        assert!(Arc::ptr_eq(&after.cache, &before.cache));
+        assert_ne!(pivot::status(&resized, anchor), Ok(Status::Current));
+        let fresh = pivot::refresh(&doc, &resized, anchor).unwrap();
+        let layout = &pivot::get(&fresh, anchor).unwrap().layout;
+        assert_eq!(layout.width, columns);
+        assert_eq!((layout.rows.len(), layout.values.len()), (lines, values));
+        assert_eq!(pivot::status(&fresh, anchor), Ok(Status::Current));
+        base = doc.undo(fresh.version()).unwrap();
+        base = doc.undo(base.version()).unwrap();
+        assert_eq!(base.content_id(), snapshot.content_id());
+    }
 }
 
 #[test]

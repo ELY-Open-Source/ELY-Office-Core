@@ -1,16 +1,17 @@
 //! Text positions inside a cell. The grid and the printed page both use them.
 use eoc_model::{
-    CalculatedValue, CellAddress, CellAlignment, CellDirection, CellHorizontal, CellKind,
+    CalculatedValue, CellAddress, CellAlignment, CellHorizontal, CellKind, CellReading,
     CellVertical, Snapshot, Table,
 };
 use eoc_render::LineRules;
 use eoc_text::{LineBox, is_leftward_letter};
 
+use super::turned::{Turns, angled, quarter, reversed, runs_up, upright};
 use super::{CELL_INSET, LinePlace};
 use crate::format::ValueKind;
 use crate::workbook::last_value;
 
-const DEGREE: i32 = 60_000;
+pub(super) const DEGREE: i32 = 60_000;
 
 /// What lies beside the text of a cell. Margins follow the font, so shaping the text states them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub struct Margins {
     pub center: i64,
     /// Width of the indent, for the alignments that have one.
     pub indent: i64,
+    pub turns: Turns,
 }
 
 impl Margins {
@@ -31,6 +33,7 @@ impl Margins {
             right: CELL_INSET,
             center: 0,
             indent: i64::from(alignment.indent_emu),
+            turns: Turns::default(),
         }
     }
 }
@@ -40,7 +43,7 @@ pub struct TextFrame {
     /// Unscaled width and height of the cell or merged range.
     pub size: [i64; 2],
     /// `None` leaves the order to the text.
-    pub direction: Option<CellDirection>,
+    pub reading: Option<CellReading>,
     pub kind: ValueKind,
     /// What `stands_right` says of the text. It matters only without an alignment.
     pub right: bool,
@@ -71,34 +74,29 @@ pub fn stands_right(text: &str) -> bool {
 
 /// Whether the lines of a cell run from right to left. Without an order of its own the first character
 /// decides for all of them.
-pub(crate) fn reads_leftward(direction: Option<CellDirection>, text: &str) -> bool {
-    match direction {
-        Some(CellDirection::RightToLeft) => true,
-        Some(CellDirection::LeftToRight) => false,
-        _ => text.trim_start_matches(' ').starts_with(is_leftward_letter),
-    }
+pub(crate) fn reads_leftward(reading: Option<CellReading>, text: &str) -> bool {
+    reading
+        .and_then(CellReading::leftward)
+        .unwrap_or_else(|| text.trim_start_matches(' ').starts_with(is_leftward_letter))
 }
 
 impl TextFrame {
     fn quarter(&self) -> bool {
-        matches!(
-            self.direction,
-            Some(CellDirection::TopToBottom | CellDirection::BottomToTop)
-        )
+        runs_up(self.reading).is_some() && self.alignment.horizontal != CellHorizontal::Fill
     }
 
     /// Room along the text line, without the insets and the indent.
     pub fn room(&self) -> i64 {
         let along = self.size[usize::from(self.quarter())];
         let insets = if self.quarter() {
-            2 * CELL_INSET
+            self.margins.turns.along.iter().sum()
         } else {
             self.margins.left + self.margins.right
         };
         (along - insets - self.indent() - self.lead).max(0)
     }
 
-    fn indent(&self) -> i64 {
+    pub(super) fn indent(&self) -> i64 {
         match self.alignment.horizontal {
             CellHorizontal::Left | CellHorizontal::Right | CellHorizontal::Distributed => {
                 self.margins.indent
@@ -185,6 +183,34 @@ pub fn line_rules(space: Option<[i64; 2]>, last: bool) -> LineRules {
     }
 }
 
+/// Takes the spaces at the end of a line away. Excel does not count them where a cell wraps.
+pub(super) fn trim(line: &mut LineBox, text: &str) {
+    let space = |bytes: &std::ops::Range<usize>| {
+        text.get(bytes.clone())
+            .is_some_and(|s| s.chars().all(char::is_whitespace))
+    };
+    let end = line
+        .clusters
+        .iter()
+        .filter(|cluster| !space(&cluster.bytes));
+    let end = end.map(|cluster| cluster.bytes.end).max().unwrap_or(0);
+    let (mut width, mut first) = (0, None);
+    for cluster in line.clusters.iter().filter(|c| c.bytes.start >= end) {
+        width += cluster.advance;
+        first = first.min(Some(cluster.start)).or(Some(cluster.start));
+    }
+    if width == 0 || end == 0 {
+        return;
+    }
+    // At the left end they push the rest of the line to the right.
+    if first == Some(0) {
+        for cluster in line.clusters.iter_mut() {
+            cluster.start -= width;
+        }
+    }
+    line.advance -= width;
+}
+
 fn justify(line: &mut LineBox, extra: i64, text: &str) {
     let space = |bytes: &std::ops::Range<usize>| {
         text.get(bytes.clone())
@@ -213,11 +239,19 @@ fn justify(line: &mut LineBox, extra: i64, text: &str) {
 
 /// Lines of justified text are widened in place, so painting and hit testing see the same glyphs.
 pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement {
-    let alignment = &frame.alignment;
+    let mut alignment = frame.alignment;
+    if alignment.horizontal == CellHorizontal::Fill
+        && matches!(
+            alignment.vertical,
+            CellVertical::Justify | CellVertical::Distributed
+        )
+    {
+        alignment.vertical = CellVertical::Bottom;
+    }
     let [width, height] = frame.size;
     let room = frame.room();
     let widest = |lines: &[LineBox]| lines.iter().map(|line| line.advance).max().unwrap_or(0);
-    let mut natural = widest(lines);
+    let natural = widest(lines);
     let mut percent = 100;
     if alignment.shrink && lines.len() == 1 && natural > room {
         percent = (room * 100 / natural.max(1)).clamp(1, 100) as u16;
@@ -233,9 +267,8 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
             justify(line, room - line.advance, text);
         }
     }
-    natural = natural.max(widest(lines));
     let total: i64 = lines.iter().map(|line| line.thickness).sum();
-    let (block_width, block_height) = (scaled(natural), scaled(total));
+    let block_height = scaled(total);
     let count = lines.len() as i64;
     let gap = |across: i64| match alignment.vertical {
         CellVertical::Justify | CellVertical::Distributed if count > 1 => {
@@ -257,69 +290,19 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
     let baseline = |index: usize, gap: i64, lines: &[LineBox]| {
         scaled(lines[index].offset + lines[index].ascent) + gap * index as i64
     };
-    if frame.quarter() {
-        // The line runs along the height, so the vertical alignment moves its start.
-        let explicit = alignment.horizontal != CellHorizontal::General;
-        let across = if explicit {
-            let start = horizontal(width, block_height);
-            start.clamp(0, (width - block_height).max(0))
-        } else {
-            0
-        };
-        let up = frame.direction == Some(CellDirection::BottomToTop);
-        let placed = (0..lines.len()).map(|index| {
-            let advance = scaled(lines[index].advance);
-            let free = height - 2 * CELL_INSET - advance;
-            let before = match alignment.vertical {
-                CellVertical::Top => 0,
-                CellVertical::Bottom => free,
-                _ => free / 2,
-            };
-            let line = baseline(index, 0, lines);
-            let origin = if up {
-                [across + line, CELL_INSET + before + advance]
-            } else if explicit {
-                [across + block_height - line, CELL_INSET + before]
-            } else {
-                [width - line, CELL_INSET + before]
-            };
-            (index, origin)
-        });
-        return Placement {
-            lines: placed.collect(),
-            angle: if up { -90 * DEGREE } else { 90 * DEGREE },
-            percent,
-        };
-    }
-    if alignment.rotation != 0 {
-        let angle = -i32::from(alignment.rotation) * DEGREE;
-        let (sin, cos) = (-f64::from(alignment.rotation)).to_radians().sin_cos();
-        let (w, h) = (block_width as f64, block_height as f64);
-        let reach_x = (w * cos).abs() + (h * sin).abs();
-        let reach_y = (w * sin).abs() + (h * cos).abs();
-        let left = horizontal(width, reach_x.round() as i64) as f64;
-        let top = vertical(height - reach_y.round() as i64) as f64;
-        let center = [left + reach_x / 2., top + reach_y / 2.];
-        let placed = (0..lines.len()).map(|index| {
-            let advance = scaled(lines[index].advance);
-            let start = match frame.leftward() {
-                Some(false) => 0,
-                Some(true) => block_width - advance,
-                None => (block_width - advance) / 2,
-            };
-            let u = start as f64 - w / 2.;
-            let v = baseline(index, 0, lines) as f64 - h / 2.;
-            let origin = [
-                (center[0] + u * cos - v * sin).round() as i64,
-                (center[1] + u * sin + v * cos).round() as i64,
-            ];
-            (index, origin)
-        });
-        return Placement {
-            lines: placed.collect(),
-            angle,
-            percent,
-        };
+    if frame.alignment.horizontal != CellHorizontal::Fill {
+        if let Some(up) = runs_up(frame.reading) {
+            return quarter(frame, lines, percent, up);
+        }
+        if alignment.stacked {
+            return upright(frame, lines, text);
+        }
+        if alignment.rotation.abs() > 90 {
+            return reversed(frame, lines, percent);
+        }
+        if alignment.rotation != 0 {
+            return angled(frame, lines, percent);
+        }
     }
     let gap = gap(height);
     let top = vertical(height - block_height);
@@ -328,7 +311,7 @@ pub fn place(frame: &TextFrame, lines: &mut [LineBox], text: &str) -> Placement 
         let advance = scaled(lines[index].advance);
         let stated = frame
             .line
-            .and_then(|line| line.baseline(alignment.vertical, height, index, lines.len()));
+            .map(|line| line.baseline(alignment.vertical, height, index, lines.len()));
         let y = stated.unwrap_or_else(|| top + baseline(index, gap, lines));
         let x = horizontal(width, advance);
         let copies = if alignment.horizontal == CellHorizontal::Fill && advance > 0 {

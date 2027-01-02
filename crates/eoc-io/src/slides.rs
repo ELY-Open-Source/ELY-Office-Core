@@ -17,6 +17,7 @@ use crate::{Conformance, Error, Parts, Result};
 
 mod art;
 pub(crate) mod design;
+pub(crate) use design::writes;
 mod foreign;
 pub(crate) use foreign::{Unmodelled, decorated, ranges, unmodelled};
 pub(crate) mod order;

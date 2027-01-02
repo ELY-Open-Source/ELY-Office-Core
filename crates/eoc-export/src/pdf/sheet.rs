@@ -139,7 +139,7 @@ fn rectangle(page: &mut Page, rect: &PrintRect, operator: &str) -> Result<()> {
 }
 
 /// Pattern, ink and the bits of the pixel size and the origin.
-type TileKey = (FillPattern, [u8; 3], u64, [u64; 2]);
+type TileKey = (FillPattern, [[u8; 3]; 2], u64, [u64; 2]);
 
 struct Painter<'a, 'f> {
     out: Writer<'a>,

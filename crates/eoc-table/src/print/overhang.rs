@@ -153,7 +153,7 @@ impl Reach<'_, '_> {
             .unwrap_or_default();
         let mut text = TextFrame {
             size: [self.size(column), 0],
-            direction: grid.and_then(|grid| grid.stated_direction(row, column)),
+            reading: grid.and_then(|grid| grid.reading(row, column)),
             kind: value.kind,
             right: stands_right(&value.text),
             alignment,

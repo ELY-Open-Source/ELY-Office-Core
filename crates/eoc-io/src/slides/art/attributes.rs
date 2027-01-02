@@ -6,12 +6,13 @@ use super::{
 };
 use crate::opc::{
     Opc,
-    picture::{measure, set_attribute},
+    picture::{self, measure, set_attribute},
 };
 use crate::xml::{Edits, children, parse};
 use crate::{Conformance, Error, Parts, Result, slides};
 use eoc_model::{
-    CenterForm, ColorStop, DrawingStyle, Fill, Model, Object, ObjectId, SlideObjectSettings,
+    CenterForm, ColorStop, DrawingStyle, Fill, LineJoin, Model, Object, ObjectId, PictureFill,
+    SlideObjectSettings,
 };
 use roxmltree::Node;
 
@@ -169,6 +170,20 @@ pub(in crate::slides) fn gradient(class: Conformance, angle: i32, stops: &[Color
     )
 }
 
+fn joined(class: Conformance, join: LineJoin) -> String {
+    let a = class.drawing();
+    match join {
+        LineJoin::Round => format!(r#"<a:round xmlns:a="{a}"/>"#),
+        LineJoin::Bevel => format!(r#"<a:bevel xmlns:a="{a}"/>"#),
+        LineJoin::Miter(limit) => {
+            format!(
+                r#"<a:miter xmlns:a="{a}" lim="{}"/>"#,
+                measure(class, limit)
+            )
+        }
+    }
+}
+
 fn insert_before(
     props: Node<'_, '_>,
     a: &str,
@@ -193,6 +208,7 @@ fn paint(
     node: Node<'_, '_>,
     class: Conformance,
     edits: &mut Edits,
+    mut link: impl FnMut(&PictureFill) -> Result<String>,
 ) -> Result<()> {
     let (p, a) = (class.presentation(), class.drawing());
     if old.opacity != new.opacity || old.clip != new.clip {
@@ -232,6 +248,10 @@ fn paint(
             Some(Fill::Linear { angle, stops }) => scoped(class, &gradient(class, *angle, stops)),
             Some(mixed @ Fill::Center { .. }) => scoped(class, &centered(class, mixed)?),
             Some(pattern @ Fill::Pattern { .. }) => scoped(class, &patterned(class, pattern)?),
+            Some(Fill::Picture(picture)) => scoped(
+                class,
+                &slides::design::pictured::write(class, picture, &link(picture)?),
+            ),
             _ => return Err(Error::Unrepresentable),
         };
         let mut fills = children(props).filter(|n| {
@@ -243,16 +263,21 @@ fn paint(
         });
         if let Some(fill) = fills.next() {
             let known = match fill.tag_name().name() {
-                "noFill" | "solidFill" => true,
+                "noFill" | "solidFill" | "grpFill" => true,
                 "gradFill" => {
                     matches!(old.fill, Some(Fill::Linear { .. } | Fill::Center { .. }))
                 }
                 "pattFill" => matches!(old.fill, Some(Fill::Pattern { .. })),
+                "blipFill" => matches!(old.fill, Some(Fill::Picture(_))),
                 _ => false,
             };
             if fills.next().is_some()
                 || !known
-                || fill.descendants().any(|n| n.has_tag_name((a, "extLst")))
+                || fill.descendants().any(|n| {
+                    // Extensions of a picture go with the picture.
+                    let owner = n.parent().map(|parent| parent.tag_name().name());
+                    n.has_tag_name((a, "extLst")) && owner != Some("blip")
+                })
             {
                 return Err(Error::Unrepresentable);
             }
@@ -267,15 +292,23 @@ fn paint(
             )?;
         }
     }
-    if old.stroke != new.stroke {
+    let corners = new.stroke.is_some() && (old.stroke.is_none() || old.join != new.join);
+    if old.stroke != new.stroke || corners {
         if group {
             return Err(Error::Unrepresentable);
         }
         if let Some(line) = child(props, a, "ln")? {
+            // An empty element takes only one piece of content.
+            let together =
+                corners && old.stroke != new.stroke && !children(line).any(|n| n.is_element());
             match new.stroke {
+                Some(_) if old.stroke == new.stroke => {}
                 Some(stroke) => {
                     set_attribute(line, "w", &stroke.width_emu.to_string(), edits)?;
-                    let text = solid(class, stroke.rgba);
+                    let mut text = solid(class, stroke.rgba);
+                    if together {
+                        text.push_str(&joined(class, new.join));
+                    }
                     if let Some(fill) = children(line).find(|n| {
                         n.tag_name().namespace() == Some(a)
                             && matches!(
@@ -301,14 +334,23 @@ fn paint(
                     }
                 }
             }
+            if corners && !together {
+                let text = joined(class, new.join);
+                let named = ["round", "bevel", "miter"];
+                match children(line).find(|n| named.iter().any(|tag| n.has_tag_name((a, *tag)))) {
+                    Some(join) => edits.replace(join.range(), text),
+                    None => insert_before(line, a, &["headEnd", "tailEnd", "extLst"], text, edits)?,
+                }
+            }
         } else {
             let text = new.stroke.map_or_else(
                 || format!(r#"<a:ln xmlns:a="{a}"><a:noFill/></a:ln>"#),
                 |stroke| {
                     format!(
-                        r#"<a:ln xmlns:a="{a}" w="{}">{}</a:ln>"#,
+                        r#"<a:ln xmlns:a="{a}" w="{}">{}{}</a:ln>"#,
                         stroke.width_emu,
-                        solid(class, stroke.rgba)
+                        solid(class, stroke.rgba),
+                        joined(class, new.join)
                     )
                 },
             );
@@ -375,7 +417,8 @@ pub(in crate::slides) fn write(out: &mut Parts, before: &Model, after: &Model) -
         if changes.is_empty() {
             continue;
         }
-        let book = Opc::open(out)?;
+        let current = out.clone();
+        let book = Opc::open(&current)?;
         let doc = parse(book.xml(&path)?)?;
         let tree = slides::tree(&doc, class.presentation(), "sld")?;
         let reader = slides::pictures::Page {
@@ -407,7 +450,9 @@ pub(in crate::slides) fn write(out: &mut Parts, before: &Model, after: &Model) -
                 if !matches!(after.object(ids[index])?, Object::Drawing(_)) {
                     return Err(Error::Unrepresentable);
                 }
-                paint(original, style, node, class, &mut edits)?;
+                paint(original, style, node, class, &mut edits, |fill| {
+                    picture::attach(&book, out, &path, &fill.data)
+                })?;
             }
         }
         let updated = edits.apply(doc.input_text())?;

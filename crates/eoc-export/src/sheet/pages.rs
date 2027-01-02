@@ -7,20 +7,20 @@ use std::sync::Arc;
 
 use eoc_model::memory::Scope;
 use eoc_model::{
-    BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, ConditionalStyle,
-    DiagnosticKind, DrawingAnchor, Location, ObjectId, Snapshot, Table, TextFormat, Version,
+    BannerItem, CalculatedValue, CellAddress, CellHorizontal, CellRange, DiagnosticKind,
+    DrawingAnchor, Location, ObjectId, RuleBorders, RuleLook, Snapshot, Table, TextFormat, Version,
 };
 use eoc_render::chart::ChartForm;
 use eoc_render::{
-    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, MAX_EMU, Rect,
+    CellScene, CellSurface, DevicePoint, GlyphCanvas, ImagePage, LineRules, MAX_EMU, Medium, Rect,
     Rotation, text_style,
 };
 use eoc_table::CellOverlay;
 use eoc_table::drawings::{Artwork, Piece, reach};
 use eoc_table::format::{DateSystem, Formatted, NumberFormat, ValueKind, general, round_number};
 use eoc_table::grid::{
-    CellFrame, CellText, Margins, TextFrame, centered_columns, check_boxes, is_empty, line_rules,
-    place, shape_cell, stands_right,
+    CellFrame, CellText, Margins, TextFrame, centered_columns, check_boxes, digit_width, is_empty,
+    line_rules, place, shape_cell, stands_right,
 };
 use eoc_table::print::{PrintPage, PrintRect, heading_format};
 use eoc_table::rules::SkippedRule;
@@ -149,6 +149,7 @@ impl PlacedDrawing {
         scale: f64,
         percent: u16,
         fonts: &Fonts,
+        medium: Medium,
     ) -> Result<Option<(GlyphCanvas, [u32; 2])>> {
         let part = |a: f64, b: f64, low: f64, high: f64| {
             let first = (a.max(low).max(0.) * scale).round();
@@ -168,7 +169,7 @@ impl PlacedDrawing {
             bottom: self.frame.bottom * scale - top,
         };
         let line = scale * f64::from(percent) / 100.;
-        self.art.paint(&mut canvas, frame, line, fonts)?;
+        self.art.paint(&mut canvas, frame, line, fonts, medium)?;
         Ok(Some((canvas, [left as u32, top as u32])))
     }
 }
@@ -484,7 +485,7 @@ impl<'a> SheetPages<'a> {
         &self,
         index: usize,
         resolution: Resolution,
-        background: [u8; 4],
+        (background, medium): ([u8; 4], Medium),
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<ImagePage> {
         let page = self.pages.get(index).ok_or(PageError::InvalidPage)?;
@@ -544,7 +545,9 @@ impl<'a> SheetPages<'a> {
         }
         for drawing in &page.drawings {
             checkpoint(cancelled)?;
-            if let Some((ink, [x, y])) = drawing.raster(scale, page.source.percent, self.fonts)? {
+            if let Some((ink, [x, y])) =
+                drawing.raster(scale, page.source.percent, self.fonts, medium)?
+            {
                 canvas.place(&ink, x, y)?;
             }
         }
@@ -589,11 +592,15 @@ impl Placer<'_, '_> {
         let mut rules: BTreeMap<_, _> = source
             .cells
             .iter()
-            .filter(|cell| cell.conditional.fill_rgb.is_some() || cell.mark.is_some())
+            .filter(|cell| {
+                let look = &cell.conditional;
+                look.fill.is_some() || look.borders != RuleBorders::default() || cell.mark.is_some()
+            })
             .map(|cell| {
                 let at = cell.address;
                 let overlay = CellOverlay {
-                    fill: cell.conditional.fill_rgb,
+                    fill: cell.conditional.fill.clone(),
+                    borders: cell.conditional.borders,
                     ..cell.mark.clone().unwrap_or_default()
                 };
                 ((at.row, at.column), overlay)
@@ -709,9 +716,16 @@ impl Placer<'_, '_> {
                 .map_err(|error| SheetError::Geometry(error.into()))?
                 .issues;
         }
-        for heading in output.layout.headings(data, index) {
-            let printed = (source.percent, output.layout.printed(index).is_some());
-            let mut mark = banner::label(&heading, printed, self.fonts, &style)?;
+        let headings = output.layout.headings(data, index);
+        let printed = output.layout.printed(index);
+        let digit = if headings.is_empty() || printed.is_none() {
+            None
+        } else {
+            let width = digit_width(self.fonts, &style, printed);
+            Some(width.map_err(SheetError::Geometry)?)
+        };
+        for heading in headings {
+            let mut mark = banner::label(&heading, (source.percent, digit), self.fonts, &style)?;
             mark.issues.extend(missing.iter().cloned());
             page.marks.push(mark);
         }
@@ -747,7 +761,7 @@ impl Placer<'_, '_> {
                         ChartForm::Print,
                         &output.snapshot,
                         (output.sheet, number),
-                        size,
+                        (size, None),
                         self.fonts,
                         self.style,
                     );
@@ -798,8 +812,7 @@ impl Placer<'_, '_> {
         text: TextFrame,
         value: Formatted,
     ) -> Result<Option<CellText>> {
-        let conditional =
-            (cell.conditional != ConditionalStyle::default()).then_some(&cell.conditional);
+        let conditional = (cell.conditional != RuleLook::default()).then_some(&cell.conditional);
         let frame = CellFrame {
             address: cell.address,
             conditional,
@@ -842,7 +855,7 @@ impl Placer<'_, '_> {
                 whole(seat.map_or(cell.rect.width, |(_, width)| width)),
                 whole(cell.rect.height),
             ],
-            direction: grid.and_then(|g| g.stated_direction(at.row, at.column)),
+            reading: grid.and_then(|g| g.reading(at.row, at.column)),
             kind: cell.value.kind,
             right: stands_right(&cell.value.text),
             alignment,
@@ -905,25 +918,29 @@ impl Placer<'_, '_> {
         // One hundredth of a point absorbs the rounding of scaled track edges.
         const SLACK: i64 = 127;
         let turn = Rotation::new(placement.angle);
-        let clipped = placement.lines.iter().any(|&(index, [x, y])| {
-            let line = &lines[index];
-            let factor = f64::from(placement.percent) / 100.;
-            let corners = [
-                [0, -line.ascent],
-                [line.advance, -line.ascent],
-                [0, line.thickness - line.ascent],
-                [line.advance, line.thickness - line.ascent],
-            ];
-            corners.iter().any(|&[u, v]| {
-                let (dx, dy) = turn.apply(u as f64 * factor, v as f64 * factor, 0., 0.);
-                let left = (area.x as i64 - x0) * 100 / i64::from(page_percent);
-                let (x, y) = (x + dx.round() as i64 - left, y + dy.round() as i64);
-                x < -SLACK
-                    || y < -SLACK
-                    || x > whole(area.width) + SLACK
-                    || y > frame.size[1] + SLACK
-            })
-        });
+        // A text at an angle leaves its cell, as the sides of the cell do.
+        let free = placement.angle != 0 && frame.alignment.rotation != 0;
+        let free = output.layout.area(index).filter(|_| free);
+        let clipped = free.is_none()
+            && placement.lines.iter().any(|&(index, [x, y])| {
+                let line = &lines[index];
+                let factor = f64::from(placement.percent) / 100.;
+                let corners = [
+                    [0, -line.ascent],
+                    [line.advance, -line.ascent],
+                    [0, line.thickness - line.ascent],
+                    [line.advance, line.thickness - line.ascent],
+                ];
+                corners.iter().any(|&[u, v]| {
+                    let (dx, dy) = turn.apply(u as f64 * factor, v as f64 * factor, 0., 0.);
+                    let left = (area.x as i64 - x0) * 100 / i64::from(page_percent);
+                    let (x, y) = (x + dx.round() as i64 - left, y + dy.round() as i64);
+                    x < -SLACK
+                        || y < -SLACK
+                        || x > whole(area.width) + SLACK
+                        || y > frame.size[1] + SLACK
+                })
+            });
         let divided = output.layout.overhang(index, at);
         let whole = divided.is_some_and(|text| text.whole);
         if cut || clipped && seat.is_none() && !whole {
@@ -986,7 +1003,7 @@ impl Placer<'_, '_> {
             runs,
             text: text.value.text,
             space,
-            clip: clipped.then_some(area),
+            clip: free.or_else(|| clipped.then_some(area)),
             passing: seat.is_some(),
         });
         Ok(())

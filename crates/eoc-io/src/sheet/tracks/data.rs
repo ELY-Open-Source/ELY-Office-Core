@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use eoc_model::{CellDirection, EMU_PER_LOGICAL_PX, EMU_PER_PT, GridTracks, WorksheetGrid};
+use eoc_model::{CellReading, EMU_PER_LOGICAL_PX, EMU_PER_PT, GridTracks, WorksheetGrid};
 use roxmltree::Node;
 
 use super::outline::{Outline, summary_after};
@@ -143,7 +143,7 @@ struct Effects {
     bold: bool,
     unlocked: bool,
     concealed: bool,
-    direction: Option<CellDirection>,
+    direction: Option<CellReading>,
     look: Option<u32>,
 }
 

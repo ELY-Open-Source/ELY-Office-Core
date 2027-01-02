@@ -7,6 +7,7 @@ mod image;
 mod metadata;
 mod navigation;
 mod pattern;
+mod picture_fill;
 mod shaped;
 pub(crate) mod sheet;
 pub(crate) mod show;
@@ -360,7 +361,9 @@ impl Page {
         let mut current = None;
         let (cos, sin) = direction(item.turn);
         let down = grid::baseline(item, self.height) - item.baseline;
-        let starts = grid::starts(item, source.width);
+        let widths = line.clusters.iter().map(|cluster| subsets.width(cluster));
+        let widths = widths.collect::<Result<Vec<_>>>()?;
+        let starts = grid::starts(item, &widths, source.width);
         let placed = line.clusters[clusters.clone()]
             .iter()
             .zip(&starts[clusters]);

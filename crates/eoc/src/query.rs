@@ -189,7 +189,7 @@ impl Session<'_> {
         let snapshot = self.checked_snapshot(expected)?;
         let model = snapshot.model();
         let mut items = Vec::new();
-        for object in model.walk() {
+        for object in model.walk_text() {
             items.extend(
                 model
                     .revisions(object)?

@@ -39,7 +39,7 @@ fn copies(
 fn same_look(grid: &WorksheetGrid, column: u32, a: u32, b: u32) -> bool {
     grid.is_locked(a, column) == grid.is_locked(b, column)
         && grid.is_concealed(a, column) == grid.is_concealed(b, column)
-        && grid.stated_direction(a, column) == grid.stated_direction(b, column)
+        && grid.reading(a, column) == grid.reading(b, column)
         && grid.is_bold(a, column) == grid.is_bold(b, column)
         && grid.is_wrapped(a, column) == grid.is_wrapped(b, column)
         && grid.look(a, column) == grid.look(b, column)

@@ -29,7 +29,7 @@ pub(super) use changes::tracked;
 pub(super) use earlier::write as write_earlier;
 pub(crate) use joined::join_source;
 pub(super) use place::carried;
-pub(super) use rows::ends_marked;
+pub(super) use rows::{closed, ends_marked};
 pub(super) use write::{defer, write};
 
 pub(super) fn comment_marks(ns: &str, keys: &[i64]) -> (String, String) {
@@ -153,7 +153,7 @@ impl<'a> Reader<'a> {
     ) -> Result<()> {
         let w = book.class.word();
         if p.descendants()
-            .any(|n| changes::tracked(n, w) && xml::selected(n))
+            .any(|n| changes::tracked(n, w) && xml::selected(n) && !super::boxes::inside(n, p))
         {
             let text = model_text(model, id)?;
             let source = (&*model, self.style, text);

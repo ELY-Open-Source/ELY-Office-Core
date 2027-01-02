@@ -3,8 +3,10 @@ use super::*;
 use crate::pdf::gradient::function;
 use eoc_model::{BorderLine, CellFill, ColorStop, FillPattern, GradientStop, LineStyle};
 use eoc_render::{
-    CellArea, CellLine, EMU_PER_LOGICAL_PX, LineRun, Rect, dash_lengths, pattern_bits, relief,
+    CellArea, CellLine, Dashes, EMU_PER_LOGICAL_PX, LineRun, Rect, dashes, pattern_bits,
+    printed_bits, relief,
 };
+use std::num::NonZeroU16;
 
 fn clip(content: &mut String, rect: &Rect, operator: &str) -> Result<()> {
     writeln!(
@@ -33,10 +35,12 @@ fn stops(source: &[GradientStop]) -> Vec<ColorStop> {
         .collect()
 }
 
-/// Size of one logical pixel and the start of patterns and dashes.
+/// Scale of the page, size of one logical pixel and the start of patterns and dashes.
 struct Unit {
+    factor: f64,
     pixel: f64,
     origin: [f64; 2],
+    paper: Option<NonZeroU16>,
 }
 
 impl Painter<'_, '_> {
@@ -47,8 +51,10 @@ impl Painter<'_, '_> {
         }
         let factor = f64::from(source.source.percent) / 100.;
         let unit = Unit {
+            factor,
             pixel: EMU_PER_LOGICAL_PX as f64 * factor,
             origin: scene.origin,
+            paper: scene.paper,
         };
         page.content.push_str("/Artifact BMC\n");
         for (index, area) in scene.areas.iter().enumerate() {
@@ -76,9 +82,9 @@ impl Painter<'_, '_> {
             }
             match line.run {
                 LineRun::Horizontal | LineRun::Vertical => {
-                    edge(page, line, factor, source.rtl, &unit)?;
+                    edge(page, line, source.rtl, &unit)?;
                 }
-                LineRun::Down | LineRun::Up => diagonal(page, line, factor, source.rtl, &unit)?,
+                LineRun::Down | LineRun::Up => diagonal(page, line, source.rtl, &unit)?,
             }
         }
         page.content.push_str("EMC\n");
@@ -126,7 +132,7 @@ impl Painter<'_, '_> {
                 ink,
                 paper,
             } => {
-                let tile = self.tile(*pattern, *ink, unit)?;
+                let tile = self.tile(*pattern, [*ink, *paper], unit)?;
                 let mut content = color(*paper);
                 clip(&mut content, &area.rect, "f")?;
                 writeln!(content, "/Pattern cs /P{tile} scn")?;
@@ -232,28 +238,52 @@ impl Painter<'_, '_> {
         }
     }
 
-    fn tile(&mut self, pattern: FillPattern, ink: [u8; 3], unit: &Unit) -> Result<Id> {
+    fn tile(
+        &mut self,
+        pattern: FillPattern,
+        [ink, paper]: [[u8; 3]; 2],
+        unit: &Unit,
+    ) -> Result<Id> {
+        let (rows, pixel, origin) = if unit.paper.is_some() {
+            (printed_bits(pattern).to_vec(), 914_400. / 600., [0.; 2])
+        } else {
+            (pattern_bits(pattern).to_vec(), unit.pixel, unit.origin)
+        };
         let key = (
             pattern,
-            ink,
-            unit.pixel.to_bits(),
-            unit.origin.map(f64::to_bits),
+            [ink, paper],
+            pixel.to_bits(),
+            origin.map(f64::to_bits),
         );
         if let Some(&id) = self.tiles.get(&key) {
             return Ok(id);
         }
-        let mut content = color(ink);
-        for (y, row) in pattern_bits(pattern).into_iter().enumerate() {
-            for x in (0..8).filter(|x| row & (128 >> x) != 0) {
-                writeln!(content, "{x} {y} 1 1 re")?;
+        let mut content = String::new();
+        if unit.paper.is_some() {
+            // Excel prints its tiles as pictures, which viewers smooth where they are smaller than a pixel.
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            writeln!(
+                content,
+                "q 8 0 0 -8 0 8 cm\nBI /W 8 /H 8 /BPC 1 /CS [/I /RGB 1 <{}{}>] /F /AHx ID {}>\nEI\nQ",
+                hex(&paper),
+                hex(&ink),
+                hex(&rows)
+            )?;
+        } else {
+            content.push_str(&color(ink));
+            for (y, row) in rows.iter().enumerate() {
+                for x in (0..8).filter(|x| row & (128 >> x) != 0) {
+                    writeln!(content, "{x} {y} 1 1 re")?;
+                }
             }
+            content.push_str("f\n");
         }
-        content.push_str("f\n");
-        let scale = points(unit.pixel);
-        let [x, y] = unit.origin.map(points);
+        let scale = points(pixel);
+        let [x, y] = origin.map(points);
+        let height = rows.len();
         let id = self.out.text(
             &format!(
-                " /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 4] /XStep 8 /YStep 4 /Resources << >> /Matrix [{scale} 0 0 {scale} {x} {y}]"
+                " /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 {height}] /XStep 8 /YStep {height} /Resources << >> /Matrix [{scale} 0 0 {scale} {x} {y}]"
             ),
             content.as_bytes(),
         )?;
@@ -285,18 +315,14 @@ fn stroke(
     [from, to]: [[f64; 2]; 2],
     width: f64,
     rgb: [u8; 3],
-    dash: (LineStyle, f64),
-    unit: &Unit,
+    (dashes, position): (&Dashes, f64),
+    factor: f64,
 ) -> Result<()> {
     page.content.push_str(&stroke_color(rgb));
-    let lengths = dash_lengths(dash.0);
-    let list: Vec<_> = lengths
-        .iter()
-        .map(|&n| points(f64::from(n) * unit.pixel))
-        .collect();
-    let period: f64 = lengths.iter().map(|&n| f64::from(n) * unit.pixel).sum();
+    let list: Vec<_> = dashes.lengths.iter().map(|n| points(n * factor)).collect();
+    let period = dashes.lengths.iter().sum::<f64>() * factor;
     let phase = if period > 0. {
-        dash.1.rem_euclid(period)
+        (position - dashes.start * factor).rem_euclid(period)
     } else {
         0.
     };
@@ -312,7 +338,63 @@ fn stroke(
     Ok(())
 }
 
-fn edge(page: &mut Page, item: &CellLine, factor: f64, rtl: bool, unit: &Unit) -> Result<()> {
+/// Dashes whose ends lean by the width of the line. `first` lies where the first one begins at the upper or left side.
+fn slanted(
+    page: &mut Page,
+    item: &CellLine,
+    [start, end, first]: [f64; 3],
+    (at, width): (f64, f64),
+    lengths: [f64; 4],
+) -> Result<()> {
+    let level = item.run == LineRun::Horizontal;
+    let [near, far] = [at - width / 2., at + width / 2.];
+    let rect = if level {
+        Rect {
+            left: start,
+            top: near,
+            right: end,
+            bottom: far,
+        }
+    } else {
+        Rect {
+            left: near,
+            top: start,
+            right: far,
+            bottom: end,
+        }
+    };
+    page.content.push_str("q\n");
+    clip(&mut page.content, &rect, "W n")?;
+    page.content.push_str(&color(item.line.rgb));
+    let [long, gap, short, rest] = lengths;
+    let period = long + gap + short + rest;
+    let mut from = first + ((start - first) / period).floor() * period;
+    while from - width < end {
+        for (a, b) in [
+            (from, from + long),
+            (from + long + gap, from + period - rest),
+        ] {
+            let corners = [(a, near), (b, near), (b - width, far), (a - width, far)];
+            for (index, (along, across)) in corners.into_iter().enumerate() {
+                let [x, y] = if level {
+                    [along, across]
+                } else {
+                    [across, along]
+                }
+                .map(points);
+                let step = if index == 0 { "m" } else { "l" };
+                writeln!(page.content, "{x} {y} {step}")?;
+            }
+            page.content.push_str("h\n");
+        }
+        from += period;
+    }
+    page.content.push_str("f\nQ\n");
+    Ok(())
+}
+
+fn edge(page: &mut Page, item: &CellLine, rtl: bool, unit: &Unit) -> Result<()> {
+    let factor = unit.factor;
     let level = item.run == LineRun::Horizontal;
     let width = f64::from(item.line.width_emu) * factor;
     let frame = &item.frame;
@@ -327,7 +409,20 @@ fn edge(page: &mut Page, item: &CellLine, factor: f64, rtl: bool, unit: &Unit) -
     }
     start -= f64::from(item.joins[0]) * factor / 2.;
     end += f64::from(item.joins[1]) * factor / 2.;
-    let phase = start - unit.origin[usize::from(!level)];
+    let dashes = dashes(&item.line, unit.paper);
+    let origin = if unit.paper.is_some() {
+        0.
+    } else {
+        unit.origin[usize::from(!level)]
+    };
+    if let (LineStyle::SlantDashDot, Ok(lengths)) = (
+        item.line.style,
+        <[f64; 4]>::try_from(dashes.lengths.as_slice()),
+    ) {
+        let first = origin + dashes.start * factor;
+        let lengths = lengths.map(|n| n * factor);
+        return slanted(page, item, [start, end, first], (at, width), lengths);
+    }
     for (offset, width, rgb) in strips(&item.line, width) {
         let at = at + offset;
         let ends = if level {
@@ -335,12 +430,14 @@ fn edge(page: &mut Page, item: &CellLine, factor: f64, rtl: bool, unit: &Unit) -
         } else {
             [[at, start], [at, end]]
         };
-        stroke(page, ends, width, rgb, (item.line.style, phase), unit)?;
+        stroke(page, ends, width, rgb, (&dashes, start - origin), factor)?;
     }
     Ok(())
 }
 
-fn diagonal(page: &mut Page, item: &CellLine, factor: f64, rtl: bool, unit: &Unit) -> Result<()> {
+fn diagonal(page: &mut Page, item: &CellLine, rtl: bool, unit: &Unit) -> Result<()> {
+    let factor = unit.factor;
+    let dashes = dashes(&item.line, unit.paper);
     let frame = &item.frame;
     let down = (item.run == LineRun::Down) != rtl;
     let (y0, y1) = if down {
@@ -359,7 +456,14 @@ fn diagonal(page: &mut Page, item: &CellLine, factor: f64, rtl: bool, unit: &Uni
     for (offset, width, rgb) in strips(&item.line, width) {
         let (nx, ny) = (-dy / length * offset, dx / length * offset);
         let ends = [[frame.left + nx, y0 + ny], [frame.right + nx, y1 + ny]];
-        stroke(page, ends, width, rgb, (item.line.style, 0.), unit)?;
+        stroke(
+            page,
+            ends,
+            width,
+            rgb,
+            (&dashes, dashes.start * factor),
+            factor,
+        )?;
     }
     page.content.push_str("Q\n");
     Ok(())

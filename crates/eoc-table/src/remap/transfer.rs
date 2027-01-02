@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
-    Cell, CellAddress, CellDirection, CellLook, CellRange, CellValue, Model, ModelError, ObjectId,
+    Cell, CellAddress, CellLook, CellRange, CellReading, CellValue, Model, ModelError, ObjectId,
     StructuredTable, Table, WorksheetGrid,
 };
 
@@ -18,7 +18,7 @@ enum Attribute {
     Bold,
     Unlocked,
     Concealed,
-    Direction(CellDirection),
+    Reading(CellReading),
     Look(Arc<CellLook>),
 }
 
@@ -49,7 +49,7 @@ fn attributes(
         )
         .chain(
             grid.directions()
-                .map(move |(r, c, v)| (area(r, c), Attribute::Direction(v))),
+                .map(move |(r, c, v)| (area(r, c), Attribute::Reading(v))),
         )
         .chain(
             grid.looks()
@@ -83,7 +83,7 @@ fn set_format(grid: &mut WorksheetGrid, area: CellRange, attr: Attribute) -> Res
         Attribute::Wrap => grid.set_wrap(rows, columns, true),
         Attribute::Unlocked => grid.set_locked(rows, columns, false),
         Attribute::Concealed => grid.set_concealed(rows, columns, true),
-        Attribute::Direction(dir) => grid.set_direction(rows, columns, dir),
+        Attribute::Reading(reading) => grid.set_direction(rows, columns, reading),
         Attribute::Look(look) => grid.set_look(rows, columns, Some(look)),
     }
     .map_err(error)
@@ -153,8 +153,9 @@ impl Change<'_> {
                 continue;
             }
             let source = intersection(area, from);
-            // A move takes the merged cells apart that it lands on.
-            if source.is_some_and(|part| part != area)
+            // A copy keeps the part of a merged area that it takes. A move takes the merged cells apart
+            // that it lands on.
+            if !copy && source.is_some_and(|part| part != area)
                 || copy && intersection(area, to).is_some_and(|part| part != area)
             {
                 return Err(ModelError::InvalidRange(area));
@@ -251,6 +252,8 @@ impl Change<'_> {
                 let mut cell = item.clone();
                 if apart {
                     (cell.row_span, cell.column_span) = (1, 1);
+                } else if copy {
+                    (cell.row_span, cell.column_span) = (after.row_count, after.column_count);
                 }
                 let mut value = source.value(row, column);
                 if before != after

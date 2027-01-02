@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use eoc::export::PageSelection;
 use eoc::export::image::PageSet;
-use eoc::export::sheet::{SheetOptions, SheetOutput, SheetPages};
+use eoc::export::sheet::{BannerValues, SheetOptions, SheetOutput, SheetPages};
 use eoc::model::{CalculatedValue, CellAddress, CellValue, SheetVisibility, Snapshot};
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::edit::set_value;
@@ -122,6 +122,10 @@ fn pdf(
         allow_omissions: true,
         // The answers in bench/out come from a screen of 144 pixels per inch.
         screen: 144,
+        values: BannerValues {
+            now: Some(context.now),
+            ..BannerValues::default()
+        },
         ..SheetOptions::default()
     };
     let metrics =

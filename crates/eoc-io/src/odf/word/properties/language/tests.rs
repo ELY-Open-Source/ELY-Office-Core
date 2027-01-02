@@ -1,4 +1,4 @@
-use eoc_model::{EditTarget, Format, Model, ObjectId, TextFormat};
+use eoc_model::{EditTarget, Format, FormatLoss, FormatProperty, Model, ObjectId, TextFormat};
 
 use super::{Error, FO, Result, STYLE};
 use crate::odf::{self, CONTENT, INDEX, OFFICE, STYLES};
@@ -219,10 +219,12 @@ fn contradictory_sources_and_unrepresentable_language_edits_are_rejected() -> Re
         let id = initial.model().order()[0];
         let edited = doc.edit(initial.version(), |tx| {
             tx.set_text_format(id, 0..5, format("en_US"))
-        })?;
-        assert_eq!(package.encode(&edited), Err(Error::Unrepresentable));
-        let original = doc.undo(edited.version())?;
-        let (copy, _) = Package::open(&package.encode(&original)?)?;
+        });
+        assert_eq!(
+            edited.err(),
+            Some(FormatLoss::Text(FormatProperty::Language).into())
+        );
+        let (copy, _) = Package::open(&package.encode(&doc.snapshot()?)?)?;
         assert_eq!(copy.part(CONTENT)?, package.part(CONTENT)?);
         assert_eq!(copy.part(STYLES)?, package.part(STYLES)?);
     }

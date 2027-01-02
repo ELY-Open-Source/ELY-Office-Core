@@ -1,4 +1,7 @@
-use eoc_model::{CharacterStyle, Script, Strike, StyleId, StyleKind, Underline};
+use eoc_model::{
+    CharacterStyle, ComplexValues, Emphasis, Ligatures, Script, Strike, StyleId, StyleKind,
+    Underline,
+};
 
 use super::*;
 
@@ -73,6 +76,52 @@ const UNDERLINES: [(&str, Underline); 18] = [
     ("wavyDouble", Underline::WavyDouble),
 ];
 
+const SIGNS: [(&str, Emphasis); 5] = [
+    ("none", Emphasis::None),
+    ("dot", Emphasis::Dot),
+    ("comma", Emphasis::Comma),
+    ("circle", Emphasis::Circle),
+    ("underDot", Emphasis::UnderDot),
+];
+
+/// The value of `w14:ligatures` for these kinds, [MS-DOCX] 2.5.1.30.
+pub(super) fn ligatures_name(ligatures: Ligatures) -> String {
+    let kinds = [
+        (ligatures.standard, "standard"),
+        (ligatures.contextual, "contextual"),
+        (ligatures.historical, "historical"),
+        (ligatures.discretional, "discretional"),
+    ];
+    let named: Vec<_> = kinds
+        .iter()
+        .filter_map(|(on, name)| on.then_some(*name))
+        .collect();
+    match named.as_slice() {
+        [] => "none".to_owned(),
+        [_, _, _, _] => "all".to_owned(),
+        [first, others @ ..] => others.iter().fold((*first).to_owned(), |mut text, name| {
+            text.push_str(&name[..1].to_uppercase());
+            text + &name[1..]
+        }),
+    }
+}
+
+fn ligatures(name: &str) -> Option<Ligatures> {
+    (0..16)
+        .map(|bits| Ligatures {
+            standard: bits & 1 != 0,
+            contextual: bits & 2 != 0,
+            historical: bits & 4 != 0,
+            discretional: bits & 8 != 0,
+        })
+        .find(|kinds| ligatures_name(*kinds) == name)
+}
+
+pub(super) fn emphasis_name(emphasis: Emphasis) -> &'static str {
+    let same = |(_, known): &&(&str, Emphasis)| *known == emphasis;
+    SIGNS.iter().find(same).map_or("none", |(name, _)| name)
+}
+
 pub(super) fn underline_name(line: Underline) -> Option<&'static str> {
     let same = |(_, known): &&(&str, Underline)| *known == line;
     UNDERLINES.iter().find(same).map(|(name, _)| *name)
@@ -98,7 +147,35 @@ pub(in crate::word) fn font_size(raw: &str) -> Result<NonZeroU32> {
     NonZeroU32::new(points as u32 * 50).ok_or(Error::InvalidPackage)
 }
 
+/// The set of values for complex scripts. One that cannot be read counts as missing, because most text
+/// never uses them.
+pub(in crate::word) fn complex_values(pr: Node<'_, '_>, w: &str) -> ComplexValues {
+    let value = |name| child(pr, w, name).map(|n| n.attribute((w, "val")));
+    let bit = |name| value(name).and_then(|raw| crate::word::sections::on(raw, true).ok());
+    let size = value("szCs").flatten();
+    ComplexValues {
+        size_hundredths_pt: size.and_then(|raw| font_size(raw).ok()),
+        bold: bit("bCs"),
+        italic: bit("iCs"),
+    }
+}
+
+/// The properties of a run or a paragraph mark. Word keeps a second size, weight and slant for runs of
+/// complex scripts, whatever their letters are.
 pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
+    let on = |name| {
+        let flag = child(pr, w, name).map(|n| n.attribute((w, "val")));
+        flag.map_or(Ok(false), |value| crate::word::sections::on(value, true))
+    };
+    read(pr, w, on("cs")? || on("rtl")?)
+}
+
+/// The properties of a style. Its second set is handed down apart from these, see [`complex_values`].
+pub(in crate::word) fn usual(pr: Node<'_, '_>, w: &str) -> Result<Format> {
+    read(pr, w, false)
+}
+
+fn read(pr: Node<'_, '_>, w: &str, complex: bool) -> Result<Format> {
     use crate::word::sections::{measure, on, one};
     let bit = |name| {
         one(pr, w, name)?
@@ -141,8 +218,6 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
     let color_rgb = child(pr, w, "color")
         .and_then(|c| c.attribute((w, "val")))
         .and_then(rgb);
-    // Word keeps a second size, weight and slant for runs of complex scripts, whatever their letters are.
-    let complex = bit("cs")? == Some(true) || bit("rtl")? == Some(true);
     let [size, bold, italic] = if complex {
         ["szCs", "bCs", "iCs"]
     } else {
@@ -181,6 +256,10 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         strike,
         caps: bit("caps")?,
         small_caps: bit("smallCaps")?,
+        ligatures: val(pr, W14, "ligatures").and_then(ligatures),
+        emphasis: val(pr, w, "em")
+            .and_then(|name| SIGNS.iter().find(|(known, _)| *known == name))
+            .map(|(_, emphasis)| *emphasis),
         rtl: bit("rtl")?,
         spacing,
         position,

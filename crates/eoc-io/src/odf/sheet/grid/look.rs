@@ -91,9 +91,18 @@ fn degrees(value: &str) -> Result<i32> {
     Ok(degrees.rem_euclid(360.).round() as i32 % 360)
 }
 
+/// The rotation angle of a cell, whose quarter turns are kept apart from the other angles.
+pub(super) fn angle(reading: Option<CellReading>, look: &CellLook) -> i16 {
+    match reading.map(CellReading::direction) {
+        Some(CellDirection::BottomToTop) => 90,
+        Some(CellDirection::TopToBottom) => 270,
+        _ => look.alignment.rotation.rem_euclid(360),
+    }
+}
+
 /// The quarter turn that a rotation angle stands for.
-pub(super) fn quarter(angle: Option<&str>) -> Option<CellDirection> {
-    match angle.map(degrees)? {
+pub(super) fn quarter(angle: &str) -> Option<CellDirection> {
+    match degrees(angle) {
         Ok(90) => Some(CellDirection::BottomToTop),
         Ok(270) => Some(CellDirection::TopToBottom),
         _ => None,
@@ -126,7 +135,7 @@ fn alignment(
     unread: &Cell<bool>,
 ) -> Result<CellAlignment> {
     let cell = |key| catalog.property(CELL, name, STYLE, key);
-    let aligned = catalog.paragraph(name, "text-align")?.map(str::trim);
+    let aligned = catalog.paragraph(name, FO, "text-align")?.map(str::trim);
     let horizontal = if known(flag(cell("repeat-content")?), false, unread)? {
         CellHorizontal::Fill
     } else if cell("text-align-source")? == Some("value-type") {
@@ -148,7 +157,7 @@ fn alignment(
         _ => known(Err(Error::InvalidXml), CellVertical::Bottom, unread)?,
     };
     // A percentage refers to the parent style, where a worksheet cell has no indent.
-    let indent = match catalog.paragraph(name, "margin-left")?.map(str::trim) {
+    let indent = match catalog.paragraph(name, FO, "margin-left")?.map(str::trim) {
         Some(value) if !value.ends_with('%') => {
             let indent = scaled_emu(value, 1)
                 .and_then(|v| u32::try_from(v.max(0)).map_err(|_| Error::InvalidXml));
@@ -170,7 +179,7 @@ fn alignment(
             n if n > 180 => (n - 360) as i16,
             n => n as i16,
         },
-        stacked: false,
+        stacked: cell("direction")? == Some("ttb"),
         shrink: known(flag(cell("shrink-to-fit")?), false, unread)?,
     })
 }
@@ -317,12 +326,9 @@ pub(super) fn changes(plain: &Face, old: &CellLook, new: &CellLook) -> Result<Ve
     if a.indent_emu != b.indent_emu {
         out.push((FO, "margin-left", Some(cm(b.indent_emu.into()))));
     }
-    if b.stacked {
-        return Err(Error::Unrepresentable);
-    }
-    if a.rotation != b.rotation {
-        let angle = b.rotation.rem_euclid(360);
-        out.push((STYLE, "rotation-angle", Some(angle.to_string())));
+    if a.stacked != b.stacked {
+        let value = if b.stacked { "ttb" } else { "ltr" };
+        out.push((STYLE, "direction", Some(value.into())));
     }
     if a.shrink != b.shrink {
         out.push((STYLE, "shrink-to-fit", Some(b.shrink.to_string())));

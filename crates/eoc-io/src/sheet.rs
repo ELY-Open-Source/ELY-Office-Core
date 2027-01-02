@@ -11,6 +11,7 @@ mod filters;
 pub(crate) mod formula;
 mod group_write;
 mod groups;
+mod guard;
 mod hyperlinks;
 pub(crate) mod iso;
 mod pivot;
@@ -673,9 +674,9 @@ pub(crate) fn read_range(
 ) -> Result<usize> {
     let (workbook, paths) = worksheets(book)?;
     model.set_calculation_settings(settings::read(book)?)?;
-    if workbook::structure_locked(workbook.root_element())? {
-        model.report(DiagnosticKind::ProtectedStructure, Location::Document)?;
-    }
+    let (structure, key) = guard::structure(workbook.root_element())?;
+    model.set_structure_protection(structure)?;
+    model.set_protection_key(None, key)?;
     let ns = book.class.sheet();
     let mut targets = None;
     let root_node = workbook.root_element();
@@ -705,7 +706,9 @@ pub(crate) fn read_range(
     let mut formats = constraints::formats(root_style)?;
     formats.set_colors(styles::Colors::read(book, root_style)?)?;
     if start == 0 {
-        model.set_slicer_looks(slicers::looks(root_style, &formats.looks.colors())?);
+        let looks = slicers::looks(root_style, &formats.looks.colors())?;
+        model.set_slicer_looks(looks.slicers);
+        model.set_timeline_looks(looks.timelines);
     }
     model.set_character_widths(true);
     model.set_plain_bold(formats.plain().bold);
@@ -713,6 +716,7 @@ pub(crate) fn read_range(
     if let Some(palette) = formats.looks.colors().palette() {
         model.set_sheet_palette(palette);
     }
+    model.set_table_styles(styles::table_styles(root_style, &formats.looks.colors())?);
     let text = formats.plain().defaults();
     if text != eoc_model::Format::default() {
         model.set_document_format(Some(text))?;
@@ -820,6 +824,7 @@ pub(crate) fn read_range(
         )?;
         if model.sheet(id).is_some() {
             model.set_sheet_permissions(id, tracks::permissions(sheet)?)?;
+            model.set_protection_key(Some(id), tracks::key(sheet)?)?;
         }
         let mut report = constraints::Report::new(model, id, sheet)?;
         let entries = strings.get().map_or(&[][..], |s| s);
@@ -888,6 +893,9 @@ pub(crate) fn read_range(
     let sheets: Vec<_> = sheets.collect();
     pivot::read(book, model, &sheets, &paths, remaining).map_err(over_memory)?;
     if complete {
+        eoc_table::slicers::drop_sorted_orders(model)?;
+    }
+    if complete {
         let hints = crate::opc::chain::hints(book, &tabs, &loaded, model)?;
         *remaining = remaining
             .checked_sub(
@@ -928,6 +936,7 @@ pub(crate) fn settle(
         .filter(|(id, _)| waiting.tables.contains(id))
         .collect();
     pivot::read(book, model, &sheets, &paths, remaining).map_err(over_memory)?;
+    eoc_table::slicers::drop_sorted_orders(model)?;
     waiting.finish(model)
 }
 
@@ -968,10 +977,12 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     }) {
         return Ok(());
     }
-    let (_, paths) = worksheets(&Opc::open(out)?)?;
+    let current = Opc::open(out)?;
+    let (_, paths) = worksheets(&current)?;
     if paths.len() != after.order().len() {
         return Err(Error::Unrepresentable);
     }
+    let queried = structured::queried(book, &paths)? || structured::queried(&current, &paths)?;
     let mut changed = Vec::new();
     for (&id, path) in after.order().iter().zip(&paths) {
         let old = match before.object(id) {
@@ -1019,6 +1030,14 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             {
                 return Err(Error::Unrepresentable);
             }
+        }
+    }
+    if queried {
+        let places = after.order().iter().zip(&paths);
+        let places = places.filter_map(|(&id, path)| Some((after.tab_index(id)?, path.as_str())));
+        let places: Vec<_> = places.collect();
+        if let Some(workbook) = structured::names(book, &Opc::open(out)?, &places)? {
+            out.set(book.main, workbook)?;
         }
     }
     Ok(())
@@ -1071,6 +1090,7 @@ pub(crate) fn write_sheets(
     let mut copied = Vec::new();
     let mut inserted = Vec::new();
     metadata::write_names(before, after, out, book.main)?;
+    guard::write_structure(before, after, book.main, ns, out)?;
     let original_xml = |owner| {
         let i = original
             .iter()
@@ -1097,13 +1117,18 @@ pub(crate) fn write_sheets(
         }
         let protection = after.sheet(id).map(|s| s.protection).unwrap_or_default();
         let permissions = after.sheet_permissions(id);
+        let key = after.protection_key(Some(id));
         let xml = if *index == usize::MAX {
             let empty = Table::new(ROWS, COLUMNS)?;
             let base = format!("{}<sheetData/></worksheet>", start(ns));
             let (xml, changed) = update::table(&base, ns, &empty, new, &shared, &text)?;
             counts_changed |= changed;
             let xml = tracks::write(&empty, new, Default::default(), protection, ns, &xml)?;
-            tracks::permit(xml, ns, protection, permissions)?
+            let xml = tracks::permit(xml, ns, protection, permissions)?;
+            match key {
+                Some(_) => guard::sheet_key(xml, ns, key)?,
+                None => xml,
+            }
         } else {
             let source_id = *original.get(*index).ok_or(Error::InvalidPackage)?;
             let Object::Table(old) = before.object(source_id)? else {
@@ -1128,6 +1153,7 @@ pub(crate) fn write_sheets(
                 && !clear
                 && old_protection == protection
                 && before.sheet_permissions(source_id) == permissions
+                && before.protection_key(Some(source_id)) == key
                 && !annotations::renamed(before, after, new)
                 && !controls::renamed(new, id, [&sheets, &renamed]);
             if unchanged && !change_dates {
@@ -1155,7 +1181,12 @@ pub(crate) fn write_sheets(
                 xml = workbook::clear_code_name(xml, ns)?;
             }
             let xml = tracks::write(old, new, old_protection, protection, ns, &xml)?;
-            tracks::permit(xml, ns, protection, permissions)?
+            let xml = tracks::permit(xml, ns, protection, permissions)?;
+            if before.protection_key(Some(source_id)) == key {
+                xml
+            } else {
+                guard::sheet_key(xml, ns, key)?
+            }
         };
         let xml = annotations::write(
             before,

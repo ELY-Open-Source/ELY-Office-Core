@@ -481,3 +481,72 @@ fn text_after_reports_the_first_argument_that_it_cannot_read() {
         );
     }
 }
+
+#[test]
+fn clean_removes_the_control_characters_that_excel_removes() {
+    let (model, at) = book();
+    for (code, length) in [
+        (1, 2.0),
+        (31, 2.0),
+        (32, 3.0),
+        (127, 3.0),
+        (128, 2.0),
+        (159, 2.0),
+        (160, 3.0),
+        (8203, 3.0),
+    ] {
+        let formula = format!("=LEN(CLEAN(\"x\"&UNICHAR({code})&\"y\"))");
+        let result = run(&model, at, &formula).unwrap();
+        assert_eq!(result.values, [Number(length)], "{code}");
+    }
+}
+
+#[test]
+fn a_lone_holiday_ignores_the_chosen_weekend_as_in_excel() {
+    let (mut model, at) = book();
+    put(&mut model, at.table, [(0, 0, CellValue::Number(44_228.0))]);
+    // Sunday and Monday are free, and the 1st of February 2021 was a Monday.
+    for (holidays, days) in [
+        ("44228", 41.0),
+        ("DATE(2021,2,1)", 41.0),
+        ("A1", 42.0),
+        ("{44228,44228}", 42.0),
+        ("44233", 42.0),
+        ("{44233,50000}", 41.0),
+    ] {
+        let formula = format!("=NETWORKDAYS.INTL(44227,44286,2,{holidays})");
+        let result = run(&model, at, &formula).unwrap();
+        assert_eq!(result.values, [Number(days)], "{holidays}");
+    }
+}
+
+#[test]
+fn a_search_for_an_odd_yield_that_never_settles_gives_its_last_value_as_in_excel() {
+    let (model, at) = book();
+    for (formula, expected) in [
+        (
+            "=ODDFYIELD(44000,45291,43900,44196,0.05,98,44227,2,1)",
+            2.892_573_931_253_022_8,
+        ),
+        (
+            "=ODDFYIELD(44000,45291,43300,44196,0.05,98,44227,4,1)",
+            2.241_328_070_738_213_3,
+        ),
+        (
+            "=ODDFYIELD(44000,45291,43900,44196,0.05,98,44227,4,0)",
+            2.261_580_997_336_414,
+        ),
+    ] {
+        let result = run(&model, at, formula).unwrap();
+        let [Number(found)] = result.values[..] else {
+            panic!("{formula} {:?}", result.values);
+        };
+        assert!((found - expected).abs() < 1e-11, "{formula} {found}");
+    }
+    let refused = run(
+        &model,
+        at,
+        "=ODDFYIELD(44000,45291,43900,44196,10,98,100,2,1)",
+    );
+    assert_eq!(refused.unwrap().values, [Error("#NUM!".into())]);
+}

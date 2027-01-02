@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eoc::model::{
     CellAddress, CellValue, Comment, CommentReply, CommentTarget, Crop, Drawing, EditTarget,
-    ModelError, Object, Picture, Shape, SlideSize, Snapshot, Transaction,
+    FormatLoss, ModelError, Object, Picture, Shape, SlideSize, Snapshot, Transaction,
 };
 use eoc::table::edit::set_value;
 use eoc::{
@@ -262,9 +262,13 @@ fn a23_five_edited_rounds_keep_version_comments_and_picture_bytes() -> Result {
             let mut other = Session::default();
             let id = other.create(format)?;
             let doc = other.document(id)?;
-            let made = doc.edit(doc.snapshot()?.version(), |tx| fill(tx, true, true))?;
-            let refused = other.encode(&made, SaveTarget::NewFile);
-            assert_eq!(refused, Err(FileError::Unrepresentable), "{format:?}");
+            let refused = doc.edit(doc.snapshot()?.version(), |tx| fill(tx, true, true));
+            let loss = if remarks(format) {
+                FormatLoss::Reply
+            } else {
+                FormatLoss::Comment
+            };
+            assert_eq!(refused.err(), Some(loss.into()), "{format:?}");
         }
         for round in 1..=5 {
             let mut session = Session::default();

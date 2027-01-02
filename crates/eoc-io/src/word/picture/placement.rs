@@ -200,9 +200,8 @@ fn wrap_options(
         _ => return Err(Error::Unsupported),
     };
     let polygon = matches!(layout.wrap, WrapMode::Tight | WrapMode::Through);
-    if behind && layout.wrap != WrapMode::Behind
-        || !polygon && one(wrap, wp, "wrapPolygon")?.is_some()
-    {
+    layout.behind = behind && layout.wrap != WrapMode::Behind;
+    if !polygon && one(wrap, wp, "wrapPolygon")?.is_some() {
         return Err(Error::Unsupported);
     }
     if polygon || layout.wrap == WrapMode::Square {

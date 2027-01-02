@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use eoc_model::{
     CalculatedValue, CellAddress, CellKind, CellRange, DrawingAnchor, EditTarget, LineStyle,
-    ModelError, Object, ObjectId, PrintArea, SheetDrawing, SheetPrintSettings, SheetVisibility,
-    Snapshot, Table, Transaction, Version, WorksheetGrid,
+    ModelError, Object, ObjectId, PrintArea, PrintOrder, SheetDrawing, SheetPrintSettings,
+    SheetVisibility, Snapshot, Table, Transaction, Version, WorksheetGrid,
 };
 use eoc_render::{CellScene, EMU_PER_LOGICAL_PX, MAX_EMU, MergeIndex, Rect, RenderError};
 
@@ -85,10 +85,11 @@ pub struct PrintPlan {
 
 /// Excel 16.0.20625 prints fills and lines 4/600 inch to the right of and below the edges that text
 /// keeps to, at every scale of the page. Lines are 8/600 inch thick for each pixel, in whole units after
-/// the scale, and hairlines always one unit. On a scaled page of a sheet from right to left they lie three
+/// the scale. Hairlines are solid and always one unit, with a pen of 0.14 points along their middle. On a scaled page of a sheet from right to left they lie three
 /// units to the left, except for gridlines and the lines of headings. See bench/office/excel_scale_lines.ps1 and excel_align_place.ps1.
 fn settle(scene: &mut CellScene, percent: u16, rtl: bool) {
     const UNIT: u32 = 914_400 / 600;
+    const PEN: u64 = 1778;
     let down = f64::from(4 * UNIT);
     let along = if rtl && percent != 100 {
         -f64::from(3 * UNIT)
@@ -122,7 +123,8 @@ fn settle(scene: &mut CellScene, percent: u16, rtl: bool) {
             *corner = moved(*corner);
         }
     }
-    for line in &mut scene.lines {
+    let mut lines = Vec::with_capacity(scene.lines.len());
+    for mut line in scene.lines.drain(..) {
         let of_page = [GRID_LINE, FRAME_LINE].contains(&line.line);
         let along = if of_page { down } else { along };
         shift(&mut line.frame, along);
@@ -130,20 +132,31 @@ fn settle(scene: &mut CellScene, percent: u16, rtl: bool) {
         if line.line == FRAME_LINE {
             line.line.width_emu = full(8);
             line.joins = [full(8); 2];
+            lines.push(line);
             continue;
         }
-        if line.line == GRID_LINE {
-            line.line.width_emu = full(1);
-            line.joins = line.joins.map(thick);
-            continue;
-        }
-        line.joins = line.joins.map(thick);
-        line.line.width_emu = if line.line.style == LineStyle::Hair {
-            full(1)
-        } else {
-            thick(line.line.width_emu)
+        let hair = line.line.style == LineStyle::Hair;
+        // A crossing line of one pixel covers the end of a hairline, or is one itself.
+        let thin = |join: u32| {
+            if hair && join <= pixel {
+                full(1)
+            } else {
+                thick(join)
+            }
         };
+        line.joins = line.joins.map(thin);
+        if line.line == GRID_LINE || hair {
+            line.line.style = LineStyle::Solid;
+            line.line.width_emu = full(1);
+            lines.push(line);
+            line.line.width_emu = ((PEN * 100 + percent / 2) / percent) as u32;
+        } else {
+            line.line.width_emu = thick(line.line.width_emu);
+        }
+        lines.push(line);
     }
+    scene.lines = lines;
+    scene.paper = NonZeroU16::new(percent as u16);
 }
 
 impl PrintPlan {
@@ -178,6 +191,8 @@ impl PrintPlan {
             top: place.top + shift,
             middle: place.middle + if wraps { shift } else { shift / 2 },
             pitch,
+            last: place.last - shift,
+            ..place
         })
     }
 
@@ -187,6 +202,27 @@ impl PrintPlan {
 
     pub fn pages(&self) -> &[PrintPage] {
         &self.pages
+    }
+
+    /// Where the cells of a page stand.
+    pub fn area(&self, page: usize) -> Option<PrintRect> {
+        let page = self.pages.get(page)?;
+        let bounds = |tracks: surface::Tracks<'_>| {
+            let edges = tracks
+                .shown
+                .iter()
+                .flat_map(|track| [track.lead, track.trail]);
+            let low = edges.clone().fold(f64::INFINITY, f64::min);
+            (low as u64, (edges.fold(low, f64::max) - low) as u64)
+        };
+        let (x, width) = bounds(self.tracks(page, &self.columns, true));
+        let (y, height) = bounds(self.tracks(page, &self.rows, false));
+        Some(PrintRect {
+            x,
+            y,
+            width,
+            height,
+        })
     }
 
     /// Zero-based page. The whole range must be inside one printed region with a visible anchor.
@@ -475,90 +511,133 @@ pub fn set_settings(
     tx.replace(sheet, Object::Table(next))
 }
 
-/// What Excel 16.0.20625 prints without a print area: everything from the first cell to the last one
-/// with content. See bench/office/excel_used.ps1.
-fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<PrintArea> {
-    let mut bounds: Option<PrintArea> = None;
-    let mut add = |r, c, height, width| {
-        if plan.rows.edge(r) == plan.rows.edge(r + 1)
-            || plan.columns.edge(c) == plan.columns.edge(c + 1)
-        {
-            return;
-        }
-        let area = bounds.get_or_insert(PrintArea {
-            rows: 0..0,
-            columns: 0..0,
-        });
-        area.rows.end = area.rows.end.max(r + height);
-        area.columns.end = area.columns.end.max(c + width);
-    };
-    for ((r, c), cell) in data.cells() {
-        let merged = cell.row_span > 1 || cell.column_span > 1;
-        if merged || data.cell_kind(r, c) != CellKind::Blank || cell.style.is_some() {
-            add(r, c, cell.row_span, cell.column_span);
-        }
-    }
+/// Calls `add` with the rows and columns of everything that Excel 16.0.20625 prints without a print area. The
+/// flags tell a look of whole rows and one of whole columns, which print only beside other content.
+/// See bench/office/excel_used.ps1.
+fn contents(
+    snapshot: &Snapshot,
+    plan: &PrintPlan,
+    data: &Table,
+    add: &mut dyn FnMut(Range<u32>, Range<u32>, [bool; 2]),
+) {
+    let mut one = |r: u32, c: u32| add(r..r + 1, c..c + 1, [false; 2]);
     for (at, value) in snapshot.results_in(plan.sheet, 0..data.rows(), 0..data.columns()) {
         if *value != CalculatedValue::Blank {
-            add(at.row, at.column, 1, 1);
+            one(at.row, at.column);
         }
     }
     for (at, _) in snapshot
         .model()
         .formula_caches_in(plan.sheet, 0..data.rows())
     {
-        add(at.row, at.column, 1, 1);
+        one(at.row, at.column);
     }
-    for table in data.structured_tables() {
-        let range = table.range(plan.sheet);
-        let styled = table.appearance.as_ref().is_some_and(|a| a.name.is_some());
-        if styled && range.row_count > 0 && range.column_count > 0 {
-            let last = (
-                range.first_row + range.row_count - 1,
-                range.first_column + range.column_count - 1,
-            );
-            add(last.0, last.1, 1, 1);
+    for spark in &data.annotations().sparklines {
+        one(spark.anchor.row, spark.anchor.column);
+    }
+    for ((r, c), cell) in data.cells() {
+        let merged = cell.row_span > 1 || cell.column_span > 1;
+        if merged || data.cell_kind(r, c) != CellKind::Blank || cell.style.is_some() {
+            add(r..r + cell.row_span, c..c + cell.column_span, [false; 2]);
         }
     }
-    // A look that reaches the last row or column formats whole tracks and prints only with content.
-    let mut wide = 0;
+    for table in data.structured_tables() {
+        let styled = table.appearance.as_ref().is_some_and(|a| a.name.is_some());
+        if styled && !table.rows.is_empty() && !table.column_range().is_empty() {
+            add(table.rows.clone(), table.column_range(), [false; 2]);
+        }
+    }
     if let Some(grid) = data.grid() {
         for (rows, columns, look) in grid.looks().filter(|(_, _, look)| look.is_visible()) {
+            // A look that reaches the last row or column formats whole tracks.
             let whole = [
                 (rows.start, data.columns() - 1),
                 (data.rows() - 1, columns.start),
             ];
-            let [row, column] = whole.map(|(r, c)| grid.look(r, c) == Some(&**look));
-            if row || column {
-                // Whole columns still print beside the content, whole rows do not.
-                if column && !row && rows.start == 0 {
-                    wide = wide.max(columns.end);
-                }
-                continue;
-            }
-            add(rows.start, columns.start, 1, 1);
-            add(rows.end - 1, columns.end - 1, 1, 1);
+            let whole = whole.map(|(r, c)| grid.look(r, c) == Some(&**look));
+            add(rows, columns, whole);
         }
     }
     for drawing in data.drawings().iter().filter(|drawing| drawing.printed) {
         if drawings::frame(&plan.rows, &plan.columns, &drawing.anchor).is_some() {
             let area =
                 drawings::cells(data, plan.sheet, &plan.rows, &plan.columns, &drawing.anchor);
-            let last = (
-                area.first_row + area.row_count - 1,
-                area.first_column + area.column_count - 1,
+            add(
+                area.first_row..area.first_row + area.row_count,
+                area.first_column..area.first_column + area.column_count,
+                [false; 2],
             );
-            add(area.first_row, area.first_column, 1, 1);
-            add(last.0, last.1, 1, 1);
         }
     }
-    for spark in &data.annotations().sparklines {
-        add(spark.anchor.row, spark.anchor.column, 1, 1);
-    }
+}
+
+/// Everything from the first cell to the last one with content.
+fn used_area(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> Option<PrintArea> {
+    let mut bounds: Option<PrintArea> = None;
+    let mut wide = 0;
+    let hidden = |axis: &Axis, index: u32| axis.edge(index) == axis.edge(index + 1);
+    contents(snapshot, plan, data, &mut |rows, columns, whole| {
+        if whole != [false; 2] {
+            // Whole columns still print beside the content, whole rows do not.
+            if whole == [false, true] && rows.start == 0 {
+                wide = wide.max(columns.end);
+            }
+            return;
+        }
+        for (r, c) in [(rows.start, columns.start), (rows.end - 1, columns.end - 1)] {
+            if hidden(&plan.rows, r) || hidden(&plan.columns, c) {
+                continue;
+            }
+            let area = bounds.get_or_insert(PrintArea {
+                rows: 0..0,
+                columns: 0..0,
+            });
+            area.rows.end = area.rows.end.max(r + 1);
+            area.columns.end = area.columns.end.max(c + 1);
+        }
+    });
     if let Some(area) = &mut bounds {
         area.columns.end = area.columns.end.max(wide);
     }
     bounds
+}
+
+/// How many pages remain without the empty ones at the end, which Excel leaves out where it has found the area
+/// itself. Empty pages between others stay. See bench/office/excel_empty_pages.ps1.
+fn filled_pages(snapshot: &Snapshot, plan: &PrintPlan, data: &Table) -> usize {
+    let bodies = |body: fn(&PrintPage) -> &Range<u32>| {
+        let mut bodies: Vec<_> = plan.pages.iter().map(|page| body(page).clone()).collect();
+        bodies.sort_unstable_by_key(|body| body.start);
+        bodies.dedup();
+        bodies
+    };
+    let (down, over) = (bodies(|page| &page.rows), bodies(|page| &page.columns));
+    let order = data.print_settings().order;
+    let last = |bodies: &[Range<u32>], range: &Range<u32>| {
+        let before = bodies.partition_point(|body| body.start < range.end);
+        before
+            .checked_sub(1)
+            .filter(|&last| bodies[last].end > range.start)
+    };
+    let mut count = 0;
+    let mut add = |rows: Range<u32>, columns: Range<u32>, _: [bool; 2]| {
+        if let (Some(row), Some(column)) = (last(&down, &rows), last(&over, &columns)) {
+            let index = match order {
+                PrintOrder::DownThenOver => column * down.len() + row,
+                PrintOrder::OverThenDown => row * over.len() + column,
+            };
+            count = count.max(index + 1);
+        }
+    };
+    contents(snapshot, plan, data, &mut add);
+    for text in &plan.overhangs {
+        add(
+            text.cell.row..text.cell.row + 1,
+            text.columns.clone(),
+            [false; 2],
+        );
+    }
+    count
 }
 
 pub fn paginate(
@@ -682,6 +761,10 @@ fn plan(
         }
         plan.overhangs.sort_unstable_by_key(Overhang::key);
     }
+    if settings.areas.is_empty() {
+        let count = filled_pages(snapshot, &plan, data);
+        plan.pages.truncate(count);
+    }
     Ok(plan)
 }
 
@@ -735,6 +818,14 @@ mod tests {
                 ..CellScene::default()
             };
             settle(&mut scene, percent, false);
+            let pen = scene.lines.remove(1).line;
+            assert_eq!((pen.width_emu * u32::from(percent) + 50) / 100, 1778);
+            assert!(
+                scene
+                    .lines
+                    .iter()
+                    .all(|line| line.line.style == LineStyle::Solid)
+            );
             for (line, units) in scene.lines.iter().zip(widths) {
                 let drawn = u64::from(line.line.width_emu) * u64::from(percent);
                 assert!(

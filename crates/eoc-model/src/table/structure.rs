@@ -376,7 +376,7 @@ impl Table {
                     let look = grid.look(key.0, key.1).cloned().map(Arc::new);
                     next_grid.set_look(rows.clone(), columns.clone(), look)?;
                 }
-                next_grid.set_direction(rows, columns, grid.direction(key.0, key.1))?;
+                next_grid.set_direction(rows, columns, grid.reading(key.0, key.1))?;
             }
             let mut cell = cell.clone();
             match edit.axis {
@@ -470,6 +470,7 @@ impl CellLayout {
             preferred_width: self.preferred_width,
             margins: self.margins,
             format: self.format.clone(),
+            complex: self.complex,
             horizontal: self.horizontal,
             line: self.line,
             flow: self.flow.clone(),

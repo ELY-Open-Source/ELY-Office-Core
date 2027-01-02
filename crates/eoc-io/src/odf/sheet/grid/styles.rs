@@ -29,7 +29,6 @@ struct NumberStyle<'a, 'i> {
 pub(in crate::odf::sheet) struct Catalog<'a, 'i> {
     automatic: Index<'a, 'i>,
     common: Index<'a, 'i>,
-    modern: bool,
     pub(in crate::odf::sheet) has_maps: bool,
     since_13: bool,
     numbers: BTreeMap<&'a str, Option<NumberStyle<'a, 'i>>>,
@@ -47,7 +46,7 @@ pub(super) struct CellStyle {
     pub concealed: bool,
     pub wrap: bool,
     pub bold: bool,
-    pub direction: Option<CellDirection>,
+    pub direction: Option<CellReading>,
     /// One-based record of the catalog, or zero for a plain cell.
     pub look: u32,
 }
@@ -58,7 +57,6 @@ impl<'a, 'i> Catalog<'a, 'i> {
         styles: Option<Node<'a, 'i>>,
     ) -> Result<Self> {
         let mut result = Self {
-            modern: root.attribute((OFFICE, "version")) == Some("1.4"),
             since_13: matches!(root.attribute((OFFICE, "version")), Some("1.3" | "1.4")),
             ..Self::default()
         };
@@ -180,9 +178,14 @@ impl<'a, 'i> Catalog<'a, 'i> {
         self.faces.get(name).copied()
     }
 
-    pub(super) fn paragraph(&self, name: Option<&str>, key: &str) -> Result<Option<&'a str>> {
+    pub(super) fn paragraph(
+        &self,
+        name: Option<&str>,
+        ns: &str,
+        key: &str,
+    ) -> Result<Option<&'a str>> {
         self.lookup(CELL, name, |style| {
-            Ok(property_node(style, PARAGRAPH)?.and_then(|n| n.attribute((FO, key))))
+            Ok(property_node(style, PARAGRAPH)?.and_then(|n| n.attribute((ns, key))))
         })
     }
 
@@ -360,17 +363,20 @@ impl<'a, 'i> Catalog<'a, 'i> {
         let protect = self.property(CELL, name, STYLE, "cell-protect")?;
         let unlocked = matches!(protect, Some("none" | "formula-hidden"));
         let concealed = protect.is_some_and(|value| value.contains("hidden"));
-        let direction = if self.property(CELL, name, STYLE, "direction")? == Some("ttb") {
-            Some(CellDirection::TopToBottom)
-        } else {
-            let turned = look::quarter(self.property(CELL, name, STYLE, "rotation-angle")?);
-            match self.property(CELL, name, STYLE, "writing-mode")? {
-                Some("rl" | "rl-tb") => Some(CellDirection::RightToLeft),
-                Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl") => Some(CellDirection::TopToBottom),
-                Some("sideways-lr") => Some(CellDirection::BottomToTop),
-                Some("lr" | "lr-tb") => turned.or(Some(CellDirection::LeftToRight)),
-                _ => turned,
+        // Excel writes the turn as an angle and the order into the paragraph. Both go before the mode of the cell.
+        let mode = self.property(CELL, name, STYLE, "writing-mode")?;
+        let turn = match (self.property(CELL, name, STYLE, "rotation-angle")?, mode) {
+            (Some(angle), _) => look::quarter(angle),
+            (None, Some("tb" | "tb-rl" | "tb-lr" | "sideways-rl")) => {
+                Some(CellDirection::TopToBottom)
             }
+            (None, Some("sideways-lr")) => Some(CellDirection::BottomToTop),
+            _ => None,
+        };
+        let leftward = match self.paragraph(name, STYLE, "writing-mode")?.or(mode) {
+            Some("rl" | "rl-tb") => Some(true),
+            Some("lr" | "lr-tb") => Some(false),
+            _ => None,
         };
         let weight = self.lookup(CELL, name, |style| {
             Ok(text_properties(style)?.and_then(|p| p.attribute((FO, "font-weight"))))
@@ -385,7 +391,7 @@ impl<'a, 'i> Catalog<'a, 'i> {
             unlocked,
             concealed,
             wrap,
-            direction,
+            direction: CellReading::new(turn, leftward),
             look: self.share(look)?,
         };
         Ok((style, unread))
@@ -677,23 +683,18 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
             };
             changes.push((STYLE, "cell-protect", Some(value.into())));
         }
-        if old.direction != new.direction {
-            if self.catalog.property(CELL, base, STYLE, "direction")? == Some("ttb") {
-                changes.push((STYLE, "direction", Some("ltr".into())));
-            }
-            let value = match new.direction {
+        let angle = look::angle(new.direction, looks[1]);
+        if look::angle(old.direction, looks[0]) != angle {
+            changes.push((STYLE, "rotation-angle", Some(angle.to_string())));
+        }
+        let order = new.direction.and_then(CellReading::leftward);
+        if old.direction.and_then(CellReading::leftward) != order {
+            let value = match order {
                 None => "page",
-                Some(CellDirection::LeftToRight) => "lr-tb",
-                Some(CellDirection::RightToLeft) => "rl-tb",
-                Some(CellDirection::TopToBottom) => "tb-rl",
-                Some(CellDirection::BottomToTop) if self.catalog.modern => "sideways-lr",
-                Some(CellDirection::BottomToTop) => return Err(Error::Unrepresentable),
+                Some(false) => "lr-tb",
+                Some(true) => "rl-tb",
             };
             changes.push((STYLE, "writing-mode", Some(value.into())));
-            let angle = self.catalog.property(CELL, base, STYLE, "rotation-angle")?;
-            if look::quarter(angle).is_some() && looks[0].alignment == looks[1].alignment {
-                changes.push((STYLE, "rotation-angle", Some("0".into())));
-            }
         }
         if old.bold != new.bold {
             let value = if new.bold { "bold" } else { "normal" };
@@ -756,7 +757,7 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         ];
         for change in &key.2 {
             let group = match (family, change.1) {
-                (CELL, "text-align" | "margin-left") => 1,
+                (CELL, "text-align" | "margin-left" | "writing-mode") => 1,
                 (CELL, key) if font::is_text(key) => {
                     groups[2].1.extend(font::scripts(change));
                     2

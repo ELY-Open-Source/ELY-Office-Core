@@ -1,8 +1,8 @@
 use std::mem::discriminant;
 
 use eoc_model::{
-    CalculatedValue, CalculationState, CellAddress, CellValue, Chart, Model, ModelError, Object,
-    SeriesData, Snapshot, Table,
+    CalculatedValue, CalculationState, CellAddress, CellRange, CellValue, Chart, LOST_REFERENCE,
+    Model, ModelError, Object, Series, SeriesData, Snapshot, Table,
 };
 
 use super::*;
@@ -58,12 +58,13 @@ fn lengths(
     Ok(())
 }
 
-fn ranges(chart: &Chart) -> Vec<CellRange> {
-    chart
-        .series
-        .iter()
-        .flat_map(|series| [Some(series.values), series.categories, series.name_range()])
-        .flatten()
+/// The ranges of both charts side by side.
+fn ranges(old: &Chart, new: &Chart) -> Vec<(CellRange, Option<CellRange>)> {
+    let own = |series: &Series| [series.values, series.categories, series.name_range()];
+    let pairs = old.series.iter().zip(&new.series);
+    pairs
+        .flat_map(|(old, new)| own(old).into_iter().zip(own(new)))
+        .filter_map(|(old, new)| Some((old?, new)))
         .collect()
 }
 
@@ -82,23 +83,30 @@ fn retarget(
     [old, new]: [&Chart; 2],
     [was, now]: [&[(ObjectId, &str)]; 2],
 ) -> Result<String> {
-    let (before, after) = (ranges(old), ranges(new));
-    if before.len() != after.len() {
+    if old.series.len() != new.series.len() {
         return Err(Error::Unrepresentable);
     }
+    let pairs = ranges(old, new);
+    let named = new
+        .series
+        .iter()
+        .any(|series| !series.name.is_empty() || series.name_cell.is_some());
     let doc = xml::parse(source)?;
     let c = chart::namespace(class);
     let mut edits = Edits::default();
     let formulas = doc.descendants().filter(|n| n.has_tag_name((c, "f")));
     for node in formulas.filter(|n| links::modelled(*n, c)) {
         let text = node.text().ok_or(Error::Unrepresentable)?;
+        if text.ends_with(LOST_REFERENCE) {
+            continue;
+        }
         let range =
             chart::parse_reference(text.trim(), was, false).map_err(|_| Error::Unrepresentable)?;
-        let index = before
-            .iter()
-            .position(|old| *old == range)
-            .ok_or(Error::Unrepresentable)?;
-        let next = after[index];
+        let found = pairs.iter().find(|(old, _)| *old == range);
+        let Some(next) = found.ok_or(Error::Unrepresentable)?.1 else {
+            links::lose(node, c, named, &mut edits)?;
+            continue;
+        };
         if next == range && was == now {
             continue;
         }

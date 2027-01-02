@@ -289,7 +289,7 @@ impl<'a, 'i> Scheme<'a, 'i> {
         }
         let mut changed = Palette::new();
         for (&role, &rgb) in &new.colors {
-            let slot = map[&role];
+            let slot = *map.get(&role).ok_or(Error::Unrepresentable)?;
             if changed.insert(slot, rgb).is_some_and(|v| v != rgb) {
                 return Err(Error::Unrepresentable);
             }
@@ -299,7 +299,8 @@ impl<'a, 'i> Scheme<'a, 'i> {
                 (physical == slot).then(|| old.colors.get(role)).flatten()
             });
             if previous != Some(&rgb) {
-                colors::write(self.slots[&slot], self.class, rgb, &mut edits)?;
+                let node = *self.slots.get(&slot).ok_or(Error::InvalidPackage)?;
+                colors::write(node, self.class, rgb, &mut edits)?;
             }
         }
         let result = edits.apply(self.latin[0].document().input_text())?;

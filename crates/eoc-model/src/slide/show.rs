@@ -188,6 +188,9 @@ impl Model {
 
 impl Transaction<'_> {
     pub fn set_show_setup(&mut self, setup: ShowSetup) -> Result<(), ModelError> {
+        if setup != *self.0.show_setup() {
+            self.0.admits(crate::NewContent::Show(&setup))?;
+        }
         self.0.set_show_setup(setup)
     }
 

@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use eoc_model::{CellDirection, EMU_PER_TWIP, GridTracks, Table, WorksheetGrid};
+use eoc_model::{CellDirection, CellReading, EMU_PER_TWIP, GridTracks, Table, WorksheetGrid};
 
 use super::{Error, Result, charge, check, protection, word};
 
@@ -13,7 +13,7 @@ pub(super) struct Format {
     locked: bool,
     concealed: bool,
     wrapped: bool,
-    direction: Option<CellDirection>,
+    direction: Option<CellReading>,
     /// Turned by an angle that a cell of the grid cannot have.
     tilted: bool,
 }
@@ -21,16 +21,16 @@ pub(super) struct Format {
 impl Format {
     pub(super) fn parse(data: &[u8]) -> Result<Self> {
         check(data.len() == 20 && data[8] >> 6 != 3)?;
-        let direction = match data[7] {
-            0 => match data[8] >> 6 {
-                1 => Some(CellDirection::LeftToRight),
-                2 => Some(CellDirection::RightToLeft),
-                _ => None,
-            },
+        let turn = match data[7] {
             90 => Some(CellDirection::BottomToTop),
             180 | 255 => Some(CellDirection::TopToBottom),
-            1..=179 => None,
+            0..=179 => None,
             _ => return Err(Error::InvalidPackage),
+        };
+        let leftward = match data[8] >> 6 {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
         };
         Ok(Self {
             ifmt: word(data, 2)?,
@@ -38,7 +38,7 @@ impl Format {
             locked: data[4] & 1 != 0,
             concealed: data[4] & 2 != 0,
             wrapped: data[6] & 8 != 0,
-            direction,
+            direction: CellReading::new(turn, leftward),
             tilted: !matches!(data[7], 0 | 90 | 180 | 255),
         })
     }
@@ -151,7 +151,7 @@ impl View {
             self.grid
                 .set_wrap(rows.clone(), cols.clone(), format.wrapped)?;
         }
-        if range || self.grid.stated_direction(r, c) != format.direction {
+        if range || self.grid.reading(r, c) != format.direction {
             charge(remaining, 24)?;
             self.grid.set_direction(rows, cols, format.direction)?;
         }

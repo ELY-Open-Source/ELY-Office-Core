@@ -106,7 +106,7 @@ struct Runs {
     bold: Vec<(Range<u32>, ())>,
     unlock: Vec<(Range<u32>, ())>,
     conceal: Vec<(Range<u32>, ())>,
-    directions: Vec<(Range<u32>, CellDirection)>,
+    directions: Vec<(Range<u32>, CellReading)>,
     looks: Vec<(Range<u32>, u32)>,
 }
 

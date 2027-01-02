@@ -5,8 +5,9 @@ use super::{
     boxes::check_boxes,
     panes::{Pane, intersect},
     place::{
-        Margins, TextFrame, centered_columns, line_rules, place, reads_leftward, stands_right,
+        Margins, TextFrame, centered_columns, line_rules, place, reads_leftward, stands_right, trim,
     },
+    turned::Turns,
 };
 use crate::controls::{self, Press};
 use crate::drawings::{self, Artwork};
@@ -15,14 +16,14 @@ use crate::slicers;
 use crate::surface::{self, CellOverlay, Track, Tracks};
 use crate::timelines;
 use eoc_model::{
-    CalculatedValue, CellAddress, CellDirection, CellHorizontal, CellRange, CellValue,
-    CellVertical, ConditionalStyle, ControlKind, EditTarget, Format, Location, Model, ModelError,
-    Object, SheetGraphic, Snapshot, Strike, Table, TextFormat, Underline, Version, halves,
+    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellRange, CellValue, CellVertical,
+    ControlKind, EditTarget, Format, Location, Model, ModelError, Object, RuleBorders, RuleLook,
+    SheetGraphic, Snapshot, Strike, Table, TextFormat, Underline, Version, halves,
 };
 use eoc_render::chart::ChartForm;
 use eoc_render::{
     CellSurface, CellTarget, DevicePoint, DeviceRect, EMU_PER_LOGICAL_PX, EMU_PER_PT, GlyphCanvas,
-    MAX_EMU, Rect, RenderError, simd::Kernels, styled_ranges, text_style,
+    MAX_EMU, Medium, Rect, RenderError, simd::Kernels, styled_ranges, text_style,
 };
 use eoc_text::{Fonts, PASSED_BREAK, Paragraph, Shift, StyledRange, TextLayout, TextStyle};
 use std::borrow::Cow;
@@ -183,7 +184,7 @@ pub struct PlacedText {
 
 pub struct CellFrame<'a> {
     pub address: CellAddress,
-    pub conditional: Option<&'a ConditionalStyle>,
+    pub conditional: Option<&'a RuleLook>,
     pub wrap: bool,
     pub text: TextFrame,
     /// The scale of the page on which Excel prints the text. None for the screen.
@@ -227,7 +228,7 @@ fn margins(
     [style, normal]: [&TextStyle; 2],
 ) -> Result<Margins> {
     let indent = i64::from(cell.text.alignment.indent_emu);
-    let digit = printed_width(fonts, "0", style, cell.printed)?;
+    let digit = digit_width(fonts, style, cell.printed)?;
     let Some(percent) = cell.printed else {
         let quarter = digit / 4;
         return Ok(Margins {
@@ -235,6 +236,13 @@ fn margins(
             right: quarter,
             center: 0,
             indent,
+            turns: Turns {
+                along: [quarter + EMU_PER_PT, quarter - EMU_PER_PT],
+                beside: quarter + EMU_PER_PT / 2,
+                aside: [EMU_PER_PT / 4, EMU_PER_PT / 8, EMU_PER_PT / 2],
+                upright: [quarter + EMU_PER_PT, quarter - EMU_PER_PT / 4],
+                leaning: EMU_PER_PT / 2,
+            },
         });
     };
     let unit = printed_units(1, percent);
@@ -272,7 +280,25 @@ fn margins(
         right: units(quarter + right),
         center: units(center),
         indent: units(indent),
+        turns: turns(quarter, percent),
     })
+}
+
+/// For a quarter of a digit in units of the page. On a reduced page texts that run down move to the right.
+fn turns(quarter: i64, percent: NonZeroU16) -> Turns {
+    let units = |count| printed_units(count, percent);
+    let scale = i64::from(percent.get());
+    let reduced = (100 - scale).max(0);
+    Turns {
+        along: [
+            units(quarter + PRINTED_SHIFT),
+            units(quarter + 1 - PRINTED_SHIFT),
+        ],
+        beside: units(quarter + (6 * scale + 50) / 100),
+        aside: [2, 1.max(15 * reduced / 100), 5 + 8 * reduced / 100].map(units),
+        upright: [units(quarter + PRINTED_SHIFT), units(quarter - 3)],
+        leaning: units(4),
+    }
 }
 
 pub(crate) fn printed_width(
@@ -284,6 +310,23 @@ pub(crate) fn printed_width(
     let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu);
     paragraph.print_percent = printed;
     measured_width(fonts, text, style, &paragraph)
+}
+
+/// The widest digit, which Excel counts with where digits differ.
+pub fn digit_width(
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    printed: Option<NonZeroU16>,
+) -> Result<i64> {
+    let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu);
+    paragraph.print_percent = printed;
+    widest_digit(fonts, style, &paragraph)
+}
+
+fn widest_digit(fonts: &mut Fonts, style: &TextStyle, paragraph: &Paragraph) -> Result<i64> {
+    let layout = fonts.layout("0123456789", style, &[], paragraph)?;
+    let digits = layout.lines.iter().flat_map(|line| &line.clusters);
+    Ok(digits.map(|digit| digit.advance).max().unwrap_or(0))
 }
 
 fn measured_width(
@@ -350,7 +393,7 @@ pub fn general(
 }
 
 fn display(
-    table: &Table,
+    (table, ruled): (&Table, Option<&RuleLook>),
     at: CellAddress,
     value: &CalculatedValue,
     locale: crate::format::Locale,
@@ -364,7 +407,8 @@ fn display(
         }
         other => other,
     };
-    match table.number_format(at.row, at.column) {
+    let ruled = ruled.and_then(|look| look.number_format.as_deref());
+    match ruled.or_else(|| table.number_format(at.row, at.column)) {
         None => general(value, locale, date_system),
         Some(code) => {
             NumberFormat::parse(code).and_then(|format| format.render(value, locale, date_system))
@@ -384,7 +428,7 @@ fn sheet_style(style: &TextStyle) -> TextStyle {
 pub(super) fn cell_styles(
     model: &Model,
     at: CellAddress,
-    conditional: Option<&ConditionalStyle>,
+    conditional: Option<&RuleLook>,
 ) -> Result<(Format, Vec<TextFormat>)> {
     let target = EditTarget::Cell(at);
     let source = target.text(model)?;
@@ -430,13 +474,13 @@ pub(crate) fn natural_width(
     model: &Model,
     at: CellAddress,
     value: &CalculatedValue,
-    conditional: &ConditionalStyle,
+    conditional: &RuleLook,
     fonts: &mut Fonts,
     style: &TextStyle,
 ) -> Result<u64> {
     let table = crate::workbook::table(model, at.table)?;
     let value = display(
-        table,
+        (table, Some(conditional)),
         at,
         value,
         view.locale,
@@ -454,12 +498,10 @@ pub(crate) fn natural_width(
         return u64::try_from(text_style(style, &base).size_emu + 2 * CELL_INSET)
             .map_err(|_| RenderError::InvalidGeometry);
     }
-    let direction = table
-        .grid()
-        .and_then(|g| g.stated_direction(at.row, at.column));
+    let reading = table.grid().and_then(|g| g.reading(at.row, at.column));
     let projected = text_style(style, &base);
     let measure = Paragraph::new(MAX_EMU as i64, projected.size_emu);
-    let digit = measured_width(fonts, "0", &projected, &measure)?;
+    let digit = widest_digit(fonts, &projected, &measure)?;
     let digit = (digit + EMU_PER_LOGICAL_PX / 2) / EMU_PER_LOGICAL_PX;
     let padding = fitted_padding(digit) * EMU_PER_LOGICAL_PX;
     let mut paragraph = Paragraph::new(
@@ -470,7 +512,7 @@ pub(crate) fn natural_width(
             .ok_or(RenderError::InvalidGeometry)?
             / 5,
     );
-    paragraph.rtl = Some(reads_leftward(direction, &value.text));
+    paragraph.rtl = Some(reads_leftward(reading, &value.text));
     let (face, ranges) = if !formats.is_empty()
         && value.padding.is_empty()
         && value.text == EditTarget::Cell(at).text(model)?
@@ -487,8 +529,8 @@ pub(crate) fn natural_width(
         .is_some_and(|grid| grid.is_wrapped(at.row, at.column));
     let text = laid_text(&value.text, lined);
     let layout = fonts.layout(&text, face, &ranges, &paragraph)?;
-    let advance = match direction {
-        Some(CellDirection::BottomToTop | CellDirection::TopToBottom) => layout
+    let advance = match reading {
+        Some(reading) if reading.direction().is_turned() => layout
             .lines
             .iter()
             .try_fold(0i64, |n, l| n.checked_add(l.thickness))
@@ -547,7 +589,7 @@ pub(crate) fn shown_value(
 ) -> Result<Formatted> {
     held_value(snapshot, table, at).map_or_else(
         || Ok(Formatted::new(ValueKind::Blank)),
-        |value| display(table, at, &value, locale, date_system).map_err(format_error),
+        |value| display((table, None), at, &value, locale, date_system).map_err(format_error),
     )
 }
 
@@ -574,30 +616,35 @@ pub fn shape_cell(
         .or_else(|| value.color.and_then(|c| c.default_rgb()))
         .or(base.color_rgb);
     let alignment = &cell.text.alignment;
-    if alignment.stacked && value.kind == ValueKind::Text {
+    if alignment.stacked && alignment.horizontal != CellHorizontal::Fill {
+        // Each letter gets a line, and a typed break leaves an empty one before the next column.
         let mut upright = String::with_capacity(value.text.len() * 2);
         let edges: Vec<_> = eoc_text::boundaries(&value.text).map(|b| b.utf8).collect();
         for pair in edges.windows(2) {
             if !upright.is_empty() {
                 upright.push('\n');
             }
-            upright.push_str(&value.text[pair[0]..pair[1]]);
+            let letter = &value.text[pair[0]..pair[1]];
+            if !letter.ends_with('\n') {
+                upright.push_str(letter);
+            }
         }
         value.text = upright;
         value.padding.clear();
     }
     // Wrapping applies to text only. A broken number could be read as two values.
-    let several = cell.wrap
-        || matches!(
-            alignment.horizontal,
-            CellHorizontal::Justify | CellHorizontal::Distributed
-        )
-        || matches!(
-            alignment.vertical,
-            CellVertical::Justify | CellVertical::Distributed
-        );
+    let several = alignment.horizontal != CellHorizontal::Fill
+        && (cell.wrap
+            || matches!(
+                alignment.horizontal,
+                CellHorizontal::Justify | CellHorizontal::Distributed
+            )
+            || matches!(
+                alignment.vertical,
+                CellVertical::Justify | CellVertical::Distributed
+            ));
     let wrap = value.kind == ValueKind::Text && alignment.rotation == 0 && several;
-    let rtl = reads_leftward(cell.text.direction, &value.text);
+    let rtl = reads_leftward(cell.text.reading, &value.text);
     let mirrored = matches!(object, Object::Table(table) if table.grid().is_some_and(|g| g.rtl));
     let shown = text_style(style, &base);
     let margins = margins(model, cell, (several, mirrored), fonts, [&shown, normal])?;
@@ -657,12 +704,17 @@ pub fn shape_cell(
     let mut paragraph = Paragraph::new(if wrap { width } else { MAX_EMU as i64 }, line_height);
     paragraph.rtl = Some(rtl);
     paragraph.print_percent = cell.printed;
-    let layout = fonts.layout(
+    let mut layout = fonts.layout(
         &laid_text(&value.text, several || alignment.stacked),
         style,
         &ranges,
         &paragraph,
     )?;
+    if several {
+        for line in &mut layout.lines {
+            trim(line, &value.text);
+        }
+    }
     let ruled = base.underline.unwrap_or_default() != Underline::None
         || base.strike.unwrap_or_default() != Strike::None;
     if runs.is_empty() && ruled {
@@ -693,7 +745,8 @@ impl GridLayout<'_> {
         let Some(value) = held_value(self.snapshot, self.table, at) else {
             return Ok(Formatted::new(ValueKind::Blank));
         };
-        display(self.table, at, &value, self.locale, self.date_system)
+        let look = (self.table, cell.conditional.as_deref());
+        display(look, at, &value, self.locale, self.date_system)
             .or_else(Formatted::hashed)
             .map_err(format_error)
     }
@@ -748,7 +801,7 @@ impl GridLayout<'_> {
                 (bounds.right - bounds.left) as i64,
                 (bounds.bottom - bounds.top) as i64,
             ],
-            direction: cell.direction,
+            reading: cell.reading,
             kind: value.kind,
             right: stands_right(&value.text),
             lead: cell.mark.as_ref().map_or(0, |mark| mark.lead()),
@@ -908,11 +961,16 @@ impl GridLayout<'_> {
             right: item.frame.right - x,
             bottom: item.frame.bottom - y,
         };
-        art.paint(&mut ink, frame, self.scale, fonts)?;
+        art.paint(&mut ink, frame, self.scale, fonts, Medium::Window)?;
         Ok(ink)
     }
 
     fn draw(&self, tile: &mut GridTile, fonts: &mut Fonts, style: &TextStyle) -> Result<()> {
+        let pointed = self.pointer.map(|point| self.object_at(point));
+        let hovered = match pointed.transpose()?.flatten() {
+            Some((index, Spot::Slicer(Some(entry)))) => Some((index, entry)),
+            _ => None,
+        };
         for item in &self.drawings {
             let Some(clip) = intersect(item.area, tile.area) else {
                 continue;
@@ -922,7 +980,9 @@ impl GridLayout<'_> {
             let ink = item.ink.get_or_init(|| {
                 let form = ChartForm::Screen;
                 let place = (self.sheet, item.index);
-                Artwork::new(form, self.snapshot, place, item.size, fonts, style)
+                let hovered = hovered.filter(|(index, _)| *index == item.index);
+                let size = (item.size, hovered.map(|(_, entry)| entry));
+                Artwork::new(form, self.snapshot, place, size, fonts, style)
                     .and_then(|art| Ok((self.ink(item, &art, fonts)?, art.complete())))
                     .inspect_err(|error| {
                         if drawing.graphic != SheetGraphic::Unsupported {
@@ -958,19 +1018,25 @@ impl GridLayout<'_> {
         Ok(())
     }
 
+    fn leaves(&self, cell: &GridCell) -> bool {
+        let grid = self.table.grid();
+        let look = grid.and_then(|grid| grid.look(cell.address.row, cell.address.column));
+        look.is_some_and(|look| {
+            let alignment = &look.alignment;
+            alignment.rotation != 0 && alignment.horizontal != CellHorizontal::Fill
+        })
+    }
+
     fn filled(&self, cell: &GridCell) -> bool {
-        cell.conditional
-            .as_ref()
-            .is_some_and(|style| style.fill_rgb.is_some())
-            || self
-                .table
-                .grid()
-                .and_then(|grid| grid.look(cell.address.row, cell.address.column))
-                .is_some_and(|look| look.fill.is_some())
-            || self
-                .tables
-                .fill(cell.address.row, cell.address.column)
-                .is_some()
+        let (row, column) = (cell.address.row, cell.address.column);
+        let look = self.table.grid().and_then(|grid| grid.look(row, column));
+        let own = look.and_then(|look| look.fill.clone());
+        let own = own.or_else(|| self.tables.fill(row, column).map(CellFill::Solid));
+        let ruled = cell.conditional.as_ref();
+        match ruled.and_then(|look| look.fill.as_ref()) {
+            Some(fill) => fill.over(own.as_ref()).is_some(),
+            None => own.is_some(),
+        }
     }
 
     /// The sparklines of the cells in view.
@@ -1034,10 +1100,17 @@ impl GridLayout<'_> {
             style,
         )?;
         for cell in shown() {
-            let fill = cell.conditional.as_ref().and_then(|s| s.fill_rgb);
-            if fill.is_some() || cell.mark.is_some() {
+            let look = cell.conditional.as_deref();
+            let (fill, borders) = look
+                .map(|look| (look.fill.clone(), look.borders))
+                .unwrap_or_default();
+            if fill.is_some() || borders != RuleBorders::default() || cell.mark.is_some() {
                 let mark = cell.mark.as_deref().cloned().unwrap_or_default();
-                let overlay = CellOverlay { fill, ..mark };
+                let overlay = CellOverlay {
+                    fill,
+                    borders,
+                    ..mark
+                };
                 rules.insert((cell.address.row, cell.address.column), overlay);
             }
         }
@@ -1109,7 +1182,10 @@ impl GridLayout<'_> {
                     if timelines::clear_at(timeline, item.size, at) {
                         Spot::TimelineClear
                     } else {
-                        Spot::Timeline(timelines::period_at(timeline, &periods, item.size, at))
+                        Spot::Timeline({
+                            let model = self.snapshot.model();
+                            timelines::period_at((model, timeline), &periods, item.size, at)
+                        })
                     }
                 }
                 _ => Spot::Drawing,
@@ -1285,7 +1361,16 @@ impl GridLayout<'_> {
             let (a, b) = self.panes[cell.pane].project(cell.bounds)?;
             tile.frame(clip, true, a, b);
         }
-        for (cell, clip) in shown() {
+        // A text at an angle leaves its cell, so it can reach a tile that does not show the cell.
+        let texts = self.visible.iter().filter_map(|cell| {
+            let reach = if self.leaves(cell) {
+                self.panes[cell.pane].clip
+            } else {
+                cell.clip
+            };
+            Some((cell, intersect(reach, area)?))
+        });
+        for (cell, clip) in texts {
             let Some(placed) = self.placed(cell, fonts, style)? else {
                 continue;
             };

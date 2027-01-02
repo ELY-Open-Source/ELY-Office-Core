@@ -3,10 +3,10 @@ use eoc_model::CellLook;
 use std::sync::Arc;
 use styles::{CellStyle, Writer};
 
-const DIRECT: u64 = 127;
+const DIRECT: u64 = 255;
 const NEW: u32 = 32;
 
-/// Packed old formats in the low half and new formats in the high half, with the look above bit 7.
+/// Packed old formats in the low half and new formats in the high half, with the look above bit 8.
 fn half(bits: u64, shift: u32) -> CellStyle {
     let n = (bits >> shift) as u32;
     CellStyle {
@@ -14,13 +14,15 @@ fn half(bits: u64, shift: u32) -> CellStyle {
         bold: n & 16 != 0,
         unlocked: n & 2 != 0,
         concealed: n & 32 != 0,
-        direction: match (n >> 2) & 3 {
-            1 => Some(CellDirection::RightToLeft),
-            2 => Some(CellDirection::TopToBottom),
-            3 => Some(CellDirection::BottomToTop),
-            _ => (n & 64 != 0).then_some(CellDirection::LeftToRight),
-        },
-        look: n >> 7,
+        direction: CellReading::new(
+            match n & 12 {
+                4 => Some(CellDirection::TopToBottom),
+                8 => Some(CellDirection::BottomToTop),
+                _ => None,
+            },
+            (n & 192 != 0).then_some(n & 128 != 0),
+        ),
+        look: n >> 8,
     }
 }
 
@@ -107,14 +109,18 @@ impl<'a> Cells<'a> {
             for (rows, cols) in grid.concealed() {
                 mark(rows, cols, 32)?;
             }
-            for (rows, cols, direction) in grid.directions() {
-                let code = match direction {
-                    CellDirection::LeftToRight => 64,
-                    CellDirection::RightToLeft => 4,
-                    CellDirection::TopToBottom => 8,
-                    CellDirection::BottomToTop => 12,
+            for (rows, cols, reading) in grid.directions() {
+                let turn = match reading.direction() {
+                    CellDirection::TopToBottom => 4,
+                    CellDirection::BottomToTop => 8,
+                    _ => 0,
                 };
-                mark(rows, cols, code)?;
+                let order = match reading.leftward() {
+                    None => 0,
+                    Some(false) => 64,
+                    Some(true) => 128,
+                };
+                mark(rows, cols, turn | order)?;
             }
             for (rows, cols, look) in grid.looks() {
                 let id = match known.get(look) {
@@ -122,7 +128,7 @@ impl<'a> Cells<'a> {
                     None => {
                         out.looks.push(look.clone());
                         let id = out.looks.len() as u32;
-                        if id >= 1 << 25 {
+                        if id >= 1 << 24 {
                             return Err(Error::Limit);
                         }
                         known.insert(look.clone(), id);

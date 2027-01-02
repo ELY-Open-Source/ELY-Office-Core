@@ -1,6 +1,6 @@
 # Ask Excel what moved, pasted, filled and inserted cells become, and write the answers back.
 # Run through .tools/office.py. Each file of crates/eoc-table/tests/excel holds its own questions in the first columns.
-param([string]$Data = (Join-Path $PSScriptRoot '../../crates/eoc-table/tests/excel'), [string[]]$Only = @('moves', 'transposed', 'merged', 'inserted', 'rules', 'splits', 'fills', 'lists', 'lines', 'columns', 'allowed'))
+param([string]$Data = (Join-Path $PSScriptRoot '../../crates/eoc-table/tests/excel'), [string[]]$Only = @('moves', 'transposed', 'merged', 'inserted', 'rules', 'splits', 'fills', 'lists', 'lines', 'columns', 'allowed', 'shifted'))
 $ErrorActionPreference = 'Stop'
 $none = [Type]::Missing
 $app = New-Object -ComObject Excel.Application
@@ -276,6 +276,23 @@ function Get-Columns($before, $action) {
     ($cells -join ';'), [string]$formula
 }
 
+function Get-Shifted($from, $before, $way) {
+    $book, $s, $o, $z = New-Book
+    $names = @(foreach ($r in 3..8) { foreach ($b in $r..8) { foreach ($c in 1..8) { foreach ($d in $c..8) { "$([char](64 + $c))${r}:$([char](64 + $d))$b" } } } })
+    $texts = [object[,]]::new($names.Count, 1)
+    foreach ($i in 0..($names.Count - 1)) { $texts[$i, 0] = "=COUNTA(S!$($names[$i]))" }
+    $read = $z.Range("A1:A$($names.Count)")
+    [void][__ComObject].InvokeMember('Formula', 'SetProperty', $null, $read, @(, $texts))
+    $s.Range('A1:L14').Value2 = 1
+    $s.Activate(); [void]$s.Range($from).Cut()
+    try { [void](Find-Range $s $o $before).Insert($(if ($way -eq 'right') { -4161 } else { -4121 })) } catch { return 'refused' }
+    $after = $read.Formula
+    $changed = foreach ($i in 0..($names.Count - 1)) {
+        $now = $after[($i + 1), 1] -replace '^=COUNTA\((S!)?|\)$', ''
+        if ($now -ne $names[$i]) { "$($names[$i])>$now" }
+    }
+    $changed -join ' '
+}
 function Get-Allowed($kind, $formula) {
     $book, $s, $o, $z = New-Book
     $s.Name = 'Sheet1'; $o.Name = 'Sheet2'; $s.Activate(); [void]$s.Range('D2').Select()
@@ -311,6 +328,7 @@ try {
     Update-Answers 'lines' 3 { Get-Lines @args }
     Update-Answers 'columns' 2 { Get-Columns @args }
     Update-Answers 'allowed' 2 { Get-Allowed @args }
+    Update-Answers 'shifted' 3 { Get-Shifted @args }
 } finally {
     foreach ($book in @($app.Workbooks)) { $book.Close($false) }
     $app.Quit()

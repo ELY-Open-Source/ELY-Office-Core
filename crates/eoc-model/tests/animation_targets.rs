@@ -284,14 +284,16 @@ fn chart_targets_follow_series_and_categories_or_fail() -> Result {
     );
     let shorten = |c: &mut Chart| {
         for series in &mut c.series {
-            series.values.row_count = 2;
+            series.values.as_mut().unwrap().row_count = 2;
             series.categories.as_mut().unwrap().row_count = 2;
         }
     };
     assert_eq!(run(&shorten)?, (vec![ChartFrame, Series(1), Missing], 1));
     let skip = |c: &mut Chart| {
         for series in &mut c.series {
-            for range in [&mut series.values, series.categories.as_mut().unwrap()] {
+            for range in
+                [&mut series.values, &mut series.categories].map(|range| range.as_mut().unwrap())
+            {
                 range.first_row = 1;
                 range.row_count = 2;
             }

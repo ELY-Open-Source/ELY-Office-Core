@@ -3,11 +3,11 @@
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use super::styled::{Element, Line, Rgb, Styles, Tone, parse_styles};
+use super::styled::{Rgb, StyleColor, StyleLine, StylePart, TableStyle, TableStyles, parse_styles};
 use super::{Table, TableError};
 use crate::{BorderLine, LineStyle};
 
-static BUILT_IN: LazyLock<Styles<28>> =
+static BUILT_IN: LazyLock<TableStyles> =
     LazyLock::new(|| parse_styles(include_str!("pivot_styles.tsv")));
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -32,6 +32,31 @@ impl PivotLine {
     fn starts(&self, field: u32) -> bool {
         self.kind == PivotLineKind::Data
             && (self.level..self.level.saturating_add(self.fields)).contains(&field)
+    }
+}
+
+/// The lines of a report that one of its conditional formats compares a value with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PivotCount {
+    /// Names the rule.
+    pub priority: u32,
+    /// A value is compared within its column and a group of rows. Otherwise with those beside it.
+    pub by_rows: bool,
+    /// The first row or column of the values.
+    pub first: u32,
+    /// None where it is not known what Excel compares.
+    pub lines: Option<Vec<PivotLine>>,
+}
+
+impl PivotCount {
+    /// The first line of the group: all before it that have the same outer items.
+    pub fn group(&self, line: u32) -> Option<u32> {
+        let lines = self.lines.as_ref()?;
+        let at = line.checked_sub(self.first)? as usize;
+        let own = lines.get(at)?;
+        let outer = (own.level + own.fields).saturating_sub(1);
+        let start = lines[..=at].iter().rposition(|line| line.level < outer);
+        Some(self.first + start.unwrap_or(0) as u32)
     }
 }
 
@@ -89,6 +114,7 @@ const WHOLE: usize = 0;
 const HEADER: usize = 1;
 const GRAND: usize = 2;
 const FIRST: usize = 3;
+const LAST: usize = 4;
 const ROW_STRIPE: usize = 5;
 const COLUMN_STRIPE: usize = 7;
 const CORNER: usize = 9;
@@ -98,6 +124,18 @@ const COLUMN_HEADING: usize = 20;
 const ROW_HEADING: usize = 23;
 const PAGE_LABEL: usize = 26;
 const PAGE_VALUE: usize = 27;
+
+/// The stripe of a row or column and what it covers, for two stripes that take turns.
+fn stripe(data: &Range<u32>, index: u32, [first, second]: [u32; 2]) -> (usize, Range<u32>) {
+    let (first, second) = (first.max(1), second.max(1));
+    let start = index - (index - data.start) % (first + second);
+    let (stripe, from, to) = if index < start + first {
+        (0, start, start + first)
+    } else {
+        (1, start + first, start + first + second)
+    };
+    (stripe, from..to.min(data.end))
+}
 
 /// Styles tell three levels apart.
 fn depth(level: u32) -> usize {
@@ -150,7 +188,8 @@ impl PivotLook {
     }
 
     /// From the strongest to the weakest.
-    fn parts(&self, (row, column): (u32, u32)) -> Vec<Part> {
+    fn parts(&self, (row, column): (u32, u32), bands: [u32; 4]) -> Vec<Part> {
+        let [row_bands, column_bands] = [[bands[0], bands[1]], [bands[2], bands[3]]];
         let (first_row, first_column) = self.first;
         let (all_rows, columns) = self.rows_and_columns();
         let mut parts = Vec::new();
@@ -185,9 +224,6 @@ impl PivotLook {
         if data.contains(&row) {
             self.row_parts(row, column, &data, &columns, &mut add);
         }
-        if self.column_headers && values.contains(&column) {
-            self.column_parts(row, column, &values, rows.end, level_row, &mut add);
-        }
         if self.column_headers && row < data.start {
             let corner = first_row..data.start - 1;
             if corner.contains(&row) && column < values.start {
@@ -196,6 +232,11 @@ impl PivotLook {
             if values.contains(&column) {
                 self.heading_parts(row, column, &values, level_row, &mut add);
             }
+        }
+        if self.column_headers && values.contains(&column) {
+            self.column_parts(row, column, &values, rows.end, level_row, &mut add);
+        }
+        if self.column_headers && row < data.start {
             add(HEADER, first_row..data.start, columns.clone());
         }
         if self.row_headers && column < values.start {
@@ -203,12 +244,12 @@ impl PivotLook {
         }
         if data.contains(&row) {
             if self.column_stripes && values.contains(&column) {
-                let stripe = (column - values.start) as usize % 2;
-                add(COLUMN_STRIPE + stripe, data.clone(), column..column + 1);
+                let (stripe, covered) = stripe(&values, column, column_bands);
+                add(COLUMN_STRIPE + stripe, data.clone(), covered);
             }
             if self.row_stripes {
-                let stripe = (row - data.start) as usize % 2;
-                add(ROW_STRIPE + stripe, row..row + 1, columns.clone());
+                let (stripe, covered) = stripe(&data, row, row_bands);
+                add(ROW_STRIPE + stripe, covered, columns.clone());
             }
         }
         add(WHOLE, rows, columns);
@@ -284,6 +325,10 @@ impl PivotLook {
                 column..column + 1,
             );
         }
+        // No built-in style has a look for the grand totals of the rows.
+        if line.kind == PivotLineKind::Grand && row >= level_row(0) {
+            add(LAST, level_row(0)..end, column..column + 1);
+        }
     }
 
     fn heading_parts(
@@ -326,32 +371,33 @@ impl PivotLook {
 
 pub(super) struct Pivoted<'a> {
     look: &'a PivotLook,
-    style: &'a [Option<Element>; 28],
+    style: Arc<TableStyle>,
 }
 
 impl<'a> Pivoted<'a> {
-    /// None for a style that is not built in.
-    pub(super) fn new(look: &'a PivotLook) -> Option<Self> {
-        let style = BUILT_IN.get(&*look.style)?;
+    /// None for a style that neither the workbook nor Excel has.
+    pub(super) fn new(look: &'a PivotLook, own: Option<&TableStyles>) -> Option<Self> {
+        let own = own.and_then(|styles| styles.get(&*look.style));
+        let style = Arc::clone(own.or_else(|| BUILT_IN.get(&*look.style))?);
         Some(Self { look, style })
     }
 
     pub(super) fn find<T>(
         &self,
         at: (u32, u32),
-        property: impl Fn(&Element) -> Option<T>,
+        property: impl Fn(&StylePart) -> Option<T>,
     ) -> Option<T> {
-        let parts = self.look.parts(at);
+        let parts = self.look.parts(at, self.style.bands);
         let mut elements = parts
             .iter()
-            .filter_map(|part| self.style[part.element].as_ref());
+            .filter_map(|part| self.style.parts[part.element].as_ref());
         elements.find_map(property)
     }
 
     /// The line that the cell itself asks for.
-    fn own(&self, at: Option<(u32, u32)>, side: Side) -> Option<Line> {
+    fn own(&self, at: Option<(u32, u32)>, side: Side) -> Option<StyleLine> {
         let (row, column) = at?;
-        let mut parts = self.look.parts((row, column));
+        let mut parts = self.look.parts((row, column), self.style.bands);
         // Where both stripes meet, the column gives the fill and the row the line.
         parts.sort_by_key(|part| match part.element {
             WHOLE => 3,
@@ -360,16 +406,16 @@ impl<'a> Pivoted<'a> {
             _ => 0,
         });
         for part in parts {
-            let Some(element) = &self.style[part.element] else {
+            let Some(element) = &self.style.parts[part.element] else {
                 continue;
             };
             let edge = match side {
-                Side::Left if column == part.columns.start => Element::LEFT,
-                Side::Right if column + 1 == part.columns.end => Element::RIGHT,
-                Side::Left | Side::Right => Element::COLUMNS,
-                Side::Top if row == part.rows.start => Element::TOP,
-                Side::Bottom if row + 1 == part.rows.end => Element::BOTTOM,
-                Side::Top | Side::Bottom => Element::ROWS,
+                Side::Left if column == part.columns.start => StylePart::LEFT,
+                Side::Right if column + 1 == part.columns.end => StylePart::RIGHT,
+                Side::Left | Side::Right => StylePart::COLUMNS,
+                Side::Top if row == part.rows.start => StylePart::TOP,
+                Side::Bottom if row + 1 == part.rows.end => StylePart::BOTTOM,
+                Side::Top | Side::Bottom => StylePart::ROWS,
             };
             if let Some(line) = element.lines[edge] {
                 return Some(line);
@@ -387,7 +433,7 @@ impl<'a> Pivoted<'a> {
         first: Option<(u32, u32)>,
         second: Option<(u32, u32)>,
         level: bool,
-        color: impl Fn(Tone) -> Rgb,
+        color: impl Fn(StyleColor) -> Rgb,
     ) -> Option<BorderLine> {
         let [before, after] = if level {
             [Side::Bottom, Side::Top]
@@ -395,14 +441,15 @@ impl<'a> Pivoted<'a> {
             [Side::Right, Side::Left]
         };
         let lines = [self.own(first, before), self.own(second, after)];
-        let weight = |line: &Line| {
-            let dark = color(line.tone).map(u32::from).iter().sum::<u32>();
+        let weight = |line: &StyleLine| {
+            let [red, green, blue] = color(line.color).map(u32::from);
+            let dark = 299 * red + 587 * green + 114 * blue;
             let double = line.style == LineStyle::Double;
             (line.pixels + u32::from(double), u32::MAX - dark)
         };
         // Of two equal lines the first is as good as the second.
         let line = lines.into_iter().flatten().max_by_key(weight)?;
-        Some(line.border(color(line.tone)))
+        Some(line.border(color(line.color)))
     }
 }
 
@@ -410,6 +457,15 @@ impl Table {
     /// The shapes and styles of pivot tables, also of those that are kept without a layout.
     pub fn pivot_looks(&self) -> &[PivotLook] {
         self.pivot_looks.as_deref().unwrap_or_default()
+    }
+
+    /// What the rules of pivot tables count over, where that is not all of their cells.
+    pub fn pivot_counts(&self) -> &[PivotCount] {
+        self.pivot_counts.as_deref().unwrap_or_default()
+    }
+
+    pub fn set_pivot_counts(&mut self, counts: Vec<PivotCount>) {
+        self.pivot_counts = (!counts.is_empty()).then(|| Arc::from(counts));
     }
 
     pub fn set_pivot_looks(&mut self, looks: Vec<PivotLook>) -> Result<(), TableError> {

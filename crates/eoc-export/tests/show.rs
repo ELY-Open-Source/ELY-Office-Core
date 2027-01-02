@@ -404,7 +404,12 @@ fn video_keeps_only_pixels_in_the_visible_poster_crop_and_never_opens_its_source
     let mut out = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
     let image = out.image(0, 48, [0; 4], &mut || false).unwrap();
     assert_eq!(sample(&image, 0, 0), [0; 4]);
-    assert_eq!(sample(&image, 102, 55), BLUE);
+    // A picture file of PowerPoint shows 37 % of what lies behind a cut so close beside it.
+    let cut = sample(&image, 102, 55);
+    for (channel, (red, blue)) in cut.iter().zip(RED.iter().zip(BLUE)) {
+        let wanted = f64::from(*red) * 0.37 + f64::from(blue) * 0.63;
+        assert!((f64::from(*channel) - wanted).abs() <= 3., "{cut:?}");
+    }
     assert_eq!(sample(&image, 285, 141), BLUE);
     let pdf = plain::plain(&out.pdf(&mut || false).unwrap());
     let text = String::from_utf8_lossy(&pdf);
@@ -633,6 +638,83 @@ fn a_pattern_starts_at_the_corner_of_the_slide_and_does_not_turn_with_its_shape(
     let pdf = pdf(&output);
     assert_eq!(pdf.matches("/PatternType 1").count(), 2);
     assert_eq!(pdf.matches("/Matrix [0.75 0 0 -0.75 0 288]").count(), 2);
+}
+
+#[test]
+fn tiles_are_one_pattern_that_turns_with_its_shape_and_all_uses_share_one_picture() {
+    use eoc_model::{PictureCover, PictureFill, PictureTiles};
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="2" height="2" fill="#f00"/><rect x="2" width="2" height="1" fill="#00f"/></svg>"##;
+    let data = picture_data(svg.as_slice().into()).unwrap();
+    let pt = eoc_model::EMU_PER_PT;
+    let tiled = PictureFill {
+        data: data.clone(),
+        crop: [0; 4],
+        alpha: 255,
+        upright: false,
+        cover: PictureCover::Tiled(PictureTiles {
+            size_emu: [36 * pt as u64, 18 * pt as u64],
+            offset_emu: [5 * pt, -pt],
+            anchor: [0; 2],
+            mirrored: [true, false],
+        }),
+    };
+    let upright = PictureFill {
+        upright: true,
+        ..tiled.clone()
+    };
+    let stretched = PictureFill {
+        cover: PictureCover::Stretched([0; 4]),
+        ..tiled.clone()
+    };
+    let cut = PictureFill {
+        crop: [25_000, 0, 0, 0],
+        ..stretched.clone()
+    };
+    let written = |fills: &[(&PictureFill, i32)]| {
+        let (mut model, [page]) = deck();
+        for &(fill, turns) in fills {
+            let id = model
+                .insert_on_slide(page, drawing(Shape::Rectangle, 1, 1, 2, 2))
+                .unwrap();
+            let style = DrawingStyle {
+                fill: Some(Fill::Picture(fill.clone().into())),
+                angle: turns * 90 * 60_000,
+                ..Default::default()
+            };
+            model.set_drawing_style(id, style).unwrap();
+        }
+        let picture = Shape::Picture(Picture {
+            data: data.clone(),
+            crop: Crop::default(),
+            alt_text: String::new(),
+        });
+        model
+            .insert_on_slide(page, drawing(picture, 4, 1, 2, 1))
+            .unwrap();
+        let snap = snapshot(model);
+        let mut fonts = fonts();
+        let output = Output::new(&snap, &[page], &mut fonts, &Options::default()).unwrap();
+        pdf(&output)
+    };
+    let whole = written(&[(&tiled, 0), (&tiled, 1), (&upright, 1), (&stretched, 0)]);
+    // The picture and the mask of its clear quarter.
+    assert_eq!(whole.matches("/Subtype /Image").count(), 2);
+    assert_eq!(whole.matches("/Width 4 /Height 2").count(), 2);
+    assert_eq!(whole.matches("/PatternType 1").count(), 3);
+    assert_eq!(
+        whole
+            .matches("/BBox [0 0 72 18] /XStep 72 /YStep 18")
+            .count(),
+        3
+    );
+    // A tile and its mirrored neighbor.
+    assert_eq!(whole.matches("\n36 0 0 -18 0 18 cm\n").count(), 3);
+    assert_eq!(whole.matches("\n-36 0 0 -18 72 18 cm\n").count(), 3);
+    assert_eq!(whole.matches("/Matrix [1 0 0 -1 77 217]").count(), 2);
+    assert_eq!(whole.matches("/Matrix [0 -1 -1 0 217 211]").count(), 1);
+    let both = written(&[(&cut, 0), (&stretched, 0)]);
+    assert_eq!(both.matches("/Width 3 /Height 2").count(), 2);
+    assert_eq!(both.matches("/Width 4 /Height 2").count(), 2);
 }
 
 #[test]

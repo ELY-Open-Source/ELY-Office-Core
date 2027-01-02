@@ -9,6 +9,7 @@ use skrifa::outline::{
 use skrifa::{FontRef, MetadataProvider};
 use ttf_parser::{Face, GlyphId, Tag};
 
+use crate::face::UNEVEN_BOLD;
 use crate::shape::scale_metric;
 use crate::{Cluster, FontId, Fonts, LayoutError};
 
@@ -17,6 +18,16 @@ const UNIT: i64 = 914_400 / 600;
 
 fn rounded(value: i64, scale: i64, per: i64) -> i64 {
     (2 * value * scale + per).div_euclid(2 * per)
+}
+
+/// The type size of a page that Excel prints at `percent`, in twips. Excel rounds it to whole ones before it
+/// takes the units of the printer.
+pub fn printed_twips(size_emu: i64, percent: u16) -> i64 {
+    rounded(size_emu, percent.into(), 100 * 635)
+}
+
+fn printed_em(size_emu: i64, percent: u16) -> i64 {
+    rounded(printed_twips(size_emu, percent), 600, 1440)
 }
 
 /// OpenType hdmx: widths that the font itself gives for some sizes.
@@ -100,8 +111,8 @@ impl Fonts {
     /// Gives a cluster the width that it has on a page printed at `percent`. The result is for a
     /// page at full size, so that drawing it at `percent` gives whole units.
     pub(crate) fn print_widths(&self, c: &mut Cluster, percent: u16) -> Result<(), LayoutError> {
+        let em = printed_em(c.x_size_emu, percent.max(1)).max(1);
         let percent = i64::from(percent.max(1));
-        let em = rounded(c.x_size_emu, percent, 100 * UNIT).max(1);
         let em = u32::try_from(em).map_err(|_| LayoutError::InvalidMetric)?;
         let face =
             Face::parse(self.bytes(c.font)?, c.font.index).map_err(|_| LayoutError::InvalidFont)?;
@@ -109,7 +120,15 @@ impl Fonts {
         for glyph in c.glyphs.iter_mut().filter(|glyph| glyph.x_advance > 0) {
             let advance = face.glyph_hor_advance(GlyphId(glyph.id)).unwrap_or(0);
             let plain = scale_metric(i32::from(advance), c.x_size_emu, units)?;
-            let width = self.printed(c.font, em, glyph.id)? + u32::from(c.synthesis.bold);
+            let width = if !c.synthesis.bold {
+                self.printed(c.font, em, glyph.id)?
+            } else if self.info(c.font)?.uneven {
+                let [part, whole] = UNEVEN_BOLD;
+                let scaled = i64::from(advance) * i64::from(em) * part;
+                (scaled / (i64::from(units) * whole)) as u32 + 2
+            } else {
+                self.printed(c.font, em, glyph.id)? + 1
+            };
             let change = rounded(i64::from(width) * UNIT, 100, percent) - plain;
             glyph.x_advance += change;
             c.advance += change;
@@ -140,6 +159,17 @@ mod tests {
         assert_eq!(at(255), [true, true, true, false]);
     }
 
+    #[test]
+    fn type_sizes_are_those_that_excel_prints() {
+        let sizes = include_str!("../../../tests/excel/look/print_sizes.tsv");
+        for line in sizes.lines().skip(1) {
+            let fields: Vec<_> = line.split('\t').collect();
+            let size = (fields[1].parse::<f64>().unwrap() * 12_700.) as i64;
+            let em = printed_em(size, fields[0].parse().unwrap());
+            assert_eq!(em, fields[2].parse::<i64>().unwrap(), "{line}");
+        }
+    }
+
     /// The tables of Excel without the fonts: only widths that need hinting stay open.
     #[test]
     fn rounding_and_stated_widths_give_the_answers_of_excel() {
@@ -148,13 +178,13 @@ mod tests {
         let plain = glyphs.lines().skip(1).map(|line| (100, line));
         let scaled = scales.lines().skip(1).map(|line| {
             let (percent, rest) = line.split_once('\t').unwrap();
-            (percent.parse::<i64>().unwrap(), rest)
+            (percent.parse::<u16>().unwrap(), rest)
         });
         let (mut settled, mut open, mut apart) = (0, 0, 0);
         for (percent, line) in plain.chain(scaled) {
             let fields: Vec<_> = line.split('\t').collect();
             let number = |i: usize| fields[i].parse::<i64>().unwrap();
-            let em = rounded(number(2) * 12_700, percent, 100 * UNIT);
+            let em = printed_em(number(2) * 12_700, percent);
             let wide = ["SimHei", "KaiTi"].contains(&fields[0]) && number(4) == number(1);
             let width = match fields[6] {
                 "-" if wide => 2 * rounded(number(4), em, 2 * number(1)),

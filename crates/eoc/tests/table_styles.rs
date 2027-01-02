@@ -18,6 +18,12 @@ use eoc_io::Result;
 
 const BOOK: &[u8] = include_bytes!("../../../tests/excel/look/tables.xlsx");
 const ANSWERS: &str = include_str!("../../../tests/excel/look/tables.tsv");
+/// Tables with styles of the workbook itself. See bench/office/excel_own_styles.ps1.
+const OWN: &[u8] = include_bytes!("../../../tests/excel/look/own_styles.xlsx");
+const SHOWN: &str = include_str!("../../../tests/excel/look/own_styles.tsv");
+/// The same for pivot tables. See bench/office/excel_own_pivots.ps1.
+const PIVOTS: &[u8] = include_bytes!("../../../tests/excel/look/own_pivots.xlsx");
+const PIVOT_CELLS: &str = include_str!("../../../tests/excel/look/own_pivots.tsv");
 const BAND: [u8; 3] = [0xc0, 0xe6, 0xf5];
 
 type Rgb = [u8; 3];
@@ -297,5 +303,98 @@ fn a_saved_table_keeps_its_look_and_an_unknown_style_is_named() -> Result<()> {
     let all = PageSelection::default();
     let pages = SheetPages::new(&output, &mut fonts, &options, &all, &mut || false).unwrap();
     assert_eq!(pages.omissions(), lost);
+    Ok(())
+}
+
+#[test]
+fn styles_of_the_workbook_look_as_in_excel_in_every_cell() -> Result<()> {
+    shown_as_in_excel(OWN, SHOWN, 0)
+}
+
+#[test]
+fn pivot_styles_of_the_workbook_look_as_in_excel_in_every_cell() -> Result<()> {
+    shown_as_in_excel(PIVOTS, PIVOT_CELLS, 1)
+}
+
+/// The answers count the sheets after the first `before` ones.
+fn shown_as_in_excel(book: &[u8], answers: &str, before: usize) -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(book)?;
+    let state = session.document(file)?.snapshot()?;
+    let saved = open(&session.encode(&state, SaveTarget::NewFile)?)?;
+    for state in [&state, &saved] {
+        let model = state.model();
+        let (mut compared, mut wrong) = (0, Vec::new());
+        for (number, &id) in model.order()[before..].iter().enumerate() {
+            let table = workbook::table(model, id)?;
+            let looks = model.table_looks(table);
+            assert!(looks.unknown().is_empty());
+            assert_eq!(looks.unknown_pivots(id).count(), 0);
+            let start = format!("{}\t", number + 1);
+            for answer in answers.lines().filter(|line| line.starts_with(&start)) {
+                let fields: Vec<_> = answer.split('\t').collect();
+                // Excel names colors from blue to red, and tints one step beside ours.
+                let same = |excel: &str, own: Option<Rgb>| match (excel, own) {
+                    ("-", own) => own.is_none(),
+                    (excel, Some([r, g, b])) => {
+                        let [_, blue, green, red] =
+                            u32::from_str_radix(excel, 16).unwrap().to_be_bytes();
+                        [(r, red), (g, green), (b, blue)]
+                            .iter()
+                            .all(|(a, b)| a.abs_diff(*b) <= 1)
+                    }
+                    _ => false,
+                };
+                let [row, column] = [1, 2].map(|i| fields[i].parse::<u32>().unwrap() - 1);
+                let at = Some((row, column));
+                let format = looks.format(row, column);
+                let on = |index: usize| fields[index] != "0" && fields[index] != "-4142";
+                let mut good = same(fields[3], looks.fill(row, column))
+                    && same(fields[4], Some(format.color_rgb.unwrap_or_default()))
+                    && format.bold.unwrap_or_default() == on(5)
+                    && format.italic.unwrap_or_default() == on(6)
+                    && format.underline.is_some() == on(7)
+                    && format.strike.is_some() == on(8);
+                let before = |step: [u32; 2]| {
+                    Some((row.checked_sub(step[0])?, column.checked_sub(step[1])?))
+                };
+                let lines = [
+                    looks.line(before([0, 1]), at, false),
+                    looks.line(before([1, 0]), at, true),
+                    looks.line(at, Some((row, column + 1)), false),
+                    looks.line(at, Some((row + 1, column)), true),
+                ];
+                for (line, excel) in lines.iter().zip(&fields[9..]) {
+                    let parts: Vec<_> = excel.split(':').collect();
+                    good &= match (line, &parts[..]) {
+                        (None, ["-"]) => true,
+                        (Some(line), [style, weight, color]) => {
+                            let (pixels, kind) = match (*style, *weight) {
+                                ("-4119", _) => (3, LineStyle::Double),
+                                (_, "2") => (1, LineStyle::Solid),
+                                (_, "-4138") => (2, LineStyle::Solid),
+                                _ => (3, LineStyle::Solid),
+                            };
+                            line.width_emu == pixels * EMU_PER_LOGICAL_PX as u32
+                                && line.style == kind
+                                && same(color, Some(line.rgb))
+                        }
+                        _ => false,
+                    };
+                }
+                compared += 1;
+                if !good {
+                    wrong.push(format!("{answer}\n  {format:?} {lines:?}"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{}\n{}",
+            wrong.len(),
+            wrong[..wrong.len().min(8)].join("\n")
+        );
+        assert_eq!(compared, answers.lines().count() - 1);
+    }
     Ok(())
 }

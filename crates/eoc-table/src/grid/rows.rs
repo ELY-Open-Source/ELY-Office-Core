@@ -9,8 +9,8 @@ use std::sync::Arc;
 use eoc_model::{
     CellDirection, CellVertical, Format, GridTracks, Model, Object, Table, Underline, WorksheetGrid,
 };
-use eoc_render::{EMU_PER_PT, text_style};
-use eoc_text::{Fonts, PixelMetrics, TextStyle};
+use eoc_render::text_style;
+use eoc_text::{Fonts, PixelMetrics, TextStyle, printed_twips};
 
 use super::{RenderError, Result};
 
@@ -80,14 +80,21 @@ pub(crate) struct HeadingLine {
     pub leading: u32,
 }
 
+/// How far the baselines of a header lie below its margin and those of a footer above its own, in EMU of the
+/// page. See bench/office/excel_banner_place.ps1.
+pub fn banner_lines(fonts: &Fonts, style: &TextStyle, percent: NonZeroU16) -> Result<[i64; 2]> {
+    let line = heading_line(fonts, style, percent)?;
+    let units = [line.top, line.height.saturating_sub(line.top) + 15];
+    Ok(units.map(|units| i64::from(units) * (EMU_PER_INCH / u64::from(PAPER)) as i64))
+}
+
 pub(crate) fn heading_line(
     fonts: &Fonts,
     style: &TextStyle,
     percent: NonZeroU16,
 ) -> Result<HeadingLine> {
-    let size = (style.size_emu * 100 / EMU_PER_PT) as u32;
-    let resolution = PAPER * u32::from(percent.get()) / 100;
-    let font = on_paper(fonts.pixel_metrics(&style.families, style.style, size, resolution)?);
+    let size = 5 * printed_twips(style.size_emu, percent.get()) as u32;
+    let font = on_paper(fonts.pixel_metrics(&style.families, style.style, size, PAPER)?);
     Ok(HeadingLine {
         height: paper_line(&font),
         top: paper_parts(&font)[0] + PAPER_GAP,
@@ -288,10 +295,15 @@ impl RowMetrics {
             rows.end = rows.end.min(table.rows());
             rows.start < rows.end
         });
+        let [_, lined] = table
+            .grid()
+            .map(WorksheetGrid::line_sides)
+            .unwrap_or_default();
         Ok(RowLines {
             metrics: Arc::clone(self),
             parts,
             room,
+            lined,
         })
     }
 }
@@ -322,26 +334,46 @@ pub struct LinePlace {
     pub middle: i64,
     /// Between the lines of one cell.
     pub pitch: i64,
+    /// From the lower edge up to the last of several lines that spread over the height.
+    pub last: i64,
+    /// From the baseline of the font up, with the space that it asks for, and down.
+    pub rise: i64,
+    pub fall: i64,
+    /// Ascent and descent of the font.
+    pub tall: i64,
 }
 
 impl LinePlace {
-    /// The baseline of one of several lines. None where the lines spread over the height.
+    /// The baseline of one of several lines. See bench/office/excel_justify.ps1 for lines that spread.
     pub(super) fn baseline(
         &self,
         alignment: CellVertical,
         height: i64,
         index: usize,
         count: usize,
-    ) -> Option<i64> {
+    ) -> i64 {
         let (index, count) = (index as i64, count as i64);
-        Some(match alignment {
+        let alignment = match alignment {
+            CellVertical::Justify if count == 1 => CellVertical::Top,
+            CellVertical::Distributed if count == 1 => CellVertical::Center,
+            alignment => alignment,
+        };
+        match alignment {
             CellVertical::Bottom => height - self.bottom - (count - 1 - index) * self.pitch,
             CellVertical::Top => self.top + index * self.pitch,
             CellVertical::Center => {
                 height / 2 + self.middle + (2 * index - count + 1) * self.pitch / 2
             }
-            CellVertical::Justify | CellVertical::Distributed => return None,
-        })
+            CellVertical::Justify | CellVertical::Distributed => {
+                let free = height - self.last - self.top - (count - 1) * self.pitch;
+                // Excel spreads the lines only where the screen has room for it, which is a tenth of a line more.
+                if 10 * free < (count - 1) * self.pitch {
+                    self.top + index * self.pitch
+                } else {
+                    self.top + index * (height - self.last - self.top) / (count - 1)
+                }
+            }
+        }
     }
 }
 
@@ -353,6 +385,8 @@ pub(crate) struct RowLines {
     parts: BTreeMap<u32, [u32; 2]>,
     /// Pixels for the lines at the edges of rows.
     room: Vec<(Range<u32>, u32)>,
+    /// Rows with a line of two pixels or more below them.
+    lined: Vec<Range<u32>>,
 }
 
 impl RowLines {
@@ -422,6 +456,11 @@ impl RowLines {
         };
         let [above, around] = if paper { [8., 4.] } else { [1., 0.] };
         let mut bottom = metrics.below(below);
+        // A line of two pixels or more below the row raises its texts. See bench/office/excel_line_place.ps1.
+        let at = self.lined.partition_point(|rows| rows.end <= last);
+        if paper && self.lined.get(at).is_some_and(|rows| rows.start <= last) {
+            bottom += metrics.length(8.);
+        }
         let wraps = table
             .grid()
             .is_some_and(|grid| grid.is_wrapped(row, column));
@@ -431,6 +470,10 @@ impl RowLines {
             bottom = 2 * bottom - metrics.length(descent);
         }
         LinePlace {
+            rise: metrics.length(over),
+            fall: metrics.length(descent),
+            last: metrics.length(descent),
+            tall: metrics.length(ascent + descent),
             bottom,
             top: metrics.length(over + above),
             middle: metrics.length((over - descent) / 2. + around),
@@ -732,7 +775,7 @@ mod tests {
             let place = lines.place(&table, [0, 0], 0);
             for (index, expected) in [(0, f[5]), (count - 1, f[6])] {
                 let baseline = place.baseline(alignment, found as i64, index, count);
-                let off = baseline.unwrap() as f64 / 1524. - number::<f64>(expected);
+                let off = baseline as f64 / 1524. - number::<f64>(expected);
                 // Excel's pages stretch by up to one unit from top to bottom.
                 assert!((-1.0..=0.6).contains(&off), "{line} {off}");
             }
@@ -768,7 +811,7 @@ mod tests {
                 _ => CellVertical::Bottom,
             };
             let place = lines.place(&table, [0, 0], 0);
-            let baseline = place.baseline(alignment, found as i64, 0, 1).unwrap();
+            let baseline = place.baseline(alignment, found as i64, 0, 1);
             let expected = number::<i64>(f[9]) * 1524;
             assert!((baseline - expected).abs() <= 1524, "{line} {baseline}");
             compared += 1;

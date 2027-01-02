@@ -14,6 +14,7 @@ const HEADINGS: &[u8] = include_bytes!("../../../tests/excel/look/headings.xlsx"
 const PAGES: &str = include_str!("../../../tests/excel/look/headings.tsv");
 const CENTERED: &[u8] = include_bytes!("../../../tests/excel/look/centered.xlsx");
 const MIDDLES: &str = include_str!("../../../tests/excel/look/centered.tsv");
+const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
 const UNIT: f64 = 914_400. / 600.;
 
 /// What a page shows, in units of 1/600 inch.
@@ -34,17 +35,20 @@ fn shown(page: &PlacedPage) -> Shown {
         ..Shown::default()
     };
     let scale = f64::from(page.source.percent) / 100.;
-    let mut hair = Vec::new();
+    let (mut hair, mut pens) = (Vec::new(), 0);
     for line in &page.cells.lines {
         let [x, y] = [line.frame.left, line.frame.top].map(|v| v / UNIT);
         let upright = line.frame.left == line.frame.right;
         let width = f64::from(line.line.width_emu) * scale / UNIT;
         if (width - 1.).abs() < 0.01 {
-            // Hairlines of cells are dotted, gridlines are not.
             assert_eq!(line.line.style, LineStyle::Solid);
+            pens += 1;
             if upright {
                 hair.push(x.round() as i64);
             }
+        } else if (width - 0.14 * 600. / 72.).abs() < 0.01 {
+            // Every gridline has such a pen along its middle.
+            pens -= 1;
         } else if (width - 8.).abs() < 0.01 {
             let places = if upright {
                 &mut shown.upright
@@ -54,6 +58,7 @@ fn shown(page: &PlacedPage) -> Shown {
             places.push(if upright { x } else { y });
         }
     }
+    assert_eq!(pens, 0);
     hair.sort_unstable();
     hair.dedup();
     shown.hair = hair.len();
@@ -73,12 +78,15 @@ fn shown(page: &PlacedPage) -> Shown {
 
 /// The only page of every sheet, in a font that stands in for that of the workbook.
 fn pages(book: &[u8]) -> Result<Vec<Shown>> {
+    pages_in(book, FONT.into())
+}
+
+fn pages_in(book: &[u8], font: Vec<u8>) -> Result<Vec<Shown>> {
     let mut session = Session::default();
     let file = session.open_bytes(book)?;
     let state = session.document(file)?.snapshot()?;
     let mut fonts = Fonts::default();
-    let data = include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf");
-    fonts.add_embedded(data.as_slice().into()).unwrap();
+    fonts.add_embedded(font.into()).unwrap();
     let options = SheetOptions {
         style: TextStyle {
             families: vec!["EOC-Latn".into()],
@@ -221,5 +229,34 @@ fn centered_tables_lie_where_excel_puts_them() -> Result<()> {
         }
     }
     assert_eq!(compared, 40);
+    Ok(())
+}
+
+/// Excel counts with the widest digit, as the answers of bench/office/excel_digits.ps1 show for four fonts.
+#[test]
+fn row_numbers_are_centered_as_if_all_digits_had_the_width_of_the_widest() -> Result<()> {
+    // The advance of the digit four in the table hmtx, which becomes 700 of 1000 units.
+    let mut font = FONT.to_vec();
+    assert_eq!(font[652..654], 572u16.to_be_bytes());
+    font[652..654].copy_from_slice(&700u16.to_be_bytes());
+    let (even, uneven) = (pages(HEADINGS)?, pages_in(HEADINGS, font)?);
+    let starts = |page: &Shown| -> Vec<f64> {
+        let numbers = page.labels.iter().filter(|(text, _)| text.len() == 1);
+        numbers
+            .filter(|(text, _)| text.as_bytes()[0].is_ascii_digit())
+            .map(|(_, place)| place[0] - page.upright[0])
+            .collect()
+    };
+    let (before, after) = (starts(&even[0]), starts(&uneven[0]));
+    assert!(before.len() > 3);
+    assert!(before.iter().all(|&start| near(start, before[0])));
+    assert!(
+        after.iter().all(|&start| near(start, after[0])),
+        "{after:?}"
+    );
+    let width = |page: &Shown| page.upright[1] - page.upright[0];
+    // 10 points are 83 units, so the widest digit grows from 47 to 58 units.
+    let wider = width(&uneven[0]) - width(&even[0]);
+    assert!(near(wider, 3. * 11. + 2. * 3.), "{wider}");
     Ok(())
 }

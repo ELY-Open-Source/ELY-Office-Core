@@ -247,7 +247,7 @@ fn date_groups_selected_page_hidden_members_and_measure_labels_are_bound_to_live
         assert_eq!(output.value(0, 2, 0), Some(&Value::Number(33000.)));
         assert_eq!(output.value(0, 2, 1), Some(&Value::Number(2.)));
         assert_eq!(
-            workbook::table(fresh.model(), at.table)?.value(3, 5),
+            workbook::table(fresh.model(), at.table)?.value(5, 5),
             CellValue::Number(33000.)
         );
     }

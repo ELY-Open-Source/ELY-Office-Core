@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 use eoc_model::{Banner, BannerItem, BannerRun, CalculatedValue, Format, TextFormat, Underline};
 use eoc_render::{MAX_EMU, styled_ranges, text_style};
 use eoc_table::format::{DateSystem, Locale, NumberFormat};
+use eoc_table::grid::banner_lines;
 use eoc_table::print::HeadingLabel;
 use eoc_table::print::PrintRect;
 use eoc_text::{FontIssue, Fonts, LineBox, Paragraph, TextStyle};
@@ -101,6 +102,91 @@ fn printed(percent: u16, on: bool) -> Option<NonZeroU16> {
     NonZeroU16::new(percent).filter(|_| on)
 }
 
+/// Where the lines of one section stand.
+struct Seats {
+    baselines: Vec<i64>,
+    /// To the right of the left margin, the middle and the right margin.
+    shifts: [i64; 3],
+}
+
+impl Seats {
+    /// Excel 16.0.20625 insets a single line in one look at the size that it has on the page. Everything else is laid
+    /// out at full size without an inset. See bench/office/excel_banner_place.ps1.
+    fn new(
+        band: &Band,
+        fonts: &Fonts,
+        style: &TextStyle,
+        (formats, lines): (&[TextFormat], &[LineBox]),
+    ) -> Result<Self> {
+        const UNIT: i64 = 914_400 / 600;
+        const INSET: i64 = 8;
+        let Some(percent) = printed(band.percent, band.printed) else {
+            let height: i64 = lines.iter().map(|line| line.thickness).sum();
+            let top = if band.footer {
+                band.edge - scaled(height, band.percent)
+            } else {
+                band.edge
+            };
+            let rows = lines.iter();
+            let rows = rows.map(|line| top + scaled(line.offset + line.ascent, band.percent));
+            return Ok(Self {
+                baselines: rows.collect(),
+                shifts: [0; 3],
+            });
+        };
+        let measured = |format: &TextFormat, percent| {
+            banner_lines(fonts, &text_style(style, &format.format), percent)
+                .map_err(SheetError::Geometry)
+        };
+        let alike = formats
+            .windows(2)
+            .all(|pair| pair[0].format == pair[1].format);
+        if let (true, [_], [first, ..]) = (alike, lines, formats) {
+            let [below, above] = measured(first, percent)?;
+            return Ok(Self {
+                baselines: vec![if band.footer {
+                    band.edge - above
+                } else {
+                    band.edge + below
+                }],
+                shifts: [INSET, -INSET / 2, 1 - INSET].map(|units| units * UNIT),
+            });
+        }
+        let full = NonZeroU16::new(100).unwrap_or(percent);
+        let mut height = 0;
+        let mut rows = Vec::with_capacity(lines.len());
+        for line in lines {
+            let mut reach = [0; 2];
+            for format in formats {
+                let covers = format.bytes.start < line.bytes.end.max(line.bytes.start + 1)
+                    && line.bytes.start < format.bytes.end;
+                if covers {
+                    let [below, above] = measured(format, full)?;
+                    reach = [
+                        reach[0].max(below - INSET * UNIT),
+                        reach[1].max(above - (INSET - 1) * UNIT),
+                    ];
+                }
+            }
+            rows.push(height + reach[0]);
+            height += reach[0] + reach[1];
+        }
+        // The last line has a unit less below it than the others.
+        let start = if band.footer {
+            band.edge - scaled(height - UNIT, band.percent)
+        } else {
+            band.edge
+        };
+        let baselines = rows
+            .into_iter()
+            .map(|row| start + scaled(row, band.percent));
+        Ok(Self {
+            baselines: baselines.collect(),
+            shifts: [0; 3],
+        })
+    }
+}
+
 pub(super) fn place(
     banner: &Banner,
     page: &Page<'_>,
@@ -144,12 +230,7 @@ pub(super) fn place(
         let layout = fonts
             .layout(&text, style, &ranges, &paragraph)
             .map_err(|error| SheetError::Geometry(error.into()))?;
-        let height: i64 = layout.lines.iter().map(|line| line.thickness).sum();
-        let top = if band.footer {
-            band.edge - scaled(height, band.percent)
-        } else {
-            band.edge
-        };
+        let seats = Seats::new(band, fonts, style, (&formats, &layout.lines))?;
         let mut mark = PlacedMark {
             text,
             lines: Vec::new(),
@@ -163,14 +244,13 @@ pub(super) fn place(
                 MarkKind::Header
             },
         };
-        for line in layout.lines {
+        for (line, y) in layout.lines.into_iter().zip(seats.baselines) {
             let advance = scaled(line.advance, band.percent);
             let x = match section {
                 0 => band.left,
                 1 => band.left + (band.right - band.left - advance) / 2,
                 _ => band.right - advance,
-            };
-            let y = top + scaled(line.offset + line.ascent, band.percent);
+            } + seats.shifts[section.min(2)];
             let plain = page.normal.color_rgb.unwrap_or_default();
             rules(
                 &line,
@@ -186,16 +266,17 @@ pub(super) fn place(
     Ok(marks)
 }
 
-/// The text of one row or column heading.
+/// The text of one row or column heading. With the widest digit of a page of Excel all digits of a row number
+/// count as that one where the number is centered.
 pub(super) fn label(
     heading: &HeadingLabel,
-    (percent, exact): (u16, bool),
+    (percent, digit): (u16, Option<i64>),
     fonts: &mut Fonts,
     style: &TextStyle,
 ) -> Result<PlacedMark> {
     let (text, rect) = (&heading.text, heading.rect);
     let mut paragraph = Paragraph::new(MAX_EMU as i64, style.size_emu * 6 / 5);
-    paragraph.print_percent = printed(percent, exact);
+    paragraph.print_percent = printed(percent, digit.is_some());
     let layout = fonts
         .layout(text, style, &[], &paragraph)
         .map_err(|error| SheetError::Geometry(error.into()))?;
@@ -203,7 +284,12 @@ pub(super) fn label(
     let bottom = (rect.y + rect.height) as i64;
     let top = rect.y as i64 + (rect.height as i64 - scaled(height, percent)) / 2;
     let lines = layout.lines.into_iter().map(|line| {
-        let free = rect.width as i64 - scaled(line.advance, percent);
+        let number = text.starts_with(|c: char| c.is_ascii_digit());
+        let width = match digit {
+            Some(digit) if number => digit * text.len() as i64,
+            _ => line.advance,
+        };
+        let free = rect.width as i64 - scaled(width, percent);
         let x = rect.x as i64 + free / 2 + heading.shift;
         let middle = top + scaled(line.offset + line.ascent, percent);
         (

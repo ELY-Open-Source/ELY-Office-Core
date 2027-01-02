@@ -261,6 +261,8 @@ pub enum ErrorSides {
 pub enum ErrorSource {
     Cells(CellRange),
     List(Vec<Option<Scalar>>),
+    /// Its cells were deleted. Excel takes 1 for it.
+    Lost,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -292,7 +294,7 @@ impl ErrorBars {
         let sources = self.sources().into_iter().flatten();
         sources.filter_map(|source| match source {
             ErrorSource::Cells(range) => Some(*range),
-            ErrorSource::List(_) => None,
+            ErrorSource::List(_) | ErrorSource::Lost => None,
         })
     }
 
@@ -304,7 +306,7 @@ impl ErrorBars {
         let sources = sources.into_iter().flatten();
         sources.filter_map(|source| match source {
             ErrorSource::Cells(range) => Some(range),
-            ErrorSource::List(_) => None,
+            ErrorSource::List(_) | ErrorSource::Lost => None,
         })
     }
 

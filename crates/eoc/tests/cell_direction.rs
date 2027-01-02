@@ -1,13 +1,19 @@
 //! Side and order of texts in both directions against the pages that Microsoft Excel 16.0.20625 prints.
-use eoc::model::{CellDirection, Document, Snapshot};
+use eoc::model::{CellDirection, CellReading, Document, Snapshot};
 use eoc::table::grid::GridView;
 use eoc::table::{edit, workbook};
-use eoc::text::{Fonts, TextStyle};
+use eoc::text::{Cluster, Fonts, TextStyle};
 use eoc::{SaveTarget, Session, Source};
-use eoc_io::{DocumentApp, OdfVersion, Result};
+use eoc_io::{Conformance, DocumentApp, OdfVersion, Result};
 
 const BOOK: &[u8] = include_bytes!("../../../tests/excel/look/direction.xlsx");
 const ANSWERS: &str = include_str!("../../../tests/excel/look/direction.tsv");
+/// The same turned cells as Excel saves them in both formats.
+const TURNED: [&[u8]; 2] = [
+    include_bytes!("../../../tests/excel/look/turned.xlsx"),
+    include_bytes!("../../../tests/excel/look/turned.ods"),
+];
+const LETTERS: &str = include_str!("../../../tests/excel/look/turned.tsv");
 
 /// Width of the view in pixels.
 const WIDTH: u32 = 600;
@@ -22,11 +28,15 @@ fn kind(c: char) -> char {
     }
 }
 
-#[test]
-fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
-    let mut session = Session::default();
-    let file = session.open_bytes(BOOK)?;
-    let state = session.document(file)?.snapshot()?;
+/// The signs of the clusters in the order in which they are shown. Equal ones stand once.
+fn signs(text: &str, shown: &[&Cluster]) -> String {
+    let parts = shown.iter().map(|cluster| &text[cluster.bytes.clone()]);
+    let mut signs: Vec<_> = parts.flat_map(|part| part.chars().map(kind)).collect();
+    signs.dedup();
+    signs.into_iter().collect()
+}
+
+fn fonts() -> (Fonts, TextStyle) {
     let mut fonts = Fonts::default();
     for data in [
         include_bytes!("../../../tests/fixtures/fonts/Latn/font.ttf").as_slice(),
@@ -42,6 +52,15 @@ fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
             .to_vec(),
         ..TextStyle::default()
     };
+    (fonts, style)
+}
+
+#[test]
+fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
+    let mut session = Session::default();
+    let file = session.open_bytes(BOOK)?;
+    let state = session.document(file)?.snapshot()?;
+    let (mut fonts, style) = fonts();
     let view = GridView::new(WIDTH, 40_000, 1., 1.).unwrap();
     let layouts: Vec<_> = state.model().order()[..2]
         .iter()
@@ -84,17 +103,7 @@ fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
                 lean if lean < 0. => 'L',
                 _ => 'R',
             });
-            let signs = shown.iter().flat_map(|cluster| {
-                let part = text[cluster.bytes.clone()].chars();
-                part.map(kind).collect::<Vec<_>>()
-            });
-            let mut before = None;
-            for sign in signs {
-                if before != Some(sign) {
-                    line.push(sign);
-                }
-                before = Some(sign);
-            }
+            line.push_str(&signs(text, &shown));
             line
         });
         let own = lines.collect::<Vec<_>>().join(" ");
@@ -114,26 +123,26 @@ fn texts_of_both_directions_stand_and_run_as_in_excel() -> Result<()> {
 }
 
 /// What column B states in both sheets.
-fn orders(state: &Snapshot) -> Vec<Option<CellDirection>> {
+fn orders(state: &Snapshot) -> Vec<Option<CellReading>> {
     let sheets = state.model().order()[..2].iter();
     let grids = sheets.map(|&id| workbook::table(state.model(), id).unwrap().grid().unwrap());
     grids
-        .flat_map(|grid| (0..756).map(|row| grid.stated_direction(row, 1)))
+        .flat_map(|grid| (0..756).map(|row| grid.reading(row, 1)))
         .collect()
 }
 
 /// Changes the orders of two cells, and gives the state with the orders that it has to keep.
-fn changed(doc: &Document, first: &Snapshot) -> Result<(Snapshot, Vec<Option<CellDirection>>)> {
+fn changed(doc: &Document, first: &Snapshot) -> Result<(Snapshot, Vec<Option<CellReading>>)> {
     use CellDirection::{LeftToRight, RightToLeft};
     let answers = ANSWERS.lines().skip(1);
     let excel = answers.map(|answer| match answer.split('\t').nth(4).unwrap() {
-        "-5003" => Some(LeftToRight),
-        "-5004" => Some(RightToLeft),
+        "-5003" => Some(LeftToRight.into()),
+        "-5004" => Some(RightToLeft.into()),
         _ => None,
     });
     let mut wanted: Vec<_> = excel.collect();
     assert_eq!(orders(first), wanted);
-    assert_eq!((wanted[0], wanted[2]), (None, Some(LeftToRight)));
+    assert_eq!((wanted[0], wanted[2]), (None, Some(LeftToRight.into())));
     // Context becomes left to right in one cell, and the other way round in another. The new weight makes
     // every style of the column be written again.
     let id = first.model().order()[0];
@@ -144,12 +153,12 @@ fn changed(doc: &Document, first: &Snapshot) -> Result<(Snapshot, Vec<Option<Cel
             grid.set_bold(0..756, 1..2, true)
         })
     })?;
-    (wanted[0], wanted[2]) = (Some(LeftToRight), None);
+    (wanted[0], wanted[2]) = (Some(LeftToRight.into()), None);
     assert_eq!(orders(&state), wanted);
     Ok((state, wanted))
 }
 
-fn read(bytes: &[u8]) -> Result<Vec<Option<CellDirection>>> {
+fn read(bytes: &[u8]) -> Result<Vec<Option<CellReading>>> {
     let mut session = Session::default();
     let file = session.open_bytes(bytes)?;
     Ok(orders(&session.document(file)?.snapshot()?))
@@ -190,5 +199,134 @@ fn the_reading_orders_are_saved_over_the_file_on_disk() -> Result<()> {
     let found = read(&std::fs::read(&path).unwrap());
     std::fs::remove_file(&path).unwrap();
     assert_eq!(found?, wanted);
+    Ok(())
+}
+
+/// What a cell states: its turn and its order as Excel names them.
+type Turn = (i32, i32);
+
+fn turns(state: &Snapshot) -> Vec<Turn> {
+    let table = workbook::table(state.model(), state.model().order()[0]).unwrap();
+    let grid = table.grid().unwrap();
+    let cells = (0..36).flat_map(|row| (0..6).map(move |column| (row, column)));
+    cells
+        .map(|(row, column)| {
+            let alignment = grid.look(row, column).map(|look| look.alignment);
+            let alignment = alignment.unwrap_or_default();
+            let turn = match grid.direction(row, column) {
+                CellDirection::BottomToTop => 90,
+                CellDirection::TopToBottom => -90,
+                _ if alignment.stacked => -4166,
+                _ => i32::from(alignment.rotation),
+            };
+            let order = match grid.reading(row, column).and_then(CellReading::leftward) {
+                None => -5002,
+                Some(false) => -5003,
+                Some(true) => -5004,
+            };
+            (turn, order)
+        })
+        .collect()
+}
+
+fn turned(bytes: &[u8]) -> Result<Vec<Turn>> {
+    let mut session = Session::default();
+    let file = session.open_bytes(bytes)?;
+    Ok(turns(&session.document(file)?.snapshot()?))
+}
+
+#[test]
+fn turned_texts_keep_the_order_of_excel() -> Result<()> {
+    let answers: Vec<Vec<_>> = LETTERS
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let number = |field: &str| field.parse::<i32>().unwrap();
+    let wanted: Vec<_> = answers
+        .iter()
+        .map(|fields| (number(fields[3]), number(fields[4])))
+        .collect();
+    let (mut fonts, style) = fonts();
+    let view = GridView::new(1_000, 10_000, 1., 1.).unwrap();
+    for book in TURNED {
+        let mut session = Session::default();
+        let file = session.open_bytes(book)?;
+        let state = session.document(file)?.snapshot()?;
+        assert_eq!(turns(&state), wanted);
+        let layout = view.layout(&state, state.model().order()[0]).unwrap();
+        let mut compared = 0;
+        for fields in answers.iter().filter(|fields| !fields[7].is_empty()) {
+            let at = (number(fields[0]) as u32 - 1, number(fields[1]) as u32 - 1);
+            let mut cells = layout.visible().iter();
+            let found = cells.position(|cell| (cell.address.row, cell.address.column) == at);
+            let placed = layout.placed_text(found.unwrap(), &mut fonts, &style);
+            let text = placed.unwrap().unwrap().text;
+            assert_eq!(text.layout.lines.len(), 1, "{fields:?}");
+            let text_of = &text.value.text;
+            let mut shown: Vec<_> = text.layout.lines[0]
+                .clusters
+                .iter()
+                .filter(|cluster| !text_of[cluster.bytes.clone()].trim().is_empty())
+                .collect();
+            shown.sort_by_key(|cluster| cluster.start);
+            assert_eq!(signs(text_of, &shown), fields[7], "{fields:?}");
+            compared += 1;
+        }
+        assert_eq!(compared, 108);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_turn_and_a_reading_order_change_apart_and_are_saved_together() -> Result<()> {
+    use CellDirection::{BottomToTop, TopToBottom};
+    for book in TURNED {
+        let mut session = Session::default();
+        let file = session.open_bytes(book)?;
+        let doc = session.document(file)?;
+        let first = doc.snapshot()?;
+        let id = first.model().order()[0];
+        let state = doc.edit(first.version(), |tx| {
+            edit::configure(tx, id, |grid| {
+                // Another order, another turn, no order and no turn.
+                let cells = [
+                    (0, CellReading::new(Some(BottomToTop), Some(true))),
+                    (2, CellReading::new(Some(TopToBottom), Some(false))),
+                    (4, CellReading::new(Some(BottomToTop), None)),
+                    (10, CellReading::new(None, Some(true))),
+                    (30, CellReading::new(Some(TopToBottom), Some(true))),
+                ];
+                for (row, reading) in cells {
+                    grid.set_direction(row..row + 1, 0..1, reading)?;
+                }
+                grid.set_bold(0..36, 0..6, true)
+            })
+        })?;
+        let mut wanted = turns(&first);
+        for (row, turn) in [
+            (0, (90, -5004)),
+            (2, (-90, -5003)),
+            (4, (90, -5002)),
+            (10, (0, -5004)),
+            (30, (-90, -5004)),
+        ] {
+            wanted[row * 6] = turn;
+        }
+        assert_eq!(turns(&state), wanted);
+        assert_eq!(
+            turned(&session.encode(&state, SaveTarget::NewFile)?)?,
+            wanted
+        );
+        let other = if book == TURNED[0] {
+            DocumentApp::Table.odf(OdfVersion::V1_4)
+        } else {
+            DocumentApp::Table.ooxml(Conformance::Transitional)
+        };
+        for format in [DocumentApp::Table.odf(OdfVersion::V1_2), other] {
+            let plan = session.plan_conversion(&state, format)?;
+            assert_eq!(turned(&plan.encode_confirmed()?)?, wanted);
+        }
+    }
     Ok(())
 }

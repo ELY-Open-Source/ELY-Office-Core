@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use eoc::model::memory::{self, Category, Charge, Priority};
 use eoc::model::quota::{COMMIT_RESERVE, Quota};
 use eoc::model::tasks::{self, Scheduler, TaskProgress, Watch};
+use zeroize::Zeroize;
 
 use crate::block::Block;
 use crate::codec::{Body, Fields};
@@ -48,6 +49,13 @@ struct Upload {
     size: usize,
     data: Block,
     credit: u64,
+}
+
+/// A large message travels like this, and it may hold a key.
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.data.wipe();
+    }
 }
 
 struct State {
@@ -129,12 +137,9 @@ impl State {
 
     fn write(&mut self, frame: Frame) -> Result<(), Error> {
         let owner = frame.lane().session;
-        let refused = answer(&frame, Status::Success);
+        let mut refused = answer(&frame, Status::InvalidHandle);
         let Some(ledger) = self.ledgers.get_mut(&owner) else {
-            self.reply(Frame {
-                status: Status::InvalidHandle,
-                ..refused
-            });
+            self.reply(refused);
             return Ok(());
         };
         match ledger.admit(frame) {
@@ -149,7 +154,10 @@ impl State {
             }
             Admission::Pending => {}
             Admission::Settled(reply) => self.reply(reply),
-            Admission::Refused(status) => self.reply(Frame { status, ..refused }),
+            Admission::Refused(status) => {
+                refused.status = status;
+                self.reply(refused);
+            }
         }
         Ok(())
     }
@@ -420,7 +428,7 @@ impl Hub {
         Ok(())
     }
 
-    fn notice(&self, state: &mut State, frame: Frame) -> Result<(), Error> {
+    fn notice(&self, state: &mut State, mut frame: Frame) -> Result<(), Error> {
         let key = (frame.session, frame.request);
         match frame.op {
             Op::Confirm => {
@@ -449,7 +457,11 @@ impl Hub {
                     .map_err(|_| Error::InternalError)?
                     .withdraw(frame.session, id, generation);
             }
-            Op::Chunk => self.chunk(state, &frame)?,
+            Op::Chunk => {
+                let taken = self.chunk(state, &frame);
+                frame.payload.zeroize();
+                taken?;
+            }
             Op::SetSlots => {
                 let mut fields = Fields(&frame.payload);
                 let slots = usize::try_from(fields.u64()?).map_err(|_| Error::Corrupt)?;

@@ -328,6 +328,71 @@ fn discussions<'r, 'a, 'i>(
     Ok(selected)
 }
 
+/// The source without the comments and changes of paragraphs that go. None when there are none.
+pub(crate) fn release(parts: &Parts, before: &Model, after: &Model) -> Result<Option<Parts>> {
+    let ids: Vec<_> = (before.order().iter().copied())
+        .filter(|&id| matches!(before.object(id), Ok(Object::Paragraph(_))))
+        .collect();
+    let gone: BTreeSet<_> = (ids.iter().copied())
+        .filter(|&id| after.object(id).is_err())
+        .collect();
+    if gone.is_empty() {
+        return Ok(None);
+    }
+    let comments = comments::index(before)?;
+    let noted = |id: ObjectId| {
+        comments.contains_key(&id) || before.revisions(id).is_ok_and(|all| !all.is_empty())
+    };
+    if !gone.iter().any(|&id| noted(id)) {
+        return Ok(None);
+    }
+    let xml = parts.text(CONTENT)?;
+    let tree = parse(xml)?;
+    let body = odf::body(tree.root_element(), DocumentApp::Doc)?;
+    let sheet = parts
+        .contains(STYLES)
+        .then(|| parts.text(STYLES).and_then(parse))
+        .transpose()?;
+    let reader = Reader::new(body, sheet.as_ref().map(|s| s.root_element()))?;
+    let nodes: Vec<_> = units(body)
+        .filter(|p| !pictures::frames(*p).any(|frame| pictures::standalone(*p, frame)))
+        .collect();
+    if nodes.len() != ids.len() {
+        return Err(Error::Unrepresentable);
+    }
+    let mut edits = Edits::default();
+    let mut keys = BTreeSet::new();
+    let mut budget = MAX_EXPANDED_BYTES;
+    for (p, id) in nodes.into_iter().zip(ids) {
+        if !gone.contains(&id) || !noted(id) {
+            continue;
+        }
+        let parsed = reader.parse(p, id, paragraph(before, id)?, &mut budget, None)?;
+        let known = comments.get(&id).map(Vec::as_slice).unwrap_or_default();
+        let changes = prior(before, id, &parsed)?.into_values();
+        let changes = changes.map(|slot| &parsed.changes[slot]);
+        let mut pairs = Vec::new();
+        for change in changes {
+            removed(change.region, &mut keys);
+            edits.replace(change.region.range(), String::new());
+            pairs.push(&change.pair);
+        }
+        let discussions = discussions(before, known, &parsed)?;
+        pairs.extend(discussions.values().flat_map(|found| &found.marks));
+        for pair in pairs {
+            removed(pair.open, &mut keys);
+            for mark in std::iter::once(pair.open).chain(pair.close) {
+                edits.replace(mark.range(), String::new());
+            }
+        }
+    }
+    let value = edits.apply(xml)?;
+    check_targets(parse(&value)?.root_element(), parts, &keys)?;
+    let mut source = parts.clone();
+    source.set(CONTENT, value)?;
+    Ok(Some(source))
+}
+
 pub(super) fn prepare(
     before: &Model,
     after: &Model,
