@@ -61,6 +61,8 @@ struct Weaver<'a, 'i, 'm, 'b> {
     end: ReviewEnd,
     /// The change of the paragraph's own format that it has to have.
     reformatted: Option<RevisionId>,
+    /// Whether the format of its end has to have a change.
+    remarked: bool,
     /// The insertion of the source that is walked at the moment.
     inside: Option<Node<'a, 'i>>,
     open: Option<(NodeId, String, String)>,
@@ -394,6 +396,17 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
     fn mark_properties(&mut self, mark: Option<Node<'a, 'i>>) -> Result<String> {
         let text = mark.map(|mark| self.settled(mark)).transpose()?;
         let mut text = text.unwrap_or_default();
+        // Enter at the end takes the change of the end along into the new paragraph.
+        let change = mark.map(|mark| changes::one(mark, self.w, "rPrChange"));
+        let change = change.transpose().map_err(|_| Error::Unrepresentable)?;
+        if let Some(change) = change.flatten()
+            && !self.remarked
+        {
+            text = text.replacen(raw(change), "", 1);
+            if inner(&text).is_empty() {
+                text.clear();
+            }
+        }
         let old = self.end_elements(mark);
         let missing = old.iter().any(|node| !text.contains(raw(*node)));
         let marks = match self.end_marks(mark)? {
@@ -1090,6 +1103,10 @@ pub(super) fn paragraph<'a, 'i>(
             .iter()
             .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. }))
             .map(|r| r.id),
+        remarked: after
+            .revisions(id)?
+            .iter()
+            .any(|r| matches!(r.kind, RevisionKind::Formatting { mark: Some(_), .. })),
         inside: None,
         open: None,
         waiting: None,
@@ -1101,6 +1118,13 @@ pub(super) fn paragraph<'a, 'i>(
         weaver.push(&format!("<w:pPr{ns}><w:rPr>{marks}</w:rPr></w:pPr>"))?;
     }
     weaver.walk(p)?;
+    // Without text that stayed, new text follows the removed one and looks like it.
+    if weaver.segments.is_empty()
+        && weaver.cursor < text.len()
+        && let Some(run) = weaver.runs.last().map(|(_, run)| *run)
+    {
+        weaver.piece(&(weaver.cursor..text.len()), run, None)?;
+    }
     weaver.removed(true)?;
     weaver.close()?;
     weaver.arrive(None)?;

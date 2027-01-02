@@ -31,7 +31,7 @@ fn changed(before: &Model, after: &Model) -> Result<(BTreeSet<ObjectId>, BTreeSe
     let mut changed = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut budget = MAX_EXPANDED_BYTES;
-    for id in after.walk() {
+    for id in after.walk_text() {
         if !matches!(after.object(id)?, eoc_model::Object::Paragraph(_)) {
             continue;
         }
@@ -345,7 +345,7 @@ pub(in crate::word) fn write(
     // A list that is new to this document gets both ends of its field.
     let mut created = BTreeSet::new();
     let mut fresh = false;
-    for id in after.walk() {
+    for id in after.walk_text() {
         let Some(role) = wanted.get(&id) else {
             continue;
         };

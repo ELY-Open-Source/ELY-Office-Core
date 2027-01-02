@@ -333,4 +333,5 @@ mod proc_text {
 }
 
 #[cfg(test)]
+#[path = "memory/tests.rs"]
 mod tests;

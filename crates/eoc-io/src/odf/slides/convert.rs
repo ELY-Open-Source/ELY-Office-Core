@@ -2,7 +2,7 @@ use eoc_model::{Model, PlaceholderKind, SlidePaper};
 use roxmltree::Node;
 
 use super::{CONTENT, DRAW, OFFICE, PRESENTATION, STYLE, SVG, blank, cm};
-use crate::xml::{Edits, parse};
+use crate::xml::{Edits, escape, parse};
 use crate::{DocumentApp, Error, OdfVersion, Parts, Result, odf};
 
 fn notes_frames(paper: &SlidePaper, inherited: Option<&SlidePaper>, number: usize) -> String {
@@ -37,16 +37,30 @@ fn notes_frames(paper: &SlidePaper, inherited: Option<&SlidePaper>, number: usiz
     result
 }
 
-fn add_frames(owner: Node<'_, '_>, frames: &str, edits: &mut Edits) -> Result<()> {
-    if let Some(notes) = owner
+fn notes<'a, 'i>(owner: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    owner
         .children()
         .find(|n| n.has_tag_name((PRESENTATION, "notes")))
-    {
+}
+
+/// `layout` names the page of notes, without which PowerPoint calls a master page damaged.
+fn add_frames(
+    owner: Node<'_, '_>,
+    frames: &str,
+    layout: Option<&str>,
+    edits: &mut Edits,
+) -> Result<()> {
+    if let Some(notes) = notes(owner) {
         edits.append(notes, frames.to_owned())
     } else {
         edits.append(
             owner,
-            format!(r#"<p:notes xmlns:p="{PRESENTATION}">{frames}</p:notes>"#),
+            format!(
+                r#"<p:notes xmlns:p="{PRESENTATION}"{}>{frames}</p:notes>"#,
+                layout.map_or_else(String::new, |name| {
+                    format!(r#" xmlns:s="{STYLE}" s:page-layout-name="{name}""#)
+                })
+            ),
         )
     }
 }
@@ -63,11 +77,18 @@ fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
             .find(|n| n.has_tag_name((OFFICE, "master-styles")))
             .ok_or(Error::InvalidPackage)?;
         let mut edits = Edits::default();
-        for node in masters
-            .children()
-            .filter(|n| n.has_tag_name((STYLE, "master-page")))
-        {
-            add_frames(node, &shared, &mut edits)?;
+        let pages = || {
+            masters
+                .children()
+                .filter(|n| n.has_tag_name((STYLE, "master-page")))
+        };
+        let layout = pages()
+            .filter_map(notes)
+            .find_map(|n| n.attribute((STYLE, "page-layout-name")))
+            .map(escape)
+            .transpose()?;
+        for node in pages() {
+            add_frames(node, &shared, layout.as_deref(), &mut edits)?;
         }
         parts.set(odf::STYLES, edits.apply(source)?)?;
     }
@@ -90,6 +111,7 @@ fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
         add_frames(
             *pages.get(index).ok_or(Error::InvalidSlideIndex)?,
             &frames,
+            None,
             &mut edits,
         )?;
     }

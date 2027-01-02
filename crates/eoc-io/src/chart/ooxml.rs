@@ -52,7 +52,11 @@ enum Plane {
 impl Plane {
     fn for_kind(kind: ChartKind) -> Option<Self> {
         match kind {
-            ChartKind::Column | ChartKind::Line | ChartKind::Area => Some(Self::Category),
+            ChartKind::Column
+            | ChartKind::Line
+            | ChartKind::Area
+            | ChartKind::Radar
+            | ChartKind::FilledRadar => Some(Self::Category),
             ChartKind::Bar => Some(Self::Horizontal),
             ChartKind::Scatter => Some(Self::Scatter),
             ChartKind::Pie | ChartKind::Doughnut => None,

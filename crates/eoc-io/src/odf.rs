@@ -1,6 +1,7 @@
 pub(crate) mod clean;
 pub(crate) mod embedded;
 mod fonts;
+mod guard;
 pub(crate) mod missing;
 pub(crate) mod pages;
 mod picture;
@@ -10,14 +11,29 @@ pub(crate) mod slides;
 mod tests;
 mod text;
 pub(super) use fonts::{embedded_families, embedded_fonts};
+/// Whether a cell can have this number format. ODF 1.3 added elapsed times.
+pub(crate) fn writes_number(code: &str, since_13: bool) -> bool {
+    sheet::grid::writes_number(code, since_13)
+}
+
+/// Whether text of a document can state this format.
+pub(crate) fn writes_text(format: &eoc_model::Format) -> bool {
+    word::properties::text_attributes(format).is_ok()
+}
+
+/// Whether text on a slide can state this format.
+pub(crate) fn writes_slide_text(format: &eoc_model::Format) -> bool {
+    word::properties::slide_attributes(format).is_ok()
+}
+
 pub(crate) use text::{FO, paragraph, read as read_text, script, set as set_text};
 mod verify;
 mod word;
 pub(crate) use word::{
     Columns, DocumentFonts, Held, NoteStyles, ScriptFonts, assemble_tables, hold_flow, hold_levels,
-    holds_field, holds_running_field, protected as section_protected, read_document_fonts, runs,
-    separate_formulas, table_token, valid_language, write_columns, write_fonts, write_held,
-    write_note_styles, write_running_styles,
+    holds_field, holds_running_field, protected as section_protected, read_document_fonts,
+    running_texts, runs, separate_formulas, table_token, valid_language, write_columns,
+    write_fonts, write_held, write_note_styles, write_running_styles,
 };
 
 use std::collections::BTreeSet;
@@ -553,6 +569,9 @@ pub(super) fn read_range(
         DocumentApp::Doc => word::read(body, styles, range, model, remaining, parts)?,
         DocumentApp::Table => {
             model.set_calculation_settings(sheet::settings::read(root)?)?;
+            let (structure, key) = guard::structure(body);
+            model.set_structure_protection(structure)?;
+            model.set_protection_key(None, key)?;
             let fonts = text::Fonts::new(root, styles);
             let mut display = crate::conversion::sheets::table_styles(root, styles)?;
             let grid = sheet::grid::Reader::new(root, styles, parts)?;
@@ -584,6 +603,9 @@ pub(super) fn read_range(
                     spec,
                     sheet::protection(node)?,
                 )?;
+                if model.sheet(id).is_some() {
+                    model.set_protection_key(Some(id), sheet::key(node)?)?;
+                }
                 sheet::book::read_names(model, node, Some(id))?;
                 if !editable {
                     model.report(DiagnosticKind::UnsupportedObject, Location::Object(id))?;
@@ -607,8 +629,12 @@ pub(super) fn read_range(
             )?;
             sheet::filters::read(body, model, &loaded, remaining)?;
             sheet::pivot::read(body, model, &loaded, remaining)?;
+            model.limit_charts(eoc_model::ChartRules::Stored);
         }
-        DocumentApp::Show => slides::read(body, styles, range, model, remaining, parts)?,
+        DocumentApp::Show => {
+            slides::read(body, styles, range, model, remaining, parts)?;
+            model.limit_charts(crate::chart::rules(version(root, parts)?));
+        }
     }
     Ok(total)
 }
@@ -678,6 +704,33 @@ pub(super) fn write(
         .as_ref()
         .and_then(|n| n.source.as_ref())
         .unwrap_or(parts);
+    let lifted = (app == DocumentApp::Doc)
+        .then(|| word::guard::lifted(parts, before, after))
+        .transpose()?
+        .flatten();
+    let parts = match &lifted {
+        Some(parts) => {
+            out.set(CONTENT, parts.text(CONTENT)?.to_owned())?;
+            parts
+        }
+        None => parts,
+    };
+    let released = (app == DocumentApp::Doc)
+        .then(|| word::release(parts, before, after))
+        .transpose()?
+        .flatten();
+    let parts = match &released {
+        Some(parts) => {
+            out.set(CONTENT, parts.text(CONTENT)?.to_owned())?;
+            parts
+        }
+        None => parts,
+    };
+    let drawings = (app == DocumentApp::Table)
+        .then(|| sheet::drawings::prepare(parts, before, after))
+        .transpose()?
+        .unwrap_or_default();
+    let parts = drawings.source.as_ref().unwrap_or(parts);
     let original = parts.text(CONTENT)?;
     let tree = parse(original)?;
     let body = body(tree.root_element(), app)?;
@@ -688,7 +741,9 @@ pub(super) fn write(
         DocumentApp::Doc => {
             written = word::write(body, before, after, &mut edits, parts, out)?;
         }
-        DocumentApp::Table => sheet::write(body, before, after, &mut edits, parts)?,
+        DocumentApp::Table => {
+            sheet::write(body, before, after, &mut edits, parts, &drawings.charts)?;
+        }
         DocumentApp::Show
             if picture::present(before)?
                 || picture::present(after)?
@@ -723,11 +778,13 @@ pub(super) fn write(
     if app == DocumentApp::Table {
         sheet::book::finish(before, after, out)?;
         sheet::grid::write(before, after, out)?;
+        guard::write_structure(before, after, out)?;
         sheet::filters::write(before, after, out)?;
         sheet::pivot::write(before, after, out)?;
         if let Some(notes) = notes.as_ref() {
             notes.finish(after, out)?;
         }
+        drawings.finish(after, out)?;
     }
     if app == DocumentApp::Doc {
         word::write_properties(
@@ -737,6 +794,7 @@ pub(super) fn write(
             out,
             doc_units.as_deref().unwrap_or(after.order()),
         )?;
+        word::guard::set(parts, before, after, out)?;
     }
     Ok(())
 }

@@ -257,7 +257,7 @@ fn other<'a>(
     body: Node<'a, 'a>,
     [model, without]: [&Model; 2],
 ) -> Result<Vec<Range<usize>>> {
-    if model.walk().eq(without.walk()) {
+    if model.walk_text().eq(without.walk_text()) {
         return Ok(Vec::new());
     }
     let mut ids = word::paragraph_ids(book, parts, model)?
@@ -327,7 +327,7 @@ pub(super) fn check(book: &Opc<'_>, out: &Parts, source: &Model, target: &Model)
                 old.extend(node.descendants().map(|n| n.range().start));
             }
         }
-        for id in target.walk() {
+        for id in target.walk_text() {
             let Some(raw) = known
                 .get(&id)
                 .or_else(|| target.copy_source(id).and_then(|source| known.get(&source)))

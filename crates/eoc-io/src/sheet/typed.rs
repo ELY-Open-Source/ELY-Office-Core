@@ -9,7 +9,9 @@ use crate::{
 
 /// The text of a formula in the file, before it is escaped.
 pub(super) fn stored_formula(source: &str) -> Result<String> {
-    let mut stored = if source.contains(['(', '@', '#']) {
+    // A colon before the sheet mark belongs to a span of sheets.
+    let span = source.find(':') < source.rfind('!') && source.contains(':');
+    let mut stored = if span || source.contains(['(', '@', '#']) {
         eoc_table::formula::to_excel_formula(source).map_err(|_| Error::Unrepresentable)?
     } else {
         source.to_owned()

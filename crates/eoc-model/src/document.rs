@@ -163,6 +163,10 @@ impl Snapshot {
     ) -> Result<Self, ModelError> {
         self.model().check_complete()?;
         let mut model = self.model().fork();
+        if matches!(input, Input::Projection) {
+            // It is saved in another format.
+            model.format_rule = None;
+        }
         input.apply(&mut model, &mut text::Edits::new(), apply)?;
         model.store_precision(self.model())?;
         let changes = ChangeSet::between(self.model(), &model);
@@ -266,10 +270,13 @@ impl Transaction<'_> {
         slide: SlideId,
         drawing: crate::Drawing,
     ) -> Result<ObjectId, ModelError> {
+        self.0
+            .admits(crate::NewContent::Drawing(&drawing, Some(slide)))?;
         self.0.insert_on_slide(slide, drawing)
     }
 
     pub fn insert(&mut self, object: Object) -> Result<ObjectId, ModelError> {
+        self.admit_object(&object)?;
         let id = self.0.insert(object)?;
         self.mark_added(id);
         Ok(id)
@@ -296,6 +303,7 @@ impl Transaction<'_> {
     }
 
     pub fn replace(&mut self, id: ObjectId, object: Object) -> Result<(), ModelError> {
+        self.admit_replacement(id, &object)?;
         let edits = text::changes(id, self.0.object(id)?, &object);
         self.0.replace(id, object)?;
         for (target, splice) in edits {
@@ -334,6 +342,9 @@ impl Transaction<'_> {
         format: crate::ParagraphFormat,
     ) -> Result<(), ModelError> {
         self.0.check_edit_target(EditTarget::Object(id))?;
+        if self.0.paragraph_format(id)? != format {
+            self.0.admits(crate::NewContent::Paragraph(&format))?;
+        }
         self.0.set_paragraph_format(id, format)
     }
 
@@ -359,6 +370,7 @@ impl Transaction<'_> {
         format: crate::Format,
     ) -> Result<(), ModelError> {
         self.0.check_edit_target(EditTarget::Object(id))?;
+        self.0.admits(crate::NewContent::Text(&format))?;
         self.0.set_text_format(id, bytes, format)
     }
 
@@ -388,6 +400,7 @@ impl Transaction<'_> {
     }
 
     pub fn insert_style(&mut self, style: Style) -> Result<StyleId, ModelError> {
+        self.0.admits(crate::NewContent::PlainStyle)?;
         self.0.insert_style(style)
     }
 

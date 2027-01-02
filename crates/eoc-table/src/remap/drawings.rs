@@ -1,10 +1,14 @@
 //! Anchors and chart ranges of worksheet drawings after rows, columns or cells move.
+use std::collections::BTreeMap;
+
 use eoc_model::{
-    Capability, CellRange, Chart, Control, ControlKind, DiagnosticKind, DrawingAnchor,
-    DrawingFollow, ExtendedChart, Model, ModelError, ObjectId, SheetDrawing, SheetGraphic,
+    Capability, CellAddress, CellRange, Chart, ChartColor, ChartFill, Control, ControlKind,
+    DiagnosticKind, DrawingAnchor, DrawingFollow, ErrorAmount, ErrorSource, ExtendedChart,
+    ExtendedKind, LOST_REFERENCE, Model, ModelError, ObjectId, PointLook, Series, SheetDrawing,
+    SheetGraphic,
 };
 
-use super::{Axis, Change, Resize, Result, Tables, error, first, pending, single, table};
+use super::{Axis, Change, Resize, Result, Tables, contains, error, first, pending, single, table};
 use crate::grid::{Axis as Tracks, DEFAULT_COLUMN_WIDTH, DEFAULT_ROW_HEIGHT};
 
 /// A track and the distance from its leading edge.
@@ -95,51 +99,182 @@ impl Change<'_> {
         }
     }
 
-    fn shown_chart(self, chart: &mut Chart) -> Result<()> {
+    /// None when all cells are gone, which leaves a reference error as in Excel.
+    fn kept_range(self, range: CellRange) -> Result<Option<CellRange>> {
+        let pushed_out = matches!(
+            self,
+            Self::Structure {
+                op: Resize::Insert,
+                ..
+            }
+        );
+        match self.reference(range) {
+            Ok(None) if !pushed_out => Ok(None),
+            _ => self.shown_range(range).map(Some),
+        }
+    }
+
+    /// Formats that somebody chose for single points go with their cells if the workbook says so.
+    /// Automatic colors, and all formats in other files, stay at their places. Measured in Excel.
+    pub(super) fn points(self, series: &mut Series, old: Option<CellRange>, follow: bool) {
+        if series.look.points.is_empty() || series.pivot.is_some() {
+            return;
+        }
+        let (Some(old), Some(new)) = (old, series.values) else {
+            series.look.points.clear();
+            return;
+        };
+        let upright = |range: CellRange| range.column_count == 1;
+        let count = new.row_count.max(new.column_count);
+        let place = |point: u32| {
+            let (row, column) = if upright(old) {
+                (old.first_row + point, old.first_column)
+            } else {
+                (old.first_row, old.first_column + point)
+            };
+            let table = old.table;
+            let at = self.place(CellAddress { table, row, column })?;
+            (at.table == new.table && contains(new, at.row, at.column)).then(|| {
+                if upright(new) {
+                    at.row - new.first_row
+                } else {
+                    at.column - new.first_column
+                }
+            })
+        };
+        let automatic = |point: u32, look: &PointLook| {
+            let color = ChartColor::automatic(point as usize);
+            look.shape.fill == Some(ChartFill::Solid(color))
+        };
+        let points = std::mem::take(&mut series.look.points).into_iter();
+        let (chosen, mut kept): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            points.partition(|(point, look)| follow && !automatic(*point, look));
+        kept.retain(|&point, _| point < count);
+        let moved = chosen.into_iter();
+        kept.extend(moved.filter_map(|(point, look)| Some((place(point)?, look))));
+        series.look.points = kept;
+    }
+
+    fn shown_chart(self, chart: &mut Chart, follow: bool) -> Result<()> {
         for series in &mut chart.series {
-            series.values = self.shown_range(series.values)?;
-            if let Some(range) = &mut series.categories {
-                *range = self.shown_range(*range)?;
-            }
-            if let Some(at) = &mut series.name_cell {
-                *at = first(self.shown_range(single(*at))?);
-            }
-            if let Some(pivot) = &mut series.pivot
-                && let Some(range) = &mut pivot.name_cells
-            {
-                *range = self.shown_range(*range)?;
-            }
-            for bars in &mut series.look.errors {
-                for range in bars.ranges_mut() {
+            // A report names and orders the series of its chart itself.
+            if let Some(pivot) = &mut series.pivot {
+                let ranges = [
+                    &mut series.values,
+                    &mut series.categories,
+                    &mut pivot.name_cells,
+                ];
+                for range in ranges.into_iter().flatten() {
                     *range = self.shown_range(*range)?;
                 }
+                continue;
+            }
+            let old = series.values;
+            for range in [&mut series.values, &mut series.categories] {
+                *range = range.map(|own| self.kept_range(own)).transpose()?.flatten();
+            }
+            self.points(series, old, follow);
+            if let Some(at) = series.name_cell {
+                series.name_cell = self.kept_range(single(at))?.map(first);
+                if series.name_cell.is_none() {
+                    series.name = LOST_REFERENCE.into();
+                }
+            }
+            for bars in &mut series.look.errors {
+                let ErrorAmount::Own { plus, minus } = &mut bars.amount else {
+                    continue;
+                };
+                for source in [plus, minus].into_iter().flatten() {
+                    if let ErrorSource::Cells(range) = source {
+                        *source = self
+                            .kept_range(*range)?
+                            .map_or(ErrorSource::Lost, ErrorSource::Cells);
+                    }
+                }
+            }
+        }
+        // With no name left Excel numbers all series instead of showing the error.
+        let nameless = |series: &Series| {
+            series.name_cell.is_none() && (series.name.is_empty() || series.name == LOST_REFERENCE)
+        };
+        if chart.series.iter().all(nameless) {
+            for series in &mut chart.series {
+                series.name.clear();
             }
         }
         chart.validate()
     }
 
-    fn shown_extended(self, chart: &mut ExtendedChart) -> Result<()> {
-        for series in &mut chart.series {
+    /// A newer chart drops a series without values, as in Excel. False when none would be left, which
+    /// empties the chart there, or when the file has more in the chart than the model.
+    fn shown_extended(self, chart: &mut ExtendedChart, partial: bool) -> Result<bool> {
+        let mut gone = vec![false; chart.series.len()];
+        for (gone, series) in gone.iter_mut().zip(&mut chart.series) {
+            let named = series.name_cells.is_some();
+            let valued = series.values.is_some();
             let ranges = [
                 &mut series.values,
                 &mut series.categories,
                 &mut series.name_cells,
             ];
-            for range in ranges.into_iter().flatten() {
-                *range = self.shown_range(*range)?;
+            for range in ranges {
+                *range = range.map(|own| self.kept_range(own)).transpose()?.flatten();
             }
+            if named && series.name_cells.is_none() {
+                series.name.clear();
+            }
+            *gone = valued && series.values.is_none();
+        }
+        if gone.contains(&true) {
+            let lost = gone.clone();
+            for (gone, series) in gone.iter_mut().zip(&chart.series) {
+                if let ExtendedKind::ParetoLine { owner } = series.kind {
+                    *gone |= lost.get(owner as usize).copied().unwrap_or(true);
+                }
+            }
+            if partial || !gone.contains(&false) {
+                return Ok(false);
+            }
+            for series in &mut chart.series {
+                if let ExtendedKind::ParetoLine { owner } = &mut series.kind {
+                    let before = gone.iter().take(*owner as usize);
+                    *owner -= before.filter(|gone| **gone).count() as u32;
+                }
+            }
+            let mut gone = gone.iter();
+            chart.series.retain(|_| gone.next() != Some(&true));
         }
         let axes = chart.axes.iter_mut().filter_map(|axis| axis.title.as_mut());
         for at in (chart.title.iter_mut().chain(axes)).filter_map(|title| title.cell.as_mut()) {
             *at = first(self.shown_range(single(*at))?);
         }
-        chart.validate()
+        Ok(chart.validate().is_ok())
     }
 
-    fn shown_cells(self, drawing: &mut SheetDrawing, owner: Option<ObjectId>) -> Result<()> {
+    /// `place` is the worksheet with the drawing and its number there.
+    fn shown_cells(
+        self,
+        drawing: &mut SheetDrawing,
+        place: Option<(ObjectId, usize)>,
+        follow: bool,
+    ) -> Result<()> {
+        if let Self::Rows { .. } = self {
+            return match &mut drawing.graphic {
+                SheetGraphic::Chart(chart) => self.shown_chart(chart, follow),
+                _ => Ok(()),
+            };
+        }
+        let owner = place.map(|(sheet, _)| sheet);
         match &mut drawing.graphic {
-            SheetGraphic::Chart(chart) => self.shown_chart(chart)?,
-            SheetGraphic::Extended(chart) => self.shown_extended(chart)?,
+            SheetGraphic::Chart(chart) => self.shown_chart(chart, follow)?,
+            SheetGraphic::Extended(chart) => {
+                if !self.shown_extended(chart, drawing.partial)? {
+                    return Err(match place {
+                        Some((sheet, drawing)) => ModelError::ChartInUse { sheet, drawing },
+                        None => ModelError::InvalidChart,
+                    });
+                }
+            }
             SheetGraphic::Control(control) => {
                 if let Some(id) = owner {
                     self.check_control(control, id)?;
@@ -156,7 +291,7 @@ impl Change<'_> {
             });
         }
         for range in &mut drawing.references {
-            *range = self.shown_range(*range)?;
+            *range = range.map(|own| self.kept_range(own)).transpose()?.flatten();
         }
         Ok(())
     }
@@ -197,13 +332,14 @@ impl Change<'_> {
     /// Charts on tabs of their own, each with the part of its tab.
     pub(super) fn tabs(self, model: &Model) -> Result<Vec<(String, Vec<SheetDrawing>)>> {
         let mut changed = Vec::new();
-        if !self.changes_targets() {
+        let follow = model.chart_points_follow();
+        if !self.changes_drawings(follow) {
             return Ok(changed);
         }
         for tab in model.other_tabs() {
             let mut drawings = tab.drawings.clone();
             for drawing in &mut drawings {
-                self.shown_cells(drawing, None)?;
+                self.shown_cells(drawing, None, follow)?;
             }
             if drawings != tab.drawings {
                 changed.push((tab.part.clone(), drawings));
@@ -212,8 +348,14 @@ impl Change<'_> {
         Ok(changed)
     }
 
+    /// Sorted rows take the formats of their points along.
+    fn changes_drawings(self, follow: bool) -> bool {
+        self.changes_targets() || follow && matches!(self, Self::Rows { .. })
+    }
+
     pub(super) fn drawings(self, model: &Model, plans: &mut Tables) -> Result<()> {
-        if !self.changes_targets() {
+        let follow = model.chart_points_follow();
+        if !self.changes_drawings(follow) {
             return Ok(());
         }
         for &id in model.order() {
@@ -225,8 +367,8 @@ impl Change<'_> {
                 continue;
             }
             let mut drawings = source.drawings().to_vec();
-            for drawing in &mut drawings {
-                self.shown_cells(drawing, Some(id))?;
+            for (index, drawing) in drawings.iter_mut().enumerate() {
+                self.shown_cells(drawing, Some((id, index)), follow)?;
             }
             if let Self::Structure {
                 sheet,

@@ -1,4 +1,4 @@
-//! The same chart in the terms of ODF, which has no theme colors and no automatic titles.
+//! The same chart in the terms of ODF, which has no theme colors.
 use std::collections::BTreeMap;
 
 use eoc_model::{
@@ -113,8 +113,18 @@ impl Plain<'_> {
     }
 }
 
+/// A color in the terms of ODF. None when it belongs to a theme that is not known.
+pub(super) fn settle(color: &ChartColor, theme: Option<&Theme>) -> Option<ChartColor> {
+    let mut own = color.clone();
+    Plain(theme).color(&mut own);
+    matches!(own.source, ColorSource::Rgb(_)).then_some(own)
+}
+
 fn lines(kind: ChartKind) -> bool {
-    matches!(kind, ChartKind::Line | ChartKind::Scatter)
+    matches!(
+        kind,
+        ChartKind::Line | ChartKind::Scatter | ChartKind::Radar
+    )
 }
 
 fn round(kind: ChartKind) -> bool {
@@ -148,7 +158,7 @@ fn paint(chart: &mut Chart) {
             continue;
         }
         if varied {
-            let count = series.values.row_count.max(series.values.column_count);
+            let count = u32::try_from(series.point_count()).unwrap_or(u32::MAX);
             for point in 0..count.min(POINTS) {
                 set(
                     &mut series.look.points.entry(point).or_default().shape,
@@ -177,7 +187,8 @@ pub(crate) fn listed_or_several(bars: &ErrorBars) -> bool {
             let sources = bars.sources().into_iter().zip(shown);
             let mut sources = sources.filter_map(|(source, shown)| source.filter(|_| shown));
             let first = sources.next();
-            let listed = |source: &ErrorSource| matches!(source, ErrorSource::List(_));
+            let listed =
+                |source: &ErrorSource| matches!(source, ErrorSource::List(_) | ErrorSource::Lost);
             first.is_none_or(listed) || sources.any(listed)
         }
         _ => false,
@@ -194,13 +205,8 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
     let look = &mut *chart.look;
     // The texts of ODF charts take their language from the document defaults.
     look.language = None;
-    if look.title.automatic {
-        look.title.automatic = false;
-        if let ([only], true) = (&chart.series[..], chart.title.is_empty()) {
-            chart.title.clone_from(&only.name);
-        }
-    }
-    if chart.title.is_empty() {
+    look.title.automatic &= chart.title.is_empty();
+    if chart.title.is_empty() && !look.title.automatic {
         look.title = Default::default();
     }
     if chart.legend.is_none() {
@@ -269,6 +275,10 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
         }
         if !marked {
             look.marker = Default::default();
+        }
+        // A fill would make a filled web of it.
+        if series.kind == ChartKind::Radar {
+            look.shape.fill = None;
         }
         if series.trendline.is_none() {
             look.trend_name = None;

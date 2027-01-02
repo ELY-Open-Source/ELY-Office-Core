@@ -54,7 +54,7 @@ impl Ink {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Pen {
     pub width: f64,
     pub rgba: [u8; 4],

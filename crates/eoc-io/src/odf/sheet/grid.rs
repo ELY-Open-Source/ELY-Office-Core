@@ -13,7 +13,7 @@ use super::{
     COLUMN_GROUPS, COLUMN_REPEAT, COLUMNS, OFFICE, ROW_GROUPS, ROW_REPEAT, ROWS, TABLE, append,
     axis, cells, extent,
 };
-use crate::odf::{CONTENT, STYLES, body, units};
+use crate::odf::{CONTENT, STYLES, body, guard, units};
 use crate::xml::{Edits, parse};
 use crate::{DocumentApp, Error, MAX_EXPANDED_BYTES, Parts, Result};
 
@@ -22,6 +22,10 @@ mod font;
 mod look;
 pub(super) mod merge;
 mod numbers;
+
+pub(in crate::odf) fn writes_number(code: &str, since_13: bool) -> bool {
+    numbers::encode(code, "n", since_13).is_ok()
+}
 pub(crate) use numbers::{NS as NUMBER, decode as decode_number, encode as encode_number};
 mod print;
 pub(super) use print::addresses as print_addresses;
@@ -208,16 +212,6 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
             None | Some(Err(eoc_model::ModelError::MissingObject(_))) => &[],
             _ => return Err(Error::Unrepresentable),
         };
-        // Shapes stay as stored, so a change of their cells or chart ranges has no written form.
-        if let Some(before) = before {
-            let kept = match before.object(model.copy_source(id).unwrap_or(id)) {
-                Ok(Object::Table(old)) => old.drawings(),
-                _ => &[],
-            };
-            if kept != table.drawings() {
-                return Err(Error::Unrepresentable);
-            }
-        }
         let new_rules = &table.annotations().rules;
         let bindings = rules.sheet(node, old_rules, model, id)?;
         let new = table.grid().unwrap_or(&empty);
@@ -260,7 +254,13 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 return Err(Error::UnsupportedPermission { sheet: id, option });
             }
         }
-        if previous != target
+        let key = super::key(node)?;
+        let new_key = match before {
+            Some(_) => model.protection_key(Some(id)),
+            None => key.as_ref(),
+        };
+        let relocked = previous != target || key.as_ref() != new_key;
+        if relocked
             || visible.is_some()
             || grid_changed
             || !formats.is_empty()
@@ -269,13 +269,10 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
         {
             changed.insert(id);
         }
-        if previous != target {
+        if relocked {
             if matches!(previous, SheetProtection::Source)
                 || matches!(target, SheetProtection::Source)
                 || name.is_empty()
-                || node
-                    .attributes()
-                    .any(|a| a.name().starts_with("protection-key"))
             {
                 return Err(Error::Unrepresentable);
             }
@@ -286,6 +283,10 @@ fn save(before: Option<&Model>, model: &Model, out: &mut Parts) -> Result<()> {
                 (target == SheetProtection::Locked).then_some("true"),
                 &mut edits,
             )?;
+            let values = guard::values(new_key)?;
+            for (name, value) in guard::KEYS.into_iter().zip(&values) {
+                styles::attr(node, TABLE, name, value.as_deref(), &mut edits)?;
+            }
         }
         if grid_changed || !formats.is_empty() || !bindings.is_empty() {
             if previous == SheetProtection::Source {
@@ -404,6 +405,7 @@ fn verify(
         }
         if let Some(spec) = model.sheet(id)
             && (super::protection(node)? != spec.protection
+                || native && super::key(node)?.as_ref() != model.protection_key(Some(id))
                 || native
                     && crate::conversion::sheets::ods_sheet(node, &mut display)?.visibility
                         != spec.visibility)

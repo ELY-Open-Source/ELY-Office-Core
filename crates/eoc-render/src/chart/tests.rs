@@ -1,6 +1,7 @@
 mod disc;
 mod errors;
 mod fit;
+mod radar;
 mod solid;
 mod table;
 
@@ -592,7 +593,7 @@ fn an_automatic_title_is_the_only_shown_series_or_the_word_of_the_host() -> Resu
                 if count == 2 {
                     let mut second = chart.series[0].clone();
                     second.name = "b".into();
-                    second.values = range(source, 2);
+                    second.values = Some(range(source, 2));
                     chart.series.push(second);
                 }
             });
@@ -804,7 +805,7 @@ fn groups_of_bars_and_legends_list_the_series_in_the_order_of_excel() -> Result<
                 let first = chart.series[0].clone();
                 let named = |(name, column): (&str, u32)| Series {
                     name: name.into(),
-                    values: range(source, column),
+                    values: Some(range(source, column)),
                     stacking,
                     ..first.clone()
                 };

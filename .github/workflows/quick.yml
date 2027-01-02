@@ -1,0 +1,20 @@
+name: quick
+on:
+  push:
+    branches: ["quick-*"]
+permissions:
+  contents: read
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      EOC_TARGET: x86_64-unknown-linux-gnu
+      CARGO_SHA256: f372e8a1bc0b8d2839c3c3f43684de81d153ee3c33952767cb12abe127fe06ec
+      QUICK: "export EOC_CHART_CASES=$HOME/cases/odp; mkdir -p $EOC_CHART_CASES; cargo clippy --workspace --locked --all-targets --all-features --keep-going -- -D warnings; a=$?; cargo test --locked -p eoc-render --all-features --lib --no-fail-fast; b=$?; cargo test --locked -p eoc --all-features --no-fail-fast --test radar_charts --test chart_paste --test excel_charts --test office_charts --test ods_charts --test odp_charts; c=$?; cargo test --locked -p eoc-io --all-features --lib --no-fail-fast chart; d=$?; cargo test --locked -p eoc --all-features --test chart_paste -- --ignored write_the_pasted_decks; e=$?; tar -C $HOME/cases -czf $HOME/cases.tgz . ; base64 -w 3000 $HOME/cases.tgz | sed 's/^/CASES /'; exit $((a | b | c | d | e))"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -B -c "import os, subprocess, sys; sys.path.insert(0, 'scripts'); import ci_rust; ci_rust.prepare(os.environ['EOC_TARGET']); sys.stdout.flush(); sys.exit(subprocess.run(['bash', '-c', os.environ['QUICK']]).returncode)"

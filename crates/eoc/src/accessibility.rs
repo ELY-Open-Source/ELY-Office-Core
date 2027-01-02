@@ -270,7 +270,7 @@ impl Reader<'_> {
                 .map_or(Role::Paragraph, Role::Heading),
             Object::Drawing(d) => match d.shape {
                 Shape::Picture(_) => Role::Image,
-                Shape::TextBox(_) => Role::TextBox,
+                Shape::TextBox(_) | Shape::StoryBox(_) => Role::TextBox,
                 Shape::Connector { .. } => Role::Connector,
                 Shape::Rectangle | Shape::Ellipse | Shape::Path(_) => Role::Shape,
                 Shape::Group(_) => Role::Group,

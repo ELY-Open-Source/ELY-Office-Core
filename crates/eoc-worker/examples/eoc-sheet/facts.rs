@@ -3,9 +3,10 @@ use std::ops::Range;
 
 use eoc::model::{
     CellAddress, CellRange, ChartKind, CheckState, CommentTarget, Condition, ControlKind,
-    FilterCondition, FilterOperator, Format, GridPanes, Model, ObjectId, RuleKind, RuleOperator,
-    RuleSettings, ScaleValue, SheetGraphic, SheetProtection, SheetVisibility, SlicerSource,
-    Snapshot, Stacking, Table, TableTotal, TotalFunction, ValidationKind, ValidationSeverity,
+    FilterCondition, FilterOperator, Format, GridPanes, LOST_REFERENCE, Model, ObjectId, RuleKind,
+    RuleOperator, RuleSettings, ScaleValue, SheetGraphic, SheetProtection, SheetVisibility,
+    SlicerSource, Snapshot, Stacking, Table, TableTotal, TotalFunction, ValidationKind,
+    ValidationSeverity,
 };
 use eoc::model::{FormulaKind, GridTracks};
 use eoc::render::EMU_PER_LOGICAL_PX;
@@ -229,7 +230,7 @@ fn rules(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                     &format!("stop={}", flag(c.stop_if_true)),
                     formula(0),
                     formula(1),
-                    &format!("fill={}", rgb(c.style.fill_rgb)),
+                    &format!("fill={}", rgb(c.style.shown(model).fill_rgb())),
                     &format!("font={}", rgb(*color_rgb)),
                     &format!("bold={}", bold.map_or("", flag)),
                 ]);
@@ -316,8 +317,7 @@ fn tables(lines: &mut Lines, sheet: &str, id: ObjectId, table: &Table) {
     for pivot in table.pivots() {
         // Excel names the place of the table without its page fields and the empty row below them.
         let at = pivot.layout.anchor;
-        let pages = pivot.layout.page_size().0;
-        let place = cell(at.row + pages + u32::from(pages > 0), at.column);
+        let place = cell(at.row + pivot.layout.filter_rows(), at.column);
         lines.add(&["pivot", sheet, &pivot.layout.name, &place]);
     }
     for spark in &table.annotations().sparklines {
@@ -366,6 +366,8 @@ fn drawings(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                 (ChartKind::Scatter, _) => -4169,
                 (ChartKind::Pie, _) => 5,
                 (ChartKind::Doughnut, _) => -4120,
+                (ChartKind::Radar, _) => 81,
+                (ChartKind::FilledRadar, _) => 82,
             };
             lines.add(&[
                 "series",
@@ -374,7 +376,12 @@ fn drawings(lines: &mut Lines, model: &Model, sheet: &str, table: &Table) {
                 &(index + 1).to_string(),
                 &format!("type={kind}"),
                 &format!("axes={}", if series.secondary { 2 } else { 1 }),
-                &format!("values={}", reference(series.values)),
+                &format!(
+                    "values={}",
+                    series
+                        .values
+                        .map_or_else(|| LOST_REFERENCE.into(), reference)
+                ),
                 &format!(
                     "categories={}",
                     series.categories.map_or_else(String::new, reference)

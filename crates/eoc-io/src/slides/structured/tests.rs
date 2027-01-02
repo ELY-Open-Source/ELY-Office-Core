@@ -171,7 +171,10 @@ fn embedded_chart_rebuilds_the_cache_from_edited_workbook_and_reopens() -> Resul
         let Object::Chart(chart) = checked.model().object(checked.model().order()[1])? else {
             return Err(Error::InvalidPackage);
         };
-        let Object::Table(data) = checked.model().object(chart.series[0].values.table)? else {
+        let Object::Table(data) = checked
+            .model()
+            .object(chart.series[0].values.unwrap().table)?
+        else {
             return Err(Error::InvalidPackage);
         };
         assert_eq!(data.value(0, 1), CellValue::Number(40.75));

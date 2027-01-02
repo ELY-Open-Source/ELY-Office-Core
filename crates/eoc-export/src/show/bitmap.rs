@@ -3,8 +3,8 @@ use super::*;
 use eoc_model::Fill;
 use eoc_model::memory::{self, Category};
 use eoc_render::{
-    DevicePoint, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, GlyphCanvas, Layout, Viewport,
-    simd::Kernels,
+    DevicePoint, DeviceRect, DisplayList, Draw, EMU_PER_LOGICAL_PX, FillPicture, GlyphCanvas,
+    Layout, Medium, Viewport, simd::Kernels,
 };
 use std::num::NonZeroU64;
 
@@ -41,6 +41,7 @@ fn background(
     size: SlideSize,
     fill: &Fill,
     clip: DeviceRect,
+    (fonts, medium): (&Fonts, Medium),
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
     let Some(part) = meet(area, clip) else {
@@ -50,11 +51,25 @@ fn background(
     let dx = size.width_emu as f64 / width as f64;
     let dy = size.height_emu as f64 / height as f64;
     let gradient = Gradient::new(fill, [size.width_emu, size.height_emu]);
+    let picture = if let Fill::Picture(picture) = fill {
+        let sides = [width as f64, height as f64];
+        let found = FillPicture::new(
+            picture,
+            [sides, [1. / dx, 1. / dy]],
+            [true; 2],
+            fonts,
+            medium,
+        )?;
+        let Some(found) = found else { return Ok(()) };
+        Some(found)
+    } else {
+        None
+    };
     let mut ink = Vec::new();
     let columns = part.width as usize;
     ink.try_reserve_exact(columns).map_err(|_| Error::Limit)?;
     match (fill, &gradient) {
-        (_, Some(_)) | (Fill::Pattern { .. }, _) => ink.resize(columns, [0; 4]),
+        (_, Some(_)) | (Fill::Pattern { .. } | Fill::Picture(_), _) => ink.resize(columns, [0; 4]),
         (Fill::Solid(value), None) => ink.resize(columns, premultiply(*value)),
         _ => return Err(Error::InvalidLayout),
     }
@@ -71,6 +86,11 @@ fn background(
                 *color = g.sample((f64::from(x) + 0.5) * dx, y * dy)?;
             }
             kernels.premultiply(ink.as_flattened_mut());
+        } else if let Some(picture) = &picture {
+            let y = f64::from(top + row) + 0.5;
+            for (x, color) in (left..).zip(&mut ink) {
+                *color = picture.at([f64::from(x) + 0.5, y]);
+            }
         } else if matches!(fill, Fill::Pattern { .. }) {
             let y = f64::from(top + row);
             for (x, color) in (left..).zip(&mut ink) {
@@ -261,6 +281,7 @@ pub(super) struct Scenery<'a> {
     pub fields: &'a [scene::Field],
     pub roots: &'a [scene::Root],
     pub items: &'a [scene::Item],
+    pub medium: Medium,
 }
 
 impl Scenery<'_> {
@@ -301,7 +322,15 @@ impl Scenery<'_> {
                 Some(base) => DisplayList::next(base, self.snapshot, &draws, fonts, |id| {
                     !last.1.contains(&id)
                 })?,
-                None => DisplayList::with_fonts(self.snapshot, 0, layout, viewport, &draws, fonts)?,
+                None => DisplayList::drawn_for(
+                    self.medium,
+                    self.snapshot,
+                    0,
+                    layout,
+                    viewport,
+                    &draws,
+                    fonts,
+                )?,
             });
         }
         Ok(lists)
@@ -318,7 +347,15 @@ impl Scenery<'_> {
     ) -> Result<()> {
         let size = self.size;
         if let Some(fill) = self.background {
-            background(page, area, size, fill, clip, cancelled)?;
+            background(
+                page,
+                area,
+                size,
+                fill,
+                clip,
+                (fonts, self.medium),
+                cancelled,
+            )?;
         }
         for field in self.fields {
             checkpoint(cancelled)?;
@@ -331,7 +368,15 @@ impl Scenery<'_> {
                 height_emu: field.bounds.height_emu,
             };
             if let Some(fill) = &field.content.style.fill {
-                background(page, place, field_size, fill, clip, cancelled)?;
+                background(
+                    page,
+                    place,
+                    field_size,
+                    fill,
+                    clip,
+                    (fonts, self.medium),
+                    cancelled,
+                )?;
             }
             let mut canvas = GlyphCanvas::new(place.width, place.height, LIMIT)?;
             let layout = eoc_render::layout_slide_text(fonts, &field.content)?;
@@ -377,7 +422,7 @@ pub(super) fn render(
     output: &mut Output<'_>,
     index: usize,
     dpi: Resolution,
-    background: [u8; 4],
+    (background, medium): ([u8; 4], Medium),
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<ImagePage> {
     checkpoint(cancelled)?;
@@ -409,6 +454,7 @@ pub(super) fn render(
             fields: &scene.fields,
             roots: &scene.roots,
             items: &scene.items,
+            medium,
         };
         scenery(
             &whole,

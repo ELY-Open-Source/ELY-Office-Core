@@ -72,6 +72,15 @@ impl Calendar {
             10_000.. => return Err(error("#NUM!")),
             _ => year,
         };
+        // Excel keeps the month and the day in 16 bits. A day beyond them is the largest one.
+        if excel && !(-32_767..=32_766).contains(&month) {
+            return Err(error("#NUM!"));
+        }
+        let day = if excel && !(-32_768..=32_767).contains(&day) {
+            32_767
+        } else {
+            day
+        };
         let (mut year, month) = year_month(year, i64::from(month))?;
         // A year that only becomes positive through its months still counts from 1900.
         if excel && (0..1000).contains(&year) {

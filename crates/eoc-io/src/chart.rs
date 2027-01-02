@@ -9,7 +9,9 @@ mod tests;
 
 pub(crate) use embedded::{EmbeddedChart, Embedding, bind, open_embedded};
 pub use embedded::{read_embedded, write_embedded};
-pub(crate) use odf::{listed_or_several, local, plain, read_noted};
+pub(crate) use odf::{
+    Moves, check, listed_or_several, local, on, plain, read_noted, reduce, relocate, rules,
+};
 pub use odf::{read_odf, write_odf};
 pub(crate) use ooxml::{
     CHARTEX, Names, Notes, Styles, Target, namespace, patch, patch_extended, read_bound,
@@ -74,7 +76,13 @@ pub(crate) fn parse_reference(
     sheets: &[(ObjectId, &str)],
     odf: bool,
 ) -> Result<CellRange> {
-    let (name, coords) = split_sheet(text, odf)?;
+    // Excel writes a worksheet with the name $A without quotes.
+    let literal = |label: &str| text.strip_prefix(label)?.strip_prefix('.');
+    let whole = sheets
+        .iter()
+        .filter(|(_, label)| odf && label.starts_with('$'))
+        .find_map(|(_, label)| Some(((*label).to_owned(), literal(label)?)));
+    let (name, coords) = whole.map_or_else(|| split_sheet(text, odf), Ok)?;
     let &(table, _) = sheets
         .iter()
         .find(|&&(_, label)| label == name || (!odf && label.eq_ignore_ascii_case(&name)))
@@ -109,6 +117,17 @@ pub(crate) fn parse_reference(
         rows.start..end_rows.end,
         cols.start..end_cols.end,
     ))
+}
+
+/// The name of a worksheet in a chart of ODF. Excel takes a dollar sign before it for a part of the
+/// name there, and finds no such worksheet.
+pub(crate) fn odf_sheet(name: &str) -> String {
+    let special = |c: char| c.is_whitespace() || ['.', '\'', '$', '!', ':', '#'].contains(&c);
+    if name.contains(special) {
+        quoted_sheet(name)
+    } else {
+        name.to_owned()
+    }
 }
 
 pub(crate) fn reference(
@@ -150,4 +169,11 @@ pub(crate) fn reference(
         out.push_str(&cell(bottom - 1, right - 1));
     }
     Ok(out)
+}
+
+/// The address of cells in a chart of ODF.
+pub(crate) fn odf_reference(range: CellRange, sheets: &[(ObjectId, &str)]) -> Result<String> {
+    let full = reference(range, sheets, true)?;
+    let (name, cells) = split_sheet(&full, true)?;
+    Ok(format!("{}.{cells}", odf_sheet(&name)))
 }

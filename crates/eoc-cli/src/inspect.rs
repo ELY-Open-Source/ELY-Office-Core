@@ -167,7 +167,8 @@ pub fn summary(opened: &Opened, snapshot: &Snapshot) -> Result<Value> {
         "kinds": kinds,
         "comments": model.comments().count(),
     });
-    let inside = model.walk().count() - model.order().len();
+    let in_cell = |id: &ObjectId| model.cell_of(*id).is_some();
+    let inside = model.walk().filter(in_cell).count();
     if inside > 0 {
         value["blocks_in_cells"] = inside.into();
     }

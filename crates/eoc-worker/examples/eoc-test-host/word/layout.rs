@@ -2,7 +2,8 @@ use super::*;
 use eoc::doc::{OutputPage, PrintOptions};
 use eoc::export::{DocumentOutput, PageSelection, PaginationMetrics};
 use eoc::model::{
-    EMU_PER_PT, EMU_PER_TWIP, Model, Page, ParagraphProperties, Section, WordSettings,
+    EMU_PER_PT, EMU_PER_TWIP, Format, Ligatures, Model, Page, ParagraphProperties, Section,
+    WordSettings,
 };
 use eoc::render::{DeviceRect, Draw, Overlay, Point, Rect, Viewport};
 use eoc::text::{
@@ -33,11 +34,8 @@ fn document(
     let mut model = Model::default();
     model.set_word_settings(WordSettings {
         compatibility_mode: Some(mode),
-        compatibility: [
-            ("usePrinterMetrics".into(), printer),
-            ("enableOpenTypeFeatures".into(), true),
-        ]
-        .into(),
+        // Without enableOpenTypeFeatures only mode 15 forms the ligatures that a text asks for.
+        compatibility: [("usePrinterMetrics".into(), printer)].into(),
         ..WordSettings::default()
     })?;
     let page = Page {
@@ -53,6 +51,15 @@ fn document(
     };
     for (i, value) in paragraphs.into_iter().enumerate() {
         let id = model.insert(Object::Paragraph(value.into()))?;
+        let ligatures = Ligatures {
+            standard: true,
+            ..Ligatures::default()
+        };
+        let format = Format {
+            ligatures: Some(ligatures),
+            ..Format::default()
+        };
+        model.set_text_format(id, 0..value.len(), format)?;
         if i == 0 {
             model.set_paragraph_properties(
                 id,
@@ -100,7 +107,9 @@ fn pdf_positions(bytes: &[u8], pages: &[OutputPage]) -> bool {
                 page.width,
                 clusters.map(|c| {
                     let look = (c.font, c.x_size_emu, c.size_emu);
-                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+                    let drawn = c.glyphs.iter().map(|glyph| glyph.x_advance).sum();
+                    let place = [line.x + c.start, c.advance, c.x_size_emu, drawn];
+                    (place, &line.text[c.bytes.clone()], look, c.rtl)
                 }),
             );
             for start in starts {

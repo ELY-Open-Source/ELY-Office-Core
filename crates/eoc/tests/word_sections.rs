@@ -403,11 +403,14 @@ fn shared_custom_parts_keep_cached_results_and_unrelated_xml_during_replacement(
 }
 
 #[test]
-fn conflicting_global_flags_and_unsafe_header_rewrites_fail_explicitly() -> Result<()> {
+fn global_flags_reach_every_section_and_unsafe_header_rewrites_fail_explicitly() -> Result<()> {
     for class in CLASSES {
         let mut b = second(SectionBreak::EvenPage);
         b.different_even = false;
-        assert_eq!(create(class, &first(), &b), Err(Error::Unrepresentable));
+        // Word has one switch for the document, so the new section takes it over.
+        let (_, doc) = Package::open(&create(class, &first(), &b)?)?;
+        b.different_even = true;
+        assert_eq!(section(&doc.snapshot()?, 2)?, Some(&b));
         let header =
             r#"<d:fldSimple d:instr="INCLUDETEXT X"><d:r><d:t>8</d:t></d:r></d:fldSimple>"#;
         let bytes = fixture(class, header, SHARED, "")?;
@@ -851,5 +854,72 @@ fn a_header_that_changes_its_section_keeps_what_only_its_part_holds() -> Result<
     let saved = session.encode(&edited, SaveTarget::NewFile)?;
     let (package, _) = Package::open(&saved)?;
     assert_eq!(reference(part(&package, main)?), original);
+    Ok(())
+}
+
+fn switches(snapshot: &Snapshot) -> Vec<(bool, bool)> {
+    let model = snapshot.model();
+    let sections = model.order().iter().filter_map(|&id| {
+        let properties = model.paragraph_properties(id).unwrap();
+        properties.section.as_deref()
+    });
+    sections
+        .map(|section| (section.page.mirror, section.different_even))
+        .collect()
+}
+
+/// Word 16.0.20625: mirrored margins and headers of even pages are switches of the document. Whoever changes one
+/// in a section changes it in all, a new section has them as the others do, and one undo takes them back.
+#[test]
+fn mirrored_margins_and_even_pages_hold_for_all_sections_of_a_word_file() -> Result<()> {
+    let word = [Conformance::Strict, Conformance::Transitional].map(FileFormat::Docx);
+    let odt = FileFormat::Odt(eoc::OdfVersion::V1_4);
+    for format in word.into_iter().chain([odt]) {
+        let shared = format != odt;
+        let (package, doc) = Package::create(format)?;
+        let start = doc.snapshot()?;
+        let (mut ids, mut state) = (vec![start.model().order()[0]], start);
+        state = doc.edit(state.version(), |tx| {
+            tx.replace(ids[0], Object::Paragraph("A".into()))?;
+            tx.set_paragraph_properties(ids[0], properties(&Section::default()))?;
+            for text in ["B", "C"] {
+                ids.push(tx.insert(Object::Paragraph(text.into()))?);
+            }
+            Ok(())
+        })?;
+        let expect = |state: &Snapshot, wanted: &[(bool, bool)]| -> Result<()> {
+            assert_eq!(switches(state), wanted, "{format:?}");
+            let (_, again) = Package::open(&package.encode(state)?)?;
+            assert_eq!(switches(&again.snapshot()?), wanted, "{format:?} reopened");
+            Ok(())
+        };
+        // Only the new section asks for mirrored margins.
+        let mut second = Section::default();
+        second.page.mirror = true;
+        let with = doc.edit(state.version(), |tx| {
+            tx.set_paragraph_properties(ids[1], properties(&second))
+        })?;
+        expect(&with, &[(shared, false), (true, false)])?;
+        // Another one states nothing about it.
+        let third = Section::default();
+        let all = doc.edit(with.version(), |tx| {
+            tx.set_paragraph_properties(ids[2], properties(&third))
+        })?;
+        let last = (shared, false);
+        expect(&all, &[(shared, false), (true, false), last])?;
+        // Even pages on and mirrored margins off, in the middle one.
+        second.page.mirror = false;
+        second.different_even = true;
+        let changed = doc.edit(all.version(), |tx| {
+            tx.set_paragraph_properties(ids[1], properties(&second))
+        })?;
+        let other = (false, shared);
+        assert_eq!(switches(&changed), [other, (false, true), other]);
+        if shared {
+            expect(&changed, &[(false, true); 3])?;
+        }
+        let back = doc.undo(changed.version())?;
+        assert_eq!(switches(&back), switches(&all));
+    }
     Ok(())
 }

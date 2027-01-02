@@ -6,10 +6,11 @@ use std::io::{Cursor, Read, Write};
 use eoc_export::show::{Options, Output};
 use eoc_io::{Conformance, Error, FileFormat, OdfVersion, Package, Result};
 use eoc_model::{
-    Blanks, CellRange, CellValue, Chart, ChartColor, ChartFill, ChartKind, ChartLine,
-    ChartNumberFormat, ChartShape, ColorChange, Crossing, DiagnosticKind, Document, ErrorAmount,
-    LabelPosition, LegendPosition, LineDash, Location, MarkerSymbol, Object, ObjectId, PointLook,
-    Scalar, Series, SlideRect, Snapshot, Stacking, Table, TickLabels, TickMark, TimeUnit,
+    BarShape, Blanks, CellRange, CellValue, Chart, ChartColor, ChartDetail, ChartFill, ChartKind,
+    ChartLine, ChartNumberFormat, ChartShape, ColorChange, Crossing, DataTable, DiagnosticKind,
+    Document, ErrorAmount, ErrorBars, ErrorSides, LabelPosition, LegendPosition, LineDash,
+    Location, MarkerSymbol, ModelError, Object, ObjectId, PointLook, Scalar, Series, SlideRect,
+    Snapshot, Stacking, Table, TickLabels, TickMark, TimeUnit, View3d,
 };
 use eoc_render::chart::{self, ChartLayout, LabelKind, Shape};
 use eoc_text::{Fonts, TextStyle};
@@ -131,7 +132,7 @@ fn deck(xml: &str) -> Result<Vec<u8>> {
 /// The chart with its ranges on another table, to compare charts of two documents.
 fn on(mut chart: Chart, table: ObjectId) -> Chart {
     for series in &mut chart.series {
-        series.values.table = table;
+        series.values.as_mut().unwrap().table = table;
         series.categories.as_mut().unwrap().table = table;
         if let Some(name) = &mut series.name_cell {
             name.table = table;
@@ -395,7 +396,7 @@ fn an_edit_changes_only_its_own_markup_and_keeps_what_is_not_understood() -> Res
         .count();
     assert!(same > original.find("<c:ser>").unwrap(), "{same}");
     assert!(xml.len() < original.len() + 1200 - grid.len());
-    let table = open.chart().series[0].values.table;
+    let table = open.chart().series[0].values.unwrap().table;
     let again = on(Open::new(&edited)?.chart(), table);
     assert_eq!(
         again.series[2].look.marker.symbol,
@@ -415,7 +416,7 @@ fn an_edit_changes_only_its_own_markup_and_keeps_what_is_not_understood() -> Res
 fn removed_added_and_moved_series_keep_the_rest_or_refuse() -> Result<()> {
     let bytes = deck(COMBO)?;
     let open = Open::new(&bytes)?;
-    let table = open.chart().series[0].values.table;
+    let table = open.chart().series[0].values.unwrap().table;
     let removed = open.save(|chart| {
         chart.series.remove(0);
     })?;
@@ -427,7 +428,7 @@ fn removed_added_and_moved_series_keep_the_rest_or_refuse() -> Result<()> {
 
     let added = open.save(|chart| {
         let mut more = chart.series[1].clone();
-        more.values.first_column = 1;
+        more.values.as_mut().unwrap().first_column = 1;
         more.name_cell = None;
         more.name = "More".into();
         chart.series.insert(2, more);
@@ -477,7 +478,7 @@ fn a_column_before_the_cells_leaves_every_series_with_its_own_markup() -> Result
     let bytes = deck(COMBO)?;
     let (_, original) = chart_part(&bytes);
     let open = Open::new(&bytes)?;
-    let table = open.chart().series[0].values.table;
+    let table = open.chart().series[0].values.unwrap().table;
     let marks = |xml: &str| -> Vec<String> {
         let found = xml.split("uniqueId val=\"").skip(1);
         found.map(|text| text[..38].to_owned()).collect()
@@ -497,7 +498,7 @@ fn a_column_before_the_cells_leaves_every_series_with_its_own_markup() -> Result
         }
         let mut chart = open.chart();
         for series in &mut chart.series[first as usize..] {
-            series.values.first_column += 1;
+            series.values.as_mut().unwrap().first_column += 1;
             series.name_cell.as_mut().unwrap().column += 1;
         }
         let current = open.document.snapshot()?;
@@ -538,7 +539,7 @@ fn changed_cells_update_the_caches_of_the_original_part() -> Result<()> {
     let bytes = deck(COMBO)?;
     let (_, original) = chart_part(&bytes);
     let open = Open::new(&bytes)?;
-    let table = open.chart().series[0].values.table;
+    let table = open.chart().series[0].values.unwrap().table;
     let Object::Table(mut cells) = open.state.model().object(table)?.clone() else {
         panic!()
     };
@@ -689,7 +690,7 @@ fn every_stored_setting_survives_a_new_package_in_both_namespaces() -> Result<()
                 Ok(())
             })?;
             let saved = Open::new(&package.encode(&state)?)?.chart();
-            let saved = on(saved, copy.series[0].values.table);
+            let saved = on(saved, copy.series[0].values.unwrap().table);
             assert_eq!(saved, copy, "{name} {class:?}");
         }
     }
@@ -710,7 +711,7 @@ fn an_unknown_option_is_reported_and_kept_and_does_not_hide_the_chart() -> Resul
     let bytes = deck(&changed)?;
     let open = Open::new(&bytes)?;
     let plain = Open::new(&deck(COMBO)?)?;
-    let table = plain.chart().series[0].values.table;
+    let table = plain.chart().series[0].values.unwrap().table;
     assert_eq!(on(open.chart(), table), plain.chart());
     let (_, xml) = chart_part(&bytes);
     let reported = open.reported(&xml);
@@ -890,7 +891,7 @@ fn an_open_document_chart_stores_draws_and_changes_its_formatting() -> Result<()
     ] {
         let (bytes, stored) = odp(version, |_| ())?;
         let open = Open::new(&bytes)?;
-        let table = open.chart().series[0].values.table;
+        let table = open.chart().series[0].values.unwrap().table;
         assert_eq!(open.chart(), on(stored, table), "{version:?}");
         let layout = open.draw();
         assert_eq!(
@@ -922,7 +923,7 @@ fn an_open_document_chart_stores_draws_and_changes_its_formatting() -> Result<()
             out.write_all(data).unwrap();
         }
         let open = Open::new(&out.finish().unwrap().into_inner())?;
-        let table = open.chart().series[0].values.table;
+        let table = open.chart().series[0].values.unwrap().table;
         let change = |chart: &mut Chart| {
             chart.primary.y.look.scale.maximum = Some(Scalar::new(12.5).unwrap());
             chart.primary.y.look.minor_grid = None;
@@ -971,36 +972,213 @@ fn an_open_document_chart_stores_draws_and_changes_its_formatting() -> Result<()
     Ok(())
 }
 
-#[test]
-fn an_open_document_chart_refuses_what_the_standard_cannot_say() -> Result<()> {
-    type Change = fn(&mut Chart);
-    let changes: [Change; 8] = [
-        |chart| {
-            chart.look.rounded = true;
-            chart.look.area.line = outline(9525, [0; 3]);
-        },
-        |chart| chart.look.legend.overlay = true,
-        |chart| chart.primary.y.look.scale.log_base = Some(Scalar::new(2.).unwrap()),
-        |chart| chart.primary.y.look.scale.unit = Some(Scalar::new(1000.).unwrap()),
-        |chart| chart.primary.y.look.scale.minor = Some(Scalar::new(0.7).unwrap()),
-        |chart| chart.series[0].look.invert_negative = true,
-        |chart| chart.series[1].stacking = Stacking::None,
-        |chart| {
-            chart.series[1].look.shape.line = Some(ChartLine {
-                dash: Some(LineDash::LongDash),
-                ..ChartLine::default()
-            });
-        },
-    ];
-    for (index, change) in changes.into_iter().enumerate() {
-        let result = odp(OdfVersion::V1_4, change);
-        assert!(result.is_err(), "{index}");
+/// The object, the series and the setting that a refusal names.
+fn named(error: Option<Error>) -> (ObjectId, Option<u32>, ChartDetail) {
+    match error {
+        Some(Error::Model(ModelError::FormatLoss {
+            loss: eoc::model::FormatLoss::Chart(detail),
+            place:
+                eoc::model::LossPlace {
+                    object: Some(object),
+                    drawing: None,
+                    series,
+                },
+        })) => (object, series, detail),
+        other => panic!("{other:?} names no setting"),
     }
-    // Mixed stacks are no valid chart at all, and everything else has no words.
-    assert_eq!(
-        odp(OdfVersion::V1_4, changes[1]).err(),
-        Some(Error::Unrepresentable)
-    );
+}
+
+fn error_bars(amount: ErrorAmount, capped: bool) -> Vec<ErrorBars> {
+    vec![ErrorBars {
+        across: false,
+        sides: ErrorSides::Both,
+        amount,
+        capped,
+        line: None,
+    }]
+}
+
+#[test]
+fn a_change_that_an_open_document_cannot_hold_is_refused_at_once_by_its_name() -> Result<()> {
+    type Change = fn(&mut Chart);
+    let changes: [(Change, Option<u32>, ChartDetail); 13] = [
+        (
+            |chart| {
+                chart.look.rounded = true;
+                chart.look.area.line = outline(9525, [0; 3]);
+            },
+            None,
+            ChartDetail::RoundedCorners,
+        ),
+        (
+            |chart| chart.look.legend.overlay = true,
+            None,
+            ChartDetail::LegendOverlay,
+        ),
+        (
+            |chart| chart.look.legend.hidden = vec![0],
+            None,
+            ChartDetail::LegendEntries,
+        ),
+        (
+            |chart| chart.look.title.overlay = true,
+            None,
+            ChartDetail::TitleOverlay,
+        ),
+        (
+            |chart| chart.look.table = Some(DataTable::default()),
+            None,
+            ChartDetail::DataTable,
+        ),
+        (
+            |chart| chart.primary.y.look.scale.log_base = Some(Scalar::new(2.).unwrap()),
+            None,
+            ChartDetail::LogBase,
+        ),
+        (
+            |chart| chart.primary.y.look.scale.unit = Some(Scalar::new(1000.).unwrap()),
+            None,
+            ChartDetail::DisplayUnit,
+        ),
+        (
+            |chart| chart.primary.y.look.scale.minor = Some(Scalar::new(0.7).unwrap()),
+            None,
+            ChartDetail::MinorStep,
+        ),
+        (
+            |chart| chart.series[0].look.invert_negative = true,
+            Some(0),
+            ChartDetail::InvertNegative,
+        ),
+        (
+            |chart| {
+                chart.series[1].look.shape.line = Some(ChartLine {
+                    dash: Some(LineDash::LongDash),
+                    ..ChartLine::default()
+                });
+            },
+            Some(1),
+            ChartDetail::Dash,
+        ),
+        (
+            |chart| {
+                let two = ErrorAmount::Deviations(Scalar::new(2.).unwrap());
+                chart.series[1].look.errors = error_bars(two, true);
+            },
+            Some(1),
+            ChartDetail::ErrorBars,
+        ),
+        (
+            |chart| chart.series[1].look.errors = error_bars(ErrorAmount::Standard, false),
+            Some(1),
+            ChartDetail::OpenErrorBars,
+        ),
+        (
+            |chart| chart.series[1].values = None,
+            Some(1),
+            ChartDetail::LostValues,
+        ),
+    ];
+    let (bytes, _) = odp(OdfVersion::V1_4, |_| ())?;
+    for (change, series, detail) in changes {
+        // A new chart, and one that the file holds already.
+        let (_, place, found) = named(odp(OdfVersion::V1_4, change).err());
+        assert_eq!((place, found), (series, detail));
+        let open = Open::new(&bytes)?;
+        assert_eq!(
+            named(open.save(change).err()),
+            (open.id, series, detail),
+            "{detail:?}"
+        );
+        let now = open.document.snapshot()?;
+        assert_eq!(now.version(), open.state.version(), "{detail:?}");
+        // What the file holds still goes through.
+        let saved = open.save(|chart| chart.title = "Other".into())?;
+        assert_eq!(Open::new(&saved)?.chart().title, "Other");
+    }
+    // Mixed stacks are no valid chart at all.
+    let mixed = odp(OdfVersion::V1_4, |chart| {
+        chart.series[1].stacking = Stacking::None;
+    });
+    assert_eq!(mixed.err(), Some(Error::Model(ModelError::InvalidChart)));
+    Ok(())
+}
+
+#[test]
+fn a_second_series_of_a_pie_and_the_angles_of_a_view_are_refused_in_an_open_document() -> Result<()>
+{
+    let simple = |chart: &mut Chart, kind, count: usize| {
+        let mut series = Series::new("A".into(), kind, chart.series[0].values);
+        series.categories = chart.series[0].categories;
+        *chart = Chart::new("B".into(), vec![series; count]);
+    };
+    let (bytes, _) = odp(OdfVersion::V1_4, |chart| simple(chart, ChartKind::Pie, 1))?;
+    let open = Open::new(&bytes)?;
+    let second = open.save(|chart| chart.series.push(chart.series[0].clone()));
+    let pie = (open.id, Some(1), ChartDetail::HiddenSeries);
+    assert_eq!(named(second.err()), pie);
+    let usual = View3d {
+        elevation: 15,
+        rotation: 20,
+        right_angled: true,
+        ..View3d::default()
+    };
+    let (bytes, _) = odp(OdfVersion::V1_4, |chart| {
+        simple(chart, ChartKind::Column, 2);
+        chart.look.view = Some(usual);
+        for series in &mut chart.series {
+            series.look.solid = Some(BarShape::Box);
+        }
+    })?;
+    let open = Open::new(&bytes)?;
+    assert_eq!(open.chart().look.view, Some(usual));
+    let turned = open.save(|chart| {
+        chart.look.view = Some(View3d {
+            rotation: 60,
+            ..usual
+        });
+    });
+    let view = (open.id, None, ChartDetail::View);
+    assert_eq!(named(turned.err()), view);
+    let highest = open.save(|chart| chart.series[1].look.solid = Some(BarShape::ConeToMax));
+    let body = (open.id, Some(1), ChartDetail::BodyToMaximum);
+    assert_eq!(named(highest.err()), body);
+    // The oldest version knows less than the later ones.
+    for version in [OdfVersion::V1_2, OdfVersion::V1_3] {
+        let result = odp(version, |chart| {
+            simple(chart, ChartKind::Column, 2);
+            chart.series[1].labels.series = true;
+        });
+        if version == OdfVersion::V1_2 {
+            let (_, series, detail) = named(result.err());
+            assert_eq!((series, detail), (Some(1), ChartDetail::SeriesInLabels));
+        } else {
+            result?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conversion_that_stops_at_a_chart_names_its_setting() -> Result<()> {
+    let (package, document) = Package::create(PPTX)?;
+    let start = document.snapshot()?;
+    let cells = sheet()?;
+    let mut id = None;
+    let state = document.edit(start.version(), |tx| {
+        let table = tx.insert(Object::Table(cells))?;
+        let mut chart = odf_chart(table);
+        chart.look.legend.overlay = true;
+        let page = start.model().slides()[0];
+        id = Some(tx.insert_slide_structure(page, FRAME, Object::Chart(chart))?);
+        Ok(())
+    })?;
+    let target = FileFormat::Odp(OdfVersion::V1_4);
+    let result = package
+        .plan_conversion(&state, target)
+        .and_then(|plan| plan.encode_confirmed().map(|_| ()));
+    let wanted = (id.unwrap(), None, ChartDetail::LegendOverlay);
+    assert_eq!(named(result.err()), wanted);
     Ok(())
 }
 
@@ -1060,7 +1238,7 @@ fn a_deck_with_the_chart_that_powerpoint_inserts_opens_and_saves() -> Result<()>
             Ok(Object::Chart(chart)) => Some(chart),
             _ => None,
         });
-        let id = chart.unwrap().series[0].values.table;
+        let id = chart.unwrap().series[0].values.unwrap().table;
         let Ok(Object::Table(table)) = model.object(id) else {
             panic!("the data of a chart is a table");
         };

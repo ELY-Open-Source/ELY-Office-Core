@@ -189,7 +189,7 @@ impl Builder<'_> {
     }
 
     /// The lines of a text in a limited width, and whether one of them ends within a word.
-    fn lines_within(
+    pub(super) fn lines_within(
         &mut self,
         text: &str,
         font: &ink::Font,

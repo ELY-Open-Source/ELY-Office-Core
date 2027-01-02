@@ -74,14 +74,12 @@ fn independent(sheet: Node<'_, '_>) -> bool {
 
 pub(super) fn verify(
     body: Node<'_, '_>,
-    parts: &Parts,
+    (parts, charts): (&Parts, &BTreeSet<String>),
     sheets: &[Node<'_, '_>],
     unchanged: &BTreeSet<usize>,
 ) -> Result<BTreeSet<String>> {
-    if !matches!(
-        body.attribute((TABLE, "structure-protected")),
-        None | Some("false" | "0")
-    ) || body.has_attribute((TABLE, "protection-key"))
+    // The user may have lifted a protection that is understood.
+    if crate::odf::guard::structure(body).0 == eoc_model::SheetProtection::Source
         || body.children().filter(Node::is_element).any(|n| {
             !n.has_tag_name((TABLE, "table"))
                 && !n.has_tag_name((TABLE, "calculation-settings"))
@@ -91,6 +89,9 @@ pub(super) fn verify(
         || parts.names().any(|name| {
             name.ends_with(".xml")
                 && !matches!(name, CONTENT | INDEX | STYLES | "meta.xml" | "settings.xml")
+                && !charts
+                    .iter()
+                    .any(|folder| name.starts_with(folder.as_str()))
         })
     {
         return Err(Error::Unrepresentable);

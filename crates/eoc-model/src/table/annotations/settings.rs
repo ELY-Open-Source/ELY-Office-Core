@@ -1,5 +1,4 @@
-use super::{DrawnRule, RuleDrawing, RuleKind, SheetColor, SheetRule};
-use crate::Format;
+use super::{ConditionalStyle, DrawnRule, RuleDrawing, RuleKind, SheetColor, SheetRule};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ValidationKind {
@@ -78,12 +77,6 @@ impl Default for ValidationRule {
             severity: ValidationSeverity::Stop,
         }
     }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub struct ConditionalStyle {
-    pub fill_rgb: Option<[u8; 3]>,
-    pub font: Format,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -205,6 +198,8 @@ pub enum RuleSettings {
     Preserved {
         kind: ConditionKind,
         priority: Option<u32>,
+        /// What it shows, where that is understood. The layout of a pivot table owns such a rule.
+        shown: Option<Box<Self>>,
     },
     Drawn(DrawnRule),
     Validation(ValidationRule),
@@ -216,11 +211,22 @@ impl Default for RuleSettings {
         Self::Preserved {
             kind: ConditionKind::Unknown,
             priority: None,
+            shown: None,
         }
     }
 }
 
 impl RuleSettings {
+    /// The settings that a cell is shown with.
+    pub fn shown(&self) -> &Self {
+        match self {
+            Self::Preserved {
+                shown: Some(shown), ..
+            } => shown,
+            other => other,
+        }
+    }
+
     /// Whether only the source of the rule states all of it, so that it cannot be edited.
     pub fn is_fixed(&self) -> bool {
         matches!(self, Self::Preserved { .. } | Self::Drawn(_))
@@ -236,9 +242,12 @@ impl RuleSettings {
         matches!(self, Self::Drawn(rule) if rule.drawing == RuleDrawing::Extension)
     }
 
-    /// The colors of color scales and data bars without the theme they refer to.
+    /// The colors of a conditional format without the theme they refer to.
     pub fn fix_colors(&mut self, model: &crate::Model) {
         let fix = |color: &mut SheetColor| *color = color.rgb(model).into();
+        if let Self::Conditional(rule) = self {
+            rule.style.fix_colors(model);
+        }
         match self {
             Self::Conditional(ConditionalRule {
                 condition: Condition::ColorScale(stops),
@@ -272,6 +281,12 @@ impl RuleSettings {
         if self.is_extension() {
             return;
         }
+        if let Self::Preserved {
+            shown: Some(shown), ..
+        } = self
+        {
+            shown.set_priority(new);
+        }
         match self {
             Self::Preserved {
                 priority: Some(priority),
@@ -293,11 +308,11 @@ impl SheetRule {
     pub fn shares_condition(&self, other: &Self) -> bool {
         self.range.table == other.range.table
             && self.origin == other.origin
-            && matches!((&self.settings,&other.settings),
+            && matches!((self.settings.shown(), other.settings.shown()),
                 (RuleSettings::Conditional(a),RuleSettings::Conditional(b)) if a==b)
             || self.range.table == other.range.table
                 && self.origin == other.origin
-                && matches!((&self.settings, &other.settings),
+                && matches!((self.settings.shown(), other.settings.shown()),
                     (RuleSettings::Drawn(a), RuleSettings::Drawn(b)) if a == b)
     }
 

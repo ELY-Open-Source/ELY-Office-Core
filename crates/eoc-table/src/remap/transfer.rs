@@ -153,8 +153,9 @@ impl Change<'_> {
                 continue;
             }
             let source = intersection(area, from);
-            // A move takes the merged cells apart that it lands on.
-            if source.is_some_and(|part| part != area)
+            // A copy keeps the part of a merged area that it takes. A move takes the merged cells apart
+            // that it lands on.
+            if !copy && source.is_some_and(|part| part != area)
                 || copy && intersection(area, to).is_some_and(|part| part != area)
             {
                 return Err(ModelError::InvalidRange(area));
@@ -251,6 +252,8 @@ impl Change<'_> {
                 let mut cell = item.clone();
                 if apart {
                     (cell.row_span, cell.column_span) = (1, 1);
+                } else if copy {
+                    (cell.row_span, cell.column_span) = (after.row_count, after.column_count);
                 }
                 let mut value = source.value(row, column);
                 if before != after

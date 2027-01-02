@@ -10,7 +10,7 @@ use super::{COLUMN_REPEAT, COLUMNS, ROW_GROUPS, ROW_REPEAT, ROWS, axis, cells, e
 use crate::odf::{DRAW, LOEXT, OFFICE, SVG, TABLE, TEXT, text};
 use crate::{Error, Result};
 
-mod place;
+pub(super) mod place;
 mod write;
 
 pub(in crate::odf) use write::{convert, prepare};

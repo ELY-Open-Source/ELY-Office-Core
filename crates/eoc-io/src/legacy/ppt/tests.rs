@@ -461,6 +461,35 @@ fn master_anchors_and_utf16_styles_apply_to_the_right_utf8_runs() -> Result<()> 
     Ok(())
 }
 
+/// These files name one font for all letters of a run. On a slide of today Chinese ones have a font of their own.
+#[test]
+fn the_font_of_an_old_run_holds_for_its_chinese_letters() -> Result<()> {
+    let mut sample = Sample::new();
+    let (old, new) = (wide("A\u{1f601}"), wide("A中文"));
+    let mut places = sample.document.windows(old.len());
+    let at = places.position(|part| part == old).unwrap();
+    sample.document[at..at + old.len()].copy_from_slice(&new);
+    let (model, _, _) = read(&sample.pack()?, 0..1)?;
+    let id = model.order()[0];
+    assert_eq!(model.text_formats(id)?[0].bytes, 0..7);
+    let named: Vec<_> = model
+        .box_design(id)?
+        .unwrap()
+        .theme_runs
+        .iter()
+        .map(|run| {
+            (
+                run.bytes.clone(),
+                run.east_asian.clone(),
+                run.complex.clone(),
+            )
+        })
+        .collect();
+    let font = eoc_model::BoxFont::Named("EOC-Latn".into());
+    assert_eq!(named, [(0..7, Some(font), None)]);
+    Ok(())
+}
+
 #[test]
 fn officeart_groups_geometry_delayed_blips_and_preview_crop_are_editable() -> Result<()> {
     let data: Arc<[u8]> = Sample::new().pack()?.into();

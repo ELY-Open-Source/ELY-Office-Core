@@ -1520,5 +1520,6 @@ fn dates(domain: Domain, stored: &AxisScale, [left, right]: [f64; 2], between: b
 }
 
 mod edges;
+mod radar;
 #[cfg(test)]
 mod tests;

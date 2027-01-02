@@ -46,7 +46,7 @@ fn seen(case: &Case, view: View3d) -> Result<ChartLayout> {
         let first = chart.series[0].clone();
         chart.series.resize(case.series, first);
         for (i, series) in chart.series.iter_mut().enumerate() {
-            series.values = range(source, i as u32 % 2);
+            series.values = Some(range(source, i as u32 % 2));
             series.stacking = case.stacking;
             series.look.solid = Some(case.shape);
             series.look.shape.fill = Some(ChartFill::Solid(ChartColor {

@@ -192,8 +192,10 @@ fn create(
     let body = match after.object(id)? {
         Object::Table(table) => table_xml(table, None, writer)?,
         Object::Chart(chart) => {
-            let xml = charts::create(after, id, chart, odf::version(writer.root, writer.parts())?)?;
-            let href = package::insert(writer, None, xml)?;
+            let version = odf::version(writer.root, writer.parts())?;
+            let xml = charts::create(after, id, chart, version)
+                .map_err(|error| crate::chart::on(error, id))?;
+            let href = package::insert(writer, package::Origin::New(version), xml)?;
             let body = format!(
                 r#"<draw:object xmlns:xlink="{XLINK}" xlink:type="simple" xlink:href="{href}" xlink:show="embed" xlink:actuate="onLoad"/>"#
             );
@@ -272,9 +274,10 @@ pub(in crate::odf) fn write(
         }
         (Object::Chart(a), Object::Chart(b)) if body.has_tag_name((DRAW, "object")) => {
             let path = package::content(writer.parts(), body)?;
-            let xml = charts::update(writer.parts().text(&path)?, (before, a), (after, b))?;
+            let xml = charts::update(writer.parts().text(&path)?, (before, a), (after, b))
+                .map_err(|error| crate::chart::on(error, id))?;
             if copy {
-                let href = package::insert(writer, Some(&path), xml)?;
+                let href = package::insert(writer, package::Origin::Copy(&path), xml)?;
                 let mut local = Edits::default();
                 attribute(body, XLINK, "href", &href, &mut local)?;
                 let node = local.apply_node(body)?;

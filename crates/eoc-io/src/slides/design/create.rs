@@ -1,5 +1,6 @@
 use super::*;
-use crate::opc::{TYPES, attach, override_xml, relationship};
+use crate::opc::{TYPES, attach, override_xml, picture, relationship};
+use eoc_model::PictureData;
 
 const BASE: &str = "application/vnd.openxmlformats-officedocument";
 const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
@@ -74,10 +75,11 @@ fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
     }
     let mut s = String::from("<p:cSld>");
     if let Some(fill) = &layer.background {
-        s.push_str(&format!(
-            "<p:bg><p:bgPr>{}</p:bgPr></p:bg>",
-            encode::paint(fill, class)?
-        ));
+        let fill = match fill {
+            SlidePaint::Fill(Fill::Picture(fill)) => pictured::write(class, fill, ""),
+            _ => encode::paint(fill, class)?,
+        };
+        s.push_str(&format!("<p:bg><p:bgPr>{fill}</p:bgPr></p:bg>"));
     }
     s.push_str(r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#);
     let mut indices = BTreeSet::new();
@@ -86,6 +88,7 @@ fn skeleton(layer: &SlideLayer, class: Conformance) -> Result<String> {
         if index == u32::MAX || !indices.insert(index) {
             return Err(Error::Unrepresentable);
         }
+        save::off_paper(key.kind)?;
         let id = indices.len() + 1;
         let role = ROLES
             .iter()
@@ -257,6 +260,14 @@ fn blank_layout(book: &Opc<'_>, source: &SlideDesign) -> Result<Option<(String, 
     Ok(Some((key.clone(), target)))
 }
 
+/// A new part gets the link to its picture when it is in the package.
+fn background_picture<'a>(path: &str, layer: &'a SlideLayer) -> Option<(String, &'a PictureData)> {
+    match &layer.background {
+        Some(SlidePaint::Fill(Fill::Picture(fill))) => Some((path.to_owned(), &fill.data)),
+        _ => None,
+    }
+}
+
 pub(super) fn prepare(
     out: &mut Parts,
     before: &SlideDesign,
@@ -299,12 +310,17 @@ pub(super) fn prepare(
         ..Default::default()
     };
     allocate.reserve(out.text(&main)?, class.presentation(), "sldMasterId")?;
-    for path in before.masters.keys() {
-        allocate.reserve(out.text(path)?, class.presentation(), "sldLayoutId")?;
+    // A new package has a master that `before` does not name. PowerPoint refuses a number that two layouts share.
+    for edge in book.links.get(&main).into_iter().flat_map(|m| m.values()) {
+        if edge.matches(class, "slideMaster") {
+            let path = edge.internal(&main, out)?;
+            allocate.reserve(out.text(&path)?, class.presentation(), "sldLayoutId")?;
+        }
     }
     let mut targets: BTreeMap<String, Vec<(String, &'static str)>> = BTreeMap::new();
     let mut masters = BTreeMap::new();
     let mut themes = BTreeMap::new();
+    let mut pictures = Vec::new();
     for (key, theme) in &after.themes {
         if before.themes.contains_key(key) {
             continue;
@@ -337,6 +353,7 @@ pub(super) fn prepare(
         let theme = master.theme.as_ref().ok_or(Error::Unrepresentable)?;
         let path = allocate.path(key, "slideMaster", "slideMasters")?;
         out.add(&path, definition(class, &master.layer, true)?)?;
+        pictures.extend(background_picture(&path, &master.layer));
         targets
             .entry(main.clone())
             .or_default()
@@ -354,6 +371,7 @@ pub(super) fn prepare(
         let master = masters.get(&layout.master).unwrap_or(&layout.master);
         let path = allocate.path(key, "slideLayout", "slideLayouts")?;
         out.add(&path, definition(class, &layout.layer, false)?)?;
+        pictures.extend(background_picture(&path, &layout.layer));
         targets
             .entry(master.clone())
             .or_default()
@@ -371,5 +389,14 @@ pub(super) fn prepare(
     let mut edits = Edits::default();
     edits.append(types.root_element(), allocate.declarations)?;
     out.set(TYPES, edits.apply(types.input_text())?)?;
+    for (path, data) in pictures {
+        let current = out.clone();
+        let link = picture::attach(&Opc::open(&current)?, out, &path, data)?;
+        let linked = format!(r#" r:embed="{link}""#);
+        out.set(
+            &path,
+            current.text(&path)?.replacen(r#" r:embed="""#, &linked, 1),
+        )?;
+    }
     Ok(layouts)
 }

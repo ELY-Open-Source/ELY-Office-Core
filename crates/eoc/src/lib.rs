@@ -23,6 +23,7 @@ mod merge;
 mod objects;
 mod output;
 mod pointer;
+mod protection;
 mod query;
 pub mod recovery;
 #[cfg(test)]
@@ -76,6 +77,7 @@ pub use media::{
 };
 pub use merge::{MailMerge, MergeError, MergeFile, RecordSelection};
 pub use output::{EncodedOutput, ExportError, OutputJob, OutputPlan, OutputTarget, PdfOutput};
+pub use protection::{Protected, protect};
 pub use query::{
     Dependencies, LaidOut, PageBounds, PageContent, QueryError, Region, RegionCell, ReviewItem,
     Versioned,

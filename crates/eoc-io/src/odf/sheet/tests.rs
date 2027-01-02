@@ -62,6 +62,7 @@ fn edit(
         after.model(),
         &mut edits,
         &Parts::default(),
+        &Default::default(),
     )?;
     let result = edits.apply(source)?;
     let reopened = load(&result)?;
@@ -138,7 +139,12 @@ fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<(
         let root = xml.root_element();
         let tabs: Vec<_> = units(root, DocumentApp::Table).collect();
         assert_eq!(
-            structure::verify(root, &Parts::default(), &tabs, &Default::default()),
+            structure::verify(
+                root,
+                (&Parts::default(), &Default::default()),
+                &tabs,
+                &Default::default()
+            ),
             Err(Error::Unrepresentable)
         );
     }
@@ -165,6 +171,7 @@ fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<(
                 moved.model(),
                 &mut Edits::default(),
                 &Parts::default(),
+                &Default::default(),
             ),
             Err(Error::Unrepresentable)
         );
@@ -183,6 +190,7 @@ fn structural_edits_require_sheet_identity_and_unambiguous_anchors() -> Result<(
         moved.model(),
         &mut edits,
         &Parts::default(),
+        &Default::default(),
     )?;
     let result = edits.apply(&source)?;
     let reopened = load(&result)?;

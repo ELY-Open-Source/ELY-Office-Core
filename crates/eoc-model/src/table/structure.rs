@@ -470,6 +470,7 @@ impl CellLayout {
             preferred_width: self.preferred_width,
             margins: self.margins,
             format: self.format.clone(),
+            complex: self.complex,
             horizontal: self.horizontal,
             line: self.line,
             flow: self.flow.clone(),

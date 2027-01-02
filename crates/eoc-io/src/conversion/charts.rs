@@ -2,15 +2,15 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Cell, CellAddress, CellRange, CellValue, Chart, ChartKind, Object, ObjectId, Series,
-    SeriesData, Snapshot, Table, TableError,
+    Cell, CellAddress, CellRange, CellValue, Chart, ChartDetail, ChartKind, Object, ObjectId,
+    Series, SeriesData, SlideLossKind, Snapshot, Table, TableError,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
-use crate::chart::plain;
+use crate::chart::{plain, reduce};
 use crate::sheet::{COLUMNS, ROWS};
 use crate::slides::structured::sources;
-use crate::{Error, Result};
+use crate::{Error, OdfVersion, Result};
 
 #[derive(Default)]
 struct Plan {
@@ -67,7 +67,9 @@ fn count_points(
     series: &Series,
     data: &SeriesData,
 ) -> Result<Option<CellRange>> {
-    let values = series.values;
+    let Some(values) = series.values else {
+        return Ok(None);
+    };
     let upright = values.row_count >= values.column_count;
     let used = table
         .cells()
@@ -174,6 +176,72 @@ fn plan(state: &Snapshot) -> Result<Plan> {
         }
     }
     Ok(plan)
+}
+
+fn replace(
+    source: &Snapshot,
+    charts: Vec<(ObjectId, Chart)>,
+    tables: BTreeMap<ObjectId, Table>,
+) -> Result<Snapshot> {
+    Ok(source.project(|tx| {
+        for (id, table) in tables {
+            tx.replace(id, Object::Table(table))?;
+        }
+        for (id, chart) in charts {
+            tx.replace(id, Object::Chart(chart))?;
+        }
+        Ok(())
+    })?)
+}
+
+/// Slides with other charts, and what each chart has lost.
+pub(crate) type Held = (Snapshot, Vec<(ObjectId, SlideLossKind)>);
+
+/// Slides whose charts an ODP of this version holds, and what each chart loses. `None` when they
+/// stay as they are. A chart without such a form stays and is refused by the writer.
+pub(crate) fn hold(source: &Snapshot, version: OdfVersion) -> Result<Option<Held>> {
+    let model = source.model();
+    let mut lost = Vec::new();
+    let mut charts = Vec::new();
+    for &id in model.order() {
+        let Object::Chart(chart) = model.object(id)? else {
+            continue;
+        };
+        let theme = model.chart_theme(id)?;
+        let Some((held, details)) = reduce(chart, theme.as_ref(), version) else {
+            continue;
+        };
+        lost.extend(details.into_iter().map(|l| (id, SlideLossKind::Chart(l))));
+        if held != *chart {
+            charts.push((id, held));
+        }
+    }
+    let reduced = if charts.is_empty() {
+        None
+    } else {
+        Some(replace(source, charts, BTreeMap::new())?)
+    };
+    let base = reduced.as_ref().unwrap_or(source);
+    let Plan {
+        charts,
+        tables,
+        losses,
+    } = plan(base)?;
+    for subject in losses {
+        let named = |detail: ChartDetail| SlideLossKind::Chart(detail.into());
+        lost.push(match subject {
+            ConversionSubject::ChartWorkbook(id) => (id, SlideLossKind::ChartWorkbook),
+            ConversionSubject::SeriesNames(id) => (id, named(ChartDetail::SeriesName)),
+            ConversionSubject::HiddenSeries(id) => (id, named(ChartDetail::HiddenSeries)),
+            _ => return Err(Error::InvalidPackage),
+        });
+    }
+    let held = if charts.is_empty() && tables.is_empty() {
+        reduced
+    } else {
+        Some(replace(base, charts, tables)?)
+    };
+    Ok(held.map(|held| (held, lost)))
 }
 
 pub(super) fn settle(

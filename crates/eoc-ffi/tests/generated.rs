@@ -1,5 +1,7 @@
 //! Generated and damaged calls through the C interface, compared with the same calls in Rust.
 mod common;
+#[path = "generated/operations.rs"]
+mod operations;
 #[allow(dead_code)]
 #[path = "../../eoc/tests/robust/rng.rs"]
 mod rng;

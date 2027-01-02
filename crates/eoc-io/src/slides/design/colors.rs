@@ -125,7 +125,7 @@ impl Decoder {
             }
         }
         self.fills = Arc::new(fills);
-        self.styles = Arc::new(style::Styles::read(root, self.class)?);
+        self.styles = Arc::new(style::Styles::read(root, self.class, &self.media)?);
         Ok(())
     }
 

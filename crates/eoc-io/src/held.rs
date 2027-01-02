@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use eoc_model::FormatProperty::{self, *};
 use eoc_model::Underline::{Accounting, Double, DoubleAccounting, Single};
-use eoc_model::{Fill, Format, Model, ObjectId, Script, Snapshot};
+use eoc_model::{Fill, Format, LineJoin, Model, ObjectId, Script, Segment, Shape, Snapshot};
 
 use crate::{FileFormat, Result, odf};
 
@@ -14,6 +14,8 @@ const PPTX: &[FormatProperty] = &[
     WidthPercent,
     Position,
     SnapToGrid,
+    Emphasis,
+    Ligatures,
     Hidden,
     UnderlineColor,
     RightToLeft,
@@ -24,6 +26,8 @@ const ODT: &[FormatProperty] = &[
     Position,
     Kern,
     SnapToGrid,
+    Emphasis,
+    Ligatures,
     RightToLeft,
     Baseline,
     AltLanguage,
@@ -35,6 +39,8 @@ const ODP: &[FormatProperty] = &[
     Position,
     Kern,
     SnapToGrid,
+    Emphasis,
+    Ligatures,
     RightToLeft,
     Baseline,
 ];
@@ -188,9 +194,21 @@ pub(crate) fn hold_all(model: &mut Model, target: FileFormat) {
 }
 
 /// The mean color of a gradient or pattern, or `None` for a plain color.
-fn mean(fill: &Fill) -> Option<[u8; 4]> {
+pub(crate) fn mean(fill: &Fill) -> Option<[u8; 4]> {
     let parts: Vec<(f64, [u8; 4])> = match fill {
         Fill::Solid(_) => return None,
+        Fill::Picture(picture) => {
+            // A picture that cannot be read shows nothing.
+            let Ok(image) = eoc_render::decode_image(picture.data.bytes(), 0) else {
+                return Some([0; 4]);
+            };
+            let pixels = image.page.rgba.as_chunks::<4>().0.iter();
+            let clear = |[r, g, b, a]: [u8; 4]| {
+                let a = u32::from(a) * u32::from(picture.alpha) / 255;
+                [r, g, b, a as u8]
+            };
+            pixels.map(|&pixel| (1., clear(pixel))).collect()
+        }
         Fill::Linear { stops, .. } | Fill::Radial { stops, .. } | Fill::Center { stops, .. } => {
             let place = |i: usize| f64::from(stops[i].offset);
             let last = stops.len().checked_sub(1)?;
@@ -248,11 +266,96 @@ fn on_paper([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 }
 
 /// The document with text and fills that `target` holds, or `None` if it already does.
+/// The length of the point at every corner of an outline, in widths of its line.
+fn points(shape: &Shape) -> Vec<f64> {
+    let path = match shape {
+        Shape::Rectangle | Shape::TextBox(_) | Shape::Picture(_) => {
+            return vec![std::f64::consts::SQRT_2];
+        }
+        Shape::Path(path) => path,
+        _ => return Vec::new(),
+    };
+    let way = |from: [i64; 2], to: [i64; 2]| {
+        let [x, y] = std::array::from_fn(|i| (to[i] - from[i]) as f64);
+        let length = f64::hypot(x, y);
+        (length > 0.).then(|| [x / length, y / length])
+    };
+    let mut found = Vec::new();
+    let mut turn = |before: Option<[f64; 2]>, after: Option<[f64; 2]>| {
+        if let (Some([a, b]), Some([c, d])) = (before, after) {
+            // Half the angle between the lines has this sine.
+            let sine = ((1. + a * c + b * d) / 2.).max(0.).sqrt();
+            found.push(1. / sine);
+        }
+    };
+    let (mut start, mut at) = ([0; 2], [0; 2]);
+    let (mut first, mut last) = (None, None);
+    for segment in &path.segments {
+        // Where the segment passes, its end last. Its directions come from those that differ.
+        let (stops, end) = match *segment {
+            Segment::Move(to) => {
+                (start, at, first, last) = (to, to, None, None);
+                continue;
+            }
+            Segment::Line(to) => ([to; 3], to),
+            Segment::Quadratic(a, to) => ([a, a, to], to),
+            Segment::Cubic(a, b, to) => ([a, b, to], to),
+            Segment::Close => ([start; 3], start),
+        };
+        let out = stops.iter().find_map(|stop| way(at, *stop));
+        let [a, b, _] = stops;
+        let into = [b, a, at].iter().find_map(|stop| way(*stop, end));
+        turn(last, out);
+        first = first.or(out);
+        last = into.or(last);
+        at = end;
+        if matches!(segment, Segment::Close) {
+            turn(last, first);
+            (first, last) = (None, None);
+        }
+    }
+    found
+}
+
+/// The corners for a format that knows no limit of its own, and whether they look the same.
+fn unlimited(shape: &Shape, limit: u32) -> (LineJoin, bool) {
+    let usual = LineJoin::default();
+    let LineJoin::Miter(common) = usual else {
+        return (usual, false);
+    };
+    let points = points(shape);
+    let shown = |limit: u32| {
+        let longest = f64::from(limit) / 100_000. + 1e-6;
+        points.iter().map(move |point| *point <= longest)
+    };
+    if shown(limit).eq(shown(common)) {
+        (usual, true)
+    } else if shown(limit).any(|shown| shown) {
+        (usual, false)
+    } else {
+        (LineJoin::Bevel, true)
+    }
+}
+
 pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(Snapshot, Losses)>> {
     let mut losses = Losses::new();
     let mut changed = false;
     let output = source.project(|tx| {
         tx.change_formats(holder(target, &mut changed, &mut losses))?;
+        if matches!(target, FileFormat::Pptx(_)) {
+            for id in tx.model().order().to_vec() {
+                let design = tx.model().box_design(id)?;
+                let role = design.and_then(|design| design.placeholder);
+                if role.is_some_and(|role| role.kind.is_for_paper()) {
+                    let mut design = design.cloned().unwrap_or_default();
+                    design.placeholder = None;
+                    design.inherit_frame = false;
+                    tx.set_box_design(id, design)?;
+                    changed = true;
+                    losses.insert((Some(id), PaperRole));
+                }
+            }
+        }
         if matches!(target, FileFormat::Odp(_)) {
             tx.change_fills(|object, fill| {
                 if let Some(color) = mean(fill) {
@@ -271,6 +374,19 @@ pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(S
                 changed = true;
                 losses.insert((Some(id), Outline));
             }
+            tx.change_joins(|id, shape, join| {
+                let LineJoin::Miter(limit) = *join else {
+                    return;
+                };
+                let (held, exact) = unlimited(shape, limit);
+                if held != *join {
+                    *join = held;
+                    changed = true;
+                    if !exact {
+                        losses.insert((Some(id), MiterLimit));
+                    }
+                }
+            });
         }
         Ok(())
     })?;
@@ -281,10 +397,37 @@ pub(crate) fn project(source: &Snapshot, target: FileFormat) -> Result<Option<(S
 mod tests {
     use std::num::NonZeroU32;
 
-    use eoc_model::{ColorStop, Underline as Line};
+    use eoc_model::{ColorStop, Ligatures, Underline as Line};
 
     use super::*;
     use crate::{Conformance, OdfVersion};
+
+    /// Word 16.0.20625.20254 shows no ligatures in an ODT file, not even in one that it saved itself, and
+    /// PowerPoint forms none.
+    #[test]
+    fn ligatures_that_a_text_asks_for_are_lost_outside_word_files() {
+        let asked = Ligatures {
+            standard: true,
+            ..Ligatures::default()
+        };
+        for target in [
+            FileFormat::Odt(OdfVersion::V1_4),
+            FileFormat::Odp(OdfVersion::V1_4),
+            FileFormat::Pptx(Conformance::Transitional),
+            FileFormat::Docx(Conformance::Transitional),
+        ] {
+            let word = matches!(target, FileFormat::Docx(_));
+            for (ligatures, lost) in [(asked, !word), (Ligatures::default(), false)] {
+                let mut format = Format {
+                    ligatures: Some(ligatures),
+                    ..Format::default()
+                };
+                let names = hold(&mut format, target);
+                assert_eq!(names.contains(&FormatProperty::Ligatures), lost);
+                assert_eq!(format.ligatures, word.then_some(ligatures));
+            }
+        }
+    }
 
     #[test]
     fn a_mixed_fill_becomes_its_mean_color() {
@@ -378,5 +521,40 @@ mod tests {
         let pptx = FileFormat::Pptx(Conformance::Transitional);
         assert!(hold(&mut rich, pptx).is_empty());
         assert_eq!((rich.script, rich.baseline), (None, Some(SUPERSCRIPT)));
+    }
+
+    #[test]
+    fn a_miter_limit_is_lost_only_where_a_corner_shows_it() {
+        use LineJoin::{Bevel, Miter};
+        let usual = Miter(400_000);
+        // A triangle that is as high as it is wide times this, with a point at the top.
+        let spike = |height: i64| {
+            Shape::Path(eoc_model::VectorPath {
+                segments: vec![
+                    Segment::Move([0, height]),
+                    Segment::Line([500, 0]),
+                    Segment::Line([1_000, height]),
+                    Segment::Close,
+                ],
+                even_odd: false,
+            })
+        };
+        let corners = points(&spike(1_000));
+        // At the top 1 / sin(atan(0.5)), at the bottom 1 / sin(atan(2) / 2).
+        assert!((corners[0] - 5f64.sqrt()).abs() < 1e-9 && corners.len() == 3);
+        assert!(corners[1..].iter().all(|v| (v - 1.902_113).abs() < 1e-6));
+        for (shape, limit, expected) in [
+            (Shape::Rectangle, 800_000, (usual, true)),
+            (Shape::Rectangle, 100_000, (Bevel, true)),
+            (Shape::Ellipse, 800_000, (usual, true)),
+            (spike(1_000), 800_000, (usual, true)),
+            (spike(1_000), 200_000, (usual, false)),
+            (spike(1_000), 150_000, (Bevel, true)),
+            // A point six times as long as the line is wide.
+            (spike(3_000), 800_000, (usual, false)),
+            (spike(3_000), 500_000, (usual, true)),
+        ] {
+            assert_eq!(unlimited(&shape, limit), expected, "{limit}");
+        }
     }
 }

@@ -1,8 +1,8 @@
 use eoc_model::{
     CalculatedValue as V, CellAddress, CellRange, CellValue as Data, Condition, ConditionalRule,
-    ConditionalStyle, Format, ModelError, ObjectId, RuleOperator as Op, RulePrompt, RuleSettings,
-    ScaleStop, ScaleValue, SheetRule, ValidationKind as Kind, ValidationRule, ValidationSeverity,
-    WORKSHEET_COLUMNS, WORKSHEET_ROWS,
+    ConditionalStyle, Format, ModelError, ObjectId, RuleLook, RuleOperator as Op, RulePrompt,
+    RuleSettings, ScaleStop, ScaleValue, SheetRule, ValidationKind as Kind, ValidationRule,
+    ValidationSeverity, WORKSHEET_COLUMNS, WORKSHEET_ROWS,
 };
 use eoc_table::{
     calculation::{Calculator, Command},
@@ -333,14 +333,16 @@ fn priority_stop_and_font_overlay_use_the_current_row_and_keep_base_data_intact(
                 italic: Some(true),
                 ..Default::default()
             },
-            fill_rgb: Some([1, 2, 3]),
+            fill: Some([1, 2, 3].into()),
+            ..ConditionalStyle::default()
         };
         let high = ConditionalStyle {
             font: Format {
                 bold: Some(true),
                 ..Default::default()
             },
-            fill_rgb: Some([4, 5, 6]),
+            fill: Some([4, 5, 6].into()),
+            ..ConditionalStyle::default()
         };
         rules::insert(
             tx,
@@ -365,7 +367,7 @@ fn priority_stop_and_font_overlay_use_the_current_row_and_keep_base_data_intact(
                     priority: 1,
                     stop_if_true: true,
                     style: ConditionalStyle {
-                        fill_rgb: Some([7, 8, 9]),
+                        fill: Some([7, 8, 9].into()),
                         ..Default::default()
                     },
                 },
@@ -376,16 +378,16 @@ fn priority_stop_and_font_overlay_use_the_current_row_and_keep_base_data_intact(
     })?;
     let mut eval = Evaluator::new(&start, &CONTEXT);
     let first = eval.style(cell(id, 0, 1))?;
-    assert_eq!(first.fill_rgb, Some([1, 2, 3]));
+    assert_eq!(first.fill_rgb(), Some([1, 2, 3]));
     assert_eq!(first.font.bold, Some(false));
     let second = eval.style(cell(id, 1, 1))?;
-    assert_eq!(second.fill_rgb, Some([4, 5, 6]));
+    assert_eq!(second.fill_rgb(), Some([4, 5, 6]));
     assert_eq!(
         (second.font.bold, second.font.italic),
         (Some(true), Some(true))
     );
     let third = eval.style(cell(id, 2, 1))?;
-    assert_eq!(third.fill_rgb, Some([7, 8, 9]));
+    assert_eq!(third.fill_rgb(), Some([7, 8, 9]));
     assert_eq!(third.font, Format::default());
     assert_eq!(table(start.model(), id)?.value(2, 1), Data::Number(2.));
     Ok(())
@@ -434,17 +436,17 @@ fn sparse_color_scale_distinguishes_percent_and_percentile_and_recomputes_after_
         Ok(())
     })?;
     let mut eval = Evaluator::new(&start, &CONTEXT);
-    assert_eq!(eval.style(mid)?.fill_rgb, Some([20, 0, 0]));
-    assert_eq!(eval.style(last)?.fill_rgb, Some([100, 100, 100]));
-    assert_eq!(eval.style(cell(id, 1, 1))?, ConditionalStyle::default());
+    assert_eq!(eval.style(mid)?.fill_rgb(), Some([20, 0, 0]));
+    assert_eq!(eval.style(last)?.fill_rgb(), Some([100, 100, 100]));
+    assert_eq!(eval.style(cell(id, 1, 1))?, RuleLook::default());
     let changed = doc.edit(start.version(), |tx| {
         rules::replace(tx, id, 0, rule(ScaleValue::Percentile(50)))
     })?;
     assert_eq!(
-        rules::style(&changed, mid, &CONTEXT)?.fill_rgb,
+        rules::style(&changed, mid, &CONTEXT)?.fill_rgb(),
         Some([100, 0, 0])
     );
-    assert_eq!(eval.style(mid)?.fill_rgb, Some([20, 0, 0]));
+    assert_eq!(eval.style(mid)?.fill_rgb(), Some([20, 0, 0]));
     let mut invalid = rule(ScaleValue::Formula);
     assert!(matches!(
         doc.edit(changed.version(), |tx| rules::replace(
@@ -458,7 +460,7 @@ fn sparse_color_scale_distinguishes_percent_and_percentile_and_recomputes_after_
     invalid.formulas.push("=$A$1+20".into());
     let custom = doc.edit(changed.version(), |tx| rules::replace(tx, id, 0, invalid))?;
     assert_eq!(
-        rules::style(&custom, mid, &CONTEXT)?.fill_rgb,
+        rules::style(&custom, mid, &CONTEXT)?.fill_rgb(),
         Some([50, 0, 0])
     );
     let duplicate = rule(ScaleValue::Percent(30));
@@ -504,7 +506,8 @@ fn grid_uses_the_same_conditional_font_and_interpolated_background_as_rule_queri
                 Condition::Expression,
                 ConditionalStyle {
                     font,
-                    fill_rgb: Some([230, 240, 250]),
+                    fill: Some([230, 240, 250].into()),
+                    ..ConditionalStyle::default()
                 },
                 &["=$B1=1"],
             ),

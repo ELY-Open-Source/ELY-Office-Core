@@ -6,8 +6,8 @@ use eoc_model::{
 
 use super::look::{Kind, Look, properties, styles};
 use super::plain::plain;
-use super::{CHART, Plot, cache};
-use crate::chart::reference;
+use super::{CHART, Plot, cache, lost, swaps};
+use crate::chart::odf_reference;
 use crate::odf::sheet::encode_number;
 use crate::odf::{DRAW, FO, OFFICE, STYLE, SVG, TABLE, TEXT, XLINK, paragraph};
 use crate::xml::{escape, parse};
@@ -151,7 +151,7 @@ impl Xml {
         } else {
             "primary-y"
         };
-        let values = address(item.values, sheets)?;
+        let values = address(item.values.ok_or(Error::Unrepresentable)?, sheets)?;
         self.push(&format!(
             r#"<chart:series chart:class="chart:{kind}"{} chart:attached-axis="{axis}" chart:values-cell-range-address="{values}""#,
             names.style(&format!("S{index}"))
@@ -230,6 +230,11 @@ pub(super) fn point(index: usize, at: u32, item: &Series, names: &Names<'_>) -> 
 }
 
 // ODF §20.72 rotates the logical axes while the model stores physical directions.
+/// Office takes a title without a paragraph for the one that it chooses itself.
+pub(super) fn automatic_title(style: &str) -> String {
+    format!(r#"<chart:title xmlns:chart="{CHART}"{style}/>"#)
+}
+
 pub(super) fn logical(axes: &Axes, horizontal: bool) -> (&Axis, &Axis) {
     if horizontal {
         (&axes.y, &axes.x)
@@ -239,7 +244,7 @@ pub(super) fn logical(axes: &Axes, horizontal: bool) -> (&Axis, &Axis) {
 }
 
 pub(super) fn address(range: CellRange, sheets: &[(ObjectId, &str)]) -> Result<String> {
-    escape(&reference(range, sheets, true)?)
+    escape(&odf_reference(range, sheets)?)
 }
 
 pub(super) fn class(kind: ChartKind) -> &'static str {
@@ -250,6 +255,17 @@ pub(super) fn class(kind: ChartKind) -> &'static str {
         ChartKind::Scatter => "scatter",
         ChartKind::Pie => "circle",
         ChartKind::Doughnut => "ring",
+        ChartKind::Radar => "radar",
+        ChartKind::FilledRadar => "filled-radar",
+    }
+}
+
+/// The class of a chart with these series first. Excel 16.0.20625 knows a filled web only as a class
+/// of its series.
+pub(super) fn whole(kind: ChartKind) -> &'static str {
+    match kind {
+        ChartKind::FilledRadar => class(ChartKind::Radar),
+        kind => class(kind),
     }
 }
 
@@ -289,10 +305,19 @@ pub fn write_odf(
         return Err(Error::Unrepresentable);
     }
     source.validate()?;
-    let chart = &plain(source, snapshot.model().chart_theme(id)?.as_ref());
-    let plot = Plot::from_chart(chart, version, Error::Unrepresentable)?;
-    let looks = styles(chart, &plot, version, sheets)?;
-    let data = snapshot.chart_data(id)?;
+    let mut chart = plain(source, snapshot.model().chart_theme(id)?.as_ref());
+    let plot = Plot::from_chart(&chart, version).map_err(|loss| lost(id, loss))?;
+    let mut looks = styles(&chart, &plot, version, sheets).map_err(|stop| stop.on(id))?;
+    let mut data = snapshot.chart_data(id)?;
+    let swaps = swaps(&chart);
+    if !swaps.is_empty() {
+        for (a, b) in swaps {
+            chart.series.swap(a, b);
+            data.series.swap(a, b);
+        }
+        looks = styles(&chart, &plot, version, sheets).map_err(|stop| stop.on(id))?;
+    }
+    let chart = &chart;
     let extra = if version == OdfVersion::V1_4Extended {
         r#" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#
     } else {
@@ -320,12 +345,16 @@ pub fn write_odf(
         .map(|name| (name.clone(), name.clone()))
         .collect();
     let names = Names(&names);
-    let kind = class(chart.series[0].kind);
+    let kind = whole(chart.series[0].kind);
     out.push(&format!(
         r#"</office:automatic-styles><office:body><office:chart><chart:chart chart:class="chart:{kind}" xlink:type="simple" xlink:href=".."{}>"#,
         names.style("A")
     ))?;
-    out.title(&chart.title, &names.style("T"))?;
+    if chart.look.title.automatic {
+        out.push(&automatic_title(&names.style("T")))?;
+    } else {
+        out.title(&chart.title, &names.style("T"))?;
+    }
     if let Some(legend) = chart.legend {
         out.push(&format!(
             r#"<chart:legend chart:legend-position="{}"{}/>"#,

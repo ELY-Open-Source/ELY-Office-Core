@@ -187,11 +187,16 @@ fn merged(
     if model.document_language.is_none() {
         model.document_language = chunk.document_language.clone();
     }
+    model.chart_rules = model.chart_rules.or(chunk.chart_rules);
+    model.chart_points_follow |= chunk.chart_points_follow;
     model.character_widths |= chunk.character_widths;
     model.plain_bold |= chunk.plain_bold;
     model.plain_of_office |= chunk.plain_of_office;
     if model.slicer_looks.is_none() {
         model.slicer_looks = chunk.slicer_looks.clone();
+    }
+    if model.timeline_looks.is_none() {
+        model.timeline_looks = chunk.timeline_looks.clone();
     }
     if model.sheet_palette.is_none() {
         model.sheet_palette = chunk.sheet_palette.clone();
@@ -226,6 +231,9 @@ fn merged(
     model.stale_caches = model.stale_caches.union(chunk.stale_caches.clone());
     model.merge_diagnostics(chunk);
     model.append_unread(chunk);
+    for (place, part) in chunk.guarded_parts() {
+        model.record_guard(place, part.clone())?;
+    }
     if !chunk.order.is_empty() {
         model.edit_order().append(chunk.order.clone());
     }

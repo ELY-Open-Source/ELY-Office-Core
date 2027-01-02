@@ -3,7 +3,7 @@ use super::{
     TextStyle, caps, special,
 };
 use crate::FontStyle;
-use crate::itemize::{Item, sign};
+use crate::itemize::{Item, KEY, emoji, sign};
 use crate::shape::{Candidates, Request};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_vo::{Orientation, char_orientation};
@@ -69,7 +69,8 @@ impl Choice {
                 continue;
             }
             // Nor does it look into other fonts for a character that each font defines by itself.
-            if office && name.is_none() && (word || text.starts_with(private)) {
+            let alone = text.starts_with(private) || text.ends_with(KEY) && !emoji(text);
+            if office && name.is_none() && (word || alone) {
                 return Ok(None);
             }
             let kept = previous.take_if(|_| name.is_none());
@@ -107,8 +108,11 @@ impl Choice {
         let Some(&(primary, Some(_))) = self.candidates.first() else {
             return Ok(None);
         };
-        let script = sign(text).unwrap_or(script);
-        for id in fonts.helpers(primary, script, self.style, self.drawing) {
+        let Some(first) = text.chars().next() else {
+            return Ok(None);
+        };
+        let wanted = (sign(text).unwrap_or(script), first);
+        for id in fonts.helpers(primary, wanted, self.style, self.drawing) {
             if matches(fonts, id, text)? {
                 return Ok(Some(id));
             }
@@ -147,6 +151,7 @@ fn inline_boxes(items: &[Item], text: &str, p: &Paragraph) -> Result<(), LayoutE
             return Err(LayoutError::InvalidRange);
         }
         if object.advance <= 0
+            || !(0..object.advance).contains(&object.gap)
             || object.ascent < 0
             || object.descent < 0
             || object

@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use eoc_model::{
     BorderLine, CellAlignment, CellBorders, CellFill, CellHorizontal, CellLook, CellVertical,
-    EMU_PER_LOGICAL_PX, FillPattern, GradientStop, LineStyle, SheetPalette,
+    EMU_PER_LOGICAL_PX, FillPattern, GradientStop, LineStyle, RuleBorders, RuleFill, RuleLine,
+    RulePattern, SheetColor, SheetPalette, SparkNumber,
 };
 
 use super::*;
@@ -16,6 +17,7 @@ mod features;
 mod write;
 pub(super) use features::{Features, set_complement};
 pub(super) use write::{Lists, attributes, color, rotation};
+pub(in crate::sheet) use write::{rule_borders_xml, rule_fill_xml, stated_color};
 
 type Rgb = [u8; 3];
 
@@ -66,17 +68,32 @@ impl Colors {
             palettes.fonts = theme::sheet_fonts(doc.root_element(), book.class)?;
         }
         palettes.boxes = Features::read(book)?.boxes;
-        if let Some(root) = styles
-            && let Some(colors) = child(root, "colors")?
-            && let Some(list) = child(colors, "indexedColors")?
-        {
-            for entry in children(list, "rgbColor") {
-                palettes
-                    .indexed
-                    .push(entry.attribute("rgb").map_or(Ok([0; 3]), hex)?);
-            }
-        }
+        palettes.indexed = styles.map_or(Ok(Vec::new()), indexed)?;
         Ok(Self(Rc::new(palettes)))
+    }
+
+    /// The colors that the style sheet names by a number, without a theme.
+    pub(in crate::sheet) fn numbered(styles: Option<Node<'_, '_>>) -> Result<Self> {
+        let indexed = styles.map_or(Ok(Vec::new()), indexed)?;
+        Ok(Self(Rc::new(Palettes {
+            indexed,
+            ..Palettes::default()
+        })))
+    }
+
+    /// The color that an element states. One of the theme stays one.
+    pub(in crate::sheet) fn stated(
+        &self,
+        node: Node<'_, '_>,
+        automatic: Rgb,
+    ) -> Result<SheetColor> {
+        let Some(slot) = node.attribute("theme") else {
+            return self.resolve(Some(node), automatic).map(SheetColor::Rgb);
+        };
+        let slot = slot.parse().map_err(|_| Error::InvalidXml)?;
+        let tint = node.attribute("tint").map_or(Ok(0.), finite_number)?;
+        let tint = SparkNumber::new(tint).ok_or(Error::InvalidXml)?;
+        Ok(SheetColor::Theme { slot, tint })
     }
 
     // `automatic` stands for the system color of this use of the element.
@@ -162,6 +179,19 @@ fn tinted(base: Rgb, tint: f64) -> Result<Rgb> {
     Ok(eoc_model::sheet_tint(base, tint))
 }
 
+fn indexed(styles: Node<'_, '_>) -> Result<Vec<Rgb>> {
+    let Some(colors) = child(styles, "colors")? else {
+        return Ok(Vec::new());
+    };
+    let Some(list) = child(colors, "indexedColors")? else {
+        return Ok(Vec::new());
+    };
+    let entries = children(list, "rgbColor");
+    entries
+        .map(|entry| entry.attribute("rgb").map_or(Ok([0; 3]), hex))
+        .collect()
+}
+
 // Alpha has no effect on cells. Six digits occur in files written by other programs.
 fn hex(text: &str) -> Result<Rgb> {
     if !matches!(text.len(), 6 | 8) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -221,15 +251,22 @@ pub(super) fn fill(node: Node<'_, '_>, colors: &Colors) -> Result<Option<CellFil
             }
         });
     }
-    let Some(gradient) = child(node, "gradientFill")? else {
-        return Ok(None);
-    };
+    child(node, "gradientFill")?
+        .map(|node| gradient(node, |color| colors.resolve(Some(color), [0; 3])))
+        .transpose()
+        .map(Option::flatten)
+}
+
+fn gradient<C>(
+    gradient: Node<'_, '_>,
+    read: impl Fn(Node<'_, '_>) -> Result<C>,
+) -> Result<Option<CellFill<C>>> {
     let mut stops = Vec::new();
     for stop in children(gradient, "stop") {
         let color = child(stop, "color")?.ok_or(Error::InvalidXml)?;
         stops.push(GradientStop {
             offset: fraction(stop, "position")?,
-            rgb: colors.resolve(Some(color), [0; 3])?,
+            rgb: read(color)?,
         });
     }
     if stops.is_empty() {
@@ -274,6 +311,13 @@ const LINES: [(&str, LineStyle, u32); 13] = [
 ];
 
 fn line(node: Option<Node<'_, '_>>, colors: &Colors) -> Result<Option<BorderLine>> {
+    lined(node, |color| colors.resolve(color, [0; 3]))
+}
+
+fn lined<C>(
+    node: Option<Node<'_, '_>>,
+    read: impl Fn(Option<Node<'_, '_>>) -> Result<C>,
+) -> Result<Option<BorderLine<C>>> {
     let Some(node) = node else { return Ok(None) };
     let name = match node.attribute("style") {
         None | Some("none") => return Ok(None),
@@ -286,7 +330,7 @@ fn line(node: Option<Node<'_, '_>>, colors: &Colors) -> Result<Option<BorderLine
     Ok(Some(BorderLine {
         width_emu: width * PIXEL,
         style: *style,
-        rgb: colors.resolve(child(node, "color")?, [0; 3])?,
+        rgb: read(child(node, "color")?)?,
     }))
 }
 
@@ -312,6 +356,56 @@ pub(super) fn borders(node: Node<'_, '_>, colors: &Colors) -> Result<CellBorders
         bottom: line(child(node, "bottom")?, colors)?,
         down: shown("diagonalDown")?,
         up: shown("diagonalUp")?,
+    })
+}
+
+/// The part of a fill that a differential format states. There a plain color is the one behind.
+pub(in crate::sheet) fn rule_fill(node: Node<'_, '_>, colors: &Colors) -> Result<Option<RuleFill>> {
+    if let Some(node) = child(node, "gradientFill")? {
+        let fill = gradient(node, |color| colors.stated(color, [0; 3]))?;
+        return Ok(fill.map(RuleFill::Gradient));
+    }
+    let Some(node) = child(node, "patternFill")? else {
+        return Ok(None);
+    };
+    let pattern = match node.attribute("patternType") {
+        None => None,
+        Some("solid") => Some(RulePattern::Solid),
+        Some("none") => Some(RulePattern::Empty),
+        Some(name) => {
+            let known = PATTERNS.iter().find(|(key, _)| *key == name);
+            Some(RulePattern::Lines(known.ok_or(Error::InvalidXml)?.1))
+        }
+    };
+    let stated = |name, automatic| -> Result<Option<SheetColor>> {
+        let color = child(node, name)?;
+        color
+            .map(|color| colors.stated(color, automatic))
+            .transpose()
+    };
+    Ok(Some(RuleFill::Plain {
+        pattern,
+        ink: stated("fgColor", [0; 3])?,
+        paper: stated("bgColor", [255; 3])?,
+    }))
+}
+
+pub(in crate::sheet) fn rule_borders(node: Node<'_, '_>, colors: &Colors) -> Result<RuleBorders> {
+    // A side without a style takes the line of the cell away.
+    let line = |node: Option<Node<'_, '_>>| -> Result<RuleLine> {
+        let stated = node.map(|node| {
+            lined(Some(node), |color| match color {
+                Some(color) => colors.stated(color, [0; 3]),
+                None => Ok(SheetColor::default()),
+            })
+        });
+        stated.transpose()
+    };
+    Ok(RuleBorders {
+        left: line(side(node, "left", "start")?)?,
+        top: line(child(node, "top")?)?,
+        right: line(side(node, "right", "end")?)?,
+        bottom: line(child(node, "bottom")?)?,
     })
 }
 

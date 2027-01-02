@@ -93,7 +93,7 @@ fn end_goes(model: &Model, id: ObjectId, decision: ReviewDecision) -> Result<boo
 impl Model {
     /// Whether a paragraph end would go away if everything was decided like this.
     pub fn hides_ends(&self, decision: ReviewDecision) -> Result<bool, ModelError> {
-        for id in self.walk() {
+        for id in self.walk_text() {
             if end_goes(self, id, decision)? {
                 return Ok(true);
             }
@@ -175,7 +175,7 @@ impl Model {
     /// Divides the entries that reached over several paragraphs where blocks came or went between them.
     pub(crate) fn part_changes(&mut self) -> Result<(), ModelError> {
         let changed = |id: &ObjectId| self.revisions(*id).is_ok_and(|all| !all.is_empty());
-        let paragraphs: Vec<_> = self.walk().filter(changed).collect();
+        let paragraphs: Vec<_> = self.walk_text().filter(changed).collect();
         let mut used = HashSet::new();
         for id in paragraphs {
             let above = match self.paragraph_near(id, false)? {
@@ -234,7 +234,7 @@ impl Transaction<'_> {
     ) -> Result<Vec<ShownParagraph>, ModelError> {
         let model = self.model();
         let mut ends = Vec::new();
-        for id in model.walk() {
+        for id in model.walk_text() {
             if end_goes(model, id, decision)? {
                 ends.push(id);
             }

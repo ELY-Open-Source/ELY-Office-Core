@@ -132,8 +132,9 @@ impl<'a, 'i> Catalog<'a, 'i> {
                 }
             }
         }
-        // A damaged default matters to the cells that use it.
-        result.plain = font::read(&result, None, &Cell::new(false))?;
+        // Cells without a style have the one with this name, as in Excel. A damaged one matters to
+        // the cells that use it.
+        result.plain = font::read(&result, Some("Default"), &Cell::new(false))?;
         Ok(result)
     }
 

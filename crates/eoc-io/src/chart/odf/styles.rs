@@ -9,6 +9,15 @@ use crate::odf::sheet::{NUMBER, decode_number};
 use crate::odf::{OFFICE, STYLE, SVG};
 use crate::{Error, OdfVersion, Result};
 
+/// What came after ODF 1.2.
+const LATER: [&str; 5] = [
+    "data-label-series",
+    "regression-max-degree",
+    "regression-period",
+    "regression-moving-type",
+    "regression-name",
+];
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct Properties<'a> {
     pub vertical: Option<bool>,
@@ -23,6 +32,8 @@ pub(super) struct Properties<'a> {
     pub gap: Option<u16>,
     pub stacked: Option<bool>,
     pub percentage: Option<bool>,
+    /// The style holds a setting without a place here. Its chart is drawn without it.
+    unknown: bool,
 }
 
 impl<'a> Properties<'a> {
@@ -40,6 +51,7 @@ impl<'a> Properties<'a> {
             gap: self.gap.or(parent.gap),
             stacked: self.stacked.or(parent.stacked),
             percentage: self.percentage.or(parent.percentage),
+            unknown: self.unknown,
         }
     }
 
@@ -74,9 +86,7 @@ impl<'a> Properties<'a> {
         let known = |n: Node<'_, '_>| {
             n.has_tag_name((CHART, SEPARATOR)) || n.has_tag_name((CHART, "symbol-image"))
         };
-        if !node.children().filter(Node::is_element).all(known) {
-            return Err(Error::Unsupported);
-        }
+        props.unknown = !node.children().filter(Node::is_element).all(known);
         for attr in node.attributes().filter(|a| a.namespace() == Some(CHART)) {
             let value = attr.value();
             let boolean = || match value {
@@ -84,6 +94,8 @@ impl<'a> Properties<'a> {
                 "false" | "0" => Ok(false),
                 _ => Err(Error::InvalidXml),
             };
+            // Programs write settings into files of a version that does not name them yet.
+            props.unknown |= version == OdfVersion::V1_2 && LATER.contains(&attr.name());
             match attr.name() {
                 "vertical" => props.vertical = Some(boolean()?),
                 "visible" => props.visible = Some(boolean()?),
@@ -98,21 +110,19 @@ impl<'a> Properties<'a> {
                     })
                 }
                 "data-label-text" => props.category = Some(boolean()?),
-                "data-label-series" if version != OdfVersion::V1_2 => {
-                    props.series = Some(boolean()?)
-                }
+                "data-label-series" => props.series = Some(boolean()?),
                 "gap-width" => {
                     let gap = value.trim_end_matches('%').parse::<u16>();
                     props.gap = Some(gap.map_err(|_| Error::InvalidXml)?.min(500));
                 }
                 "regression-type" => props.regression = Some(value),
-                "regression-max-degree" if version != OdfVersion::V1_2 => {
+                "regression-max-degree" => {
                     props.degree = Some(value.parse().map_err(|_| Error::InvalidXml)?);
                 }
-                "regression-period" if version != OdfVersion::V1_2 => {
+                "regression-period" => {
                     props.period = Some(value.parse().map_err(|_| Error::InvalidXml)?);
                 }
-                "regression-moving-type" if value == "prior" && version != OdfVersion::V1_2 => {}
+                "regression-moving-type" if value == "prior" => {}
                 "stacked" => props.stacked = Some(boolean()?),
                 "percentage" => props.percentage = Some(boolean()?),
                 "logarithmic"
@@ -132,6 +142,8 @@ impl<'a> Properties<'a> {
                         return Err(Error::Unsupported);
                     }
                 }
+                // Lines between the parts of stacked bars.
+                "connect-bars" => props.unknown |= boolean()?,
                 "series-source" if value == "columns" => {}
                 "minimum" | "maximum" | "interval-major" | "error-percentage" | "error-margin"
                 | "error-upper-limit" | "error-lower-limit" => {
@@ -139,7 +151,7 @@ impl<'a> Properties<'a> {
                         return Err(Error::InvalidXml);
                     }
                 }
-                "origin" if value.trim().parse() == Ok(0.) => {}
+                "origin" | "major-origin" if value.trim().parse() == Ok(0.) => {}
                 "scale-text"
                 | "axis-position"
                 | "interpolation"
@@ -177,7 +189,7 @@ impl<'a> Properties<'a> {
                 | "tick-marks-major-outer"
                 | "tick-marks-minor-inner"
                 | "tick-marks-minor-outer" => {}
-                _ => return Err(Error::Unsupported),
+                _ => props.unknown = true,
             }
         }
         Ok(props)
@@ -222,7 +234,14 @@ impl<'a> Styles<'a> {
                 .flat_map(|n| n.children());
             for format in set.filter(|n| n.tag_name().namespace() == Some(NUMBER)) {
                 if let Some(name) = format.attribute((STYLE, "name")) {
-                    named.formats.insert(name, decode_number(format));
+                    // Office writes the format General as a number without decimals.
+                    let general = |code: String| match code.as_str() {
+                        "" => "General".to_owned(),
+                        _ => code,
+                    };
+                    named
+                        .formats
+                        .insert(name, decode_number(format).map(general));
                 }
             }
         }
@@ -246,11 +265,13 @@ impl<'a> Styles<'a> {
                 } else if style.has_tag_name((STYLE, "style")) {
                     let (look, missing) = collect(style, &named)?;
                     let key = style.attribute((STYLE, "name")).ok_or(Error::InvalidXml)?;
+                    let properties = Properties::parse(style, version);
+                    let unknown = properties.is_ok_and(|own| own.unknown);
                     let record = Style {
                         parent: style.attribute((STYLE, "parent-style-name")),
-                        properties: Properties::parse(style, version),
+                        properties,
                         look,
-                        missing,
+                        missing: missing || unknown,
                     };
                     if key.is_empty() || result.styles.insert(key, record).is_some() {
                         return Err(Error::InvalidXml);
@@ -267,7 +288,10 @@ impl<'a> Styles<'a> {
         let mut remaining = 64usize;
         while let Some(name) = key {
             remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-            let record = self.styles.get(name).ok_or(Error::Unsupported)?;
+            // PowerPoint names styles for the labels of slices that it does not write.
+            let Some(record) = self.styles.get(name) else {
+                break;
+            };
             props = props.inherit(record.properties?);
             key = record.parent;
         }
@@ -284,7 +308,9 @@ impl<'a> Styles<'a> {
         let mut remaining = 64usize;
         while let Some(name) = key {
             remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
-            let record = self.styles.get(name).ok_or(Error::Unsupported)?;
+            let Some(record) = self.styles.get(name) else {
+                break;
+            };
             missing |= record.missing;
             for (property, value) in &record.look {
                 look.entry(*property).or_insert_with(|| value.clone());

@@ -819,7 +819,7 @@ fn plotted(state: &Snapshot) -> [u32; 3] {
     let [chart] = charts[..] else {
         panic!("{} charts", charts.len());
     };
-    let range = chart.series[0].values;
+    let range = chart.series[0].values.unwrap();
     assert_eq!(range.table, state.model().order()[1]);
     [range.first_row, range.first_column, range.row_count]
 }
@@ -976,16 +976,32 @@ fn a_chart_on_a_worksheet_follows_its_cells() -> Result<()> {
             assert_eq!(plotted(&reopened), expected);
         }
 
-        // Without any values left the chart has nothing to show.
+        // Without any values left the series stay and show an error, as in Excel.
         let mut session = Session::default();
         let file = session.open_bytes(&bytes)?;
         let doc = session.document(file)?;
         let before = doc.snapshot()?;
         let data = before.model().order()[1];
-        let refused = doc.edit(before.version(), |tx| {
+        let empty = doc.edit(before.version(), |tx| {
             edit::resize(tx, data, Axis::Rows, 0, 3, Resize::Delete)
-        });
-        assert!(matches!(refused, Err(ModelError::InvalidRange(_))));
+        })?;
+        let saved = session.encode(&empty, SaveTarget::NewFile)?;
+        let mut other = Session::default();
+        let reopened = other.open_bytes(&saved)?;
+        let reopened = other.document(reopened)?.snapshot()?;
+        for state in [&empty, &reopened] {
+            let sheet = workbook::table(state.model(), state.model().order()[0])?;
+            let charts = sheet
+                .drawings()
+                .iter()
+                .filter_map(|drawing| match &drawing.graphic {
+                    SheetGraphic::Chart(chart) => Some(chart),
+                    _ => None,
+                });
+            let series: Vec<_> = charts.flat_map(|chart| &chart.series).collect();
+            assert!(!series.is_empty() && series.iter().all(|series| series.values.is_none()));
+        }
+        let before = doc.undo(empty.version())?;
         let removal = workbook::removal(&before, data)?;
         let sheet = before.model().order()[0];
         assert_eq!(removal.impacts(), [workbook::SheetImpact::Object(sheet)]);
@@ -1001,7 +1017,7 @@ fn a_chart_on_a_worksheet_follows_its_cells() -> Result<()> {
 }
 
 #[test]
-fn an_open_format_chart_beside_shapes_refuses_to_lose_its_cells() -> Result<()> {
+fn an_open_format_chart_beside_shapes_follows_its_cells_into_the_file() -> Result<()> {
     use edit::{Axis, Resize};
     for version in [OdfVersion::V1_2, OdfVersion::V1_4] {
         let mut session = Session::default();
@@ -1009,16 +1025,20 @@ fn an_open_format_chart_beside_shapes_refuses_to_lose_its_cells() -> Result<()> 
         let doc = session.document(file)?;
         let before = doc.snapshot()?;
         let data = before.model().order()[1];
-        // The chart lies on a read-only worksheet with shapes, so its ranges cannot follow.
-        let refused = doc.edit(before.version(), |tx| {
+        assert_eq!(plotted(&before), [0, 0, 3]);
+        let state = doc.edit(before.version(), |tx| {
             edit::resize(tx, data, Axis::Rows, 1, 1, Resize::Insert)
-        });
-        assert!(matches!(refused, Err(ModelError::Restricted { .. })));
-        assert_eq!(doc.snapshot()?.version(), before.version());
-        // Rows below the values leave the chart as it is.
-        doc.edit(before.version(), |tx| {
-            edit::resize(tx, data, Axis::Rows, 9, 1, Resize::Insert)
         })?;
+        let saved = session.encode(&state, SaveTarget::NewFile)?;
+        let file = session.open_bytes(&saved)?;
+        let again = session.document(file)?.snapshot()?;
+        assert_eq!(plotted(&again), [0, 0, 4]);
+        let shapes = |state: &Snapshot| {
+            let all = table(state).drawings().iter();
+            let all = all.filter(|d| !matches!(d.graphic, SheetGraphic::Chart(_)));
+            all.cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(shapes(&again), shapes(&before));
     }
     Ok(())
 }
@@ -1132,7 +1152,7 @@ fn a_worksheet_chart_follows_its_cells_its_ranges_and_its_own_edits_into_the_fil
             };
             chart.clone()
         };
-        assert_eq!(shown(&state).series[0].values.first_row, 2);
+        assert_eq!(shown(&state).series[0].values.unwrap().first_row, 2);
         let saved = session.encode(&state, SaveTarget::NewFile)?;
         let moved = part(&saved, path);
         assert!(original.contains("$A$1:$A$3") && moved.contains("$A$3:$A$5"));
@@ -1159,7 +1179,7 @@ fn a_worksheet_chart_follows_its_cells_its_ranges_and_its_own_edits_into_the_fil
         let file = other.open_bytes(&saved)?;
         let again = other.document(file)?.snapshot()?;
         let mut read = shown(&again);
-        read.series[0].values.table = data;
+        read.series[0].values.as_mut().unwrap().table = data;
         assert_eq!(read, wanted, "{class:?}");
 
         // The file holds the anchor, and an edit of it is not dropped in silence.
@@ -1269,7 +1289,7 @@ fn every_reference_of_a_chart_part_follows_its_cells_even_without_a_drawn_form()
             );
             if let SheetGraphic::Chart(now) = &chart(&state).graphic {
                 let series = &now.series[0];
-                assert!(series.error_ranges().eq([series.values; 2]));
+                assert!(series.error_ranges().eq([series.values.unwrap(); 2]));
             }
 
             // The rows in front of the chart change no reference, and the part keeps its bytes.
@@ -1434,6 +1454,51 @@ fn a_missing_character_in_a_chart_label_is_printed_and_named_with_sheet_and_char
             let pdf = String::from_utf8_lossy(&pdf);
             assert!(pdf.contains("<FEFF004100425F62>"));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_setting_of_a_chart_on_an_open_document_worksheet_is_refused_by_its_name() -> Result<()>
+{
+    use eoc::model::{ChartDetail, ChartLoss};
+    type Change = fn(&mut Chart);
+    let changes: [(Change, Option<u32>, ChartDetail); 3] = [
+        (
+            |chart| chart.title = "Other".into(),
+            None,
+            ChartDetail::Title,
+        ),
+        (
+            |chart| chart.series[0].labels.value ^= true,
+            Some(0),
+            ChartDetail::SeriesLook,
+        ),
+        (
+            |chart| chart.series[0].kind = ChartKind::Line,
+            Some(0),
+            ChartDetail::Kind,
+        ),
+    ];
+    for (change, series, detail) in changes {
+        let (_, doc) = Package::open(&ods(OdfVersion::V1_4))?;
+        let state = doc.snapshot()?;
+        let front = state.model().order()[0];
+        let mut cells = table(&state).clone();
+        let mut drawings = cells.drawings().to_vec();
+        let at = drawings.iter().position(|d| d.name == "Chart").unwrap();
+        let SheetGraphic::Chart(chart) = &mut drawings[at].graphic else {
+            panic!("a chart")
+        };
+        change(chart);
+        cells.set_drawings(drawings).unwrap();
+        let refused = doc.edit(state.version(), |tx| {
+            tx.replace(front, Object::Table(cells))
+        });
+        let loss = ChartLoss { series, detail };
+        let wanted = ModelError::chart_loss(front, Some(at as u32), loss);
+        assert_eq!(refused.err(), Some(wanted));
+        assert_eq!(doc.snapshot()?.version(), state.version());
     }
     Ok(())
 }

@@ -381,7 +381,12 @@ impl Builder<'_> {
         font.angle = None;
         let pt = self.pt();
         // Sizes in Excel and PowerPoint 16.0.20625. A line is longer than the mark of a fill.
-        let lines = |kind| matches!(kind, ChartKind::Line | ChartKind::Scatter);
+        let lines = |kind| {
+            matches!(
+                kind,
+                ChartKind::Line | ChartKind::Scatter | ChartKind::Radar
+            )
+        };
         let long = chart.series.iter().any(|series| lines(series.kind));
         let (key, beside) = if long {
             (12. * pt, 6. * pt)
@@ -498,13 +503,16 @@ impl Builder<'_> {
             }
             return Ok(());
         }
-        let line = matches!(source.kind, ChartKind::Line | ChartKind::Scatter);
+        let line = matches!(
+            source.kind,
+            ChartKind::Line | ChartKind::Scatter | ChartKind::Radar
+        );
         let plain = look.marker == Default::default() && look.shape == ChartShape::default();
         if !line || plain {
             let rgba = ink.plain().unwrap_or([0; 4]);
             return self.filled(Shape::Box(area), rgba, ink.gradient(area), hit, None);
         }
-        if (source.kind == ChartKind::Line || look.connected)
+        if (matches!(source.kind, ChartKind::Line | ChartKind::Radar) || look.connected)
             && let Some(pen) = self.pen(look.shape.line.as_ref(), 2., ink.plain())
         {
             self.stroke(ends.to_vec(), false, &pen, hit, None)?;

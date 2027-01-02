@@ -62,7 +62,7 @@ pub(in crate::word) fn write(
     out: &mut Parts,
 ) -> Result<()> {
     let mut wanted = BTreeMap::new();
-    for id in after.walk() {
+    for id in after.walk_text() {
         if !matches!(after.object(id)?, Object::Paragraph(_)) {
             continue;
         }
@@ -84,7 +84,7 @@ pub(in crate::word) fn write(
     let places = crate::word::paragraph_places(first, book.class, before)?;
     let sources: BTreeMap<_, _> = places.into_iter().map(|(p, id)| (id, p)).collect();
     let mut holders = BTreeMap::new();
-    for id in before.walk() {
+    for id in before.walk_text() {
         for revision in before.revisions(id)? {
             if matches!(revision.kind, RevisionKind::Paragraph { .. }) {
                 holders.insert(revision.id, id);

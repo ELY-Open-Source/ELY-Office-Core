@@ -76,12 +76,14 @@ pub(in crate::odf::word) fn protected(node: Node<'_, '_>) -> Result<bool> {
 /// Row, column and the script-specific fonts of one cell's text.
 pub(in crate::odf) type CellFonts<'f> = ((u32, u32), text::WordFontRanges<'f>);
 
+/// Reads a table on a slide.
 pub(in crate::odf) fn read(
     node: Node<'_, '_>,
     styles: Option<Node<'_, '_>>,
     remaining: &mut usize,
 ) -> Result<Table> {
-    Ok(read_with_fonts(node, styles, None, remaining)?.0)
+    let catalog = styles::Catalog::new(node.document().root_element(), styles)?.on_slides();
+    Ok(decode(node, &catalog, None, remaining)?.0)
 }
 
 pub(in crate::odf) fn read_with_fonts<'f>(
@@ -91,11 +93,22 @@ pub(in crate::odf) fn read_with_fonts<'f>(
     remaining: &mut usize,
 ) -> Result<(Table, Vec<CellFonts<'f>>)> {
     let root = node.document().root_element();
-    let catalog = styles::Catalog::new(root, styles)?;
+    let mut catalog = styles::Catalog::new(root, styles)?;
+    // Only text documents ask for fonts, and only their models hold the protection of a table.
+    catalog.guarded = fonts.is_some() && !super::guard::inner(node);
+    decode(node, &catalog, fonts, remaining)
+}
+
+fn decode<'f>(
+    node: Node<'_, '_>,
+    catalog: &styles::Catalog<'_, '_>,
+    fonts: Option<&text::Fonts<'f, '_>>,
+    remaining: &mut usize,
+) -> Result<(Table, Vec<CellFonts<'f>>)> {
     let mut budget = (*remaining).min(MAX_EXPANDED_BYTES);
     let available = budget;
     charge(&mut budget, size_of::<Object>(), 1)?;
-    let result = read::decode(node, &catalog, fonts, &mut budget, LEVELS)?;
+    let result = read::decode(node, catalog, fonts, &mut budget, LEVELS)?;
     *remaining -= available - budget;
     Ok(result)
 }

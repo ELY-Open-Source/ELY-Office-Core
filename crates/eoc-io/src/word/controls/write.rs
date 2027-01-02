@@ -38,7 +38,7 @@ pub(in crate::word) fn write(
     after: &Model,
     out: &mut Parts,
 ) -> Result<()> {
-    if !after.walk().any(|id| changed(before, after, id)) {
+    if !after.walk_text().any(|id| changed(before, after, id)) {
         return Ok(());
     }
     let mut plans = Vec::new();

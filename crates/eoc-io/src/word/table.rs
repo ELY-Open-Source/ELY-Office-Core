@@ -232,6 +232,7 @@ impl Reader<'_, '_, '_> {
         let text = rules.text(piece.mask, &mut self.remaining)?;
         piece.style.horizontal = text.align;
         piece.style.format = text.format;
+        piece.style.complex = text.complex;
         if text.flow != ParagraphFlow::default() {
             self.charge(size_of::<ParagraphFlow>())?;
             piece.style.flow = Some(Box::new(text.flow));

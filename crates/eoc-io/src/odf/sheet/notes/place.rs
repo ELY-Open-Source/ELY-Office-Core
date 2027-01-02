@@ -21,7 +21,8 @@ pub(super) struct Placements {
     used: usize,
 }
 
-struct Fragment {
+/// A piece of markup that stands elsewhere than in its file.
+pub(in crate::odf::sheet) struct Fragment {
     raw: String,
     aliases: Vec<(Option<String>, String)>,
 }
@@ -33,40 +34,8 @@ impl Placements {
         raw: String,
         original: Option<Node<'_, '_>>,
     ) -> Result<()> {
-        let mut fragment = Fragment {
-            raw,
-            aliases: Vec::new(),
-        };
-        self.charge(fragment.raw.len() + size_of::<Fragment>())?;
-        if let Some(node) = original {
-            // A moved annotation may be using a prefix declared only on its original cell.
-            let mut reader = Reader::from_str(&fragment.raw);
-            let start = match reader.read_event().map_err(|_| Error::InvalidXml)? {
-                Event::Start(start) => start,
-                _ => return Err(Error::InvalidXml),
-            };
-            let mut local = BTreeSet::new();
-            for attr in start.attributes() {
-                let attr = attr.map_err(|_| Error::InvalidXml)?;
-                if attr.key.as_ref().starts_with(b"xmlns") {
-                    local.insert(attr.key.as_ref().to_owned());
-                }
-            }
-            for ns in node.namespaces() {
-                let key = ns
-                    .name()
-                    .map(|k| format!("xmlns:{k}"))
-                    .unwrap_or_else(|| "xmlns".into());
-                if !local.contains(key.as_bytes()) {
-                    self.charge(
-                        key.len() + ns.uri().len() + size_of::<(Option<String>, String)>(),
-                    )?;
-                    fragment
-                        .aliases
-                        .push((ns.name().map(str::to_owned), ns.uri().to_owned()));
-                }
-            }
-        }
+        let fragment = Fragment::new(raw, original)?;
+        self.charge(fragment.size())?;
         let row = self
             .tables
             .entry(at.table)
@@ -122,7 +91,50 @@ impl Placements {
 }
 
 impl Fragment {
-    fn render(&self, owner: Node<'_, '_>, synthetic: bool) -> Result<String> {
+    pub(in crate::odf::sheet) fn new(raw: String, original: Option<Node<'_, '_>>) -> Result<Self> {
+        let mut fragment = Self {
+            raw,
+            aliases: Vec::new(),
+        };
+        if let Some(node) = original {
+            // A moved annotation may be using a prefix declared only on its original cell.
+            let mut reader = Reader::from_str(&fragment.raw);
+            let start = match reader.read_event().map_err(|_| Error::InvalidXml)? {
+                Event::Start(start) | Event::Empty(start) => start,
+                _ => return Err(Error::InvalidXml),
+            };
+            let mut local = BTreeSet::new();
+            for attr in start.attributes() {
+                let attr = attr.map_err(|_| Error::InvalidXml)?;
+                if attr.key.as_ref().starts_with(b"xmlns") {
+                    local.insert(attr.key.as_ref().to_owned());
+                }
+            }
+            for ns in node.namespaces() {
+                let key = ns
+                    .name()
+                    .map(|k| format!("xmlns:{k}"))
+                    .unwrap_or_else(|| "xmlns".into());
+                if !local.contains(key.as_bytes()) {
+                    fragment
+                        .aliases
+                        .push((ns.name().map(str::to_owned), ns.uri().to_owned()));
+                }
+            }
+        }
+        Ok(fragment)
+    }
+
+    fn size(&self) -> usize {
+        let names = self.aliases.iter();
+        let names = names.map(|(name, uri)| name.as_ref().map_or(0, String::len) + uri.len());
+        self.raw.len() + size_of::<Self>() + names.sum::<usize>()
+    }
+    pub(in crate::odf::sheet) fn render(
+        &self,
+        owner: Node<'_, '_>,
+        synthetic: bool,
+    ) -> Result<String> {
         let mut extra = String::new();
         for (name, uri) in &self.aliases {
             let name = name.as_deref();

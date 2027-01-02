@@ -93,7 +93,7 @@ fn is_bar(kind: ChartKind) -> bool {
     matches!(kind, ChartKind::Bar | ChartKind::Column)
 }
 
-fn coordinates(
+pub(super) fn coordinates(
     series: &Series,
     data: &SeriesData,
     domain: Domain,
@@ -112,11 +112,11 @@ fn coordinates(
         let place = if series.kind == ChartKind::Scatter {
             // A text among the places lets Excel count the points.
             match &data.category_numbers {
-                Some(numbers) => numbers[i],
+                Some(numbers) => numbers.get(i).copied().flatten(),
                 None => Some(rank as f64 + 1.),
             }
         } else {
-            let number = data.category_numbers.as_ref().and_then(|v| v[i]);
+            let number = data.category_numbers.as_ref().and_then(|v| *v.get(i)?);
             domain.place(rank, number)
         };
         rank += 1;
@@ -364,7 +364,10 @@ impl Builder<'_> {
     pub(super) fn point_ink(&self, series: usize, point: Option<usize>) -> Ink {
         let source = &self.chart.series[series];
         let look = point.and_then(|i| source.look.points.get(&(i as u32)));
-        let line = matches!(source.kind, ChartKind::Line | ChartKind::Scatter);
+        let line = matches!(
+            source.kind,
+            ChartKind::Line | ChartKind::Scatter | ChartKind::Radar
+        );
         let fill = |shape: &ChartShape| -> Option<ChartFill> {
             if line {
                 shape.line.as_ref()?.fill.clone()
@@ -601,7 +604,7 @@ impl Builder<'_> {
     }
 
     /// Pairs of neighbours that a line joins, with the later source index.
-    fn joined(&self, row: &Prepared) -> Vec<(usize, usize)> {
+    pub(super) fn joined(&self, row: &Prepared) -> Vec<(usize, usize)> {
         let span = self.chart.look.blanks == Blanks::Span;
         let known: Vec<_> = (0..row.values.len())
             .filter(|&i| row.values[i].is_some())
@@ -818,7 +821,7 @@ impl Builder<'_> {
         )
     }
 
-    fn marker(&mut self, p: ChartPoint, hit: ChartHit) -> Result<()> {
+    pub(super) fn marker(&mut self, p: ChartPoint, hit: ChartHit) -> Result<()> {
         let look = &self.chart.series[p.series].look;
         let own = look.points.get(&(p.point as u32)).map(|p| &p.marker);
         let pick = |field: fn(&ChartMarker) -> Option<MarkerSymbol>| {
@@ -832,6 +835,7 @@ impl Builder<'_> {
         let (fill, pen) = self.marker_colors(p.series, p.point);
         let fill = fill.unwrap_or([0; 4]);
         if matches!(symbol, Some(MarkerSymbol::None))
+            || p.kind == ChartKind::FilledRadar
             || symbol.is_none() && p.kind == ChartKind::Area && look.shape != ChartShape::default()
         {
             // The point can still be picked.
@@ -1122,7 +1126,7 @@ impl Builder<'_> {
             } else {
                 center.y = at;
             }
-        } else if point.kind == ChartKind::Area {
+        } else if point.kind == ChartKind::Area || point.kind.is_radar() {
             center = point.position;
         } else {
             // A point without a marker keeps the distance of its size.

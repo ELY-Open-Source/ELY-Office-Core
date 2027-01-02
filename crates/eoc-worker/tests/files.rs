@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 use std::sync::Arc;
 
+use eoc::desk::{Answer, Basis, Command, Operation, Query, Question};
 use eoc::model::{
     CellAddress, CellValue, Crop, Drawing, EMU_PER_LOGICAL_PX, ModelError, Object, Picture, Shape,
 };
 use eoc::render::{ImageError, picture_data};
-use eoc::{Conformance, FileError, FileFormat, SaveTarget, Session};
+use eoc::{Conformance, Credential, FileError, FileFormat, SaveTarget, Session};
 use eoc_worker::{
     CommitState, DocumentHandle, Error, ErrorCode, Exceeded, Limits, Quota, SessionHandle, Start,
     Surface, Worker, local_handshake,
@@ -525,7 +526,88 @@ fn platform_defaults_hold_at_their_exact_value() -> Result {
 }
 
 const CHILD: &str = "EOC_LOG_TEST_CHILD";
-const SECRETS: [&str; 4] = ["canarybody", "canaryname", "canaryauthor", "canarysecret"];
+/// The last three are keys: of a sealed file, of files that Excel protected, and a wrong one.
+const SECRETS: [&str; 7] = [
+    "canarybody",
+    "canaryname",
+    "canaryauthor",
+    "canarysecret",
+    "test-only-robust",
+    "test-only 1",
+    "canarykey",
+];
+
+/// Opens sealed files and protected sheets with right and wrong keys, whole and damaged.
+fn keys(worker: &mut Worker, session: SessionHandle, folder: &Folder) -> Result {
+    let key = |text: &str| Credential::new(text.as_bytes().to_vec());
+    let sealed = [
+        &include_bytes!("../../eoc/tests/robust/corpus/encrypted-ooxml/seed-agile.docx")[..],
+        &include_bytes!("../../eoc/tests/robust/corpus/encrypted-odf/seed-argon2.odt")[..],
+    ];
+    for whole in sealed {
+        let mut changed = whole.to_vec();
+        let middle = changed.len() / 2;
+        changed[middle] ^= 0x40;
+        for (bytes, damaged) in [(whole, false), (&changed, true), (&whole[..middle], true)] {
+            for (text, right) in [("test-only-robust", true), ("canarykey", false)] {
+                let file = folder.file("canaryname", bytes)?;
+                let opened = worker.open_protected_file(session, &file, &key(text));
+                assert_eq!(opened.is_ok(), right && !damaged);
+            }
+        }
+    }
+    let excel = include_bytes!("../../../tests/fixtures/keys/new-ascii.xlsx");
+    let damage = |old: &'static str, new: &'static str| {
+        repack(
+            excel,
+            move |name, data| match name {
+                "xl/worksheets/sheet1.xml" | "xl/workbook.xml" => String::from_utf8(data)
+                    .unwrap()
+                    .replace(old, new)
+                    .into_bytes(),
+                _ => data,
+            },
+            &[],
+        )
+    };
+    let cases = [
+        (excel.to_vec(), true),
+        (damage("SHA-512", "canarykey")?, false),
+        (damage("altValue=\"", "altValue=\"canarykey!")?, false),
+        (
+            damage("pinCount=\"100000\"", "pinCount=\"4000000000\"")?,
+            false,
+        ),
+    ];
+    for (bytes, whole) in cases {
+        let document = worker.open_file(session, &folder.file("canaryname", &bytes)?)?;
+        let question = Question {
+            basis: Basis::revision(0),
+            query: Query::Objects { first: 0, count: 1 },
+        };
+        let Answer::Objects(objects) = worker.ask(session, document, &question)? else {
+            panic!("no list of objects");
+        };
+        let sheet = objects[0].id;
+        for (text, right) in [("canarykey", false), ("Test-only 1", true)] {
+            let steps = vec![
+                Operation::ProtectSheet {
+                    sheet,
+                    protect: false,
+                    key: Some(key(text)),
+                },
+                Operation::ProtectStructure {
+                    protect: false,
+                    key: Some(key(text)),
+                },
+            ];
+            let request = paper::request(0, Command::Transaction(steps));
+            let lifted = worker.apply(session, document, &request);
+            assert_eq!(lifted.is_ok(), right && whole, "{lifted:?}");
+        }
+    }
+    Ok(())
+}
 
 fn hostile_inputs() -> Result {
     let folder = Folder::new("canaryname")?;
@@ -574,6 +656,7 @@ fn hostile_inputs() -> Result {
             "{number}"
         );
     }
+    keys(&mut worker, session, &folder)?;
     worker.disconnect()?;
     worker.reconnect()?;
     worker.set_limits(session, lowered(Quota::XmlDepth, 1))?;

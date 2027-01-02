@@ -2,8 +2,8 @@ use super::*;
 
 use eoc::model::{
     CalculatedValue, Cell, CellAddress, CellRange, CellValue, Condition, ConditionalRule,
-    ConditionalStyle, Document, FilterColumn, FilterCondition, Format, PrintArea, PrintPaper,
-    RuleOperator, SheetPrintSettings, SheetRule, Style,
+    ConditionalStyle, Document, FilterColumn, FilterCondition, Format, NamedStyle, PrintArea,
+    PrintPaper, RuleLook, RuleOperator, SheetPrintSettings, SheetRule, Style, StyleKind,
 };
 use eoc::table::{
     calculation::{Calculator, Command},
@@ -318,13 +318,18 @@ fn style_cells(
     tx: &mut eoc::model::Transaction<'_>,
     id: ObjectId,
 ) -> std::result::Result<(), eoc::model::ModelError> {
-    let style = tx.insert_style(Style {
-        format: Format {
-            italic: Some(true),
+    // A style with a name, because a workbook takes no other. Nothing is saved here.
+    let name = NamedStyle::new("amount", StyleKind::Character);
+    let style = tx.insert_named_style(
+        name,
+        Style {
+            format: Format {
+                italic: Some(true),
+                ..Default::default()
+            },
             ..Default::default()
         },
-        ..Default::default()
-    })?;
+    )?;
     let mut data = workbook::table(tx.model(), id)?.clone();
     let mut amount = data.cell(0, 1).unwrap().clone();
     amount.style = Some(style);
@@ -365,11 +370,12 @@ fn formulas(doc: &Document, styled: bool) -> Result<Snapshot> {
                     priority: 1,
                     stop_if_true: true,
                     style: ConditionalStyle {
-                        fill_rgb: Some([1, 2, 3]),
+                        fill: Some([1, 2, 3].into()),
                         font: Format {
                             bold: Some(true),
                             ..Default::default()
                         },
+                        ..ConditionalStyle::default()
                     },
                 },
                 vec!["=1000".into()],
@@ -407,7 +413,7 @@ fn a_job_keeps_its_calculation_round_styles_and_text_across_recalculation_and_ed
     let price = printed(page, amount);
     assert_eq!(price.value.text, "1,200.00");
     assert_eq!(price.value.kind, ValueKind::Number);
-    assert_eq!(price.conditional.fill_rgb, Some([1, 2, 3]));
+    assert_eq!(price.conditional.fill_rgb(), Some([1, 2, 3]));
     assert_eq!(price.conditional.font.bold, Some(true));
     let style = price.style.unwrap();
     assert_eq!(
@@ -446,7 +452,7 @@ fn a_job_keeps_its_calculation_round_styles_and_text_across_recalculation_and_ed
     assert!(refreshed.waiting().is_empty());
     let changed = printed(&refreshed.preview()[0], amount);
     assert_eq!(changed.value.text, "600.00");
-    assert_eq!(changed.conditional, ConditionalStyle::default());
+    assert_eq!(changed.conditional, RuleLook::default());
     assert_eq!(changed.style, Some(style));
 
     assert_eq!(job.snapshot().version(), ready.version());
@@ -485,7 +491,10 @@ fn a_file_prints_its_stored_results_before_calculation_and_names_them() -> Resul
     assert_eq!(printed(page, amount).value.text, "1,200.00");
     assert_eq!(printed(page, clock).value.text, "45123.75");
     // The rule on the formula cell uses the stored value too.
-    assert_eq!(printed(page, amount).conditional.fill_rgb, Some([1, 2, 3]));
+    assert_eq!(
+        printed(page, amount).conditional.fill_rgb(),
+        Some([1, 2, 3])
+    );
     assert!(job.skipped_rules().is_empty());
     Ok(())
 }
@@ -594,7 +603,7 @@ fn a_rule_that_needs_a_formula_without_any_value_is_left_out_and_named() -> Resu
                     priority: 1,
                     stop_if_true: false,
                     style: ConditionalStyle {
-                        fill_rgb: Some([7, 8, 9]),
+                        fill: Some([7, 8, 9].into()),
                         ..Default::default()
                     },
                 },
@@ -609,11 +618,11 @@ fn a_rule_that_needs_a_formula_without_any_value_is_left_out_and_named() -> Resu
     };
     assert_eq!(skipped.error, RuleError::Eval(EvalError::Pending(hidden)));
     let cell = printed(&waiting.preview()[0], shown);
-    assert_eq!(cell.conditional, ConditionalStyle::default());
+    assert_eq!(cell.conditional, RuleLook::default());
     let ready = full(doc, &mut Calculator::default(), &entered, CONTEXT.now);
     let job = output(&ready, 1, 64).unwrap();
     let page = &job.preview()[0];
     assert_eq!(page.cells.len(), 1);
-    assert_eq!(printed(page, shown).conditional.fill_rgb, Some([7, 8, 9]));
+    assert_eq!(printed(page, shown).conditional.fill_rgb(), Some([7, 8, 9]));
     Ok(())
 }

@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    AnimationBuild, AnimationEffect, AnimationStart, BarShape, ChartKind, DiagnosticKind, Drawing,
-    DrawingStyle, Effects, Location, MediaCall, MediaSource, Model, ModelError, MotionOrigin,
-    Object, ObjectId, Shadow, Shape, ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId,
-    SlideTransition, Snapshot, Transaction, TransitionEffect,
+    AnimationBranch, AnimationBuild, AnimationEffect, AnimationStart, BarShape, DiagnosticKind,
+    Drawing, DrawingStyle, Effects, Location, MediaCall, MediaSource, Model, ModelError,
+    MotionGuide, MotionOrigin, Object, ObjectId, Shadow, Shape, ShowAction, ShowKind, ShowPages,
+    SlideAnimation, SlideId, SlideTransition, Snapshot, Transaction, TransitionEffect,
 };
 
 use super::{ChartDetail, ConversionDifference, ConversionEffect, ConversionSubject};
@@ -81,6 +81,38 @@ pub(crate) fn expressible(item: &SlideAnimation, odp: bool) -> bool {
     item.repeat.is_none_or(|n| exact(n, 1000.))
         && exact(item.accelerate, 100_000.)
         && exact(item.decelerate, 100_000.)
+}
+
+/// The effect with the same outcome that the target holds, or `None` where the object then stands
+/// still.
+fn nearest(item: &SlideAnimation, odp: bool) -> Option<SlideAnimation> {
+    let mut next = item.clone();
+    if !odp {
+        // PowerPoint counts in thousandths.
+        let round = |value: f64, scale: f64| (value * scale).round() / scale;
+        next.repeat = next.repeat.map(|count| round(count, 1_000.));
+        next.accelerate = round(next.accelerate, 100_000.);
+        next.decelerate = round(next.decelerate, 100_000.);
+        return expressible(&next, false).then_some(next);
+    }
+    if matches!(
+        item.effect,
+        AnimationEffect::Custom(_) | AnimationEffect::PlayBookmark(_)
+    ) {
+        next.effect = match (item.effect.entrance(), item.effect.exit()) {
+            (true, _) => AnimationEffect::FadeIn,
+            (_, true) => AnimationEffect::FadeOut,
+            _ => return None,
+        };
+        next.direction = None;
+        next.motion = MotionGuide::default();
+    }
+    if !expressible(&next, true) {
+        next.motion = MotionGuide::default();
+        next.branch = AnimationBranch::Standard;
+        next.build = AnimationBuild::Whole;
+    }
+    expressible(&next, true).then_some(next)
 }
 
 fn setup(model: &Model, odp: bool, add: &mut impl FnMut(ShowConflictKind)) {
@@ -222,27 +254,6 @@ pub(super) fn without_foreign_transitions(
         Ok(())
     })?;
     Ok(Some(output))
-}
-
-/// ODF stores the text of a title. That of a chart with several series is not in the file.
-pub(super) fn chart_titles(
-    model: &Model,
-    differences: &mut Vec<ConversionDifference>,
-) -> Result<()> {
-    for &id in model.order() {
-        if let Object::Chart(chart) = model.object(id)?
-            && chart.look.title.automatic
-            && chart.title.is_empty()
-            && chart.series.len() > 1
-            && chart.series[0].kind != ChartKind::Pie
-        {
-            differences.push(ConversionDifference {
-                subject: ConversionSubject::AutomaticTitle(id),
-                effect: ConversionEffect::Discard,
-            });
-        }
-    }
-    Ok(())
 }
 
 /// A group has no place, size or turn of its own in ODF 1.4 (Part 3, 10.3.15 draw:g). A reader computes
@@ -405,7 +416,7 @@ fn listed(model: &Model, odp: bool, converts: bool, foreign: bool) -> Result<Vec
     Ok(found)
 }
 
-/// Leaves out what the target cannot store and names it.
+/// Replaces or leaves out what the target cannot store and names it.
 pub(super) fn settle(
     source: &Snapshot,
     materialized: Option<Snapshot>,
@@ -419,9 +430,21 @@ pub(super) fn settle(
     }
     let base = materialized.as_ref().unwrap_or(source);
     let found = listed(base.model(), odp, true, foreign)?;
-    let output = base.preview_edit(|tx| leave_out(tx, &found))?;
+    let output = base.preview_edit(|tx| leave_out(tx, &found, odp))?;
+    let model = source.model();
     differences.extend(named.into_iter().map(|conflict| {
+        let replaced = |slide, index| {
+            let items = model.slide_animations(slide).unwrap_or_default();
+            items.get(index).and_then(|item| nearest(item, odp))
+        };
         let effect = match conflict.kind {
+            ShowConflictKind::Animation(index)
+                if conflict
+                    .slide
+                    .is_some_and(|slide| replaced(slide, index).is_some()) =>
+            {
+                ConversionEffect::Flatten
+            }
             ShowConflictKind::MixedAdvanceClick
             | ShowConflictKind::PageRange
             | ShowConflictKind::Shadow => ConversionEffect::Flatten,
@@ -438,6 +461,7 @@ pub(super) fn settle(
 fn leave_out(
     tx: &mut Transaction<'_>,
     found: &[ShowConflict],
+    odp: bool,
 ) -> std::result::Result<(), ModelError> {
     use ShowConflictKind::*;
     let mut setup = tx.model().show_setup().clone();
@@ -501,8 +525,11 @@ fn leave_out(
     }
     for (slide, lost) in animations {
         let all = tx.model().slide_animations(slide)?.iter().enumerate();
-        let kept = all.filter(|(index, _)| !lost.contains(index));
-        let kept = kept.map(|(_, item)| item.clone()).collect();
+        let kept = all.filter_map(|(index, item)| match lost.contains(&index) {
+            true => nearest(item, odp),
+            false => Some(item.clone()),
+        });
+        let kept = kept.collect();
         tx.set_slide_animations(slide, kept)?;
     }
     if setup != *tx.model().show_setup() {

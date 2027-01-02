@@ -2,19 +2,28 @@
 mod cache;
 pub(crate) mod local;
 mod look;
+mod losses;
 mod plain;
 mod read;
+mod reduce;
+mod relocate;
 mod styles;
 #[cfg(test)]
 mod tests;
 mod write;
 
+pub(crate) use losses::{check, on, rules};
 pub(crate) use plain::{listed_or_several, plain};
 pub(crate) use read::read_noted;
 pub use read::read_odf;
+pub(crate) use reduce::reduce;
+pub(crate) use relocate::{Moves, relocate};
 pub use write::write_odf;
 
-use eoc_model::{Axes, CellRange, Chart, ChartKind, Trendline, View3d};
+use eoc_model::{
+    Axes, CellRange, Chart, ChartDetail, ChartKind, ChartLoss, ModelError, ObjectId, Stacking,
+    Trendline, View3d,
+};
 use roxmltree::Node;
 
 use crate::{Error, OdfVersion, Result};
@@ -65,6 +74,36 @@ fn kept_view(chart: &Chart) -> Option<View3d> {
     })
 }
 
+/// Series that change places between a chart and its file. Office stores areas that hide each other
+/// from front to back, for each axis on its own, and reads areas of 100 % in the same way.
+fn swaps(chart: &Chart) -> Vec<(usize, usize)> {
+    let mut pairs = Vec::new();
+    for secondary in [false, true] {
+        let own = |index: &usize| {
+            let item = &chart.series[*index];
+            item.kind == ChartKind::Area
+                && item.stacking != Stacking::Stacked
+                && item.secondary == secondary
+        };
+        let areas: Vec<_> = (0..chart.series.len()).filter(own).collect();
+        let half = areas.len() / 2;
+        let back = areas.iter().rev().copied();
+        pairs.extend(areas.iter().copied().zip(back).take(half));
+    }
+    pairs
+}
+
+/// From the order of a chart to that of its file, and back.
+fn turn(chart: &mut Chart) {
+    for (a, b) in swaps(chart) {
+        chart.series.swap(a, b);
+    }
+}
+
+fn lost(object: ObjectId, loss: ChartLoss) -> Error {
+    Error::Model(ModelError::chart_loss(object, None, loss))
+}
+
 struct Plot {
     horizontal: bool,
     secondary: bool,
@@ -72,33 +111,48 @@ struct Plot {
 }
 
 impl Plot {
-    fn from_chart(chart: &Chart, version: OdfVersion, invalid: Error) -> Result<Self> {
+    fn from_chart(chart: &Chart, version: OdfVersion) -> std::result::Result<Self, ChartLoss> {
         if chart.series.is_empty() {
-            return Err(invalid);
+            return Err(ChartDetail::NoSeries.into());
         }
         // chart:vertical is a property of the plot area, not of individual series.
         let horizontal = chart.series.iter().any(|s| s.kind == ChartKind::Bar);
         let mut categories = [None; 2];
         let mut secondary = chart.secondary != Axes::default();
-        for series in &chart.series {
-            if (horizontal && series.kind == ChartKind::Column)
-                || series.pivot.is_some()
-                || series.level_count() > 1
-                || (series.kind == ChartKind::Pie && chart.series.len() > 1)
-                || (version == OdfVersion::V1_2
-                    && (series.labels.series
-                        || matches!(
-                            series.trendline,
-                            Some(Trendline::Polynomial(_) | Trendline::MovingAverage(_))
-                        )))
-            {
-                return Err(invalid);
+        for (place, series) in chart.series.iter().enumerate() {
+            let lost = |detail| {
+                Err(ChartLoss {
+                    series: Some(place as u32),
+                    detail,
+                })
+            };
+            let old = version == OdfVersion::V1_2;
+            let later = matches!(
+                series.trendline,
+                Some(Trendline::Polynomial(_) | Trendline::MovingAverage(_))
+            );
+            let pies = series.kind == ChartKind::Pie && place > 0;
+            for (found, detail) in [
+                (
+                    horizontal && series.kind == ChartKind::Column,
+                    ChartDetail::MixedBars,
+                ),
+                (series.pivot.is_some(), ChartDetail::PivotTable),
+                (series.values.is_none(), ChartDetail::LostValues),
+                (series.level_count() > 1, ChartDetail::CategoryLevels),
+                (pies, ChartDetail::HiddenSeries),
+                (old && series.labels.series, ChartDetail::SeriesInLabels),
+                (old && later, ChartDetail::Trendline),
+            ] {
+                if found {
+                    return lost(detail);
+                }
             }
             secondary |= series.secondary;
             if series.kind != ChartKind::Scatter {
                 let slot = &mut categories[usize::from(series.secondary)];
                 if slot.is_some_and(|previous| previous != series.categories) {
-                    return Err(invalid);
+                    return lost(ChartDetail::SeriesCategories);
                 }
                 *slot = Some(series.categories);
             }

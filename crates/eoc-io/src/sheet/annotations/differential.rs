@@ -1,106 +1,49 @@
 use super::*;
-use crate::sheet::Face;
+use crate::sheet::styles::{
+    Colors, rule_borders, rule_borders_xml, rule_fill, rule_fill_xml, stated_color,
+};
+use crate::sheet::{Face, constraints::flag, strings};
 use crate::xml::Edits;
-use eoc_model::{ConditionalStyle, Format, RuleSettings};
+use eoc_model::{ConditionalStyle, Format, RuleBorders, RuleSettings, SheetColor};
 use std::collections::BTreeMap;
 
-pub(super) fn rgb(node: Node<'_, '_>) -> Option<[u8; 3]> {
-    if node.attributes().len() != 1 || node.children().any(|n| n.is_element()) {
-        return None;
-    }
-    let hex = node.attribute("rgb")?;
-    if hex.len() != 8 {
-        return None;
-    }
-    let [a, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
-    matches!(a, 0 | 255).then_some([r, g, b])
-}
-
-pub(super) fn color([r, g, b]: [u8; 3]) -> String {
-    format!("FF{r:02X}{g:02X}{b:02X}")
-}
-
-fn parse_style(node: Node<'_, '_>) -> Option<ConditionalStyle> {
+/// The look that a differential format gives to a cell. What Excel does not use in a rule is left out.
+fn parse_style(node: Node<'_, '_>, colors: &Colors) -> Result<ConditionalStyle> {
     let mut style = ConditionalStyle::default();
-    let ns = node.tag_name().namespace();
-    if node.attributes().len() != 0 {
-        return None;
-    }
-    let mut font = false;
     for item in node.children().filter(Node::is_element) {
-        if item.tag_name().namespace() != ns || item.attributes().len() != 0 {
-            return None;
-        }
         match item.tag_name().name() {
-            "font" if !font => {
-                font = true;
-                for p in item.children().filter(Node::is_element) {
-                    if p.tag_name().namespace() != ns {
-                        return None;
-                    }
-                    let target = match p.tag_name().name() {
-                        "b" => &mut style.font.bold,
-                        "i" => &mut style.font.italic,
-                        "color" if style.font.color_rgb.is_none() => {
-                            style.font.color_rgb = Some(rgb(p)?);
-                            continue;
-                        }
-                        "u" if style.font.underline.is_none() => {
-                            style.font.underline = Some(Face::line(p).ok()?);
-                            continue;
-                        }
-                        "strike" if style.font.strike.is_none() => {
-                            style.font.strike = Some(Face::crossed(p).ok()?);
-                            continue;
-                        }
-                        _ => return None,
-                    };
-                    if target.is_some()
-                        || p.attributes()
-                            .any(|a| a.namespace().is_some() || a.name() != "val")
-                        || p.children().any(|n| n.is_element())
-                    {
-                        return None;
-                    }
-                    *target = Some(
-                        super::super::constraints::flag(p, "val")
-                            .ok()?
-                            .unwrap_or(true),
-                    );
-                }
+            "font" => font(item, colors, &mut style)?,
+            "numFmt" => {
+                let code = item.attribute("formatCode").ok_or(Error::InvalidXml)?;
+                style.number_format = Some(strings::decode(code)?);
             }
-            "fill" if style.fill_rgb.is_none() => {
-                let mut inner = item.children().filter(Node::is_element);
-                let pattern = inner.next()?;
-                if inner.next().is_some()
-                    || pattern.tag_name().namespace() != ns
-                    || pattern.tag_name().name() != "patternFill"
-                    || pattern
-                        .attributes()
-                        .any(|a| a.namespace().is_some() || a.name() != "patternType")
-                    || !matches!(pattern.attribute("patternType"), None | Some("solid"))
-                {
-                    return None;
-                }
-                let mut colors = pattern.children().filter(Node::is_element);
-                let value = colors.next()?;
-                if colors.next().is_some()
-                    || value.tag_name().namespace() != ns
-                    || !(value.tag_name().name() == "bgColor"
-                        || (value.tag_name().name() == "fgColor"
-                            && pattern.attribute("patternType") == Some("solid")))
-                {
-                    return None;
-                }
-                style.fill_rgb = Some(rgb(value)?);
-            }
-            _ => return None,
+            "fill" => style.fill = rule_fill(item, colors)?,
+            "border" => *style.borders = rule_borders(item, colors)?,
+            _ => {}
         }
     }
-    Some(style)
+    Ok(style)
 }
 
-fn encode(style: &ConditionalStyle, ns: &str) -> Result<String> {
+fn font(node: Node<'_, '_>, colors: &Colors, style: &mut ConditionalStyle) -> Result<()> {
+    for part in node.children().filter(Node::is_element) {
+        let set = || -> Result<Option<bool>> { Ok(Some(flag(part, "val")?.unwrap_or(true))) };
+        match part.tag_name().name() {
+            "b" => style.font.bold = set()?,
+            "i" => style.font.italic = set()?,
+            "u" => style.font.underline = Some(Face::line(part)?),
+            "strike" => style.font.strike = Some(Face::crossed(part)?),
+            "color" => match colors.stated(part, [0; 3])? {
+                SheetColor::Rgb(rgb) => style.font.color_rgb = Some(rgb),
+                theme => style.font_theme = Some(theme),
+            },
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn encode(style: &ConditionalStyle, ns: &str, number: u32) -> Result<String> {
     let font = &style.font;
     if *font
         != (Format {
@@ -115,7 +58,7 @@ fn encode(style: &ConditionalStyle, ns: &str) -> Result<String> {
         return Err(Error::Unrepresentable);
     }
     let mut xml = format!(r#"<dxf xmlns="{ns}">"#);
-    if *font != Format::default() {
+    if *font != Format::default() || style.font_theme.is_some() {
         xml.push_str("<font>");
         for (name, setting) in [("b", font.bold), ("i", font.italic)] {
             if let Some(value) = setting {
@@ -123,16 +66,23 @@ fn encode(style: &ConditionalStyle, ns: &str) -> Result<String> {
             }
         }
         xml.push_str(&Face::line_elements(font)?);
-        if let Some(value) = font.color_rgb {
-            xml.push_str(&format!(r#"<color rgb="{}"/>"#, color(value)));
+        let color = style.font_theme.or(font.color_rgb.map(SheetColor::Rgb));
+        if let Some(color) = color {
+            xml.push_str(&stated_color("color", color));
         }
         xml.push_str("</font>");
     }
-    if let Some(fill) = style.fill_rgb {
+    if let Some(code) = &style.number_format {
+        let code = strings::encode(code)?;
         xml.push_str(&format!(
-            r#"<fill><patternFill><bgColor rgb="{}"/></patternFill></fill>"#,
-            color(fill)
+            r#"<numFmt numFmtId="{number}" formatCode="{code}"/>"#
         ));
+    }
+    if let Some(fill) = &style.fill {
+        xml.push_str(&rule_fill_xml(fill)?);
+    }
+    if *style.borders != RuleBorders::default() {
+        xml.push_str(&rule_borders_xml(&style.borders)?);
     }
     xml.push_str("</dxf>");
     Ok(xml)
@@ -145,6 +95,10 @@ pub(in crate::sheet) struct Differentials {
     values: BTreeMap<u32, ConditionalStyle>,
     indices: BTreeMap<ConditionalStyle, u32>,
     added: String,
+    colors: Colors,
+    /// The first number that no number format of the style sheet has.
+    number: u32,
+    added_count: u32,
 }
 
 impl Differentials {
@@ -163,15 +117,34 @@ impl Differentials {
     }
 
     pub(in crate::sheet) fn read(root: Option<Node<'_, '_>>) -> Result<Self> {
-        let mut registry = Self::default();
+        let numbers = root.into_iter().flat_map(|root| root.descendants());
+        let numbers = numbers.filter_map(|n| n.attribute("numFmtId")?.parse::<u32>().ok());
+        let mut registry = Self {
+            colors: Colors::numbered(root)?,
+            number: numbers.max().unwrap_or(0).max(163) + 1,
+            ..Self::default()
+        };
         if let Some(root) = root
             && let Some(list) = child(root, "dxfs")?
         {
             for dxf in children(list, "dxf") {
-                registry.register(parse_style(dxf))?;
+                let style = match parse_style(dxf, &registry.colors) {
+                    Err(Error::Limit) => return Err(Error::Limit),
+                    style => style.ok(),
+                };
+                registry.register(style)?;
             }
         }
         Ok(registry)
+    }
+
+    pub(super) fn colors(&self) -> &Colors {
+        &self.colors
+    }
+
+    /// The look of a rule that holds its own differential format.
+    pub(super) fn stated(&self, dxf: Node<'_, '_>) -> Result<ConditionalStyle> {
+        parse_style(dxf, &self.colors)
     }
 
     pub(super) fn style(&self, index: u32) -> Result<&ConditionalStyle> {
@@ -207,7 +180,9 @@ impl Differentials {
                 if *value == ConditionalStyle::default() || registry.indices.contains_key(value) {
                     continue;
                 }
-                registry.added.push_str(&encode(value, ns)?);
+                let number = registry.number + registry.added_count;
+                registry.added_count += u32::from(value.number_format.is_some());
+                registry.added.push_str(&encode(value, ns, number)?);
                 if registry.added.len() > crate::MAX_EXPANDED_BYTES {
                     return Err(Error::Limit);
                 }

@@ -120,6 +120,9 @@ pub(super) struct Workbook {
     others: Arc<Vec<OtherTab>>,
     pub(super) locked: OrdMap<ObjectId, Vec<Diagnostic>>,
     permissions: OrdMap<ObjectId, SheetPermissions>,
+    /// Keys of worksheets, and of the structure without one.
+    pub(super) keys: OrdMap<Option<ObjectId>, crate::StoredKey>,
+    pub(super) structure: SheetProtection,
     assigned: perennial::OrdSet<ObjectId>,
     titles: OrdMap<String, ObjectId>,
     names: OrdMap<(Option<ObjectId>, String), DefinedName>,
@@ -133,6 +136,21 @@ pub(super) struct Workbook {
 pub type LinkedCells = Arc<BTreeMap<String, BTreeMap<(u32, u32), CalculatedValue>>>;
 
 impl Workbook {
+    /// Whether the two differ in nothing but what is protected, how and with which key.
+    pub(super) fn same_but_protection(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        for (id, sheet) in &self.sheets {
+            if let Some(new) = other.sheets.get_mut(id) {
+                new.protection = sheet.protection;
+            }
+        }
+        other.locked = self.locked.clone();
+        other.permissions = self.permissions.clone();
+        other.keys = self.keys.clone();
+        other.structure = self.structure;
+        *self == other
+    }
+
     pub(crate) fn append(&mut self, other: &Self) -> Result<(), ModelError> {
         let first = self.sheets.is_empty();
         if first {
@@ -151,6 +169,13 @@ impl Workbook {
         }
         for (id, permissions) in &other.permissions {
             self.permissions.insert(*id, *permissions);
+        }
+        // Every batch names the protection of the structure again.
+        if other.structure != SheetProtection::None {
+            self.structure = other.structure;
+        }
+        for (part, key) in &other.keys {
+            self.keys.insert(*part, key.clone());
         }
         for (key, entry) in &other.names {
             if self.names.insert(key.clone(), entry.clone()).is_some() {
@@ -191,10 +216,15 @@ impl Workbook {
     /// Charts on tabs of their own lose what they showed of a removed worksheet.
     pub(super) fn release_drawings(&mut self, sheet: ObjectId) {
         let shown = |drawing: &SheetDrawing| {
-            let mut tables: Vec<_> = drawing.references.iter().map(|r| r.table).collect();
+            let mut tables: Vec<_> = drawing
+                .references
+                .iter()
+                .flatten()
+                .map(|r| r.table)
+                .collect();
             if let SheetGraphic::Chart(chart) = &drawing.graphic {
                 for series in &chart.series {
-                    tables.push(series.values.table);
+                    tables.extend(series.values.map(|r| r.table));
                     tables.extend(series.categories.map(|r| r.table));
                     tables.extend(series.name_cell.map(|at| at.table));
                 }
@@ -249,6 +279,7 @@ impl Workbook {
                 self.kept = (!others.is_empty()).then(|| Arc::from(others));
             }
             self.permissions.remove(&id);
+            self.keys.remove(&Some(id));
             for (key, _) in self
                 .names
                 .clone()
@@ -287,6 +318,9 @@ impl Workbook {
         self.sheets.insert(copy, spec);
         if let Some(permissions) = self.permissions.get(&source).copied() {
             self.permissions.insert(copy, permissions);
+        }
+        if let Some(key) = self.keys.get(&Some(source)).cloned() {
+            self.keys.insert(Some(copy), key);
         }
         for ((_, name), entry) in self
             .names
@@ -554,6 +588,9 @@ impl Model {
         } else {
             None
         };
+        if sheet.protection != SheetProtection::Locked {
+            self.workbook.keys.remove(&Some(id));
+        }
         self.workbook.set(id, sheet)?;
         self.calculation_chain = None;
         if let Some(issues) = locked {
@@ -564,14 +601,31 @@ impl Model {
         Ok(())
     }
 
-    /// Takes the protections without a secret off a copy that nobody sees.
-    pub(super) fn open_sheets(&mut self) {
-        let locked: Vec<_> = self.workbook.locked.keys().copied().collect();
-        for id in locked {
-            if let Some(sheet) = self.workbook.sheets.get_mut(&id) {
+    /// Protected worksheets without a secret.
+    pub(super) fn keyless_sheets(&self) -> Vec<ObjectId> {
+        let locked = self.workbook.locked.keys().copied();
+        locked
+            .filter(|id| self.protection_key(Some(*id)).is_none())
+            .collect()
+    }
+
+    /// Protected worksheets that are free in the other version.
+    pub(super) fn lifted_sheets(&self, after: &Self) -> Vec<ObjectId> {
+        let free = |id: &ObjectId| {
+            let sheet = after.sheet(*id);
+            sheet.is_some_and(|sheet| sheet.protection == SheetProtection::None)
+        };
+        self.workbook.locked.keys().copied().filter(free).collect()
+    }
+
+    /// Takes these protections off a copy that nobody sees.
+    pub(super) fn open_sheets(&mut self, sheets: &[ObjectId]) {
+        for id in sheets {
+            if let Some(sheet) = self.workbook.sheets.get_mut(id) {
                 sheet.protection = SheetProtection::None;
             }
-            self.workbook.locked.remove(&id);
+            self.workbook.locked.remove(id);
+            self.workbook.keys.remove(&Some(*id));
         }
     }
 
@@ -829,6 +883,9 @@ impl Transaction<'_> {
         {
             return Err(denied(id));
         }
+        if previous.is_some_and(|s| s.protection != sheet.protection) {
+            self.check_key(id)?;
+        }
         self.0.set_sheet(id, sheet)
     }
 
@@ -851,6 +908,7 @@ impl Transaction<'_> {
         if sheet.is_some_and(|s| s.protection == SheetProtection::Source) {
             return Err(denied(id));
         }
+        self.check_key(id)?;
         self.0.set_sheet_permissions(id, permissions)
     }
 

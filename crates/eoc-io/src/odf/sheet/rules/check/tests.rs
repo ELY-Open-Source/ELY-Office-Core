@@ -45,7 +45,7 @@ fn expression(range: CellRange, priority: u32, stop_if_true: bool, formula: &str
             stop_if_true,
             condition: Condition::Expression,
             style: ConditionalStyle {
-                fill_rgb: Some([12, 34, 56]),
+                fill: Some([12, 34, 56].into()),
                 ..Default::default()
             },
         },

@@ -555,6 +555,8 @@ fn arrange(
     let frame_marks = builder.marks.len();
     if round {
         builder.sectors()?;
+    } else if chart.series.iter().any(|s| s.kind.is_radar()) {
+        builder.web()?;
     } else {
         builder.cartesian()?;
     }

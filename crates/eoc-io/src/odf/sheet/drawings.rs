@@ -1,4 +1,8 @@
-//! ODF 1.4 Part 3 §§9.2.8, 10.3 and 19.627–19.629. Drawings are shown and stay as stored.
+//! ODF 1.4 Part 3 §§9.2.8, 10.3 and 19.627–19.629. Drawings are shown and move with their cells.
+mod write;
+
+pub(in crate::odf) use write::prepare;
+
 use eoc_model::{
     CellPoint, Drawing, DrawingAnchor, DrawingFollow, DrawingStyle, ObjectId, Shape, SheetDrawing,
     SheetGraphic,
@@ -68,7 +72,13 @@ impl<'a, 'i> Reader<'a, 'i> {
             let object = node.children().find(|n| n.has_tag_name((DRAW, "object")));
             if let Some(object) = object {
                 let (graphic, partial) = self.chart(object, sheets)?;
-                return Ok((None, graphic, partial));
+                if graphic != SheetGraphic::Unsupported {
+                    return Ok((None, graphic, partial));
+                }
+                // The file may hold a picture of what has no drawn form here.
+                let picture = self.pictures.read(node, remaining)?;
+                let picture = picture.map(|drawing| (drawing, DrawingStyle::default()));
+                return Ok((picture, graphic, true));
             }
             return Ok(match self.pictures.read(node, remaining)? {
                 Some(drawing) => (
@@ -159,7 +169,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             alt_text,
             anchor,
             references: Vec::new(),
-            untracked: graphic == SheetGraphic::Unsupported && self.holds_chart(node),
+            untracked: !matches!(graphic, SheetGraphic::Chart(_)) && self.holds_chart(node),
             graphic,
             theme: None,
             partial,
@@ -175,34 +185,53 @@ impl<'a, 'i> Reader<'a, 'i> {
         sheets: &[(ObjectId, &str)],
         remaining: &mut usize,
     ) -> Result<Vec<SheetDrawing>> {
-        let drawn = |n: &Node<'_, '_>| n.tag_name().namespace() == Some(DRAW);
-        let mut found = Vec::new();
-        if !sheet.descendants().any(|n| drawn(&n)) {
-            return Ok(found);
-        }
-        for list in sheet
-            .children()
-            .filter(|n| n.has_tag_name((TABLE, "shapes")))
-        {
-            for node in list.children().filter(drawn) {
-                found.push(self.drawing(node, None, sheets, remaining)?);
-            }
-        }
-        let mut next = 0;
-        for (step, row) in axis(sheet, "table-row", ROW_GROUPS).enumerate() {
-            grid::checkpoint(step)?;
-            let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
-            let mut column = 0;
-            for cell in cells(row) {
-                let columns = extent(cell, COLUMN_REPEAT, &mut column, COLUMNS)?;
-                for node in cell.children().filter(drawn) {
-                    let at = Some((rows.start, columns.start));
-                    found.push(self.drawing(node, at, sheets, remaining)?);
-                }
-            }
+        let held = held(sheet)?;
+        let mut found = Vec::with_capacity(held.len());
+        for (node, at) in held {
+            found.push(self.drawing(node, at, sheets, remaining)?);
         }
         Ok(found)
     }
+}
+
+pub(super) fn drawn(node: Node<'_, '_>) -> bool {
+    node.tag_name().namespace() == Some(DRAW)
+}
+
+/// The drawings of a worksheet from back to front, with the cells that hold them. Without layers
+/// those of its page come first.
+#[expect(clippy::type_complexity)]
+fn held<'a, 'i>(sheet: Node<'a, 'i>) -> Result<Vec<(Node<'a, 'i>, Option<(u32, u32)>)>> {
+    let mut found = Vec::new();
+    if !sheet.descendants().any(drawn) {
+        return Ok(found);
+    }
+    let lists = sheet
+        .children()
+        .filter(|n| n.has_tag_name((TABLE, "shapes")));
+    found.extend(
+        lists
+            .flat_map(|n| n.children())
+            .filter(|&n| drawn(n))
+            .map(|n| (n, None)),
+    );
+    let mut next = 0;
+    for (step, row) in axis(sheet, "table-row", ROW_GROUPS).enumerate() {
+        grid::checkpoint(step)?;
+        let rows = extent(row, ROW_REPEAT, &mut next, ROWS)?;
+        let mut column = 0;
+        for cell in cells(row) {
+            let columns = extent(cell, COLUMN_REPEAT, &mut column, COLUMNS)?;
+            let at = Some((rows.start, columns.start));
+            found.extend(cell.children().filter(|&n| drawn(n)).map(|n| (n, at)));
+        }
+    }
+    // The stored layers count. Their place among the cells says nothing about them.
+    let layer = |node: Node<'_, '_>| node.attribute((DRAW, "z-index"))?.parse::<u64>().ok();
+    if found.iter().all(|(node, _)| layer(*node).is_some()) {
+        found.sort_by_key(|(node, _)| layer(*node));
+    }
+    Ok(found)
 }
 
 fn end(node: Node<'_, '_>) -> Result<Option<CellPoint>> {

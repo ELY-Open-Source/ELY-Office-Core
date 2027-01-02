@@ -21,6 +21,40 @@ const OPS: [(&str, FilterOperator); 6] = [
     ("lessThanOrEqual", FilterOperator::LessOrEqual),
 ];
 
+/// Excel writes longer texts in the form of 2010, with something for older programs beside it.
+const LONGEST: usize = 255;
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+/// No cell is empty and filled at once.
+const NOTHING: &str = r#"<customFilters><customFilter val=""/><customFilter operator="notEqual" val=" "/></customFilters>"#;
+
+fn long(text: &str) -> bool {
+    text.len() > LONGEST && text.encode_utf16().count() > LONGEST
+}
+
+fn alternate(choice: &str, fallback: &str) -> String {
+    format!(
+        r#"<mc:AlternateContent xmlns:mc="{MC}"><mc:Choice Requires="x14" xmlns:x14="{X14}">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+    )
+}
+
+/// The elements that count, with those of 2010 in place of what stands there for older programs.
+fn current<'a, 'i>(node: Node<'a, 'i>) -> Vec<Node<'a, 'i>> {
+    let mut found = Vec::new();
+    for entry in node.children().filter(Node::is_element) {
+        let choice = entry.children().find(|choice| {
+            let space = choice.attribute("Requires");
+            choice.has_tag_name((MC, "Choice"))
+                && space.is_some_and(|name| choice.lookup_namespace_uri(Some(name)) == Some(X14))
+        });
+        match choice.filter(|_| entry.has_tag_name((MC, "AlternateContent"))) {
+            Some(choice) => found.extend(choice.children().filter(Node::is_element)),
+            None => found.push(entry),
+        }
+    }
+    found
+}
+
 fn criterion(node: Node<'_, '_>) -> Result<FilterCriterion> {
     let op = node.attribute("operator").unwrap_or("equal");
     let operator = OPS
@@ -54,7 +88,7 @@ fn span(node: Node<'_, '_>) -> Option<DateSpan> {
 
 fn condition(column: Node<'_, '_>) -> Result<FilterCondition> {
     let ns = column.tag_name().namespace().ok_or(Error::InvalidXml)?;
-    let mut entries = column.children().filter(Node::is_element);
+    let mut entries = current(column).into_iter();
     let Some(node) = entries.next() else {
         return Ok(FilterCondition::Preserved);
     };
@@ -63,7 +97,7 @@ fn condition(column: Node<'_, '_>) -> Result<FilterCondition> {
     }
     if node.has_tag_name((ns, "filters")) && !extra(node, &["blank"]) {
         let (mut items, mut spans) = (Vec::new(), Vec::new());
-        for entry in node.children().filter(Node::is_element) {
+        for entry in current(node) {
             if entry.has_tag_name((ns, "dateGroupItem")) {
                 let Some(span) = span(entry) else {
                     return Ok(FilterCondition::Preserved);
@@ -71,8 +105,8 @@ fn condition(column: Node<'_, '_>) -> Result<FilterCondition> {
                 spans.push(span);
                 continue;
             }
-            if !entry.has_tag_name((ns, "filter")) || extra(entry, &["val"]) || entry.has_children()
-            {
+            let named = [ns, X14].map(|ns| entry.has_tag_name((ns, "filter")));
+            if named == [false; 2] || extra(entry, &["val"]) || entry.has_children() {
                 return Ok(FilterCondition::Preserved);
             }
             items.push(decode_name(
@@ -91,7 +125,11 @@ fn condition(column: Node<'_, '_>) -> Result<FilterCondition> {
             return Ok(FilterCondition::Preserved);
         }
         Ok(FilterCondition::Values { items, blank })
-    } else if node.has_tag_name((ns, "customFilters")) && !extra(node, &["and"]) {
+    } else if [ns, X14].contains(&node.tag_name().namespace().unwrap_or_default())
+        && node.tag_name().name() == "customFilters"
+        && !extra(node, &["and"])
+    {
+        let ns = node.tag_name().namespace().ok_or(Error::InvalidXml)?;
         if node.children().filter(Node::is_element).any(|n| {
             !n.has_tag_name((ns, "customFilter"))
                 || extra(n, &["operator", "val"])
@@ -180,58 +218,76 @@ fn attribute(value: &str) -> Result<String> {
         .replace('\t', "&#9;"))
 }
 
+/// The values of a list, and after them its dates, as the schema wants.
+fn listed(items: &[String], blank: bool, condition: &FilterCondition) -> Result<String> {
+    let entries = |prefix: &str, wanted: &dyn Fn(&str) -> bool| {
+        let mut entries = String::new();
+        for item in items.iter().filter(|item| wanted(item)) {
+            entries.push_str(&format!(r#"<{prefix}filter val="{}"/>"#, attribute(item)?));
+            if entries.len() > crate::MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(entries)
+    };
+    let extended = items.iter().any(|item| long(item));
+    let short = entries("", &|item| !long(item))?;
+    let mut dates = String::new();
+    if let FilterCondition::Dates { spans, .. } = condition {
+        for span in spans {
+            let depth = usize::from(span.depth).clamp(1, 6);
+            dates.push_str("<dateGroupItem");
+            for (name, value) in SPANS.iter().zip(span.fields).take(depth) {
+                dates.push_str(&format!(r#" {name}="{value}""#));
+            }
+            let grouping = SPANS[depth - 1];
+            dates.push_str(&format!(r#" dateTimeGrouping="{grouping}"/>"#));
+            if dates.len() > crate::MAX_EXPANDED_BYTES {
+                return Err(Error::Limit);
+            }
+        }
+    }
+    let blank = if blank { r#" blank="1""# } else { "" };
+    if !extended {
+        return Ok(format!("<filters{blank}>{short}{dates}</filters>"));
+    }
+    let all = entries("x14:", &|_| true)?;
+    if short.is_empty() && dates.is_empty() && blank.is_empty() {
+        return Ok(alternate(&format!("<filters>{all}</filters>"), NOTHING));
+    }
+    let values = alternate(&all, &short);
+    Ok(format!("<filters{blank}>{values}{dates}</filters>"))
+}
+
 fn encode_column(rule: &FilterColumn) -> Result<String> {
     let mut s = format!(r#"<filterColumn colId="{}">"#, rule.column);
     let mut condition = rule.condition.clone();
-    eoc_table::organize::check_texts(&condition)?;
     eoc_table::organize::settle(&mut condition);
     match &condition {
         FilterCondition::Values { items, blank } | FilterCondition::Dates { items, blank, .. } => {
-            s.push_str(if *blank {
-                r#"<filters blank="1">"#
-            } else {
-                "<filters>"
-            });
-            for item in items {
-                s.push_str(&format!(r#"<filter val="{}"/>"#, attribute(item)?));
-                if s.len() > crate::MAX_EXPANDED_BYTES {
-                    return Err(Error::Limit);
-                }
-            }
-            // The schema wants the texts first and the dates after them.
-            if let FilterCondition::Dates { spans, .. } = &condition {
-                for span in spans {
-                    let depth = usize::from(span.depth).clamp(1, 6);
-                    s.push_str("<dateGroupItem");
-                    for (name, value) in SPANS.iter().zip(span.fields).take(depth) {
-                        s.push_str(&format!(r#" {name}="{value}""#));
-                    }
-                    let grouping = SPANS[depth - 1];
-                    s.push_str(&format!(r#" dateTimeGrouping="{grouping}"/>"#));
-                    if s.len() > crate::MAX_EXPANDED_BYTES {
-                        return Err(Error::Limit);
-                    }
-                }
-            }
-            s.push_str("</filters>");
+            s.push_str(&listed(items, *blank, &condition)?);
         }
         FilterCondition::Custom { first, second, and } => {
-            s.push_str(if *and {
-                r#"<customFilters and="1">"#
-            } else {
-                "<customFilters>"
-            });
-            for term in std::iter::once(first).chain(second) {
+            let terms = || std::iter::once(first).chain(second);
+            let extended = terms().any(|term| long(&term.value));
+            let prefix = if extended { "x14:" } else { "" };
+            let and = if *and { r#" and="1""# } else { "" };
+            let mut tests = format!("<{prefix}customFilters{and}>");
+            for term in terms() {
                 let op = OPS
                     .iter()
                     .find_map(|(name, code)| (*code == term.operator).then_some(*name))
                     .ok_or(Error::InvalidXml)?;
-                s.push_str(&format!(
-                    r#"<customFilter operator="{op}" val="{}"/>"#,
+                tests.push_str(&format!(
+                    r#"<{prefix}customFilter operator="{op}" val="{}"/>"#,
                     attribute(&term.value)?
                 ));
             }
-            s.push_str("</customFilters>");
+            tests.push_str(&format!("</{prefix}customFilters>"));
+            if extended {
+                tests = alternate(&tests, NOTHING);
+            }
+            s.push_str(&tests);
         }
         FilterCondition::Preserved => return Err(Error::Unrepresentable),
     }
@@ -501,8 +557,6 @@ pub(super) fn save(
 
 #[cfg(test)]
 mod tests {
-    use eoc_model::ModelError;
-
     use super::*;
 
     fn stored(condition: FilterCondition) -> String {
@@ -544,32 +598,82 @@ mod tests {
         assert_eq!(stored(not("")), inside(filled));
         assert_eq!(stored(not(" ")), inside(filled));
     }
+    /// What Excel writes for these conditions, and what EOC reads from it.
     #[test]
-    fn a_filter_on_a_text_over_255_characters_is_refused_by_name() {
-        let listed = |text: String| FilterCondition::Values {
-            items: vec!["North".into(), text],
-            blank: false,
+    fn long_texts_are_stored_in_the_form_of_2010() {
+        let text = "x".repeat(300);
+        let values = |items: &[&str], blank| FilterCondition::Values {
+            items: items.iter().map(|item| (*item).to_owned()).collect(),
+            blank,
         };
-        let compared = |text: String| FilterCondition::Custom {
-            first: FilterCriterion {
-                operator: FilterOperator::NotEqual,
-                value: "North".into(),
-            },
-            second: Some(FilterCriterion {
-                operator: FilterOperator::Equal,
-                value: text,
-            }),
-            and: false,
+        let term = |operator, value: &str| FilterCriterion {
+            operator,
+            value: value.into(),
         };
-        for condition in [listed("x".repeat(256)), compared("界".repeat(256))] {
-            let column = FilterColumn {
-                column: 0,
-                condition,
-            };
-            let error = encode_column(&column).unwrap_err();
-            assert_eq!(error, Error::Model(ModelError::LongFilterText));
+        let custom = |first, second, and| FilterCondition::Custom { first, second, and };
+        let inner = |all: &str, short: &str| alternate(all, short);
+        let long = format!(r#"<x14:filter val="{text}"/>"#);
+        let both = format!(r#"{long}<x14:filter val="North"/>"#);
+        let north = r#"<filter val="North"/>"#;
+        let year = DateSpan {
+            fields: [2023, 0, 0, 0, 0, 0],
+            depth: 1,
+        };
+        for (condition, expected) in [
+            (
+                values(&[&text], false),
+                alternate(&format!("<filters>{long}</filters>"), NOTHING),
+            ),
+            (
+                values(&[&text, "North"], false),
+                format!("<filters>{}</filters>", inner(&both, north)),
+            ),
+            (
+                values(&[&text], true),
+                format!(r#"<filters blank="1">{}</filters>"#, inner(&long, "")),
+            ),
+            (
+                FilterCondition::Dates {
+                    spans: vec![year],
+                    items: vec![text.clone()],
+                    blank: false,
+                },
+                format!(
+                    r#"<filters>{}<dateGroupItem year="2023" dateTimeGrouping="year"/></filters>"#,
+                    inner(&long, "")
+                ),
+            ),
+            (
+                custom(term(FilterOperator::NotEqual, &text), None, false),
+                alternate(
+                    &format!(
+                        r#"<x14:customFilters><x14:customFilter operator="notEqual" val="{text}"/></x14:customFilters>"#
+                    ),
+                    NOTHING,
+                ),
+            ),
+            (
+                custom(
+                    term(FilterOperator::Greater, "North"),
+                    Some(term(FilterOperator::Less, &text)),
+                    true,
+                ),
+                alternate(
+                    &format!(
+                        r#"<x14:customFilters and="1"><x14:customFilter operator="greaterThan" val="North"/><x14:customFilter operator="lessThan" val="{text}"/></x14:customFilters>"#
+                    ),
+                    NOTHING,
+                ),
+            ),
+        ] {
+            let stored = stored(condition.clone());
+            assert_eq!(stored, inside(&expected));
+            let space = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            let open = format!(r#"<filterColumn xmlns="{space}""#);
+            let stored = stored.replacen("<filterColumn", &open, 1);
+            let doc = xml::parse(&stored).unwrap();
+            assert_eq!(self::condition(doc.root_element()).unwrap(), condition);
         }
-        assert!(stored(listed("界".repeat(255))).contains("<filters>"));
-        assert!(stored(compared("x".repeat(255))).contains("<customFilters>"));
+        assert!(!stored(values(&["界".repeat(255).as_str()], false)).contains("x14"));
     }
 }

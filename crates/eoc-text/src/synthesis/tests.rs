@@ -5,10 +5,12 @@ const LATIN: &[u8] = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.
 const BOLD: Synthesis = Synthesis {
     bold: true,
     italic: false,
+    black: false,
 };
 const ITALIC: Synthesis = Synthesis {
     bold: false,
     italic: true,
+    black: false,
 };
 
 fn square(path: &mut Path, [left, low, right, high]: [f32; 4], left_turn: bool) {

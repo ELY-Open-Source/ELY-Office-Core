@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 
+use eoc::desk::{Cause, form::Misfit};
 use eoc::doc::{FieldError, PaginationError, ReferenceError};
 use eoc::export::image::PageError;
 use eoc::export::sheet::SheetError;
@@ -235,6 +236,7 @@ impl From<ModelError> for Failure {
                 ..
             } => Code::Unsupported,
             Restricted { .. } => Code::ReadOnly,
+            FormatLoss { .. } => Code::Unsupported,
             UnconfirmedCell(_) => Code::CalculationFailed,
             StaleRevision { .. } | StaleCalculation { .. } | StaleExternal { .. } => {
                 Code::StaleRevision
@@ -260,7 +262,7 @@ impl From<ModelError> for Failure {
                     reason,
                     DiagnosticKind::ProtectedRegion | DiagnosticKind::ProtectedStructure
                 );
-                // Another file does not help here, and nothing lifts such a protection yet.
+                // Another file does not help here. What does is added where the place is known.
                 let failure = if protected {
                     failure.with("choices", json!([]))
                 } else {
@@ -271,12 +273,60 @@ impl From<ModelError> for Failure {
                     None => failure,
                 }
             }
+            FormatLoss { loss, place } => {
+                let mut failure = failure.with("detail", loss.name());
+                if let Some(series) = place.series {
+                    failure = failure.with("series", series);
+                }
+                if let Some(drawing) = place.drawing {
+                    failure = failure.with("drawing", drawing);
+                }
+                match place.object {
+                    Some(object) => failure.at(Site::Object(object)),
+                    None => failure,
+                }
+            }
             UnconfirmedCell(at) | InvalidCell(at) | CellContent(at) | DuplicateCell(at)
             | InvalidNumber(at) => failure.at(Site::Cell(at)),
             MissingObject(id) | SelfReference(id) | SheetInUse(id) => failure.at(Site::Object(id)),
             ObjectInUse { target, .. } => failure.at(Site::Object(target)),
+            ChartInUse { sheet, drawing } => {
+                failure.with("drawing", drawing).at(Site::Object(sheet))
+            }
             InvalidPosition { index, len } => failure.with("index", index).with("length", len),
             _ => failure,
+        }
+    }
+}
+
+impl From<Cause> for Failure {
+    fn from(cause: Cause) -> Self {
+        match cause {
+            Cause::Model(error) => error.into(),
+            Cause::File(error) => error.into(),
+            Cause::Render(error) => error.into(),
+            // These belong to views, clips and calculations, which no operation has.
+            Cause::InvalidPattern
+            | Cause::MissingView
+            | Cause::ViewInUse
+            | Cause::MissingClip
+            | Cause::Calculation => Self::new(Code::InternalError, variant(&cause)),
+        }
+    }
+}
+
+impl From<Misfit> for Failure {
+    fn from(misfit: Misfit) -> Self {
+        match misfit {
+            Misfit::Name | Misfit::Extra | Misfit::Field(_) => Self::argument("InvalidAction"),
+            Misfit::Path => Self::argument("MissingObject"),
+            Misfit::Range => Self::argument("InvalidCellRange"),
+            Misfit::RangeSize { rows, columns } => Self::argument("RangeSize")
+                .with("rows", rows)
+                .with("columns", columns),
+            Misfit::Format => Self::argument("InvalidFormat"),
+            Misfit::CellFormat => Self::new(Code::Unsupported, "CellTextFormat"),
+            Misfit::Position => Self::argument("InvalidPosition"),
         }
     }
 }

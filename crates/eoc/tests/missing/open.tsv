@@ -1,24 +1,24 @@
 # Microsoft Excel, Word and PowerPoint 16.0.20625 with the OpenDocument file that they wrote (-) or without the named part.
 # file, part, what Office does (repairs: opens only with its repair), what it then shows, what EOC shows where that differs
-book	-	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-book	META-INF/manifest.xml	opens	Data:picture+shape+object/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	-	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	META-INF/manifest.xml	opens	Data:picture+shape+object/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
 book	Object 1/content.xml	opens	Data:picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-book	Object 1/styles.xml	opens	Data:picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	Object 1/styles.xml	opens	Data:picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
 book	content.xml	refuses		refused
-book	media/image1.png	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-book	meta.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-book	mimetype	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-book	styles.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:box+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
-deck	-	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
-deck	META-INF/manifest.xml	opens	[title+picture+shape/0/note text] [title+object/0/]	[title+picture+box/0/note text] [title+box/0/]
+book	media/image1.png	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	meta.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	mimetype	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+book	styles.xml	opens	Data:chart+picture+shape/1/0/0 Pivot:-/0/1/0 List:-/0/0/1 A2=A D1=10	Data:chart+picture+box/1/0/0 Pivot:-/0/0/0 List:-/0/0/0 A2=A D1=10
+deck	-	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+chart/0/]
+deck	META-INF/manifest.xml	opens	[title+picture+shape/0/note text] [title+object/0/]	[title+picture+box/0/note text] [title+chart/0/]
 deck	Object 1/content.xml	opens	[title+picture+shape/0/note text] [title/0/]	[title+picture+box/0/note text] [title+box/0/]
-deck	Object 1/styles.xml	opens	[title+picture+shape/0/note text] [title/0/]	[title+picture+box/0/note text] [title+box/0/]
-deck	Thumbnails/thumbnail.png	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
+deck	Object 1/styles.xml	opens	[title+picture+shape/0/note text] [title/0/]	[title+picture+box/0/note text] [title+chart/0/]
+deck	Thumbnails/thumbnail.png	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+chart/0/]
 deck	content.xml	refuses		refused
-deck	media/image1.png	refuses		[title+picture+box/0/note text] [title+box/0/]
-deck	meta.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
-deck	mimetype	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
-deck	settings.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
+deck	media/image1.png	refuses		[title+picture+box/0/note text] [title+chart/0/]
+deck	meta.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+chart/0/]
+deck	mimetype	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+chart/0/]
+deck	settings.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+chart/0/]
 deck	styles.xml	refuses		refused
 doc	-	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
 doc	META-INF/manifest.xml	opens	paragraphs=5 remarks=1 notes=1 picture+object head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.

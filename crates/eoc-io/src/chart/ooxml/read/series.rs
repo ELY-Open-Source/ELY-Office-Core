@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use eoc_model::{
     CategorySpan, CellAddress, CellRange, ChartKind, ChartMarker, DataLabels, ErrorAmount,
-    ErrorBars, ErrorSides, ErrorSource, LabelLook, LabelPosition, MarkerSymbol, PivotSeries,
-    PointLabel, PointLook, Scalar, Series, Trendline,
+    ErrorBars, ErrorSides, ErrorSource, LOST_REFERENCE, LabelLook, LabelPosition, MarkerSymbol,
+    PivotSeries, PointLabel, PointLook, Scalar, Series, Trendline,
 };
 use roxmltree::Node;
 
@@ -516,8 +516,12 @@ impl Reader<'_, '_> {
             let values = stored.list(stored.count as usize).into_iter().map(number);
             ErrorSource::List(values.collect())
         } else {
-            let (range, _) = self.reference(fields.require("numRef")?, Source::Numbers)?;
-            ErrorSource::Cells(range)
+            let node = fields.require("numRef")?;
+            if self.lost(node)? {
+                ErrorSource::Lost
+            } else {
+                ErrorSource::Cells(self.reference(node, Source::Numbers)?.0)
+            }
         };
         fields.end()?;
         Ok(source)
@@ -531,7 +535,12 @@ impl Reader<'_, '_> {
         let result = if let Some(literal) = fields.take("v") {
             (decode_name(&self.scope.text(literal)?)?, None)
         } else {
-            let (range, mut cache) = self.reference(fields.require("strRef")?, Source::Name)?;
+            let node = fields.require("strRef")?;
+            if self.lost(node)? {
+                fields.end()?;
+                return Ok((LOST_REFERENCE.into(), None));
+            }
+            let (range, mut cache) = self.reference(node, Source::Name)?;
             let text = cache.levels.first_mut().and_then(|level| level.remove(&0));
             (text.unwrap_or_default(), Some(range))
         };
@@ -539,8 +548,8 @@ impl Reader<'_, '_> {
         Ok(result)
     }
 
-    /// Values are numbers. Categories may be either and follow the cells.
-    fn source(&mut self, node: Node<'_, '_>, values: bool) -> Result<(CellRange, Cache)> {
+    /// Values are numbers. Categories may be either and follow the cells. None when the cells are gone.
+    fn source(&mut self, node: Node<'_, '_>, values: bool) -> Result<Option<(CellRange, Cache)>> {
         let mut fields = self.scope.chart(node);
         let text = [("multiLvlStrRef", Source::Levels), ("strRef", Source::Text)];
         let mut text = text.into_iter().filter(|_| !values);
@@ -550,7 +559,21 @@ impl Reader<'_, '_> {
             None => (fields.require("numRef")?, Source::Numbers),
         };
         fields.end()?;
-        self.reference(node, source)
+        if self.lost(node)? {
+            return Ok(None);
+        }
+        self.reference(node, source).map(Some)
+    }
+
+    /// Whether the cells of a reference were deleted. Only a chart above a worksheet may say so, as
+    /// others bring their cells along, and a report always has its own.
+    fn lost(&self, node: Node<'_, '_>) -> Result<bool> {
+        if self.embedded || self.pivot {
+            return Ok(false);
+        }
+        let formula = self.scope.text(self.scope.chart(node).require("f")?)?;
+        let sheet = formula.trim().strip_suffix(LOST_REFERENCE);
+        Ok(sheet.is_some_and(|sheet| sheet.is_empty() || sheet.ends_with('!')))
     }
 
     fn one(
@@ -599,6 +622,7 @@ impl Reader<'_, '_> {
                 .map(|node| self.source(node, false))
                 .transpose()?
         };
+        let categories = categories.flatten();
         let values = self.source(fields.require(if scatter { "yVal" } else { "val" })?, true)?;
         let smooth = matches!(kind, ChartKind::Line | ChartKind::Scatter)
             && fields.flag("smooth")?.unwrap_or(false);
@@ -606,12 +630,16 @@ impl Reader<'_, '_> {
         let solid = solid.map(super::bar_shape).transpose()?;
         fields.extensions();
         fields.end()?;
-        let (area, values) = values;
+        let (area, values) = values.unzip();
         let mut series = Series::new(name, kind, area);
         series.categories = categories.as_ref().map(|(range, _)| *range);
         if self.pivot {
             let labels = categories.map(|(_, cache)| cache);
-            series.pivot = Some(Box::new(stored(name_cells, labels, values)?));
+            series.pivot = Some(Box::new(stored(
+                name_cells,
+                labels,
+                values.unwrap_or_default(),
+            )?));
         } else {
             series.name_cell = name_cells.map(|range| CellAddress {
                 table: range.table,

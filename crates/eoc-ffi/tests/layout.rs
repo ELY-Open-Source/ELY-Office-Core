@@ -11,13 +11,14 @@ use regex::Regex;
 
 const HEADER: &str = include_str!("../include/eoc.h");
 const TYPES: &str = include_str!("../src/abi.rs");
-const SOURCES: [&str; 16] = [
+const SOURCES: [&str; 18] = [
     include_str!("../src/lib.rs"),
     include_str!("../src/buffer.rs"),
     include_str!("../src/document.rs"),
     include_str!("../src/engine.rs"),
     include_str!("../src/find.rs"),
     include_str!("../src/input.rs"),
+    include_str!("../src/operation.rs"),
     include_str!("../src/quota.rs"),
     include_str!("../src/snapshot.rs"),
     include_str!("../src/task.rs"),
@@ -27,6 +28,7 @@ const SOURCES: [&str; 16] = [
     include_str!("../src/worker/clip.rs"),
     include_str!("../src/worker/content.rs"),
     include_str!("../src/worker/input.rs"),
+    include_str!("../src/worker/operation.rs"),
     include_str!("../src/worker/view.rs"),
 ];
 
@@ -96,6 +98,8 @@ fn rust_layout() -> BTreeSet<String> {
         eoc_edit {
             size, version, kind, value_kind, target, start, end, text, text_length, number,
         }
+        eoc_field { name, name_length, kind, reserved, integer, number, data, length }
+        eoc_operation { size, version, name, name_length, fields, count }
         eoc_snapshot_info { size, version, revision, object_count }
         eoc_object_info { size, version, object, kind, reserved, rows, columns }
         eoc_cell_result { size, version, state, value_kind, number, text }

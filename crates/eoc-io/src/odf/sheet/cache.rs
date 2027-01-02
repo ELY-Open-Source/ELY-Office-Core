@@ -66,7 +66,7 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
 pub(super) fn plain_content(cell: Node<'_, '_>) -> bool {
     let mut paragraph = false;
     for child in cell.children() {
-        if super::notes::plain(child) {
+        if super::notes::plain(child) || super::drawings::drawn(child) {
             continue;
         }
         if child.is_element() {

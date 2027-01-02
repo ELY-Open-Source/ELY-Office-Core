@@ -5,6 +5,8 @@ mod calculate;
 #[path = "desk/clipboard.rs"]
 mod clipboard;
 mod common;
+#[path = "desk/protect.rs"]
+mod protect;
 #[path = "desk/repaint.rs"]
 mod repaint;
 #[path = "desk/review.rs"]
@@ -29,8 +31,8 @@ use eoc::desk::{
 use eoc::doc::ReviewView;
 use eoc::model::{
     AlignTo, Alignment, CellAddress, CellRange, CellValue, Comment, CommentReply, CommentTarget,
-    Crop, Document, Drawing, DrawingStyle, Format, LayerOrder, MatchSize, ModelError, Object,
-    ObjectId, ParagraphFormat, Shape, SheetVisibility, SlideAlign, SlideAxis, SlideRect,
+    Crop, Document, Drawing, DrawingStyle, Format, FormatLoss, LayerOrder, MatchSize, ModelError,
+    Object, ObjectId, ParagraphFormat, Shape, SheetVisibility, SlideAlign, SlideAxis, SlideRect,
     SlideTransition, Snapshot, Style, StyleId, TransitionEffect,
 };
 use eoc::render::{DevicePoint, Point, Rect, Viewport};
@@ -767,13 +769,12 @@ fn styles_comments_tables_and_pictures_change_a_text_document() {
                 ..Format::default()
             },
         };
-        let update = trace.edit(Command::Transaction(vec![Operation::InsertStyle(bold)]))?;
-        let style = *update.changes.unwrap().styles.first().unwrap();
+        // DOCX has no form for a style without a name, and the refusal says so.
+        let refused = trace.edit(Command::Transaction(vec![Operation::InsertStyle(bold)]));
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(refused.subject.loss, Some(FormatLoss::Style));
         let update = trace.edit(Command::Transaction(vec![
-            Operation::SetStyle {
-                object: first,
-                style: Some(style),
-            },
             Operation::SetParagraphFormat {
                 object: second,
                 format: ParagraphFormat {
@@ -802,8 +803,6 @@ fn styles_comments_tables_and_pictures_change_a_text_document() {
             }),
         ]))?;
         let id = *update.changes.unwrap().comments.first().unwrap();
-        let used = Command::Transaction(vec![Operation::RemoveStyle(style)]);
-        trace.edit(used).unwrap_err();
         trace.edit(Command::Transaction(vec![
             Operation::ReplyToComment {
                 id,
@@ -930,6 +929,7 @@ fn sheets_merge_fill_grow_sort_and_copy() {
             Operation::ProtectSheet {
                 sheet: copy,
                 protect: true,
+                key: None,
             },
             Operation::RemoveDefinedName {
                 sheet: None,

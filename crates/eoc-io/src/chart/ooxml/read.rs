@@ -122,6 +122,7 @@ fn read_root(
         remaining: 4_194_304,
         scope,
         pivot: pivot.is_some(),
+        embedded: link.is_some(),
     };
     let (series, [primary, secondary]) =
         reader.plot_area(chart.require("plotArea")?, &mut look, &mut language)?;
@@ -243,6 +244,8 @@ struct Reader<'a, 'n> {
     scope: Scope<'n>,
     /// The series belong to a pivot table, whose stored points are shown.
     pivot: bool,
+    /// The chart brings its cells along in a workbook of its own.
+    embedded: bool,
 }
 
 fn legend(
@@ -435,6 +438,15 @@ impl Reader<'_, '_> {
                 ChartKind::Pie
             }
             "doughnutChart" => ChartKind::Doughnut,
+            "radarChart" => match scope.val(fields.require("radarStyle")?, Some("standard"))? {
+                "filled" => ChartKind::FilledRadar,
+                "marker" => ChartKind::Radar,
+                "standard" => {
+                    markers = false;
+                    ChartKind::Radar
+                }
+                _ => return Err(Error::InvalidXml),
+            },
             _ => return Err(scope.refuse(node)),
         };
         let plane = Plane::for_kind(kind);
@@ -480,7 +492,7 @@ impl Reader<'_, '_> {
                     look.hole_size = fields.optional_number("holeSize")?;
                 }
             }
-            ChartKind::Scatter => {}
+            ChartKind::Scatter | ChartKind::Radar | ChartKind::FilledRadar => {}
         }
         for (_, _, series) in &mut series {
             series.stacking = stack;
