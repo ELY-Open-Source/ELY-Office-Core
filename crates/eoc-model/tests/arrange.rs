@@ -275,7 +275,6 @@ fn nested_child_spaces_rotate_and_reflect_real_corners_and_the_shadow() -> Resul
                 offset_emu: [3, 4],
                 blur_emu: 1,
                 rgba: [0, 0, 0, 255],
-                ..Shadow::default()
             }),
             ..Default::default()
         },

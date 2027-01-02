@@ -1,18 +1,10 @@
 use super::{
     Builder, ChartAxes, ChartHit, ChartKind, ChartPoint, LabelKind, Point, Rect, RenderError,
-    Result, Shape,
-    axes::Domain,
-    fit,
-    fit::{Rim, Slice},
-    ink,
-    ink::Ink,
-    invalid,
-    paint::polar,
-    solid, text, trend,
+    Result, Shape, axes::Domain, ink, ink::Ink, invalid, paint::polar, solid, text, trend,
 };
 use eoc_model::{
-    BarShape, Blanks, ChartFill, ChartMarker, ChartShape, DataLabels, LabelLook, LabelPosition,
-    MarkerSymbol, PointLook, Series, SeriesData, Stacking,
+    BarShape, Blanks, ChartFill, ChartMarker, ChartShape, LabelPosition, MarkerSymbol, PointLook,
+    Series, SeriesData, Stacking,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -39,55 +31,6 @@ const AREA_ALPHA: u8 = 118;
 /// in points. Excel 16.0.20625.
 const MARGINS: [f64; 2] = [6.05, 4.5];
 const MARKER: u8 = 5;
-
-/// A slice before it is drawn, with its ends clockwise from the first one.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Share {
-    pub point: usize,
-    pub value: f64,
-    pub fraction: f64,
-    pub ends: [f64; 2],
-}
-
-pub(super) fn shares(row: &SeriesData) -> Result<Vec<Share>> {
-    let shown = |i: usize| row.values[i].filter(|_| !row.is_hidden(i));
-    let all = || (0..row.values.len()).filter_map(shown);
-    if all().any(|v| v < 0.) {
-        return Err(invalid());
-    }
-    let max = all().fold(0., f64::max);
-    if max == 0. {
-        return Ok(Vec::new());
-    }
-    let sum = all().map(|v| v / max).sum::<f64>();
-    let mut total = 0.;
-    let mut shares = Vec::new();
-    for point in 0..row.values.len() {
-        let Some(value) = shown(point).filter(|&v| v != 0.) else {
-            continue;
-        };
-        let start = total / sum * TAU;
-        total += value / max;
-        let end = total / sum * TAU;
-        if end <= start {
-            return Err(RenderError::InvalidGeometry);
-        }
-        shares.push(Share {
-            point,
-            value,
-            fraction: value / max / sum,
-            ends: [start, end],
-        });
-    }
-    Ok(shares)
-}
-
-/// How far a slice stands from the middle, in parts of the radius.
-pub(super) fn exploded(series: &Series, point: usize) -> f64 {
-    let own = series.look.points.get(&(point as u32));
-    let own = own.and_then(|look| look.explosion);
-    f64::from(own.or(series.look.explosion).unwrap_or(0).min(400)) / 100.
-}
 
 fn is_bar(kind: ChartKind) -> bool {
     matches!(kind, ChartKind::Bar | ChartKind::Column)
@@ -927,12 +870,12 @@ impl Builder<'_> {
         Ok(())
     }
 
-    pub(super) fn data_label(
+    fn data_label(
         &mut self,
         point: ChartPoint,
         hit: ChartHit,
         value: f64,
-        slice: Option<Slice>,
+        slice: Option<(f64, Point, f64, f64)>,
     ) -> Result<()> {
         let source = &self.chart.series[point.series];
         let own = source.look.points.get(&(point.point as u32));
@@ -942,7 +885,7 @@ impl Builder<'_> {
         }
         let look = own.map_or(&source.look.labels, |label| &label.look);
         let shown = own.map_or(source.labels, |label| label.shown);
-        let mut text = match own.and_then(|label| label.text.as_ref()) {
+        let text = match own.and_then(|label| label.text.as_ref()) {
             Some(text) => text.clone(),
             None => {
                 let row = &self.data.series[point.series];
@@ -969,7 +912,7 @@ impl Builder<'_> {
                     category: &name,
                     value: number(value, code).unwrap_or_else(|| value.to_string()),
                     // A format of the cells says nothing about shares.
-                    percent: slice.as_ref().map(|&Slice { fraction, .. }| {
+                    percent: slice.map(|(fraction, ..)| {
                         let own = format.filter(|format| !format.linked && !shown.value);
                         number(fraction, own.map(|format| format.code.as_str()))
                             .unwrap_or_else(|| text::percent(fraction))
@@ -979,22 +922,11 @@ impl Builder<'_> {
                     look.separator
                         .as_deref()
                         .or(source.look.labels.separator.as_deref());
-                // Excel 16.0.20625 puts only a name and its share on lines of their own.
-                let share = DataLabels {
-                    category: true,
-                    percent: true,
-                    ..Default::default()
-                };
-                let usual = if shown == share && slice.is_some() {
-                    "\n"
-                } else {
-                    ", "
-                };
-                text::data_text(shown, parts, separator.unwrap_or(usual))
+                text::data_text(shown, parts, separator.unwrap_or(" "))
             }
         };
         // Bars with depth end inside the axis, although their rows leave the plot area.
-        let deep = self.depth.is_some() && slice.is_none();
+        let deep = self.depth.is_some();
         if text.is_empty() || slice.is_none() && !deep && !covers(self.plot, point.anchor) {
             return Ok(());
         }
@@ -1019,28 +951,20 @@ impl Builder<'_> {
         let position = stored.or(usual);
         let mut center = point.anchor;
         let horizontal = point.kind == ChartKind::Bar;
-        let flat = !deep && turn == 0.;
-        let whole = text.clone();
-        if flat || !deep && turn.abs() == 90. {
-            text = self.label_lines(&whole, &font, !flat)?;
+        let mut text_size = [0_f64; 2];
+        for line in text.split('\n') {
+            let (wide, high) = self.measure(line, &font)?;
+            text_size[0] = text_size[0].max(wide * font.em);
+            text_size[1] += high * font.em;
         }
-        let text_size = self.text_size(&text, &font)?;
         // The box around the text turns with it.
         let pt = ink::PX_PER_PT;
+        let [along, across] = [0, 1].map(|i| 0.5 * text_size[i] + MARGINS[i] * pt);
         let (sin, cos) = turn.to_radians().sin_cos();
-        let turned = |size: [f64; 2], margins: [f64; 2]| {
-            let [along, across] = [0, 1].map(|i| 0.5 * size[i] + margins[i] * pt);
-            [
-                along * cos.abs() + across * sin.abs(),
-                along * sin.abs() + across * cos.abs(),
-            ]
-        };
-        let margins = if slice.is_some() {
-            fit::INSETS
-        } else {
-            MARGINS
-        };
-        let mut half = turned(text_size, margins);
+        let half = [
+            along * cos.abs() + across * sin.abs(),
+            along * sin.abs() + across * cos.abs(),
+        ];
         let reach = if deep && horizontal {
             font.em * 0.66 + 0.5 * text_size[0]
         } else if deep {
@@ -1048,50 +972,15 @@ impl Builder<'_> {
         } else {
             half[usize::from(!horizontal)]
         };
-        if let Some(slice) = slice {
-            center = match position {
-                _ if point.kind == ChartKind::Doughnut => slice.center,
-                Some(LabelPosition::Center) => slice.center,
-                Some(LabelPosition::InsideEnd) => slice.beside(half, Rim::Inside),
-                Some(LabelPosition::OutsideEnd) => slice.beside(half, Rim::Outside),
-                _ => {
-                    let mut lines = text.clone();
-                    let mut size = text_size;
-                    // The text alone has to fit in, and its box keeps a point from the rim.
-                    let inside = loop {
-                        if slice.holds(turned(size, [0.; 2])) {
-                            break true;
-                        }
-                        let next = if flat {
-                            self.narrower(&whole, &font, size[0])?
-                        } else {
-                            None
-                        };
-                        let Some(next) = next else {
-                            break false;
-                        };
-                        size = self.text_size(&next, &font)?;
-                        lines = next;
-                    };
-                    let own = turned(size, margins);
-                    let (place, _) = slice.inside(own, 1.);
-                    // Excel moves a label outside that would cover another one.
-                    let covered = self.labels.iter().any(|label| {
-                        let other = label.bounds;
-                        matches!(label.kind, LabelKind::Data(_))
-                            && (place.x - other.center().x).abs()
-                                < 0.5 * (size[0] + other.right - other.left)
-                            && (place.y - other.center().y).abs()
-                                < 0.5 * (size[1] + other.bottom - other.top)
-                    });
-                    if inside && !covered {
-                        (text, half) = (lines, own);
-                        place
-                    } else {
-                        slice.beside(half, Rim::Touching)
-                    }
-                }
+        if let Some((_, middle, inner, outer)) = slice {
+            let angle = (point.position.x - middle.x).atan2(middle.y - point.position.y);
+            let radius = match position {
+                Some(LabelPosition::OutsideEnd) => outer + height * 0.8,
+                Some(LabelPosition::InsideEnd) => outer - height * 0.8,
+                Some(LabelPosition::Center) => inner.midpoint(outer),
+                _ => inner * 0.4 + outer * 0.6,
             };
+            center = polar(middle, radius, angle);
         } else if is_bar(point.kind)
             && let Some(position) = position
         {
@@ -1139,7 +1028,7 @@ impl Builder<'_> {
             }
         }
         let area = self.whole;
-        let (limit, high) = if deep {
+        let (limit, high) = if slice.is_some() || deep {
             let dx = (center.x - area.left).min(area.right - center.x).max(0.);
             let limit = width.min((dx * 2.).max(self.em).min(area.right - area.left));
             (limit, height)
@@ -1192,45 +1081,21 @@ impl Builder<'_> {
         let h = (self.plot.bottom - self.plot.top) / rows as f64;
         let hole = chart.look.hole_size.map_or(0.45, |n| f64::from(n) / 100.);
         let first = f64::from(chart.look.first_angle).to_radians();
-        // Labels shrink the circle unless they are told to stand in it. Excel 16.0.20625.
-        let shrunk = chart.series.iter().any(|s| {
-            let usual = &s.look.labels;
-            let within = |look: &LabelLook| {
-                matches!(
-                    look.position.or(usual.position),
-                    Some(
-                        LabelPosition::InsideEnd
-                            | LabelPosition::Center
-                            | LabelPosition::InsideBase
-                    )
-                )
-            };
-            let own = s
-                .look
-                .points
-                .values()
-                .filter_map(|look| look.label.as_ref());
-            let mut own = own.filter(|label| {
-                !label.deleted && (label.text.is_some() || label.shown != DataLabels::default())
-            });
-            own.any(|label| !within(&label.look))
-                || s.labels != DataLabels::default() && !within(usual)
+        let outside = chart.series.iter().any(|s| {
+            let own = s.look.labels.position == Some(LabelPosition::OutsideEnd);
+            own && s.labels != Default::default()
         });
-        if let (Some(view), Some(series)) = (&chart.look.view, pie) {
-            return self.disc(view, series, shrunk);
-        }
         let drawn = data.series.iter().enumerate();
         for (place, (series, row)) in drawn.filter(|(i, _)| shown(*i)).enumerate() {
             let source = &chart.series[series];
-            let distance = |point: usize| exploded(source, point);
-            let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
-            let free = w.min(h);
-            let across = if shrunk {
-                (0.875 * free - 2.68 * ink::PX_PER_PT).max(0.5 * free)
-            } else {
-                free
+            let distance = |point: usize| {
+                let own = source.look.points.get(&(point as u32));
+                let own = own.and_then(|look| look.explosion);
+                f64::from(own.or(source.look.explosion).unwrap_or(0).min(400)) / 100.
             };
-            let radius = 0.5 * across / (1. + furthest);
+            let furthest = (0..row.values.len()).map(distance).fold(0., f64::max);
+            let room = if outside { 0.38 } else { 0.5 };
+            let radius = w.min(h) * room / (1. + furthest);
             let panel = if rings { 0 } else { place };
             let middle = Point {
                 x: self.plot.left + w * ((panel % cols) as f64 + 0.5),
@@ -1245,14 +1110,27 @@ impl Builder<'_> {
             } else {
                 (0., radius)
             };
-            for share in shares(row)? {
-                let Share {
-                    point,
-                    value,
-                    fraction,
-                    ends: [start, end],
-                } = share;
-                let (start, end) = (start + first, end + first);
+            let shown = |i: usize| row.values[i].filter(|_| !row.is_hidden(i));
+            let all = || (0..row.values.len()).filter_map(shown);
+            if all().any(|v| v < 0.) {
+                return Err(invalid());
+            }
+            let max = all().fold(0., f64::max);
+            if max == 0. {
+                continue;
+            }
+            let sum = all().map(|v| v / max).sum::<f64>();
+            let mut total = 0.;
+            for point in 0..row.values.len() {
+                let Some(value) = shown(point).filter(|&v| v != 0.) else {
+                    continue;
+                };
+                let start = total / sum * TAU + first;
+                total += value / max;
+                let end = total / sum * TAU + first;
+                if end <= start {
+                    return Err(RenderError::InvalidGeometry);
+                }
                 let center = polar(middle, radius * distance(point), start.midpoint(end));
                 let position = polar(center, inner * 0.4 + outer * 0.6, start.midpoint(end));
                 let hit = ChartHit {
@@ -1312,19 +1190,7 @@ impl Builder<'_> {
                     }
                     self.stroke(outline, true, &pen, Some(hit), Some(point))?;
                 }
-                let angle = start.midpoint(end);
-                let arc = polar(center, outer, angle);
-                let slice = Slice {
-                    fraction,
-                    tip: center,
-                    arc,
-                    ends: fit::sides(angle, fraction).map(|side| polar(center, outer, side)),
-                    center: polar(center, inner.midpoint(outer), angle),
-                    outside: [center, arc],
-                    angle,
-                    radii: [outer; 2],
-                    rim: Vec::new(),
-                };
+                let slice = (value / max / sum, center, inner, outer);
                 self.data_label(p, hit, value, Some(slice))?;
             }
         }

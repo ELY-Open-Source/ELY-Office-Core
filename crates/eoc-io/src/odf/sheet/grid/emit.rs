@@ -114,12 +114,8 @@ impl<'a> Plan<'a> {
         let mut groups = BTreeMap::<u32, Group>::new();
         let mut hidden = BTreeMap::new();
         let sizes = [old, new].map(|axis| axis.sizes().map(|(r, _)| (r.start, r.end)).collect());
-        if old.default_size() != new.default_size()
-            || !old.sizes().eq(new.sizes())
-            || !old.fitted().eq(new.fitted())
-        {
-            let sized = old.sizes().chain(new.sizes()).map(|(span, _)| span);
-            for span in sized.chain(old.fitted()).chain(new.fitted()) {
+        if old.default_size() != new.default_size() || !old.sizes().eq(new.sizes()) {
+            for (span, _) in old.sizes().chain(new.sizes()) {
                 points.extend([span.start, span.end]);
             }
             if old.default_size() != new.default_size() {
@@ -218,11 +214,9 @@ impl<'a> Plan<'a> {
                 .next_back()
                 .is_some_and(|(_, &end)| at < end)
         });
-        let fitted = self.new.is_fitted(at);
-        if size != self.old.size(at) || was_explicit != explicit || fitted != self.old.is_fitted(at)
-        {
+        if size != self.old.size(at) || was_explicit != explicit {
             let base = node.and_then(|n| n.attribute((TABLE, "style-name")));
-            let name = styles.track(self.spec.family, base, size, fitted, !explicit)?;
+            let name = styles.track(self.spec.family, base, size, !explicit && size.is_some())?;
             if let Some(node) = node {
                 styles::attr(node, TABLE, "style-name", Some(&name), edits)?;
             } else {

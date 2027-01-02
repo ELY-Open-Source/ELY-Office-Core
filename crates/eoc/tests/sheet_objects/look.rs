@@ -2,7 +2,7 @@
 use eoc::model::DrawingAnchor;
 use eoc::table::controls::{Press, press};
 use eoc::table::grid::{GridLayout, Spot};
-use eoc::table::slicers::{Pick, SlicerButton, pick};
+use eoc::table::slicers::{Pick, pick};
 
 use super::controls::{FORMS, controls};
 use super::*;
@@ -261,23 +261,6 @@ fn a_slicer_is_drawn_like_in_excel_and_its_items_can_be_hit() -> Result {
         grid.object_at(DevicePoint { x, y }).unwrap()
     };
     assert_eq!(hit(0, 60., 10.), Some((0, Spot::Slicer(None))));
-    // The buttons beside the caption, from the screen pictures of Excel. South is off, so one is red.
-    let places = (0..300).map(|x| (f64::from(x), hit(0, f64::from(x), 10.)));
-    let places: Vec<_> = places.take_while(|(_, hit)| hit.is_some()).collect();
-    let width = places.len() as f64;
-    for (from, to, button) in [
-        (51., 27., SlicerButton::Several),
-        (27., 3., SlicerButton::Clear),
-    ] {
-        let here = |(_, hit): &&(f64, _)| *hit == Some((0, Spot::SlicerButton(button)));
-        let found: Vec<_> = places.iter().filter(here).map(|(x, _)| *x).collect();
-        let (first, last) = (found[0], found[found.len() - 1]);
-        assert!(
-            (width - from - first).abs() <= 1. && (width - to - last).abs() <= 1.5,
-            "{found:?}"
-        );
-    }
-    assert_eq!(places[60].1, Some((0, Spot::Slicer(None))));
     assert_eq!(hit(0, 60., 53.), Some((0, Spot::Slicer(Some(1)))));
     assert_eq!(hit(1, 150., 33.), Some((1, Spot::Slicer(Some(1)))));
     assert_eq!(hit(1, 150., 53.), Some((1, Spot::Slicer(None))));

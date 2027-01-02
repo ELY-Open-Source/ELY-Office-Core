@@ -23,42 +23,6 @@ const WHITE: [u8; 4] = [255; 4];
 const LINE: [u8; 4] = [0xc4, 0xc4, 0xc4, 255];
 const SIGN: [u8; 4] = [0x78, 0x77, 0x75, 255];
 const TEXT: [u8; 4] = [0x80, 0x80, 0x80, 255];
-/// The button beside the caption, from the right edge. Only the screen has it.
-const BUTTON: [f64; 2] = [24. * PT, 3. * PT];
-const FUNNEL: [u8; 4] = [0x6d, 0x6d, 0x6d, 255];
-const CROSS: [u8; 4] = [0xe0, 0x54, 0x2e, 255];
-const OFF: [u8; 4] = [0xb2, 0xb2, 0xb2, 255];
-
-/// Whether the button that brings back all time lies at a place inside the timeline.
-pub(crate) fn clear_at(timeline: &Timeline, [width, _]: [f64; 2], [x, y]: [f64; 2]) -> bool {
-    let [left, right] = BUTTON.map(|place| width - place);
-    let bottom = HEADER + grown(timeline)[0];
-    timeline.header && (0. ..bottom).contains(&y) && (left..right).contains(&x)
-}
-
-/// Places are points from the right edge and from the top.
-fn button(look: &mut Look, width: f64, down: f64, narrowed: bool) {
-    let place = |[x, y]: [f64; 2]| [width - x * PT, y * PT + down];
-    let (funnel, cross) = if narrowed {
-        (FUNNEL, CROSS)
-    } else {
-        (OFF, OFF)
-    };
-    let corners = [
-        [18.1, 4.3],
-        [9.5, 4.3],
-        [9.5, 5.],
-        [12.9, 8.],
-        [12.9, 12.2],
-        [14.8, 12.2],
-        [14.8, 8.],
-        [18.1, 5.],
-    ];
-    look.polygon(&corners.map(place), funnel);
-    for line in [[[12.4, 10.2], [7., 15.4]], [[7., 10.2], [12.4, 15.4]]] {
-        look.stroke(&line.map(place), 1.3, cross);
-    }
-}
 
 struct Colors {
     accent: [u8; 3],
@@ -134,42 +98,9 @@ fn level_name(level: TimelineLevel) -> &'static str {
     }
 }
 
-/// How far the line below the caption, the caption and the button move down. Excel makes room for the
-/// taller fonts of East Asian characters, whatever font the workbook has.
-fn grown(timeline: &Timeline) -> [f64; 3] {
-    let any = |ranges: &[std::ops::RangeInclusive<char>]| {
-        let mut all = timeline.caption.chars();
-        all.any(|c| ranges.iter().any(|range| range.contains(&c)))
-    };
-    let points = if timeline.caption.is_empty() {
-        [-0.7, 0., -1.]
-    } else if any(&[
-        '\u{3040}'..='\u{30ff}',
-        '\u{3400}'..='\u{4dbf}',
-        '\u{4e00}'..='\u{9fff}',
-        '\u{f900}'..='\u{faff}',
-        '\u{20000}'..='\u{3ffff}',
-    ]) {
-        [8.6, 5.4, 4.8]
-    } else if any(&[
-        '\u{1100}'..='\u{11ff}',
-        '\u{3130}'..='\u{318f}',
-        '\u{ac00}'..='\u{d7af}',
-    ]) {
-        [6.2, 3.8, 3.3]
-    } else {
-        [0.; 3]
-    };
-    points.map(|v| v * PT)
-}
-
-/// How far everything below the caption moves up when it is hidden, or down when it is tall.
+/// How far everything below the caption moves up when it is hidden.
 fn lift(timeline: &Timeline) -> f64 {
-    if timeline.header {
-        -grown(timeline)[0]
-    } else {
-        HEADER
-    }
+    if timeline.header { 0. } else { HEADER }
 }
 
 /// The part of a bar that lies between the margins.
@@ -239,7 +170,6 @@ pub(crate) fn look(
     [width, height]: [f64; 2],
     fonts: &mut Fonts,
     style: &TextStyle,
-    screen: bool,
 ) -> Result<Look> {
     let periods = periods(model, timeline)?;
     let chosen = chosen(model, timeline)?;
@@ -262,23 +192,12 @@ pub(crate) fn look(
         style: style.clone(),
     };
     if timeline.header {
-        let [line, text, button_down] = grown(timeline);
-        let line = HEADER + line;
-        look.face([LEFT, line - half, width - LEFT, line + half], accent);
+        look.face([LEFT, HEADER - half, width - LEFT, HEADER + half], accent);
         if !timeline.caption.is_empty() {
             writer.style.style.weight = 700;
-            writer.style.size_emu = (11. * PT) as i64;
-            let label = if screen {
-                let area = [LEFT, 0., (width - BUTTON[0]).max(LEFT), height];
-                writer.short_label(&timeline.caption, LEFT, 0., BLACK, area)?
-            } else {
-                writer.label(&timeline.caption, LEFT, 0., BLACK, inner)?
-            };
-            look.labels.push(label.on(12.7 * PT + text));
+            let label = writer.label(&timeline.caption, LEFT, 0., BLACK, inner)?;
+            look.labels.push(label.on(12.7 * PT));
             writer.style = style.clone();
-        }
-        if screen {
-            button(&mut look, width, button_down, chosen.is_some());
         }
     }
     let dark = opaque(tinted(colors.accent, -25));
@@ -302,9 +221,8 @@ pub(crate) fn look(
         let Some(area) = bar(timeline, start, period, width) else {
             continue;
         };
-        // All time is a choice of every period, on the screen and in print.
         let inside =
-            chosen.is_none_or(|[first, last]| first <= period.first && period.last <= last);
+            chosen.is_some_and(|[first, last]| first <= period.first && period.last <= last);
         if inside {
             // Chosen periods also fill the gap behind them.
             let [x0, top, x1, bottom] = area;

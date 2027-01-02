@@ -53,7 +53,7 @@ pub(crate) fn eligible(cell: Node<'_, '_>, complete: bool) -> Result<bool> {
         Some(OFFICE) => a.name() != "value-type" && Some(a.name()) != key,
         Some(TABLE) => match a.name() {
             "number-rows-spanned" | "number-columns-spanned" => !complete,
-            "number-matrix-rows-spanned" | "number-matrix-columns-spanned" => a.value() != "1",
+            "number-matrix-rows-spanned" | "number-matrix-columns-spanned" => true,
             _ => false,
         },
         _ => matches!(a.name(), "formula" | "value-type"),

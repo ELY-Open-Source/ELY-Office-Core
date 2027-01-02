@@ -125,7 +125,7 @@ fn create(class: Conformance, a: &Section, b: &Section) -> Result<Vec<u8>> {
     let doc = session.document(id)?;
     let original = doc.snapshot()?;
     let first = original.model().order()[0];
-    assert_eq!(section(&original, 0)?, Some(&Section::default()));
+    assert!(section(&original, 0)?.is_none());
     let changed = doc.edit(original.version(), |tx| {
         tx.replace(first, Object::Paragraph("A".into()))?;
         tx.set_paragraph_properties(first, properties(a))?;

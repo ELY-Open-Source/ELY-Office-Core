@@ -106,44 +106,6 @@ fn spaces(text: &str) -> bool {
     text.bytes().all(|byte| byte == b' ')
 }
 
-/// Excel stores longer texts of a filter in a form that EOC does not write yet.
-pub fn check_texts(condition: &FilterCondition) -> Result<()> {
-    let long = |text: &String| text.len() > 255 && text.encode_utf16().count() > 255;
-    let found = match condition {
-        FilterCondition::Preserved => false,
-        FilterCondition::Values { items, .. } | FilterCondition::Dates { items, .. } => {
-            items.iter().any(long)
-        }
-        FilterCondition::Custom { first, second, .. } => {
-            let mut terms = std::iter::once(first).chain(second);
-            terms.any(|term| long(&term.value))
-        }
-    };
-    if found {
-        return Err(ModelError::LongFilterText);
-    }
-    Ok(())
-}
-
-/// Writes what a condition says about empty cells as Excel does. It opens no file with an empty text
-/// in a list, and reads "not equal to an empty text" the other way round.
-pub fn settle(condition: &mut FilterCondition) {
-    match condition {
-        FilterCondition::Preserved => {}
-        FilterCondition::Values { items, blank } | FilterCondition::Dates { items, blank, .. } => {
-            *blank |= items.iter().any(|item| spaces(item));
-            items.retain(|item| !spaces(item));
-        }
-        FilterCondition::Custom { first, second, .. } => {
-            for term in std::iter::once(first).chain(second) {
-                if term.operator == FilterOperator::NotEqual && spaces(&term.value) {
-                    term.value = " ".into();
-                }
-            }
-        }
-    }
-}
-
 fn matches_value(value: &CellValue, criterion: &FilterCriterion) -> bool {
     use FilterOperator::*;
     let expected = &criterion.value;
@@ -286,10 +248,6 @@ fn evaluate(source: &Snapshot, id: ObjectId, filter: &mut AutoFilter) -> Result<
         .any(|c| matches!(c.condition, FilterCondition::Preserved))
     {
         return Err(ModelError::ReadOnly);
-    }
-    for column in &mut filter.criteria {
-        check_texts(&column.condition)?;
-        settle(&mut column.condition);
     }
     let rows = filter.rows.start + 1..filter.rows.end;
     let keys = filter

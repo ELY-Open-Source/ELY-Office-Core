@@ -57,6 +57,11 @@ fn alike(a: &SheetRule, b: &SheetRule) -> bool {
     a == *b
 }
 
+/// Whether only its source states the rule, so that it has no copies of its own.
+fn is_bound(rule: &SheetRule) -> bool {
+    matches!(rule.settings, RuleSettings::Preserved { .. }) || rule.settings.is_extension()
+}
+
 /// A rule whose formulas were written for another first cell.
 fn placed(rule: &SheetRule, range: CellRange) -> Result<SheetRule> {
     let rows = i64::from(range.first_row) - i64::from(rule.range.first_row);
@@ -220,7 +225,7 @@ pub(crate) fn arrive(rules: &mut Vec<SheetRule>, arriving: Arriving) -> Result<(
         let elsewhere = rule
             .origin
             .is_some_and(|origin| origin.sheet != rule.range.table);
-        elsewhere && matches!(rule.settings, RuleSettings::Drawn(_)) && !rule.settings.is_bound()
+        elsewhere && matches!(rule.settings, RuleSettings::Drawn(_)) && !is_bound(rule)
     };
     let drawn: Vec<_> = arriving
         .values()
@@ -243,9 +248,7 @@ pub(crate) fn arrive(rules: &mut Vec<SheetRule>, arriving: Arriving) -> Result<(
             .iter()
             .find(|rule| rule.origin.is_some() && rule.origin == first.origin)
         {
-            if known.settings.is_bound()
-                || known.kind == RuleKind::Validation && alike(known, first)
-            {
+            if is_bound(known) || known.kind == RuleKind::Validation && alike(known, first) {
                 let settings = known.settings.clone();
                 for area in &mut areas {
                     area.settings = settings.clone();
@@ -288,7 +291,7 @@ pub(crate) fn without_drawn(rules: &[SheetRule], cells: CellRange) -> (Vec<Sheet
     let brought = rules
         .iter()
         .filter(drawn)
-        .filter(|rule| !rule.settings.is_bound() && intersection(rule.range, cells).is_some());
+        .filter(|rule| !is_bound(rule) && intersection(rule.range, cells).is_some());
     let count = brought.map(key).collect::<BTreeSet<_>>().len();
     let rest = rules.iter().filter(|rule| !drawn(rule)).cloned();
     (rest.collect(), count)
@@ -354,7 +357,7 @@ pub(crate) fn carry(
         }
         let mut areas = Vec::new();
         for &(rule, part) in &parts {
-            if !how.local && rule.settings.is_bound() {
+            if !how.local && is_bound(rule) {
                 left_out += usize::from(!rule.settings.is_extension());
                 continue 'rules;
             }
@@ -405,14 +408,14 @@ pub(crate) fn carry(
         let own = |rule: &&SheetRule| {
             let (first, part) = parts[0];
             let same = rule.origin == first.origin && alike(rule, first);
-            here && same && (first.settings.is_bound() || intersection(rule.range, part).is_some())
+            here && same && (is_bound(first) || intersection(rule.range, part).is_some())
         };
         let own = target.iter().find(own);
         let grows = own.is_some_and(|own| {
             let name = key(own);
             how.way == Way::Fill
                 || name.0
-                || own.settings.is_bound()
+                || is_bound(own)
                 || target
                     .iter()
                     .filter(|rule| key(rule) == name)
@@ -428,10 +431,10 @@ pub(crate) fn carry(
             }
             _ => {
                 let drawn = matches!(areas[0].settings, RuleSettings::Drawn(_));
-                if drawn && !areas[0].settings.is_bound() {
+                if drawn && !is_bound(&areas[0]) {
                     bars.push(places);
                 }
-                let keeps = areas[0].settings.is_bound() || name.0 && here;
+                let keeps = is_bound(&areas[0]) || name.0 && here;
                 for area in &mut areas {
                     area.origin = area.origin.filter(|_| keeps);
                 }

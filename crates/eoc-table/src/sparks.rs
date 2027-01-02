@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eoc_model::{
-    CalculatedValue, CellAddress, CellRange, CellValue, EMU_PER_PT, Location, SheetColor, Snapshot,
+    CalculatedValue, CellAddress, CellRange, CellValue, EMU_PER_PT, Location, Snapshot, SparkColor,
     SparkGaps, SparkKind, SparkLimit, SparkLook, Sparkline, Table,
 };
 use eoc_render::{CellScene, CellShape, Rect, RenderError};
@@ -195,7 +195,7 @@ impl Sparks {
                 }
             }
             let model = snapshot.model();
-            let rgb = |color: SheetColor| color.rgb(model);
+            let rgb = |color: SparkColor| color.rgb(model);
             let held = |point: &Point| point.value().is_some();
             let (first, last) = (points.iter().position(held), points.iter().rposition(held));
             let marks = points.iter().enumerate().map(|(index, point)| {

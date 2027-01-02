@@ -1,7 +1,5 @@
 //! Pairs the blocks of two text documents, also those in table cells, whatever their identifiers are.
-use std::collections::BTreeMap;
-
-use eoc_model::{Cell, CellLayout, Model, ModelError, Object, ObjectId, Table};
+use eoc_model::{Cell, Model, ModelError, Object, ObjectId, Table};
 
 use crate::{Error, Result};
 
@@ -12,16 +10,10 @@ pub(crate) fn plain_tables(model: &Model) -> Vec<ObjectId> {
     model.walk().filter(plain).collect()
 }
 
-/// Blocks in reading order with their counterpart in a saved copy. Tables are compared here. With the
-/// model before an edit, a table whose rows changed may take another look from its style.
-pub(crate) fn pairs(
-    before: Option<&Model>,
-    expected: &Model,
-    actual: &Model,
-) -> Result<Vec<(ObjectId, ObjectId)>> {
+/// Blocks in reading order with their counterpart in a saved copy. Tables are compared here.
+pub(crate) fn pairs(expected: &Model, actual: &Model) -> Result<Vec<(ObjectId, ObjectId)>> {
     let mut out = Vec::new();
     add(
-        before,
         (expected, expected.order()),
         (actual, actual.order()),
         &mut out,
@@ -30,7 +22,6 @@ pub(crate) fn pairs(
 }
 
 fn add(
-    before: Option<&Model>,
     (expected, left): (&Model, &[ObjectId]),
     (actual, right): (&Model, &[ObjectId]),
     out: &mut Vec<(ObjectId, ObjectId)>,
@@ -46,16 +37,7 @@ fn add(
         };
         let (from, to) = (old.has_stories(), new.has_stories());
         let same = match (from, to) {
-            (true, true) => {
-                let (left, right) = (bare(old, expected)?, bare(new, expected)?);
-                let source = match before.map(|model| model.object(a)) {
-                    Some(Ok(Object::Table(source))) => Some(source),
-                    _ => None,
-                };
-                left == right
-                    || source.is_some_and(|source| shifted(source, old))
-                        && placed(left)? == placed(right)?
-            }
+            (true, true) => bare(old, expected)? == bare(new, expected)?,
             (false, false) => old == new,
             (true, false) => plain(expected, a)?.is_some_and(|old| old == *new),
             (false, true) => false,
@@ -74,44 +56,11 @@ fn add(
                 if at != place {
                     return Err(Error::Unrepresentable);
                 }
-                add(before, (expected, left), (actual, right), out)?;
+                add((expected, left), (actual, right), out)?;
             }
         }
     }
     Ok(())
-}
-
-/// Whether rows came, went or moved, so that a table style counts them anew.
-fn shifted(before: &Table, after: &Table) -> bool {
-    let rows = |table: &Table| -> BTreeMap<ObjectId, u32> {
-        let stories = table.stories();
-        stories
-            .flat_map(|((row, _), story)| story.iter().map(move |&id| (id, row)))
-            .collect()
-    };
-    let (old, new) = (rows(before), rows(after));
-    before.rows() != after.rows()
-        || (old.iter()).any(|(id, row)| new.get(id).is_some_and(|other| other != row))
-}
-
-/// The table without all that a table style can give to a cell by its place.
-fn placed(mut table: Table) -> Result<Table> {
-    let mut layout = table.document_layout().cloned().unwrap_or_default();
-    layout.lines = [None; 3];
-    for cell in layout.cells.values_mut() {
-        *cell = CellLayout {
-            preferred_width: cell.preferred_width,
-            margins: cell.margins,
-            direction: cell.direction,
-            nested: std::mem::take(&mut cell.nested),
-            ..CellLayout::default()
-        };
-    }
-    (layout.cells).retain(|_, cell| *cell != CellLayout::default());
-    table
-        .set_document_layout(layout)
-        .map_err(|_| Error::Unrepresentable)?;
-    Ok(table)
 }
 
 /// The table without the identifiers of its blocks and without entries that say nothing, with what

@@ -249,7 +249,7 @@ pub fn set_calculated(
                 row: owner.data_rows().start,
                 column: owner.first_column + index(owner, column_id)? as u32,
             };
-            parse(source)?.stores_array(tx.model(), first)
+            parse(source)?.enters_array(tx.model(), first)
         }
         None => false,
     };
@@ -301,7 +301,7 @@ fn total_value(column: &StructuredColumn) -> Result<CellValue> {
                 Sum => 109,
                 Var => 110,
             };
-            let name = crate::formula::escaped(&column.name);
+            let name = references::escaped(&column.name);
             let source = format!("=SUBTOTAL({code},[{name}])");
             parse(&source)?;
             CellValue::Formula(source)

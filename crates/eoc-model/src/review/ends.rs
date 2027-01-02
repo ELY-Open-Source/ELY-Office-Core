@@ -3,17 +3,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::remarks::Remark;
 use super::sequence::{Sequence, ids, review_end};
 use super::track::sequence;
 use super::{
     PriorParagraph, ReviewDecision, ReviewEnd, ReviewMark, Revision, RevisionId, RevisionKind,
     install, metadata, paragraph,
 };
-use crate::{
-    Format, Model, ModelError, Object, ObjectId, ParagraphFlow, ParagraphFormat,
-    ParagraphProperties, Place, Transaction,
-};
+use crate::{Model, ModelError, Object, ObjectId, ParagraphProperties, Place, Transaction};
 
 /// What a paragraph keeps when the text of the next one comes behind its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,11 +98,7 @@ impl Model {
     }
 
     /// The block beside this one in the same text, without pictures that are anchored in it.
-    pub(super) fn beside(
-        &self,
-        id: ObjectId,
-        forward: bool,
-    ) -> Result<Option<ObjectId>, ModelError> {
+    fn beside(&self, id: ObjectId, forward: bool) -> Result<Option<ObjectId>, ModelError> {
         let (story, mut index) = match self.place(id)? {
             Place::Body(index) => (None, index),
             Place::Story { story, index } => (Some(self.story(story)?), index),
@@ -131,7 +123,7 @@ impl Model {
         }
     }
 
-    pub(super) fn paragraph_beside(
+    fn paragraph_beside(
         &self,
         id: ObjectId,
         forward: bool,
@@ -146,7 +138,7 @@ impl Model {
         if revisions.is_empty() {
             return Ok(false);
         }
-        let Some(before) = self.paragraph_near(id, false)? else {
+        let Some(before) = self.paragraph_beside(id, false)? else {
             return Ok(false);
         };
         let before = self.revisions(before)?;
@@ -178,7 +170,7 @@ impl Model {
         let paragraphs: Vec<_> = self.walk().filter(changed).collect();
         let mut used = HashSet::new();
         for id in paragraphs {
-            let above = match self.paragraph_near(id, false)? {
+            let above = match self.paragraph_beside(id, false)? {
                 Some(before) => review_end(self.revisions(before)?),
                 None => ReviewEnd::default(),
             };
@@ -192,7 +184,7 @@ impl Model {
     pub(crate) fn relink_changes(&mut self, id: ObjectId) -> Result<(), ModelError> {
         self.follow_changes(id)?;
         let mut at = id;
-        while let Some(next) = self.paragraph_near(at, true)? {
+        while let Some(next) = self.paragraph_beside(at, true)? {
             if !self.follow_changes(next)? {
                 break;
             }
@@ -226,8 +218,8 @@ impl Model {
 
 impl Transaction<'_> {
     /// Takes away the paragraph ends that go if everything is decided like this. All other changes
-    /// stay open, and an end that cannot go stays. Rows without any cell that stays go as a whole.
-    /// Returns where the text of the joined paragraphs is, in the order of the document.
+    /// stay open, and an end that cannot go stays. Returns where the text of the joined paragraphs is,
+    /// in the order of the document.
     pub fn hide_ends(
         &mut self,
         decision: ReviewDecision,
@@ -239,42 +231,23 @@ impl Transaction<'_> {
                 ends.push(id);
             }
         }
-        let accept = decision == ReviewDecision::Accept;
-        if !accept {
-            let loose = model.loose_ends(&ends)?;
-            ends.retain(|id| !loose.contains(id));
-        }
-        for (table, row) in model.closing_rows(&ends, accept, &|_| true)? {
-            self.close_row(table, row)?;
-        }
-        ends.retain(|&id| self.model().entry(id).is_ok());
         let mut places: Vec<ShownParagraph> = Vec::new();
         for id in ends.into_iter().rev() {
             let model = self.model();
-            let leaves = model.ends_cell(id)?;
-            let next = if leaves {
-                model.behind_cell(id)?
-            } else {
-                model.paragraph_beside(id, true)?
-            };
+            let next = model.paragraph_beside(id, true)?;
             let before = model.paragraph_beside(id, false)?;
             let empty = paragraph(model, id)?.is_empty()
                 && model.paragraph_properties(id)?.section.is_none();
             let (first, second, kept) = match (next, before) {
                 (Some(next), _) => (id, next, Kept::Nothing),
-                (None, Some(before)) if empty && !leaves && decision == ReviewDecision::Accept => {
+                (None, Some(before)) if empty && decision == ReviewDecision::Accept => {
                     (before, id, Kept::All)
                 }
                 _ => continue,
             };
             let at = paragraph(model, first)?.len();
             let mut trial = model.fork();
-            let Ok(shown) = trial.change(|tx| {
-                if leaves {
-                    tx.leave_cell(id)?;
-                }
-                tx.join_end(first, second, kept)
-            }) else {
+            let Ok(shown) = trial.change(|tx| tx.join_end(first, second, kept)) else {
                 continue;
             };
             *self.0 = trial;
@@ -306,28 +279,22 @@ impl Transaction<'_> {
             // Word gives up an open change of format when the paragraph is divided.
             rear.paragraph = None;
         }
-        let remarks = self.0.lift_comments(id, 0)?;
         self.set_changes(id, None)?;
         let next = self.divide_paragraph(id, at, true)?;
-        self.set_halves(next, (&front, &rear), remarks)?;
+        self.set_halves(next, &front, &rear)?;
         Ok(next)
     }
 
     fn set_halves(
         &mut self,
         next: ObjectId,
-        (front, rear): (&Sequence, &Sequence),
-        mut remarks: Vec<Remark>,
+        front: &Sequence,
+        rear: &Sequence,
     ) -> Result<(), ModelError> {
         let before = self.model().paragraph_beside(next, false)?;
         let before = before.ok_or(ModelError::InternalError)?;
         self.set_changes(before, Some(front))?;
         self.set_changes(next, Some(rear))?;
-        // A comment on both parts stays on the first one.
-        remarks.iter_mut().for_each(|remark| remark.cut(front));
-        let remarks = self.0.settle_comments(before, remarks, front)?;
-        let gone = self.0.settle_comments(next, remarks, rear)?;
-        self.0.drop_comments(gone);
         let of = |model: &Model| -> Result<Vec<_>, ModelError> {
             Ok(model.revisions(next)?.iter().map(|r| r.id).collect())
         };
@@ -372,7 +339,6 @@ impl Transaction<'_> {
             front.mark_end(mark, false);
             rear
         };
-        let remarks = self.0.lift_comments(id, 0)?;
         self.set_changes(id, None)?;
         let next = self.divide_paragraph(id, at, stays)?;
         // At the end the new paragraph can have the style that follows the old one.
@@ -380,7 +346,7 @@ impl Transaction<'_> {
         if at == len && !same_look(&old, &new) {
             rear.paragraph = reformatted(open, old, &new, (author, created_unix_ms))?;
         }
-        self.set_halves(next, (&front, &rear), remarks)?;
+        self.set_halves(next, &front, &rear)?;
         Ok(next)
     }
 
@@ -492,35 +458,18 @@ impl Transaction<'_> {
 
     /// Carries out the decision that the end of a paragraph goes away.
     pub(super) fn close_end(&mut self, id: ObjectId) -> Result<(), ModelError> {
-        if self.model().ends_cell(id)? {
-            let next = self.leave_cell(id)?;
-            return self.join_end(id, next, Kept::Nothing).map(drop);
-        }
         let model = self.model();
         if let Some(next) = model.paragraph_beside(id, true)? {
             return self.join_end(id, next, Kept::Nothing).map(drop);
         }
         // Nothing can come behind this text. Without text the paragraph goes as a whole.
         let before = model.paragraph_beside(id, false)?;
-        let last = model.beside(id, true)?.is_none();
         match before {
             Some(before)
                 if paragraph(model, id)?.is_empty()
                     && model.paragraph_properties(id)?.section.is_none() =>
             {
                 self.join_end(before, id, Kept::All).map(drop)
-            }
-            // Word ends the document with a plain paragraph then.
-            _ if last => {
-                let props = model.paragraph_properties(id)?.clone();
-                self.set_style(id, None)?;
-                self.set_paragraph_format(id, ParagraphFormat::default())?;
-                let props = ParagraphProperties {
-                    flow: ParagraphFlow::default(),
-                    mark: Format::default(),
-                    ..props
-                };
-                self.set_paragraph_properties(id, props)
             }
             _ => Err(ModelError::InvalidLocation),
         }
@@ -540,7 +489,6 @@ impl Transaction<'_> {
             paragraph(model, second)?.len(),
         );
         let mut joined = sequence(model, first)?;
-        let before = joined.whole_len();
         joined.append(sequence(model, second)?, at, kept);
         let (front, rear) = (model.entry(first)?, model.entry(second)?);
         let back = crate::divided::rejoined((front, first, at), rear, more);
@@ -571,8 +519,6 @@ impl Transaction<'_> {
         if kept == Kept::Nothing && props.section.is_some() {
             self.0.join_section_at(second)?;
         }
-        let mut remarks = self.0.lift_comments(first, 0)?;
-        remarks.extend(self.0.lift_comments(second, before)?);
         self.set_changes(first, None)?;
         self.set_changes(second, None)?;
         if behind {
@@ -591,8 +537,6 @@ impl Transaction<'_> {
             self.set_paragraph_properties(id, props)?;
         }
         self.set_changes(id, Some(&joined))?;
-        let gone = self.0.settle_comments(id, remarks, &joined)?;
-        self.0.drop_comments(gone);
         let entry = self.0.objects.get_mut(&id);
         let entry = entry.ok_or(ModelError::MissingObject(id))?;
         entry.runs = runs;

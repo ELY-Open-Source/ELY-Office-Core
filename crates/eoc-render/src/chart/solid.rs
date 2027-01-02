@@ -320,13 +320,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    pub(super) fn face(
-        &mut self,
-        point: ChartPoint,
-        face: &[Space],
-        normal: Space,
-        ink: &Ink,
-    ) -> Result<()> {
+    fn face(&mut self, point: ChartPoint, face: &[Space], normal: Space, ink: &Ink) -> Result<()> {
         let depth = self.depth.ok_or_else(invalid)?;
         let Some(rgba) = ink.plain() else {
             return Ok(());
@@ -359,12 +353,7 @@ impl Builder<'_> {
         self.filled(Shape::Polygon(points), rgba, gradient, Some(hit), hit.point)
     }
 
-    pub(super) fn edges(
-        &mut self,
-        point: ChartPoint,
-        face: &[Space],
-        pen: &super::ink::Pen,
-    ) -> Result<()> {
+    fn edges(&mut self, point: ChartPoint, face: &[Space], pen: &super::ink::Pen) -> Result<()> {
         let depth = self.depth.ok_or_else(invalid)?;
         let points = face.iter().map(|&p| depth.project(p)).collect();
         let hit = ChartHit {

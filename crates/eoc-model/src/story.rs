@@ -305,7 +305,7 @@ impl Model {
         }
     }
 
-    pub(crate) fn document_table(&self, id: ObjectId) -> Result<&Table, ModelError> {
+    fn document_table(&self, id: ObjectId) -> Result<&Table, ModelError> {
         match self.object(id)? {
             Object::Table(table)
                 if self.slide_of(id)?.is_none()

@@ -157,15 +157,14 @@ impl Chart {
         if !self.look.valid() || !axes.iter().all(|a| a.x.look.valid() && a.y.look.valid()) {
             return Err(ModelError::InvalidChart);
         }
-        // Depth is known for bars, which all have it then or none, and for pies.
+        // Depth is known for bars only, and either all of them have it or none.
         let solid = |item: &Series| item.look.solid.is_some();
         let bars = |item: &Series| matches!(item.kind, ChartKind::Column | ChartKind::Bar);
         let deep = self.look.view.is_some();
-        let disc = deep && self.series.iter().all(|s| s.kind == ChartKind::Pie);
         if self
             .series
             .iter()
-            .any(|s| solid(s) != (deep && !disc) || deep && !disc && !bars(s))
+            .any(|s| solid(s) != deep || deep && !bars(s))
         {
             return Err(ModelError::InvalidChart);
         }
@@ -195,6 +194,7 @@ impl Chart {
             let rings = matches!(item.kind, ChartKind::Doughnut | ChartKind::Pie);
             if (rings && (item.secondary || item.trendline.is_some()))
                 || (!rings && item.labels.percent)
+                || (item.kind == ChartKind::Scatter && item.categories.is_none())
                 || item
                     .look
                     .errors

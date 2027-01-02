@@ -164,11 +164,6 @@ fn write_worksheet(
     if table.rows() > ROWS || table.columns() > COLUMNS {
         return Err(Error::Unrepresentable);
     }
-    let lowered = match source {
-        Some((model, id)) => super::signs::lowered(model, id, table)?,
-        None => std::borrow::Cow::Borrowed(table),
-    };
-    let table = lowered.as_ref();
     let mut sheet = String::new();
     let mut append = |chunk: &str| -> Result<()> {
         *remaining = remaining.checked_sub(chunk.len()).ok_or(Error::Limit)?;
@@ -261,9 +256,8 @@ fn write_groups(model: &Model, class: Conformance, parts: &mut Parts) -> Result<
         if sheet.formula_regions().is_empty() && !marked.contains_key(&id) {
             continue;
         }
-        let sheet = super::signs::lowered(model, id, sheet)?;
         let mut layout = super::group_write::Layout {
-            sheet: sheet.clone(),
+            sheet,
             system: model.calculation_settings().date_system,
             ranges: Default::default(),
             followers: Default::default(),

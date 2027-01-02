@@ -925,8 +925,6 @@ fn columns_come_and_go_in_tables_of_a_query_or_an_xml_map() -> Result<()> {
                     let map = column
                         .children()
                         .any(|n| n.tag_name().name() == "xmlColumnPr");
-                    let unique = column.attribute("uniqueName").unwrap();
-                    assert!(map || Some(unique) == column.attribute("id"));
                     if map {
                         column.attribute("name").unwrap()
                     } else {

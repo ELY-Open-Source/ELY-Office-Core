@@ -1,6 +1,4 @@
-mod disc;
 mod errors;
-mod fit;
 mod solid;
 mod table;
 
@@ -184,7 +182,7 @@ fn combination_uses_independent_axes_reversal_titles_legend_and_data_labels() ->
                 .count(),
             3
         );
-        assert!(c.labels().iter().any(|l| l.text == "n, z, 600"));
+        assert!(c.labels().iter().any(|l| l.text == "n z 600"));
         assert!(
             c.labels()
                 .iter()
@@ -459,7 +457,7 @@ fn doughnut_rings_have_separate_series_hits_and_proportions() -> Result<()> {
             })
         );
     }
-    assert!(c.labels().iter().any(|l| l.text == "11%"));
+    assert!(c.labels().iter().any(|l| l.text == "11.11%"));
     assert_eq!(pixel(&c.paint()?, center), [255; 4]);
     Ok(())
 }
@@ -964,24 +962,6 @@ fn the_upright_axis_of_scattered_points_stands_at_zero() -> Result<()> {
     Ok(())
 }
 
-// Excel 16.0.20625 numbers points that have no places.
-#[test]
-fn scattered_points_without_places_are_counted() -> Result<()> {
-    let (doc, id, _) = document(VALUES, ChartKind::Scatter, |chart, _| {
-        chart.series[0].categories = None;
-    });
-    let layout = draw(&doc, id)?;
-    let axes = layout.axes(false).unwrap();
-    let plot = layout.plot();
-    let place = |p: &ChartPoint| {
-        let x = (p.anchor.x - plot.left) / (plot.right - plot.left);
-        ((axes.x_min + x * (axes.x_max - axes.x_min)) * 1e6).round() / 1e6
-    };
-    let found: Vec<_> = layout.points().iter().map(place).collect();
-    assert_eq!(found, [1., 2., 3., 4.]);
-    Ok(())
-}
-
 // Excel 16.0.20625 keeps 6.05 points beside a label and 4.5 above it, and the marker takes 5.
 #[test]
 fn data_labels_stand_where_excel_puts_them() -> Result<()> {
@@ -1053,57 +1033,5 @@ fn data_labels_stand_where_excel_puts_them() -> Result<()> {
     });
     let floor = draw(&doc, id)?.plot().bottom;
     assert!(near(bounds.center().y, p.anchor.y.midpoint(floor)));
-    Ok(())
-}
-
-// Excel 16.0.20625: labels shrink a pie, and without a stated place they touch its rim from inside.
-#[test]
-fn pies_make_room_for_labels_and_keep_them_at_the_rim() -> Result<()> {
-    use eoc_model::LabelPosition::{Center, InsideEnd, OutsideEnd};
-    let pie = |shown, position| -> Result<(Point, f64, Vec<Rect>)> {
-        let (doc, id, _) = document(VALUES, ChartKind::Pie, |chart, _| {
-            chart.title.clear();
-            chart.legend = None;
-            chart.series[0].labels.value = shown;
-            chart.series[0].look.labels.position = position;
-        });
-        let layout = draw(&doc, id)?;
-        let mut sectors = layout.marks().iter().filter_map(|mark| match mark.shape {
-            Shape::Sector { center, outer, .. } => Some((center, outer)),
-            _ => None,
-        });
-        let (center, outer) = sectors.next().expect("a pie has slices");
-        let labels = layout.labels().iter();
-        let labels = labels.filter(|label| matches!(label.kind, LabelKind::Data(_)));
-        Ok((center, outer, labels.map(|label| label.bounds).collect()))
-    };
-    let pt = ink::PX_PER_PT;
-    let (_, free, none) = pie(false, None)?;
-    assert!(none.is_empty());
-    for (position, room) in [
-        (None, 0.875 * free - 1.34 * pt),
-        (Some(OutsideEnd), 0.875 * free - 1.34 * pt),
-        (Some(InsideEnd), free),
-        (Some(Center), free),
-    ] {
-        let (middle, radius, labels) = pie(true, position)?;
-        assert!((radius - room).abs() < 1e-6, "{position:?}");
-        assert_eq!(labels.len(), 4);
-        for bounds in labels {
-            let far = |x: f64, y: f64| (x - middle.x).hypot(y - middle.y);
-            let corners = [bounds.left, bounds.right].map(|x| {
-                let [top, bottom] = [bounds.top, bounds.bottom].map(|y| far(x, y));
-                [top, bottom]
-            });
-            let corners = corners.as_flattened();
-            let longest = corners.iter().copied().fold(0., f64::max);
-            let nearest = corners.iter().copied().fold(f64::MAX, f64::min);
-            match position {
-                None => assert!(longest < radius && longest > radius - 14. * pt),
-                Some(OutsideEnd) => assert!(nearest > radius && nearest < radius + 12. * pt),
-                _ => assert!(longest < radius),
-            }
-        }
-    }
     Ok(())
 }

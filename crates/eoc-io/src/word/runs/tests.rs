@@ -4,7 +4,7 @@ use eoc_model::{DiagnosticKind, Document, EditTarget, Location, ModelError};
 
 use crate::Conformance::{self, Strict, Transitional};
 use crate::word::model_text;
-use crate::{Error, Package, Result};
+use crate::{DocumentApp, Error, Package, Result};
 
 const MAIN: &str = "word/document.xml";
 
@@ -14,7 +14,7 @@ fn document(class: Conformance, body: &str) -> String {
 }
 
 fn open(class: Conformance, body: &str) -> Result<(Package, Document)> {
-    let mut parts = crate::opc::unstyled(class)?;
+    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
     parts.set(MAIN, document(class, body))?;
     Package::open(&parts.encode()?)
 }

@@ -289,16 +289,6 @@ fn word(part: &mut Markup<'_, '_>, node: Node<'_, '_>, class: Conformance) -> Re
             space(a) || a.namespace() == Some(w) && a.name() == "conformance"
         }),
         ("document", "body") | ("body", "p") | ("p", "r") => part.container(node, space),
-        // The page of the document goes over into every other format.
-        ("body", "sectPr") => part.plain(node),
-        ("sectPr", "pgSz") if xml::selected(node) => part.container(node, |a| {
-            a.namespace() == Some(w) && matches!(a.name(), "w" | "h")
-        }),
-        ("sectPr", "pgMar") if xml::selected(node) => part.container(node, |a| {
-            let sides = ["top", "right", "bottom", "left", "header", "footer"];
-            a.namespace() == Some(w)
-                && (sides.contains(&a.name()) || a.name() == "gutter" && a.value() == "0")
-        }),
         ("r", "t") => part.attributes(node, space),
         ("r", "tab" | "cr" | "noBreakHyphen" | "softHyphen") => part.plain(node),
         ("r", "br") => part.container(node, |a| {
@@ -739,23 +729,15 @@ fn links(
 }
 
 fn default_link(node: Node<'_, '_>, kind: &str, app: DocumentApp) -> bool {
-    let link = (kind, node.attribute("Id"), node.attribute("Target"));
-    match app {
-        DocumentApp::Doc => matches!(
-            link,
-            ("/styles", Some("rId1"), Some("/word/styles.xml"))
-                | ("/settings", Some("rId2"), Some("/word/settings.xml"))
-        ),
-        DocumentApp::Table => false,
-        DocumentApp::Show => matches!(
-            link,
+    app == DocumentApp::Show
+        && matches!(
+            (kind, node.attribute("Id"), node.attribute("Target")),
             (
                 "/slideMaster",
                 Some("rId1"),
                 Some("/ppt/slideMasters/slideMaster1.xml")
             ) | ("/theme", Some("rId3"), Some("/ppt/theme/theme1.xml"))
-        ),
-    }
+        )
 }
 
 fn ooxml(
@@ -873,13 +855,6 @@ fn ooxml(
     let root_rels = relationship::path("");
     let main_rels = relationship::path(book.main);
     let standard = xml::parse(blank.text(opc::TYPES)?)?;
-    let as_new = |path: &str| -> Result<bool> {
-        Ok(blank.contains(path)
-            && parts.contains(path)
-            && parts.bytes(path)? == blank.bytes(path)?)
-    };
-    let plain_styles = as_new(crate::word::STYLES)?;
-    let plain_settings = as_new(crate::word::SETTINGS)?;
     for path in parts.names() {
         if path == opc::TYPES || expected.contains_key(path) || path.ends_with('/') {
             continue;
@@ -891,11 +866,6 @@ fn ooxml(
         } else if path == main_rels {
             links(report, parts, path, class, |node, kind| {
                 default_link(node, kind, app)
-                    && match kind {
-                        "/styles" => plain_styles,
-                        "/settings" => plain_settings,
-                        _ => true,
-                    }
                     || !used.is_empty() && kind == "/sharedStrings"
                     || taken.theme.is_some() && kind == "/theme"
                     || matches!(
@@ -918,17 +888,16 @@ fn ooxml(
                 kind == "/slideLayout"
                     && node.attribute("Target") == Some("/ppt/slideLayouts/slideLayout1.xml")
             })?;
-        } else if match app {
-            DocumentApp::Doc => matches!(path, crate::word::STYLES | crate::word::SETTINGS),
-            DocumentApp::Table => false,
-            DocumentApp::Show => !matches!(
+        } else if app == DocumentApp::Show
+            && blank.contains(path)
+            && !matches!(
                 path,
                 "ppt/presentation.xml"
                     | "ppt/_rels/presentation.xml.rels"
                     | "ppt/slides/slide1.xml"
                     | "ppt/slides/_rels/slide1.xml.rels"
-            ),
-        } && as_new(path)?
+            )
+            && parts.bytes(path)? == blank.bytes(path)?
         {
             let declaration = opc::declaration(standard.root_element(), path)?;
             expected.insert(

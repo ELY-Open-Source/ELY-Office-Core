@@ -11,8 +11,7 @@ use eoc::model::{
 };
 use eoc::table::formula::{self, ExpressionKind};
 use eoc::table::{edit as sheet_edit, workbook};
-use eoc::text::Fonts;
-use eoc::{DocumentApp, EditTarget, SaveTarget, Session, format_text};
+use eoc::{DocumentApp, EditTarget, SaveTarget, Session};
 use serde_json::{Value, json};
 
 use crate::args::Args;
@@ -21,7 +20,7 @@ use crate::cancel::Cancel;
 use crate::error::{Code, Failure, Result, Site};
 use crate::input::{Opened, Source, credential, read};
 use crate::manifest::{Action, Input, Manifest, Operation, Step, Target};
-use crate::pages::{Typeface, pdf};
+use crate::pages::pdf;
 use crate::places::{Places, bookmarks};
 use crate::store::{Output, describe, publish};
 
@@ -31,7 +30,6 @@ struct Editor<'a> {
     index: &'a ReferenceIndex,
     cancel: &'a Cancel,
     replaced: HashMap<EditTarget, Vec<(Range<usize>, usize)>>,
-    fonts: &'a Fonts,
 }
 
 fn area(model: &Model, sheet: &str, range: &str) -> Result<CellRange> {
@@ -224,7 +222,7 @@ impl Editor<'_> {
                     return Err(Failure::new(Code::Unsupported, "CellTextFormat"));
                 };
                 let range = self.current(target, &bytes, false)?;
-                format_text(tx, self.fonts, id, range, &text_format(format)?)?;
+                tx.set_text_format(id, range, text_format(format)?)?;
             }
             Operation::InsertParagraph { before, path, text } => {
                 let Some(before) = before else {
@@ -319,7 +317,6 @@ fn culprit<'a>(
     snapshot: &Snapshot,
     index: &ReferenceIndex,
     edits: &[&'a Action],
-    fonts: &Fonts,
     cancel: &Cancel,
 ) -> Option<&'a Action> {
     (1..=edits.len()).find_map(|count| {
@@ -329,7 +326,6 @@ fn culprit<'a>(
                 index,
                 cancel,
                 replaced: HashMap::new(),
-                fonts,
             };
             for action in &edits[..count] {
                 editor
@@ -344,7 +340,6 @@ fn culprit<'a>(
 
 /// Commit every document change of a batch as one transaction, or none of them.
 pub fn commit(
-    args: &Args,
     opened: &Opened,
     expected_revision: u64,
     actions: &[Action],
@@ -375,20 +370,11 @@ pub fn commit(
         return Ok(snapshot);
     }
     let index = bookmarks(snapshot.model())?;
-    let names_font = |action: &&Action| matches!(&action.operation, Operation::FormatText { format, .. } if format.font.is_some());
-    let fonts = if opened.session.input(opened.id)?.app() == DocumentApp::Show
-        && edits.iter().any(names_font)
-    {
-        Typeface::load(args, opened)?.fonts
-    } else {
-        Fonts::default()
-    };
     let mut editor = Editor {
         source: snapshot.model(),
         index: &index,
         cancel,
         replaced: HashMap::new(),
-        fonts: &fonts,
     };
     let failed = Cell::new(None);
     let mut started = false;
@@ -410,7 +396,7 @@ pub fn commit(
         Some((action, failure)) => blame(Some(action), failure),
         None => {
             let action = if started {
-                culprit(&snapshot, &index, &edits, &fonts, cancel)
+                culprit(&snapshot, &index, &edits, cancel)
             } else {
                 edits.first().copied()
             };
@@ -496,7 +482,6 @@ pub fn run(args: &Args, cancel: &Cancel) -> Result<Value> {
     let opened = Opened::new(&source, key)?;
     let before = opened.snapshot()?;
     let snapshot = commit(
-        args,
         &opened,
         manifest.expected_revision,
         &manifest.actions,
@@ -608,7 +593,6 @@ mod tests {
                 index: &index,
                 cancel: &cancel,
                 replaced: HashMap::new(),
-                fonts: &Fonts::default(),
             };
             for action in &actions {
                 if let Err(failure) = editor.apply(tx, &action.operation) {

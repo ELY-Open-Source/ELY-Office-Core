@@ -64,7 +64,6 @@ impl<'a> Lists<'a> {
         let mut paragraphs = BTreeMap::new();
         let mut instances = BTreeMap::new();
         for source in sheet.into_iter().chain([root]) {
-            let mut own = BTreeMap::new();
             for style in source
                 .children()
                 .filter(|n| {
@@ -83,7 +82,10 @@ impl<'a> Lists<'a> {
                         Err(Error::Unsupported) => None,
                         Err(e) => return Err(e),
                     };
-                    own.entry(name).and_modify(|s| *s = None).or_insert(levels);
+                    definitions
+                        .entry(name)
+                        .and_modify(|s| *s = None)
+                        .or_insert(levels);
                 } else if style.has_tag_name((STYLE, "style"))
                     && style.attribute((STYLE, "family")) == Some("paragraph")
                     && let Some(list) = style.attribute((STYLE, "list-style-name"))
@@ -91,8 +93,6 @@ impl<'a> Lists<'a> {
                     paragraphs.insert(name, list);
                 }
             }
-            // The text looks for a style in its own part first. Word writes lists into both.
-            definitions.extend(own);
         }
         let mut aliases: BTreeMap<&str, Option<Arc<str>>> = BTreeMap::new();
         let mut used = None;

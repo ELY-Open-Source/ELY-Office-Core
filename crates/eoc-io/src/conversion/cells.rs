@@ -25,7 +25,7 @@ pub(super) fn check_groups(model: &Model, open: bool) -> Result<()> {
                     let read = to_open_formula(source)
                         .and_then(|stored| from_open_formula(&stored))
                         .map_err(|_| Error::Unrepresentable)?;
-                    if !odf::sheet::matrix::fits(&read, &group.kind)? {
+                    if odf::sheet::matrix::kind(&read)? != group.kind {
                         return Err(Error::Unrepresentable);
                     }
                 }
@@ -53,10 +53,7 @@ fn values(table: &Table, worksheet: bool) -> impl Iterator<Item = (u32, u32)> + 
 
 pub(crate) fn same_formula(expected: &str, actual: &str, open: bool) -> bool {
     expected == actual
-        || !open
-            && to_excel_formula(expected).is_ok_and(|stored| {
-                stored == actual || to_excel_formula(actual).is_ok_and(|actual| stored == actual)
-            })
+        || !open && to_excel_formula(expected).is_ok_and(|stored| stored == actual)
         || open
             && to_open_formula(expected)
                 .and_then(|value| from_open_formula(&value))
@@ -428,7 +425,8 @@ fn ods(tab: Node<'_, '_>, mut expected: Merges, table: &Table) -> Result<()> {
             if odf::sheet::matrix::present(cell)
                 && (bottom != r + 1
                     || right != c + 1
-                    || (height, width) != (1, 1) && !odf::sheet::matrix::is_one(cell)?
+                    || height != 1
+                    || width != 1
                     || !cell.has_attribute((TABLE, "formula"))
                     || !matrices.remove(&(
                         (r, c),

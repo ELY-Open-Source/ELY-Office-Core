@@ -53,10 +53,6 @@ struct Weaver<'a, 'i, 'm, 'b> {
     out: String,
     cursor: usize,
     around: Option<Around<'a, 'i>>,
-    /// The move that is open in the output, with the mark of its end.
-    arrived: Option<(RevisionId, String)>,
-    /// The marks around moved text that arrived here, if both stand in this paragraph.
-    ranges: BTreeMap<RevisionId, (&'a str, &'a str)>,
     /// The changes that the end of the paragraph has to have.
     end: ReviewEnd,
     /// The change of the paragraph's own format that it has to have.
@@ -157,13 +153,10 @@ fn bind(
                 .iter()
                 .find(|r| matches!(r.kind, RevisionKind::Paragraph { .. })),
             Role::End => {
-                let inserted = matches!(node.tag_name().name(), "ins" | "moveTo");
-                let adds = |kind: &RevisionKind| {
-                    matches!(kind, RevisionKind::Insertion | RevisionKind::MoveTo)
-                };
+                let inserted = node.has_tag_name((w, "ins"));
                 revisions
                     .iter()
-                    .find(|r| r.end && adds(&r.kind) == inserted)
+                    .find(|r| r.end && (r.kind == RevisionKind::Insertion) == inserted)
             }
             Role::Mark => revisions
                 .iter()
@@ -172,35 +165,6 @@ fn bind(
         bound.insert(node.id(), found.ok_or(Error::Unrepresentable)?.id);
     }
     Ok(bound)
-}
-
-/// The marks of each move whose text arrived in this paragraph and nowhere else.
-fn ranges<'a>(
-    p: Node<'a, '_>,
-    w: &str,
-    bound: &HashMap<NodeId, RevisionId>,
-) -> BTreeMap<RevisionId, (&'a str, &'a str)> {
-    let mut found = BTreeMap::new();
-    let mut open: Option<(Node<'a, '_>, Option<RevisionId>)> = None;
-    for node in p.descendants().filter(|n| changes::tracked(*n, w)) {
-        match node.tag_name().name() {
-            "moveToRangeStart" => open = Some((node, None)),
-            "moveTo" => {
-                if let Some((_, id)) = &mut open {
-                    *id = id.or_else(|| bound.get(&node.id()).copied());
-                }
-            }
-            "moveToRangeEnd" => {
-                if let Some((start, Some(id))) = open.take()
-                    && start.attribute((w, "id")) == node.attribute((w, "id"))
-                {
-                    found.insert(id, (raw(start), raw(node)));
-                }
-            }
-            _ => {}
-        }
-    }
-    found
 }
 
 impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
@@ -223,31 +187,9 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         }
     }
 
-    /// Writes the marks around moved text where it starts and where it ends.
-    fn arrive(&mut self, mark: Option<&ReviewMark>) -> Result<()> {
-        if self.arrived.as_ref().map(|(id, _)| *id) == mark.map(|mark| mark.id) {
-            return Ok(());
-        }
-        self.close()?;
-        if let Some((_, tail)) = self.arrived.take() {
-            self.push(&tail)?;
-        }
-        let Some(mark) = mark else { return Ok(()) };
-        let (head, tail) = match self.ranges.get(&mark.id) {
-            Some(&(head, tail)) => (head.to_owned(), tail.to_owned()),
-            // The marks stand outside and stay where they are.
-            None if self.bound.values().any(|id| *id == mark.id) => Default::default(),
-            None => self.batch.range(mark, false, &self.ns)?,
-        };
-        self.push(&head)?;
-        self.arrived = Some((mark.id, tail));
-        Ok(())
-    }
-
-    /// Opens the elements around this text, or leaves those that are open.
-    fn enter(&mut self, part: &ReviewPart) -> Result<()> {
-        self.arrive(part.arrived())?;
-        let Some(mark) = part.inserted.as_ref() else {
+    /// Opens the element of an insertion, or leaves the one that is open.
+    fn enter(&mut self, mark: Option<&ReviewMark>) -> Result<()> {
+        let Some(mark) = mark else {
             return self.close_around();
         };
         // Text can be written before its insertion is reached. It takes that element already.
@@ -270,8 +212,17 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         let (head, tail) = match first {
             Some(node) => {
                 let (head, tail) = tags(node)?;
-                (head.to_owned(), tail.to_owned())
+                let beside = |n: Option<Node<'a, 'i>>| {
+                    n.filter(|n| mark.moved && is_range_mark(*n, self.w))
+                        .map(raw)
+                        .unwrap_or_default()
+                };
+                (
+                    [beside(node.prev_sibling_element()), head].concat(),
+                    [tail, beside(node.next_sibling_element())].concat(),
+                )
             }
+            None if mark.moved => return Err(Error::Unrepresentable),
             None => self.batch.wrap(mark, false, &self.ns)?,
         };
         self.push(&head)?;
@@ -293,21 +244,10 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
     /// The insertion that the next text stands in, for markup without text of its own.
     fn enter_inside(&mut self) -> Result<()> {
         let id = self.inside.and_then(|node| self.bound.get(&node.id()));
-        let mut parts = self.parts.iter();
-        let part = id.and_then(|id| parts.find(|part| id_of(&part.inserted) == Some(*id)));
-        if let Some(part) = part.cloned() {
-            return self.enter(&part);
-        }
-        let open = self.arrived.as_ref().map(|(id, _)| *id);
-        let mut rest = self.parts[self.next..]
-            .iter()
-            .filter_map(|part| part.arrived());
-        if rest.any(|mark| Some(mark.id) == open) {
-            self.close_around()
-        } else {
-            self.arrive(None)?;
-            self.close_around()
-        }
+        let id = id.copied();
+        let mut marks = self.parts.iter().filter_map(|part| part.inserted.as_ref());
+        let mark = id.and_then(|id| marks.find(|mark| mark.id == id).cloned());
+        self.enter(mark.as_ref())
     }
 
     fn open_run(&mut self, run: Node<'a, 'i>, properties: String) -> Result<()> {
@@ -370,12 +310,8 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         let old = self.end_elements(mark);
         let mut xml = String::new();
         let (mut count, mut kept) = (0, 0);
-        for (change, tags) in [
-            (&self.end.inserted, ["ins", "moveTo"]),
-            (&self.end.removed, ["del", "moveFrom"]),
-        ] {
+        for (change, tag) in [(&self.end.inserted, "ins"), (&self.end.removed, "del")] {
             let Some(change) = change else { continue };
-            let tag = tags[usize::from(change.moved)];
             count += 1;
             let node = old.iter().find(|n| {
                 n.has_tag_name((self.w, tag)) && self.bound.get(&n.id()) == Some(&change.id)
@@ -585,7 +521,7 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         while self.cursor < bytes.end {
             self.removed(true)?;
             let part = self.even(bytes.end - self.cursor)?;
-            self.enter(&part)?;
+            self.enter(part.inserted.as_ref())?;
             let node = node.filter(|_| part.text.len() == bytes.len());
             self.text(run, &part, node)?;
             self.cursor += part.text.len();
@@ -618,7 +554,7 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             let texts = runs.map(|run| changes::run_text(run).map_err(|_| Error::Unrepresentable));
             let mut len = texts.collect::<Result<String>>()?.len();
             let part = self.parts.get(self.next).ok_or(Error::Unrepresentable)?;
-            let first = part.clone();
+            let inserted = part.inserted.clone();
             self.seen += len;
             while len > 0 {
                 let part = self.parts.get(self.next).ok_or(Error::Unrepresentable)?;
@@ -628,20 +564,18 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 self.next += 1;
             }
             self.close_run()?;
-            self.enter(&first)?;
-            let edge = |n: Option<Node<'a, 'i>>, end: &str| {
-                let name = ["moveFromRange", end].concat();
-                n.filter(|n| n.has_tag_name((self.w, name.as_str())))
+            self.enter(inserted.as_ref())?;
+            let moved = node.has_tag_name((self.w, "moveFrom"));
+            let edge = |n: Option<Node<'a, 'i>>| {
+                n.filter(|n| is_range_mark(*n, self.w))
+                    .ok_or(Error::Unrepresentable)
             };
-            let mut range = node.range();
-            if node.has_tag_name((self.w, "moveFrom")) {
-                if let Some(mark) = edge(node.prev_sibling_element(), "Start") {
-                    range.start = mark.range().start;
-                }
-                if let Some(mark) = edge(node.next_sibling_element(), "End") {
-                    range.end = mark.range().end;
-                }
-            }
+            let range = if moved {
+                edge(node.prev_sibling_element())?.range().start
+                    ..edge(node.next_sibling_element())?.range().end
+            } else {
+                node.range()
+            };
             let xml = self.removed_markup(node, range)?;
             self.push(&xml)?;
         }
@@ -666,7 +600,7 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 if let Some((_, tail)) = open.take() {
                     self.push(&tail)?;
                 }
-                self.enter(&part)?;
+                self.enter(part.inserted.as_ref())?;
                 let (head, tail) = self.batch.wrap(mark, true, &self.ns)?;
                 self.push(&head)?;
                 open = Some((inserted, tail));
@@ -774,20 +708,6 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
         Ok(())
     }
 
-    /// The marks of comments that stood in a removal, which is written anew or gone.
-    fn marks(&mut self, node: Node<'a, 'i>) -> Result<()> {
-        for child in node.children().filter(Node::is_element) {
-            let reference = child.has_tag_name((self.w, "r"))
-                && child.children().any(|n| comments::mark(n, self.w));
-            if reference || comments::mark(child, self.w) {
-                self.enter_inside()?;
-                self.close_run()?;
-                self.push(raw(child))?;
-            }
-        }
-        Ok(())
-    }
-
     fn run(&mut self, run: Node<'a, 'i>) -> Result<()> {
         let id = self.inside.and_then(|node| self.bound.get(&node.id()));
         let gone = id.is_some_and(|id| self.decided.get(id) == Some(&ReviewDecision::Reject));
@@ -838,11 +758,7 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
             }
             if let Some(&id) = self.bound.get(&node.id()) {
                 if node.has_tag_name((self.w, "del")) || node.has_tag_name((self.w, "moveFrom")) {
-                    let whole = self.kept.contains_key(&id);
                     self.removal(node, id)?;
-                    if !whole {
-                        self.marks(node)?;
-                    }
                 } else {
                     let outer = self.inside.replace(node);
                     self.walk(node)?;
@@ -851,18 +767,10 @@ impl<'a, 'i> Weaver<'a, 'i, '_, '_> {
                 continue;
             }
             // The marks of a move are written together with its text.
-            let tag = node.tag_name().name();
-            if is_range_mark(node, self.w) {
-                let written = if tag.starts_with("moveTo") {
-                    self.ranges
-                        .values()
-                        .any(|(start, end)| [*start, *end].contains(&raw(node)))
-                } else {
-                    beside(node).is_some_and(|n| self.bound.contains_key(&n.id()))
-                };
-                if written {
-                    continue;
-                }
+            if is_range_mark(node, self.w)
+                && beside(node).is_some_and(|n| self.bound.contains_key(&n.id()))
+            {
+                continue;
             }
             if changes::groups_runs(node, self.w) && node.has_children() {
                 let (head, tail) = tags(node)?;
@@ -951,10 +859,6 @@ fn unchanged(
     decided: &BTreeMap<RevisionId, ReviewDecision>,
     elements: BTreeMap<RevisionId, Vec<Node<'_, '_>>>,
 ) -> BTreeSet<RevisionId> {
-    let moved = |parts: &[ReviewPart], id| {
-        let mut marks = parts.iter().filter_map(|part| part.removed.as_ref());
-        marks.any(|mark| mark.id == id && mark.moved)
-    };
     let of = |parts: &[ReviewPart], id| -> (String, Vec<TextFormat>, BTreeSet<RevisionId>) {
         let (mut text, mut formats) = (String::new(), Vec::new());
         let mut changes = BTreeSet::new();
@@ -975,11 +879,7 @@ fn unchanged(
             let (old, new) = (of(before, id), of(after, id));
             let gone = old.2.difference(&new.2).all(|id| decided.contains_key(id));
             let settled = old.2.iter().any(|id| decided.contains_key(id));
-            moved(before, id) == moved(after, id)
-                && old.0 == new.0
-                && new.2.is_subset(&old.2)
-                && gone
-                && (old.1 == new.1 || settled)
+            old.0 == new.0 && new.2.is_subset(&old.2) && gone && (old.1 == new.1 || settled)
         })
         .collect()
 }
@@ -1048,7 +948,6 @@ pub(super) fn paragraph<'a, 'i>(
     let restored = restore(&segments, &mut targets, old, text, gaps);
     let kept = unchanged(&earlier, &parts, &decided, elements.clone());
     elements.retain(|id, _| kept.contains(id));
-    let ranges = ranges(p, w, &bound);
     let index = segments
         .iter()
         .enumerate()
@@ -1082,8 +981,6 @@ pub(super) fn paragraph<'a, 'i>(
         out: String::new(),
         cursor: 0,
         around: None,
-        arrived: None,
-        ranges,
         end: review_end(after.revisions(id)?),
         reformatted: after
             .revisions(id)?
@@ -1103,7 +1000,6 @@ pub(super) fn paragraph<'a, 'i>(
     weaver.walk(p)?;
     weaver.removed(true)?;
     weaver.close()?;
-    weaver.arrive(None)?;
     if weaver.cursor != text.len() || weaver.next != weaver.parts.len() {
         return Err(Error::Unrepresentable);
     }

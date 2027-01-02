@@ -71,16 +71,12 @@ pub struct ReviewPart {
     /// The place in the final text that this was made from. New and removed text has none.
     pub source: Option<Range<usize>>,
     pub inserted: Option<ReviewMark>,
-    /// The move whose text this was inserted into.
-    pub within: Option<ReviewMark>,
     pub removed: Option<ReviewMark>,
     /// The change of format with the formats from before, relative to this text.
     pub changed: Option<(ReviewMark, Vec<TextFormat>)>,
     pub formats: Vec<TextFormat>,
     /// The final text has to take these formats, because it did not have them before.
     pub(super) patched: bool,
-    /// Where this text stood in the paragraph, counted with everything that was removed.
-    pub(super) place: Option<usize>,
 }
 
 impl ReviewPart {
@@ -109,12 +105,10 @@ impl ReviewPart {
             text: self.text[at..].to_owned(),
             source: self.source.as_ref().map(|s| s.start + at..s.end),
             inserted: self.inserted.clone(),
-            within: self.within.clone(),
             removed: self.removed.clone(),
             changed: right,
             formats: cut(&self.formats, at..len),
             patched: self.patched,
-            place: self.place.map(|place| place + at),
         };
         self.changed = left;
         self.formats = cut(&self.formats, 0..at);
@@ -125,22 +119,9 @@ impl ReviewPart {
         tail
     }
 
-    /// The move that brought this text here.
-    pub fn arrived(&self) -> Option<&ReviewMark> {
-        let own = self.inserted.as_ref().filter(|mark| mark.moved);
-        self.within.as_ref().or(own)
-    }
-
-    /// Text that was inserted here, and moved text around it, can have marks of their own.
-    fn cover(&mut self, mark: ReviewMark) {
-        let (own, around) = (&mut self.inserted, &mut self.within);
-        if mark.moved && own.is_some() {
-            *around = Some(mark);
-        } else if let Some(before) = own.replace(mark)
-            && before.moved
-        {
-            *around = Some(before);
-        }
+    fn moved(&self) -> bool {
+        let moved = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| m.moved);
+        moved(&self.inserted) || moved(&self.removed)
     }
 }
 
@@ -282,27 +263,19 @@ impl Sequence {
                 }
                 (ReviewMark::of(r), previous)
             });
-            let mut part = ReviewPart {
+            let mut own = Vec::new();
+            copy_formats(&mut own, formats, at..end, 0);
+            found.parts.push(ReviewPart {
                 text: text[at..end].to_owned(),
                 source: Some(at..end),
+                inserted: covering(revisions, false, at).next().map(ReviewMark::of),
+                removed: None,
                 changed,
-                ..ReviewPart::default()
-            };
-            copy_formats(&mut part.formats, formats, at..end, 0);
-            covering(revisions, false, at).for_each(|r| part.cover(ReviewMark::of(r)));
-            found.parts.push(part);
-        }
-        let mut place = 0;
-        for part in &mut found.parts {
-            part.place = Some(place);
-            place += part.text.len();
+                formats: own,
+                patched: false,
+            });
         }
         found
-    }
-
-    /// The length of the text with everything that was removed.
-    pub fn whole_len(&self) -> usize {
-        self.parts.iter().map(|part| part.text.len()).sum()
     }
 
     fn push_removed(&mut self, holder: &Revision, revisions: &[Revision]) {
@@ -338,7 +311,7 @@ impl Sequence {
                     copy_formats(&mut previous, &piece.previous, at - start..end - start, 0);
                     part.changed = Some((ReviewMark::of(revision), previous));
                 } else {
-                    part.cover(ReviewMark::of(revision));
+                    part.inserted = Some(ReviewMark::of(revision));
                 }
             }
             self.parts.push(part);
@@ -388,20 +361,21 @@ impl Sequence {
         Ok(first..end)
     }
 
-    /// The move that the text on both sides of a range arrived with.
-    fn around(&self, range: &Range<usize>) -> Option<ReviewMark> {
-        let left = self.parts.get(range.start.checked_sub(1)?)?.arrived()?;
-        let right = match self.parts.get(range.end) {
-            Some(part) => part.arrived(),
-            None => self.end.inserted.as_ref().filter(|mark| mark.moved),
-        };
-        right.filter(|right| right.id == left.id).cloned()
-    }
-
-    /// What was moved away from here stays as it is.
+    /// Text can neither enter moved text nor take it away, because both ends of a move agree.
     fn check_moves(&self, range: &Range<usize>) -> Result<(), ModelError> {
-        let left = |part: &ReviewPart| part.removed.as_ref().is_some_and(|mark| mark.moved);
-        if self.parts[range.clone()].iter().any(left) {
+        if self.parts[range.clone()].iter().any(ReviewPart::moved) {
+            return Err(ModelError::InvalidLocation);
+        }
+        let right = match self.parts.get(range.end) {
+            Some(part) => &part.inserted,
+            None => &self.end.inserted,
+        };
+        if range.start > 0
+            && let Some(left) = self.parts.get(range.start - 1)
+            && let (Some(left), Some(right)) = (&left.inserted, right)
+            && left.moved
+            && left.id == right.id
+        {
             return Err(ModelError::InvalidLocation);
         }
         Ok(())
@@ -413,7 +387,6 @@ impl Sequence {
         self.check_moves(&range)?;
         let new = (!text.is_empty()).then(|| ReviewPart {
             text: text.to_owned(),
-            inserted: self.around(&range),
             ..ReviewPart::default()
         });
         self.parts.splice(range, new);
@@ -432,9 +405,8 @@ impl Sequence {
         self.check_moves(&range)?;
         let own = |part: &ReviewPart| {
             let mark = part.inserted.as_ref();
-            part.removed.is_none() && mark.is_some_and(|m| m.author == author && !m.moved)
+            part.removed.is_none() && mark.is_some_and(|m| m.author == author)
         };
-        let within = self.around(&range);
         let removal = ReviewMark::new(author, time)?;
         let mut taken: Vec<_> = self.parts.splice(range.clone(), None).collect();
         taken.retain(|part| !own(part));
@@ -454,7 +426,6 @@ impl Sequence {
             let new = ReviewPart {
                 text: text.to_owned(),
                 inserted: Some(ReviewMark::new(author, time)?),
-                within,
                 ..ReviewPart::default()
             };
             self.parts.insert(at, new);
@@ -487,7 +458,6 @@ impl Sequence {
         // What was removed for good must not come back from the copies, and the rest stays in place.
         let mark = ReviewMark::new(author, time)?;
         for part in &mut kept {
-            part.place = None;
             part.inserted = Some(mark.clone());
         }
         let new = ReviewPart {
@@ -542,10 +512,6 @@ impl Sequence {
         for source in next.parts.iter_mut().filter_map(|p| p.source.as_mut()) {
             *source = source.start + at..source.end + at;
         }
-        let before = self.whole_len();
-        for place in next.parts.iter_mut().filter_map(|p| p.place.as_mut()) {
-            *place += before;
-        }
         self.parts.append(&mut next.parts);
         if kept == Kept::Nothing {
             self.paragraph = next.paragraph;
@@ -559,9 +525,7 @@ impl Sequence {
     pub fn divide(&mut self, at: usize) -> Result<Self, ModelError> {
         // At the start nothing stays in front, also not the removed text that stands there.
         let index = if at == 0 { 0 } else { self.cut(at)? };
-        if self.around(&(index..index)).is_some() {
-            return Err(ModelError::InvalidLocation);
-        }
+        self.check_moves(&(index..index))?;
         let moved = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| m.moved);
         if moved(&self.end.inserted) || moved(&self.end.removed) {
             return Err(ModelError::InvalidLocation);
@@ -597,67 +561,6 @@ impl Sequence {
         let index = self.cut(start)?;
         self.parts.drain(..index);
         Ok(())
-    }
-
-    /// Takes the text out that a move brought here, without the mark of the move.
-    pub fn take_arrived(&mut self, id: RevisionId) -> Vec<ReviewPart> {
-        let here = |part: &ReviewPart| part.arrived().is_some_and(|mark| mark.id == id);
-        let (mut taken, kept): (Vec<_>, _) =
-            std::mem::take(&mut self.parts).into_iter().partition(here);
-        self.parts = kept;
-        for part in &mut taken {
-            if part.within.take().is_none() {
-                part.inserted = None;
-            }
-            part.source = None;
-            part.place = None;
-            part.patched = part.removed.is_none();
-        }
-        taken
-    }
-
-    /// Puts this text in place of the one that a move took away.
-    pub fn bring_back(&mut self, id: RevisionId, text: Vec<ReviewPart>) -> Result<(), ModelError> {
-        let gone = |part: &ReviewPart| part.removed.as_ref().is_some_and(|mark| mark.id == id);
-        let at = self.parts.iter().position(gone);
-        let at = at.ok_or(ModelError::InvalidLocation)?;
-        self.parts.retain(|part| !gone(part));
-        self.parts.splice(at..at, text);
-        Ok(())
-    }
-
-    /// Whether this text is the one that a move took away from here, without changes of its own.
-    pub fn same_left(&self, id: RevisionId, text: &[ReviewPart]) -> bool {
-        let gone = |part: &&ReviewPart| part.removed.as_ref().is_some_and(|mark| mark.id == id);
-        let whole = |parts: &mut dyn Iterator<Item = &ReviewPart>| {
-            let (mut all, mut formats) = (String::new(), Vec::new());
-            for part in parts {
-                copy_formats(&mut formats, &part.formats, 0..part.text.len(), all.len());
-                all.push_str(&part.text);
-            }
-            (all, formats)
-        };
-        let plain = |part: &ReviewPart| {
-            part.inserted.is_none() && part.removed.is_none() && part.changed.is_none()
-        };
-        text.iter().all(plain)
-            && whole(&mut text.iter()) == whole(&mut self.parts.iter().filter(gone))
-    }
-
-    /// Text that was moved away to a place that is gone is only removed.
-    pub fn leave(&mut self, id: RevisionId) {
-        let marks = self
-            .parts
-            .iter_mut()
-            .filter_map(|part| part.removed.as_mut());
-        for mark in marks.filter(|mark| mark.id == id) {
-            mark.moved = false;
-        }
-    }
-
-    /// Whether no text is left, removed text included.
-    pub fn is_blank(&self) -> bool {
-        self.parts.iter().all(|part| part.text.is_empty())
     }
 
     /// Whether text stands before a byte of the final text, removed text included.
@@ -756,11 +659,12 @@ impl Sequence {
     pub fn decide(&mut self, accept: bool, chosen: impl Fn(RevisionId) -> bool) -> bool {
         let hit = |mark: &Option<ReviewMark>| mark.as_ref().is_some_and(|m| chosen(m.id));
         self.parts.retain(|part| {
-            if accept {
-                !hit(&part.removed)
+            let gone = if accept {
+                &part.removed
             } else {
-                !hit(&part.inserted) && !hit(&part.within)
-            }
+                &part.inserted
+            };
+            !hit(gone)
         });
         for part in &mut self.parts {
             if part
@@ -775,9 +679,6 @@ impl Sequence {
             }
             if hit(&part.inserted) {
                 part.inserted = None;
-            }
-            if hit(&part.within) {
-                part.within = None;
             }
             if hit(&part.removed) {
                 part.removed = None;
@@ -928,11 +829,9 @@ struct Open {
 struct Builder {
     removals: Ids,
     insertions: Ids,
-    arrivals: Ids,
     formats: Ids,
     removed: Option<Open>,
     inserted: Option<Open>,
-    arrived: Option<Open>,
     changed: Option<Open>,
 }
 
@@ -1016,10 +915,7 @@ impl Builder {
     ) -> Result<(), ModelError> {
         let (open, ids) = (&mut self.removed, &mut self.removals);
         let removed = entry(open, ids, end.removed.as_ref(), found, at, removal)?;
-        let (open, ids) = match &end.inserted {
-            Some(mark) if mark.moved => (&mut self.arrived, &mut self.arrivals),
-            _ => (&mut self.inserted, &mut self.insertions),
-        };
+        let (open, ids) = (&mut self.inserted, &mut self.insertions);
         let inserted = entry(open, ids, end.inserted.as_ref(), found, at, insertion)?;
         for index in [removed, inserted].into_iter().flatten() {
             found[index].end = true;
@@ -1064,12 +960,15 @@ impl Builder {
         held: Option<&Held>,
         found: &mut Vec<Revision>,
     ) -> Result<(), ModelError> {
-        let own = part.inserted.as_ref().filter(|mark| !mark.moved);
-        let (open, ids) = (&mut self.arrived, &mut self.arrivals);
-        let arrived = entry(open, ids, part.arrived(), found, bytes.start, insertion)?;
-        let (open, ids) = (&mut self.inserted, &mut self.insertions);
-        let inserted = entry(open, ids, own, found, bytes.start, insertion)?;
-        for index in [arrived, inserted].into_iter().flatten() {
+        let index = entry(
+            &mut self.inserted,
+            &mut self.insertions,
+            part.inserted.as_ref(),
+            found,
+            bytes.start,
+            insertion,
+        )?;
+        if let Some(index) = index {
             cover(&mut found[index], held, bytes);
         }
         Ok(())

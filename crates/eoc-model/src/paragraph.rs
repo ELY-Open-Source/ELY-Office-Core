@@ -117,8 +117,6 @@ pub struct ParagraphFlow {
     pub bidi: Option<bool>,
     pub adjust_right_indent: Option<bool>,
     pub suppress_auto_hyphens: Option<bool>,
-    /// Leaves the lines out of the count of `LineNumbers`.
-    pub suppress_line_numbers: Option<bool>,
     /// Automatic line spacing uses 240ths of a line. Other distances are twips.
     pub line: Option<LineSpacing>,
     pub tabs: Vec<TabStop>,
@@ -258,8 +256,6 @@ pub struct Section {
     pub footer: HeaderFooter,
     pub number_format: NumberFormat,
     pub number_start: Option<u32>,
-    pub borders: Option<PageBorders>,
-    pub line_numbers: Option<LineNumbers>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -346,9 +342,6 @@ impl Page {
 
 impl Section {
     pub fn validate(&self) -> Result<(), ModelError> {
-        if self.line_numbers.is_some_and(|numbers| numbers.every == 0) {
-            return Err(ModelError::InvalidLocation);
-        }
         let (width, _) = self.page.content_size()?;
         let mut free = width;
         for (i, c) in self.columns.iter().enumerate() {

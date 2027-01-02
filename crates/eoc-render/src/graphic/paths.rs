@@ -247,6 +247,7 @@ pub(super) struct Connector {
     start: Point,
     end: Point,
     stroke: Option<Stroke>,
+    zoom: f64,
 }
 
 fn endpoint(model: &Model, id: ObjectId, toward: Point) -> Result<Point> {
@@ -281,19 +282,19 @@ impl Connector {
         [a, b]: [ObjectId; 2],
         style: &DrawingStyle,
         parent: Option<ObjectId>,
+        zoom: f64,
     ) -> Result<Self> {
         let (start, end) = if model.slide_of(id)?.is_some() {
             let mut points = model.connector_points(id)?;
             if let Some(owner) = parent {
                 let transform = model.slide_geometry(owner)?;
-                let size = |to: usize| {
-                    let [a, b] = [0, to].map(|i| transform.corners_emu[i]);
-                    (b[0] - a[0]).hypot(b[1] - a[1])
-                };
-                let (width, height) = (size(1), size(3));
+                let space = model.group_space(owner)?;
                 for point in &mut points {
                     let [x, y] = transform.local_fraction(*point)?;
-                    *point = [x * width, y * height];
+                    *point = [
+                        space.left_emu as f64 + x * space.width_emu as f64,
+                        space.top_emu as f64 + y * space.height_emu as f64,
+                    ];
                 }
             }
             let [start, end] = points.map(|[x, y]| Point { x, y });
@@ -307,6 +308,7 @@ impl Connector {
         let margin = style
             .stroke
             .map_or(EMU_PER_LOGICAL_PX as u64, |s| s.width_emu) as f64
+            * zoom
             / 2.;
         let bounds = Rect {
             left: start.x.min(end.x) - margin,
@@ -320,6 +322,7 @@ impl Connector {
             end,
             bounds,
             stroke: style.stroke,
+            zoom,
         })
     }
 
@@ -342,7 +345,11 @@ impl Connector {
         line(
             canvas,
             &b.finish().ok_or(RenderError::InvalidGeometry)?,
-            scale,
+            Scale {
+                x: scale.x * self.zoom,
+                y: scale.y * self.zoom,
+                ..scale
+            },
             stroke,
         )
     }

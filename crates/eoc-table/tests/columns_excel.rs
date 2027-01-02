@@ -324,7 +324,7 @@ fn a_filled_column_reads_whole_columns_and_its_own_row() -> Result {
 }
 
 /// A file without the mark of an array holds what Excel calculates in the old way: where a formula
-/// needs one value, a column gives the one of the own row. The reader marks these places with a sign.
+/// needs one value, a column gives the one of the own row.
 #[test]
 fn a_plain_formula_of_a_file_takes_single_values_where_it_needs_one() -> Result {
     for (text, expected) in [
@@ -350,20 +350,12 @@ fn a_plain_formula_of_a_file_takes_single_values_where_it_needs_one() -> Result 
         let found = numbers(|doc, sheet| {
             change(doc, |tx| {
                 let mut grid = table(tx.model(), sheet)?.clone();
-                let first = CellAddress {
-                    table: sheet,
-                    row: 3,
-                    column: 3,
-                };
-                let formula = eoc_table::formula::parse(text).unwrap();
-                let signed = formula.signed(tx.model(), first);
-                let text = signed.unwrap_or_else(|| text.to_owned());
                 for row in 3..9 {
-                    let formula = CellValue::Formula(text.clone());
+                    let formula = CellValue::Formula(text.into());
                     grid.set_value(row, 3, formula).unwrap();
                 }
                 let mut lists = grid.structured_tables().to_vec();
-                lists[0].columns[3].calculated = Some(text);
+                lists[0].columns[3].calculated = Some(text.into());
                 lists[0].columns[3].array = false;
                 grid.set_structured_tables(lists).unwrap();
                 tx.replace(sheet, Object::Table(grid))

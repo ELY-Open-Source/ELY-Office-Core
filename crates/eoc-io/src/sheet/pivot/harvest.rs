@@ -193,16 +193,11 @@ pub(super) fn texts(
     let frame = Frame::new(layout, report);
     let (top, left) = (frame.first_data_row(), frame.first_data_column());
     let several = layout.values.len() > 1;
-    for (page, (row, column)) in layout.pages.iter().zip(layout.page_places()) {
+    for (i, page) in layout.pages.iter().enumerate() {
         match page.include.as_deref() {
-            None => report.all = report.all.take().or_else(|| sheet.text(row, column + 1)),
+            None => report.all = report.all.take().or_else(|| sheet.text(i as u32, 1)),
             Some([_]) => {}
-            Some(_) => {
-                report.several = report
-                    .several
-                    .take()
-                    .or_else(|| sheet.text(row, column + 1));
-            }
+            Some(_) => report.several = report.several.take().or_else(|| sheet.text(i as u32, 1)),
         }
     }
     let compact = layout

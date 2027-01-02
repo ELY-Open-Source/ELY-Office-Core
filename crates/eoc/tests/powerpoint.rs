@@ -631,29 +631,41 @@ fn text_that_a_format_does_not_hold_is_converted_and_pasted_with_named_losses() 
         );
     }
 
-    // An edit that the file cannot hold is still refused when it is saved.
+    // An edit that the file cannot hold is still refused when it is saved. Microsoft PowerPoint
+    // 16.0.20625 writes the space between letters into ODP, so that is none.
     let host = session.create(odp).unwrap();
-    let document = session.document(host).unwrap();
-    let before = document.snapshot().unwrap();
-    let page = before.model().slides()[0];
-    let spaced = document
-        .edit(before.version(), |tx| {
-            let drawing = Drawing {
-                left_emu: 0,
-                top_emu: 0,
-                width_emu: 3_600_000,
-                height_emu: 720_000,
-                shape: Shape::TextBox("text".into()),
-            };
-            let id = tx.insert_on_slide(page, drawing)?;
-            let format = Format {
-                spacing: Some(20),
-                ..Format::default()
-            };
-            tx.set_text_format(id, 0..4, format)
-        })
-        .unwrap();
-    assert!(session.encode(&spaced, SaveTarget::NewFile).is_err());
+    let spacing = Format {
+        spacing: Some(20),
+        ..Format::default()
+    };
+    let kern = Format {
+        kern: Some(36),
+        ..Format::default()
+    };
+    for (format, held) in [(spacing, true), (kern, false)] {
+        let document = session.document(host).unwrap();
+        let before = document.snapshot().unwrap();
+        let page = before.model().slides()[0];
+        let edited = document
+            .edit(before.version(), |tx| {
+                let drawing = Drawing {
+                    left_emu: 0,
+                    top_emu: 0,
+                    width_emu: 3_600_000,
+                    height_emu: 720_000,
+                    shape: Shape::TextBox("text".into()),
+                };
+                let id = tx.insert_on_slide(page, drawing)?;
+                tx.set_text_format(id, 0..4, format.clone())
+            })
+            .unwrap();
+        let saved = session.encode(&edited, SaveTarget::NewFile);
+        if held {
+            assert_eq!(first(&mut session, &saved.unwrap()), format);
+        } else {
+            assert_eq!(saved.err(), Some(eoc::FileError::Unrepresentable));
+        }
+    }
 }
 
 /// Flags of runs, details of fonts and the last paragraph mark are not in the model. Text that has

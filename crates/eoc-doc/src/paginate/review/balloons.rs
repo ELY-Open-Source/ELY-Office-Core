@@ -161,12 +161,9 @@ impl Pager<'_> {
                 if source.is_empty() {
                     continue;
                 }
-                // A comment on removed text alone stands at a point, also behind the last letter.
-                while ranges.last().is_some_and(|(r, _)| {
-                    r.start < source.end || r.is_empty() && r.start == source.end
-                }) {
+                while ranges.last().is_some_and(|(r, _)| r.start < source.end) {
                     let (bytes, comment) = ranges.pop().ok_or(PaginationError::InvalidGeometry)?;
-                    if bytes.end <= source.start && !bytes.is_empty() {
+                    if bytes.end <= source.start {
                         continue;
                     }
                     let byte = line.line.bytes.start + bytes.start.saturating_sub(source.start);

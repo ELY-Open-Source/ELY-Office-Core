@@ -216,34 +216,12 @@ pub(in crate::word) fn write(
         let parsed = collect(p, w)?;
         let found =
             comments::anchors(p, w, &parsed.segments).map_err(|_| Error::Unrepresentable)?;
-        let mut found = comments.group(found)?;
         let next = comments.apply(before, after, id, &found, &mut budget)?;
-        for anchor in &mut found {
-            let Some(goal) = next.iter().find(|goal| goal.key == anchor.key) else {
-                continue;
-            };
-            let held = |spot: CommentSpot| CommentSpot { held: true, ..spot };
-            if goal.spot.is_some_and(|spot| spot.held)
-                && anchor.bytes == goal.bytes
-                && anchor.spot != goal.spot
-                && anchor.spot.map(held) == goal.spot
-            {
-                for key in anchor.keys() {
-                    place::hold(p, w, key, &mut edits)?;
-                }
-                anchor.spot = goal.spot;
-            }
-        }
         let written = !revisions.remove(&id) && parsed.text == model_text(after, id)?;
         if written && found == next {
             continue;
         }
-        // Only the source knows where marks stand among removed text.
-        let drawn = match next.iter().any(|anchor| anchor.spot.is_some()) {
-            true => Err(Error::Unrepresentable),
-            false => render::paragraph(p, w, after, id, &next, &mut batch, &mut budget),
-        };
-        match drawn {
+        match render::paragraph(p, w, after, id, &next, &mut batch, &mut budget) {
             Ok(value) => edits.set_inner(p, value)?,
             // Runs that carry notes, links or fields stay as they are and only the marks move.
             Err(Error::Unrepresentable) if written => {

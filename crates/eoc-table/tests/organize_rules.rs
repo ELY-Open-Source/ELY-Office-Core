@@ -91,11 +91,11 @@ fn scale(range: CellRange) -> SheetRule {
             condition: Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    color: [0, 0, 0].into(),
+                    rgb: [0, 0, 0],
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    color: [100, 100, 100].into(),
+                    rgb: [100, 100, 100],
                 },
             ]),
         },

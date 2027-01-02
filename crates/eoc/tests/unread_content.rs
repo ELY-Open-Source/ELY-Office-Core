@@ -446,7 +446,7 @@ fn layout_that_is_not_drawn_yet_is_named_and_stops_nothing() {
         r#"<w:shd w:val="clear" w:color="auto" w:fill="auto"/>"#.to_owned(),
         r#"<w:textAlignment w:val="auto"/>"#.to_owned(),
     ];
-    let borders = r#"<w:pgBorders><w:left w:val="apples" w:sz="4"/></w:pgBorders>"#;
+    let borders = r#"<w:pgBorders><w:left w:val="double" w:sz="4"/></w:pgBorders>"#;
     let section = format!(r#"<w:sectPr>{PAPER}{borders}<w:lnNumType w:countBy="5"/></w:sectPr>"#);
     let mut body: String = shown.iter().chain(&plain).map(|pr| p(pr)).collect();
     // Cells show no border of a paragraph yet, so there every kind is named.
@@ -483,7 +483,12 @@ fn layout_that_is_not_drawn_yet_is_named_and_stops_nothing() {
         }
     }
     let mut wanted = shown.to_vec();
-    wanted.extend([borders.to_owned(), edge("dashDotStroked"), edge("double")]);
+    wanted.extend([
+        borders.to_owned(),
+        r#"<w:lnNumType w:countBy="5"/>"#.to_owned(),
+        edge("dashDotStroked"),
+        edge("double"),
+    ]);
     named.sort();
     wanted.sort();
     assert_eq!(named, wanted);

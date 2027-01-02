@@ -341,7 +341,6 @@ fn shadow_blur_extends_damage_without_extending_the_hit_target() {
                 offset_emu: xy(10, 0),
                 blur_emu: PX as u64,
                 rgba: RED,
-                ..Shadow::default()
             }),
             ..filled(Fill::Solid(BLUE))
         },
@@ -354,13 +353,13 @@ fn shadow_blur_extends_damage_without_extending_the_hit_target() {
     );
     assert_eq!(pixel(&tile, 5, 6), BLUE);
     assert_eq!(hit(&list, 5, 6), Some(Target::Drawing(id)));
-    // PowerPoint fades as a Gaussian with a third of the blur, which hardly leaves the edge here.
+    // A radius-one box has nine samples. Only one covers the outer corner.
     for (x, y, expected) in [
         (11, 6, CLEAR),
-        (12, 3, CLEAR),
-        (12, 5, [3, 0, 0, 3]),
+        (12, 3, [28, 0, 0, 28]),
+        (12, 5, [85, 0, 0, 85]),
         (15, 6, RED),
-        (19, 6, [3, 0, 0, 3]),
+        (19, 6, [85, 0, 0, 85]),
         (20, 6, CLEAR),
     ] {
         assert_eq!(pixel(&tile, x, y), expected);
@@ -575,32 +574,4 @@ fn rotated_clip_across_frozen_panes_matches_every_tile_byte_in_both_directions()
         }
     }
     Ok(())
-}
-
-/// The edge of a shadow in PowerPoint 16.0.20625, every sixth of the blur from outside inwards.
-#[test]
-fn a_blurred_edge_fades_as_in_powerpoint() {
-    let mut model = Model::default();
-    let id = insert(
-        &mut model,
-        Shape::Rectangle,
-        [200, -30, 100, 100],
-        DrawingStyle {
-            shadow: Some(Shadow {
-                offset_emu: xy(-170, 0),
-                blur_emu: 24 * PX as u64,
-                ..Shadow::default()
-            }),
-            ..filled(Fill::Solid(BLUE))
-        },
-    );
-    let list = list(model, &[layer(id)]);
-    let tile = list.paint(region(0, 18, 64, 4), 1 << 20).unwrap();
-    for (step, drawn) in [0, 2, 6, 19, 44, 83, 133, 182, 218, 240, 250, 254]
-        .into_iter()
-        .enumerate()
-    {
-        let alpha = pixel(&tile, 6 + 4 * step as u32, 20)[3];
-        assert!(alpha.abs_diff(drawn) <= 3, "{step}: {alpha} {drawn}");
-    }
 }

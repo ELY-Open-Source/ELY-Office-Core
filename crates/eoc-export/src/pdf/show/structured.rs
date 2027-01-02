@@ -1,8 +1,7 @@
 use super::*;
-use crate::show::gradient::Gradient;
 use crate::show::structured::{Content, Grid, Structured};
 use crate::structure::Role;
-use eoc_model::{Fill, Object};
+use eoc_model::Object;
 
 impl Painter<'_, '_> {
     pub(super) fn structured(
@@ -61,30 +60,6 @@ impl Painter<'_, '_> {
         grid: &Grid,
         cells: &BTreeMap<(u32, u32), Node>,
     ) -> Result<()> {
-        if let Some((fill, size)) = &grid.ground {
-            let [left, top] = grid.outside;
-            let [width, height] = size.map(|side| pt(side as i64));
-            writeln!(
-                page.content,
-                "/Artifact BMC\nq 1 0 0 1 {} {} cm",
-                pt(left),
-                pt(top)
-            )?;
-            if let Fill::Solid([r, g, b, alpha]) = *fill {
-                self.paints.opacity(page, alpha)?;
-                writeln!(
-                    page.content,
-                    "{}0 0 {width} {height} re f",
-                    color([r, g, b])
-                )?;
-            } else if let Some(gradient) = Gradient::new(fill, *size) {
-                writeln!(page.content, "0 0 {width} {height} re W n")?;
-                let lost = PdfError::InvalidStructure;
-                self.paints
-                    .gradient(&mut self.out, page, gradient, u8::MAX, lost)?;
-            }
-            page.content.push_str("Q\nEMC\n");
-        }
         let mut current = None;
         if !grid.bands.is_empty() {
             page.content.push_str("/Artifact BMC\n");
@@ -93,24 +68,15 @@ impl Painter<'_, '_> {
                     self.out.check()?;
                 }
                 let [x1, y1, x2, y2] = band.rect;
-                let [r, g, b, alpha] = band.color;
-                let clear = alpha != u8::MAX;
-                if clear {
-                    page.content.push_str("q\n");
-                    self.paints.opacity(page, alpha)?;
-                }
                 writeln!(
                     page.content,
                     "{}{} {} {} {} re f",
-                    color([r, g, b]),
+                    color(band.color),
                     pt(x1),
                     pt(y1),
                     pt(x2 - x1),
                     pt(y2 - y1)
                 )?;
-                if clear {
-                    page.content.push_str("Q\n");
-                }
             }
             page.content.push_str("EMC\n");
         }
@@ -126,7 +92,7 @@ impl Painter<'_, '_> {
             };
             current = Some((cell, node));
             if label.angle == 0 {
-                self.line(page, row, &label.formats, Some(node))?;
+                self.line(page, row, &[], Some(node))?;
             } else {
                 let s = label.angle.signum();
                 writeln!(
@@ -143,7 +109,7 @@ impl Painter<'_, '_> {
                     text: row.text.clone(),
                     line: row.line.clone(),
                 };
-                self.line(page, &local, &label.formats, Some(node))?;
+                self.line(page, &local, &[], Some(node))?;
                 page.content.push_str("Q\n");
             }
         }

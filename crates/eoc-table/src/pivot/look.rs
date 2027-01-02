@@ -66,12 +66,7 @@ fn shaped(old: &PivotLook, layout: &PivotLayout, report: &Report) -> Option<Pivo
             report.range.first_row + frame.top,
             report.range.first_column,
         ),
-        page_rows: layout.page_size().0,
-        page_columns: PivotLook::page_heights(
-            layout.pages.len() as u32,
-            layout.page_size(),
-            layout.pages_across,
-        ),
+        page_rows: layout.pages.len() as u32,
         heading_row: u32::from(!bare),
         header_rows: frame.header_rows,
         label_columns: frame.first_data_column(),

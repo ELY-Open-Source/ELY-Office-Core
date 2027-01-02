@@ -9,13 +9,6 @@ use eoc_model::{
 };
 
 const HALF: i64 = EMU_PER_PT / 2;
-/// Word draws boxes on dots of 1/600 inch. The margin of these pages is a whole number of them.
-const DOT: i64 = 1524;
-
-/// The nearest dot.
-fn dot(place: i64) -> i64 {
-    (place as f64 / DOT as f64).round() as i64 * DOT
-}
 const RED: [u8; 3] = [255, 0, 0];
 const YELLOW: [u8; 3] = [255, 255, 0];
 const CYAN: [u8; 3] = [0, 255, 255];
@@ -95,22 +88,21 @@ fn a_box_stands_outside_the_text_and_takes_height() -> Result<()> {
     let pages = lay_out(6, &[("A", flow), ("B", ParagraphFlow::default())], 15)?;
     let edge = 3 * HALF;
     assert_eq!(baselines(&pages[0]), [edge, 2 * edge + ROW]);
-    // Word leaves 1.5 points beside the text in addition to the stated distance. It cuts these 45.8
-    // dots off to 45, and the 4.2 dots of the line to 4.
-    let (inner, outer, line) = (45 * DOT, 49 * DOT, 4 * DOT);
-    let (right, top, bottom) = (dot(WIDTH), dot(HALF), dot(5 * HALF + ROW));
+    // Word leaves 1.5 points beside the text in addition to the stated distance.
+    let (inner, outer) = (11 * HALF, 12 * HALF);
     assert_eq!(
         rects(&pages[0], YELLOW),
-        [[-inner, top, right + 2 * inner, bottom - top]]
+        [[-inner, HALF, WIDTH + 2 * inner, ROW + 4 * HALF]]
     );
-    let across = right + 2 * outer;
+    let bottom = HALF + ROW + 4 * HALF;
+    let across = WIDTH + 2 * outer;
     assert_eq!(
         rects(&pages[0], RED),
         [
-            [-outer, top - line, across, line],
-            [-outer, bottom, across, line],
-            [-outer, top - line, line, bottom + 2 * line - top],
-            [right + inner, top - line, line, bottom + 2 * line - top],
+            [-outer, 0, across, HALF],
+            [-outer, bottom, across, HALF],
+            [-outer, 0, HALF, bottom + HALF],
+            [WIDTH + inner, 0, HALF, bottom + HALF],
         ]
     );
     Ok(())
@@ -142,8 +134,7 @@ fn equal_boxes_join_and_other_indents_part_them() -> Result<()> {
     lines.between = line(1);
     let parts = lay_out(6, &[("A", between.clone()), ("B", between)], 15)?;
     assert_eq!(baselines(&parts[0]), [edge, edge + ROW + 5 * HALF]);
-    let below = dot(edge + ROW + 3 * HALF);
-    assert_eq!(rects(&parts[0], RED)[1][1], below - 4 * DOT);
+    assert_eq!(rects(&parts[0], RED)[1][1], edge + ROW + 2 * HALF);
     Ok(())
 }
 
@@ -181,21 +172,20 @@ fn shading_fills_the_gap_between_shaded_paragraphs() -> Result<()> {
         &[("A", flow(YELLOW, 0, 120)), ("B", flow(CYAN, 200, 100))],
         12,
     )?;
-    let (left, width) = (-12 * DOT, dot(WIDTH) + 24 * DOT);
-    let (row, gap) = (dot(ROW), dot(ROW + 120 * twips));
+    let (left, width) = (-3 * HALF, WIDTH + 6 * HALF);
     let ground = rects(&both[0], YELLOW);
     assert_eq!(
         ground,
-        [[left, 0, width, row], [left, row, width, gap - row]]
+        [[left, 0, width, ROW], [left, ROW, width, 120 * twips]]
     );
     // The larger spacing counts. The part that exceeds the one before belongs to the second.
     assert_eq!(
         rects(&both[0], CYAN),
-        [[left, gap, width, dot(2 * ROW + 200 * twips) - gap]]
+        [[left, ROW + 120 * twips, width, ROW + 80 * twips]]
     );
     let plain = ParagraphFlow::default();
     let alone = lay_out(8, &[("A", flow(YELLOW, 0, 120)), ("B", plain)], 12)?;
-    assert_eq!(rects(&alone[0], YELLOW), [[left, 0, width, row]]);
+    assert_eq!(rects(&alone[0], YELLOW), [[left, 0, width, ROW]]);
     Ok(())
 }
 

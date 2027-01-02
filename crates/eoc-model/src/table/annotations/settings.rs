@@ -1,4 +1,4 @@
-use super::{DrawnRule, RuleDrawing, RuleKind, SheetColor, SheetRule};
+use super::{DrawnRule, RuleDrawing, RuleKind, SheetRule};
 use crate::Format;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -103,7 +103,7 @@ pub enum ScaleValue {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ScaleStop {
     pub value: ScaleValue,
-    pub color: SheetColor,
+    pub rgb: [u8; 3],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -226,35 +226,9 @@ impl RuleSettings {
         matches!(self, Self::Preserved { .. } | Self::Drawn(_))
     }
 
-    /// Whether the rule has no form outside its source: it is not understood, or completes another.
-    pub fn is_bound(&self) -> bool {
-        matches!(self, Self::Preserved { .. }) || self.is_extension()
-    }
-
     /// Whether it only completes another rule of the file, which has the place for both.
     pub fn is_extension(&self) -> bool {
         matches!(self, Self::Drawn(rule) if rule.drawing == RuleDrawing::Extension)
-    }
-
-    /// The colors of color scales and data bars without the theme they refer to.
-    pub fn fix_colors(&mut self, model: &crate::Model) {
-        let fix = |color: &mut SheetColor| *color = color.rgb(model).into();
-        match self {
-            Self::Conditional(ConditionalRule {
-                condition: Condition::ColorScale(stops),
-                ..
-            }) => stops.iter_mut().for_each(|stop| fix(&mut stop.color)),
-            Self::Drawn(DrawnRule {
-                drawing: RuleDrawing::Bar(bar),
-                ..
-            }) => {
-                let others = [&mut bar.border, &mut bar.negative, &mut bar.negative_border];
-                others.into_iter().flatten().for_each(fix);
-                fix(&mut bar.color);
-                fix(&mut bar.axis_color);
-            }
-            _ => {}
-        }
     }
 
     /// The place of a conditional format in its sheet, if the file gives one.

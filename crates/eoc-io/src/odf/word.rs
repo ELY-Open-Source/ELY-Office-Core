@@ -19,9 +19,7 @@ pub(crate) use sections::columns::{Columns, write as write_columns};
 pub(crate) use sections::headers::{
     holds as holds_running_field, write_styles as write_running_styles,
 };
-pub(crate) use styles::fonts::{
-    DocumentFonts, ScriptFonts, read as read_document_fonts, write as write_fonts,
-};
+pub(crate) use styles::fonts::{DocumentFonts, ScriptFonts, write as write_fonts};
 pub(crate) use table::stories::{assemble as assemble_tables, token as table_token};
 
 use std::ops::Range;
@@ -215,7 +213,7 @@ pub(super) fn read(
                             Ok((id, cells)) => {
                                 let kind = DiagnosticKind::UnsupportedObject;
                                 model.report(kind, location(p, Some(id)))?;
-                                if protected(p)? || table::protected(p)? {
+                                if protected(p)? {
                                     let kind = DiagnosticKind::ProtectedRegion;
                                     model.report(kind, location(p, Some(id)))?;
                                 }

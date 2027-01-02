@@ -1,5 +1,5 @@
 //! Data bars and icon sets, ISO/IEC 29500-1 §18.3.1.28 and §18.3.1.49 with MS-XLSX §2.3.1.3.
-use eoc_model::{BarAxis, DataBar, DrawnRule, IconRule, IconSet, RuleDrawing, SheetColor};
+use eoc_model::{BarAxis, DataBar, DrawnRule, IconRule, IconSet, RuleDrawing};
 
 use super::*;
 
@@ -24,8 +24,10 @@ fn part<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
         .find(|n| n.is_element() && n.tag_name().name() == name)
 }
 
-fn paint(node: Node<'_, '_>, name: &str) -> Result<Option<SheetColor>> {
-    part(node, name).map(spark::stated).transpose()
+fn paint(node: Node<'_, '_>, name: &str) -> Result<Option<[u8; 3]>> {
+    part(node, name)
+        .map(|n| differential::rgb(n).ok_or(Error::Unsupported))
+        .transpose()
 }
 
 fn length(node: Node<'_, '_>, name: &str, usual: u8) -> Result<u8> {
@@ -44,11 +46,11 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
     let (Some(low), Some(high), None) = (ends.next(), ends.next(), ends.next()) else {
         return Err(Error::Unsupported);
     };
-    let color = paint(source, "color")?.ok_or(Error::Unsupported)?;
+    let rgb = paint(source, "color")?.ok_or(Error::Unsupported)?;
     let mut bar = DataBar {
         low: limit(low)?,
         high: limit(high)?,
-        color,
+        rgb,
         shows_value: flag(source, "showValue")?.unwrap_or(true),
         lengths: [
             length(source, "minLength", 10)?,
@@ -59,7 +61,7 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
         negative: None,
         negative_border: None,
         axis: BarAxis::None,
-        axis_color: SheetColor::default(),
+        axis_rgb: [0; 3],
         right_to_left: None,
     };
     let Some(more) = extension(node)?.and_then(|rule| part(rule, "dataBar")) else {
@@ -81,21 +83,21 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
         length(more, "maxLength", 90)?,
     ];
     bar.gradient = flag(more, "gradient")?.unwrap_or(true);
-    if let Some(color) = paint(more, "fillColor")? {
-        bar.color = color;
+    if let Some(rgb) = paint(more, "fillColor")? {
+        bar.rgb = rgb;
     }
     if flag(more, "border")? == Some(true) {
-        bar.border = Some(paint(more, "borderColor")?.unwrap_or(bar.color));
+        bar.border = Some(paint(more, "borderColor")?.unwrap_or(bar.rgb));
     }
     if flag(more, "negativeBarColorSameAsPositive")? != Some(true) {
-        bar.negative = Some(paint(more, "negativeFillColor")?.unwrap_or([255, 0, 0].into()));
+        bar.negative = Some(paint(more, "negativeFillColor")?.unwrap_or([255, 0, 0]));
     }
     bar.negative_border = bar.border;
     if bar.border.is_some()
         && flag(more, "negativeBarBorderColorSameAsPositive")? == Some(false)
-        && let Some(color) = paint(more, "negativeBorderColor")?
+        && let Some(rgb) = paint(more, "negativeBorderColor")?
     {
-        bar.negative_border = Some(color);
+        bar.negative_border = Some(rgb);
     }
     bar.axis = match more.attribute("axisPosition") {
         None | Some("automatic") => BarAxis::Automatic,
@@ -103,7 +105,7 @@ fn bar(node: Node<'_, '_>) -> Result<DataBar> {
         Some("none") => BarAxis::None,
         Some(_) => return Err(Error::Unsupported),
     };
-    bar.axis_color = paint(more, "axisColor")?.unwrap_or_default();
+    bar.axis_rgb = paint(more, "axisColor")?.unwrap_or_default();
     bar.right_to_left = match more.attribute("direction") {
         None | Some("context") => None,
         Some("leftToRight") => Some(false),
@@ -214,7 +216,7 @@ impl Limits<'_> {
             ScaleValue::Number(n) => ("num", Some(crate::xml::escape(n)?)),
             ScaleValue::Formula => {
                 let text = self.formulas.next().ok_or(Error::Unrepresentable)?;
-                ("formula", Some(formula_xml(text)?))
+                ("formula", Some(super::encode::escaped(text)?))
             }
         };
         let gte = if equal { "" } else { r#" gte="0""# };
@@ -262,20 +264,20 @@ fn write_bar(bar: &DataBar, formulas: &[String]) -> Result<[String; 2]> {
     } else {
         r#" showValue="0""#
     };
-    let color = spark::attributes(bar.color);
+    let color = differential::color(bar.rgb);
     out[0] = format!(
-        r#"<dataBar minLength="{low}" maxLength="{high}"{value}>{}<color {color}/></dataBar>"#,
+        r#"<dataBar minLength="{low}" maxLength="{high}"{value}>{}<color rgb="{color}"/></dataBar>"#,
         out[0]
     );
     let mut attributes = format!(r#"minLength="{low}" maxLength="{high}""#);
     let mut colors = String::new();
-    let mut paint = |name: &str, color: SheetColor| {
-        let color = spark::attributes(color);
-        colors.push_str(&format!("<x14:{name} {color}/>"));
+    let mut paint = |name: &str, rgb: [u8; 3]| {
+        let color = differential::color(rgb);
+        colors.push_str(&format!(r#"<x14:{name} rgb="{color}"/>"#));
     };
-    if let Some(color) = bar.border {
+    if let Some(rgb) = bar.border {
         attributes.push_str(r#" border="1""#);
-        paint("borderColor", color);
+        paint("borderColor", rgb);
     }
     if !bar.gradient {
         attributes.push_str(r#" gradient="0""#);
@@ -285,15 +287,15 @@ fn write_bar(bar: &DataBar, formulas: &[String]) -> Result<[String; 2]> {
         attributes.push_str(&format!(r#" direction="{way}""#));
     }
     match bar.negative {
-        Some(color) => paint("negativeFillColor", color),
+        Some(rgb) => paint("negativeFillColor", rgb),
         None => attributes.push_str(r#" negativeBarColorSameAsPositive="1""#),
     }
-    if let Some(color) = bar
+    if let Some(rgb) = bar
         .negative_border
         .filter(|_| bar.negative_border != bar.border)
     {
         attributes.push_str(r#" negativeBarBorderColorSameAsPositive="0""#);
-        paint("negativeBorderColor", color);
+        paint("negativeBorderColor", rgb);
     }
     let axis = match bar.axis {
         BarAxis::Automatic => "automatic",
@@ -301,7 +303,7 @@ fn write_bar(bar: &DataBar, formulas: &[String]) -> Result<[String; 2]> {
         BarAxis::None => "none",
     };
     attributes.push_str(&format!(r#" axisPosition="{axis}""#));
-    paint("axisColor", bar.axis_color);
+    paint("axisColor", bar.axis_rgb);
     out[1] = format!("<x14:dataBar {attributes}>{}{colors}</x14:dataBar>", out[1]);
     Ok(out)
 }

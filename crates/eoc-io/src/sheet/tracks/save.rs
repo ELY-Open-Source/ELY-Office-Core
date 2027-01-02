@@ -1,4 +1,4 @@
-use eoc_model::{EMU_PER_PT, GridTracks, WorksheetGrid, digits_from_width};
+use eoc_model::{EMU_PER_PT, WorksheetGrid, digits_from_width};
 use roxmltree::Node;
 
 use super::outline::{Bands, Track, summary_after};
@@ -40,8 +40,6 @@ fn push(target: &mut String, text: &str) -> Result<()> {
     Ok(())
 }
 
-const LINES: [&str; 2] = ["thickTop", "thickBot"];
-
 fn measure(size: u64, row: bool) -> Result<String> {
     if row { height(size) } else { width(size) }
 }
@@ -56,15 +54,20 @@ fn keys(row: bool) -> (&'static str, &'static str) {
 
 /// Excel gives a column that has settings but no width no room at all.
 pub(super) fn standard(sheet: Node<'_, '_>) -> Result<String> {
-    let standard = data::Standard::new(sheet)?;
     for node in children(sheet, "cols").flat_map(|list| children(list, "col")) {
-        if let Some(width) = node.attribute("width")
-            && standard.names(node)?
+        let own = flag(node, "customWidth")? == Some(true) || flag(node, "hidden")? == Some(true);
+        let width = node.attribute("width").filter(|_| !own);
+        if let Some(text) = width
+            && crate::xml::finite_number(text)? > 0.0
         {
-            return Ok(width.to_owned());
+            return Ok(text.to_owned());
         }
     }
-    Ok(standard.text().to_owned())
+    let format = child(sheet, "sheetFormatPr")?;
+    Ok(format
+        .and_then(|node| node.attribute("defaultColWidth"))
+        .unwrap_or(data::STANDARD)
+        .to_owned())
 }
 
 /// `standard` is the width of a column without one of its own.
@@ -89,9 +92,6 @@ fn attributes(track: Track, standard: Option<&str>) -> Result<String> {
     }
     if track.collapsed {
         out.push_str(r#" collapsed="1""#);
-    }
-    for (key, _) in LINES.iter().zip(track.lines).filter(|(_, line)| *line) {
-        out.push_str(&format!(r#" {key}="1""#));
     }
     Ok(out)
 }
@@ -136,13 +136,6 @@ fn update(
     ] {
         if a != b {
             set_attribute(node, key, if b { "1" } else { "0" }, edits)?;
-        }
-    }
-    for (key, (a, b)) in LINES.iter().zip(old.lines.into_iter().zip(new.lines)) {
-        if a != b && b {
-            set_attribute(node, key, "1", edits)?;
-        } else if a != b {
-            clear(node, key, edits);
         }
     }
     if old.level != new.level {
@@ -257,7 +250,7 @@ pub(in crate::sheet) fn style_columns(
     let doc = body.parse(&frame)?;
     let sheet = doc.root_element();
     let mut edits = Edits::default();
-    let bands = Bands::new(&GridTracks::default(), &Default::default(), true, COLUMNS)?;
+    let bands = Bands::new(&eoc_model::GridTracks::default(), true, COLUMNS)?;
     let standard = standard(sheet)?;
     write_columns((sheet, &standard), ns, &bands, &bands, styles, &mut edits)?;
     body.frame_edits(edits).apply(source)
@@ -458,17 +451,12 @@ pub(super) fn write(
         (true, &before.rows, &grid.rows, ROWS),
         (false, &before.columns, &grid.columns, COLUMNS),
     ] {
-        let lines = if row {
-            [before, grid].map(WorksheetGrid::line_sides)
-        } else {
-            Default::default()
-        };
-        if a == b && lines[0] == lines[1] {
+        if a == b {
             continue;
         }
         let after = summary_after(sheet, row)?;
-        let old = Bands::new(a, &lines[0], after, limit)?;
-        let new = Bands::new(b, &lines[1], after, limit)?;
+        let old = Bands::new(a, after, limit)?;
+        let new = Bands::new(b, after, limit)?;
         let size = (a.default_size() != b.default_size()).then_some(b.default_size());
         let depth = (old.depth != new.depth).then_some(new.depth);
         if row {

@@ -1,5 +1,5 @@
 //! ODF 1.4 Part 3 §§16.29.29, 20. Font sizes use hundredths of a point in the model.
-use eoc_model::{EMU_PER_PT, Script};
+use eoc_model::{EMU_PER_PT, EMU_PER_TWIP, Script};
 
 use super::*;
 
@@ -54,6 +54,16 @@ fn read_value(props: Node<'_, '_>, named_scripts: bool) -> Result<Local> {
                     .filter(|s| !s.trim().is_empty())
                     .map(str::to_owned);
                 format.font_family.is_some()
+            }
+            (Some(FO), "letter-spacing") if named_scripts => {
+                let twip = i128::from(EMU_PER_TWIP);
+                format.spacing = if value == "normal" {
+                    Some(0)
+                } else {
+                    let emu = odf::slides::scaled_emu(value, 1).ok();
+                    emu.and_then(|n| i32::try_from((n + n.signum() * twip / 2) / twip).ok())
+                };
+                format.spacing.is_some()
             }
             (Some(FO), "font-size") => {
                 let scale = i128::from(EMU_PER_PT);

@@ -337,11 +337,6 @@ impl Pager<'_> {
         } else {
             [false; 2]
         };
-        let shown = [
-            printed[0] || !text.header.is_empty(),
-            printed[1] || !text.footer.is_empty(),
-        ];
-        self.edge_page(index, section, shown)?;
         let paper = page_layout(section, self.pages[index].physical)?;
         let x = emu(paper.body_x.start)..emu(paper.body_x.end);
         for ((value, header), printed) in [(text.header, true), (text.footer, false)]

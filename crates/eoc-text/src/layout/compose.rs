@@ -561,14 +561,12 @@ pub(super) fn compose(
             let block = &mut line_blocks[logical];
             let width = line.advances[logical];
             for index in block.range.clone() {
-                let mut value = metrics[index];
+                let (mut value, mut level) = (metrics[index], levels[index]);
                 if clusters[index].bytes.end <= p.label_bytes {
-                    // A label raises its line, but it is no text that a multiple spacing applies to.
-                    value.descent = 0;
-                } else {
-                    plain.include(levels[index]);
+                    (value.descent, level.descent) = (0, 0);
                 }
                 natural.include(value);
+                plain.include(level);
             }
             let base = &mut clusters[block.range.clone()];
             let start = pen;

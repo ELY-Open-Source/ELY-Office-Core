@@ -34,10 +34,6 @@ fn lock(pr: Option<Node<'_, '_>>, w: &str) -> Result<(bool, bool)> {
     }
 }
 
-pub(super) fn content_locked(node: Node<'_, '_>, w: &str) -> Result<bool> {
-    Ok(lock(one(node, w, "sdtPr")?, w)?.0)
-}
-
 fn simple_run(run: Node<'_, '_>, w: &str) -> bool {
     if !run.has_tag_name((w, "r")) {
         return false;

@@ -472,37 +472,6 @@ impl<T: Clone + Eq> Regions<T> {
         self.patch(patches)
     }
 
-    /// The first tracks take what whole tracks across them have. Those reach the end of the sheet.
-    pub(super) fn cross(
-        &mut self,
-        by_row: bool,
-        count: u32,
-        length: u32,
-    ) -> Result<(), TableError> {
-        let mut first = Vec::new();
-        for (mut rows, mut columns, value) in self.iter() {
-            let axis = if by_row { &mut rows } else { &mut columns };
-            if axis.end == length && axis.len() > 1 {
-                *axis = 0..count;
-                first.push(Region {
-                    rows,
-                    columns,
-                    value: value.clone(),
-                    max_end: 0,
-                });
-            }
-        }
-        if first.is_empty() {
-            return Ok(());
-        }
-        self.0
-            .try_reserve(first.len())
-            .map_err(|_| TableError::ResourceLimit)?;
-        self.0.append(&mut first);
-        self.normalize();
-        Ok(())
-    }
-
     pub(super) fn resized(&self, by_row: bool, edit: Edit) -> Result<Self, TableError> {
         let mut next = Self(Vec::new());
         next.0

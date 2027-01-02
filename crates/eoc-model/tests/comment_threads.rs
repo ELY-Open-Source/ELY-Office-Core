@@ -109,14 +109,6 @@ fn dangling_parents_foreign_comments_and_invalid_timestamps_cannot_publish()
             ..reply(None)
         },
         CommentReply {
-            author: String::new(),
-            ..reply(None)
-        },
-        CommentReply {
-            text: String::new(),
-            ..reply(None)
-        },
-        CommentReply {
             text: "\u{0003}".into(),
             ..reply(None)
         },

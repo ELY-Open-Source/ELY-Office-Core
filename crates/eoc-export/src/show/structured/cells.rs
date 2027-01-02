@@ -1,13 +1,13 @@
-use super::{Band, Caption, Error, Grid, Result, SlideRect, SlideSize, charge};
+use super::{Band, Caption, Error, Grid, Line, Result, SlideRect, charge};
 use crate::sheet;
-use crate::show::scene;
 use eoc_model::{
-    Cell, CellAddress, CellKind, CellLayout, EMU_PER_TWIP, GridTracks, ModelError, ObjectId,
-    Snapshot, Table,
+    Alignment, Cell, CellAddress, CellDirection, CellKind, CellLayout, EMU_PER_TWIP, EditTarget,
+    GridTracks, ModelError, ObjectId, Snapshot, Table, VerticalAlign,
 };
-use eoc_render::layout_slide_text;
+use eoc_render::{styled_ranges, text_style};
 use eoc_table::format::Locale;
-use eoc_text::{FontIssue, Fonts};
+use eoc_text::{FontIssue, Fonts, Justification, Paragraph, TextStyle};
+use std::sync::Arc;
 
 mod edges;
 
@@ -49,13 +49,11 @@ fn axis(
     Ok(edges)
 }
 
-/// A table grows downwards where its text needs more room than the file gives it, up to the lower
-/// edge of the slide.
 pub(super) fn layout(
     snapshot: &Snapshot,
     id: ObjectId,
     table: &Table,
-    (bounds, slide): (SlideRect, SlideSize),
+    bounds: SlideRect,
     fonts: &mut Fonts,
     issues: &mut Vec<FontIssue>,
     remaining: &mut usize,
@@ -83,6 +81,7 @@ pub(super) fn layout(
         remaining,
     )?;
     let width = bounds.width_emu as i64;
+    let height = bounds.height_emu as i64;
     if tracks.is_some_and(|g| g.rtl) {
         for v in &mut x {
             *v = width - *v;
@@ -98,60 +97,26 @@ pub(super) fn layout(
         x,
         y,
         output: Grid {
-            size: [width, 0],
-            outside: [0; 2],
-            ground: None,
+            size: [width, height],
             bands: Vec::new(),
             labels: Vec::new(),
         },
         edges: edges::Edges::default(),
     };
     let default = CellLayout::default();
-    let mut cells = Vec::new();
     for (key, cell) in table.cells() {
         let layout = style.and_then(|s| s.cells.get(&key)).unwrap_or(&default);
-        charge(painter.remaining, size_of::<Spot<'_>>())?;
-        cells.push(painter.spot(key, cell, layout)?);
+        painter.cell(key, cell, layout)?;
     }
-    let blank = Cell::default();
     if let Some(style) = style {
         for (&key, layout) in &style.cells {
             if table.cell(key.0, key.1).is_none() {
-                charge(painter.remaining, size_of::<Spot<'_>>())?;
-                cells.push(painter.spot(key, &blank, layout)?);
+                painter.cell(key, &Cell::default(), layout)?;
             }
         }
     }
-    painter.grow(&cells)?;
-    let height = painter.y[painter.y.len() - 1];
-    let floor = slide.height_emu as i64 - bounds.top_emu;
-    painter.output.size[1] = height.min(floor.max(bounds.height_emu as i64));
-    painter.output.ground = style
-        .and_then(|style| style.ground.clone())
-        .map(|fill| (fill, [width as u64, height as u64]));
-    for spot in cells {
-        painter.cell(spot)?;
-    }
     painter.edges.draw(&mut painter.output, painter.remaining)?;
-    let mut output = painter.output;
-    let [width, height] = output.size;
-    output.fit([
-        bounds.left_emu,
-        bounds.top_emu,
-        slide.width_emu as i64 - bounds.left_emu - width,
-        floor - height,
-    ]);
-    Ok(output)
-}
-
-/// A cell with the text that it shows.
-struct Spot<'a> {
-    at: CellAddress,
-    cell: &'a Cell,
-    style: &'a CellLayout,
-    text: String,
-    /// The color of a number format goes before that of the text.
-    color: Option<[u8; 3]>,
+    Ok(painter.output)
 }
 
 struct Builder<'a> {
@@ -171,49 +136,16 @@ impl Grid {
     fn band(
         &mut self,
         [x, y, right, bottom]: [i64; 4],
-        color: [u8; 4],
+        color: [u8; 3],
         remaining: &mut usize,
     ) -> Result<()> {
-        if x < right && y < bottom {
+        let [w, h] = self.size;
+        let rect = [x.max(0), y.max(0), right.min(w), bottom.min(h)];
+        if rect[0] < rect[2] && rect[1] < rect[3] {
             charge(remaining, size_of::<Band>())?;
-            let rect = [x, y, right, bottom];
             self.bands.push(Band { rect, color });
         }
         Ok(())
-    }
-
-    /// Makes room for the outer half of the lines around the table, as far as the slide goes:
-    /// `room` at the left, top, right and bottom, negative where the table leaves it. What lies
-    /// further out is cut off.
-    fn fit(&mut self, room: [i64; 4]) {
-        let [w, h] = self.size;
-        let mut reach = [0; 4];
-        for Band { rect, .. } in &self.bands {
-            let past = [-rect[0], -rect[1], rect[2] - w, rect[3] - h];
-            for (reach, past) in reach.iter_mut().zip(past) {
-                *reach = past.max(*reach);
-            }
-        }
-        for (reach, room) in reach.iter_mut().zip(room) {
-            *reach = (*reach).min(room);
-        }
-        let [left, top, right, bottom] = reach;
-        self.size = [(w + left + right).max(0), (h + top + bottom).max(0)];
-        self.outside = [left, top];
-        let [w, h] = self.size;
-        self.bands.retain_mut(|Band { rect, .. }| {
-            *rect = [
-                (rect[0] + left).max(0),
-                (rect[1] + top).max(0),
-                (rect[2] + left).min(w),
-                (rect[3] + top).min(h),
-            ];
-            rect[0] < rect[2] && rect[1] < rect[3]
-        });
-        for label in &mut self.labels {
-            label.line.x += left;
-            label.line.baseline += top;
-        }
     }
 }
 
@@ -259,197 +191,168 @@ fn value(
     ))
 }
 
-/// The place of a point of the box after a quarter turn around the center of the box.
-fn turned([x, y]: [i64; 2], angle: i32, [w, h]: [i64; 2]) -> [i64; 2] {
-    match angle.signum() {
-        1 => [(w + h) / 2 - y, (h - w) / 2 + x],
-        -1 => [(w - h) / 2 + y, (w + h) / 2 - x],
-        _ => [x, y],
-    }
-}
-
-/// The turn of a row between a half turn to the left and one to the right.
-fn angle(rotation: i32) -> i32 {
-    const TURN: i32 = 360 * 60_000;
-    let angle = rotation.rem_euclid(TURN);
-    if angle > TURN / 2 {
-        angle - TURN
-    } else {
-        angle
-    }
-}
-
-impl<'a> Builder<'_> {
-    fn spot(
-        &self,
-        (row, column): (u32, u32),
-        cell: &'a Cell,
-        style: &'a CellLayout,
-    ) -> Result<Spot<'a>> {
+impl Builder<'_> {
+    fn cell(&mut self, (r, c): (u32, u32), cell: &Cell, style: &CellLayout) -> Result<()> {
+        let row = r as usize;
+        let col = c as usize;
+        if self.x[col] == self.x[col + 1] || self.y[row] == self.y[row + 1] {
+            return Ok(());
+        }
         if !style.nested.is_empty() {
             return Err(Error::UnsupportedObject(self.id));
         }
-        let at = CellAddress {
-            table: self.id,
-            row,
-            column,
-        };
-        let (text, color) = value(self.snapshot, self.table, at, cell)?;
-        Ok(Spot {
-            at,
-            cell,
-            style,
-            text,
-            color,
-        })
-    }
-
-    /// The edges of a cell from left to right and its range of rows.
-    fn place(&self, spot: &Spot<'_>) -> ([i64; 2], std::ops::Range<usize>) {
-        let (row, col) = (spot.at.row as usize, spot.at.column as usize);
-        let right = col + spot.cell.column_span as usize;
-        let sides = [self.x[col], self.x[right]];
-        (
-            [sides[0].min(sides[1]), sides[0].max(sides[1])],
-            row..row + spot.cell.row_span as usize,
-        )
-    }
-
-    /// Every row gets at least the height that the text of its cells needs, also an empty text. What
-    /// a cell over several rows still lacks goes to the last of them. Turned text wraps at the
-    /// height that the file states. Measured in PowerPoint 16.0.20625.
-    fn grow(&mut self, cells: &[Spot<'_>]) -> Result<()> {
-        let mut heights: Vec<i64> = self.y.array_windows().map(|[a, b]| b - a).collect();
-        let (single, tall): (Vec<_>, Vec<_>) =
-            cells.iter().partition(|spot| spot.cell.row_span == 1);
-        for spot in single.into_iter().chain(tall) {
-            let ([left, right], rows) = self.place(spot);
-            let given: i64 = heights[rows.clone()].iter().sum();
-            if left == right || given == 0 {
-                continue;
-            }
-            let size = [(right - left) as u64, given as u64];
-            let mut content = self
-                .snapshot
-                .model()
-                .slide_cell(spot.at, spot.text.clone(), size)?;
-            if content.writing != eoc_model::BoxWriting::Horizontal {
-                continue;
-            }
-            content.fit = eoc_model::BoxFit::ResizeShape;
-            let needed = i64::try_from(layout_slide_text(self.fonts, &content)?.height)
-                .map_err(|_| Error::Limit)?;
-            if needed > given {
-                heights[rows.end - 1] += needed - given;
-            }
+        let right = col + cell.column_span as usize;
+        let bottom = row + cell.row_span as usize;
+        let x1 = self.x[col].min(self.x[right]);
+        let x2 = self.x[col].max(self.x[right]);
+        let y1 = self.y[row];
+        let y2 = self.y[bottom];
+        if let Some(rgb) = style.fill {
+            self.output.band([x1, y1, x2, y2], rgb, self.remaining)?;
         }
-        let mut edge = 0i64;
-        for (place, height) in self.y[1..].iter_mut().zip(heights) {
-            edge = edge.checked_add(height).ok_or(Error::Limit)?;
-            *place = edge;
-        }
-        Ok(())
-    }
-
-    fn cell(&mut self, spot: Spot<'_>) -> Result<()> {
-        let ([x1, x2], rows) = self.place(&spot);
-        let [y1, y2] = [self.y[rows.start], self.y[rows.end]];
-        if x1 == x2 || y1 == y2 {
-            return Ok(());
-        }
-        let Spot {
-            at, cell, style, ..
-        } = spot;
-        if let Some([r, g, b]) = style.fill {
-            let rgba = [r, g, b, 255 - style.transparency];
-            self.output.band([x1, y1, x2, y2], rgba, self.remaining)?;
-        }
-        let col = at.column as usize;
         self.edges.insert(
-            &self.x[col..=col + cell.column_span as usize],
-            &self.y[rows.start..=rows.end],
+            &self.x[col..=right],
+            &self.y[row..=bottom],
             style.borders,
             self.remaining,
         )?;
-        if spot.text.is_empty() {
+        let at = CellAddress {
+            table: self.id,
+            row: r,
+            column: c,
+        };
+        let (value, color) = value(self.snapshot, self.table, at, cell)?;
+        if value.is_empty() {
             return Ok(());
         }
-        let size = [x2 - x1, y2 - y1];
-        let content =
-            self.snapshot
-                .model()
-                .slide_cell(at, spot.text, size.map(|side| side as u64))?;
-        let [top, right, bottom, left] = content.margins;
-        if left + right >= content.width || top + bottom >= content.height {
+        charge(self.remaining, value.len())?;
+        let model = self.snapshot.model();
+        let formats = model.layout_formats(EditTarget::Cell(at))?;
+        let base = if let Some(run) = formats.first().filter(|f| f.bytes.start == 0) {
+            run.format.clone()
+        } else {
+            let mut format = model
+                .object_style(self.id)?
+                .map(|id| model.resolve_style(id))
+                .transpose()?
+                .unwrap_or_default();
+            format.overlay(&style.format);
+            if let Some(id) = cell.style {
+                format.overlay(&model.resolve_style(id)?);
+            }
+            if self.table.grid().is_some_and(|grid| grid.is_bold(r, c)) {
+                format.bold = Some(true);
+            }
+            format
+        };
+        if base.hidden == Some(true) {
+            return Ok(());
+        }
+        let [top, right, bottom, left] = self
+            .table
+            .document_layout()
+            .map(|d| d.cell_margins(r, c))
+            .unwrap_or_default()
+            .map(|n| i64::from(n) * EMU_PER_TWIP);
+        let [x, y, w, h] = [
+            x1 + left,
+            y1 + top,
+            x2 - x1 - left - right,
+            y2 - y1 - top - bottom,
+        ];
+        if w <= 0 || h <= 0 {
             return Err(Error::TextOverflow(self.id));
         }
-        if content
-            .paragraphs
-            .iter()
-            .any(|p| p.format.hidden == Some(true))
+        let mut direction = style.direction;
+        if direction == CellDirection::LeftToRight
+            && let Some(grid) = self.table.grid()
         {
-            return Ok(());
+            direction = grid.direction(r, c);
         }
-        let mut frame = SlideRect {
-            left_emu: 0,
-            top_emu: 0,
-            width_emu: content.width,
-            height_emu: content.height,
+        let rotation = match direction {
+            CellDirection::LeftToRight | CellDirection::RightToLeft => 0,
+            CellDirection::TopToBottom => 90 * 60_000,
+            CellDirection::BottomToTop => -90 * 60_000,
         };
-        let (rows, _) = scene::text(
-            &content,
-            &mut frame,
-            (Error::UnsupportedObject(self.id), None),
-            self.fonts,
-            self.issues,
-            self.remaining,
-            &mut || false,
-        )?;
-        for row in rows {
-            let mut line = row.data;
-            if line.line.clusters.is_empty() {
-                continue;
+        let (limit, height) = if rotation == 0 { (w, h) } else { (h, w) };
+        let rtl = direction == CellDirection::RightToLeft;
+        let alignment = style.horizontal.unwrap_or(Alignment::Start);
+        let mut text = text_style(&TextStyle::default(), &base);
+        if let Some(language) = &base.language {
+            text.language.clone_from(language);
+        }
+        let mut paragraph = Paragraph::new(limit, text.size_emu);
+        if rtl {
+            paragraph.rtl = Some(true);
+        }
+        paragraph.justify = match alignment {
+            Alignment::Justify => Justification::Justify,
+            Alignment::Distribute => Justification::Distribute,
+            _ => Justification::None,
+        };
+        let ranges = if value == cell.text {
+            styled_ranges(&text, formats)
+        } else {
+            Vec::new()
+        };
+        let shaped = self.fonts.layout(&value, &text, &ranges, &paragraph)?;
+        self.issues.extend(shaped.issues);
+        let total = shaped
+            .lines
+            .iter()
+            .try_fold(0i64, |sum, line| sum.checked_add(line.thickness))
+            .ok_or(Error::Limit)?;
+        if total > height {
+            return Err(Error::TextOverflow(self.id));
+        }
+        let mut dy = match style.vertical {
+            VerticalAlign::Top => 0,
+            VerticalAlign::Center => (height - total) / 2,
+            VerticalAlign::Bottom => height - total,
+        };
+        let text: Arc<str> = value.into();
+        let color = color.or(base.color_rgb).unwrap_or_default();
+        for line in shaped.lines {
+            crate::show::layout::charge_line(&line, self.remaining)?;
+            if line.advance > limit || line.thickness <= 0 {
+                return Err(Error::TextOverflow(self.id));
             }
-            let angle = angle(row.rotation);
-            if !row.label {
-                let plain = &content.paragraphs[row.paragraph].format;
-                line.color = spot.color.or(plain.color_rgb).unwrap_or_default();
-                for cluster in line.line.clusters.iter().filter(|c| c.advance > 0) {
-                    let format = scene::format_at(&row.formats, cluster.bytes.start);
-                    let Some([r, g, b]) = format.unwrap_or(plain).highlight_rgb else {
-                        continue;
-                    };
-                    let top = line.baseline - line.line.ascent;
-                    let start = line.x + cluster.start;
-                    let far = [start + cluster.advance, top + line.line.thickness];
-                    let [ax, ay] = turned([start, top], angle, size);
-                    let [bx, by] = turned(far, angle, size);
-                    let rect = [
-                        x1 + ax.min(bx),
-                        y1 + ay.min(by),
-                        x1 + ax.max(bx),
-                        y1 + ay.max(by),
-                    ];
-                    self.output.band(rect, [r, g, b, 255], self.remaining)?;
-                }
+            let dx = match alignment {
+                Alignment::Center => (limit - line.advance) / 2,
+                Alignment::Start if rtl => limit - line.advance,
+                Alignment::End if !rtl => limit - line.advance,
+                _ => 0,
+            };
+            let offset = dy + line.ascent;
+            let (origin, baseline) = match rotation.cmp(&0) {
+                std::cmp::Ordering::Less => (x + offset, y + h - dx),
+                std::cmp::Ordering::Greater => (x + w - offset, y + dx),
+                std::cmp::Ordering::Equal => (x + dx, y + offset),
+            };
+            if let Some(rgb) = base.highlight_rgb {
+                let (end, bottom) = (dx + line.advance, dy + line.thickness);
+                let rect = match rotation.cmp(&0) {
+                    std::cmp::Ordering::Less => [x + dy, y + h - end, x + bottom, y + h - dx],
+                    std::cmp::Ordering::Greater => [x + w - bottom, y + dx, x + w - dy, y + end],
+                    std::cmp::Ordering::Equal => [x + dx, y + dy, x + end, y + bottom],
+                };
+                self.output.band(rect, rgb, self.remaining)?;
             }
-            let [x, baseline] = turned([line.x, line.baseline], angle, size);
-            line.x = x1 + x;
-            line.baseline = y1 + baseline;
-            // The bands hold the highlights already.
-            let mut formats = row.formats.to_vec();
-            for run in &mut formats {
-                run.format.highlight_rgb = None;
-                if spot.color.is_some() {
-                    run.format.color_rgb = None;
-                }
+            dy += line.thickness;
+            if !line.clusters.is_empty() {
+                let line = Line {
+                    text: text.clone(),
+                    line,
+                    x: origin,
+                    baseline,
+                    color,
+                };
+                self.output.labels.push(Caption {
+                    cell: (r, c),
+                    line,
+                    angle: rotation,
+                });
             }
-            self.output.labels.push(Caption {
-                cell: (at.row, at.column),
-                line,
-                formats: formats.into(),
-                angle,
-            });
         }
         Ok(())
     }

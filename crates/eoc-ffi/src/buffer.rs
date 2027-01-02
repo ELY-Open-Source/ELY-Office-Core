@@ -1,4 +1,3 @@
-use eoc::model::tasks::Reservation;
 use eoc::render::CpuTile;
 
 use crate::abi::*;
@@ -8,15 +7,13 @@ use crate::registry;
 
 pub(crate) enum Buffer {
     Bytes(Vec<u8>),
-    /// The result of a task, which counts as its memory until the buffer is released.
-    Charged(Vec<u8>, #[allow(dead_code)] Reservation),
     Tile(Box<CpuTile>),
 }
 
 impl Buffer {
     fn bytes(&self) -> &[u8] {
         match self {
-            Self::Bytes(bytes) | Self::Charged(bytes, _) => bytes,
+            Self::Bytes(bytes) => bytes,
             Self::Tile(tile) => tile.pixels(),
         }
     }

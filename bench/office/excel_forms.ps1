@@ -8,14 +8,6 @@ function Show($v) {
   if ($null -eq $v) { '-' } elseif ($v -is [double]) { 'n:' + $v.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }
   elseif ($v -is [int]) { "e:$($v + 2146828288)" } else { "t:$v" }
 }
-# Excel turns calls down while it is busy with a file it has just opened.
-function Sheet($book, $key) {
-  for ($i = 0; $i -lt 100; $i++) {
-    try { $sheet = $book.Worksheets.Item($key); if ($sheet) { return $sheet } } catch [Runtime.InteropServices.COMException], [Management.Automation.RuntimeException] { }
-    Start-Sleep -Milliseconds 200
-  }
-  throw "Excel does not answer for $Source"
-}
 $lines = [Collections.Generic.List[string]]::new()
 $excel = New-Object -ComObject Excel.Application
 try {
@@ -35,7 +27,7 @@ try {
     $book.SaveAs((Join-Path $Out 'forms.xlsx'), 51); $book.Close($false)
   } elseif ($Step -eq 'verify') {
     $idle = $excel.Workbooks.Add(); $excel.Calculation = -4135; $excel.CalculateBeforeSave = $false
-    $book = $excel.Workbooks.Open($Source, 0, $true); $s = Sheet $book 1
+    $book = $excel.Workbooks.Open($Source, 0, $true); $s = $book.Worksheets.Item(1)
     $cells = foreach ($line in [IO.File]::ReadAllLines($List)) { $f = $line.Split("`t"); [pscustomobject]@{ Cell = $s.Cells.Item([int]$f[0], [int]$f[1]); Place = "$($f[0])`t$($f[1])"; Formula = $f[2]; Out = '' } }
     foreach ($c in $cells) { $c.Out = "$($c.Cell.Formula2)`t$(Show $c.Cell.Value2)" }
     $excel.CalculateFull()
@@ -45,7 +37,7 @@ try {
     foreach ($c in $cells) { if ($c.Cell) { $c.Out += "`t$($c.Cell.Formula2)`t$(Show $c.Cell.Value2)" }; $lines.Add("$($c.Place)`t$($c.Formula)`t$($c.Out)") }
     $book.Close($false); $idle.Close($false)
   } else {
-    $book = $excel.Workbooks.Open($Source, 0, $true); $s = Sheet $book 'Forms'; $excel.CalculateFull()
+    $book = $excel.Workbooks.Open($Source, 0, $true); $s = $book.Worksheets.Item('Forms'); $excel.CalculateFull()
     $last = $s.UsedRange.Row + $s.UsedRange.Rows.Count
     for ($row = 5; $row -le $last; $row += 5) { $c = $s.Cells.Item($row, 8); if ($c.HasFormula) { $lines.Add("$row`t$($c.Formula2)`t$(Show $c.Value2)") } }
     $book.Close($false)

@@ -2,13 +2,12 @@
 use std::collections::BTreeMap;
 
 use eoc_model::{
-    Cell, CellAddress, CellRange, CellValue, Chart, ChartKind, Object, ObjectId, Series,
-    SeriesData, Snapshot, Table, TableError,
+    Cell, CellAddress, CellValue, Chart, ChartKind, Object, ObjectId, Snapshot, Table, TableError,
 };
 
 use super::{ConversionDifference, ConversionEffect, ConversionSubject};
 use crate::chart::plain;
-use crate::sheet::{COLUMNS, ROWS};
+use crate::sheet::ROWS;
 use crate::slides::structured::sources;
 use crate::{Error, Result};
 
@@ -60,54 +59,6 @@ fn label(table: &mut Table, name: &str) -> std::result::Result<Option<u32>, Tabl
     Ok(Some(row))
 }
 
-/// Writes the places that Excel counts for points without any, beside all other cells. ODF has to
-/// name them. None when the table is full.
-fn count_points(
-    table: &mut Table,
-    series: &Series,
-    data: &SeriesData,
-) -> Result<Option<CellRange>> {
-    let values = series.values;
-    let upright = values.row_count >= values.column_count;
-    let used = table
-        .cells()
-        .map(|((row, column), _)| if upright { column } else { row });
-    let line = used.max().map_or(0, |last| last + 1);
-    let range = if upright {
-        if line >= COLUMNS {
-            return Ok(None);
-        }
-        if line >= table.columns() {
-            table.insert_columns(table.columns(), line + 1 - table.columns())?;
-        }
-        CellRange {
-            first_column: line,
-            ..values
-        }
-    } else {
-        if line >= ROWS {
-            return Ok(None);
-        }
-        if line >= table.rows() {
-            table.insert_rows(table.rows(), line + 1 - table.rows())?;
-        }
-        CellRange {
-            first_row: line,
-            ..values
-        }
-    };
-    let shown = (0..data.values.len()).filter(|&point| !data.is_hidden(point));
-    for (place, point) in shown.enumerate() {
-        let (row, column) = if upright {
-            (range.first_row + point as u32, line)
-        } else {
-            (line, range.first_column + point as u32)
-        };
-        table.set_value(row, column, CellValue::Number(place as f64 + 1.))?;
-    }
-    Ok(Some(range))
-}
-
 fn plan(state: &Snapshot) -> Result<Plan> {
     let model = state.model();
     let mut plan = Plan::default();
@@ -140,9 +91,6 @@ fn plan(state: &Snapshot) -> Result<Plan> {
         };
         let mut unnamed = false;
         for (series, row) in chart.series.iter_mut().zip(data.series) {
-            if series.kind == ChartKind::Scatter && series.categories.is_none() {
-                series.categories = count_points(&mut table, series, &row)?;
-            }
             if series.name_cell.is_some() {
                 series.name = row.name;
             } else if !series.name.is_empty() {

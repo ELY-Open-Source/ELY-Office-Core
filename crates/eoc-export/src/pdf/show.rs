@@ -7,8 +7,7 @@ use crate::show::{
 };
 use crate::structure::{Role, Tree};
 use content::Body;
-use eoc_model::{Effects, Object, Shape, SlideId, SlideSize, TextFormat};
-use eoc_render::{CastShadow, EffectPicture};
+use eoc_model::{Object, Shape, SlideId, SlideSize, TextFormat};
 use eoc_text::{Cluster, FontIssue, FontIssueKind};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,20 +78,6 @@ fn highlights(page: &mut Page, data: &Line, formats: &[TextFormat]) -> Result<()
         }
     }
     Ok(())
-}
-
-/// Draws a picture between its first corner, the end of its first row and the start of its last.
-fn placed([first, across, down]: [eoc_render::Point; 3], id: Id) -> String {
-    let matrix = [
-        across.x - first.x,
-        across.y - first.y,
-        first.x - down.x,
-        first.y - down.y,
-        down.x,
-        down.y,
-    ];
-    let [a, b, c, d, e, f] = matrix.map(points);
-    format!("{a} {b} {c} {d} {e} {f} cm\n/Im{id} Do\n")
 }
 
 impl<'a, 'f> Painter<'a, 'f> {
@@ -205,34 +190,19 @@ impl Painter<'_, '_> {
         let model = source.snapshot.model();
         let mut style = item.style.clone();
         style.opacity = 255;
-        style.effects = Effects::default();
-        // It is on the page already.
-        style.shadow = None;
-        let own = match &item.effects {
-            Some(picture) => {
-                let id = image::colored(&mut self.out, picture.size, &picture.rgba)?;
-                let drawn = placed(picture.corners, id);
-                Some((id, format!("q\n{drawn}Q\n")))
-            }
-            None => image::place_in(
-                &mut self.out,
-                model,
-                source.fonts,
-                physical,
-                size(source.size),
-                &image,
-                &style,
-            )?
-            .map(|placed| {
-                let height = pt(source.size.height_emu as i64);
-                let drawn = format!("q 1 0 0 -1 0 {height} cm\n");
-                (placed.id, drawn + &placed.commands + "Q\n")
-            }),
-        };
-        let Some((drawn_id, drawn)) = own else {
+        let Some(placed) = image::place_in(
+            &mut self.out,
+            model,
+            source.fonts,
+            physical,
+            size(source.size),
+            &image,
+            &style,
+        )?
+        else {
             return Ok(());
         };
-        page.picture(drawn_id);
+        page.picture(placed.id);
         let key = self.next_key();
         let figure = self.tags.tree.add(parent, Role::Figure, key)?;
         // A poster frame carries the media name here, not a description of the picture.
@@ -252,33 +222,14 @@ impl Painter<'_, '_> {
         }
         self.tags.bounds(figure, page.height, area);
         page.begin(&mut self.out, &mut self.tags, figure, (0, 0))?;
-        page.content.push_str("q\n");
-        if item.effects.is_none() {
-            self.paints.opacity(page, item.style.opacity)?;
-        }
-        page.content.push_str(&drawn);
+        writeln!(
+            page.content,
+            "q 1 0 0 -1 0 {} cm",
+            pt(source.size.height_emu as i64)
+        )?;
+        self.paints.opacity(page, item.style.opacity)?;
+        page.content.push_str(&placed.commands);
         page.content.push_str("Q\nEMC\n");
-        Ok(())
-    }
-
-    /// The shadow lies directly below its object.
-    fn cast(&mut self, page: &mut Page, shadow: &CastShadow) -> Result<()> {
-        let [r, g, b, a] = shadow.rgba;
-        let id = image::tinted(&mut self.out, shadow.size, &shadow.coverage, [r, g, b])?;
-        page.picture(id);
-        page.content.push_str("/Artifact BMC\nq\n");
-        self.paints.opacity(page, a)?;
-        page.content.push_str(&placed(shadow.corners, id));
-        page.content.push_str("Q\nEMC\n");
-        Ok(())
-    }
-
-    fn effects(&mut self, page: &mut Page, picture: &EffectPicture) -> Result<()> {
-        let id = image::colored(&mut self.out, picture.size, &picture.rgba)?;
-        page.picture(id);
-        let drawn = placed(picture.corners, id);
-        page.content
-            .push_str(&format!("/Artifact BMC\nq\n{drawn}Q\nEMC\n"));
         Ok(())
     }
 
@@ -432,16 +383,6 @@ impl Painter<'_, '_> {
                 } else {
                     section
                 };
-                if let Some(shadow) = &item.shadow {
-                    self.cast(page, shadow)?;
-                }
-                if let Some(picture) = item
-                    .effects
-                    .as_ref()
-                    .filter(|_| !matches!(item.ink, Ink::Picture))
-                {
-                    self.effects(page, picture)?;
-                }
                 match &item.ink {
                     Ink::Picture => self.image(page, source, physical, item, parent, area)?,
                     Ink::Structured(data) => {

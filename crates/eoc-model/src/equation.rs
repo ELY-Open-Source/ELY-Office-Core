@@ -1,11 +1,4 @@
-use std::num::NonZeroU32;
-use std::sync::Arc;
-
-use crate::{Model, ModelError, Object, ObjectId, Transaction};
-
-/// Font sizes in hundredths of a point that parts of an equation state for themselves. Every part has
-/// a place, a part before those inside of it.
-pub type EquationSizes = [Option<NonZeroU32>];
+use crate::{ModelError, Object, ObjectId, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathOperator {
@@ -144,26 +137,6 @@ impl Equation {
             .ok_or(ModelError::InvalidLocation)
     }
 
-    fn parts(&self) -> usize {
-        let mut count = 0;
-        let mut pending = vec![self];
-        while let Some(part) = pending.pop() {
-            count += 1;
-            pending.extend(part.children());
-        }
-        count
-    }
-
-    /// The size that the first part states. In Word it decides about the line of the equation.
-    pub fn first_size(&self, sizes: &EquationSizes) -> Option<NonZeroU32> {
-        let (mut part, mut place) = (self, 0);
-        while let Self::Row(items) = part {
-            part = items.first()?;
-            place += 1;
-        }
-        sizes.get(place).copied().flatten()
-    }
-
     pub fn validate(&self) -> Result<(), ModelError> {
         fn visit(eq: &Equation, depth: usize, remaining: &mut usize) -> Result<(), ModelError> {
             if depth > 64 || *remaining == 0 {
@@ -190,52 +163,6 @@ impl Equation {
         }
         let mut remaining = 65536;
         visit(self, 1, &mut remaining)
-    }
-}
-
-/// The sizes after an equation has changed. New parts only have one when all others agree.
-pub(crate) fn kept_sizes(
-    sizes: Option<&Arc<EquationSizes>>,
-    old: &Object,
-    new: &Object,
-) -> Option<Arc<EquationSizes>> {
-    let (sizes, Object::Equation(old), Object::Equation(new)) = (sizes?, old, new) else {
-        return None;
-    };
-    let parts = new.parts();
-    if parts == old.parts() {
-        return Some(sizes.clone());
-    }
-    let mut stated = sizes.iter().flatten();
-    let first = *stated.next()?;
-    stated
-        .all(|size| *size == first)
-        .then(|| vec![Some(first); parts].into())
-}
-
-impl Model {
-    /// Empty when no part states a size.
-    pub fn equation_sizes(&self, id: ObjectId) -> Result<&EquationSizes, ModelError> {
-        Ok(self.entry(id)?.equation_sizes.as_deref().unwrap_or(&[]))
-    }
-
-    pub fn set_equation_sizes(
-        &mut self,
-        id: ObjectId,
-        sizes: Vec<Option<NonZeroU32>>,
-    ) -> Result<(), ModelError> {
-        let Object::Equation(equation) = self.object(id)? else {
-            return Err(ModelError::InvalidLocation);
-        };
-        if sizes.len() != equation.parts() {
-            return Err(ModelError::InvalidEquation);
-        }
-        let stated = sizes.iter().any(Option::is_some);
-        self.objects
-            .get_mut(&id)
-            .ok_or(ModelError::MissingObject(id))?
-            .equation_sizes = stated.then(|| sizes.into());
-        Ok(())
     }
 }
 

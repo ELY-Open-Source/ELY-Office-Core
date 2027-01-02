@@ -69,50 +69,17 @@ pub(crate) fn opaque_blocks(model: &Model, part: &str) -> BTreeSet<usize> {
         .collect()
 }
 
-/// What begins and ends in the text, such as fields and bookmarks.
-#[derive(Default)]
-struct Marked {
-    /// The stretches of the source where anything is open.
-    open: Vec<Range<usize>>,
-    /// Both ends of each, by the place of either one.
-    ends: Vec<(usize, Range<usize>)>,
-    /// Ranges that say something about all blocks in them, so that none may be added.
-    closed: Vec<Range<usize>>,
-    /// The start and the end mark of each bookmark. One end outlives the paragraph around it.
-    bookmarks: Vec<[Range<usize>; 2]>,
-}
-
-impl Marked {
-    /// Ranges with only one end in this part of the source.
-    fn crossing(&self, span: &Range<usize>) -> impl Iterator<Item = &Range<usize>> {
-        let first = self.ends.partition_point(|(at, _)| *at < span.start);
-        let inside = self.ends[first..].iter();
-        let inside = inside.take_while(move |(at, _)| *at < span.end);
-        inside
-            .map(|(_, range)| range)
-            .filter(move |range| range.start < span.start || range.end > span.end)
-    }
-
-    fn add(&mut self, range: Range<usize>, closed: bool) {
-        self.ends.push((range.start, range.clone()));
-        self.ends.push((range.end - 1, range.clone()));
-        if closed {
-            self.closed.push(range);
-        }
-    }
-}
-
-fn marked(body: Node<'_, '_>) -> Result<Marked> {
+fn ranges(body: Node<'_, '_>) -> Result<Vec<Range<usize>>> {
     let odf = body.has_tag_name((OFFICE, "text"));
     let ns = if odf {
         TEXT
     } else {
         body.tag_name().namespace().ok_or(Error::InvalidPackage)?
     };
-    let mut active = BTreeMap::new();
-    let mut fields = Vec::new();
+    let mut active = BTreeSet::new();
+    let mut fields = 0usize;
     let mut start = 0;
-    let mut found = Marked::default();
+    let mut ranges = Vec::new();
     for node in body
         .descendants()
         .filter(|n| n.tag_name().namespace() == Some(ns))
@@ -120,17 +87,13 @@ fn marked(body: Node<'_, '_>) -> Result<Marked> {
         if !odf && !xml::selected(node) {
             continue;
         }
-        let was_open = !fields.is_empty() || !active.is_empty();
-        let place = node.range();
+        let was_open = fields != 0 || !active.is_empty();
         let name = node.tag_name().name();
         if !odf && name == "fldChar" {
             match node.attribute((ns, "fldCharType")) {
-                Some("begin") => fields.push(place.start),
-                Some("end") => {
-                    let begin = fields.pop().ok_or(Error::Unrepresentable)?;
-                    found.add(begin..place.end, false);
-                }
-                Some("separate") if !fields.is_empty() => continue,
+                Some("begin") => fields += 1,
+                Some("end") => fields = fields.checked_sub(1).ok_or(Error::Unrepresentable)?,
+                Some("separate") if fields > 0 => continue,
                 _ => return Err(Error::Unrepresentable),
             }
         } else {
@@ -153,65 +116,26 @@ fn marked(body: Node<'_, '_>) -> Result<Marked> {
             let id = node
                 .attribute((ns, attribute))
                 .ok_or(Error::Unrepresentable)?;
-            if name.ends_with(left) {
-                if active.insert((key, id), place.clone()).is_some() {
-                    return Err(Error::Unrepresentable);
-                }
-            } else if !odf && key == "bookmark" {
-                let begin = active.remove(&(key, id)).ok_or(Error::Unrepresentable)?;
-                found.bookmarks.push([begin, place.clone()]);
+            let changed = if name.ends_with(left) {
+                active.insert((key, id))
             } else {
-                let begin = active
-                    .remove(&(key, id))
-                    .ok_or(Error::Unrepresentable)?
-                    .start;
-                let closed = key.starts_with("move") || key.starts_with("customXml");
-                found.add(begin..place.end, closed);
+                active.remove(&(key, id))
+            };
+            if !changed {
+                return Err(Error::Unrepresentable);
             }
         }
         if !was_open {
             start = node.range().start;
         }
-        if active.is_empty() && fields.is_empty() {
-            found.open.push(start..node.range().end);
+        if active.is_empty() && fields == 0 {
+            ranges.push(start..node.range().end);
         }
     }
-    if !active.is_empty() || !fields.is_empty() {
+    if !active.is_empty() || fields != 0 {
         return Err(Error::Unrepresentable);
     }
-    found.ends.sort_unstable_by_key(|(at, _)| *at);
-    Ok(found)
-}
-
-/// The marks of bookmarks that are cut when blocks go. The first list stays where its block was, as
-/// Word moves it to the text beside it. The second one goes, because nothing is left between the marks.
-pub(crate) fn cut_marks(
-    bookmarks: &[[Range<usize>; 2]],
-    blocks: &[(Range<usize>, bool)],
-) -> [Vec<Range<usize>>; 2] {
-    let block = |at: usize| {
-        let index = blocks.partition_point(|(span, _)| span.end <= at);
-        blocks.get(index).filter(|(span, _)| span.start <= at)
-    };
-    let gone = |mark: &Range<usize>| block(mark.start).is_some_and(|(_, kept)| !kept);
-    let mut result = [Vec::new(), Vec::new()];
-    for [start, end] in bookmarks {
-        let (first, last) = (gone(start), gone(end));
-        if first == last {
-            continue;
-        }
-        let from = blocks.partition_point(|(span, _)| span.end <= start.start);
-        let mut inside = blocks[from..]
-            .iter()
-            .take_while(|(span, _)| span.start < end.start);
-        if inside.any(|(_, kept)| *kept) {
-            result[0].push(if first { start } else { end }.clone());
-        } else {
-            result[1].push(if first { end } else { start }.clone());
-        }
-    }
-    result[0].sort_unstable_by_key(|mark| mark.start);
-    result
+    Ok(ranges)
 }
 
 // A mixed paragraph and its retained inline objects must travel as one unit.
@@ -336,7 +260,7 @@ pub(crate) fn write<'a, 'i, 'm>(
         return Ok(());
     }
     let xml = body.document().input_text();
-    let marked = marked(body)?;
+    let ranges = ranges(body)?;
     let odf = body.has_tag_name((OFFICE, "text"));
     let kept: BTreeSet<_> = target.units.iter().copied().collect();
     let mut nodes = nodes.collect::<Vec<_>>().into_iter();
@@ -351,29 +275,26 @@ pub(crate) fn write<'a, 'i, 'm>(
             && (inside().next()).is_some_and(|(span, _)| span.start <= range.start)
             && (inside().last()).is_some_and(|(span, _)| span.end >= range.end)
     };
-    let [stay, go] = cut_marks(&marked.bookmarks, &spans);
-    for mark in go {
-        edits.replace(mark, String::new());
-    }
-    let left = |span: &Range<usize>| -> String {
-        let inside = stay.iter().filter(|mark| span.contains(&mark.start));
-        inside.map(|mark| &xml[mark.clone()]).collect()
-    };
     let mut sources = BTreeMap::new();
     let mut previous_end = None;
     let mut group = 0;
     for &id in original.units {
         let mut source = nodes.next().ok_or(Error::InvalidPackage)?;
         let span = source.node.range();
-        let index = marked.open.partition_point(|r| r.end <= span.start);
-        let crossed = marked.crossing(&span).any(|range| !goes(range));
-        // New text may stand before a paragraph, also where a field or a bookmark goes on.
-        let closed = |r: &Range<usize>| r.start < span.start && r.end > span.start;
-        let open =
-            !odf && source.node.parent_element() == Some(body) && !marked.closed.iter().any(closed);
+        let index = ranges.partition_point(|r| r.end <= span.start);
+        let crossed = ranges[index..]
+            .iter()
+            .take_while(|r| r.start < span.end)
+            .any(|r| (r.start < span.start || r.end > span.end) && !goes(r));
+        // New text may stand before a paragraph unless a range that began earlier goes on there.
+        let open = !odf
+            && source.node.parent_element() == Some(body)
+            && ranges[index..]
+                .first()
+                .is_none_or(|r| r.start >= span.start);
         source.removable &= source.node.parent_element() == Some(body) && !crossed;
         source.fixed |= source.node.parent_element() != Some(body)
-            || (marked.open.get(index)).is_some_and(|r| r.start < span.end);
+            || ranges.get(index).is_some_and(|r| r.start < span.end);
         if source.fixed || previous_end.is_none_or(|end| !xml[end..span.start].trim().is_empty()) {
             group += 1;
         }
@@ -409,8 +330,7 @@ pub(crate) fn write<'a, 'i, 'm>(
             } else if !slot.removable && (slot.fixed || !slot.repeatable) {
                 return Err(Error::Unrepresentable);
             }
-            let marks = left(&span);
-            edits.replace(span, marks);
+            edits.replace(span, String::new());
             continue;
         }
         while let Some(new) = next.next_if(|new| !sources.contains_key(new)) {

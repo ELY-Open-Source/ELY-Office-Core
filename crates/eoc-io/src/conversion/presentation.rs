@@ -161,7 +161,7 @@ fn inherited_background(model: &Model, id: SlideId) -> Result<Option<SlidePaint>
         .transpose()
 }
 
-fn inherited_frame(model: &Model, id: ObjectId) -> Result<Option<BoxDesign>> {
+pub(super) fn inherited_frame(model: &Model, id: ObjectId) -> Result<Option<BoxDesign>> {
     if model.box_design(id)?.is_some() {
         return Ok(None);
     }
@@ -255,6 +255,19 @@ fn odp_design(source: &Snapshot) -> Result<Snapshot> {
         .map_err(rejected)
 }
 
+/// The same slides with the design that an ODP file gets. Their boxes state their own look already.
+pub(super) fn without_design(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+) -> Result<Option<Snapshot>> {
+    let base = materialized.as_ref().unwrap_or(source);
+    let model = base.model();
+    if model.slide_design().themes.is_empty() || !styled(model)? {
+        return Ok(materialized);
+    }
+    odp_design(base).map(Some)
+}
+
 fn rejected(error: eoc_model::ModelError) -> Error {
     match error {
         eoc_model::ModelError::InvalidLocation => Error::Unrepresentable,
@@ -272,7 +285,7 @@ fn is_text(model: &Model, id: ObjectId) -> Result<bool> {
     ))
 }
 
-/// ODF has no words for the line-edge rules that East Asian text follows anyway.
+/// East Asian text follows the line-edge rules without being told.
 fn unstated(flow: &mut ParagraphFlow) {
     for rule in [&mut flow.kinsoku, &mut flow.overflow_punct] {
         *rule = rule.filter(|on| !on);
@@ -776,6 +789,12 @@ impl Frames<'_> {
                     }
                 }
                 require(same_points(expected, actual))?;
+                if self.odp {
+                    // ODF states both ends of a line, and no turn or flip of its frame.
+                    style.angle = 0;
+                    style.flip_x = false;
+                    style.flip_y = false;
+                }
             }
             _ if self.odp => {
                 let (projected, paint) = old

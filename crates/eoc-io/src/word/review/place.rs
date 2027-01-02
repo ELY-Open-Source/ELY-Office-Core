@@ -19,54 +19,14 @@ pub(super) fn visible(node: Node<'_, '_>, p: Node<'_, '_>, w: &str) -> bool {
         .all(|parent| wraps_runs(parent, w))
 }
 
-/// Word also puts the end of a comment and its reference into the removal of the text before them.
-pub(super) fn reached(node: Node<'_, '_>, p: Node<'_, '_>, w: &str) -> bool {
-    node.ancestors()
-        .skip(1)
-        .take_while(|parent| *parent != p)
-        .all(|parent| wraps_runs(parent, w) || parent.has_tag_name((w, "del")))
+pub(super) fn start(ns: &str, key: i64) -> String {
+    format!(r#"<w:commentRangeStart{ns} w:id="{key}"/>"#)
 }
 
-/// Moves the end and the reference of a comment into the removal that stands before them.
-pub(super) fn hold(p: Node<'_, '_>, w: &str, key: i64, edits: &mut Edits) -> Result<()> {
-    let own = |n: &Node<'_, '_>| super::comments::mark(*n, w) && number(*n, w) == Ok(key);
-    let mut marks = p.descendants().filter(own).skip(1);
-    let (Some(end), Some(reference), None) = (marks.next(), marks.next(), marks.next()) else {
-        return Err(Error::Unrepresentable);
-    };
-    let run = reference.parent_element().ok_or(Error::Unrepresentable)?;
-    let passed = |n: &Node<'_, '_>| {
-        whitespace(*n)
-            || super::comments::mark(*n, w)
-            || n.children()
-                .all(|n| n.has_tag_name((w, "rPr")) || super::comments::mark(n, w))
-    };
-    let removal = end.prev_siblings().skip(1).find(|n| !passed(n));
-    let last = removal
-        .filter(|n| n.has_tag_name((w, "del")))
-        .and_then(|n| n.last_child())
-        .ok_or(Error::Unrepresentable)?;
-    let at = last.range().end;
-    for node in [end, run] {
-        let xml = node.document().input_text()[node.range()].to_owned();
-        edits.replace(at..at, xml);
-        edits.replace(node.range(), String::new());
-    }
-    Ok(())
-}
-
-pub(super) fn start(ns: &str, keys: &[i64]) -> String {
-    let mark = |key: &i64| format!(r#"<w:commentRangeStart{ns} w:id="{key}"/>"#);
-    keys.iter().map(mark).collect()
-}
-
-pub(super) fn end(ns: &str, keys: &[i64]) -> String {
-    let mark = |key: &i64| {
-        format!(
-            r#"<w:commentRangeEnd{ns} w:id="{key}"/><w:r{ns}><w:commentReference w:id="{key}"/></w:r>"#
-        )
-    };
-    keys.iter().map(mark).collect()
+pub(super) fn end(ns: &str, key: i64) -> String {
+    format!(
+        r#"<w:commentRangeEnd{ns} w:id="{key}"/><w:r{ns}><w:commentReference w:id="{key}"/></w:r>"#
+    )
 }
 
 #[derive(Default)]
@@ -237,20 +197,15 @@ pub(super) fn anchors<'a, 'i>(
         spaced: BTreeMap::new(),
     };
     for anchor in found.iter().filter(|anchor| !next.contains(anchor)) {
-        for key in anchor.keys() {
-            remove(p, w, key, edits)?;
-        }
+        remove(p, w, anchor.key, edits)?;
     }
     for anchor in next.iter().filter(|anchor| !found.contains(anchor)) {
-        if anchor.spot.is_some() {
-            return Err(Error::Unrepresentable);
-        }
         let at = placer.point(anchor.bytes.start, false)?;
         let point = placer.points.entry(at).or_default();
-        point.starts.push_str(&start(&ns, &anchor.keys()));
+        point.starts.push_str(&start(&ns, anchor.key));
         let at = placer.point(anchor.bytes.end, true)?;
         let point = placer.points.entry(at).or_default();
-        point.ends.insert_str(0, &end(&ns, &anchor.keys()));
+        point.ends.insert_str(0, &end(&ns, anchor.key));
     }
     for node in placer.spaced.into_values() {
         if let Some(space) = node.attribute_node(SPACE) {
@@ -274,22 +229,20 @@ pub(super) fn anchors<'a, 'i>(
     Ok(())
 }
 
-/// The comment marks a rebuilt paragraph has to carry, at their places in its new text. Each comment
-/// comes with its answers.
+/// The comment marks a rebuilt paragraph has to carry, at their places in its new text.
 pub(in crate::word) fn carried(
-    book: &Opc<'_>,
-    (before, after): (&Model, &Model),
+    before: &Model,
+    after: &Model,
     id: ObjectId,
     p: Node<'_, '_>,
     w: &str,
-) -> Result<Vec<(Range<usize>, Vec<i64>)>> {
+) -> Result<Vec<(Range<usize>, i64)>> {
     if !p.descendants().any(|n| super::comments::mark(n, w)) {
         return Ok(Vec::new());
     }
     let parsed = collect(p, w)?;
     let found =
         super::comments::anchors(p, w, &parsed.segments).map_err(|_| Error::Unrepresentable)?;
-    let found = super::comments::questions(book, found).map_err(|_| Error::Unrepresentable)?;
     let known: Vec<_> = before
         .comments()
         .filter(|(_, comment)| {
@@ -299,15 +252,14 @@ pub(in crate::word) fn carried(
     if known.len() != found.len() {
         return Err(Error::Unrepresentable);
     }
-    let mut marks = Vec::new();
-    for ((key, _), anchor) in known.into_iter().zip(found) {
-        let CommentTarget::Text { paragraph, bytes } = &after.comment(key)?.target else {
-            return Err(Error::Unrepresentable);
-        };
-        if *paragraph != id || after.comment_spot(key).is_some() {
-            return Err(Error::Unrepresentable);
-        }
-        marks.push((bytes.clone(), anchor.keys()));
-    }
-    Ok(marks)
+    known
+        .into_iter()
+        .zip(found)
+        .map(|((key, _), anchor)| match &after.comment(key)?.target {
+            CommentTarget::Text { paragraph, bytes } if *paragraph == id => {
+                Ok((bytes.clone(), anchor.key))
+            }
+            _ => Err(Error::Unrepresentable),
+        })
+        .collect()
 }

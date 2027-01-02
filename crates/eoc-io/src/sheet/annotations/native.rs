@@ -174,10 +174,13 @@ fn scale(node: Node<'_, '_>) -> Result<Condition> {
         if stops.len() >= 3 {
             return Err(Error::Unsupported);
         }
-        let color = spark::stated(colors.next().ok_or(Error::Unsupported)?)?;
+        let rgb = colors
+            .next()
+            .and_then(differential::rgb)
+            .ok_or(Error::Unsupported)?;
         stops.push(ScaleStop {
             value: stop(cfvo)?,
-            color,
+            rgb,
         });
     }
     if colors.next().is_some()

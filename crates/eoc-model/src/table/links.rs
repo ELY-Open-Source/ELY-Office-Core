@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Table, TableError};
 use crate::ObjectId;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SheetLink {
     pub rows: Range<u32>,
     pub columns: Range<u32>,

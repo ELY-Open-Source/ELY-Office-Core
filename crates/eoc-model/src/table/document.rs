@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::{Cell, Table, TableError};
 use crate::{
-    Alignment, AnchorAlign, CellText, Fill, Format, HorizontalOrigin, LineSpacing, ObjectId,
-    ParagraphFlow, VerticalOrigin, WordSettings,
+    Alignment, AnchorAlign, Format, HorizontalOrigin, LineSpacing, ObjectId, ParagraphFlow,
+    VerticalOrigin, WordSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -145,16 +145,12 @@ pub struct CellLayout {
     pub vertical: VerticalAlign,
     pub direction: CellDirection,
     pub fill: Option<[u8; 3]>,
-    /// How far the ground shows through the fill, from 0 for not at all to 255.
-    pub transparency: u8,
     /// Top, right, bottom and left.
     pub borders: [Option<CellBorder>; 4],
     /// Insert before this zero-based paragraph, or after the last at the paragraph count.
     pub nested: Vec<(u32, Table)>,
     /// Blocks of this cell in a text document, in reading order. The cell itself then has no text.
     pub story: Vec<ObjectId>,
-    /// On a slide, the settings of text whose parts differ. They lie over those above.
-    pub runs: Option<Arc<CellText>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -169,8 +165,6 @@ pub struct RowLayout {
     /// Preferred widths of these two gaps.
     pub gaps: [Option<PreferredWidth>; 2],
 }
-
-const SLIDE_CELL_MARGINS: [u32; 4] = [72, 144, 72, 144];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TableLayout {
@@ -189,8 +183,6 @@ pub struct TableLayout {
     /// Lines of the table itself at its top, its bottom and between its rows, also where a cell has
     /// its own. Word closes the part of a table on each page with the outer two.
     pub lines: [Option<CellBorder>; 3],
-    /// On a slide, what lies behind the whole table. It shows where cells have no fill.
-    pub ground: Option<Fill>,
     /// Grid widths in twips. Zero means unspecified, an empty vector leaves every column unspecified.
     pub widths: Vec<u32>,
     pub header_rows: u32,
@@ -232,12 +224,6 @@ impl TableLayout {
 
     pub fn cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
         self.margins_or(row, column, [0; 4])
-    }
-
-    /// A slide leaves a tenth of an inch beside the text of a cell and half of that above and below,
-    /// as around the text of a shape. Measured in PowerPoint 16.0.20625.
-    pub fn slide_cell_margins(&self, row: u32, column: u32) -> [u32; 4] {
-        self.margins_or(row, column, SLIDE_CELL_MARGINS)
     }
 
     /// Word 16 leaves half a point at both sides of a cell when neither the table nor its style has

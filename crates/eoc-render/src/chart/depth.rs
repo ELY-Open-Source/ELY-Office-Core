@@ -10,10 +10,6 @@ const LIGHT: Space = [0.2655, 0.3855, 0.6255];
 const DARKEST: f64 = 0.4;
 const HIGHLIGHT: f64 = 42.;
 const SHARPNESS: i32 = 33;
-/// The light on a disc comes from the left above the eye, whatever the eye sees.
-const DISC_AMBIENT: f64 = 0.3954;
-const DISC_LIGHT: Space = [-0.433, 0.433, 0.433];
-const DISC_HIGHLIGHT: f64 = 38.;
 /// The size of a box in perspective over the one that touches the edges of its room. The eye stays
 /// where it is. Excel 16.0.20625.
 const FILLED: f64 = 0.975;
@@ -131,43 +127,6 @@ fn turned(facing: Facing, [sin, cos]: [f64; 2], [x, y, z]: Space) -> Space {
 }
 
 impl Camera {
-    /// The sides of the cone of sight touch the outline of a body, each direction gives a distance,
-    /// and the larger one holds. The outline comes in parts of the size that is the result.
-    fn before(
-        view: &View3d,
-        facing: Facing,
-        outline: impl Iterator<Item = Space>,
-        room: Rect,
-    ) -> (f64, Self) {
-        let (sin, cos) = f64::from(view.elevation).to_radians().sin_cos();
-        let tilt = [sin, cos];
-        let size = [room.right - room.left, room.bottom - room.top];
-        // The perspective is twice the angle from the lower to the upper edge of the room.
-        let slope = (f64::from(view.perspective) / 4.).to_radians().tan() / size[1];
-        let mut reach = [[f64::NEG_INFINITY; 2]; 2];
-        for p in outline {
-            let p = turned(facing, tilt, p);
-            for (i, [high, low]) in reach.iter_mut().enumerate() {
-                let sight = slope * size[i] * p[2];
-                *high = high.max(p[i] + sight);
-                *low = low.max(sight - p[i]);
-            }
-        }
-        let scales = [0, 1].map(|i| size[i] / (reach[i][0] + reach[i][1]));
-        let scale = FILLED * scales[0].min(scales[1]);
-        let picture = room.center();
-        let camera = Self {
-            facing,
-            tilt,
-            picture,
-            middle: [picture.x, -picture.y, 0.],
-            aim: reach.map(|[high, low]| 0.5 * (high - low) * scale),
-            nearness: 2. * slope,
-            floor: -picture.y,
-        };
-        (scale, camera)
-    }
-
     fn back(self, [x, y, z]: Space) -> Space {
         let [sin, cos] = self.tilt;
         let (y, z) = (y * cos + z * sin, z * cos - y * sin);
@@ -217,7 +176,6 @@ pub(super) struct Depth {
     sight: Sight,
     pub rows: usize,
     pub gap: f64,
-    disc: bool,
 }
 
 impl Depth {
@@ -228,11 +186,11 @@ impl Depth {
             sight,
             rows,
             gap,
-            disc: false,
         }
     }
 
-    /// The front and the depth of a box that an eye sees in the whole room.
+    /// The front and the depth of a box that an eye sees in the whole room. The sides of the cone of
+    /// sight touch the box, each direction gives a distance, and the larger one holds.
     pub fn seen(
         view: &View3d,
         facing: Facing,
@@ -241,12 +199,24 @@ impl Depth {
         rows: usize,
         gap: f64,
     ) -> (Rect, Self) {
-        let corners = (0..8).map(|corner| {
+        let (sin, cos) = f64::from(view.elevation).to_radians().sin_cos();
+        let tilt = [sin, cos];
+        let size = [room.right - room.left, room.bottom - room.top];
+        // The perspective is twice the angle from the lower to the upper edge of the room.
+        let slope = (f64::from(view.perspective) / 4.).to_radians().tan() / size[1];
+        let mut reach = [[f64::NEG_INFINITY; 2]; 2];
+        for corner in 0..8 {
             let signs = [0, 1, 2].map(|bit| if corner >> bit & 1 == 0 { -0.5 } else { 0.5 });
-            [signs[0], signs[1] * tall, signs[2] * deep]
-        });
-        let (scale, mut camera) = Camera::before(view, facing, corners, room);
-        let picture = camera.picture;
+            let p = turned(facing, tilt, [signs[0], signs[1] * tall, signs[2] * deep]);
+            for (i, [high, low]) in reach.iter_mut().enumerate() {
+                let sight = slope * size[i] * p[2];
+                *high = high.max(p[i] + sight);
+                *low = low.max(sight - p[i]);
+            }
+        }
+        let scales = [0, 1].map(|i| size[i] / (reach[i][0] + reach[i][1]));
+        let scale = FILLED * scales[0].min(scales[1]);
+        let picture = room.center();
         let half = [0.5 * scale, 0.5 * scale * tall];
         let front = Rect {
             left: picture.x - half[0],
@@ -255,35 +225,22 @@ impl Depth {
             bottom: picture.y + half[1],
         };
         let length = scale * deep;
-        camera.middle[2] = -0.5 * length;
-        camera.floor = -front.bottom;
+        let camera = Camera {
+            facing,
+            tilt,
+            picture,
+            middle: [picture.x, -picture.y, -0.5 * length],
+            aim: reach.map(|[high, low]| 0.5 * (high - low) * scale),
+            nearness: 2. * slope,
+            floor: -front.bottom,
+        };
         let depth = Self {
             length,
             sight: Sight::Eye(camera),
             rows,
             gap,
-            disc: false,
         };
         (front, depth)
-    }
-
-    /// The diameter and the sight of a lying disc whose middle is that of the room. The thickness is
-    /// a part of the diameter.
-    pub fn disc(view: &View3d, thick: f64, room: Rect) -> (f64, Self) {
-        let facing = Facing { sin: 0., cos: 1. };
-        let rims = (0..360).flat_map(|degree| {
-            let (sin, cos) = f64::from(degree).to_radians().sin_cos();
-            [-0.5, 0.5].map(|side| [0.5 * sin, side * thick, 0.5 * cos])
-        });
-        let (scale, camera) = Camera::before(view, facing, rims, room);
-        let depth = Self {
-            length: 0.,
-            sight: Sight::Eye(camera),
-            rows: 1,
-            gap: 0.,
-            disc: true,
-        };
-        (scale, depth)
     }
 
     /// A box without right angles has labels along its slanted edges.
@@ -374,24 +331,16 @@ impl Depth {
     }
 
     pub fn lit(self, rgba: [u8; 4], normal: Space, at: Space) -> [u8; 4] {
-        let (ambient, sun, highlight) = match self.sight {
-            Sight::Eye(camera) if self.disc => {
-                (DISC_AMBIENT, camera.back(DISC_LIGHT), DISC_HIGHLIGHT)
-            }
-            _ => {
-                // The light comes from the side that the eye sees.
-                let mut sun = LIGHT;
-                if self.facing().is_some() {
-                    sun[0] *= if self.turned() { -1. } else { 1. };
-                    sun[2] *= if self.behind() { -1. } else { 1. };
-                }
-                (AMBIENT, sun, HIGHLIGHT)
-            }
-        };
+        // The light comes from the side that the eye sees.
+        let mut sun = LIGHT;
+        if self.facing().is_some() {
+            sun[0] *= if self.turned() { -1. } else { 1. };
+            sun[2] *= if self.behind() { -1. } else { 1. };
+        }
         let (view, toward) = (unit(self.toward(at)), unit(sun));
         let half = unit([0, 1, 2].map(|i| view[i] + toward[i]));
-        let light = (ambient + dot(normal, sun).max(0.)).max(DARKEST);
-        let shine = highlight * dot(normal, half).max(0.).powi(SHARPNESS);
+        let light = (AMBIENT + dot(normal, sun).max(0.)).max(DARKEST);
+        let shine = HIGHLIGHT * dot(normal, half).max(0.).powi(SHARPNESS);
         let [r, g, b, a] = rgba;
         let [r, g, b] = [r, g, b].map(|c| (f64::from(c) * light + shine).round().min(255.) as u8);
         [r, g, b, a]
@@ -692,110 +641,6 @@ mod tests {
             assert_eq!(depth.ends(), [1. - wall, wall], "{rotation}");
             assert_eq!(depth.turned(), rotation > 180);
             assert!(!depth.below());
-        }
-    }
-
-    /// The width and height of a chart, elevation, height and perspective, the outline of the disc
-    /// that Excel 16.0.20625 draws, and the point where its slices meet, in points.
-    type Disc = ([f64; 2], [i16; 3], [f64; 4], [f64; 2]);
-    const DISCS: [Disc; 6] = [
-        (
-            [428.4, 254.],
-            [30, 100, 30],
-            [21.5, 13.5, 407., 239.5],
-            [214.1, 87.3],
-        ),
-        (
-            [428.4, 254.],
-            [15, 100, 30],
-            [16.8, 47.8, 411.8, 187.8],
-            [213.9, 80.8],
-        ),
-        (
-            [428.4, 254.],
-            [45, 100, 30],
-            [68.8, 13.8, 359.8, 239.8],
-            [214.1, 102.9],
-        ),
-        (
-            [428.4, 254.],
-            [30, 200, 30],
-            [49.3, 13.8, 379.5, 239.5],
-            [214., 77.1],
-        ),
-        (
-            [428.4, 254.],
-            [30, 100, 60],
-            [17.3, 17., 411.3, 231.],
-            [214., 68.5],
-        ),
-        (
-            [428.4, 410.4],
-            [30, 100, 30],
-            [16.3, 80., 412., 313.8],
-            [214., 163.9],
-        ),
-    ];
-
-    fn disc([wide, high]: [f64; 2], [elevation, height, perspective]: [i16; 3]) -> (f64, Depth) {
-        let view = View3d {
-            elevation: elevation as i8,
-            perspective: perspective as u8,
-            ..View3d::default()
-        };
-        let room = Rect {
-            left: 11.,
-            top: 11.,
-            right: wide - 11.,
-            bottom: high - 11.,
-        };
-        Depth::disc(&view, 0.0012 * f64::from(height), room)
-    }
-
-    #[test]
-    fn a_disc_is_as_large_as_excel_draws_it() {
-        for (size, view, outline, [x, y]) in DISCS {
-            let (diameter, depth) = disc(size, view);
-            let high = 0.5 * diameter * 0.0012 * f64::from(view[1]);
-            let middle = size.map(|length| 0.5 * length);
-            let mut ours = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-            for degree in 0..360 {
-                let (sin, cos) = f64::from(degree).to_radians().sin_cos();
-                for level in [high, -high] {
-                    let (right, near) = (0.5 * diameter * sin, 0.5 * diameter * cos);
-                    let p = depth.project([middle[0] + right, level - middle[1], near]);
-                    ours = [
-                        ours[0].min(p.x),
-                        ours[1].min(p.y),
-                        ours[2].max(p.x),
-                        ours[3].max(p.y),
-                    ];
-                }
-            }
-            for (ours, theirs) in ours.into_iter().zip(outline) {
-                assert!((ours - theirs).abs() < 0.7, "{view:?}: {ours} {theirs}");
-            }
-            let tip = depth.project([middle[0], high - middle[1], 0.]);
-            assert!((tip.x - x).hypot(tip.y - y) < 0.7, "{view:?}: {tip:?}");
-        }
-    }
-
-    #[test]
-    fn a_disc_is_lit_from_the_left_above_the_eye() {
-        for (elevation, top, wall) in [
-            (15, 237, [(120, 102), (180, 179), (210, 224), (230, 236)]),
-            (30, 251, [(120, 102), (180, 141), (210, 191), (250, 219)]),
-            (60, 255, [(120, 102), (180, 102), (220, 141), (240, 177)]),
-        ] {
-            let (_, depth) = disc([428.4, 254.], [elevation, 100, 30]);
-            let at = [214.2, -127., 0.];
-            let red = |normal| depth.lit([255, 0, 0, 255], normal, at)[0];
-            assert!(red([0., 1., 0.]).abs_diff(top) <= 3, "{elevation}");
-            for (degree, shade) in wall {
-                let (sin, cos) = f64::from(degree).to_radians().sin_cos();
-                let ours = red([sin, 0., -cos]);
-                assert!(ours.abs_diff(shade) <= 3, "{elevation} {degree}: {ours}");
-            }
         }
     }
 }

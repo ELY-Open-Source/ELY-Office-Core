@@ -39,7 +39,6 @@ pub use keep::{Keep, Keys};
 pub use kept::{Outdated, outdated};
 pub(crate) use kept::{projected, renamed};
 pub use lost::lose_source;
-pub(crate) use lost::part;
 pub(crate) use report::side_by_side;
 pub use report::{AxisItem, ItemKind, Report, summarize, summarize_until};
 pub use source::{Status, fields, named_source, status};
@@ -105,7 +104,7 @@ pub fn create(doc: &Document, base: &Snapshot, layout: PivotLayout) -> Result<Sn
 pub fn create_until(
     doc: &Document,
     base: &Snapshot,
-    mut layout: PivotLayout,
+    layout: PivotLayout,
     stop: &AtomicBool,
 ) -> Result<Snapshot> {
     cancelled(stop)?;
@@ -120,7 +119,6 @@ pub fn create_until(
         return Err(Error::Conflict(layout.anchor));
     }
     let cache = Arc::new(source::read(&latest, layout.source, stop)?);
-    source::respell(&mut layout, &cache);
     let draft = output::Draft {
         layout,
         cache,
@@ -157,8 +155,7 @@ pub(crate) fn update_with(
 }
 
 /// Gives a source field these groups and no others, from the outer to the inner one. None at all
-/// ungroups it. As in Excel, every report on the same records changes with it, and a slicer on a group
-/// that is gone goes too.
+/// ungroups it. As in Excel, every report on the same records changes with it.
 pub fn group(
     doc: &Document,
     base: &Snapshot,
@@ -166,31 +163,8 @@ pub fn group(
     field: u32,
     groups: Vec<PivotField>,
 ) -> Result<Snapshot> {
-    let old = get(base, anchor)?;
-    let layout = joint::regroup(&old.layout, field, groups)?;
-    let names = |layout: &PivotLayout| -> Vec<String> {
-        let groups = layout.placed().filter(|own| own.field == field);
-        let names = groups.filter_map(|own| own.name().map(str::to_lowercase));
-        names.collect()
-    };
-    let (mut gone, left) = (names(&old.layout), names(&layout));
-    gone.retain(|name| !left.contains(name));
-    let (mut reports, mut anchors) = (Vec::new(), Vec::new());
-    for &id in base.model().order() {
-        if let Object::Table(sheet) = base.model().object(id)? {
-            let all = sheet.pivots().iter();
-            for report in all.filter(|report| Arc::ptr_eq(&report.cache, &old.cache)) {
-                reports.push((id, report.layout.name.clone()));
-                anchors.push(report.layout.anchor);
-            }
-        }
-    }
-    let also = Box::new(move |tx: &mut Transaction<'_>| {
-        crate::slicers::ungrouped(tx, &reports, &gone)?;
-        crate::slicers::check_gaps(tx, &anchors, crate::slicers::Recheck::All);
-        Ok(())
-    });
-    change(doc, base, vec![layout], Some(also), Some(field))
+    let layout = joint::regroup(&get(base, anchor)?.layout, field, groups)?;
+    change(doc, base, vec![layout], None, Some(field))
 }
 
 fn change(
@@ -221,7 +195,6 @@ fn change(
             Arc::new(source::read(&latest, layout.source, &stop)?)
         };
         captions::check(&previous.layout, &layout, &cache)?;
-        source::respell(&mut layout, &cache);
         drafts.push(output::Draft {
             layout,
             cache,
@@ -304,7 +277,6 @@ fn rebound(previous: &PivotTable, source: CellRange, cache: &PivotCache) -> Resu
             }
         }
     }
-    source::respell(&mut layout, cache);
     Ok(layout)
 }
 

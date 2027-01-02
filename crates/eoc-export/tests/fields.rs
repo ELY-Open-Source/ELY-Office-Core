@@ -266,13 +266,10 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
         let stream = objects[token(page, "/Contents ")];
         let mut glyphs = expected.lines.iter().flat_map(|line| {
             let clusters = line.line.clusters.iter();
-            let starts = places::starts(
-                expected.width,
-                clusters.clone().map(|c| {
-                    let look = (c.font, c.x_size_emu, c.size_emu);
-                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
-                }),
-            );
+            let starts = places::starts(clusters.clone().map(|c| {
+                let look = (c.font, c.x_size_emu, c.size_emu);
+                (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+            }));
             clusters
                 .zip(starts)
                 .map(move |(cluster, start)| (line, cluster, start))
@@ -295,12 +292,7 @@ fn verify_pdf(bytes: &[u8], preview: &[OutputPage]) {
                 assert!(map.lines().any(|row| row == mapping));
                 assert_eq!(fields[6], "Tm");
                 assert_eq!(emu(fields[4]), start);
-                let down = places::baseline(
-                    line.baseline,
-                    line.line.ascent,
-                    line.line.thickness,
-                    expected.height,
-                );
+                let down = places::baseline(line.baseline, line.line.ascent, line.line.thickness);
                 assert_eq!(emu(fields[5]), expected.height - down);
             }
         }

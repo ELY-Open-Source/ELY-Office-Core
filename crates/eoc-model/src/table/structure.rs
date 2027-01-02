@@ -476,11 +476,9 @@ impl CellLayout {
             vertical: self.vertical,
             direction: self.direction,
             fill: self.fill,
-            transparency: self.transparency,
             borders: self.borders,
             nested: Vec::new(),
             story: Vec::new(),
-            runs: None,
         }
     }
 }

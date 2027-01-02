@@ -146,6 +146,10 @@ fn scale(settings: &RuleSettings) -> Option<&[ScaleStop]> {
     }
 }
 
+pub(super) fn escaped(text: &str) -> Result<String> {
+    escape(text.strip_prefix('=').ok_or(Error::Unrepresentable)?)
+}
+
 fn body(rule: &SheetRule, ns: &str) -> Result<String> {
     let mut out = String::new();
     if let Some(stops) = scale(&rule.settings) {
@@ -161,7 +165,7 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
                 ScaleValue::Formula => (
                     "formula",
                     Some(
-                        formula_xml(formulas.next().ok_or(Error::Unrepresentable)?)?
+                        escaped(formulas.next().ok_or(Error::Unrepresentable)?)?
                             .replace('\n', "&#10;")
                             .replace('\t', "&#9;"),
                     ),
@@ -175,7 +179,10 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
             out.push_str("/>");
         }
         for stop in stops {
-            out.push_str(&format!("<color {}/>", spark::attributes(stop.color)));
+            out.push_str(&format!(
+                r#"<color rgb="{}"/>"#,
+                differential::color(stop.rgb)
+            ));
         }
         out.push_str("</colorScale>");
     } else {
@@ -185,7 +192,7 @@ fn body(rule: &SheetRule, ns: &str) -> Result<String> {
             } else {
                 "formula".to_owned()
             };
-            let text = formula_xml(text)?;
+            let text = escaped(text)?;
             let space = xml::space(&text);
             out.push_str(&format!(r#"<{name} xmlns="{ns}"{space}>{text}</{name}>"#));
         }
@@ -211,10 +218,7 @@ fn simple(node: Node<'_, '_>) -> bool {
             "cfvo" => n
                 .attributes()
                 .all(|a| a.namespace().is_none() && matches!(a.name(), "type" | "val")),
-            "color" => n.attributes().all(|a| {
-                let known = ["rgb", "theme", "tint", "indexed", "auto"];
-                a.namespace().is_none() && known.contains(&a.name())
-            }),
+            "color" => n.attributes().len() == 1 && n.attribute("rgb").is_some(),
             _ => false,
         }
     })

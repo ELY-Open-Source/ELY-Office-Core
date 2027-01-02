@@ -239,70 +239,6 @@ impl BodyField {
 }
 
 impl crate::Model {
-    /// Whether this is a body paragraph of a contents list, the first one included.
-    fn in_contents(&self, id: crate::ObjectId) -> Result<bool, ModelError> {
-        let crate::Object::Paragraph(text) = self.object(id)? else {
-            return Ok(false);
-        };
-        let properties = self.paragraph_properties(id)?;
-        let heads = |r: &TextReference| r.goes_on() && r.bytes.end == text.len();
-        Ok(properties.continues_contents || properties.references.iter().any(heads))
-    }
-
-    /// Whether a contents list starts here and goes on in the next paragraphs.
-    pub(crate) fn heads_contents(&self, id: crate::ObjectId) -> Result<bool, ModelError> {
-        Ok(self.in_contents(id)? && !self.paragraph_properties(id)?.continues_contents)
-    }
-
-    /// Whether this paragraph only closes the field of the contents list in front of it.
-    fn ends_contents(&self, id: crate::ObjectId) -> Result<bool, ModelError> {
-        let ends = |r: &TextReference| matches!(r.kind, ReferenceKind::Kept(KeptMarkup::FieldEnd));
-        let first = match self.object(id)? {
-            crate::Object::Paragraph(_) => self.paragraph_properties(id)?.references.first(),
-            _ => None,
-        };
-        Ok(first.is_some_and(|r| r.bytes.start == 0 && ends(r)))
-    }
-
-    /// Whether a new paragraph between these two belongs to a contents list.
-    pub(crate) fn inside_contents(
-        &self,
-        previous: Option<crate::ObjectId>,
-        next: crate::ObjectId,
-    ) -> Result<bool, ModelError> {
-        if self.paragraph_properties(next)?.continues_contents {
-            return Ok(true);
-        }
-        let Some(previous) =
-            previous.filter(|&id| matches!(self.object(id), Ok(crate::Object::Paragraph(_))))
-        else {
-            return Ok(false);
-        };
-        Ok(self.ends_contents(next)? && self.in_contents(previous)?)
-    }
-
-    /// Fields that open in this paragraph without an end, less those that only end in it.
-    pub(crate) fn open_fields(&self, id: crate::ObjectId) -> Result<isize, ModelError> {
-        if !matches!(self.object(id)?, crate::Object::Paragraph(_)) {
-            return Ok(0);
-        }
-        let mut open = open_fields(&self.paragraph_properties(id)?.references);
-        // A contents list counts when a paragraph of its own closes it.
-        if self.heads_contents(id)? {
-            let last = *self.contents_paragraphs(id)?.last().unwrap_or(&id);
-            let mut rest = self
-                .siblings(last)?
-                .iter()
-                .skip_while(|&&other| other != last);
-            if let Some(&next) = rest.nth(1)
-                && self.ends_contents(next)?
-            {
-                open += 1;
-            }
-        }
-        Ok(open)
-    }
-
     /// The paragraphs of a contents list whose field starts in this one, itself included.
     pub fn contents_paragraphs(
         &self,
@@ -403,7 +339,7 @@ pub(super) fn kept(id: crate::ObjectId) -> ModelError {
 }
 
 /// Starts of fields that go on behind the paragraph, less the ends of fields from before it.
-fn open_fields(references: &[TextReference]) -> isize {
+pub(super) fn open_fields(references: &[TextReference]) -> isize {
     references
         .iter()
         .map(|r| match r.kind {

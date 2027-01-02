@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use eoc_model::{Script, Strike, Underline};
 use roxmltree::Node;
 
-use super::look::{Colors, OFFICE_FONTS};
+use super::look::Colors;
 use super::*;
 use crate::xml::finite_number;
 
@@ -37,27 +37,6 @@ fn on(node: Node<'_, '_>, key: &'static str) -> Result<bool> {
         return Ok(false);
     };
     Ok(crate::sheet::constraints::flag(node, "val")?.unwrap_or(true))
-}
-
-/// Whether a font record is the one of a new workbook of Excel 16.0.20625. One other value makes it an
-/// ordinary font.
-pub(in crate::sheet) fn of_new_workbook(node: Node<'_, '_>) -> Result<bool> {
-    let known = [
-        ("sz", "val", "11"),
-        ("color", "theme", "1"),
-        ("name", "val", OFFICE_FONTS[1]),
-        ("family", "val", "2"),
-        ("scheme", "val", "minor"),
-    ];
-    for (key, attribute, value) in known {
-        let found = child(node, key)?;
-        let same =
-            |n: Node<'_, '_>| n.attribute(attribute) == Some(value) && n.attributes().len() == 1;
-        if !found.is_some_and(same) {
-            return Ok(false);
-        }
-    }
-    Ok(node.children().filter(Node::is_element).count() == known.len())
 }
 
 impl Face {

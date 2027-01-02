@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Conformance, FileFormat, OdfVersion, Package};
-use eoc_model::{Alignment, SlidePaint};
+use eoc_model::{Alignment, BoxThemeRun, Placeholder, PlaceholderKind, SlidePaint, ThemeFont};
 
 const FORMATS: [FileFormat; 6] = [
     FileFormat::Pptx(Conformance::Strict),
@@ -295,6 +295,78 @@ fn cross_family_range_exports_use_live_masters_resolved_colours_and_editable_tex
                 .box_design(before.model().order()[0])?
                 .is_none()
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_box_that_follows_its_theme_and_layout_keeps_its_look_without_them() -> Result<()> {
+    let role = Placeholder {
+        kind: PlaceholderKind::Body,
+        index: None,
+    };
+    for version in [OdfVersion::V1_2, OdfVersion::V1_4] {
+        let (package, doc) = Package::create(FORMATS[1])?;
+        let first = doc.snapshot()?;
+        let slide = first.model().slides()[0];
+        let mut design = first.model().slide_design().clone();
+        let theme = design.themes.values_mut().next().unwrap();
+        theme.major = "Major".into();
+        theme.minor = "Minor".into();
+        theme.colors.insert(ThemeColor::Accent2, [78, 111, 37]);
+        let layer = &mut design.masters.values_mut().next().unwrap().layer;
+        let mut body = BoxProperties::default();
+        for (level, size) in [(0, 2800), (1, 2400)] {
+            let paragraph = body.levels.entry(level).or_default();
+            paragraph.format.font_size_hundredths_pt = std::num::NonZeroU32::new(size);
+            paragraph.flow.start = Some(i32::from(level) * 360);
+            paragraph.flow.bidi = Some(false);
+            paragraph.flow.kinsoku = Some(true);
+        }
+        layer.placeholders.insert(role, body);
+        let mut local = BoxDesign {
+            placeholder: Some(role),
+            ..BoxDesign::default()
+        };
+        local.paragraphs.entry(1).or_default().level = Some(1);
+        local.theme_runs.push(BoxThemeRun {
+            bytes: 4..6,
+            font: Some(ThemeFont::Major),
+            east_asian: None,
+            complex: None,
+            color: Some(ThemeColor::Accent2),
+        });
+        let mut frame = text();
+        frame.shape = Shape::TextBox("EOC\nABC".into());
+        let mut id = None;
+        let edited = doc.edit(first.version(), |tx| {
+            tx.set_slide_design(design)?;
+            let added = tx.insert_on_slide(slide, frame)?;
+            id = Some(added);
+            tx.set_box_design(added, local)
+        })?;
+        let source = edited.model().effective_box(id.unwrap())?;
+        assert_eq!(source.paragraphs[1].level, 1);
+        let plan = package.plan_conversion(&edited, FileFormat::Odp(version))?;
+        assert!(plan.differences().contains(&ConversionDifference {
+            subject: ConversionSubject::Theme,
+            effect: ConversionEffect::Flatten,
+        }));
+        let saved = Package::open(&plan.encode_confirmed()?)?.1.snapshot()?;
+        let model = saved.model();
+        assert!(model.slide_design().themes.is_empty());
+        let result = model.effective_box(model.order()[0])?;
+        assert_eq!(result.text(), source.text());
+        for (new, old) in result.paragraphs.iter().zip(&source.paragraphs) {
+            assert_eq!(new.format.font_family.as_deref(), Some("Minor"));
+            assert_eq!(new.format, old.format);
+            assert_eq!(new.formats, old.formats);
+            assert_eq!(new.flow.start, old.flow.start);
+            assert_eq!(new.flow.bidi, Some(false));
+        }
+        let run = &result.paragraphs[1].formats[0].format;
+        assert_eq!(run.font_family.as_deref(), Some("Major"));
+        assert_eq!(run.color_rgb, Some([78, 111, 37]));
     }
     Ok(())
 }

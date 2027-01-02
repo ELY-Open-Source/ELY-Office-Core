@@ -1,7 +1,5 @@
 //! Filters that no cell of the report shows, ECMA-376 Part 1 §18.10.1.34 and MS-XLSX §2.6.
-use std::collections::BTreeSet;
-
-use eoc_model::{PivotDates, PivotLayout, PivotTable};
+use eoc_model::{PivotDates, PivotLayout};
 use roxmltree::Node;
 
 use super::limits;
@@ -48,30 +46,6 @@ pub(super) fn read(
     count(list, layout.dates.len() + layout.limits.len())?;
     layout.dates.sort_by_key(|dates| dates.field);
     Ok(())
-}
-
-/// Excel remembers the selection of a field that has left the axes, but only a slicer makes it count
-/// there. Dates count with a timeline, or while a group of them is on an axis. Measured in Excel
-/// 16.0.20625 with bench/office/excel_resting_filters.ps1.
-pub(super) fn rest(pivot: &mut PivotTable, held: impl Fn(&str, &str, bool) -> bool) {
-    let names = pivot.cache.fields();
-    let layout = &mut pivot.layout;
-    let axes = layout
-        .rows
-        .iter()
-        .chain(&layout.columns)
-        .chain(&layout.pages);
-    let shown: BTreeSet<u32> = axes.map(|field| field.field).collect();
-    for field in &mut layout.filters {
-        let name = field.name().unwrap_or(&names[field.field as usize]);
-        if !held(&layout.name, name, false) {
-            field.include = None;
-        }
-    }
-    layout.dates.retain(|dates| {
-        let name = &names[dates.field as usize];
-        shown.contains(&dates.field) || held(&layout.name, name, true)
-    });
 }
 
 fn dates(filter: Node<'_, '_>, bound: &Bound) -> Result<PivotDates> {

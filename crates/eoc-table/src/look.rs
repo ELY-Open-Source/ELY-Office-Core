@@ -139,49 +139,16 @@ impl Look {
         self.add(Shape::Rectangle, area, Some(fill), line, rgba);
     }
 
-    /// A box whose corners are cut, as Excel draws the items of slicers on its screen.
-    pub(crate) fn chip(
-        &mut self,
-        [x0, y0, x1, y1]: Area,
-        fill: Option<[u8; 4]>,
-        line: Option<(f64, [u8; 4])>,
-    ) {
-        let cut = PT.min((x1 - x0) / 2.).min((y1 - y0) / 2.);
-        let points = [
-            [x0 + cut, y0],
-            [x1 - cut, y0],
-            [x1, y0 + cut],
-            [x1, y1 - cut],
-            [x1 - cut, y1],
-            [x0 + cut, y1],
-            [x0, y1 - cut],
-            [x0, y0 + cut],
-        ];
-        self.trace(&points, fill, line.unwrap_or((0., BLACK)));
-        if fill.is_none() {
-            self.stroke(
-                &[points[7], points[0]],
-                line.map_or(0., |(width, _)| width),
-                line.map_or(BLACK, |(_, rgba)| rgba),
-            );
-        }
-    }
-
     /// Corners in EMUs from the top left of the control.
     pub(crate) fn lines(&mut self, points: &[[f64; 2]], fill: bool, line: f64) {
-        self.trace(points, fill.then_some(BLACK), (line, BLACK));
+        self.trace(points, fill.then_some(BLACK), line);
     }
 
     pub(crate) fn polygon(&mut self, points: &[[f64; 2]], rgba: [u8; 4]) {
-        self.trace(points, Some(rgba), (0., BLACK));
+        self.trace(points, Some(rgba), 0.);
     }
 
-    /// An open line in a color of its own.
-    pub(crate) fn stroke(&mut self, points: &[[f64; 2]], line: f64, rgba: [u8; 4]) {
-        self.trace(points, None, (line, rgba));
-    }
-
-    fn trace(&mut self, points: &[[f64; 2]], fill: Option<[u8; 4]>, (line, rgba): (f64, [u8; 4])) {
+    fn trace(&mut self, points: &[[f64; 2]], fill: Option<[u8; 4]>, line: f64) {
         let low = |axis: usize| points.iter().map(|p| p[axis]).fold(f64::MAX, f64::min);
         let high = |axis: usize| points.iter().map(|p| p[axis]).fold(f64::MIN, f64::max);
         let (left, top) = (low(0), low(1));
@@ -196,7 +163,7 @@ impl Look {
             even_odd: false,
         };
         let area = [left, top, high(0), high(1)];
-        self.add(Shape::Path(path), area, fill, line, rgba);
+        self.add(Shape::Path(path), area, fill, line, BLACK);
     }
 }
 
@@ -226,40 +193,6 @@ impl Writer<'_> {
             rgba,
             clip,
         })
-    }
-}
-
-impl Writer<'_> {
-    /// Like `label`, but a text that does not fit its area ends with dots, as on the screen of Excel.
-    pub(crate) fn short_label(
-        &mut self,
-        text: &str,
-        left: f64,
-        middle: f64,
-        rgba: [u8; 4],
-        clip: Area,
-    ) -> Result<Label> {
-        let full = self.label(text, left, middle, rgba, clip)?;
-        let fits = |label: &Label| left + advance(label) <= clip[2];
-        if fits(&full) {
-            return Ok(full);
-        }
-        let ends: Vec<_> = eoc_text::boundaries(text).map(|end| end.utf8).collect();
-        // The width grows with the text, so half of the places left can be ruled out each time.
-        let (mut low, mut high) = (0, ends.len());
-        while low < high {
-            let middle_end = (low + high).div_ceil(2);
-            let cut = ends.get(middle_end).copied().unwrap_or(text.len());
-            let shorter = format!("{}\u{2026}", text[..cut].trim_end());
-            if fits(&self.label(&shorter, left, middle, rgba, clip)?) {
-                low = middle_end;
-            } else {
-                high = middle_end - 1;
-            }
-        }
-        let cut = ends.get(low).copied().unwrap_or(text.len());
-        let shorter = format!("{}\u{2026}", text[..cut].trim_end());
-        self.label(&shorter, left, middle, rgba, clip)
     }
 }
 

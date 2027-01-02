@@ -164,6 +164,17 @@ pub enum Target {
     Structured(Structured),
 }
 
+/// What a formula takes from a table column without a row, when it stands in a calculated column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// A function reads the whole range.
+    Whole,
+    /// One value is needed inside such a function, or all of them if the formula is an array.
+    Each,
+    /// The cell of the own row.
+    Own,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub bytes: Range<usize>,
@@ -174,6 +185,7 @@ pub struct Reference {
     /// The external locator or package link index, without the bracket delimiters.
     pub workbook: Option<String>,
     pub target: Target,
+    pub(crate) taken: Taken,
 }
 
 impl Reference {
@@ -219,7 +231,7 @@ impl Reference {
         let (sheet, table) = self.structured_source(model, at)?;
         match &self.target {
             Target::Name(_) => (!table.data_rows().is_empty()).then(|| table.data_range(sheet)),
-            Target::Structured(s) => s.area(table, sheet, Some(at)),
+            Target::Structured(s) => s.area(table, sheet, Some(at), self.taken),
             Target::Cells { .. } => None,
         }
     }
@@ -285,11 +297,20 @@ impl Structured {
         table: &StructuredTable,
         sheet: ObjectId,
         site: Option<CellAddress>,
+        taken: Taken,
     ) -> Option<CellRange> {
         use Item::*;
         let data = table.data_rows();
         let current_row = site.map_or(u32::MAX, |p| p.row);
+        // §18.5.1.1 uses the corresponding row of a calculated column for implicit selectors.
+        let calculated = site
+            .filter(|p| p.table == sheet && data.contains(&p.row))
+            .filter(|p| table.column_range().contains(&p.column))
+            .map(|p| &table.columns[(p.column - table.first_column) as usize])
+            .filter(|column| column.calculated.is_some())
+            .is_some_and(|column| taken == Taken::Own || taken == Taken::Each && !column.array);
         let rows = match self.items.as_slice() {
+            [] if calculated && self.first_column.is_some() => current_row..current_row + 1,
             [] | [Data] => data,
             [All] => table.rows.clone(),
             [Headers] if table.header => table.rows.start..data.start,

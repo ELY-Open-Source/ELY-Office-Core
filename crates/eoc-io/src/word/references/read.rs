@@ -305,8 +305,8 @@ impl<'input> Reader<'input> {
     ) -> Result<Found> {
         let w = book.class.word();
         let open = match role {
-            Some(Role::First | Role::Middle | Role::Last) => Some(0),
-            Some(Role::Close) | None => self.layout(p, w)?.open(p),
+            Some(_) => Some(0),
+            None => self.layout(p, w)?.open(p),
         };
         let controls = crate::word::controls::opaque(p, w)?;
         let mut budget = *remaining;
@@ -424,16 +424,15 @@ impl<'input> Reader<'input> {
                             code.result = Some(n.range().end);
                             continue;
                         }
-                        Some("end") if active.is_empty() && closes && role == Some(Role::Last) => {
+                        Some("end")
+                            if active.is_empty()
+                                && closes
+                                && matches!(role, Some(Role::Last | Role::Close)) =>
+                        {
                             closes = false;
                             continue;
                         }
-                        // The end of a contents list may stand in a paragraph of its own.
-                        Some("end")
-                            if active.is_empty()
-                                && matches!(role, None | Some(Role::Close))
-                                && open > 0 =>
-                        {
+                        Some("end") if active.is_empty() && role.is_none() && open > 0 => {
                             open -= 1;
                             let kind = ReferenceKind::Kept(KeptMarkup::FieldEnd);
                             (n.range(), at..at, kind)

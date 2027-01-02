@@ -3,19 +3,17 @@
 use eoc_model::format::DateSystem;
 use eoc_model::{
     CellAddress, CellPoint, Document, DrawingFollow, Model, ModelError, Object, ObjectId,
-    PivotDates, PivotRest, PivotSource, SheetGraphic, Snapshot, Timeline, TimelineLevel,
-    Transaction,
+    PivotDates, PivotSource, SheetGraphic, Snapshot, Timeline, TimelineLevel, Transaction,
 };
 
 use crate::slicers::{
-    Recheck, controlled, controls, dated, drop_object, filter, join, put, release, settle, shared,
-    span,
+    Recheck, controlled, controls, dated, drop_object, filter, join, put, release, shared, span,
 };
 use crate::workbook::table;
 
 mod look;
 pub use look::draws_style;
-pub(crate) use look::{clear_at, look, period_at};
+pub(crate) use look::{look, period_at};
 
 type Result<T> = std::result::Result<T, ModelError>;
 
@@ -214,7 +212,7 @@ pub fn insert(
     pivot: CellAddress,
     field: &str,
 ) -> Result<Snapshot> {
-    let (fields, layout) = controlled(source.model(), (pivot, field), true)?;
+    let (fields, layout) = controlled(source.model(), pivot, field)?;
     if !dated(source.model(), &fields)? {
         return Err(ModelError::InvalidLocation);
     }
@@ -274,24 +272,17 @@ pub fn choose(
     if days.is_some_and(|[first, last]| first > last) {
         return Err(ModelError::InvalidLocation);
     }
-    if let Some(rest) = &timeline.source.rest {
-        let rest = PivotRest {
-            days,
-            ..PivotRest::clone(rest)
-        };
-        return settle(doc, source, (&timeline.source, &timeline.cache), rest);
-    }
     filter(
         doc,
         source,
         (&timeline.source, Recheck::Nobody),
-        |layout, own, _| {
-            let field = own.field;
-            layout.dates.retain(|dates| dates.field != field);
-            layout
-                .dates
-                .extend(days.map(|[first, last]| PivotDates { field, first, last }));
-            Ok(())
+        |layout, own| {
+            layout.dates.retain(|dates| dates.field != own);
+            layout.dates.extend(days.map(|[first, last]| PivotDates {
+                field: own,
+                first,
+                last,
+            }));
         },
     )
 }

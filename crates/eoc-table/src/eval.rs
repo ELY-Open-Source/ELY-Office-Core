@@ -31,7 +31,6 @@ mod statistics;
 #[cfg(test)]
 mod tests;
 mod text;
-mod web;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};

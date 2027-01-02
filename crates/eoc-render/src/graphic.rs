@@ -6,8 +6,7 @@ use crate::{
 };
 use eoc_model::memory::{self, Category};
 use eoc_model::{
-    Drawing, DrawingStyle, Effects, Fill, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect,
-    Snapshot,
+    Drawing, DrawingStyle, Fill, Model, Object, ObjectId, ResolvedBox, Shape, SlideRect, Snapshot,
 };
 use eoc_text::Fonts;
 use sha2::{Digest, Sha256};
@@ -30,9 +29,7 @@ pub use pattern::pattern_color;
 mod picture;
 use crate::display::Part;
 use part::Choice;
-mod effects;
 mod shadow;
-pub use shadow::CastShadow;
 mod surface;
 mod text;
 pub(crate) use text::Outline;
@@ -58,13 +55,14 @@ pub(crate) struct Ink {
 }
 
 /// Bytes sampled by texel, four per texel for a color raster and one for a shadow mask.
+#[cfg(feature = "gpu")]
 pub(crate) struct Raster<'a> {
     pub(crate) bytes: &'a [u8],
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
 
-fn mirror_rect(rect: Rect, center: Point, flips: [bool; 2]) -> Rect {
+fn mirror(rect: Rect, center: Point, flips: [bool; 2]) -> Rect {
     let axis = |low: f64, high: f64, middle: f64, flip: bool| {
         if flip {
             (2. * middle - high, 2. * middle - low)
@@ -162,6 +160,7 @@ impl Ink {
         Some((self.area, raster))
     }
 
+    #[cfg(feature = "gpu")]
     pub(crate) fn shadow(&self) -> Option<(Rect, Raster<'_>, [u8; 4])> {
         self.shadow.as_ref().map(shadow::Mask::raster)
     }
@@ -225,91 +224,6 @@ impl Ink {
     }
 }
 
-/// The part of an object that the texture of its effects holds.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kept {
-    Whole,
-    /// Everything but the text, which still has its mirror picture.
-    WithoutText,
-    /// Only what lies below the body.
-    Below,
-}
-
-/// Parts of an object as pictures, for outputs that keep shapes as paths.
-#[derive(Default)]
-pub struct Pictured {
-    pub shadow: Option<CastShadow>,
-    pub effects: Option<EffectPicture>,
-}
-
-/// The body of an object with its effects but without its text. A group without a soft edge keeps
-/// its members out of it.
-pub struct EffectPicture {
-    /// As for a [`CastShadow`].
-    pub corners: [Point; 3],
-    pub size: [u32; 2],
-    /// Straight colors, four bytes for each pixel.
-    pub rgba: Vec<u8>,
-}
-
-/// Shadow and effects of an object on its slide, with two pixels for each logical one.
-pub fn slide_pictures(snapshot: &Snapshot, fonts: &mut Fonts, id: ObjectId) -> Result<Pictured> {
-    let model = snapshot.model();
-    let effects = model.drawing_style(id)?.map(|style| style.effects);
-    let effects = effects.unwrap_or_default();
-    let group = matches!(drawing(model, id)?.shape, Shape::Group(_));
-    let viewport = Viewport::new(1, 1, 2., 1.)?;
-    let mut builder = Builder::new(snapshot, fonts, viewport);
-    builder.kept = if group && effects.soft_edge_emu == 0 {
-        Kept::Below
-    } else if group {
-        Kept::Whole
-    } else {
-        Kept::WithoutText
-    };
-    let draw = Draw::Drawing {
-        id,
-        angle: 0,
-        rgba: [0, 0, 0, 255],
-    };
-    let (command, ink) = builder.prepare(draw)?;
-    let corners = |area: Rect| {
-        let [across, down] = ink.flips;
-        let (mut xs, mut ys) = ([area.left, area.right], [area.top, area.bottom]);
-        if across {
-            xs.reverse();
-        }
-        if down {
-            ys.reverse();
-        }
-        let corners = [(xs[0], ys[0]), (xs[1], ys[0]), (xs[0], ys[1])];
-        corners.map(|(x, y)| command.placed(Point { x, y }))
-    };
-    let opacity = command.rgba[3];
-    let shadow = ink.shadow().map(|(area, raster, [r, g, b, a])| CastShadow {
-        corners: corners(area),
-        size: [raster.width, raster.height],
-        coverage: raster.bytes.to_vec(),
-        rgba: [r, g, b, multiply(a, opacity)],
-    });
-    let picture = ink
-        .texture
-        .as_ref()
-        .filter(|_| effects != Effects::default());
-    let effects = picture.map(|texture| {
-        let mut rgba = texture.clone();
-        for color in rgba.as_chunks_mut::<4>().0 {
-            color[3] = multiply(color[3], opacity);
-        }
-        EffectPicture {
-            corners: corners(ink.area),
-            size: [ink.width, ink.height],
-            rgba,
-        }
-    });
-    Ok(Pictured { shadow, effects })
-}
-
 pub(crate) struct Builder<'a> {
     snapshot: &'a Snapshot,
     model: &'a Model,
@@ -319,7 +233,6 @@ pub(crate) struct Builder<'a> {
     scale: f64,
     remaining: usize,
     notices: Vec<(ObjectId, ImageNotice)>,
-    kept: Kept,
 }
 
 fn bounds(drawing: &Drawing) -> Result<Rect> {
@@ -476,7 +389,6 @@ impl<'a> Builder<'a> {
             scale: viewport.ratio() / EMU_PER_LOGICAL_PX as f64,
             remaining: MAX_PIXEL_BYTES,
             notices: Vec::new(),
-            kept: Kept::Whole,
         }
     }
 
@@ -580,7 +492,15 @@ impl<'a> Builder<'a> {
         if parent.is_none() || connector {
             return self.layer(id, angle, rgba, choice, 0, None);
         }
-        self.layer(id, angle, rgba, choice, 0, parent)
+        let (mut command, ink) = self.layer(id, 0, rgba, choice, 0, parent)?;
+        let bounds = command.bounds;
+        let place = model
+            .slide_transform(id)?
+            .from_corner([bounds.left, bounds.top]);
+        let center = bounds.center();
+        let place = place.turned(angle, place.apply([center.x, center.y]));
+        command.place = Some([place, place.inverse()?]);
+        Ok((command, ink))
     }
 
     fn layer(
@@ -596,19 +516,9 @@ impl<'a> Builder<'a> {
             return Err(RenderError::ResourceLimit);
         }
         let object = drawing(self.model, id)?;
-        let slide = self.model.slide_of(id)?.is_some();
-        let edge = matches!(object.shape, Shape::Connector { .. });
-        // A member is enlarged before it is drawn, so that a group stretches neither its lines nor
-        // its shadow. Within its group it lies in a space of the size that the group has.
-        let member = if edge || parent.is_none() || !slide {
-            None
-        } else if depth == 0 {
-            Some(self.model.project_drawing(id)?)
-        } else {
-            Some(self.model.member_drawing(id)?)
-        };
-        let object = member.as_ref().map_or(object, |(drawing, _)| drawing);
         let shape = &object.shape;
+        let slide = self.model.slide_of(id)?.is_some();
+        let edge = matches!(shape, Shape::Connector { .. });
         if slide && !self.model.slide_object_visible(id)? {
             rgba[3] = 0;
         }
@@ -626,16 +536,7 @@ impl<'a> Builder<'a> {
             [1.; 2]
         };
         let (content, rows) = if slide && matches!(shape, Shape::TextBox(_)) {
-            let (mut content, rows) = self.placed_text(id, part, zoom)?;
-            if let Some((_, placed)) = &member {
-                let own = self.model.drawing_style(id)?.and_then(|s| s.fill.as_ref());
-                if content.style.fill.as_ref() == own {
-                    content.style.fill.clone_from(&placed.fill);
-                }
-                content.style.angle = placed.angle;
-                content.style.flip_x = placed.flip_x;
-                content.style.flip_y = placed.flip_y;
-            }
+            let (content, rows) = self.placed_text(id, part, zoom)?;
             (Some(content), rows)
         } else {
             (None, None)
@@ -655,11 +556,11 @@ impl<'a> Builder<'a> {
         let style = content
             .as_ref()
             .map(|b| &b.style)
-            .or(member.as_ref().map(|(_, style)| style))
             .or(self.model.drawing_style(id)?)
             .unwrap_or(&default);
+        // The composed transform of a member drawn on its own already holds its turn and flips.
         // A connector on a slide is defined by its end points alone.
-        let stored = !(slide && edge);
+        let stored = !(depth == 0 && parent.is_some() || slide && edge);
         let flips = [stored && style.flip_x, stored && style.flip_y];
         let angle = angle
             .checked_add(if stored { style.angle } else { 0 })
@@ -672,6 +573,11 @@ impl<'a> Builder<'a> {
                 [start, end],
                 style,
                 parent,
+                if parent.is_none() {
+                    zoom[0].min(zoom[1])
+                } else {
+                    1.
+                },
             )?)
         } else {
             None
@@ -681,7 +587,9 @@ impl<'a> Builder<'a> {
             (None, Some(([w, h], _)), Some(content))
                 if (*w, *h) != (content.width, content.height) =>
             {
-                let rect = SlideRect::from(object).resized(style, (*w).max(1), (*h).max(1))?;
+                let size = |v: u64, zoom: f64| (v as f64 / zoom).round().max(1.) as u64;
+                let rect =
+                    SlideRect::from(object).resized(style, size(*w, zoom[0]), size(*h, zoom[1]))?;
                 Rect::from_emu(rect.left_emu, rect.top_emu, rect.width_emu, rect.height_emu)?
             }
             _ => bounds(object)?,
@@ -701,13 +609,12 @@ impl<'a> Builder<'a> {
             && style.clip.is_none()
             && style.fill.is_none()
             && style.shadow.is_none()
-            && style.effects == Effects::default()
         {
             return Ok((command, Ink::plain(bounds)));
         }
         let mirrored = rows.is_some() && self.model.slide_transform(id)?.mirrored();
         // The children's textures are only needed until they are composed into this one.
-        let (mut children, composed) = if let Shape::Group(members) = shape {
+        let (children, composed) = if let Shape::Group(members) = shape {
             let (children, room) = memory::collect(|| self.members(id, members, depth + 1));
             (children?, room)
         } else {
@@ -721,20 +628,6 @@ impl<'a> Builder<'a> {
             }
             _ => None,
         };
-        // Effects belong to the body, so a text that is drawn on its own has none.
-        let effects = if slide && part.paints_body() {
-            style.effects
-        } else {
-            Effects::default()
-        };
-        let axes = if slide {
-            self.model.slide_transform(id)?.enlarged(zoom).axes()
-        } else {
-            [[1., 0.], [0., 1.]]
-        };
-        let mirror = effects
-            .reflection
-            .and_then(|effect| effects::Mirror::new(effect, bounds, axes));
         let mut area = bounds;
         let mut source = None;
         if slide {
@@ -754,16 +647,24 @@ impl<'a> Builder<'a> {
                 );
             }
             if let Shape::Group(_) = shape {
-                let inner = Rect::from_emu(0, 0, object.width_emu, object.height_emu)?;
+                let space = self.model.group_space(id)?;
+                let inner = Rect::from_emu(
+                    space.left_emu,
+                    space.top_emu,
+                    space.width_emu,
+                    space.height_emu,
+                )?;
+                let sx = (bounds.right - bounds.left) / (inner.right - inner.left);
+                let sy = (bounds.bottom - bounds.top) / (inner.bottom - inner.top);
                 for (command, _) in children.iter().filter(|(c, _)| c.rgba[3] != 0) {
                     let r = command.rotated_bounds();
                     area = union(
                         area,
                         Rect {
-                            left: bounds.left + r.left,
-                            top: bounds.top + r.top,
-                            right: bounds.left + r.right,
-                            bottom: bounds.top + r.bottom,
+                            left: bounds.left + (r.left - inner.left) * sx,
+                            top: bounds.top + (r.top - inner.top) * sy,
+                            right: bounds.left + (r.right - inner.left) * sx,
+                            bottom: bounds.top + (r.bottom - inner.top) * sy,
                         },
                     );
                 }
@@ -772,7 +673,7 @@ impl<'a> Builder<'a> {
             if let Some((size, rows)) = &rows {
                 for [x, y] in rows.iter().filter_map(|row| row.corners(*size)).flatten() {
                     let x = if mirrored { size[0] as f64 - x } else { x };
-                    let (x, y) = (bounds.left + x, bounds.top + y);
+                    let (x, y) = (bounds.left + x / zoom[0], bounds.top + y / zoom[1]);
                     area = Rect {
                         left: area.left.min(x),
                         top: area.top.min(y),
@@ -790,38 +691,19 @@ impl<'a> Builder<'a> {
                 };
                 area = grown(area, stroke.width_emu as f64 / 2. * joins);
             }
-            if let Some(glow) = effects.glow {
-                area = grown(area, glow.radius_emu as f64);
-            }
-            // The blur reads what lies around the body.
-            if let Some(inner) = effects.inner_shadow {
-                area = grown(area, inner.blur_emu as f64);
-            }
-            if let Some(mirror) = &mirror {
-                let shadow = style.shadow.map(|shadow| shadow::reach(area, shadow, axes));
-                let painted = shadow.transpose()?.map_or(area, |cast| union(area, cast));
-                area = union(area, mirror.reach(painted));
-            }
             area.validate()?;
         }
-        let surface = Surface::new(bounds, area, [self.scale; 2], &mut self.remaining)?;
+        let surface = Surface::new(
+            bounds,
+            area,
+            zoom.map(|v| v * self.scale),
+            &mut self.remaining,
+        )?;
         let (width, height) = surface.body();
         let mut canvas = surface.canvas()?;
-        let mut casting = None;
-        // With effects the text waits on a layer of its own until the body is finished.
-        let mut words = if effects != Effects::default() && rows.is_some() {
-            surface.charge(&mut self.remaining)?;
-            Some(surface.canvas()?)
-        } else {
-            None
-        };
-        let steps = [
-            (surface.area.right - surface.area.left) / f64::from(surface.width),
-            (surface.area.bottom - surface.area.top) / f64::from(surface.height),
-        ];
         let unit = paths::Scale::new(width, height, bounds).at(surface.origin());
         let on_slide = if slide && matches!(style.fill, Some(Fill::Pattern { .. })) {
-            Some(self.model.slide_transform(id)?.enlarged(zoom))
+            Some(self.model.slide_transform(id)?)
         } else {
             None
         };
@@ -834,10 +716,7 @@ impl<'a> Builder<'a> {
                 if fill.is_some() {
                     paths::fill(&mut canvas, &shape, fill.as_ref(), unit, base, on_slide)?;
                 }
-                if let Some(stroke) = style.stroke
-                    && piece.stroked
-                    && effects.inner_shadow.is_none()
-                {
+                if let Some(stroke) = style.stroke.filter(|_| piece.stroked) {
                     paths::outline(&mut canvas, &shape, unit, stroke)?;
                 }
             }
@@ -859,18 +738,7 @@ impl<'a> Builder<'a> {
         }
         match shape {
             Shape::Group(_) => {
-                group(&mut canvas, &surface, source, &children)?;
-                // The shadow of a group leaves out those that its members cast themselves.
-                if style.shadow.is_some() && children.iter().any(|(_, ink)| ink.shadow.is_some()) {
-                    let (charged, _room) = memory::collect(|| surface.charge(&mut self.remaining));
-                    charged?;
-                    for (_, ink) in &mut children {
-                        ink.shadow = None;
-                    }
-                    let mut plain = surface.canvas()?;
-                    group(&mut plain, &surface, source, &children)?;
-                    casting = Some(plain);
-                }
+                group(&mut canvas, &surface, source, children)?;
                 drop(composed);
             }
             Shape::Picture(picture) => {
@@ -907,11 +775,11 @@ impl<'a> Builder<'a> {
                         text::paint_slide(
                             &mut layer, unit, self.fonts, content, rows, base, range,
                         )?;
-                        stamp(words.as_mut().unwrap_or(&mut canvas), &layer, [0, 0], true);
+                        stamp(&mut canvas, &layer, [0, 0], true);
                     } else {
                         let unit = paths::Scale::new(width, height, size).at([left, top]);
                         text::paint_slide(
-                            words.as_mut().unwrap_or(&mut canvas),
+                            &mut canvas,
                             unit,
                             self.fonts,
                             content,
@@ -938,14 +806,6 @@ impl<'a> Builder<'a> {
                 on_slide,
             )?,
         }
-        if let Some(inner) = effects.inner_shadow.filter(|_| source.is_none() && !edge) {
-            effects::shade(&mut canvas, inner, steps)?;
-            if let (Some(form), Some(stroke)) = (&form, style.stroke) {
-                for piece in form.parts.iter().filter(|piece| piece.stroked) {
-                    paths::outline(&mut canvas, &Shape::Path(piece.path.clone()), unit, stroke)?;
-                }
-            }
-        }
         if part.paints_body()
             && !edge
             && form.is_none()
@@ -956,66 +816,19 @@ impl<'a> Builder<'a> {
         if let Some(clip) = &style.clip {
             paths::clip(&mut canvas, clip, unit)?;
         }
-        let mut below = None;
-        if self.kept == Kept::Below
-            && depth == 0
-            && let Some(glow) = effects.glow
-        {
-            let mut light = surface.canvas()?;
-            effects::light(&mut light, &canvas, glow, steps)?;
-            below = Some(light);
-        }
-        for body in [Some(&mut canvas), casting.as_mut()].into_iter().flatten() {
-            if effects.soft_edge_emu > 0 {
-                effects::soften(body, effects.soft_edge_emu, steps)?;
-            }
-            if let Some(glow) = effects.glow {
-                effects::glow(body, glow, steps)?;
-            }
-        }
-        // The members of a group have outputs of their own, and ask only for what lies below them.
-        let kept = if depth == 0 { self.kept } else { Kept::Whole };
-        let bare = style.fill.is_none() && style.stroke.is_none();
-        if let Some(words) = words.take_if(|_| bare) {
-            effects::lay(&mut canvas, &words);
-        }
         let center = bounds.center();
-        let area = mirror_rect(surface.area, center, flips);
+        let area = mirror(surface.area, center, flips);
         command.coverage = area;
         // Text on a filled or outlined shape lies inside the shadow that its body casts.
-        let casts = part.paints_body() || bare;
-        let mut shadow = if let Some(effect) = style.shadow.filter(|_| casts) {
-            Some(shadow::Mask::new(
-                casting.as_ref().unwrap_or(&canvas),
-                surface.area,
-                effect,
-                axes,
-                &mut self.remaining,
-            )?)
+        let casts = part.paints_body() || style.fill.is_none() && style.stroke.is_none();
+        let shadow = if let Some(effect) = style.shadow.filter(|_| casts) {
+            let mut mask = shadow::Mask::new(&canvas, surface.area, effect, &mut self.remaining)?;
+            mask.flip(center, flips);
+            command.coverage = union(area, mask.bounds);
+            Some(mask)
         } else {
             None
         };
-        let body = (kept == Kept::WithoutText).then(|| canvas.clone());
-        if let Some(words) = &words {
-            effects::lay(&mut canvas, words);
-        }
-        let whole = mirror.is_some().then(|| canvas.clone());
-        if let Some(body) = body {
-            canvas = body;
-        } else if kept == Kept::Below {
-            canvas = below.unwrap_or(surface.canvas()?);
-        }
-        if let (Some(mirror), Some(whole)) = (&mirror, &whole) {
-            let under = |at| {
-                let shadow = shadow.as_ref().map(|mask| mask.under(at));
-                shadow.unwrap_or(tiny_skia::PremultipliedColorU8::TRANSPARENT)
-            };
-            mirror.paint(&mut canvas, whole, surface.area, steps, under)?;
-        }
-        if let Some(mask) = &mut shadow {
-            mask.flip(center, flips);
-            command.coverage = union(area, mask.bounds);
-        }
         Ok((
             command,
             Ink {
@@ -1043,13 +856,12 @@ impl<'a> Builder<'a> {
     }
 }
 
-// Members of a slide are drawn in the size that they have on it, those of other drawings in their own
-// space, which the body of the group maps onto its frame.
+// Members are drawn in their own space, which the group's body maps onto its frame.
 fn group(
     canvas: &mut Pixmap,
     surface: &Surface,
     space: Option<Rect>,
-    children: &[(Command, Ink)],
+    children: Vec<(Command, Ink)>,
 ) -> Result<()> {
     let space = match space {
         Some(space) => space,
@@ -1082,7 +894,7 @@ fn group(
             columns: x0..x1,
             rows: y0..y1,
         };
-        ink.paint_area(&kernels, command, pixels, &area, true, |x, y| Point {
+        ink.paint_area(&kernels, &command, pixels, &area, true, |x, y| Point {
             x: left + (x as f64 + 0.5) * dx,
             y: top + (y as f64 + 0.5) * dy,
         });

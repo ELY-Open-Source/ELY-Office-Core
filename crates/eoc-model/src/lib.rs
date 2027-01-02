@@ -56,9 +56,7 @@ pub use cells::{BLOCK_ROWS, CellMap, CellSet, Cells, block_window};
 pub use changes::{CellAddress, ChangeSet};
 pub use chart::*;
 pub use clip::{Clip, ClipContent, ClipPart};
-pub use comments::{
-    Comment, CommentId, CommentReply, CommentSpot, CommentTarget, CommentThread, NoteBox,
-};
+pub use comments::{Comment, CommentId, CommentReply, CommentTarget, CommentThread, NoteBox};
 pub use diagnostics::{
     Diagnostic, DiagnosticAction, DiagnosticKind, Impact, Location, WordFonts, text_change,
 };
@@ -68,14 +66,11 @@ pub use document::{
     Document, DocumentId, EditTarget, LastResult, LinkedSheet, Loader, SaveState, SettledTable,
     Settlement, Snapshot, TextAnchor, Transaction, Typing, UnwrittenCalculation, Version, clusters,
 };
-pub use equation::{Equation, EquationSizes, MathOperator, MathStyle};
+pub use equation::{Equation, MathOperator, MathStyle};
 pub use format::DateSystem;
 pub use formatting::property::FormatProperty;
 pub use formatting::{Alignment, ParagraphFormat, TextFormat};
-pub use graphic::{
-    CenterForm, ColorStop, DrawingStyle, Effects, Fill, Glow, InnerShadow, Reflection, Segment,
-    Shadow, Stroke, VectorPath,
-};
+pub use graphic::{CenterForm, ColorStop, DrawingStyle, Fill, Segment, Shadow, Stroke, VectorPath};
 pub use new_paragraph::ParagraphPlace;
 pub use notes::*;
 pub use numbers::{NumberFormat, format_number};
@@ -193,8 +188,6 @@ pub enum ModelError {
     NameConflict,
     LastSheet,
     InvalidFormula,
-    /// A filter compares with a text over 255 characters, and Excel would not open the file.
-    LongFilterText,
     SheetInUse(ObjectId),
     DuplicateTimer(u64),
     InvalidTimer,
@@ -261,7 +254,6 @@ struct Entry {
     picture_layout: Option<Arc<PictureLayout>>,
     picture_anchor: Option<(ObjectId, usize)>,
     picture_layer: Option<u32>,
-    equation_sizes: Option<Arc<EquationSizes>>,
 }
 
 #[derive(Default)]
@@ -291,10 +283,8 @@ pub struct Model {
     document_format: Option<Arc<Format>>,
     character_widths: bool,
     plain_bold: bool,
-    plain_of_office: bool,
     sheet_palette: Option<Arc<SheetPalette>>,
     slicer_gaps: OrdMap<String, Arc<[PivotItem]>>,
-    slicer_looks: Option<Arc<std::collections::BTreeMap<String, SlicerLook>>>,
     external: OrdMap<ExternalId, Option<Arc<[u8]>>>,
     formula_cache: OrdMap<CellAddress, Option<CalculatedValue>>,
     stale_caches: OrdSet<CellAddress>,
@@ -321,10 +311,8 @@ impl Model {
             && self.document_format == other.document_format
             && self.character_widths == other.character_widths
             && self.plain_bold == other.plain_bold
-            && self.plain_of_office == other.plain_of_office
             && self.sheet_palette == other.sheet_palette
             && self.slicer_gaps == other.slicer_gaps
-            && self.slicer_looks == other.slicer_looks
             && self.external == other.external
             && self.running == other.running
             && (self.order.ptr_eq(&other.order) || self.order == other.order)
@@ -358,10 +346,8 @@ impl Model {
             document_format: self.document_format.clone(),
             character_widths: self.character_widths,
             plain_bold: self.plain_bold,
-            plain_of_office: self.plain_of_office,
             sheet_palette: self.sheet_palette.clone(),
             slicer_gaps: self.slicer_gaps.clone(),
-            slicer_looks: self.slicer_looks.clone(),
             external: self.external.clone(),
             formula_cache: self.formula_cache.clone(),
             stale_caches: self.stale_caches.clone(),
@@ -637,7 +623,6 @@ impl Model {
                 picture_layout: None,
                 picture_anchor: None,
                 picture_layer: None,
-                equation_sizes: None,
                 fitted: None,
             },
         );
@@ -702,12 +687,6 @@ impl Model {
             entry.object = Arc::new(Object::Table(next));
         }
         entry.source = Some(entry.source.unwrap_or(id));
-        // The copy stands in the section where it is put and does not begin another one.
-        if let Some(properties) = &mut entry.properties
-            && properties.section.is_some()
-        {
-            Arc::make_mut(properties).section = None;
-        }
         entry.picture_layer = None;
         entry.divided = None;
         let position = if entry.slide == self.deck.last() {
@@ -938,16 +917,14 @@ impl Model {
         if !matches!(object, Object::Chart(_) | Object::Table(_)) {
             entry.slide_frame = None;
         }
-        entry.equation_sizes =
-            equation::kept_sizes(entry.equation_sizes.as_ref(), &entry.object, &object);
         entry.properties = properties;
-        let changes = std::mem::replace(&mut entry.revisions, revisions);
+        entry.revisions = revisions;
         entry.object = Arc::new(object);
+        let tracked = entry.revisions.is_some();
         for (block, cell) in blocks {
             self.owners.insert(block, story::Owner::Story(cell.into()));
         }
-        if let Some(changes) = changes {
-            self.leave_moved(&changes, id)?;
+        if tracked {
             self.relink_changes(id)?;
         }
         Ok(())

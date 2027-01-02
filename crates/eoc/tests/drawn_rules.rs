@@ -2,13 +2,11 @@
 use std::io::{Cursor, Read, Write};
 
 use eoc::model::{
-    BarAxis, CellAddress, CellRange, CellValue, Condition, ConditionalRule, DataBar, DrawnRule,
-    IconRule, IconSet, ObjectId, RuleDrawing, RuleKind, RuleSettings, ScaleValue, SheetColor,
-    SheetRule, Snapshot,
+    CellAddress, CellRange, CellValue, ObjectId, RuleDrawing, RuleSettings, Snapshot,
 };
 use eoc::table::organize::{Arriving, CopiedCells, PasteLimits, paste_cells};
 use eoc::table::remap::move_range;
-use eoc::table::{edit, rules, workbook};
+use eoc::table::{edit, workbook};
 use eoc::{SaveTarget, Session};
 use eoc_io::{Conformance, DocumentApp, Result};
 use zip::{ZipArchive, ZipWriter};
@@ -29,11 +27,6 @@ fn part(bytes: &[u8], path: &str) -> String {
 }
 
 fn book(class: Conformance) -> Result<Vec<u8>> {
-    with_rules(class, RULES, MORE)
-}
-
-/// A workbook with numbers in A2:E6, and rules in the sheet and in its extension.
-fn with_rules(class: Conformance, rules: &str, more: &str) -> Result<Vec<u8>> {
     let mut session = Session::default();
     let file = session.create(DocumentApp::Table.ooxml(class))?;
     let doc = session.document(file)?;
@@ -54,8 +47,8 @@ fn with_rules(class: Conformance, rules: &str, more: &str) -> Result<Vec<u8>> {
     let sheet = part(&bytes, SHEET);
     assert!(!sheet.contains("<extLst"));
     let sheet = sheet
-        .replace("</sheetData>", &format!("</sheetData>{rules}"))
-        .replace("</worksheet>", &format!("{more}</worksheet>"));
+        .replace("</sheetData>", &format!("</sheetData>{RULES}"))
+        .replace("</worksheet>", &format!("{MORE}</worksheet>"));
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
         let file = archive.by_index(index).unwrap();
@@ -201,210 +194,6 @@ fn copies_of_bars_and_icons_are_rules_of_their_own_in_every_file() -> Result<()>
         let expected = places(original);
         assert_eq!(places(drawn(&moved, 1)?), expected);
         assert_eq!(places(drawn(&reopened.snapshot()?, 1)?), expected);
-    }
-    Ok(())
-}
-
-/// Theme colors of every part of a bar and of a scale, as Excel writes them for its own galleries.
-const THEMED: &str = r#"<conditionalFormatting sqref="A2:A6"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color theme="5" tint="0.39997558519241921"/></dataBar><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{E88FE147-B515-48DF-9FDA-658913BB7219}</x14:id></ext></extLst></cfRule></conditionalFormatting><conditionalFormatting sqref="B2:B6"><cfRule type="colorScale" priority="2"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color theme="4"/><color theme="5" tint="-0.29999694814905242"/><color theme="6" tint="-0.59999389629810485"/></colorScale></cfRule></conditionalFormatting><conditionalFormatting sqref="C2:C6"><cfRule type="dataBar" priority="3"><dataBar><cfvo type="min"/><cfvo type="max"/><color indexed="12"/></dataBar></cfRule></conditionalFormatting>"#;
-const THEMED_MORE: &str = r#"<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{E88FE147-B515-48DF-9FDA-658913BB7219}"><x14:dataBar minLength="0" maxLength="100" border="1" negativeBarBorderColorSameAsPositive="0"><x14:cfvo type="min"/><x14:cfvo type="max"/><x14:borderColor theme="4"/><x14:negativeFillColor theme="6" tint="-0.249977111117893"/><x14:negativeBorderColor theme="7"/><x14:axisColor theme="8" tint="9.9978637043366805E-2"/></x14:dataBar></x14:cfRule><xm:sqref>A2:A6</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>"#;
-
-/// The colors of the rules over one row of cells: those of each bar, then those of each scale.
-fn colors(state: &Snapshot, sheet: usize, first_column: u32) -> Result<Vec<Vec<SheetColor>>> {
-    let notes = workbook::table(state.model(), state.model().order()[sheet])?.annotations();
-    let mut rules: Vec<_> = notes.rules.iter().collect();
-    rules.retain(|rule| (first_column..first_column + 5).contains(&rule.range.first_column));
-    rules.sort_by_key(|rule| rule.range.first_column);
-    let found = rules.into_iter().filter_map(|rule| match &rule.settings {
-        RuleSettings::Drawn(own) => match &own.drawing {
-            RuleDrawing::Bar(bar) => {
-                let mut all = vec![bar.color];
-                let others = [bar.border, bar.negative, bar.negative_border];
-                all.extend(others.into_iter().flatten());
-                all.push(bar.axis_color);
-                Some(all)
-            }
-            _ => None,
-        },
-        RuleSettings::Conditional(ConditionalRule {
-            condition: Condition::ColorScale(stops),
-            ..
-        }) => Some(stops.iter().map(|stop| stop.color).collect()),
-        other => panic!("{other:?}"),
-    });
-    Ok(found.collect())
-}
-
-#[test]
-fn copies_keep_the_color_of_the_theme_and_take_that_of_the_target() -> Result<()> {
-    let class = Conformance::Transitional;
-    let bytes = with_rules(class, THEMED, THEMED_MORE)?;
-    let mut session = Session::default();
-    let file = session.open_bytes(&bytes)?;
-    let doc = session.document(file)?;
-    let start = doc.snapshot()?;
-    let first = start.model().order()[0];
-    let original = colors(&start, 0, 0)?;
-    let shown = |state: &Snapshot, colors: &[Vec<SheetColor>]| {
-        let rgb = |color: &SheetColor| {
-            let [r, g, b] = color.rgb(state.model());
-            format!("{r:02X}{g:02X}{b:02X}")
-        };
-        let rows = colors.iter().map(|row| row.iter().map(rgb).collect());
-        rows.collect::<Vec<Vec<String>>>()
-    };
-    // What Excel writes when it fixes these colors.
-    let expected = [
-        vec!["F1A983", "156082", "12501A", "0F9ED5", "B832AA"],
-        vec!["156082", "B34B13", "0A290E"],
-        vec!["0000FF", "000000"],
-    ];
-    assert_eq!(shown(&start, &original), expected);
-
-    let copied = CopiedCells {
-        source: &start,
-        range: cells(first, 0, 3),
-        address: None,
-        above: Arriving::default(),
-    };
-    let limits = PasteLimits {
-        cells: 100,
-        excel: true,
-    };
-    let state = paste_cells(doc, start.version(), copied, cells(first, 7, 3), limits)?.snapshot;
-    assert_eq!(colors(&state, 0, 0)?, original);
-    assert_eq!(colors(&state, 0, 7)?, original);
-    let saved = session.encode(&state, SaveTarget::NewFile)?;
-    let (_, reopened) = eoc_io::Package::open(&saved)?;
-    let read = reopened.snapshot()?;
-    assert_eq!(colors(&read, 0, 0)?, original);
-    assert_eq!(colors(&read, 0, 7)?, original);
-
-    // In another workbook Excel keeps the place in the theme, so the theme there decides.
-    for excel in [true, false] {
-        let mut session = Session::default();
-        let file = session.create(DocumentApp::Table.ooxml(class))?;
-        let doc = session.document(file)?;
-        let empty = doc.snapshot()?;
-        let table = empty.model().order()[0];
-        let limits = PasteLimits { excel, ..limits };
-        let pasted = paste_cells(doc, empty.version(), copied, cells(table, 0, 3), limits)?;
-        let found = colors(&pasted.snapshot, 0, 0)?;
-        if excel {
-            assert_eq!(found, original);
-            let saved = session.encode(&pasted.snapshot, SaveTarget::NewFile)?;
-            let (_, reopened) = eoc_io::Package::open(&saved)?;
-            assert_eq!(colors(&reopened.snapshot()?, 0, 0)?, original);
-        } else {
-            // A format without a theme gets the color itself.
-            assert_eq!(pasted.left_out, 2);
-            assert!(matches!(found[0][0], SheetColor::Rgb(_)));
-            assert_eq!(shown(&pasted.snapshot, &found), expected[1..2]);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn limits_with_newer_functions_are_saved_in_the_form_excel_reads() -> Result<()> {
-    const BAR: &str = "=XLOOKUP(4,$A$2:$A$6,$B$2:$B$6)";
-    const ICON: &str = "=XMATCH(4,$A$2:$A$6)";
-    let class = Conformance::Transitional;
-    let mut session = Session::default();
-    let file = session.open_bytes(&with_rules(class, "", "")?)?;
-    let doc = session.document(file)?;
-    let blank = doc.snapshot()?;
-    let [first, other] = [0, 1].map(|at| blank.model().order()[at]);
-    let bar = RuleDrawing::Bar(DataBar {
-        low: ScaleValue::Number("0".into()),
-        high: ScaleValue::Formula,
-        color: SheetColor::from([0x63, 0x8e, 0xc6]),
-        shows_value: true,
-        lengths: [0, 100],
-        gradient: false,
-        border: None,
-        negative: Some([255, 0, 0].into()),
-        negative_border: None,
-        axis: BarAxis::Automatic,
-        axis_color: SheetColor::default(),
-        right_to_left: None,
-    });
-    let limit = |percent| (ScaleValue::Percent(percent), true);
-    let icons = RuleDrawing::Icons(IconRule {
-        icons: (0..3).map(|at| Some((IconSet::Stars3, at))).collect(),
-        limits: vec![limit(0), limit(33), (ScaleValue::Formula, true)],
-        shows_value: true,
-    });
-    let new = doc.edit(blank.version(), |tx| {
-        for (priority, column, drawing, formula) in [(1, 2, bar, BAR), (2, 3, icons, ICON)] {
-            let rule = SheetRule {
-                origin: None,
-                kind: RuleKind::ConditionalFormat,
-                range: cells(first, column, 1),
-                formulas: vec![formula.to_owned()],
-                settings: RuleSettings::Drawn(DrawnRule {
-                    priority,
-                    stop_if_true: false,
-                    drawing,
-                }),
-            };
-            rules::insert(tx, rule)?;
-        }
-        Ok(())
-    })?;
-    let limits = PasteLimits {
-        cells: 100,
-        excel: true,
-    };
-    let mut state = new.clone();
-    for target in [cells(first, 6, 2), cells(other, 2, 2)] {
-        let copied = CopiedCells {
-            source: &new,
-            range: cells(first, 2, 2),
-            address: None,
-            above: Arriving::default(),
-        };
-        state = paste_cells(doc, state.version(), copied, target, limits)?.snapshot;
-    }
-    let saved = session.encode(&state, SaveTarget::NewFile)?;
-    let text = part(&saved, SHEET);
-    for stored in [
-        r#"val="_xlfn.XLOOKUP(4,$A$2:$A$6,$B$2:$B$6)""#,
-        "<xm:f>_xlfn.XLOOKUP(4,$A$2:$A$6,$B$2:$B$6)</xm:f>",
-        "<xm:f>_xlfn.XMATCH(4,$A$2:$A$6)</xm:f>",
-    ] {
-        assert_eq!(text.matches(stored).count(), 2, "{stored} {text}");
-    }
-    // Another workbook gets the same limits over its own cells.
-    let mut elsewhere = Session::default();
-    let file = elsewhere.open_bytes(&with_rules(class, "", "")?)?;
-    let target = elsewhere.document(file)?;
-    let empty = target.snapshot()?;
-    let copied = CopiedCells {
-        source: &new,
-        range: cells(first, 2, 2),
-        address: None,
-        above: Arriving::default(),
-    };
-    let place = cells(empty.model().order()[0], 2, 2);
-    let pasted = paste_cells(target, empty.version(), copied, place, limits)?;
-    assert_eq!(pasted.left_out, 0);
-    let arrived = drawn(&pasted.snapshot, 0)?;
-    assert_eq!(arrived, drawn(&new, 0)?);
-    let other = elsewhere.encode(&pasted.snapshot, SaveTarget::NewFile)?;
-    let text = part(&other, SHEET);
-    assert_eq!(text.matches("_xlfn.XLOOKUP(4,").count(), 2, "{text}");
-
-    let (_, reopened) = eoc_io::Package::open(&saved)?;
-    let read = reopened.snapshot()?;
-    for (sheet, count) in [(0, 4), (1, 2)] {
-        let places = |rules: Vec<Drawn>| {
-            let rules = rules.into_iter().map(|rule| (rule.0, rule.1, rule.2));
-            rules.collect::<Vec<_>>()
-        };
-        let found = places(drawn(&read, sheet)?);
-        assert_eq!(found.len(), count);
-        assert_eq!(found, places(drawn(&state, sheet)?));
     }
     Ok(())
 }

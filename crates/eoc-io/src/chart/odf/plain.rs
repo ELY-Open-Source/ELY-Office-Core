@@ -7,8 +7,8 @@ use eoc_model::{
     ErrorSource, LabelLook, LineDash, PointLook, Theme,
 };
 
-use super::kept_view;
 use super::look::upright;
+use super::usual_view;
 
 /// Slices beyond this number keep the colors of the application.
 const POINTS: u32 = 4096;
@@ -190,7 +190,6 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
     if theme.is_some() {
         paint(&mut chart);
     }
-    let view = kept_view(&chart);
     let look = &mut *chart.look;
     // The texts of ODF charts take their language from the document defaults.
     look.language = None;
@@ -219,7 +218,7 @@ pub(crate) fn plain(chart: &Chart, theme: Option<&Theme>) -> Chart {
     }
     look.rounded &= look.area.line.is_some();
     look.table = None;
-    look.view = view;
+    look.view = look.view.map(|view| usual_view(view.rows));
     look.rows_axis = look
         .rows_axis
         .take()

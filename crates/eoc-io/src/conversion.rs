@@ -1,5 +1,7 @@
+mod boxes;
 mod breaks;
 mod cells;
+mod connectors;
 mod decorations;
 mod defaults;
 mod flows;
@@ -243,15 +245,6 @@ impl Package {
                     ConversionEffect::Discard
                 }
                 DiagnosticKind::MissingGlyph | DiagnosticKind::MissingFont => continue,
-                // What an author protects is not taken out by a conversion. The protected object says
-                // more than the protection of the whole document, which is listed before it.
-                DiagnosticKind::ProtectedRegion | DiagnosticKind::ProtectedStructure => {
-                    let object = model.reported().find(|other| {
-                        other.kind == DiagnosticKind::ProtectedRegion
-                            && other.location.object().is_some()
-                    });
-                    return Err(object.unwrap_or(issue).error().into());
-                }
                 _ => return Err(Error::ReadOnly),
             };
             differences.push(ConversionDifference {
@@ -302,12 +295,7 @@ impl Package {
                 let props = model.paragraph_properties(id)?;
                 for control in &props.controls {
                     if control.lock_content || control.lock_control {
-                        return Err(eoc_model::ModelError::Restricted {
-                            object: Some(id),
-                            level: eoc_model::Capability::ReadOnly,
-                            reason: DiagnosticKind::ProtectedRegion,
-                        }
-                        .into());
+                        return Err(Error::ReadOnly);
                     }
                     differences.push(ConversionDifference {
                         subject: ConversionSubject::ContentControl {
@@ -397,22 +385,32 @@ impl Package {
         let mut running = Vec::new();
         let materialized = if target.app() == DocumentApp::Show {
             let odp = matches!(target, FileFormat::Odp(_));
+            let materialized = if odp {
+                Some(materialized.as_ref().unwrap_or(snapshot).for_new_file()?)
+            } else {
+                materialized
+            };
             // An import has listed its unknown effects above.
             let foreign = !matches!(self.input, Input::Import(_));
             show::settle(snapshot, materialized, odp, foreign, &mut differences)?
         } else {
             materialized
         };
-        let materialized = if matches!(target, FileFormat::Odp(_)) {
+        let materialized = if let FileFormat::Odp(version) = target {
             show::chart_titles(model, &mut differences)?;
             show::chart_details(model, &mut differences)?;
             show::group_frames(model, &mut differences)?;
             let materialized =
                 show::without_foreign_transitions(snapshot, materialized, &mut differences)?;
-            charts::settle(snapshot, materialized, &mut differences)?
+            let materialized = show::without_sections(snapshot, materialized, &mut differences)?;
+            let materialized = charts::settle(snapshot, materialized, &mut differences)?;
+            let materialized = show::with_plain_notes(snapshot, materialized, &mut differences)?;
+            let materialized = connectors::settle(snapshot, materialized, &mut differences)?;
+            boxes::settle(snapshot, materialized, version, &mut differences)?
         } else if let FileFormat::Odt(version) = target {
             let copy = materialized.as_ref().unwrap_or(snapshot).for_new_file()?;
             let materialized = text::settle(snapshot, Some(copy), target)?;
+            let materialized = breaks::settle(snapshot, materialized, &mut differences)?;
             let materialized = widths::settle(snapshot, materialized, &mut differences)?;
             let materialized = tables::settle(snapshot, materialized, version, &mut differences)?;
             let (materialized, found) =
@@ -431,44 +429,11 @@ impl Package {
             let materialized = marks::settle(snapshot, materialized, &mut differences)?;
             let materialized = defaults::settle(snapshot, materialized)?;
             let materialized = flows::settle(snapshot, materialized, version, &mut differences)?;
-            let (materialized, found) =
-                fonts::settle(snapshot, materialized, target, &mut differences)?;
+            let (materialized, found) = fonts::settle(snapshot, materialized, target)?;
             script_fonts = found;
-            // This changes the text, and the steps before it compare its places with the source.
-            breaks::settle(snapshot, materialized, &mut differences)?
+            materialized
         } else if target.app() == DocumentApp::Doc {
-            let open = matches!(
-                self.input,
-                Input::Document(FileFormat::Odt(_)) | Input::Template(FileFormat::Odt(_))
-            );
-            // What only the source protects may change in a new file.
-            let materialized = if open {
-                Some(materialized.as_ref().unwrap_or(snapshot).for_new_file()?)
-            } else {
-                materialized
-            };
-            let materialized = text::settle(snapshot, materialized, target)?;
-            let materialized = if open {
-                let (found, known) = odf::read_document_fonts(&self.parts)?;
-                script_fonts = found;
-                script_fonts.format = model.default_format().clone();
-                script_fonts.format.language = model.document_language().map(str::to_owned);
-                if !known {
-                    differences.push(ConversionDifference {
-                        subject: ConversionSubject::Layout {
-                            object: None,
-                            setting: "default-paragraph",
-                        },
-                        effect: ConversionEffect::Discard,
-                    });
-                }
-                let materialized = widths::prefer(snapshot, materialized, &mut differences)?;
-                fonts::spread(snapshot, materialized, &script_fonts, &mut differences)?
-            } else {
-                materialized
-            };
-            // This changes the text, so it comes after the steps that count places in the source.
-            breaks::into_text(snapshot, materialized)?
+            text::settle(snapshot, materialized, target)?
         } else {
             materialized
         };
@@ -478,6 +443,11 @@ impl Package {
             materialized
         };
         let materialized = formats(snapshot, materialized, target, &mut differences)?;
+        let materialized = if matches!(target, FileFormat::Odp(_)) {
+            presentation::without_design(snapshot, materialized)?
+        } else {
+            materialized
+        };
         let mut sheets = Vec::new();
         if target.app() == DocumentApp::Table {
             let output = materialized.as_ref().unwrap_or(snapshot).model();
@@ -621,24 +591,14 @@ impl Conversion<'_> {
         use FileFormat::*;
         let model = self.model();
         let mut out = match self.target {
-            Docx(_) | Odt(_) => {
-                let mut parts = text::build_from(
-                    self.materialized.as_ref().unwrap_or(&self.snapshot),
-                    self.target,
-                    &self.fonts,
-                    &self.notes,
-                    &self.columns,
-                    &self.running,
-                )?;
-                let open = matches!(
-                    self.source.input,
-                    Input::Document(Odt(_)) | Input::Template(Odt(_))
-                );
-                if open && matches!(self.target, Docx(_)) {
-                    crate::word::write_defaults(&mut parts, &self.fonts)?;
-                }
-                parts
-            }
+            Docx(_) | Odt(_) => text::build_from(
+                self.materialized.as_ref().unwrap_or(&self.snapshot),
+                self.target,
+                &self.fonts,
+                &self.notes,
+                &self.columns,
+                &self.running,
+            )?,
             Pptx(_) | Odp(_) => presentation::build(
                 self.materialized.as_ref().unwrap_or(&self.snapshot),
                 self.target,
@@ -716,15 +676,6 @@ fn hidden_notes(
 }
 
 /// Text that the target holds. The differences name objects of the source.
-/// Whether a step of a conversion may change this object. One that may not names what is lost.
-fn unlocked(model: &Model, id: eoc_model::ObjectId) -> Result<bool> {
-    match model.check_edit_target(eoc_model::EditTarget::Object(id)) {
-        Ok(()) => Ok(true),
-        Err(eoc_model::ModelError::Restricted { .. }) => Ok(false),
-        Err(error) => Err(error.into()),
-    }
-}
-
 fn formats(
     source: &Snapshot,
     materialized: Option<Snapshot>,
@@ -780,7 +731,7 @@ fn verify_document(before: &Model, after: &Model) -> Result<()> {
     if !before.slides().is_empty() || !after.slides().is_empty() {
         return Err(Error::Unrepresentable);
     }
-    let pairs = crate::blocks::pairs(None, before, after)?;
+    let pairs = crate::blocks::pairs(before, after)?;
     for &(left, right) in &pairs {
         let same = match (before.object(left)?, after.object(right)?) {
             (Object::Table(_), Object::Table(_)) => true,

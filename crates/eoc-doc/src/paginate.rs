@@ -3,7 +3,6 @@ mod anchors;
 mod body;
 mod columns;
 mod decoration;
-mod edging;
 mod finish;
 mod flow;
 mod frames;
@@ -286,8 +285,6 @@ pub struct FlowLine {
     pub bytes: Range<usize>,
     pub runs: Range<usize>,
     pub note: Option<usize>,
-    /// The left and right end of the line, if it counts for the line numbers of its section.
-    pub counted: Option<[i64; 2]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

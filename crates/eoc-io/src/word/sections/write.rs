@@ -53,13 +53,11 @@ pub(in crate::word) fn write(
     if opened.markers.len() != previous.len() && !(previous.is_empty() && opened.empty_tail()) {
         return Err(Error::Unrepresentable);
     }
-    let (mut original, mut implied) = (Vec::new(), None);
-    for ((id, section), &(_, node)) in previous.into_iter().zip(&opened.markers) {
-        match node {
-            Some(node) => original.push((id, node, section)),
-            None => implied = Some(section),
-        }
-    }
+    let original: Vec<_> = previous
+        .into_iter()
+        .zip(&opened.markers)
+        .map(|((id, section), &(_, node))| (id, node, section))
+        .collect();
     let source = source(body, w)?;
     let mut starts = Vec::new();
     let mut next = target.into_iter().peekable();
@@ -72,7 +70,7 @@ pub(in crate::word) fn write(
         return Err(Error::Unrepresentable);
     }
     let mut initial = Section::default();
-    if !ids.is_empty() && starts.first().is_none_or(|entry| entry.0 != 0) {
+    if starts.first().is_some_and(|entry| entry.0 != 0) {
         initial.page.mirror = flags.mirror;
         initial.different_even = flags.even;
         starts.insert(0, (0, ids[0].1, &initial));
@@ -94,11 +92,7 @@ pub(in crate::word) fn write(
             }
         };
         let standing = source.markers.iter().find(|(place, _)| *place == site);
-        let standing = standing.and_then(|(_, node)| *node);
-        if site == Site::Body && standing.is_none() && implied == Some(section) {
-            continue;
-        }
-        let standing = standing.map(|node| &text[node.range()]);
+        let standing = standing.map(|(_, node)| &text[node.range()]);
         let target = (id, section, standing);
         let models = (before, after);
         let value = render(book, out, &mut catalog, parent, &original, models, target)?;
@@ -107,7 +101,6 @@ pub(in crate::word) fn write(
     }
     let mut edits = Edits::default();
     for &(site, node) in &source.markers {
-        let Some(node) = node else { continue };
         let value = output.remove(&site).unwrap_or_default();
         if text[node.range()] != value {
             if node.parent_element() != xml::parent(node) {
@@ -235,16 +228,7 @@ pub(super) struct Patch<'a, 'i> {
     tail: String,
 }
 
-impl<'a, 'i> Patch<'a, 'i> {
-    /// The element of this name that stands in the section itself.
-    fn own(&self, key: &str) -> Result<Option<Node<'a, 'i>>> {
-        let found = one(self.node, self.w, key)?;
-        if found.is_some_and(|node| node.parent_element() != Some(self.node)) {
-            return Err(Error::Unrepresentable);
-        }
-        Ok(found)
-    }
-
+impl Patch<'_, '_> {
     pub(super) fn insert(&mut self, key: &str, child: String) -> Result<()> {
         let at = ORDER
             .iter()
@@ -261,22 +245,6 @@ impl<'a, 'i> Patch<'a, 'i> {
             self.tail.push_str(&child);
         }
         Ok(())
-    }
-
-    fn replace(
-        &mut self,
-        key: &str,
-        source: Option<Node<'_, '_>>,
-        block: Option<String>,
-    ) -> Result<()> {
-        match (source, block) {
-            (Some(node), block) => {
-                self.edits.replace(node.range(), block.unwrap_or_default());
-                Ok(())
-            }
-            (None, Some(block)) => self.insert(key, block),
-            (None, None) => Ok(()),
-        }
     }
 
     fn leaf(&mut self, key: &str, fields: &[(&str, Option<String>)]) -> Result<()> {
@@ -375,31 +343,6 @@ impl<'a, 'i> Patch<'a, 'i> {
                     ("gutter", Some(page.gutter.to_string())),
                 ],
             )?;
-        }
-        let previous = old.and_then(|s| s.borders.as_ref());
-        if previous != section.borders.as_ref() {
-            let source = self.own("pgBorders")?;
-            let block = section
-                .borders
-                .as_ref()
-                .map(|new| crate::word::flow::page_border_block(previous, new, source, self.w));
-            self.replace("pgBorders", source, block)?;
-        }
-        if old.and_then(|s| s.line_numbers) != section.line_numbers {
-            if let Some(new) = section.line_numbers {
-                self.leaf(
-                    "lnNumType",
-                    &[
-                        ("countBy", Some(new.every.to_string())),
-                        ("start", (new.start > 0).then(|| new.start.to_string())),
-                        ("distance", new.distance.map(|n| n.to_string())),
-                        ("restart", Some(page::restart_name(new.restart).into())),
-                    ],
-                )?;
-            } else {
-                let source = self.own("lnNumType")?;
-                self.replace("lnNumType", source, None)?;
-            }
         }
         if old.is_none_or(|s| {
             s.number_format != section.number_format || s.number_start != section.number_start

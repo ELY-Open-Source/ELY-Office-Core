@@ -247,42 +247,6 @@ fn thin_separators(settings: &mut WordSettings) {
     settings.note_rules.footnote_continuation = rules;
 }
 
-/// Word 16.0.20625, asked with pages that fill up in steps of half a point.
-#[test]
-fn spacing_after_a_paragraph_needs_room_above_notes_from_mode_15_on() -> Result<()> {
-    for (mode, after, contextual, expected) in [
-        (15, 100, false, &["A", "1", "B", "1 F"][..]),
-        (15, 400, false, &["A", "1", "1 F"]),
-        (15, 400, true, &["A", "1", "B", "C", "1 F"]),
-        (14, 400, false, &["A", "1", "B", "1 F"]),
-    ] {
-        let mut model = Model::default();
-        let mut settings = WordSettings {
-            compatibility_mode: Some(mode),
-            ..WordSettings::default()
-        };
-        thin_separators(&mut settings);
-        model.set_word_settings(settings)?;
-        let mut paper = section(4, 3000);
-        paper.page.height += THIN;
-        let first = paragraph(&mut model, "A", paper)?;
-        attach(&mut model, first, vec![foot(1, "F")])?;
-        let second = model.insert(Object::Paragraph("B".into()))?;
-        let mut props = model.paragraph_properties(second)?.clone();
-        props.flow.after = Some(after);
-        props.flow.contextual_spacing = Some(contextual);
-        model.set_paragraph_properties(second, props)?;
-        model.insert(Object::Paragraph("C".into()))?;
-        let output = pages(model)?;
-        assert_eq!(
-            rows(&output[0]),
-            expected,
-            "mode {mode}, {after}, {contextual}"
-        );
-    }
-    Ok(())
-}
-
 #[test]
 fn shared_notes_leave_the_other_body_column_available_before_continuation() -> Result<()> {
     let mut model = Model::default();

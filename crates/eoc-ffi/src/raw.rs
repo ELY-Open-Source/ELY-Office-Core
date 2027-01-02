@@ -46,18 +46,7 @@ versioned! {
     eoc_worker_info: 16;
     eoc_worker_state: 32;
     eoc_worker_file_options: 40;
-    eoc_worker_document_info: 104;
-    eoc_worker_hit: 48;
-    eoc_worker_mark: 104;
-    eoc_view_info: 64;
-    eoc_find_options: 112;
-    eoc_worker_clip: 40;
-    eoc_clip_part: 40;
-    eoc_clip_source: 64;
-    eoc_worker_pasted: 56;
-    eoc_quotas: 80;
-    eoc_engine_usage: 48;
-    eoc_task_usage: 32;
+    eoc_worker_document_info: 56;
     eoc_worker_lost: 48;
 }
 
@@ -154,27 +143,6 @@ pub(crate) unsafe fn value<T: Copy>(pointer: *const T) -> Result<T, Failure> {
 }
 
 /// # Safety
-/// A non-null aligned pointer must be valid for reading `count` value structs that accept every bit pattern.
-pub(crate) unsafe fn values<T: Copy>(pointer: *const T, count: u64) -> Result<Vec<T>, Failure> {
-    if count == 0 {
-        return Ok(Vec::new());
-    }
-    aligned(pointer)?;
-    let count = usize::try_from(count)
-        .ok()
-        .filter(|n| {
-            n.checked_mul(size_of::<T>())
-                .is_some_and(|n| n <= isize::MAX as usize)
-        })
-        .ok_or_else(|| Failure::argument("abi.length"))?;
-    let mut copied = Vec::new();
-    copied.try_reserve_exact(count).map_err(Failure::memory)?;
-    // SAFETY: The caller guarantees the range, and its length fits a slice.
-    copied.extend_from_slice(unsafe { slice::from_raw_parts(pointer, count) });
-    Ok(copied)
-}
-
-/// # Safety
 /// The bytes must stay readable and unchanged for `'a`, which must end before the exported call returns.
 pub(crate) unsafe fn bytes<'a>(pointer: *const u8, length: u64) -> Result<&'a [u8], Failure> {
     if length == 0 {
@@ -225,32 +193,6 @@ impl<T: Versioned> Output<T> {
                 .write([known as u32, EOC_STRUCT_VERSION]);
         }
     }
-}
-
-/// # Safety
-/// A non-null pointer must be valid for writing `count` elements spaced by the `size` of the first one, which all state it.
-pub(crate) unsafe fn outputs<T: Versioned>(
-    pointer: *mut T,
-    count: u64,
-) -> Result<Vec<Output<T>>, Failure> {
-    let mut places = Vec::new();
-    let mut stride = 0;
-    for index in 0..count {
-        let index = usize::try_from(index).map_err(|_| Failure::argument("abi.length"))?;
-        let element = pointer
-            .cast::<u8>()
-            .wrapping_add(index * stride)
-            .cast::<T>();
-        // SAFETY: The element lies inside the array the caller described.
-        let place = unsafe { Output::new(element) }.map_err(|error| error.edit(index))?;
-        if index > 0 && place.size != stride {
-            return Err(Failure::argument("abi.struct_size").edit(index));
-        }
-        stride = place.size;
-        places.try_reserve(1).map_err(Failure::memory)?;
-        places.push(place);
-    }
-    Ok(places)
 }
 
 /// A checked output value without a size field.

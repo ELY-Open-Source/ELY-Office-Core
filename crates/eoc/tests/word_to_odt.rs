@@ -621,66 +621,6 @@ fn manual_breaks_stand_before_the_paragraph_that_follows() {
     assert_eq!(breaks, [none, none, page, none, column, page, none, none]);
 }
 
-#[test]
-fn text_after_a_manual_break_keeps_its_fonts() {
-    let run = |fonts: &str, text: &str| {
-        format!(r#"<w:r><w:rPr><w:rFonts {fonts}/></w:rPr><w:t>{text}</w:t></w:r>"#)
-    };
-    let own = run(
-        r#"w:ascii="Head" w:hAnsi="Head" w:eastAsia="黑体""#,
-        "中文ab",
-    );
-    let plain = "<w:r><w:t>中</w:t></w:r>";
-    let broken = format!(r#"<w:p><w:r><w:br w:type="page"/></w:r>{own}{plain}</w:p>"#);
-    let body = [p("", "", "a"), format!("<w:p>{own}{plain}</w:p>"), broken].concat();
-    let made = convert(&body, OdfVersion::V1_4);
-    assert_eq!(texts(&made.after), ["a", "中文ab中", "中文ab中"]);
-    let fonts = shown_fonts(&made.after, 1);
-    assert_eq!(fonts, shown_fonts(&made.before, 1));
-    assert_eq!(fonts, shown_fonts(&made.after, 2));
-}
-
-/// Each letter of a paragraph with the font that it shows.
-fn letters(snapshot: &Snapshot, index: usize) -> Vec<(char, String)> {
-    let parts = shown_fonts(snapshot, index).into_iter();
-    parts
-        .flat_map(|(family, text)| {
-            let letters: Vec<_> = text.chars().filter(|c| c.is_alphabetic()).collect();
-            letters.into_iter().map(move |c| (c, family.clone()))
-        })
-        .collect()
-}
-
-#[test]
-fn every_letter_after_a_manual_break_has_its_font_in_odt_and_back() {
-    let own =
-        r#"<w:r><w:rPr><w:rFonts w:ascii="Head" w:hAnsi="Head"/></w:rPr><w:t>abc</w:t></w:r>"#;
-    let expected: Vec<_> = [('a', "Head"), ('b', "Head"), ('c', "Head")]
-        .into_iter()
-        .chain(['d', 'e', 'f'].map(|c| (c, "Base")))
-        .map(|(c, family)| (c, family.to_owned()))
-        .collect();
-    for kind in ["page", "column"] {
-        let broken = format!(
-            r#"<w:p><w:r><w:br w:type="{kind}"/></w:r>{own}<w:r><w:t>def</w:t></w:r></w:p>"#
-        );
-        let bytes = docx(&[p("", "", "first"), broken].concat());
-        let (session, before) = open(&bytes);
-        assert_eq!(letters(&before, 1), expected, "{kind} source");
-        let odt = FileFormat::Odt(OdfVersion::V1_4);
-        let plan = session.plan_conversion(&before, odt).unwrap();
-        let saved = plan.encode_confirmed().unwrap();
-        let (session, there) = open(&saved);
-        assert_eq!(texts(&there)[1], "abcdef");
-        assert_eq!(letters(&there, 1), expected, "{kind} in ODT");
-        let docx = FileFormat::Docx(eoc_io::Conformance::Transitional);
-        let plan = session.plan_conversion(&there, docx).unwrap();
-        let saved = plan.encode_confirmed().unwrap();
-        let (_, back) = open(&saved);
-        assert_eq!(letters(&back, 1), expected, "{kind} back in DOCX");
-    }
-}
-
 /// The file with one text of a part replaced by another.
 fn replaced(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -829,39 +769,4 @@ fn formulas_stay_in_their_paragraphs_as_files_of_their_own() {
     assert_eq!(text.matches("<text:p").count(), 4);
     assert_eq!(text.matches("<math").count(), 0);
     assert!(text.contains(r#"xlink:href="Object 2/""#));
-}
-
-#[test]
-fn indents_counted_in_characters_become_the_distances_of_word() {
-    let wide = r#"<w:sz w:val="32"/>"#;
-    let body = [
-        p(
-            r#"<w:ind w:firstLineChars="200" w:firstLine="10"/>"#,
-            wide,
-            "中文",
-        ),
-        p(
-            r#"<w:ind w:leftChars="100" w:left="10" w:rightChars="50" w:right="10"/>"#,
-            "",
-            "中文",
-        ),
-        p(r#"<w:ind w:left="300" w:firstLine="40"/>"#, "", "plain"),
-    ]
-    .concat();
-    let made = convert(&body, OdfVersion::V1_4);
-    let indents = |index| {
-        let flow = flow(&made.after, index).1;
-        [flow.start, flow.end, flow.first_line].map(Option::unwrap_or_default)
-    };
-    // Two characters of 16 points. The sides count in the 12 points of normal text.
-    assert_eq!(indents(0), [0, 0, 640]);
-    assert_eq!(indents(1), [240, 120, 0]);
-    assert_eq!(indents(2), [300, 0, 40]);
-    let named: Vec<_> = made
-        .lost
-        .iter()
-        .filter(|(_, name)| *name == "character-indent")
-        .map(|(index, _)| *index)
-        .collect();
-    assert_eq!(named, [Some(0), Some(1)]);
 }

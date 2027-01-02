@@ -58,16 +58,6 @@ pub struct CommentThread {
     pub replies: Vec<CommentReply>,
 }
 
-/// Where the edges of a comment stand among removed text, which has no place in the final text. A
-/// comment without one starts behind and ends before the removed text at its edges.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CommentSpot {
-    /// Bytes of removed text that stand before the start, and before the end, at the same place.
-    pub hidden: [usize; 2],
-    /// The reference of the comment lies in the removal of its last letter and goes with that.
-    pub held: bool,
-}
-
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Comments {
     pub(super) sources: OrdMap<CommentId, CommentId>,
@@ -75,21 +65,14 @@ pub(super) struct Comments {
     pub(super) notes: OrdMap<CommentId, boxes::CellNote>,
     pub(super) by_id: OrdMap<CommentId, Arc<Comment>>,
     paragraphs: OrdSet<(ObjectId, CommentId)>,
-    pub(super) spots: OrdMap<CommentId, CommentSpot>,
     cells: OrdMap<CellAddress, CommentId>,
     /// The file format stores threads on cells. Without this they only move with their cells.
     pub(super) cell_threads: bool,
 }
 
 fn valid_range(text: &str, bytes: &Range<usize>) -> bool {
-    !bytes.is_empty() && valid_edges(text, bytes)
-}
-
-fn valid_edges(text: &str, bytes: &Range<usize>) -> bool {
-    bytes.start <= bytes.end
-        && [bytes.start, bytes.end]
-            .into_iter()
-            .all(|byte| boundaries(text).any(|stop| stop == byte))
+    let mut stops = boundaries(text);
+    !bytes.is_empty() && stops.any(|i| i == bytes.start) && stops.any(|i| i == bytes.end)
 }
 
 pub(super) fn valid_text(value: &str) -> bool {
@@ -175,11 +158,6 @@ impl Model {
             .map(|(&id, value)| (id, value.as_ref()))
     }
 
-    /// The place of a comment among removed text, if that is not plain from its range.
-    pub fn comment_spot(&self, id: CommentId) -> Option<CommentSpot> {
-        self.comments.spots.get(&id).copied()
-    }
-
     pub fn comment(&self, id: CommentId) -> Result<&Comment, ModelError> {
         self.comments
             .by_id
@@ -211,19 +189,8 @@ impl Model {
             // Insertions exactly at either boundary stay outside the selected text.
             let moved =
                 transform(bytes.start, Affinity::After)..transform(bytes.end, Affinity::Before);
-            let spot = self.comments.spots.contains_key(&key);
-            // Removed text has no letters that could tell where an edit beside it belongs.
-            let apart = |byte: usize| {
-                let at = transform(byte, Affinity::Before);
-                at == transform(byte, Affinity::After)
-                    && (byte == 0 || transform(byte - 1, Affinity::After) + 1 == at)
-                    && (byte == previous.len() || transform(byte + 1, Affinity::Before) == at + 1)
-            };
-            let fits = match spot {
-                true => apart(bytes.start) && apart(bytes.end) && valid_edges(next, &moved),
-                false => valid_range(next, &moved),
-            };
-            if !fits || next.get(moved.clone()) != previous.get(bytes.clone()) {
+            if !valid_range(next, &moved) || next.get(moved.clone()) != previous.get(bytes.clone())
+            {
                 return Err(ModelError::CommentInUse(key));
             }
             if moved != *bytes {
@@ -255,9 +222,6 @@ impl Model {
             let Some((paragraph, bytes)) = to(bytes) else {
                 continue;
             };
-            if self.comments.spots.contains_key(&key) {
-                return Err(ModelError::CommentInUse(key));
-            }
             if !matches!(self.object(paragraph)?, Object::Paragraph(text) if valid_range(text, &bytes))
             {
                 return Err(ModelError::CommentInUse(key));
@@ -283,14 +247,6 @@ fn validate(author: &str, created: i64, text: &str, cell: bool) -> Result<(), Mo
         || !cell && (blank(author) || blank(text))
         || !(-62_135_596_800_000..=253_402_300_799_999).contains(&created)
     {
-        return Err(ModelError::InvalidComment);
-    }
-    Ok(())
-}
-
-/// Files may hold a remark without words or author. Nobody writes one.
-fn check_written(author: &str, text: &str) -> Result<(), ModelError> {
-    if author.trim().is_empty() || text.trim().is_empty() {
         return Err(ModelError::InvalidComment);
     }
     Ok(())
@@ -406,38 +362,7 @@ impl Model {
         self.record(comment, thread, None)
     }
 
-    /// Records a comment whose edges stand among removed text. It can cover that alone.
-    pub fn record_comment_at(
-        &mut self,
-        comment: Comment,
-        thread: CommentThread,
-        spot: CommentSpot,
-    ) -> Result<CommentId, ModelError> {
-        let CommentTarget::Text { paragraph, bytes } = &comment.target else {
-            return Err(ModelError::InvalidLocation);
-        };
-        let text =
-            matches!(self.object(*paragraph)?, Object::Paragraph(s) if valid_edges(s, bytes));
-        if !text || self.slide_of(*paragraph)?.is_some() {
-            return Err(ModelError::InvalidLocation);
-        }
-        self.check_spot(*paragraph, bytes, spot)?;
-        let id = self.insert_record(comment, thread, None)?;
-        self.comments.spots.insert(id, spot);
-        Ok(id)
-    }
-
     fn record(
-        &mut self,
-        comment: Comment,
-        thread: CommentThread,
-        visible: Option<bool>,
-    ) -> Result<CommentId, ModelError> {
-        comment.target.validate(self)?;
-        self.insert_record(comment, thread, visible)
-    }
-
-    fn insert_record(
         &mut self,
         comment: Comment,
         thread: CommentThread,
@@ -450,6 +375,7 @@ impl Model {
             &comment.text,
             cell,
         )?;
+        comment.target.validate(self)?;
         for (index, reply) in thread.replies.iter().enumerate() {
             reply.validate(index, cell)?;
         }
@@ -487,20 +413,7 @@ impl Model {
 impl Transaction<'_> {
     pub fn insert_comment(&mut self, comment: Comment) -> Result<CommentId, ModelError> {
         comment.target.check_permission(self.model())?;
-        if !matches!(comment.target, CommentTarget::Cell(_)) {
-            check_written(&comment.author, &comment.text)?;
-        }
         self.0.record_comment(comment, CommentThread::default())
-    }
-
-    /// Takes a remark of another document along as it is, with its answers.
-    pub fn copy_comment(
-        &mut self,
-        comment: Comment,
-        thread: CommentThread,
-    ) -> Result<CommentId, ModelError> {
-        comment.target.check_permission(self.model())?;
-        self.0.record_comment(comment, thread)
     }
 
     /// Start a threaded comment on a cell. `insert_comment` adds a traditional note.
@@ -542,7 +455,6 @@ impl Transaction<'_> {
         let current = self.model().comment_thread(id)?;
         let index = current.replies.len();
         reply.validate(index, false)?;
-        check_written(&reply.author, &reply.text)?;
         if cell {
             // Excel answers the first message only.
             if reply.parent.is_some() {
@@ -646,59 +558,28 @@ impl Transaction<'_> {
             .comment(id)?
             .target
             .check_permission(self.model())?;
-        let value = self.0.comments.forget(id);
-        value
-            .map(Arc::unwrap_or_clone)
-            .ok_or(ModelError::MissingComment(id))
+        let comments = &mut self.0.comments;
+        let value = comments
+            .by_id
+            .remove(&id)
+            .ok_or(ModelError::MissingComment(id))?;
+        comments.sources.remove(&id);
+        comments.threads.remove(&id);
+        comments.notes.remove(&id);
+        match value.target {
+            CommentTarget::Text { paragraph, .. } => {
+                comments.paragraphs.remove(&(paragraph, id));
+            }
+            CommentTarget::Cell(cell) => {
+                comments.cells.remove(&cell);
+            }
+            CommentTarget::Slide { .. } => {}
+        }
+        Ok(Arc::unwrap_or_clone(value))
     }
 }
 
 impl Comments {
-    /// Takes a comment away with all that belongs to it.
-    pub(super) fn forget(&mut self, id: CommentId) -> Option<Arc<Comment>> {
-        let value = self.by_id.remove(&id)?;
-        self.sources.remove(&id);
-        self.threads.remove(&id);
-        self.notes.remove(&id);
-        self.spots.remove(&id);
-        match value.target {
-            CommentTarget::Text { paragraph, .. } => {
-                self.paragraphs.remove(&(paragraph, id));
-            }
-            CommentTarget::Cell(cell) => {
-                self.cells.remove(&cell);
-            }
-            CommentTarget::Slide { .. } => {}
-        }
-        Some(value)
-    }
-
-    /// Lets go of a paragraph whose text is written anew. `attach` has to follow.
-    pub(super) fn detach(&mut self, paragraph: ObjectId, id: CommentId) {
-        self.paragraphs.remove(&(paragraph, id));
-    }
-
-    pub(super) fn attach(
-        &mut self,
-        id: CommentId,
-        paragraph: ObjectId,
-        bytes: Range<usize>,
-        spot: Option<CommentSpot>,
-    ) -> Result<(), ModelError> {
-        let target = CommentTarget::Text { paragraph, bytes };
-        let value = self.by_id.get_mut(&id);
-        let value = value.ok_or(ModelError::MissingComment(id))?;
-        if value.target != target {
-            Arc::make_mut(value).target = target;
-        }
-        self.paragraphs.insert((paragraph, id));
-        match spot {
-            Some(spot) => self.spots.insert(id, spot),
-            None => self.spots.remove(&id),
-        };
-        Ok(())
-    }
-
     pub(super) fn paragraph_comments(&self, id: ObjectId) -> impl Iterator<Item = CommentId> + '_ {
         self.paragraphs
             .range((id, CommentId(0))..=(id, CommentId(u64::MAX)))
@@ -750,7 +631,6 @@ impl Comments {
         self.threads = self.threads.clone().union(other.threads.clone());
         self.notes = self.notes.clone().union(other.notes.clone());
         self.paragraphs = self.paragraphs.clone().union(other.paragraphs.clone());
-        self.spots = self.spots.clone().union(other.spots.clone());
         self.cells = self.cells.clone().union(other.cells.clone());
         self.cell_threads |= other.cell_threads;
         Ok(())

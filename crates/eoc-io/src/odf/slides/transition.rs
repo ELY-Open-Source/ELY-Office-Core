@@ -14,6 +14,7 @@ use crate::xml::parse;
 use crate::{DocumentApp, Error, Parts, Result};
 
 mod patch;
+pub(super) use patch::at_start;
 pub(crate) mod sound;
 #[cfg(test)]
 pub(crate) mod tests;

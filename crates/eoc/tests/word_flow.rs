@@ -151,14 +151,7 @@ fn build(class: Conformance) -> Result<(Vec<u8>, Snapshot)> {
                 ..ParagraphFormat::default()
             },
         )?;
-        let section = tx.model().paragraph_properties(first)?.section.clone();
-        tx.set_paragraph_properties(
-            first,
-            ParagraphProperties {
-                section,
-                ..direct()
-            },
-        )?;
+        tx.set_paragraph_properties(first, direct())?;
         tx.insert(Object::Equation(Equation::Atom("1".into())))?;
         for (index, (level, restart)) in [(1, None), (2, None), (0, Some(8)), (0, None), (1, None)]
             .into_iter()
@@ -391,7 +384,7 @@ fn fixture(class: Conformance, body: &str, numbering: &str) -> Result<Vec<u8>> {
         r#"<Override PartName="/x/n.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#);
     let xml = format!(r#"<q:numbering xmlns:q="{w}" xmlns:x="urn:x">{numbering}</q:numbering>"#);
     let links = format!(
-        r#"<Relationships xmlns="{RELS}"><Relationship Id="n" Type="{rel}/numbering" Target="../x/n.xml"/><Relationship Id="s" Type="{rel}/styles" Target="styles.xml"/></Relationships>"#
+        r#"<Relationships xmlns="{RELS}"><Relationship Id="n" Type="{rel}/numbering" Target="../x/n.xml"/></Relationships>"#
     );
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let mut write = |name: &str, data: &[u8]| -> Result<()> {
@@ -403,7 +396,6 @@ fn fixture(class: Conformance, body: &str, numbering: &str) -> Result<Vec<u8>> {
         match entry.name {
             MAIN => write(MAIN, main.as_bytes())?,
             TYPES => write(TYPES, types.as_bytes())?,
-            LINKS => {}
             name => write(name, session.part(id, name)?)?,
         }
     }

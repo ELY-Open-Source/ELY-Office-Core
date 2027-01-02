@@ -16,7 +16,6 @@ pub(crate) mod iso;
 mod pivot;
 mod print;
 pub(crate) mod settings;
-pub(crate) mod signs;
 mod slicers;
 pub(crate) use print::names as print_names;
 pub(crate) use slicers::shows_slicer;
@@ -694,7 +693,6 @@ pub(crate) fn read_range(
         names.skip(&crate::conversion::sheets::xlsx_sheet(tab));
     }
     let mut loaded = Vec::new();
-    let mut unsigned = Vec::new();
     let mut annotated = Vec::new();
     let mut drawn = std::collections::BTreeMap::new();
     model.allow_cell_threads();
@@ -704,12 +702,8 @@ pub(crate) fn read_range(
     let root_style = styles.as_ref().map(Document::root_element);
     let mut formats = constraints::formats(root_style)?;
     formats.set_colors(styles::Colors::read(book, root_style)?)?;
-    if start == 0 {
-        model.set_slicer_looks(slicers::looks(root_style, &formats.looks.colors())?);
-    }
     model.set_character_widths(true);
     model.set_plain_bold(formats.plain().bold);
-    model.set_plain_of_office(formats.plain_of_office());
     if let Some(palette) = formats.looks.colors().palette() {
         model.set_sheet_palette(palette);
     }
@@ -769,7 +763,7 @@ pub(crate) fn read_range(
         filters::worksheet(sheet, &mut table, system)?;
         structured::read(book, path, sheet, &mut table, system, &mut available)
             .map_err(over_memory)?;
-        let arrays = groups
+        groups
             .finish(&mut table, &mut available)
             .map_err(over_memory)?;
         let colors = formats.looks.colors();
@@ -799,7 +793,6 @@ pub(crate) fn read_range(
             model.report(DiagnosticKind::UnknownLayoutOption, place)?;
         }
         loaded.push(id);
-        unsigned.push((id, arrays));
         if !body.rewritable() {
             model.report(DiagnosticKind::UnsupportedObject, Location::Object(id))?;
         }
@@ -852,7 +845,6 @@ pub(crate) fn read_range(
     metadata::defined_names(root_node, model, start, &loaded, scopes, remaining)
         .map_err(over_memory)?;
     structured::validate(model)?;
-    signs::read(model, &unsigned)?;
     // Sparklines and reports may point at a later sheet in this batch.
     let complete = start == 0 && loaded.len() == tabs.len();
     for (id, path, frame) in annotated {
@@ -956,7 +948,6 @@ pub(crate) fn write_tables(
     write_structured(book, before, after, out)?;
     slicers::sources(book, before, after, out)?;
     slicers::times(book, before, after, out)?;
-    slicers::lists(book, out)?;
     notes::write(Some(book), before, after, out)
 }
 
@@ -975,22 +966,21 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
     let mut changed = Vec::new();
     for (&id, path) in after.order().iter().zip(&paths) {
         let old = match before.object(id) {
-            Ok(Object::Table(t)) => Some(signs::lowered(before, id, t)?),
+            Ok(Object::Table(t)) => Some(t),
             Err(eoc_model::ModelError::MissingObject(_)) => None,
             _ => return Err(Error::Unrepresentable),
         };
         let Object::Table(t) = after.object(id)? else {
             return Err(Error::Unrepresentable);
         };
-        let t = signs::lowered(after, id, t)?;
-        if old.as_ref().is_some_and(|a| {
+        if old.is_some_and(|a| {
             a.structured_tables() == t.structured_tables() && a.filters() == t.filters()
         }) || old.is_none() && t.structured_tables().is_empty()
         {
             continue;
         }
         let source = out.text(path)?.to_owned();
-        let xml = structured::write(book, out, path, old.as_deref(), &t, source)?;
+        let xml = structured::write(book, out, path, old, t, source)?;
         out.set(path, xml)?;
         changed.push((path, t));
     }
@@ -1002,13 +992,11 @@ fn write_structured(book: &Opc<'_>, before: &Model, after: &Model, out: &mut Par
             let frame = Blocks::split(next.xml(path)?, List::Rows)?.frame();
             let doc = xml::parse(&frame)?;
             let sheet = root(&doc, next.class.sheet(), "worksheet")?;
-            let mut saved = t.as_ref().clone();
+            let mut saved = t.clone();
             saved.set_filters(Vec::new())?;
             saved.set_structured_tables(Vec::new())?;
             structured::read(&next, path, sheet, &mut saved, system, &mut remaining)?;
-            if !structured::stored(saved.structured_tables())?
-                .eq(&structured::stored(t.structured_tables())?)
-            {
+            if saved.structured_tables() != t.structured_tables() {
                 return Err(Error::Unrepresentable);
             }
             let written = saved.filters().iter().filter(|f| f.table_id.is_some());
@@ -1087,11 +1075,9 @@ pub(crate) fn write_sheets(
         .filter_map(|&id| Some((id, after.sheet(id)?.name.as_str())))
         .collect();
     for ((index, path), &id) in destinations.iter().zip(current) {
-        let Object::Table(own) = after.object(id)? else {
+        let Object::Table(new) = after.object(id)? else {
             return Err(Error::Unrepresentable);
         };
-        let new = signs::lowered(after, id, own)?;
-        let new = new.as_ref();
         if after.object_style(id)?.is_some() {
             return Err(Error::Unrepresentable);
         }
@@ -1109,8 +1095,6 @@ pub(crate) fn write_sheets(
             let Object::Table(old) = before.object(source_id)? else {
                 return Err(Error::Unrepresentable);
             };
-            let old = signs::lowered(before, source_id, old)?;
-            let old = old.as_ref();
             let old_protection = before
                 .sheet(source_id)
                 .map(|s| s.protection)
@@ -1189,9 +1173,9 @@ pub(crate) fn write_sheets(
         if *index != usize::MAX && original[*index] == id {
             let old = previous.map(Table::drawings).unwrap_or_default();
             // Pictures that were added follow when every worksheet has its text.
-            let (kept, added) = drawings::split(old, own.drawings())?;
-            drawings::write(book, path, old, &kept, out)?;
-            let both = [old, &kept[..]];
+            let (own, added) = drawings::split(old, new.drawings())?;
+            drawings::write(book, path, old, &own, out)?;
+            let both = [old, &own[..]];
             let xml = in_frame(xml, |text| {
                 let text = slicers::detach(book, path, text, both, out)?;
                 let text = slicers::attach(book, path, text, both, after, out)?;
@@ -1208,9 +1192,9 @@ pub(crate) fn write_sheets(
                 out.add(path, xml)?;
             }
             let old = previous.map(Table::drawings).unwrap_or_default();
-            let (kept, added) = drawings::split(old, own.drawings())?;
-            if !kept.is_empty() {
-                copied.push((id, path, old, kept));
+            let (own, added) = drawings::split(old, new.drawings())?;
+            if !own.is_empty() {
+                copied.push((id, path, old, own));
             }
             if !added.is_empty() {
                 inserted.push((path, added));

@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
     AnimationBuild, AnimationEffect, AnimationStart, BarShape, ChartKind, DiagnosticKind, Drawing,
-    DrawingStyle, Effects, Location, MediaCall, MediaSource, Model, ModelError, MotionOrigin,
-    Object, ObjectId, Shadow, Shape, ShowAction, ShowKind, ShowPages, SlideAnimation, SlideId,
-    SlideTransition, Snapshot, Transaction, TransitionEffect,
+    Location, MediaCall, MediaSource, Model, ModelError, MotionOrigin, Object, ObjectId,
+    PaperPlaceholder, PlaceholderKind, Shape, ShowAction, ShowKind, ShowPages, SlideAnimation,
+    SlideId, SlidePaper, SlideTransition, Snapshot, Transaction, TransitionEffect,
 };
 
 use super::{ChartDetail, ConversionDifference, ConversionEffect, ConversionSubject};
@@ -31,10 +31,6 @@ pub enum ShowConflictKind {
     Pause,
     AnimationsOff,
     NarrationOff,
-    /// OpenDocument shadows have neither blur, size nor slant, and groups have none at all.
-    Shadow,
-    /// OpenDocument has no glow, soft edge, inner shadow or reflection.
-    Effects,
     SourceMarkup(DiagnosticKind),
 }
 
@@ -224,6 +220,76 @@ pub(super) fn without_foreign_transitions(
     Ok(Some(output))
 }
 
+/// Of the page with the notes, ODP gets the places of the slide and of the text.
+fn plain_notes(paper: &mut SlidePaper) {
+    paper.background = None;
+    paper.thumbnails.clear();
+    paper.fields.retain(|kind, field| {
+        *field = PaperPlaceholder {
+            frame: field.frame,
+            ..PaperPlaceholder::default()
+        };
+        matches!(kind, PlaceholderKind::SlideImage | PlaceholderKind::Body)
+    });
+}
+
+pub(super) fn with_plain_notes(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let base = materialized.as_ref().unwrap_or(source);
+    let model = base.model();
+    let mut pages = vec![model.notes_master()];
+    for &slide in model.slides() {
+        pages.push(model.notes_layout(slide)?);
+    }
+    let richer = pages.into_iter().any(|page| {
+        let mut plain = page.clone();
+        plain_notes(&mut plain);
+        plain != *page
+    });
+    let handout = model.handout_master() != &SlidePaper::default();
+    if !richer && !handout {
+        return Ok(materialized);
+    }
+    for (lost, setting) in [(richer, "notes-page"), (handout, "handout-page")] {
+        if lost {
+            differences.push(ConversionDifference {
+                subject: ConversionSubject::Layout {
+                    object: None,
+                    setting,
+                },
+                effect: ConversionEffect::Discard,
+            });
+        }
+    }
+    let output = base
+        .preview_edit(|tx| tx.change_papers(plain_notes, |page| *page = SlidePaper::default()))?;
+    Ok(Some(output))
+}
+
+/// OpenDocument has no sections of slides.
+pub(super) fn without_sections(
+    source: &Snapshot,
+    materialized: Option<Snapshot>,
+    differences: &mut Vec<ConversionDifference>,
+) -> Result<Option<Snapshot>> {
+    let base = materialized.as_ref().unwrap_or(source);
+    if base.model().slide_sections().is_empty() {
+        return Ok(materialized);
+    }
+    differences.push(ConversionDifference {
+        subject: ConversionSubject::Layout {
+            object: None,
+            setting: "slide-sections",
+        },
+        effect: ConversionEffect::Discard,
+    });
+    let output = base.preview_edit(|tx| tx.set_slide_sections(Vec::new()))?;
+    Ok(Some(output))
+}
+
 /// ODF stores the text of a title. That of a chart with several series is not in the file.
 pub(super) fn chart_titles(
     model: &Model,
@@ -347,20 +413,6 @@ pub(super) fn chart_details(
     Ok(())
 }
 
-/// What OpenDocument holds of a shadow.
-fn flat(
-    model: &Model,
-    id: ObjectId,
-    shadow: Shadow,
-) -> std::result::Result<Option<Shadow>, ModelError> {
-    let group = matches!(model.object(id)?, Object::Drawing(drawing) if matches!(drawing.shape, Shape::Group(_)));
-    Ok((!group).then(|| Shadow {
-        offset_emu: shadow.offset_emu,
-        rgba: shadow.rgba,
-        ..Shadow::default()
-    }))
-}
-
 fn listed(model: &Model, odp: bool, converts: bool, foreign: bool) -> Result<Vec<ShowConflict>> {
     let mut found = Vec::new();
     setup(model, odp, &mut |kind| {
@@ -372,36 +424,6 @@ fn listed(model: &Model, odp: bool, converts: bool, foreign: bool) -> Result<Vec
         })
     });
     pages(model, odp, converts, foreign, &mut found)?;
-    if odp && converts {
-        for (slide, mut pending) in model.page_objects()? {
-            while let Some(id) = pending.pop() {
-                if let Object::Drawing(drawing) = model.object(id)?
-                    && let Shape::Group(members) = &drawing.shape
-                {
-                    pending.extend(members);
-                }
-                let style = model.drawing_style(id)?;
-                if style.is_some_and(|style| style.effects != Effects::default()) {
-                    found.push(ShowConflict {
-                        slide: Some(slide),
-                        object: Some(id),
-                        source: None,
-                        kind: ShowConflictKind::Effects,
-                    });
-                }
-                if let Some(shadow) = style.and_then(|style| style.shadow)
-                    && flat(model, id, shadow)? != Some(shadow)
-                {
-                    found.push(ShowConflict {
-                        slide: Some(slide),
-                        object: Some(id),
-                        source: None,
-                        kind: ShowConflictKind::Shadow,
-                    });
-                }
-            }
-        }
-    }
     Ok(found)
 }
 
@@ -422,9 +444,9 @@ pub(super) fn settle(
     let output = base.preview_edit(|tx| leave_out(tx, &found))?;
     differences.extend(named.into_iter().map(|conflict| {
         let effect = match conflict.kind {
-            ShowConflictKind::MixedAdvanceClick
-            | ShowConflictKind::PageRange
-            | ShowConflictKind::Shadow => ConversionEffect::Flatten,
+            ShowConflictKind::MixedAdvanceClick | ShowConflictKind::PageRange => {
+                ConversionEffect::Flatten
+            }
             _ => ConversionEffect::Discard,
         };
         ConversionDifference {
@@ -471,27 +493,6 @@ fn leave_out(
             }
             (Animation(index), Some(slide), _) => {
                 animations.entry(slide).or_default().insert(index);
-            }
-            (ShowConflictKind::Shadow, _, Some(object)) => {
-                let mut style = tx
-                    .model()
-                    .drawing_style(object)?
-                    .cloned()
-                    .unwrap_or_default();
-                if let Some(shadow) = style.shadow {
-                    style.shadow = flat(tx.model(), object, shadow)?;
-                    tx.set_drawing_style(object, style)?;
-                }
-            }
-            (ShowConflictKind::Effects, _, Some(object)) => {
-                if let Some(style) = tx.model().drawing_style(object)? {
-                    let effects = Default::default();
-                    let style = DrawingStyle {
-                        effects,
-                        ..style.clone()
-                    };
-                    tx.set_drawing_style(object, style)?;
-                }
             }
             (CustomShowAction, _, Some(object)) => tx.set_show_action(object, None)?,
             // The picture of the medium stays.

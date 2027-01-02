@@ -27,7 +27,7 @@ impl Frame {
         if let Some(layout) = unstacked(layout) {
             return Self::new(&layout, report);
         }
-        let pages = layout.page_size().0;
+        let pages = layout.pages.len() as u32;
         let several = layout.values.len() > 1;
         let header_rows = if layout.columns.is_empty() {
             1 + u32::from(several && report.values_row)
@@ -209,14 +209,14 @@ impl Writer<'_> {
     }
 
     fn pages(&mut self, names: &[String]) -> Result<()> {
-        let places = self.layout.page_places();
-        for (field, (row, column)) in self.layout.pages.iter().zip(places) {
-            self.text(row, column, Some(field.title(names)))?;
-            self.format(row, column + 1, field);
+        for (i, field) in self.layout.pages.iter().enumerate() {
+            let row = i as u32;
+            self.text(row, 0, Some(field.title(names)))?;
+            self.format(row, 1, field);
             match field.include.as_deref() {
-                None => self.text(row, column + 1, self.texts.all.as_deref())?,
-                Some([item]) => self.item((row, column + 1), item, field)?,
-                Some(_) => self.text(row, column + 1, self.texts.several.as_deref())?,
+                None => self.text(row, 1, self.texts.all.as_deref())?,
+                Some([item]) => self.item((row, 1), item, field)?,
+                Some(_) => self.text(row, 1, self.texts.several.as_deref())?,
             }
         }
         Ok(())

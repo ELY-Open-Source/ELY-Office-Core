@@ -1,6 +1,6 @@
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{Package, opc};
+use crate::{DocumentApp, Package, opc};
 
 const MAIN: &str = "word/document.xml";
 const RELS: &str = "word/_rels/document.xml.rels";
@@ -9,7 +9,7 @@ const SEP: &str = r#"<w:fldChar w:fldCharType="separate"/>"#;
 const END: &str = r#"<w:fldChar w:fldCharType="end"/>"#;
 
 fn package(class: Conformance, body: &str) -> Result<Parts> {
-    let mut parts = opc::unstyled(class)?;
+    let mut parts = opc::blank(DocumentApp::Doc, class)?;
     let w = class.word();
     let r = class.rel();
     let a = class.drawing();

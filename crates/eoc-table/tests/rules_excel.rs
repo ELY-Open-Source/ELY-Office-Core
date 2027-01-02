@@ -165,7 +165,7 @@ enum Kind {
 fn kind(number: u32) -> (&'static str, Kind) {
     let stop = |value, shade| ScaleStop {
         value,
-        color: [shade; 3].into(),
+        rgb: [shade; 3],
     };
     let limit = |percent| (ScaleValue::Percent(percent), true);
     match number {
@@ -177,7 +177,7 @@ fn kind(number: u32) -> (&'static str, Kind) {
             let bar = DataBar {
                 low: ScaleValue::Minimum,
                 high: ScaleValue::Maximum,
-                color: [0, 0, 255].into(),
+                rgb: [0, 0, 255],
                 shows_value: true,
                 lengths: [10, 90],
                 gradient: true,
@@ -185,7 +185,7 @@ fn kind(number: u32) -> (&'static str, Kind) {
                 negative: None,
                 negative_border: None,
                 axis: BarAxis::None,
-                axis_color: [0; 3].into(),
+                axis_rgb: [0; 3],
                 right_to_left: None,
             };
             ("", Kind::Draws(RuleDrawing::Bar(bar)))
@@ -697,97 +697,4 @@ fn inserted_and_deleted_rows_divide_rules_as_in_excel() {
         wrong.join("\n")
     );
     assert_eq!(count, 153);
-}
-
-#[test]
-fn a_new_rule_holds_only_the_formulas_that_excel_takes() {
-    let (mut count, mut wrong) = (0, Vec::new());
-    let lines = include_str!("excel/allowed.tsv").lines();
-    for line in lines.filter(|line| !line.starts_with('#')) {
-        let fields: Vec<_> = line.split('\t').collect();
-        let [kind, formula, answer] = fields.try_into().unwrap();
-        let doc = new_workbook().unwrap();
-        let start = doc.snapshot().unwrap();
-        let s = start.model().order()[0];
-        let ready = doc.edit(start.version(), |tx| {
-            add_sheet(tx, "Sheet2")?;
-            for (name, title) in [("A1", "Qty"), ("B1", "Amount")] {
-                let at = area(s, name);
-                let at = CellAddress {
-                    table: s,
-                    row: at.first_row,
-                    column: at.first_column,
-                };
-                set_value(tx, at, CellValue::Text(title.into()))?;
-            }
-            eoc_table::structured::create(tx, area(s, "A1:B6"), "Sales")?;
-            tx.set_defined_name(DefinedName {
-                sheet: None,
-                name: "Werte".into(),
-                formula: "=Sheet1!$B$2:$B$6".into(),
-            })
-        });
-        let range = area(s, "D2:D6");
-        let formulas = vec![formula.to_owned()];
-        let conditional = |condition| {
-            let rule = ConditionalRule {
-                priority: 1,
-                stop_if_true: false,
-                condition,
-                style: ConditionalStyle::default(),
-            };
-            SheetRule::conditional(range, rule, formulas.clone())
-        };
-        let validation = |kind| {
-            let rule = ValidationRule {
-                kind,
-                ..ValidationRule::default()
-            };
-            SheetRule::validation(range, rule, formulas.clone())
-        };
-        let rule = match kind {
-            "rule" => conditional(Condition::Expression),
-            "cell" => conditional(Condition::CellIs(RuleOperator::GreaterThan)),
-            "custom" => validation(ValidationKind::Custom),
-            "list" => validation(ValidationKind::List),
-            "bar" => {
-                let (_, Kind::Draws(RuleDrawing::Bar(mut bar))) = self::kind(4) else {
-                    panic!();
-                };
-                bar.high = ScaleValue::Formula;
-                SheetRule {
-                    origin: None,
-                    kind: RuleKind::ConditionalFormat,
-                    range,
-                    formulas,
-                    settings: RuleSettings::Drawn(DrawnRule {
-                        priority: 1,
-                        stop_if_true: false,
-                        drawing: RuleDrawing::Bar(bar),
-                    }),
-                }
-            }
-            "scale" => {
-                let stop = |value| ScaleStop {
-                    value,
-                    color: [0; 3].into(),
-                };
-                let stops = vec![stop(ScaleValue::Minimum), stop(ScaleValue::Formula)];
-                conditional(Condition::ColorScale(stops))
-            }
-            _ => panic!("{kind}"),
-        };
-        let found = doc.edit(ready.unwrap().version(), |tx| {
-            rules::insert(tx, rule).map(drop)
-        });
-        count += 1;
-        if found.is_ok() != (answer == "yes") {
-            wrong.push(format!(
-                "{kind} {formula}: Excel {answer}, here {:?}",
-                found.err()
-            ));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(count > 50, "{count}");
 }

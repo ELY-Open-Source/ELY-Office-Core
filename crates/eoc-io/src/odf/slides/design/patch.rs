@@ -53,7 +53,10 @@ fn properties(
                     let optional = ns == STYLE
                         && (name.ends_with("-asian")
                             || name.ends_with("-complex")
-                            || name == "use-window-font-color");
+                            || name == "use-window-font-color"
+                            || name == "writing-mode"
+                                && original.has_tag_name((STYLE, "paragraph-properties")))
+                        || ns == DRAW && name == "textarea-horizontal-align";
                     check(optional)?;
                 }
                 changes.push((name, after));

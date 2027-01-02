@@ -252,10 +252,7 @@ pub fn paste_cells(
         let mut rules = std::borrow::Cow::from(&from.annotations().rules);
         let mut dropped = 0;
         if !local && !limits.excel {
-            let (mut rest, count) = without_drawn(&rules, range);
-            for rule in &mut rest {
-                rule.settings.fix_colors(source.model());
-            }
+            let (rest, count) = without_drawn(&rules, range);
             (rules, dropped) = (rest.into(), count);
         }
         let sheets = [range.table, area.table];

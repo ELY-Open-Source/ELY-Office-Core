@@ -207,9 +207,7 @@ pub(super) fn write(
     let grid = new.grid().unwrap_or(&default);
     grid.validate(ROWS, COLUMNS)
         .map_err(|_| Error::Unrepresentable)?;
-    let geometry = before.rows != grid.rows
-        || before.columns != grid.columns
-        || before.line_sides() != grid.line_sides();
+    let geometry = before.rows != grid.rows || before.columns != grid.columns;
     let panes = before.rtl != grid.rtl || before.panes() != grid.panes();
     let locks = old_protection != new_protection || !before.unlocked().eq(grid.unlocked());
     if !geometry && !panes && !locks {

@@ -425,15 +425,7 @@ impl Reader<'_, '_> {
                 }
                 ChartKind::Scatter
             }
-            "pieChart" => {
-                // The angles of a view would make a disc of it.
-                scope.support(node, look.view.is_none())?;
-                ChartKind::Pie
-            }
-            "pie3DChart" => {
-                look.view.get_or_insert_default();
-                ChartKind::Pie
-            }
+            "pieChart" => ChartKind::Pie,
             "doughnutChart" => ChartKind::Doughnut,
             _ => return Err(scope.refuse(node)),
         };

@@ -78,7 +78,7 @@ impl<'m> Pager<'m> {
         };
         let item = match object {
             Object::Equation(equation) => {
-                let (formula, (metrics, _), _) = self.math(id, equation)?;
+                let (formula, metrics, _) = self.math(id, equation)?;
                 boxed(formula.0.width_emu(), metrics.ascent, metrics.descent)
             }
             Object::Drawing(drawing) if matches!(drawing.shape, Shape::Picture(_)) => {

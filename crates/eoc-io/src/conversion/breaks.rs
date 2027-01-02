@@ -1,5 +1,5 @@
 //! Word breaks a page within text, ODT only before a paragraph. Both mean the same where the text
-//! of a paragraph begins or ends with the break. Word has no column break before a paragraph.
+//! of a paragraph begins or ends with the break.
 use std::collections::BTreeMap;
 
 use eoc_model::{Break, Model, Object, ObjectId, ParagraphFlow, Snapshot};
@@ -112,57 +112,5 @@ pub(super) fn settle(
         !matches!(change.subject, ConversionSubject::ManualBreak { object, byte }
             if found.iter().any(|item| item.from == object && item.byte == byte))
     });
-    Ok(Some(output))
-}
-
-/// Puts the column breaks before paragraphs at the start of their text, where DOCX has them.
-pub(super) fn into_text(
-    source: &Snapshot,
-    materialized: Option<Snapshot>,
-) -> Result<Option<Snapshot>> {
-    let base = materialized.as_ref().unwrap_or(source);
-    let model = base.model();
-    let mut styles = Vec::new();
-    for id in model.style_ids() {
-        if let Some(name) = model.named_style(id)?
-            && name.flow.column_break_before.is_some()
-        {
-            let mut name = name.clone();
-            name.flow.column_break_before = None;
-            styles.push((id, name, model.style(id)?.clone()));
-        }
-    }
-    let mut paragraphs = Vec::new();
-    for id in model.walk() {
-        let Object::Paragraph(text) = model.object(id)? else {
-            continue;
-        };
-        let own = model.paragraph_properties(id)?.flow.column_break_before;
-        let broken = model.resolved_paragraph(id)?.1.column_break_before == Some(true);
-        if own.is_some() || broken {
-            paragraphs.push((id, broken.then(|| format!("\n{text}"))));
-        }
-    }
-    if styles.is_empty() && paragraphs.is_empty() {
-        return Ok(materialized);
-    }
-    let output = base.preview_edit(|tx| {
-        for (id, name, style) in styles {
-            tx.update_named_style(id, name, style)?;
-        }
-        for (id, text) in paragraphs {
-            let broken = text.is_some();
-            if let Some(text) = text {
-                tx.replace(id, Object::Paragraph(text))?;
-            }
-            let mut properties = tx.model().paragraph_properties(id)?.clone();
-            properties.flow.column_break_before = None;
-            if broken {
-                properties.breaks.insert(0, (0, Break::Column));
-            }
-            tx.set_paragraph_properties(id, properties)?;
-        }
-        Ok(())
-    })?;
     Ok(Some(output))
 }

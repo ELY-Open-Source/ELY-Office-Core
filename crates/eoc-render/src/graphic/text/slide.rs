@@ -1,10 +1,9 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use eoc_model::{
-    Alignment, BoxLayout, BoxWriting, EMU_PER_TWIP, Format, LineSpacing, ListSuffix, MeasuredLine,
-    ResolvedBox, ResolvedParagraph, SLIDE_TEXT_SIZE,
+    Alignment, BoxLayout, BoxWriting, EMU_PER_TWIP, Format, LineSpacing, ListSuffix, Marker,
+    MeasuredLine, ResolvedBox, ResolvedParagraph, SLIDE_TEXT_SIZE,
 };
 use eoc_text::{Baseline, Feature, FontId, Justification, LayoutError};
 use ttf_parser::{Face, GlyphId};
@@ -236,9 +235,27 @@ fn alone(fonts: &Fonts, style: &mut TextStyle) {
     }
 }
 
+/// What a number or bullet takes from the first run, as Microsoft PowerPoint 16.0.20625 draws it. A
+/// bullet is never bold or italic.
+fn mark_format(paragraph: &ResolvedParagraph, marker: Marker) -> Format {
+    let first = paragraph.lead.as_ref().unwrap_or(&paragraph.format);
+    let number = marker != Marker::Bullet;
+    Format {
+        font_family: first.font_family.clone(),
+        font_size_hundredths_pt: first.font_size_hundredths_pt,
+        color_rgb: first.color_rgb,
+        language: first.language.clone(),
+        kern: first.kern,
+        bold: first.bold.filter(|_| number),
+        italic: first.italic.filter(|_| number),
+        spacing: first.spacing.filter(|_| number),
+        ..Format::default()
+    }
+}
+
 fn marker(
     fonts: &mut Fonts,
-    style: &TextStyle,
+    plain: &TextStyle,
     paragraph: &ResolvedParagraph,
     label: &str,
     scale: u32,
@@ -248,7 +265,19 @@ fn marker(
         return Ok(None);
     };
     let level = &list.levels[usize::from(list.level)];
-    let mut marker = text_style(style, &level.format);
+    let look = mark_format(paragraph, level.marker);
+    let mut style = text_style(plain, &kerned(&look, None));
+    alone(fonts, &mut style);
+    let own = Format {
+        // PowerPoint draws numbers in the font of the text, whatever font the list asks for.
+        font_family: level
+            .format
+            .font_family
+            .clone()
+            .filter(|_| level.marker == Marker::Bullet),
+        ..level.format.clone()
+    };
+    let mut marker = text_style(&style, &own);
     alone(fonts, &mut marker);
     scale_style(&mut marker, scale);
     let mut settings = super::Paragraph::new(i64::from(i32::MAX), marker.size_emu);
@@ -294,7 +323,7 @@ fn measure(
     };
     let mut style = text_style(&plain, &kerned(&paragraph.format, None));
     alone(fonts, &mut style);
-    let mut number = marker(fonts, &style, paragraph, label, scale, content.writing)?;
+    let mut number = marker(fonts, &plain, paragraph, label, scale, content.writing)?;
     let mut formats = paragraph.formats.clone();
     for run in &mut formats {
         run.format = kerned(&run.format, paragraph.format.kern);
@@ -499,18 +528,8 @@ pub fn layout_slide_text(
     fonts: &mut Fonts,
     content: &ResolvedBox,
 ) -> Result<BoxLayout<SlideTextLine>> {
-    let mut counters = BTreeMap::new();
     let mut budget = super::super::MAX_PIXEL_BYTES;
-    let mut labels = Vec::with_capacity(content.paragraphs.len());
-    for paragraph in &content.paragraphs {
-        let label = if let Some(list) = &paragraph.flow.numbering {
-            let counts = counters.entry((&list.instance, &list.levels)).or_default();
-            list.next_label(counts, &mut budget)?
-        } else {
-            String::new()
-        };
-        labels.push(label);
-    }
+    let labels = content.list_labels(&mut budget)?;
     let mut layout = content.layout(|index, paragraph, width, scale| {
         let value = content
             .text()
@@ -629,13 +648,7 @@ pub(in crate::graphic) fn paint(
         };
         if row.label {
             brush.formats = &[];
-            if let Some([r, g, b]) = p
-                .flow
-                .numbering
-                .as_ref()
-                .and_then(|n| n.levels[usize::from(n.level)].format.color_rgb)
-                .or(p.format.color_rgb)
-            {
+            if let Some([r, g, b]) = p.mark_color() {
                 brush.base = [r, g, b, 255];
             }
         }

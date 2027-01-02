@@ -5,28 +5,11 @@ use std::ops::Range;
 
 use eoc_model::{EditTarget, Format, Model, Object, ObjectId, Snapshot, StyleId, StyleKind};
 
-use super::{ConversionDifference, ConversionEffect, ConversionSubject, unlocked};
 use crate::odf::{self, DocumentFonts, ScriptFonts};
 use crate::{FileFormat, Result, held};
 
 /// A letter of each script that ODF tells apart.
 const LETTERS: [char; 3] = ['a', '\u{4E00}', '\u{5D0}'];
-
-/// The text defaults that a Word document states for itself.
-pub(super) fn stated(model: &Model) -> DocumentFonts {
-    let settings = model.word_settings();
-    let family = settings.default_format.font_family.clone();
-    DocumentFonts {
-        defaults: match model.default_fonts() {
-            Some(faces) => LETTERS.map(|c| faces.family(c, model.theme()).map(str::to_owned)),
-            None => [family.clone(), None, None],
-        },
-        format: settings.default_format.clone(),
-        flow: settings.default_flow.clone(),
-        alignment: settings.default_paragraph.alignment,
-        ..DocumentFonts::default()
-    }
-}
 
 fn depth(model: &Model, mut style: StyleId) -> Result<usize> {
     let mut count = 0;
@@ -45,13 +28,13 @@ fn inherited(
 ) -> Result<ScriptFonts> {
     while let Some(id) = style {
         let level = model.style(id)?;
+        if let Some(family) = &level.format.font_family {
+            return Ok([(); 3].map(|()| Some(family.clone())));
+        }
         if let Some(name) = model.named_style(id)?
             && let Some(own) = fonts.styles.get(&name.key)
         {
             return Ok(own.clone());
-        }
-        if let Some(family) = &level.format.font_family {
-            return Ok([(); 3].map(|()| Some(family.clone())));
         }
         style = level.parent;
     }
@@ -135,7 +118,6 @@ pub(super) fn settle(
     source: &Snapshot,
     materialized: Option<Snapshot>,
     target: FileFormat,
-    differences: &mut Vec<ConversionDifference>,
 ) -> Result<(Option<Snapshot>, DocumentFonts)> {
     let base = materialized.as_ref().unwrap_or(source);
     let (origin, model) = (source.model(), base.model());
@@ -147,8 +129,12 @@ pub(super) fn settle(
     fonts.format = origin.word_settings().default_format.clone();
     held::hold(&mut fonts.format, target);
     let mut samples: BTreeMap<StyleId, ObjectId> = BTreeMap::new();
+    let mut paragraphs = Vec::new();
     for id in origin.walk() {
-        if !matches!(origin.object(id)?, Object::Paragraph(_)) || model.object(id).is_err() {
+        let Object::Paragraph(text) = origin.object(id)? else {
+            continue;
+        };
+        if model.object(id).is_err() {
             continue;
         }
         let style = model.object_style(id)?;
@@ -158,6 +144,7 @@ pub(super) fn settle(
         {
             samples.entry(style).or_insert(id);
         }
+        paragraphs.push((id, text.as_str(), style));
     }
     let mut styles = Vec::new();
     for (&style, &id) in &samples {
@@ -179,50 +166,19 @@ pub(super) fn settle(
             fonts.styles.insert(key, wanted);
         }
     }
-    let output = spread(source, materialized, &fonts, differences)?;
-    Ok((output, fonts))
-}
-
-/// Gives text the font directly where the one of its style is another. Locked text stays as it is.
-pub(super) fn spread(
-    source: &Snapshot,
-    materialized: Option<Snapshot>,
-    fonts: &DocumentFonts,
-    differences: &mut Vec<ConversionDifference>,
-) -> Result<Option<Snapshot>> {
-    let base = materialized.as_ref().unwrap_or(source);
-    let (origin, model) = (source.model(), base.model());
     let mut known = BTreeMap::new();
     let mut edits = Vec::new();
-    for id in origin.walk() {
-        let Object::Paragraph(text) = origin.object(id)? else {
-            continue;
-        };
-        if model.object(id).is_err() {
-            continue;
-        }
-        let style = model.object_style(id)?;
+    for (id, text, style) in paragraphs {
         if let std::collections::btree_map::Entry::Vacant(entry) = known.entry(style) {
-            entry.insert(inherited(model, fonts, style)?);
+            entry.insert(inherited(model, &fonts, style)?);
         }
         let parts = differing(origin, model, id, text, &known[&style])?;
-        if parts.is_empty() {
-            continue;
-        }
-        if unlocked(model, id)? {
+        if !parts.is_empty() {
             edits.push((id, parts));
-        } else {
-            differences.push(ConversionDifference {
-                subject: ConversionSubject::Layout {
-                    object: Some(id),
-                    setting: "font",
-                },
-                effect: ConversionEffect::Flatten,
-            });
         }
     }
     if edits.is_empty() {
-        return Ok(materialized);
+        return Ok((materialized, fonts));
     }
     let output = base.preview_edit(|tx| {
         for (id, parts) in edits {
@@ -236,40 +192,5 @@ pub(super) fn spread(
         }
         Ok(())
     })?;
-    Ok(Some(output))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use eoc_model::{DiagnosticKind, Location, ModelError};
-
-    #[test]
-    fn locked_text_keeps_its_font_and_the_loss_is_named() -> Result<()> {
-        let mut model = Model::default();
-        let ids = ["free", "locked"].map(|text| Object::Paragraph(text.into()));
-        let [free, locked] = ids.map(|paragraph| model.insert(paragraph));
-        let ids = [free?, locked?];
-        for id in ids {
-            model.record_font(id, 0..4, "Arial")?;
-        }
-        model.report(DiagnosticKind::ProtectedRegion, Location::Object(ids[1]))?;
-        let source = eoc_model::Document::new(model)?.snapshot()?;
-        assert!(matches!(
-            source.preview_edit(|tx| tx.replace(ids[1], Object::Paragraph("x".into()))),
-            Err(ModelError::Restricted { .. })
-        ));
-        let mut lost = Vec::new();
-        let fonts = DocumentFonts::default();
-        let output = spread(&source, None, &fonts, &mut lost)?.unwrap();
-        let formats = |id| output.model().text_formats(id).map(<[_]>::len);
-        assert_eq!((formats(ids[0])?, formats(ids[1])?), (1, 0));
-        let named: Vec<_> = lost.iter().map(|loss| &loss.subject).collect();
-        let expected = ConversionSubject::Layout {
-            object: Some(ids[1]),
-            setting: "font",
-        };
-        assert_eq!(named, [&expected]);
-        Ok(())
-    }
+    Ok((Some(output), fonts))
 }

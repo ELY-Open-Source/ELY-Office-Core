@@ -225,13 +225,10 @@ impl<'a> File<'a> {
         let content = self.stream(field(page, "/Contents "));
         let mut expected = preview.lines.iter().flat_map(|line| {
             let clusters = line.line.clusters.iter();
-            let starts = places::starts(
-                preview.width,
-                clusters.clone().map(|c| {
-                    let look = (c.font, c.x_size_emu, c.size_emu);
-                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
-                }),
-            );
+            let starts = places::starts(clusters.clone().map(|c| {
+                let look = (c.font, c.x_size_emu, c.size_emu);
+                (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+            }));
             clusters
                 .zip(starts)
                 .map(move |(cluster, start)| (line, cluster, start))
@@ -256,12 +253,7 @@ impl<'a> File<'a> {
             assert!((points(fields[0]) - wide as f64).abs() < 0.01);
             assert!((points(fields[3]) - high as f64).abs() < 0.01);
             assert!((points(fields[4]) - start as f64).abs() < 0.01);
-            let down = places::baseline(
-                line.baseline,
-                line.line.ascent,
-                line.line.thickness,
-                preview.height,
-            );
+            let down = places::baseline(line.baseline, line.line.ascent, line.line.thickness);
             assert!((points(fields[5]) - (preview.height - down) as f64).abs() < 0.01);
             let advance = cluster.advance as f64 * wide as f64 / cluster.x_size_emu as f64;
             assert!((points(fields[0]) * width / 1000.0 - advance).abs() < 0.01);

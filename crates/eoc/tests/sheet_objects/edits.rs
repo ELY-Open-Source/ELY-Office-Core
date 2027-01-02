@@ -376,7 +376,7 @@ fn deleting_a_worksheet_breaks_links_and_takes_the_slicers_of_its_tables_along()
         assert_eq!((cached(&next).len(), names(&next)), (left, left));
     }
 
-    // Excel keeps a slicer and a timeline whose pivot table is gone.
+    // Excel keeps a slicer whose pivot table is gone. Until EOC can store one, the worksheet stays.
     let source = include_bytes!("../../../../tests/fixtures/objects/pivot_slicer.xlsx");
     let (session, start) = open(source)?;
     let doc = session.document(start.version().document)?;
@@ -390,8 +390,8 @@ fn deleting_a_worksheet_breaks_links_and_takes_the_slicers_of_its_tables_along()
         next.set_drawings(drawings).unwrap();
         tx.replace(new, eoc::model::Object::Table(next))
     })?;
-    let left = removal(&start, id)?.confirm(doc)?;
-    assert_eq!((cached(&left).len(), names(&left)), (2, 2));
+    let refused = removal(&start, id)?.confirm(doc);
+    assert_eq!(refused.err(), Some(ModelError::SheetInUse(id)));
     Ok(())
 }
 

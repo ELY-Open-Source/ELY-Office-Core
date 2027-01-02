@@ -12,7 +12,6 @@ use crate::model::{
 use crate::render::picture_data;
 use crate::table::remap::{self, SortKey};
 use crate::table::{edit, workbook};
-use crate::text::Fonts;
 use crate::{DocumentApp, EditTarget, FileError};
 
 /// Cells one fill may write.
@@ -657,7 +656,7 @@ impl Operation {
     pub(super) fn apply(
         &self,
         tx: &mut Transaction<'_>,
-        (app, fonts): (Option<DocumentApp>, &Fonts),
+        app: Option<DocumentApp>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Cause> {
         self.check_app(app)?;
@@ -669,13 +668,12 @@ impl Operation {
         {
             return insert_drawing(tx, *slide, *frame, figure);
         }
-        Ok(self.change(tx, fonts, cancelled)?)
+        Ok(self.change(tx, cancelled)?)
     }
 
     fn change(
         &self,
         tx: &mut Transaction<'_>,
-        fonts: &Fonts,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), ModelError> {
         let pick = |tx: &Transaction<'_>, selected: &Selected| {
@@ -691,7 +689,7 @@ impl Operation {
                 object,
                 bytes,
                 format,
-            } => crate::format_text(tx, fonts, *object, bytes.clone(), format),
+            } => tx.set_text_format(*object, bytes.clone(), format.clone()),
             Self::InsertParagraph { before, text } => {
                 let place = before.map_or(ParagraphPlace::End, ParagraphPlace::Before);
                 tx.insert_paragraph(text.clone(), place).map(drop)

@@ -18,14 +18,15 @@ fn verify_rectangles(file: &File<'_>, index: usize, page: &OutputPage) {
             continue;
         };
         let mut values = coords.split_ascii_whitespace();
-        let found: [i64; 4] = std::array::from_fn(|_| {
+        let [x, bottom, width, height] = std::array::from_fn(|_| {
             (values.next().unwrap().parse::<f64>().unwrap() * EMU_PER_PT as f64).round() as i64
         });
         assert!(values.next().is_none());
         let rect = expected.next().unwrap();
-        let place = [rect.x, rect.y, rect.width, rect.height];
-        let place = places::rectangle(place, [page.width, page.height]);
-        assert_eq!((found, color), (place, rect.color));
+        assert_eq!(
+            (x, page.height - bottom - height, width, height, color),
+            (rect.x, rect.y, rect.width, rect.height, rect.color)
+        );
     }
     assert!(expected.next().is_none());
 }

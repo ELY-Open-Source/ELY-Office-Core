@@ -47,8 +47,8 @@ struct Storage {
     locals: Vec<String>,
     insert: BTreeMap<usize, &'static str>,
     tagged: BTreeSet<usize>,
-    /// Words with another form in the file: optional parameters in brackets, and references to the own row.
-    rewritten: BTreeMap<usize, String>,
+    /// Optional parameters stand in brackets on entry.
+    bracketed: BTreeMap<usize, String>,
     optional: BTreeSet<usize>,
     /// Functions named where a LAMBDA is expected, and marked ones everywhere.
     functions: BTreeSet<usize>,
@@ -68,7 +68,7 @@ impl Storage {
             && let Some(name) = place.bracketed().filter(|name| parameter_name(name))
         {
             let stored = format!("{OPTIONAL}{name}");
-            self.rewritten.insert(node.bytes.start, stored);
+            self.bracketed.insert(node.bytes.start, stored);
             self.optional.insert(node.bytes.start);
             self.locals.push(name.to_uppercase());
             return Ok(());
@@ -278,18 +278,19 @@ pub(crate) fn entered(formula: &Formula, defined: impl Fn(&str) -> bool) -> Resu
     Ok(result)
 }
 
-/// The prefix of each parameter and function name in OpenDocument. Without them Excel keeps only the last value of the
-/// cell and loses its formula.
+/// The prefix of each parameter and function name in OpenDocument. Excel writes them where a LAMBDA occurs,
+/// and the parameters of LET alone stay without one.
 pub(super) fn open_prefixes(
     formula: &Formula,
     source: &str,
 ) -> Result<BTreeMap<usize, &'static str>> {
+    let mut lambda = false;
     let mut needed = source.to_ascii_lowercase().contains(PARAM);
     for node in formula.nodes() {
         if let Expr::Call { name, arguments } = &node.kind {
             let name = crate::eval::function_name(name);
-            needed |= matches!(name.as_str(), "LAMBDA" | "LET")
-                || crate::eval::callback(&name, arguments.len()).is_some();
+            lambda |= name == "LAMBDA";
+            needed |= lambda || crate::eval::callback(&name, arguments.len()).is_some();
         }
     }
     let mut found = BTreeMap::new();
@@ -306,10 +307,10 @@ pub(super) fn open_prefixes(
         found.insert(at, FUNCTION);
     }
     for at in storage.tagged {
-        found.insert(at, PARAM);
+        found.insert(at, if lambda { PARAM } else { "" });
     }
     for (at, prefix) in storage.insert {
-        if prefix == PARAM {
+        if lambda && prefix == PARAM {
             found.insert(at, PARAM);
         }
     }
@@ -325,9 +326,8 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
     let formula = parser::build(source, &mut scan, Syntax::A1)?;
     let mut storage = Storage::default();
     storage.collect(&formula)?;
-    storage.rewritten.extend(own_rows(&formula, false));
     let operators = Operators::collect(&formula, Syntax::A1, Syntax::A1);
-    if storage.insert.is_empty() && storage.rewritten.is_empty() && !operators.changed() {
+    if storage.insert.is_empty() && storage.bracketed.is_empty() && !operators.changed() {
         return Ok(source.to_owned());
     }
     let mut result = String::with_capacity(source.len());
@@ -340,8 +340,8 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
         if let Some(prefix) = storage.insert.get(&start) {
             result.push_str(prefix);
         }
-        let rewritten = storage.rewritten.get(&start).map(String::as_str);
-        result.push_str(rewritten.or(replacement).unwrap_or(&source[start..end]));
+        let optional = storage.bracketed.get(&start).map(String::as_str);
+        result.push_str(optional.or(replacement).unwrap_or(&source[start..end]));
         operators.end(end, &mut result);
         cursor = end;
     }
@@ -353,28 +353,6 @@ pub fn to_excel_formula(source: &str) -> Result<String> {
         super::parse(&result).map_err(|e| error(e.kind, 0..source.len()))?;
     }
     Ok(result)
-}
-
-/// The references to the own row that are written in the other of their two forms.
-fn own_rows(formula: &Formula, short: bool) -> BTreeMap<usize, String> {
-    let source = formula.source();
-    let rows = formula.references().iter().filter_map(|reference| {
-        let Target::Structured(place) = &reference.target else {
-            return None;
-        };
-        let columns = place.own_row(short)?;
-        let at = reference.target_bytes();
-        let (name, brackets) = source[at.clone()].split_once('[')?;
-        if brackets.trim_start().starts_with('@') == short {
-            return None;
-        }
-        let start = reference.bytes.start;
-        Some((
-            start,
-            format!("{}{name}{columns}", &source[start..at.start]),
-        ))
-    });
-    rows.collect()
 }
 
 fn without<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
@@ -390,13 +368,12 @@ fn shown(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// The formula as Excel shows it: without storage prefixes, and with @ and # for what stands for them in a file.
+/// The formula as Excel shows it: without storage prefixes, and with @ and # for their storage calls.
 pub fn from_excel_formula(source: &str) -> Result<String> {
     let mut scan = lexer::scan(source, Syntax::A1)?;
     let formula = parser::build(source, &mut scan, Syntax::A1)?;
     let mut names = Storage::default();
     names.collect(&formula)?;
-    let rows = own_rows(&formula, true);
     let operators = Operators::symbols(&formula);
     let mut result = String::with_capacity(source.len());
     let mut cursor = 0;
@@ -412,7 +389,6 @@ pub fn from_excel_formula(source: &str) -> Result<String> {
         }
         result.push_str(match symbol {
             Some(symbol) => symbol,
-            None if rows.contains_key(&start) => &rows[&start],
             None if names.tagged.contains(&start) => without(text, PARAM).unwrap_or(text),
             None if names.functions.contains(&start) => without(text, FUNCTION).unwrap_or(text),
             None if token.kind == Kind::Function => shown(text),

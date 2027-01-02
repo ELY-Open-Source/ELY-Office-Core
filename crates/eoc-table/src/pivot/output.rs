@@ -54,24 +54,18 @@ fn occupied(sheet: &Table, area: CellRange) -> impl Iterator<Item = (u32, u32)> 
     )
 }
 
-/// `cells` are those of a report with this range, and `free` those that old reports leave.
-fn check(
-    snapshot: &Snapshot,
-    sheet: &Table,
-    range: CellRange,
-    (old, cells, free): (&[CellRange], &[CellRange], &[CellRange]),
-) -> Result<()> {
+fn check(snapshot: &Snapshot, sheet: &Table, range: CellRange, old: &[CellRange]) -> Result<()> {
     if !range.fits(sheet) {
         return Err(ModelError::InvalidRange(range).into());
     }
-    if let Some(at) = cells.iter().find_map(|&area| merged(sheet, area)) {
+    if let Some(at) = merged(sheet, range) {
         return Err(Error::Conflict(at));
     }
     for region in sheet
         .pivots()
         .iter()
-        .filter(|pivot| !old.contains(&pivot.output))
-        .flat_map(PivotTable::areas)
+        .map(|p| p.output)
+        .filter(|a| !old.contains(a))
         .chain(
             sheet
                 .structured_tables()
@@ -87,12 +81,12 @@ fn check(
         }))
         .chain(snapshot.spills().map(|(_, region)| region))
     {
-        if cells.iter().any(|&area| overlaps(area, region)) {
+        if overlaps(range, region) {
             return Err(Error::Conflict(origin(region)));
         }
     }
-    for (row, column) in cells.iter().flat_map(|&area| occupied(sheet, area)) {
-        if !free.iter().any(|&a| contains(a, row, column))
+    for (row, column) in occupied(sheet, range) {
+        if !old.iter().any(|&a| contains(a, row, column))
             || sheet.cell_kind(row, column) == CellKind::Formula
         {
             return Err(Error::Conflict(CellAddress {
@@ -103,13 +97,6 @@ fn check(
         }
     }
     Ok(())
-}
-
-/// The cells of the report with this range.
-fn parts(sheet: &Table, output: CellRange) -> Vec<CellRange> {
-    let pivots = sheet.pivots().iter();
-    let own = pivots.filter(|pivot| pivot.output == output);
-    own.flat_map(PivotTable::areas).collect()
 }
 
 fn clear(sheet: &mut Table, row: u32, column: u32) -> Result<()> {
@@ -288,35 +275,19 @@ fn place(
     stop: &AtomicBool,
 ) -> Result<Table> {
     let old: Vec<_> = reports.iter().filter_map(|(draft, _)| draft.old).collect();
-    let free: Vec<_> = old.iter().flat_map(|&old| parts(sheet, old)).collect();
-    let cells = |report: &Report, draft: &Draft| {
-        let table = PivotTable {
-            layout: draft.layout.clone(),
-            output: report.range,
-            body_columns: report.body_columns,
-            cache: Arc::clone(&draft.cache),
-        };
-        table.areas()
-    };
-    let mut filled = Vec::new();
-    for (draft, report) in &reports {
+    let areas: Vec<_> = reports.iter().map(|(_, report)| report.range).collect();
+    for (index, (draft, report)) in reports.iter().enumerate() {
         let layout = &draft.layout;
-        let own = cells(report, draft);
-        check(snapshot, sheet, report.range, (&old, &own, &free))?;
-        let before = draft.old.map_or_else(Vec::new, |old| parts(sheet, old));
+        check(snapshot, sheet, report.range, &old)?;
         if layout.lost.is_none()
-            && own
-                .iter()
-                .chain(&before)
-                .any(|&area| overlaps(layout.source, area))
+            && (overlaps(layout.source, report.range)
+                || draft.old.is_some_and(|a| overlaps(layout.source, a)))
         {
             return Err(Error::Conflict(layout.anchor));
         }
-        let mut others = filled.iter();
-        if let Some(&other) = others.find(|&&a| own.iter().any(|&area| overlaps(a, area))) {
+        if let Some(&other) = areas[..index].iter().find(|&&a| overlaps(a, report.range)) {
             return Err(Error::Conflict(origin(other)));
         }
-        filled.extend(own);
     }
     let mut pivots = sheet.pivots().to_vec();
     let mut written = Vec::with_capacity(reports.len());
@@ -334,7 +305,6 @@ fn place(
         let pivot = PivotTable {
             layout: draft.layout,
             output: report.range,
-            body_columns: report.body_columns,
             cache: draft.cache,
         };
         // A new output may equal the old one of another report, so the sheet decides the place.
@@ -358,12 +328,11 @@ fn place(
             .map(|((old, layout), report)| (*old, layout, report)),
     )?;
     for &previous in &old {
-        let own = parts(sheet, previous);
-        check(snapshot, sheet, previous, (&old, &own, &free))?;
+        check(snapshot, sheet, previous, &old)?;
         // Formats that the old report gave its cells go with it. Others were set by hand.
         let given = given(sheet, previous);
         if !given.is_empty() {
-            for (row, column) in own.iter().flat_map(|&area| area_cells(area)) {
+            for (row, column) in area_cells(previous) {
                 cancelled(stop)?;
                 if sheet
                     .number_format(row, column)
@@ -374,9 +343,7 @@ fn place(
                 }
             }
         }
-        for area in own {
-            clear_old(sheet, &mut next, area, &filled, stop)?;
-        }
+        clear_old(sheet, &mut next, previous, &areas, stop)?;
     }
     let mut painted = HashSet::new();
     for (layout, old, new, index) in &looks {
@@ -398,7 +365,7 @@ fn place(
         }
         for row in 0..area.row_count {
             cancelled(stop)?;
-            for column in (0..area.column_count).filter(|&column| report.covers(row, column)) {
+            for column in 0..area.column_count {
                 let value = report
                     .cell(row, column)
                     .ok_or(ModelError::InvalidRange(area))?;
@@ -518,8 +485,7 @@ fn format_at(reports: &[Report], row: u32, column: u32) -> Option<&str> {
 
 pub(super) fn delete(doc: &Document, snapshot: &Snapshot, old: CellRange) -> Result<Snapshot> {
     let sheet = table(snapshot.model(), old.table)?;
-    let own = parts(sheet, old);
-    check(snapshot, sheet, old, (&[old], &own, &own))?;
+    check(snapshot, sheet, old, &[old])?;
     let mut next = sheet.clone();
     let mut pivots = sheet.pivots().to_vec();
     pivots.retain(|p| p.output != old);
@@ -527,9 +493,7 @@ pub(super) fn delete(doc: &Document, snapshot: &Snapshot, old: CellRange) -> Res
     let mut looks = next.pivot_looks().to_vec();
     looks.retain(|look| !super::look::covers(look, old));
     next.set_pivot_looks(looks)?;
-    for area in own {
-        clear_old(sheet, &mut next, area, &[], &AtomicBool::new(false))?;
-    }
+    clear_old(sheet, &mut next, old, &[], &AtomicBool::new(false))?;
     Ok(doc.edit(snapshot.version(), |tx| {
         tx.replace(old.table, Object::Table(next))
     })?)

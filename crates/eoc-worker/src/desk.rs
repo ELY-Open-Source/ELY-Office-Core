@@ -8,7 +8,7 @@ use eoc::model::quota::{self, Limits, Quota, Report};
 use eoc::model::tasks::Watch;
 use eoc::model::{ChangeSet, DocumentId, Model, ModelError, ObjectId, Snapshot};
 use eoc::render::RenderError;
-use eoc::{Credential, EditTarget, FileError, SaveTarget, Session};
+use eoc::{EditTarget, FileError, SaveTarget, Session};
 
 use crate::client::{DocumentHandle, SessionHandle, Worker, locate};
 use crate::codec::{Body, Fields};
@@ -325,7 +325,6 @@ impl Worker {
         &mut self,
         session: SessionHandle,
         data: &[u8],
-        credential: Option<&Credential>,
     ) -> Result<DocumentHandle, Failure> {
         self.messages = self.messages.checked_add(1).ok_or(Error::ResourceLimit)?;
         let source = self.share(
@@ -334,7 +333,7 @@ impl Worker {
             self.messages,
             &data.to_vec().into(),
         )?;
-        let opened = self.open_shared(session, &source, credential);
+        let opened = self.open_document(session, &source);
         self.forget(session, Some(source))?;
         opened
     }

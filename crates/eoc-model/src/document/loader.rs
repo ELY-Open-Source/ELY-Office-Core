@@ -189,10 +189,6 @@ fn merged(
     }
     model.character_widths |= chunk.character_widths;
     model.plain_bold |= chunk.plain_bold;
-    model.plain_of_office |= chunk.plain_of_office;
-    if model.slicer_looks.is_none() {
-        model.slicer_looks = chunk.slicer_looks.clone();
-    }
     if model.sheet_palette.is_none() {
         model.sheet_palette = chunk.sheet_palette.clone();
     }

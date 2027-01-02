@@ -233,13 +233,10 @@ fn matches_preview(file: &File, index: usize, page: &OutputPage) {
         .filter(|line| !line.repeated)
         .flat_map(|line| {
             let clusters = line.line.clusters.iter();
-            let starts = places::starts(
-                page.width,
-                clusters.clone().map(|c| {
-                    let look = (c.font, c.x_size_emu, c.size_emu);
-                    (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
-                }),
-            );
+            let starts = places::starts(clusters.clone().map(|c| {
+                let look = (c.font, c.x_size_emu, c.size_emu);
+                (line.x + c.start, &line.text[c.bytes.clone()], look, c.rtl)
+            }));
             clusters.zip(starts).map(move |(c, start)| (line, c, start))
         })
         .collect();
@@ -248,12 +245,7 @@ fn matches_preview(file: &File, index: usize, page: &OutputPage) {
     for (glyph, (line, cluster, start)) in glyphs.iter().zip(expected) {
         assert_eq!(glyph.text, line.text[cluster.bytes.clone()]);
         let x = start as f64 / EMU_PER_PT as f64;
-        let down = places::baseline(
-            line.baseline,
-            line.line.ascent,
-            line.line.thickness,
-            page.height,
-        );
+        let down = places::baseline(line.baseline, line.line.ascent, line.line.thickness);
         let y = (page.height - down) as f64 / EMU_PER_PT as f64;
         assert!((glyph.origin[0] - x).abs() < 1e-3 && (glyph.origin[1] - y).abs() < 1e-3);
     }

@@ -9,15 +9,16 @@ use crate::{
 };
 
 mod breaks;
-mod cells;
-pub use cells::CellText;
 mod fit;
 mod inheritance;
 mod layout;
+mod lists;
 mod page;
 mod paragraphs;
+mod standalone;
 pub use layout::*;
-pub(in crate::slide) use paragraphs::keep_shown;
+pub use lists::ListMark;
+pub use standalone::StandaloneBox;
 
 /// Slide text without any size, ECMA-376 Part 1 §21.1.2.3.9, in hundredths of a point.
 pub const SLIDE_TEXT_SIZE: u32 = 1_800;
@@ -282,6 +283,9 @@ pub struct ResolvedParagraph {
     pub alignment: Alignment,
     pub flow: ParagraphFlow,
     pub level: u8,
+    pub mark: ListMark,
+    /// The first run with its Latin family, which gives the number or bullet its look.
+    pub lead: Option<Format>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,10 +315,13 @@ impl ResolvedBox {
     }
 
     /// For comparisons across files. A format may not keep the Latin family of text without Latin
-    /// letters, and only the baseline of its last line depends on that.
+    /// letters, and only the baseline of its last line depends on that. Each format counts lists in its
+    /// own way.
     pub fn without_marks(mut self) -> Self {
         for paragraph in &mut self.paragraphs {
             paragraph.mark_family = None;
+            paragraph.mark = ListMark::default();
+            paragraph.lead = None;
         }
         self
     }
@@ -407,21 +414,6 @@ impl Model {
         self.assign_box_design(id, design)
     }
 
-    /// See [`Transaction::keep_shown_fonts`].
-    pub fn keep_shown_fonts(
-        &mut self,
-        id: ObjectId,
-        runs: &[TextFormat],
-    ) -> Result<(), ModelError> {
-        let old = self.box_design(id)?;
-        let mut design = old.cloned().unwrap_or_default();
-        keep_shown(&mut design, EditTarget::Object(id).text(self)?, runs);
-        if old == Some(&design) || design == BoxDesign::default() {
-            return Ok(());
-        }
-        self.assign_box_design(id, design)
-    }
-
     fn assign_box_design(&mut self, id: ObjectId, design: BoxDesign) -> Result<(), ModelError> {
         let page = self.slide_of(id)?.ok_or(ModelError::InvalidLocation)?;
         let text = EditTarget::Object(id).text(self)?;
@@ -461,27 +453,6 @@ impl Transaction<'_> {
     pub fn set_box_design(&mut self, id: ObjectId, design: BoxDesign) -> Result<(), ModelError> {
         self.0.set_box_design(id, design)
     }
-
-    /// Names the font for the East Asian text of a part of a text box. `font_family` stands for the Latin one.
-    pub fn set_east_asian_font(
-        &mut self,
-        id: ObjectId,
-        bytes: Range<usize>,
-        family: String,
-    ) -> Result<(), ModelError> {
-        let mut design = self.0.box_design(id)?.cloned().unwrap_or_default();
-        design.name_fonts(&bytes, &[Some(BoxFont::Named(family)), None]);
-        self.0.set_box_design(id, design)
-    }
-
-    /// Lets the East Asian and complex letters of a text box keep the fonts that `runs` name for all letters.
-    pub fn keep_shown_fonts(
-        &mut self,
-        id: ObjectId,
-        runs: &[TextFormat],
-    ) -> Result<(), ModelError> {
-        self.0.keep_shown_fonts(id, runs)
-    }
 }
 
 impl BoxDesign {
@@ -493,52 +464,6 @@ impl BoxDesign {
             height_emu: 0,
         };
         !self.inherit_frame && SlideRect::from(drawing) == none
-    }
-
-    /// Names the East Asian and the complex font of a part and leaves all else there as it is.
-    fn name_fonts(&mut self, range: &Range<usize>, [east_asian, complex]: &[Option<BoxFont>; 2]) {
-        let named = |bytes, run: Option<&BoxThemeRun>| BoxThemeRun {
-            bytes,
-            font: run.and_then(|run| run.font),
-            east_asian: (east_asian.clone()).or_else(|| run.and_then(|run| run.east_asian.clone())),
-            complex: (complex.clone()).or_else(|| run.and_then(|run| run.complex.clone())),
-            color: run.and_then(|run| run.color),
-        };
-        let mut result = Vec::with_capacity(self.theme_runs.len() + 3);
-        let mut at = range.start;
-        for run in self.theme_runs.drain(..) {
-            let start = run.bytes.start.max(range.start);
-            let end = run.bytes.end.min(range.end);
-            if start >= end {
-                if run.bytes.start >= range.end && at < range.end {
-                    result.push(named(at..range.end, None));
-                    at = range.end;
-                }
-                result.push(run);
-                continue;
-            }
-            if at < start {
-                result.push(named(at..start, None));
-            }
-            if run.bytes.start < start {
-                result.push(BoxThemeRun {
-                    bytes: run.bytes.start..start,
-                    ..run.clone()
-                });
-            }
-            result.push(named(start..end, Some(&run)));
-            at = end;
-            if end < run.bytes.end {
-                result.push(BoxThemeRun {
-                    bytes: end..run.bytes.end,
-                    ..run
-                });
-            }
-        }
-        if at < range.end {
-            result.push(named(at..range.end, None));
-        }
-        self.theme_runs = result;
     }
 
     pub(crate) fn override_run(&mut self, range: &Range<usize>, format: &Format) {

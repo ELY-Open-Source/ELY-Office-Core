@@ -223,22 +223,6 @@ pub(super) fn read(
     Ok(())
 }
 
-/// The tables with their formulas as a file holds them.
-pub(super) fn stored(tables: &[StructuredTable]) -> Result<Vec<StructuredTable>> {
-    let mut tables = tables.to_vec();
-    for column in tables.iter_mut().flat_map(|t| &mut t.columns) {
-        let total = match &mut column.total {
-            TableTotal::Formula(source) => Some(source),
-            _ => None,
-        };
-        for source in column.calculated.iter_mut().chain(total) {
-            let stored = eoc_table::formula::to_excel_formula(source);
-            *source = stored.map_err(|_| Error::Unrepresentable)?;
-        }
-    }
-    Ok(tables)
-}
-
 pub(super) fn validate(model: &Model) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut ids = BTreeSet::new();

@@ -170,7 +170,6 @@ impl State {
             EOC_EVENT_DOCUMENT_CHANGED => self.events.iter().rposition(|e| {
                 e.kind == event.kind
                     && e.subject == event.subject
-                    && e.document == event.document
                     && same_revision(e.current, event.previous)
             }),
             _ => None,

@@ -189,14 +189,14 @@ mod tests {
 
     #[test]
     fn every_measured_preset_is_read_and_has_an_outline_at_any_size() {
-        assert_eq!((BLOCKS.len(), DEFAULTS.len()), (136, 136));
+        assert_eq!((BLOCKS.len(), DEFAULTS.len()), (135, 135));
         for (name, form) in DEFAULTS.iter() {
             for size in [[1, 1], [9_144_000, 12_700], [12_700, 6_858_000]] {
                 let layout = form.layout(size).unwrap();
                 assert!(!layout.parts.is_empty(), "{name} {size:?}");
             }
         }
-        assert!(preset("unknownShape", &[]).is_none());
+        assert!(preset("circularArrow", &[]).is_none());
     }
 
     #[test]
@@ -259,65 +259,7 @@ mod tests {
             &'a [[f64; 2]],
             [f64; 4],
         );
-        let cases: [Case<'_>; 12] = [
-            // The usual look, a head longer than the arrow allows, and a band wider than its head.
-            (
-                "circularArrow",
-                [165, 137],
-                &[
-                    ("adj1", 11_314),
-                    ("adj2", 1_121_741),
-                    ("adj3", 20_506_698),
-                    ("adj4", 8_709_592),
-                    ("adj5", 14_459),
-                ],
-                &[
-                    [21.99, 79.14],
-                    [120.02, 37.25],
-                    [108.89, 51.76],
-                    [90.31, 37.00],
-                    [98.33, 37.07],
-                ],
-                [24.52, 21.44, 99.14, 81.31],
-            ),
-            (
-                "circularArrow",
-                [202, 147],
-                &[
-                    ("adj1", 24_046),
-                    ("adj2", 18_396_364),
-                    ("adj3", 10_808_526),
-                    ("adj4", 13_677_651),
-                    ("adj5", 65_383),
-                ],
-                &[
-                    [44.18, 20.11],
-                    [53.90, 46.89],
-                    [118.17, 42.05],
-                    [1.22, 63.12],
-                    [42.88, 50.29],
-                ],
-                [32.30, 26.26, 119.18, 83.99],
-            ),
-            (
-                "circularArrow",
-                [172, 103],
-                &[
-                    ("adj1", 14_147),
-                    ("adj2", 1_065_678),
-                    ("adj3", 20_595_865),
-                    ("adj4", 8_574_563),
-                    ("adj5", 9_517),
-                ],
-                &[
-                    [26.11, 67.65],
-                    [121.71, 23.69],
-                    [121.62, 39.65],
-                    [106.26, 23.42],
-                    [106.26, 23.42],
-                ],
-                [20.23, 12.65, 108.73, 64.60],
-            ),
+        let cases: [Case<'_>; 9] = [
             // As slanted as it is long, the longest that its adjustment reaches.
             (
                 "parallelogram",
@@ -436,9 +378,7 @@ mod tests {
                 assert!(near, "{name} {at:?} {expected:?}");
             }
             for (at, expected) in layout.text.into_iter().zip(area) {
-                // The area is read from where PowerPoint puts a small letter, which is less exact.
-                let off = (at as f64 / 12_700. - expected).abs();
-                assert!(off < 0.12, "{name} {:?}", layout.text);
+                assert!(close(at, expected), "{name} {:?}", layout.text);
             }
         }
         // Half the shorter side is the roundest corner.

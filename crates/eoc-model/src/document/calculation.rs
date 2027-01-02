@@ -280,18 +280,6 @@ impl Model {
         Ok(())
     }
 
-    /// Replaces a worksheet whose formulas only take another notation. They keep their stored results.
-    pub fn restate_formulas(
-        &mut self,
-        id: ObjectId,
-        table: crate::Table,
-    ) -> Result<(), ModelError> {
-        let stored = (self.formula_cache.clone(), self.stale_caches.clone());
-        self.replace(id, Object::Table(table))?;
-        (self.formula_cache, self.stale_caches) = stored;
-        Ok(())
-    }
-
     pub fn stale_formula_cache(&self, cell: CellAddress) -> bool {
         self.stale_caches.contains(&cell)
     }

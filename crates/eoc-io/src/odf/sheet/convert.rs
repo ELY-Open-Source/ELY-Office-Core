@@ -80,11 +80,6 @@ pub(super) fn render_rows(
     allow_errors: bool,
     detached: bool,
 ) -> Result<()> {
-    let lowered = match source {
-        Some((model, id)) => crate::sheet::signs::lowered(model, id, table)?,
-        None => std::borrow::Cow::Borrowed(table),
-    };
-    let table = lowered.as_ref();
     let row_start = if detached {
         format!(
             r#"<table:table-row xmlns:table="{TABLE}" xmlns:office="{OFFICE}" xmlns:text="{TEXT}""#

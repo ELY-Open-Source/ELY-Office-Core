@@ -80,11 +80,7 @@ fn workbook_lock_survives_loading_cell_edits_and_reopening() -> Result<()> {
                 let changed = doc.edit(start.version(), |tx| tx.replace(sheet, replacement))?;
                 assert!(matches!(
                     session.plan_conversion(&changed, Ods(OdfVersion::V1_4)),
-                    Err(Error::Model(ModelError::Restricted {
-                        object: None,
-                        reason: DiagnosticKind::ProtectedStructure,
-                        ..
-                    }))
+                    Err(Error::ReadOnly)
                 ));
                 let SavePlan::Write(saved) =
                     session.prepare_save(&changed, SaveTarget::Original)?

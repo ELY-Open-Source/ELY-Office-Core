@@ -324,7 +324,7 @@ pub(super) fn section(
     w: &str,
     owner: ObjectId,
 ) -> Result<()> {
-    for node in properties(node, w).filter(|node| !super::flow::drawn(*node, w)) {
+    for node in properties(node, w) {
         name(model, part, node.range(), Some(owner))?;
     }
     Ok(())

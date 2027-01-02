@@ -77,7 +77,7 @@ pub(super) struct Bindings<'a> {
     pub(super) links: &'a BTreeMap<String, String>,
     pub(super) marks: BTreeMap<usize, i64>,
     pub(super) notes: BTreeMap<usize, i64>,
-    pub(super) comments: Vec<(Range<usize>, Vec<i64>)>,
+    pub(super) comments: Vec<(Range<usize>, i64)>,
 }
 
 #[derive(Default)]
@@ -388,8 +388,8 @@ pub(super) fn render(
         styles(p, w, text, &mut edges)?;
     }
     let declaration = declaration(p, w);
-    for (bytes, keys) in &bindings.comments {
-        let (start, end) = crate::word::review::comment_marks(&declaration, keys);
+    for (bytes, key) in &bindings.comments {
+        let (start, end) = crate::word::review::comment_marks(&declaration, *key);
         edges.entry(bytes.start).or_default().comments[1].push_str(&start);
         edges.entry(bytes.end).or_default().comments[0].insert_str(0, &end);
     }

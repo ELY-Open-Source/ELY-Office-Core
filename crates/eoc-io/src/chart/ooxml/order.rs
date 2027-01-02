@@ -33,7 +33,6 @@ fn sequence(parent: &str) -> Option<&'static str> {
         }
         "areaChart" => "grouping varyColors ser dLbls dropLines axId extLst",
         "scatterChart" => "scatterStyle varyColors ser dLbls axId extLst",
-        "pie3DChart" => "varyColors ser dLbls extLst",
         "pieChart" | "doughnutChart" => "varyColors ser dLbls firstSliceAng holeSize extLst",
         "ser" => {
             "idx order tx spPr invertIfNegative pictureOptions marker explosion dPt dLbls \

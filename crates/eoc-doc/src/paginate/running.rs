@@ -78,10 +78,6 @@ impl<'a> Running<'a> {
         Ok(result)
     }
 
-    pub(super) fn sections(&self) -> &[(ObjectId, &'a Section)] {
-        &self.sections
-    }
-
     fn through(&self, owner: ObjectId) -> &[(ObjectId, &'a Section)] {
         let last = self.sections.iter().position(|(id, _)| *id == owner);
         last.map_or(&[], |last| &self.sections[..=last])

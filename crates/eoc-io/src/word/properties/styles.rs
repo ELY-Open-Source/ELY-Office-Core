@@ -2,7 +2,7 @@ use super::*;
 use crate::Parts;
 use crate::opc::{Opc, attach_word_xml};
 use crate::word::{flow, theme};
-use eoc_model::{LineSpacing, NamedStyle, Style, ThemeFont};
+use eoc_model::{NamedStyle, Style, ThemeFont};
 use std::collections::BTreeSet;
 
 pub(super) const ORDER: &[&str] = &[
@@ -94,32 +94,23 @@ pub(in crate::word) fn read(
     model: &mut Model,
     budget: &mut usize,
 ) -> Result<Option<StyleId>> {
-    let part = |name| match root {
-        Some(root) => {
-            unique(root, w, "docDefaults")?.map_or(Ok(None), |node| unique(node, w, name))
-        }
-        None => Ok(None),
-    };
-    let mut settings = model.word_settings().clone();
-    if let Some(container) = part("pPrDefault")? {
-        charge(budget, container.range().len())?;
-        if let Some(pr) = unique(container, w, "pPr")? {
+    let Some(root) = root else { return Ok(None) };
+    if let Some(defaults) = unique(root, w, "docDefaults")? {
+        charge(budget, defaults.range().len())?;
+        let mut settings = model.word_settings().clone();
+        if let Some(container) = unique(defaults, w, "pPrDefault")?
+            && let Some(pr) = unique(container, w, "pPr")?
+        {
             settings.default_paragraph = paragraph(container, w);
             settings.default_flow = flow::read_style(pr, w, model.theme())?;
         }
-    } else {
-        // Word 16.0.20625 takes its own spacing if this element is missing. An empty one means no spacing.
-        settings.default_flow.after = Some(160);
-        settings.default_flow.line = Some(LineSpacing::Auto(278));
-    }
-    if let Some(container) = part("rPrDefault")? {
-        charge(budget, container.range().len())?;
-        if let Some(pr) = unique(container, w, "rPr")? {
+        if let Some(container) = unique(defaults, w, "rPrDefault")?
+            && let Some(pr) = unique(container, w, "rPr")?
+        {
             settings.default_format = direct::run(pr, w)?;
         }
+        model.set_word_settings(settings)?;
     }
-    model.set_word_settings(settings)?;
-    let Some(root) = root else { return Ok(None) };
     let mut entries = BTreeMap::new();
     let mut default = None;
     for node in xml::children(root).filter(|c| c.has_tag_name((w, "style"))) {

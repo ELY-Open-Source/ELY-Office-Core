@@ -47,6 +47,28 @@ pub(super) fn background(layer: &SlideLayer) -> Result<String> {
     ))
 }
 
+/// The value of `style:writing-mode`.
+fn direction(p: &BoxProperties) -> Result<Option<&'static str>> {
+    use eoc_model::BoxWriting::*;
+    if p.writing.is_none() && p.rtl_columns.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(
+        match (
+            p.writing.unwrap_or_default(),
+            p.rtl_columns.unwrap_or(false),
+        ) {
+            (Horizontal, true) => "rl-tb",
+            (Horizontal, false) => "lr-tb",
+            (EastAsianVertical, false) => "tb-rl",
+            (MongolianVertical, false) => "tb-lr",
+            (Vertical, false) => "sideways-rl",
+            (Vertical270, false) => "sideways-lr",
+            _ => return Err(Error::Unrepresentable),
+        },
+    ))
+}
+
 fn graphic(p: &BoxProperties) -> Result<String> {
     check(p.levels.is_empty() && p.rotation.is_none() && p.fill.is_none())?;
     let mut attrs = String::new();
@@ -58,31 +80,26 @@ fn graphic(p: &BoxProperties) -> Result<String> {
             attrs.push_str(&format!(r#" fo:padding-{n}="{}""#, cm(value.into())));
         }
     }
-    if p.writing.is_some() || p.rtl_columns.is_some() {
-        use eoc_model::BoxWriting::*;
-        let mode = match (
-            p.writing.unwrap_or_default(),
-            p.rtl_columns.unwrap_or(false),
-        ) {
-            (Horizontal, true) => "rl-tb",
-            (Horizontal, false) => "lr-tb",
-            (EastAsianVertical, false) => "tb-rl",
-            (MongolianVertical, false) => "tb-lr",
-            (Vertical, false) => "sideways-rl",
-            (Vertical270, false) => "sideways-lr",
-            _ => return Err(Error::Unrepresentable),
-        };
+    if let Some(mode) = direction(p)? {
         attrs.push_str(&format!(r#" style:writing-mode="{mode}""#));
     }
     if let Some(vertical) = p.vertical {
-        let align = match vertical {
-            BoxVertical::Top => "top",
-            BoxVertical::Center => "middle",
-            BoxVertical::Bottom => "bottom",
-            BoxVertical::Justified => "justify",
+        // Lines of vertical text stand side by side. Microsoft PowerPoint 16.0.20625 then uses these
+        // sides for every vertical direction, and another height than the top moves the lines themselves.
+        let upright = p.writing.is_some_and(|mode| mode != BoxWriting::Horizontal);
+        let (align, side) = match vertical {
+            BoxVertical::Top => ("top", "right"),
+            BoxVertical::Center if upright => ("top", "center"),
+            BoxVertical::Bottom if upright => ("top", "left"),
+            BoxVertical::Center => ("middle", ""),
+            BoxVertical::Bottom => ("bottom", ""),
+            BoxVertical::Justified => ("justify", ""),
             BoxVertical::Distributed => return Err(Error::Unrepresentable),
         };
         attrs.push_str(&format!(r#" draw:textarea-vertical-align="{align}""#));
+        if upright && !side.is_empty() {
+            attrs.push_str(&format!(r#" draw:textarea-horizontal-align="{side}""#));
+        }
     }
     if let Some(wrap) = p.wrap {
         let option = if wrap { "wrap" } else { "no-wrap" };
@@ -124,15 +141,20 @@ fn graphic(p: &BoxProperties) -> Result<String> {
     ))
 }
 
-fn paragraph(p: &BoxParagraph) -> Result<String> {
+fn paragraph(p: &BoxParagraph) -> Result<flow::Value> {
     check(
         p.theme_font.is_none()
             && p.theme_color.is_none()
             && p.level
                 .is_none_or(|level| p.flow.numbering.as_ref().is_some_and(|n| n.level == level)),
     )?;
-    let align = p.alignment.map(properties::align_name).transpose()?;
-    Ok(flow::Value::new(&p.flow, align)?.xml())
+    // Microsoft PowerPoint 16.0.20625 takes the start of every line for its left end.
+    let align = match (p.flow.bidi, p.alignment) {
+        (Some(true), Some(Alignment::Start)) => Some("right"),
+        (Some(true), Some(Alignment::End)) => Some("left"),
+        (_, alignment) => alignment.map(properties::align_name).transpose()?,
+    };
+    flow::Value::text(&p.flow, align)
 }
 
 fn font(f: &Format, asian: Option<&BoxFont>, complex: Option<&BoxFont>) -> Result<String> {
@@ -156,10 +178,17 @@ fn font(f: &Format, asian: Option<&BoxFont>, complex: Option<&BoxFont>) -> Resul
 
 pub(super) fn frame(p: &BoxProperties) -> Result<String> {
     check(p.paragraph.flow.numbering.is_none())?;
+    let mut lines = paragraph(&p.paragraph)?;
+    if p.writing.is_some_and(|mode| mode != BoxWriting::Horizontal)
+        && let Some(mode) = direction(p)?
+    {
+        // PowerPoint reads the direction of the whole box here.
+        lines = lines.with_direction(mode);
+    }
     Ok(format!(
         "{}{}{}",
         graphic(p)?,
-        paragraph(&p.paragraph)?,
+        lines.xml(),
         font(
             &p.paragraph.format,
             p.paragraph.east_asian.as_ref(),
@@ -293,7 +322,8 @@ impl Writer {
             let attr = if plain != BoxParagraph::default() {
                 let style = self.add(
                     "paragraph",
-                    paragraph(&p)? + &font(&p.format, p.east_asian.as_ref(), p.complex.as_ref())?,
+                    paragraph(&p)?.xml()
+                        + &font(&p.format, p.east_asian.as_ref(), p.complex.as_ref())?,
                 )?;
                 format!(r#" text:style-name="{style}""#)
             } else {

@@ -8,8 +8,6 @@ mod common;
 mod disks;
 #[path = "custody/dying.rs"]
 mod dying;
-#[path = "custody/requests.rs"]
-mod requests;
 #[path = "custody/resume.rs"]
 mod resume;
 #[allow(dead_code)]

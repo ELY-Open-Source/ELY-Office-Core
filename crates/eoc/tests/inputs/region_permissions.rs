@@ -97,20 +97,10 @@ fn roundtrip(format: FileFormat, bytes: &[u8], path: &str) -> Result<()> {
             assert_eq!(package.input(), Input::Document(target));
             permissions(&converted.snapshot()?, app)?;
         } else {
-            let refused = session.plan_conversion(&edited, target).err();
-            let named = if app == Table {
-                matches!(
-                    refused,
-                    Some(Error::Model(ModelError::Restricted {
-                        object: Some(_),
-                        reason: DiagnosticKind::ProtectedRegion,
-                        ..
-                    }))
-                )
-            } else {
-                refused == Some(denied(other).into())
-            };
-            assert!(named, "{format:?} {refused:?}");
+            assert_eq!(
+                session.plan_conversion(&edited, target).err(),
+                Some(Error::ReadOnly)
+            );
         }
         for target in [SaveTarget::Original, SaveTarget::NewFile] {
             let SavePlan::Write(saved) = session.prepare_save(&edited, target)? else {

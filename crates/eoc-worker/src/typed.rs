@@ -662,10 +662,8 @@ records! {
     CopyReport { clip, pictures, confidential, lost_changes, left_out }
     ClipHtml { text, fragment, left_out }
     ClipRtf { data, left_out }
-    Words { chart_title, axis_title, increase, decrease, total, picture }
-    Info {
-        version, input, saved_revision, modified, read_only, can_undo, can_redo, loaded, objects, slides
-    }
+    Words { chart_title, picture }
+    Info { version, input, saved_revision, modified, read_only, loaded, objects, slides }
     ObjectInfo { id, slide, cell, kind }
     SlideInfo { id, hidden, notes }
     SelectionFormat {
@@ -689,7 +687,7 @@ records! {
     ParagraphFlow {
         start, end, first_line, character_indents, before, after, before_lines, after_lines, before_auto, after_auto,
         contextual_spacing, snap_to_grid, kinsoku, word_wrap, overflow_punct, top_line_punct,
-        auto_space_de, auto_space_dn, bidi, adjust_right_indent, suppress_auto_hyphens, suppress_line_numbers, line, tabs,
+        auto_space_de, auto_space_dn, bidi, adjust_right_indent, suppress_auto_hyphens, line, tabs,
         numbering, suppress_numbering, page_break_before, column_break_before, keep_next,
         keep_lines, widow_control, borders, shading, frame
     }

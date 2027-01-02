@@ -13,7 +13,7 @@ HEADER = "\t".join([*FIELDS, "status", "stage", "code"])
 
 # Literals are packed together, so one ending in "s" can precede an OOXML or ODF name. Mach-O cuts shared symbol prefixes.
 HARMLESS = re.compile(rb"\x00msoffice_crypto\.[0-9a-f]{16}-cgu\.[0-9]{1,3}(?=\x00)|[0-9A-Za-z]{4,16}_15msoffice_crypto"
-                         rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])|[a-z]sOffice(?=[A-Z])|AptosOffice")
+                         rb"|[/\\]msoffice-crypto-[0-9]+\.[0-9]+\.[0-9]+[/\\]src[/\\]|soffice(?:Document|:[a-z])|[a-z]sOffice(?=[A-Z])")
 
 
 def check_product(image):

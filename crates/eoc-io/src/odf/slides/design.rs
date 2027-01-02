@@ -2,9 +2,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use eoc_model::{
-    BoxDesign, BoxFit, BoxFont, BoxOverflow, BoxParagraph, BoxProperties, BoxThemeRun, BoxVertical,
-    DiagnosticKind, Fill, Format, Location, Model, ObjectId, PageDesign, Placeholder,
-    PlaceholderKind, SlideDesign, SlideLayer, SlideLayout, SlideMaster, SlidePaint, TextFormat,
+    Alignment, BoxDesign, BoxFit, BoxFont, BoxOverflow, BoxParagraph, BoxProperties, BoxThemeRun,
+    BoxVertical, BoxWriting, DiagnosticKind, Fill, Format, Location, Model, ObjectId, PageDesign,
+    Placeholder, PlaceholderKind, SlideDesign, SlideLayer, SlideLayout, SlideMaster, SlidePaint,
+    TextFormat,
 };
 use roxmltree::Node;
 

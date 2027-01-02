@@ -54,25 +54,6 @@ fn version(root: Node<'_, '_>) -> Result<bool> {
     }
 }
 
-/// Whether the author protects this table, one that holds it or any of their cells. Older files name
-/// it `protect`.
-pub(in crate::odf::word) fn protected(node: Node<'_, '_>) -> Result<bool> {
-    let cell = |n: &Node<'_, '_>| n.has_tag_name((TABLE, "table-cell"));
-    let around = node
-        .ancestors()
-        .filter(|n| n.has_tag_name((TABLE, "table")) || cell(n));
-    for part in around.chain(node.descendants().filter(cell)) {
-        for name in ["protected", "protect"] {
-            match part.attribute((TABLE, name)) {
-                Some("true" | "1") => return Ok(true),
-                None | Some("false" | "0") => {}
-                _ => return Err(Error::InvalidXml),
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// Row, column and the script-specific fonts of one cell's text.
 pub(in crate::odf) type CellFonts<'f> = ((u32, u32), text::WordFontRanges<'f>);
 

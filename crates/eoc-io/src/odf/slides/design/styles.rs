@@ -35,21 +35,26 @@ pub(super) fn flag(value: &str) -> Result<bool> {
     }
 }
 
+/// What `style:writing-mode` says about the lines, and whether columns go from right to left.
+fn direction(value: &str) -> Option<(BoxWriting, bool)> {
+    use BoxWriting::*;
+    Some(match value {
+        "lr-tb" | "lr" => (Horizontal, false),
+        "rl-tb" | "rl" => (Horizontal, true),
+        "tb-rl" | "tb" => (EastAsianVertical, false),
+        "tb-lr" => (MongolianVertical, false),
+        "sideways-rl" => (Vertical, false),
+        "sideways-lr" => (Vertical270, false),
+        _ => return None,
+    })
+}
+
 fn graphic(props: Node<'_, '_>, out: &mut BoxProperties) -> Result<()> {
-    use eoc_model::BoxWriting::*;
     if let Some(value) = props
         .attribute((STYLE, "writing-mode"))
         .filter(|v| *v != "page")
     {
-        let (mode, rtl) = match value {
-            "lr-tb" | "lr" => (Horizontal, false),
-            "rl-tb" | "rl" => (Horizontal, true),
-            "tb-rl" | "tb" => (EastAsianVertical, false),
-            "tb-lr" => (MongolianVertical, false),
-            "sideways-rl" => (Vertical, false),
-            "sideways-lr" => (Vertical270, false),
-            _ => return Err(Error::Unsupported),
-        };
+        let (mode, rtl) = direction(value).ok_or(Error::Unsupported)?;
         out.writing = Some(mode);
         out.rtl_columns = Some(rtl);
     }
@@ -247,10 +252,25 @@ impl<'a, 'i> Styles<'a, 'i> {
             if n.has_tag_name((STYLE, "graphic-properties")) {
                 graphic(n, value)?;
             } else if n.has_tag_name((STYLE, "paragraph-properties")) {
-                let mut flow = flow::read(n)?;
+                let mut flow = flow::read_text(n)?;
+                // PowerPoint adds no space between scripts, so the setting only stays in the file.
+                (flow.auto_space_de, flow.auto_space_dn) = (None, None);
                 flow.inherit(&value.paragraph.flow);
+                let side = n.attribute((FO, "text-align"));
+                value.paragraph.alignment = match (flow.bidi, side) {
+                    (Some(true), Some("right")) => Some(Alignment::Start),
+                    (Some(true), Some("left")) => Some(Alignment::End),
+                    _ => properties::alignment(n).or(value.paragraph.alignment),
+                };
                 value.paragraph.flow = flow;
-                value.paragraph.alignment = properties::alignment(n).or(value.paragraph.alignment);
+                // PowerPoint states the direction of a box in the paragraphs of its graphic style.
+                let mode = n.attribute((STYLE, "writing-mode")).and_then(direction);
+                if let Some((mode, _)) = mode.filter(|(mode, _)| *mode != BoxWriting::Horizontal)
+                    && style.attribute((STYLE, "family")) != Some("paragraph")
+                {
+                    value.writing = Some(mode);
+                    value.rtl_columns = Some(false);
+                }
             } else if n.has_tag_name((STYLE, "text-properties")) {
                 let (mut format, known) = properties::checked_text(n, true)?;
                 removable &= known;
@@ -281,6 +301,22 @@ impl<'a, 'i> Styles<'a, 'i> {
             } else {
                 removable = false;
             }
+        }
+        // The sides at which lines of vertical text begin, as `encode::graphic` writes them.
+        let side = style
+            .children()
+            .find(|n| n.has_tag_name((STYLE, "graphic-properties")))
+            .and_then(|n| n.attribute((DRAW, "textarea-horizontal-align")));
+        if value
+            .writing
+            .is_some_and(|mode| mode != BoxWriting::Horizontal)
+        {
+            value.vertical = match side {
+                Some("right") => Some(BoxVertical::Top),
+                Some("center") => Some(BoxVertical::Center),
+                Some("left") => Some(BoxVertical::Bottom),
+                _ => value.vertical,
+            };
         }
         Ok(removable)
     }

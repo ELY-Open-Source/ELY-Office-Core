@@ -509,19 +509,9 @@ fn word_table_cells_keep_opposite_visibility_at_the_same_row() -> Result<()> {
                 _ => panic!("{format:?}"),
             };
             assert_eq!(target.text(copy.model())?, column.to_string());
-            // The rest is what a new document states for all its text.
-            let model = copy.model();
-            let family = (model.default_fonts()).and_then(|fonts| fonts.family('0', None));
             assert_eq!(
                 copy.model().layout_formats(target)?,
-                [TextFormat {
-                    bytes: 0..1,
-                    format: Format {
-                        hidden: Some(column == 0),
-                        font_family: family.map(str::to_owned),
-                        ..copy.model().default_format().clone()
-                    },
-                }]
+                [span(0..1, column == 0)]
             );
         }
         assert_eq!(
@@ -653,15 +643,15 @@ fn editing_a_native_named_style_preserves_the_sheet_defaults_and_unrelated_attri
             })
             .ok_or(Error::InvalidPackage)?
             .name;
-        let defaults = r#"<w:vanish/><w:sz w:val="24"/>"#;
+        let defaults = "<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>";
         let sheet = part(&seed, path)?;
         let modified = if word {
-            sheet
-                .replace(
-                    r#"<w:vanish w:val="1"/>"#,
-                    r#"<w:vanish xmlns:x="urn:x" w:val="0" x:k='1'/>"#,
-                )
-                .replace(r#"<w:sz w:val="24"/>"#, defaults)
+            let mut xml = sheet.replace(
+                r#"<w:vanish w:val="1"/>"#,
+                r#"<w:vanish xmlns:x="urn:x" w:val="0" x:k='1'/>"#,
+            );
+            xml.insert_str(xml.find('>').ok_or(Error::InvalidXml)? + 1, defaults);
+            xml
         } else {
             sheet.replace(
                 r#"text:display="none""#,

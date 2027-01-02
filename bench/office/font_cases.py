@@ -136,19 +136,13 @@ def word(path, found):
         cs = "<w:cs/>" if re.search("[\u0900-\u0e7f]", text) else ""
         body += ('<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>'
                  f'<w:t>{mark}</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii={n} w:hAnsi={n} w:eastAsia={n} w:cs={n}/>{style}{cs}{rtl}</w:rPr><w:t>{escape(text)}</w:t></w:r>{end}</w:p>')
-    word_body(path, body, fonts)
-
-
-def word_body(path, body, fonts="", switches=""):
-    """A Word file of 10 points with this body, font table and further compatibility switches."""
-    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     pack(path, {
         "[Content_Types].xml": types(**{"word/document.xml": "wordprocessingml.document.main", "word/fontTable.xml": "wordprocessingml.fontTable",
                                         "word/settings.xml": "wordprocessingml.settings", "word/styles.xml": "wordprocessingml.styles"}),
         "_rels/.rels": rels(("officeDocument", "word/document.xml")),
         "word/_rels/document.xml.rels": rels(("fontTable", "fontTable.xml"), ("settings", "settings.xml"), ("styles", "styles.xml")),
         "word/fontTable.xml": f"<w:fonts {w}>{fonts}</w:fonts>",
-        "word/settings.xml": f'<w:settings {w}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/>{switches}</w:compat></w:settings>',
+        "word/settings.xml": f'<w:settings {w}><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>',
         "word/styles.xml": f'<w:styles {w}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="20"/><w:lang w:val="en-US" w:eastAsia="zh-CN" w:bidi="ar-SA"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>',
         "word/document.xml": f'<w:document {w}><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>',
     })

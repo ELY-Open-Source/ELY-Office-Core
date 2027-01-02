@@ -556,11 +556,11 @@ fn standard_ods_conversion_rejects_a_live_xlsx_color_scale_even_after_confirmati
             let condition = Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    color: [0, 0, 0].into(),
+                    rgb: [0, 0, 0],
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    color: [100, 0, 0].into(),
+                    rgb: [100, 0, 0],
                 },
             ]);
             let area = CellRange {
@@ -616,15 +616,15 @@ fn scale_rule(sheet: ObjectId, column: u32) -> SheetRule {
     use eoc::model::{ScaleStop, ScaleValue::*};
     let top = ScaleStop {
         value: Maximum,
-        color: [100, 0, 0].into(),
+        rgb: [100, 0, 0],
     };
     let bottom = ScaleStop {
         value: Minimum,
-        color: [0, 0, 0].into(),
+        rgb: [0, 0, 0],
     };
     let middle = |value| ScaleStop {
         value,
-        color: [0, 100, 0].into(),
+        rgb: [0, 100, 0],
     };
     let (stops, formulas) = match column {
         1 => (vec![bottom, top], vec![]),
@@ -651,7 +651,7 @@ fn scale_rule(sheet: ObjectId, column: u32) -> SheetRule {
                 },
                 top,
             ],
-            vec!["=$F$2".into()],
+            vec!["=F2".into()],
         ),
         _ => unreachable!(),
     };
@@ -755,7 +755,7 @@ fn extended_scales_recompute_thresholds_and_survive_both_template_and_workbook_c
             ("number", "0"),
             ("percent", "50"),
             ("number", "10"),
-            ("formula", "=[.$F$2]"),
+            ("formula", "=[.F2]"),
             ("maximum", "0")
         ]
     );
@@ -844,7 +844,7 @@ fn editing_one_scale_preserves_an_opaque_condition_and_untouched_thresholds_verb
     let Condition::ColorScale(stops) = &mut settings.condition else {
         panic!()
     };
-    stops[1].color = [0, 0, 100].into();
+    stops[1].rgb = [0, 0, 100];
     let changed = doc.edit(snapshot.version(), |tx| {
         rules::replace(tx, sheet, 0, replace)
     })?;

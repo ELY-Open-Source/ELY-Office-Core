@@ -217,8 +217,7 @@ impl Table {
             && self.same_cell_settings(&next)
     }
 
-    /// Whether nothing differs but contents and formats of cells, what came with them (merges, rules and links), and the
-    /// formulas of these columns.
+    /// Whether nothing differs but contents and formats of cells, and the formulas of these columns.
     pub(crate) fn same_but_cells(&self, other: &Table, columns: &[(Range<u32>, u32)]) -> bool {
         let mut next = other.clone();
         next.grid = self.grid.clone();
@@ -235,10 +234,9 @@ impl Table {
             next.structured = self.structured.clone();
             next.formulas = self.formulas.clone();
         }
-        next.annotations = self.annotations.clone();
-        next.links = self.links.clone();
         self.rows == other.rows
             && self.columns == other.columns
+            && self.merged == other.merged
             && self.document_layout() == other.document_layout()
             && self.same_sheet_settings(&next)
     }

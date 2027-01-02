@@ -55,7 +55,7 @@ pub(crate) struct Analysis<'a> {
     stretches: Vec<usize>,
 }
 
-/// UAX #9 as Word 16.0.20625 applies it to runs of one stated direction, measured in 222 paragraphs.
+/// UAX #9 as Word 16.0.20625 applies it to runs of one stated direction, measured in 138 paragraphs.
 struct Stated {
     rtl: bool,
 }
@@ -74,24 +74,11 @@ impl BidiDataSource for Stated {
     }
 }
 
-/// Word reads numbers before the first letter of a right-to-left stretch as if they followed an Arabic letter.
-/// Signs beside such numbers then stand on the other side: "5%" is drawn as "%5".
-fn leveled(text: &str, rtl: bool) -> Vec<Level> {
-    const ARABIC_LETTER_MARK: &str = "\u{61c}";
-    if !rtl {
-        return BidiInfo::new_with_data_source(&Stated { rtl }, text, Some(Level::ltr())).levels;
-    }
-    let text = [ARABIC_LETTER_MARK, text].concat();
-    let mut levels =
-        BidiInfo::new_with_data_source(&Stated { rtl }, &text, Some(Level::rtl())).levels;
-    levels.drain(..ARABIC_LETTER_MARK.len());
-    levels
-}
-
 /// Levels of a stretch. Both brackets of a pair go with the side of it that has the direction of what stands
 /// inside, and only without such a side with the direction of the run.
 fn stated_levels(text: &str, rtl: bool) -> Vec<Level> {
-    let mut levels = leveled(text, rtl);
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let mut levels = BidiInfo::new_with_data_source(&Stated { rtl }, text, Some(base)).levels;
     let mut open: Vec<(char, Range<usize>)> = Vec::new();
     for (at, c) in text.char_indices() {
         let Some(pair) = HardcodedBidiData.bidi_matched_opening_bracket(c) else {
@@ -193,13 +180,6 @@ impl<'a> Analysis<'a> {
             bidi,
             stretches,
         }
-    }
-
-    /// Word 16.0.20625 shapes a space, a digit or a mark together with the Latin or Greek letters beside it in
-    /// the same style, also where East Asian text stands on the other side. `starts` are the offsets of the styles.
-    pub(crate) fn join_latin(&mut self, text: &str, starts: &[usize]) {
-        join(text, self.items.iter_mut(), starts, |bytes| bytes.start);
-        join(text, self.items.iter_mut().rev(), starts, |bytes| bytes.end);
     }
 
     // A line can start inside a paragraph. CRLF spans two bidi separators but one grapheme.
@@ -317,34 +297,6 @@ fn cluster_script(cluster: &str) -> Script {
     match Script::try_from(ScriptExtension::for_str(cluster)) {
         Ok(Script::Inherited | Script::Unknown) | Err(_) => Script::Common,
         Ok(script) => script,
-    }
-}
-
-/// Hands the script of Latin and Greek letters on in the order of `items`. `edge` is the side of an item that
-/// touches the one before it in this order.
-fn join<'i>(
-    text: &str,
-    items: impl Iterator<Item = &'i mut Item>,
-    starts: &[usize],
-    edge: fn(&Range<usize>) -> usize,
-) {
-    let mut beside = None;
-    for item in items {
-        if starts.binary_search(&edge(&item.bytes)).is_ok() {
-            beside = None;
-        }
-        let mut chars = text[item.bytes.clone()].chars();
-        let plain = matches!(
-            (chars.next(), chars.next()),
-            (Some(' '..='~' | '\u{a0}' | '\u{2010}'..='\u{2026}'), None)
-        );
-        match (&item.script, beside) {
-            (b"Latn" | b"Grek", _) => beside = Some(item.script),
-            (b"Hani" | b"Hira" | b"Kana" | b"Hang" | b"Bopo", Some(script)) if plain => {
-                item.script = script;
-            }
-            _ => beside = None,
-        }
     }
 }
 

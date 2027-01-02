@@ -92,7 +92,7 @@ fn extension_prefixes_and_bound_parameters_only_affect_their_tokens() {
         ),
         (
             "=_xlfn.LET(_xlpm.x,2,_xlpm.y,_xlpm.x+1,_xlpm.y)",
-            "of:=COM.MICROSOFT.LET(_xlpm.x;2;_xlpm.y;_xlpm.x+1;_xlpm.y)",
+            "of:=COM.MICROSOFT.LET(x;2;y;x+1;y)",
             "=LET(x,2,y,x+1,y)",
         ),
         (
@@ -120,9 +120,8 @@ fn extension_prefixes_and_bound_parameters_only_affect_their_tokens() {
         assert_eq!(to_open_formula(excel).unwrap(), open);
         assert_eq!(from_open_formula(open).unwrap(), plain);
     }
-    // Excel 16.0.20625 writes the prefix for LET too. Of a file without it, it keeps the value and loses the formula.
     assert_eq!(
         to_open_formula("=_xlfn.LET(_xlpm.x,1,_xlpm.x)+_xlpm.x").unwrap(),
-        "of:=COM.MICROSOFT.LET(_xlpm.x;1;_xlpm.x)+$$'_xlpm.x'"
+        "of:=COM.MICROSOFT.LET(x;1;x)+$$'_xlpm.x'"
     );
 }

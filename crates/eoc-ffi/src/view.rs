@@ -5,7 +5,7 @@ use eoc::model::{EditTarget, ModelError, Version};
 use eoc::render::{
     CpuTile, DevicePoint, DeviceRect, DisplayList, Draw, Overlay, Point, Rect, Target, Viewport,
 };
-use eoc::{DeleteDirection, Layout, Position, SelectMode, TextRange, View};
+use eoc::{DeleteDirection, Layout, Position, SelectMode, View};
 
 use crate::abi::*;
 use crate::buffer::Buffer;
@@ -16,7 +16,7 @@ use crate::raw::{Output, Place, input, inputs, text, value};
 use crate::registry;
 
 pub(crate) struct ViewCell {
-    pub(crate) document: Arc<DocumentCell>,
+    document: Arc<DocumentCell>,
     view: Mutex<View>,
 }
 
@@ -26,7 +26,7 @@ pub(crate) struct FrameCell {
 }
 
 impl ViewCell {
-    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, View>, Failure> {
+    fn lock(&self) -> Result<MutexGuard<'_, View>, Failure> {
         self.view.lock().map_err(Failure::poisoned)
     }
 
@@ -46,7 +46,7 @@ impl ViewCell {
         })
     }
 
-    pub(crate) fn edit(
+    fn edit(
         &self,
         expected: eoc_revision,
         apply: impl FnOnce(
@@ -64,7 +64,7 @@ impl ViewCell {
     }
 }
 
-pub(crate) fn mode(value: u32) -> Result<SelectMode, Failure> {
+fn mode(value: u32) -> Result<SelectMode, Failure> {
     match value {
         EOC_SELECT_REPLACE => Ok(SelectMode::Replace),
         EOC_SELECT_EXTEND => Ok(SelectMode::Extend),
@@ -73,15 +73,7 @@ pub(crate) fn mode(value: u32) -> Result<SelectMode, Failure> {
     }
 }
 
-pub(crate) fn direction(value: u32) -> Result<DeleteDirection, Failure> {
-    match value {
-        EOC_DELETE_BACKWARD => Ok(DeleteDirection::Backward),
-        EOC_DELETE_FORWARD => Ok(DeleteDirection::Forward),
-        _ => Err(Failure::argument("view.direction")),
-    }
-}
-
-pub(crate) fn describe_target(target: EditTarget) -> eoc_target {
+fn describe_target(target: EditTarget) -> eoc_target {
     let (row, column, kind) = match target {
         EditTarget::Object(_) => (0, 0, EOC_TARGET_OBJECT),
         EditTarget::Cell(cell) => (cell.row, cell.column, EOC_TARGET_CELL),
@@ -95,26 +87,7 @@ pub(crate) fn describe_target(target: EditTarget) -> eoc_target {
     }
 }
 
-/// One of the ranges. `total` receives how many there are, also when `index` is past the end.
-pub(crate) fn describe_range(
-    ranges: &[TextRange],
-    index: u64,
-    total: Place<u64>,
-) -> Result<eoc_selection, Failure> {
-    let count = ranges.len() as u64;
-    total.write(count);
-    let range = usize::try_from(index).ok().and_then(|at| ranges.get(at));
-    let range = range.ok_or_else(|| Failure::argument("view.index").versions(count, index))?;
-    Ok(eoc_selection {
-        size: 0,
-        version: 0,
-        target: describe_target(range.target),
-        anchor: range.anchor.utf8 as u64,
-        focus: range.focus.utf8 as u64,
-    })
-}
-
-pub(crate) fn viewport(options: &eoc_viewport) -> Result<Viewport, Failure> {
+fn viewport(options: &eoc_viewport) -> Result<Viewport, Failure> {
     if options.right_to_left > 1 {
         return Err(Failure::argument("view.right_to_left"));
     }
@@ -283,7 +256,18 @@ pub unsafe extern "C" fn eoc_view_selection(
             cell.document
                 .read(|session| Ok(session.text_ranges(&view)?))?
         };
-        output.write(describe_range(&ranges, index, total)?);
+        total.write(ranges.len() as u64);
+        let range = usize::try_from(index)
+            .ok()
+            .and_then(|index| ranges.get(index))
+            .ok_or_else(|| Failure::argument("view.index").versions(ranges.len() as u64, index))?;
+        output.write(eoc_selection {
+            size: 0,
+            version: 0,
+            target: describe_target(range.target),
+            anchor: range.anchor.utf8 as u64,
+            focus: range.focus.utf8 as u64,
+        });
         Ok(())
     })
 }
@@ -323,7 +307,11 @@ pub unsafe extern "C" fn eoc_view_delete_text(
     guard(|| {
         // SAFETY: eoc.h requires a readable and a writable revision.
         let (expected, output) = unsafe { (value(expected)?, Place::new(result)?) };
-        let direction = self::direction(direction)?;
+        let direction = match direction {
+            EOC_DELETE_BACKWARD => DeleteDirection::Backward,
+            EOC_DELETE_FORWARD => DeleteDirection::Forward,
+            _ => return Err(Failure::argument("view.direction")),
+        };
         let cell = registry::get::<ViewCell>(view)?;
         output.write(cell.edit(expected, |session, view, expected| {
             session.delete_text(view, expected, direction)

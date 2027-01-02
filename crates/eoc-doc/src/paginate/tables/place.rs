@@ -109,16 +109,6 @@ impl Pager<'_> {
         }
     }
 
-    /// Half of the lines at both edges of a table in a cell.
-    pub(super) fn edge_lines(&self, table: &Table) -> i64 {
-        let blank = TableLayout::default();
-        let layout = table.document_layout().unwrap_or(&blank);
-        if !self.words() {
-            return 0;
-        }
-        self.ends(table, layout).lines.iter().sum()
-    }
-
     fn table_indent(&self, layout: Option<&TableLayout>) -> Option<i32> {
         let own = layout.and_then(|layout| layout.indent);
         own.or(self.model.word_settings().table_indent)

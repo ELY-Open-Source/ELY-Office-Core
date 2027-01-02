@@ -113,6 +113,7 @@ const TABLE_RULES: &[(&str, bool)] = &[
     ("showEmptyCol", false),
     ("showError", false),
     ("subtotalHiddenItems", false),
+    ("pageOverThenDown", false),
     ("showMissing", true),
     ("showHeaders", true),
 ];
@@ -314,8 +315,6 @@ pub(super) fn read(
             "compactData",
             "dataPosition",
             "dataOnRows",
-            "pageWrap",
-            "pageOverThenDown",
             "outline",
             "outlineData",
             "multipleFieldFilters",
@@ -442,12 +441,6 @@ pub(super) fn read(
         });
     }
     layout.pages = axis(node, "pageFields", &pivots, bound, n, style, budget)?.0;
-    layout.page_wrap = node
-        .attribute("pageWrap")
-        .map(number)
-        .transpose()?
-        .unwrap_or(0);
-    layout.pages_across = flag(node, "pageOverThenDown")? == Some(true);
     filters::read(node, &pivots, bound, style, &mut layout, budget)?;
     for (slot, &pivot) in pivots.iter().enumerate() {
         let by = limits::sorted(pivot, bound, &pivots)?;
@@ -490,13 +483,18 @@ pub(super) fn read(
         ],
         &[],
     )?;
-    let amount = |name| location.attribute(name).map(number).transpose();
-    let size = (
-        amount("rowPageCount")?.unwrap_or(0),
-        amount("colPageCount")?.unwrap_or(1),
-    );
-    let (rows, columns) = layout.page_size();
-    if size != (rows, columns.max(1)) {
+    if location
+        .attribute("rowPageCount")
+        .map(number)
+        .transpose()?
+        .unwrap_or(0) as usize
+        != layout.pages.len()
+        || location
+            .attribute("colPageCount")
+            .map(number)
+            .transpose()?
+            .is_some_and(|n| n > 1)
+    {
         return Err(Error::Unsupported);
     }
     let first = [
@@ -517,7 +515,8 @@ pub(super) fn read(
         let columns = harvest::lines(node, "colItems", &column_keys)?;
         let size = [
             frame.first_data_row() as usize + rows.len(),
-            (frame.first_data_column() as usize + columns.len()).max(layout.page_width() as usize),
+            (frame.first_data_column() as usize + columns.len())
+                .max(1 + usize::from(!layout.pages.is_empty())),
         ];
         // A report whose cells do not follow the rules is kept as it is.
         if first != [frame.header_rows, frame.first_data_column()].map(|n| n as usize)

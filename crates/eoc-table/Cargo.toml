@@ -14,4 +14,3 @@ eoc-text = { path = "../eoc-text" }
 libm.workspace = true
 regex.workspace = true
 regex-syntax.workspace = true
-roxmltree.workspace = true

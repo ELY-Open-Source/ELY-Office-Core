@@ -35,7 +35,7 @@ const PALETTE: [u32; 56] = [
 ];
 
 // The theme that Excel gives a workbook without a theme part.
-pub(super) const OFFICE_FONTS: [&str; 2] = ["Aptos Display", "Aptos Narrow"];
+const OFFICE_FONTS: [&str; 2] = ["Aptos Display", "Aptos Narrow"];
 
 fn unpack(value: u32) -> Rgb {
     let [_, r, g, b] = value.to_be_bytes();

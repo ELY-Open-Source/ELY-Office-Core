@@ -3,8 +3,9 @@ use eoc_model::format::DateSystem;
 use eoc_model::{CellAddress, CellRange, CellValue, ModelError, Object, Table, Transaction};
 
 use super::error;
+use super::paste::copy_style;
 use crate::edit;
-use crate::workbook::table;
+use crate::workbook::{is_protected, table, takes_formats};
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -639,6 +640,8 @@ pub fn extend(
     let system = tx.model().calculation_settings().date_system;
     let mut next = table(tx.model(), source.table)?.clone();
     let lanes = if down { columns } else { rows };
+    let guarded = is_protected(tx.model(), source.table);
+    let formats = takes_formats(tx.model(), source.table);
     for lane in lanes.0..lanes.0 + lanes.1 {
         let at = |along: u32| {
             let (row, column) = if down { (along, lane) } else { (lane, along) };
@@ -659,6 +662,9 @@ pub fn extend(
             let distance = i64::from(along) - i64::from(first);
             let own = distance.rem_euclid(i64::from(count));
             let target = at(along);
+            if formats {
+                copy_style(&old, &mut next, at(first + own as u32), target, !guarded)?;
+            }
             let Some((law, place, size)) = &laws[own as usize] else {
                 continue;
             };

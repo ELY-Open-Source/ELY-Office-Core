@@ -204,7 +204,7 @@ pub(in crate::odf) fn read(props: Node<'_, '_>) -> Result<ParagraphFlow> {
     Ok(result)
 }
 
-/// Settings of East Asian and right-to-left text, which slides do not have.
+/// Settings of East Asian and right-to-left text.
 const SWITCHES: [(&str, [&str; 2]); 5] = [
     ("snap-to-layout-grid", ["false", "true"]),
     ("line-break", ["normal", "strict"]),
@@ -223,8 +223,8 @@ fn switches(flow: &mut ParagraphFlow) -> [&mut Option<bool>; 5] {
     ]
 }
 
-/// Like `read`, with the settings that only text documents have. An unknown value stays in the file.
-pub(super) fn read_text(props: Node<'_, '_>) -> Result<ParagraphFlow> {
+/// Like `read`, with the settings that tables do not have. An unknown value stays in the file.
+pub(in crate::odf) fn read_text(props: Node<'_, '_>) -> Result<ParagraphFlow> {
     let mut flow = read(props)?;
     for ((name, values), field) in SWITCHES.into_iter().zip(switches(&mut flow)) {
         let value = props.attribute((STYLE, name));
@@ -286,7 +286,6 @@ pub(crate) fn hold(flow: &mut ParagraphFlow, version: OdfVersion) -> Vec<&'stati
         (&mut flow.top_line_punct, false, "compressed-punctuation"),
         (&mut flow.adjust_right_indent, true, "document-grid"),
         (&mut flow.suppress_auto_hyphens, false, "hyphenation"),
-        (&mut flow.suppress_line_numbers, false, "line-numbers"),
     ] {
         if field.take().is_some_and(|value| value != plain) {
             lost.push(name);
@@ -366,7 +365,7 @@ pub(in crate::odf) struct Value {
 }
 
 impl Value {
-    /// Like `new`, with the settings that only text documents have.
+    /// Like `new`, with the settings that tables do not have.
     pub(in crate::odf) fn text(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
         let mut rest = flow.clone();
         if rest.auto_space_de != rest.auto_space_dn.take() {
@@ -387,6 +386,11 @@ impl Value {
         Ok(value)
     }
 
+    pub(in crate::odf) fn with_direction(mut self, mode: &str) -> Self {
+        self.attrs.insert((STYLE, "writing-mode"), mode.to_owned());
+        self
+    }
+
     pub(in crate::odf) fn new(flow: &ParagraphFlow, alignment: Option<&str>) -> Result<Self> {
         if flow.suppress_numbering
             || flow.before_lines.is_some()
@@ -404,7 +408,6 @@ impl Value {
             || flow.bidi.is_some()
             || flow.adjust_right_indent.is_some()
             || flow.suppress_auto_hyphens.is_some()
-            || flow.suppress_line_numbers.is_some()
             || flow.borders.is_some()
             || flow.shading.is_some()
             || flow.frame.is_some()

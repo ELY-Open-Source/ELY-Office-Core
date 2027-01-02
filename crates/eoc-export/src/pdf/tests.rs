@@ -209,7 +209,7 @@ fn repeated_glyphs_with_distinct_advances_keep_two_codes_for_one_unicode_value()
     let second = &page.lines[0].line.clusters[1];
     assert!((second.start as f64 / PT as f64 - widths[0] * 0.012).abs() < 1e-5);
     let exact = [12 * PT, 12 * PT + second.start];
-    let starts = places::starts(page.width, exact.into_iter().map(|x| (x, "A", (), false)));
+    let starts = places::starts(exact.into_iter().map(|x| (x, "A", (), false)));
     for (origin, start) in origins.into_iter().zip(starts) {
         assert!((origin - start as f64 / PT as f64).abs() < 1e-6);
     }
@@ -248,13 +248,12 @@ fn a_combining_mark_uses_the_first_advance_and_second_offset_without_an_extra_te
 }
 
 /// 100 dots, where a line that starts at 12 pt is written.
-const LEFT: &str = "12";
+const LEFT: &str = "12.0018898";
 
 /// The baseline of a line from the bottom of its page, as the file states it.
 fn height(page: &OutputPage, index: usize) -> String {
     let (item, line) = (&page.lines[index], &page.lines[index].line);
-    let (baseline, height) = (item.baseline, page.height);
-    pt(height - places::baseline(baseline, line.ascent, line.thickness, height))
+    pt(page.height - places::baseline(item.baseline, line.ascent, line.thickness))
 }
 
 #[test]
@@ -269,10 +268,7 @@ fn distinct_horizontal_em_and_glyph_offsets_use_the_printed_baseline_once() {
     let data = printable(&after);
     let y = height(&page, 0);
     assert!(data.contains(&format!("9 0 0 12 {LEFT} {y} Tm <01> Tj")));
-    let rect = &page.rects[0];
-    let place = [rect.x, rect.y, rect.width, rect.height];
-    let [x, y, width, height] = places::rectangle(place, [page.width, page.height]).map(pt);
-    assert!(data.contains(&format!("1 0 0 rg\n{x} {y} {width} {height} re f")));
+    assert!(data.contains("1 0 0 rg\n1 189 20 1 re f"));
     let (x, y) = first_point(&before);
     let (moved_x, moved_y) = first_point(&after);
     assert!((moved_x - x - 250.0).abs() < 1e-5);

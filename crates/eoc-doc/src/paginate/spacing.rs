@@ -1,9 +1,6 @@
 use std::collections::VecDeque;
 
-use eoc_model::{
-    Alignment, GridKind, LineSpacing, Model, Object, ObjectId, ParagraphFlow, Place, Section,
-    StyleId,
-};
+use eoc_model::{Alignment, GridKind, LineSpacing, Model, ParagraphFlow, Section, StyleId};
 use eoc_text::{LineBox, LineMetrics};
 
 use super::{
@@ -127,22 +124,6 @@ pub(super) fn height(
     Ok((actual, ascent.max(0)))
 }
 
-/// What counts below a line at the end of a page.
-pub(super) struct Foot {
-    /// Border and spacing below the last line.
-    last: i64,
-    /// How far the room that a multiple adds to a line may stand out at most.
-    hang: i64,
-}
-
-impl Foot {
-    /// To be added to the height of a line with this natural height.
-    pub(super) fn below(&self, height: i64, single: i64, last: bool) -> i64 {
-        let hang = (height - single).clamp(0, self.hang);
-        if last { self.last - hang } else { -hang }
-    }
-}
-
 /// The metrics of a line and those of its text alone.
 pub(super) fn sizes(line: &LineBox) -> (LineMetrics, LineMetrics) {
     (line.metrics, line.text_metrics)
@@ -174,61 +155,6 @@ impl Pager<'_> {
             return scale(single, i64::from(n.max(0)), 100);
         }
         Ok(emu(twips.unwrap_or(0)))
-    }
-
-    /// Measured in Word 16.0.20625 on 2,107 pages. At the end of a page the room that a multiple of the line adds
-    /// may stand out, and the spacing after a paragraph does not count. Above footnotes both must fit from mode
-    /// 15 on. On a grid this is not measured.
-    pub(super) fn foot(
-        &self,
-        (content, line): (&Content, &LineBox),
-        flow: &ParagraphFlow,
-        (after, border): (i64, i64),
-        grid: Option<i64>,
-        balancing: bool,
-    ) -> Foot {
-        let plain = Foot {
-            last: border,
-            hang: 0,
-        };
-        if !self.model.has_word_settings() {
-            return plain;
-        }
-        if self.model.word_settings().mode() == 15
-            && (self.notes.reserved() > 0 || self.cites_footnote(content, line))
-        {
-            let after = if self.omits_after(content.object, flow) {
-                0
-            } else {
-                after
-            };
-            return Foot {
-                last: border + after,
-                hang: 0,
-            };
-        }
-        match flow.line {
-            Some(LineSpacing::Auto(n)) if n > 240 && grid.is_none() && !balancing => {
-                let height = self.pages.last().map_or(0, |page| page.height);
-                let hang = (height - emu(self.layout.body_y.end)).max(0);
-                Foot { last: border, hang }
-            }
-            _ => plain,
-        }
-    }
-
-    /// Whether the paragraph behind this one has the same style, for which contextual spacing leaves the room out.
-    fn omits_after(&self, id: ObjectId, flow: &ParagraphFlow) -> bool {
-        if flow.contextual_spacing != Some(true) {
-            return false;
-        }
-        let Ok(Place::Body(index)) = self.model.place(id) else {
-            return false;
-        };
-        let style = |id| self.model.object_style(id).ok();
-        self.model.order().get(index + 1).is_some_and(|&next| {
-            matches!(self.model.object(next), Ok(Object::Paragraph(_))) && style(next) == style(id)
-        })
     }
 
     /// The distance of a paragraph from the one before it.

@@ -190,8 +190,6 @@ impl Shared {
 pub(super) struct Reader {
     shared: BTreeMap<u32, Shared>,
     blocks: blocks::Blocks,
-    /// Cells whose formula is an array or a data table in the file, also where the model holds neither.
-    arrays: BTreeSet<Position>,
     limit: usize,
     budget: usize,
 }
@@ -201,7 +199,6 @@ impl Reader {
         Self {
             shared: BTreeMap::new(),
             blocks: blocks::Blocks::default(),
-            arrays: BTreeSet::new(),
             limit,
             budget: limit,
         }
@@ -212,7 +209,6 @@ impl Reader {
         let Self {
             shared,
             blocks,
-            arrays,
             budget,
             ..
         } = self;
@@ -259,7 +255,6 @@ impl Reader {
                             )
                             && safe_formula(f)?;
                         charge(budget, size_of::<FormulaRegion>())?;
-                        arrays.insert(at);
                         blocks.start(at, f, kind, safe)?;
                     }
                     _ => {}
@@ -269,17 +264,15 @@ impl Reader {
         Ok(())
     }
 
-    /// Returns the cells that hold an array or a data table.
-    pub fn finish(self, table: &mut Table, remaining: &mut usize) -> Result<BTreeSet<Position>> {
+    pub fn finish(self, table: &mut Table, remaining: &mut usize) -> Result<()> {
         let Self {
             shared,
             blocks,
-            arrays,
             limit,
             budget,
         } = self;
         if shared.is_empty() && blocks.is_empty() {
-            return Ok(arrays);
+            return Ok(());
         }
         let mut budget = remaining.checked_sub(limit - budget).ok_or(Error::Limit)?;
         let mut next = table.clone();
@@ -296,6 +289,6 @@ impl Reader {
         })?;
         *remaining = budget;
         *table = next;
-        Ok(arrays)
+        Ok(())
     }
 }

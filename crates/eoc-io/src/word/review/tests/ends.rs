@@ -4,25 +4,25 @@ use eoc_model::{EditTarget, review_end};
 
 const KEPT: &str = r#"<w:rPr><w:effect w:val="shimmer"/></w:rPr>"#;
 
-pub(super) fn by(author: &str) -> String {
+fn by(author: &str) -> String {
     format!(r#"w:id="1" w:author="{author}" w:date="2026-12-31T21:21:00Z""#)
 }
 
-pub(super) fn run(text: &str) -> String {
+fn run(text: &str) -> String {
     format!(r#"<w:r>{KEPT}<w:t xml:space="preserve">{text}</w:t></w:r>"#)
 }
 
-pub(super) fn deleted(text: &str) -> String {
+fn deleted(text: &str) -> String {
     let run = run(text).replace("w:t>", "w:delText>");
     let run = run.replace("<w:t ", "<w:delText ");
     format!("<w:del {}>{run}</w:del>", by("First"))
 }
 
-pub(super) fn inserted(text: &str) -> String {
+fn inserted(text: &str) -> String {
     format!("<w:ins {}>{}</w:ins>", by("First"), run(text))
 }
 
-pub(super) fn paragraph(indent: u32, end: &str, rest: &str, runs: &str) -> String {
+fn paragraph(indent: u32, end: &str, rest: &str, runs: &str) -> String {
     let mark = match end {
         "" => String::new(),
         tag => format!("<w:rPr><w:{tag} {}/></w:rPr>", by("First")),
@@ -34,12 +34,11 @@ fn section(width: u32) -> String {
     format!(r#"<w:sectPr><w:pgSz w:w="{width}" w:h="15840"/></w:sectPr>"#)
 }
 
-pub(super) fn open(body: &str) -> Result<(Package, eoc_model::Document)> {
+fn open(body: &str) -> Result<(Package, eoc_model::Document)> {
     Package::open(&fixture(Transitional, body)?.encode()?)
 }
 
-/// Each paragraph with its indent and the width of the page where a section starts, except for the page
-/// of a new document.
+/// Each paragraph with its indent and the width of the page where a section starts.
 fn outline(model: &Model) -> Result<String> {
     let mut out = Vec::new();
     for &id in model.order() {
@@ -49,7 +48,6 @@ fn outline(model: &Model) -> Result<String> {
         };
         let props = model.paragraph_properties(id)?;
         let section = props.section.as_deref();
-        let section = section.filter(|section| section.page != eoc_model::Page::default());
         let width = section.map(|s| format!("{}:", s.page.width));
         let end = review_end(model.revisions(id)?);
         let marks = [(end.inserted, "+"), (end.removed, "-")]
@@ -327,6 +325,11 @@ fn an_end_without_a_place_for_its_text_keeps_the_paragraph_locked() -> Result<()
         // Word puts this text into the first cell.
         (
             [&paragraph(0, "del", "", &run("AA")), table, &last].concat(),
+            false,
+        ),
+        // Nothing follows, and the text has to stay somewhere.
+        (
+            [last.as_str(), &paragraph(0, "del", "", &run("AA"))].concat(),
             false,
         ),
         (

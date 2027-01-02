@@ -95,7 +95,7 @@ fn value<T: Copy>(spans: &[(Range<u32>, T)], index: u32) -> Option<T> {
         .map(|(_, v)| *v)
 }
 
-pub(super) fn union(mut ranges: Vec<Range<u32>>) -> Vec<(Range<u32>, ())> {
+fn union(mut ranges: Vec<Range<u32>>) -> Vec<(Range<u32>, ())> {
     ranges.sort_unstable_by_key(|r| r.start);
     let mut result: Vec<(Range<u32>, ())> = Vec::new();
     for r in ranges {
@@ -165,10 +165,6 @@ impl GridTracks {
     /// Marks sizes that another program fitted to the content.
     pub fn set_fitted(&mut self, range: Range<u32>) -> Result<(), TableError> {
         set(&mut self.fitted, range, Some(()))
-    }
-
-    pub fn is_fitted(&self, index: u32) -> bool {
-        value(&self.fitted, index).is_some()
     }
 
     pub fn fitted(&self) -> impl Iterator<Item = Range<u32>> + '_ {

@@ -6,7 +6,9 @@ use super::{
 use crate::formatting::append;
 mod scripts;
 use scripts::Faces;
-pub(in crate::slide) use scripts::keep_shown;
+
+/// The runs, the Latin family of the last one, and the first one with its own.
+type Runs = (Vec<TextFormat>, Option<String>, Option<Format>);
 
 fn runs(
     paragraph: &ResolvedParagraph,
@@ -15,10 +17,11 @@ fn runs(
     mut symbolic: &[BoxThemeRun],
     theme: Option<&Theme>,
     inherited: Faces<'_>,
-) -> Result<(Vec<TextFormat>, Option<String>), ModelError> {
+) -> Result<Runs, ModelError> {
     let bytes = &paragraph.bytes;
     let mut result = Vec::new();
     let mut mark = paragraph.format.font_family.clone();
+    let mut lead = None;
     let mut cursor = bytes.start;
     while cursor < bytes.end {
         let mut value = paragraph.format.clone();
@@ -60,7 +63,8 @@ fn runs(
         let range = cursor - bytes.start..end - bytes.start;
         let segment = text.get(range.clone()).ok_or(ModelError::InvalidLocation)?;
         faces.append(&mut result, range, segment, &value);
-        mark = value.font_family;
+        mark.clone_from(&value.font_family);
+        lead.get_or_insert(value);
         if direct.first().is_some_and(|r| r.bytes.end == end) {
             direct = &direct[1..];
         }
@@ -69,7 +73,7 @@ fn runs(
         }
         cursor = end;
     }
-    Ok((result, mark))
+    Ok((result, mark, lead))
 }
 
 impl BoxParagraph {
@@ -141,6 +145,8 @@ pub(super) fn resolve(
             alignment: Alignment::Start,
             flow: ParagraphFlow::default(),
             level,
+            mark: Default::default(),
+            lead: None,
         };
         let mut faces = Faces::new(scripts, slot);
         for layer in layers {
@@ -172,7 +178,7 @@ pub(super) fn resolve(
         while symbolic.first().is_some_and(|run| run.bytes.end <= start) {
             symbolic = &symbolic[1..];
         }
-        (resolved.formats, resolved.mark_family) =
+        (resolved.formats, resolved.mark_family, resolved.lead) =
             runs(&resolved, paragraph, direct, symbolic, theme, faces)?;
         paragraphs.push(resolved);
         start = end + 1;

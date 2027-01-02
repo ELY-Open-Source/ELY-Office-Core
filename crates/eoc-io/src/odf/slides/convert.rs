@@ -37,18 +37,32 @@ fn notes_frames(paper: &SlidePaper, inherited: Option<&SlidePaper>, number: usiz
     result
 }
 
-fn add_frames(owner: Node<'_, '_>, frames: &str, edits: &mut Edits) -> Result<()> {
-    if let Some(notes) = owner
+fn notes<'a, 'i>(owner: Node<'a, 'i>) -> Option<Node<'a, 'i>> {
+    owner
         .children()
         .find(|n| n.has_tag_name((PRESENTATION, "notes")))
-    {
-        edits.append(notes, frames.to_owned())
-    } else {
-        edits.append(
-            owner,
-            format!(r#"<p:notes xmlns:p="{PRESENTATION}">{frames}</p:notes>"#),
-        )
+}
+
+fn add_frames(
+    owner: Node<'_, '_>,
+    frames: &str,
+    layout: Option<&str>,
+    edits: &mut Edits,
+) -> Result<()> {
+    if let Some(notes) = notes(owner) {
+        return edits.append(notes, frames.to_owned());
     }
+    let layout = match layout {
+        Some(name) => format!(
+            r#" xmlns:s="{STYLE}" s:page-layout-name="{}""#,
+            crate::xml::escape(name)?
+        ),
+        None => String::new(),
+    };
+    edits.append(
+        owner,
+        format!(r#"<p:notes xmlns:p="{PRESENTATION}"{layout}>{frames}</p:notes>"#),
+    )
 }
 
 fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
@@ -63,11 +77,16 @@ fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
             .find(|n| n.has_tag_name((OFFICE, "master-styles")))
             .ok_or(Error::InvalidPackage)?;
         let mut edits = Edits::default();
-        for node in masters
-            .children()
-            .filter(|n| n.has_tag_name((STYLE, "master-page")))
-        {
-            add_frames(node, &shared, &mut edits)?;
+        let pages = || {
+            let nodes = masters.children();
+            nodes.filter(|n| n.has_tag_name((STYLE, "master-page")))
+        };
+        // Microsoft PowerPoint 16.0.20625 does not open a file with a master whose notes have no layout.
+        let layout = pages()
+            .filter_map(notes)
+            .find_map(|n| n.attribute((STYLE, "page-layout-name")));
+        for node in pages() {
+            add_frames(node, &shared, layout, &mut edits)?;
         }
         parts.set(odf::STYLES, edits.apply(source)?)?;
     }
@@ -90,6 +109,7 @@ fn write_notes_frames(parts: &mut Parts, model: &Model) -> Result<()> {
         add_frames(
             *pages.get(index).ok_or(Error::InvalidSlideIndex)?,
             &frames,
+            None,
             &mut edits,
         )?;
     }

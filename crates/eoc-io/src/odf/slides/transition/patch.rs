@@ -123,6 +123,22 @@ fn adjust_filter(
     before_timing(page, encoded("anim:transitionFilter", &changes)?, edits)
 }
 
+/// The transition as the first part of the element that holds the effects.
+pub(in crate::odf::slides) fn at_start(value: &str) -> String {
+    format!(
+        r#"<anim:par xmlns:anim="{ANIM}" xmlns:smil="{SMIL}" smil:begin="0s">{value}</anim:par>"#
+    )
+}
+
+pub(super) fn in_root(value: &str) -> String {
+    format!(
+        r#"<anim:par xmlns:anim="{ANIM}" xmlns:presentation="{PRESENTATION}" presentation:node-type="timing-root">{}</anim:par>"#,
+        at_start(value)
+    )
+}
+
+/// Puts what belongs to the transition before the effects. A page holds one animation element. Microsoft
+/// PowerPoint 16.0.20625 joins the following slides to a page with two.
 pub(super) fn before_timing(page: Node<'_, '_>, value: String, edits: &mut Edits) -> Result<()> {
     let boundary = page.children().find(|node| {
         node.tag_name().namespace() == Some(ANIM)
@@ -130,13 +146,18 @@ pub(super) fn before_timing(page: Node<'_, '_>, value: String, edits: &mut Edits
             || node.has_tag_name((PRESENTATION, "notes"))
             || node.has_tag_name((OFFICE, "annotation"))
     });
-    if let Some(child) = boundary {
-        let pos = child.range().start;
-        edits.replace(pos..pos, value);
-        Ok(())
-    } else {
-        edits.append(page, value)
-    }
+    let Some(child) = boundary else {
+        return edits.append(page, in_root(&value));
+    };
+    let root = child.attribute((PRESENTATION, "node-type")) == Some("timing-root");
+    let (place, value) = match child.first_element_child().filter(|_| root) {
+        Some(first) => (first, at_start(&value)),
+        None if root => return edits.append(child, at_start(&value)),
+        None => (child, in_root(&value)),
+    };
+    let pos = place.range().start;
+    edits.replace(pos..pos, value);
+    Ok(())
 }
 
 fn changes(

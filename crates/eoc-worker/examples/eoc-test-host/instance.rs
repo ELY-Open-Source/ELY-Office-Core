@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use eoc::desk::{Answer, Command, Query, Question, Request};
 use eoc::model::ObjectId;
@@ -128,28 +127,6 @@ fn lines(app: &mut Instance<'_>, key: SessionKey) -> Result<Vec<String>, Failure
 fn recovered(app: &mut Instance<'_>, key: SessionKey) -> Result<u64, Failure> {
     check(app.begin_recovery()? == Some(key), "restore", "order")?;
     Ok(app.finish_recovery()?)
-}
-
-/// Recovers the document and ends the worker after a while. Returns how long a finished recovery took.
-fn stop_during_restore(
-    app: &mut Instance<'_>,
-    key: SessionKey,
-    after: Duration,
-) -> Result<Option<Duration>, Failure> {
-    while let Some(next) = app.begin_recovery()?
-        && next != key
-    {
-        app.finish_recovery()?;
-    }
-    let pid = pid(app)?;
-    Ok(std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(after);
-            stop_own_child(pid)
-        });
-        let begun = Instant::now();
-        app.finish_recovery().ok().map(|_| begun.elapsed())
-    }))
 }
 
 pub fn queues(path: &Path, case: &Case) -> Outcome {
@@ -328,35 +305,26 @@ pub fn isolation(path: &Path, case: &Case) -> Outcome {
     insert(&mut app, a, 12)?;
     insert(&mut app, a, 18)?;
     insert(&mut app, b, 24)?;
-    let begun = Instant::now();
     check(room.points(&mut app)? == 2, "point", "count")?;
-    let mut takes = begun.elapsed();
     stop_own_child(pid(&app)?)?;
     check(app.take_affected()?.len() == 2, "exit", "count")?;
-    // Only losses within the request of the document count, two in a row, so each moment gets three tries.
-    let (mut losses, mut isolated) = (0, Vec::new());
-    while !app.is_isolated(a)? {
-        losses += 1;
-        check(losses <= 1_200, "isolate", "never_within_restore")?;
-        let done = stop_during_restore(&mut app, a, takes * (losses / 3 % 20) / 20)?;
-        takes = done.unwrap_or(takes).min(takes);
-        while let Some(pid) = app.pid() {
-            stop_own_child(pid).ok();
-            isolated.append(&mut app.take_affected()?);
-        }
-        isolated.append(&mut app.take_affected()?);
-        isolated.retain(|lost| lost.isolated);
-        check(!app.is_isolated(b)?, "isolate", "attribution")?;
+    for attempt in 1..=2 {
+        check(app.begin_recovery()? == Some(a), "isolate", "next")?;
+        stop_own_child(pid(&app)?)?;
+        let affected = app.take_affected()?;
+        check(
+            affected.len() == attempt
+                && affected
+                    .iter()
+                    .any(|s| s.session == a && s.isolated == (attempt == 2))
+                && app.is_isolated(a)? == (attempt == 2)
+                && !app.is_isolated(b)?,
+            "isolate",
+            "attribution",
+        )?;
+        recovered(&mut app, b)?;
+        check(lines(&mut app, b)? == ["24"], "isolate", "blocked_peer")?;
     }
-    check(losses >= 2, "isolate", "first_loss")?;
-    check(
-        isolated.len() == 1 && isolated[0].session == a,
-        "isolate",
-        "reported",
-    )?;
-    eprintln!("case={} stage=isolated losses={losses}", case.id);
-    recovered(&mut app, b)?;
-    check(lines(&mut app, b)? == ["24"], "isolate", "blocked_peer")?;
     let refused = app.apply(a, &write(2, "late")).map_err(Error::from);
     check(
         app.begin_recovery()?.is_none() && matches!(refused, Err(Error::InvalidHandle)),

@@ -100,20 +100,6 @@ impl Pager<'_> {
         }
     }
 
-    /// Whether a line refers to a note that stands on its page.
-    pub(super) fn cites_footnote(&self, content: &Content, line: &LineBox) -> bool {
-        let position = self.note_settings().footnote_position;
-        let here = matches!(
-            position.unwrap_or_default(),
-            FootnotePosition::PageBottom | FootnotePosition::BeneathText
-        );
-        let mut marks = content.note_marks.iter();
-        here && marks.any(|mark| {
-            line.bytes.contains(&mark.display.start)
-                && note(self.model, content.object, mark.index).is_ok_and(|(_, foot)| foot)
-        })
-    }
-
     pub(super) fn reserve_notes(
         &mut self,
         content: &Content,

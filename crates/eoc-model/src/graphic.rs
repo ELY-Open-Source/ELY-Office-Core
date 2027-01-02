@@ -2,11 +2,6 @@ use crate::{Drawing, EditTarget, Form, Model, ModelError, Object, ObjectId, Shap
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-mod effects;
-mod shadow;
-pub use effects::{Effects, Glow, InnerShadow, Reflection};
-pub use shadow::Shadow;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Segment {
     Move([i64; 2]),
@@ -91,6 +86,13 @@ pub struct Stroke {
     pub rgba: [u8; 4],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shadow {
+    pub offset_emu: [i64; 2],
+    pub blur_emu: u64,
+    pub rgba: [u8; 4],
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawingStyle {
     /// The outline of a text box that is not a plain rectangle.
@@ -99,7 +101,6 @@ pub struct DrawingStyle {
     pub stroke: Option<Stroke>,
     pub opacity: u8,
     pub shadow: Option<Shadow>,
-    pub effects: Effects,
     pub clip: Option<VectorPath>,
     pub flip_x: bool,
     pub flip_y: bool,
@@ -114,7 +115,6 @@ impl Default for DrawingStyle {
             stroke: None,
             opacity: 255,
             shadow: None,
-            effects: Effects::default(),
             clip: None,
             flip_x: false,
             flip_y: false,
@@ -128,7 +128,6 @@ impl DrawingStyle {
         self.fill.is_none()
             && self.stroke.is_none()
             && self.shadow.is_none()
-            && self.effects == Effects::default()
             && self.clip.is_none()
             && self.opacity == u8::MAX
     }

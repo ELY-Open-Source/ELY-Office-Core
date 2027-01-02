@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use super::lexer::{Kind, Syntax, quoted, scan};
 use super::operators::{self, Operators};
-use super::reference::{Read, name_char};
+use super::reference::{Read, Taken, name_char};
 use super::storage::bare_name;
 use super::{
     Binary, Endpoint, ErrorKind, ExpressionKind, Formula, Reference, Result, Target, error, limit,
@@ -91,6 +91,7 @@ fn area(source: &str, start: usize) -> Result<Read> {
         end_sheet,
         workbook,
         target: Target::Cells { first, last },
+        taken: Taken::Whole,
     })))
 }
 
@@ -136,6 +137,7 @@ pub(super) fn reference(source: &str, start: usize) -> Result<Read> {
         end_sheet: None,
         workbook,
         target: Target::Name(name),
+        taken: Taken::Whole,
     })))
 }
 
@@ -421,8 +423,12 @@ fn translate(source: &str, syntax: Syntax) -> Result<String> {
         if let Some(replacement) = operators.begin(token.bytes.start, &mut out) {
             out.push_str(replacement);
         } else if let Some(prefix) = prefixes.get(&token.bytes.start) {
+            let name = bare_name(text).unwrap_or(text);
+            if prefix.is_empty() && !identifier(name) {
+                return Err(error(ErrorKind::Unrepresentable, token.bytes));
+            }
             out.push_str(prefix);
-            out.push_str(bare_name(text).unwrap_or(text));
+            out.push_str(name);
         } else {
             match token.kind {
                 Kind::Reference(id) if excel => open_address(&formula.references()[id], &mut out)?,

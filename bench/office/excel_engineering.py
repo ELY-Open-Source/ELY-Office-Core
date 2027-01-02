@@ -1,6 +1,4 @@
 """Cases for the engineering functions. excel_cases.py adds them to its own."""
-import random
-
 from excel_cases import array
 from excel_numeric import FEW
 
@@ -88,23 +86,4 @@ def complexes(c):
             c.call(name, [value])
 
 
-def hyperbolas(c):
-    """Where the order of operations, the series of a small sine and large powers decide the last digit."""
-    rnd = random.Random(7)
-    near = ("1E-05", "0.0001", "0.0005", "0.0009", "0.001", "0.0015", "0.003", "0.005", "0.007", "0.009", "0.00999", "0.01", "0.0101", "0.012",
-            "0.015", "0.02", "0.05", "0.07", "0.1", "0.2", "0.5")
-    values = [(sign + part, "1") for part in near for sign in ("", "-")]
-    values += [(f"{rnd.uniform(-9, 9):.{places}f}", f"{rnd.uniform(-4, 4):.{places}f}") for places in (1, 2, 3, 4) for _ in range(12)]
-    values += [(str(size), f"{rnd.uniform(-300, 300):.1f}") for size in (5, 10, 18, 20, 22, 25, 40, 80, 100, 180, 200, 260, 280, 340, 354, 355, 360, 500, 700, 709, 710)]
-    # Beyond the largest power, where the sign of the angle's functions matters.
-    beyond = ("709.79", "-709.9", "-710", "710.3", "710.6", "-710.6", "710.8", "711", "745")
-    values += [(size, angle) for size in beyond for angle in ("0.785", "239.7", "1", "3.54", "-0.275", "2.5")]
-    for hyperbolic, angle in values:
-        across, up = (f'"{a}{"" if b.startswith("-") else "+"}{b}i"' for a, b in ((hyperbolic, angle), (angle, hyperbolic)))
-        for name in ("IMSINH", "IMCOSH", "IMCSCH", "IMSECH"):
-            c.call(name, [across], (1, 1))
-        for name in ("IMSIN", "IMCOS", "IMCSC", "IMSEC", "IMTAN", "IMCOT"):
-            c.call(name, [up], (1, 1))
-
-
-GROUPS = (bases, curves, complexes, hyperbolas)
+GROUPS = (bases, curves, complexes)

@@ -122,11 +122,7 @@ fn conversion_lists_new_manual_breaks_theme_and_controls_before_flattening() -> 
         })?;
         assert!(matches!(
             session.plan_conversion(&changed, FileFormat::Odt(OdfVersion::V1_4)),
-            Err(FileError::Model(eoc::model::ModelError::Restricted {
-                object: Some(locked),
-                reason: eoc::model::DiagnosticKind::ProtectedRegion,
-                ..
-            })) if locked == id
+            Err(FileError::ReadOnly)
         ));
     }
     Ok(())

@@ -41,6 +41,10 @@ fn check_read_only(bytes: &[u8], input: Input, reason: DiagnosticKind) -> Result
     package.check_show_comment()?;
     let full = preview(&doc, reason, 3)?;
     assert_eq!(package.encode(&full), Err(Error::ReadOnly));
+    for target in formats().filter(|f| f.app() == Show && Input::Document(*f) != input) {
+        let refused = package.plan_conversion(&full, target).err();
+        assert_eq!(refused, Some(Error::ReadOnly), "{target:?}");
+    }
 
     with_file(bytes, |file| {
         let mut session = Session::default();

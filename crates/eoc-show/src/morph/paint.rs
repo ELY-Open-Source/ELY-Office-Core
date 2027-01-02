@@ -384,22 +384,7 @@ impl Painter<'_> {
             _ => None,
         };
         if let Some(texture) = texture {
-            let reach = match &look.body {
-                Body::Table(id) => self.morph.reaches.get(id),
-                _ => None,
-            };
-            let Some(reach) = reach else {
-                return self.stretch(look, &texture, out);
-            };
-            let mut wide = look.clone();
-            let [x, y]: [f64; 2] = std::array::from_fn(|i| reach.shift[i] * look.size[i]);
-            let (sin, cos) = (look.angle / 60_000.).to_radians().sin_cos();
-            wide.center[0] += x * cos - y * sin;
-            wide.center[1] += x * sin + y * cos;
-            for (size, scale) in wide.size.iter_mut().zip(reach.scale) {
-                *size *= scale;
-            }
-            return self.stretch(&wide, &texture, out);
+            return self.stretch(look, &texture, out);
         }
         if look.text.runs.is_empty() {
             return self.solid(look, out);

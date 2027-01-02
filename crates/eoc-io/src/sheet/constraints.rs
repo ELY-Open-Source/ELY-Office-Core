@@ -34,7 +34,6 @@ pub(super) struct Formats<'a> {
     fonts: Vec<Node<'a, 'a>>,
     /// The font of cells without a format of their own.
     plain: super::styles::Face,
-    plain_of_office: bool,
     font_values: BTreeMap<u32, super::styles::Face>,
     loaded: Vec<bool>,
     pub(super) unlocked: BTreeSet<u32>,
@@ -78,14 +77,7 @@ impl Formats<'_> {
             .transpose()?
             .unwrap_or(0);
         self.plain = self.face(id)?;
-        if let Some(&font) = self.fonts.get(id as usize) {
-            self.plain_of_office = super::styles::of_new_workbook(font)?;
-        }
         Ok(())
-    }
-
-    pub(super) fn plain_of_office(&self) -> bool {
-        self.plain_of_office
     }
 
     pub(super) fn plain(&self) -> &super::styles::Face {

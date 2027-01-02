@@ -4,7 +4,6 @@ mod look;
 mod numbers;
 pub(crate) use font::Face;
 use font::FontList;
-pub(in crate::sheet) use font::of_new_workbook;
 pub(super) use look::{Colors, INDENT, Looks};
 pub(super) use numbers::Numbers;
 pub(crate) use numbers::builtin;

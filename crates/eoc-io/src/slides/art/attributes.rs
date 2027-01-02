@@ -195,7 +195,7 @@ fn paint(
     edits: &mut Edits,
 ) -> Result<()> {
     let (p, a) = (class.presentation(), class.drawing());
-    if old.opacity != new.opacity || old.clip != new.clip {
+    if old.opacity != new.opacity || old.shadow != new.shadow || old.clip != new.clip {
         return Err(Error::Unrepresentable);
     }
     let group = node.has_tag_name((p, "grpSp"));
@@ -319,23 +319,6 @@ fn paint(
                 text,
                 edits,
             )?;
-        }
-    }
-    if (old.shadow, old.effects) != (new.shadow, new.effects) {
-        let (shadow, effects) = (new.shadow.as_ref(), &new.effects);
-        let text = slides::design::cast::list(class, shadow, effects, |rgba| color(class, rgba));
-        let text = format!(r#"<a:effectLst xmlns:a="{a}">{text}</a:effectLst>"#);
-        if child(props, a, "effectDag")?.is_some() {
-            return Err(Error::Unrepresentable);
-        }
-        if let Some(list) = child(props, a, "effectLst")? {
-            // Other effects stay as they are only when nothing touches the list.
-            if !slides::design::cast::complete(list, class)? {
-                return Err(Error::Unrepresentable);
-            }
-            edits.replace(list.range(), text);
-        } else {
-            insert_before(props, a, &["scene3d", "sp3d", "extLst"], text, edits)?;
         }
     }
     Ok(())

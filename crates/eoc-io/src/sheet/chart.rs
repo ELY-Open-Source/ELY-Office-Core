@@ -30,7 +30,8 @@ pub(crate) fn numbers(
         for range in item.error_ranges() {
             ranges.entry(range.table).or_default().push(range);
         }
-        if let Some(x) = item.categories.filter(|_| item.kind == ChartKind::Scatter) {
+        if item.kind == ChartKind::Scatter {
+            let x = item.categories.ok_or(Error::InvalidRange)?;
             ranges.entry(x.table).or_default().push(x);
         }
     }

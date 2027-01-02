@@ -683,7 +683,6 @@ fn pivots(
                     table: new,
                     ..pivot.output
                 },
-                body_columns: pivot.body_columns,
                 cache: pivot.cache.clone(),
             });
         }

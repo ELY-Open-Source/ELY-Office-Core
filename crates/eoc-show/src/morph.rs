@@ -92,8 +92,6 @@ pub enum Reason {
     TextContent,
     /// Text shadows and highlights are painted with the finished box only.
     TextEffect,
-    /// Glow, soft edge, inner shadow and reflection are painted with the finished object only.
-    Effect,
     /// A group effect or a skewed member needs the finished group.
     GroupEffect,
     /// An animation leaves the object scaled, clipped or partly visible.
@@ -133,16 +131,8 @@ pub struct Morph {
     ranks: Vec<[f64; 2]>,
     charts: BTreeMap<ObjectId, chart::ChartLayout>,
     tables: Vec<ObjectId>,
-    reaches: BTreeMap<ObjectId, Reach>,
     pairs: Vec<(ObjectId, ObjectId)>,
     issues: Vec<Issue>,
-}
-
-/// Where the picture of a table lies beside its frame, in sizes of the frame.
-#[derive(Clone, Copy)]
-struct Reach {
-    shift: [f64; 2],
-    scale: [f64; 2],
 }
 
 enum Obstacle {
@@ -626,7 +616,6 @@ impl Morph {
             ranks,
             charts,
             tables,
-            reaches: BTreeMap::new(),
             pairs,
             issues,
         })
@@ -656,26 +645,6 @@ impl Morph {
     /// Tables whose finished frames the caller passes to `frame` as straight RGBA8.
     pub fn tables(&self) -> &[ObjectId] {
         &self.tables
-    }
-
-    /// The picture of this table covers another area of its slide than the frame does.
-    pub fn set_table_area(&mut self, id: ObjectId, area: SlideRect) -> Result<()> {
-        let frame = self.snapshot.model().slide_frame(id)?;
-        let frame = frame.ok_or(Error::UnsupportedObject(id))?;
-        let center = |rect: SlideRect| {
-            [
-                rect.left_emu as f64 + rect.width_emu as f64 / 2.,
-                rect.top_emu as f64 + rect.height_emu as f64 / 2.,
-            ]
-        };
-        let size = |rect: SlideRect| [rect.width_emu as f64, rect.height_emu as f64];
-        let ([from, to], [old, new]) = ([frame, area].map(center), [frame, area].map(size));
-        let reach = Reach {
-            shift: std::array::from_fn(|i| (to[i] - from[i]) / old[i]),
-            scale: std::array::from_fn(|i| new[i] / old[i]),
-        };
-        self.reaches.insert(id, reach);
-        Ok(())
     }
 
     /// A complete premultiplied RGBA8 viewport. Progress runs from 0 to 1, or back.

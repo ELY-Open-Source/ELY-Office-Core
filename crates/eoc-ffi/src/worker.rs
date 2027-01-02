@@ -1,42 +1,24 @@
-mod background;
-mod clip;
-mod content;
-mod input;
-mod view;
-
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::eoc_worker::{
     Affected, Clocks, Custody, IdlePool, Instance, KeepError, KeptEvent, LostBranch, Restored,
-    SessionKey, Settlement, Surface,
+    SessionKey, Settlement,
 };
-use eoc::desk::{
-    Answer, Basis, Command, Info, Operation, Query, Question, Request as Edit, Revision, Update,
-    Words,
-};
+use eoc::desk::{Answer, Basis, Command, Operation, Query, Question, Request as Edit};
 use eoc::recovery::{self, BranchId, Limits, Store};
 use eoc::storage::{Target, TargetError};
-use eoc::{Access, Credential, DocumentApp, FileFormat, SaveTarget, Session};
+use eoc::{Access, Credential, DocumentApp, SaveTarget, Session};
 
 use crate::abi::*;
 use crate::buffer::Buffer;
-use crate::document::describe_input;
 use crate::engine::{Engine, event, in_callback};
 use crate::failure::{Failure, contain, guard};
 use crate::raw::{Output, Place, bytes, input, text, value};
 use crate::registry;
-use crate::task::Task;
-
-pub(crate) use background::Opened;
-pub use background::*;
-pub use clip::*;
-pub use content::*;
-pub use input::*;
-pub use view::*;
 
 const POLL: Duration = Duration::from_millis(250);
 
@@ -54,14 +36,6 @@ struct Host<'a> {
     store: Store,
     /// What an earlier process left behind and nobody has asked for yet.
     lost: Option<VecDeque<LostEntry>>,
-    /// Views given out so far.
-    views: u64,
-    /// The last picture of each view that is open, by document and view.
-    surfaces: BTreeMap<(u64, u64), Surface>,
-    /// What charts say where their file leaves the wording open.
-    words: BTreeMap<u64, Words>,
-    /// Documents that only results of tasks name so far, and how many of them do.
-    offered: BTreeMap<u64, usize>,
 }
 
 type LostEntry = (LostBranch, Option<PathBuf>);
@@ -70,9 +44,6 @@ type Request = Box<dyn for<'a> FnOnce(&mut Host<'a>) + Send>;
 
 /// Dropping the sender ends the process and its thread.
 pub(crate) struct WorkerCell {
-    engine: Arc<Engine>,
-    app: DocumentApp,
-    tasks: Mutex<Vec<Weak<Task>>>,
     requests: Mutex<Option<Sender<Request>>>,
     stopped: Mutex<Receiver<Result<(), Failure>>>,
 }
@@ -104,40 +75,6 @@ impl WorkerCell {
             .map_err(|_| ended())?;
         answer.recv().map_err(|_| ended())?
     }
-
-    fn track(&self, task: &Arc<Task>) -> Result<(), Failure> {
-        let mut tasks = self.tasks.lock().map_err(Failure::poisoned)?;
-        tasks.retain(|task| task.strong_count() > 0);
-        tasks.push(Arc::downgrade(task));
-        Ok(())
-    }
-
-    /// Takes no more requests and stops the one of a task, so that the end does not wait for it.
-    fn stop(&self) -> Result<(), Failure> {
-        drop(self.requests.lock().map_err(Failure::poisoned)?.take());
-        let tasks = std::mem::take(&mut *self.tasks.lock().map_err(Failure::poisoned)?);
-        for task in tasks.iter().filter_map(Weak::upgrade) {
-            task.cancel();
-        }
-        Ok(())
-    }
-}
-
-fn numbers(version: Revision) -> eoc_revision {
-    eoc_revision {
-        revision: version.revision,
-        calculation: version.calculation,
-        external: version.external,
-    }
-}
-
-fn basis(expected: eoc_revision) -> Basis {
-    Revision {
-        revision: expected.revision,
-        calculation: expected.calculation,
-        external: expected.external,
-    }
-    .into()
 }
 
 impl Host<'_> {
@@ -163,11 +100,9 @@ impl Host<'_> {
                 unknown,
                 ..
             } = affected;
-            let document = self.number(session);
-            self.forget_window(document);
             let mut exited = eoc_event {
                 status: EOC_INTERNAL_ERROR,
-                document,
+                document: self.number(session),
                 ..event(EOC_EVENT_WORKER_EXITED, self.worker)
             };
             exited.previous.revision = revision;
@@ -179,71 +114,6 @@ impl Host<'_> {
             self.engine.publish(exited);
         }
         Ok(())
-    }
-
-    /// Views and words end with the process or the document that held them.
-    fn forget_window(&mut self, document: u64) {
-        self.surfaces.retain(|&(owner, _), _| owner != document);
-        self.words.remove(&document);
-    }
-
-    fn current(&self, document: u64) -> Result<Basis, Failure> {
-        Ok(self.instance.version(self.key(document)?)?.into())
-    }
-
-    fn ask(&mut self, document: u64, basis: Basis, query: Query) -> Result<Answer, Failure> {
-        let key = self.key(document)?;
-        Ok(self.instance.ask(key, &Question { basis, query })?)
-    }
-
-    /// Runs a command on a document or one of its views and tells when it changed the document.
-    fn run(
-        &mut self,
-        document: u64,
-        at: (Basis, Option<u64>),
-        command: Command,
-    ) -> Result<Update, Failure> {
-        self.perform(document, at, command, None)
-    }
-
-    fn run_until(
-        &mut self,
-        document: u64,
-        at: (Basis, Option<u64>),
-        command: Command,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Update, Failure> {
-        self.perform(document, at, command, Some(cancelled))
-    }
-
-    fn perform(
-        &mut self,
-        document: u64,
-        (basis, view): (Basis, Option<u64>),
-        command: Command,
-        cancelled: Option<&dyn Fn() -> bool>,
-    ) -> Result<Update, Failure> {
-        let key = self.key(document)?;
-        let before = self.instance.version(key)?;
-        let request = Edit {
-            basis,
-            view,
-            command,
-        };
-        let update = match cancelled {
-            Some(cancelled) => self.instance.apply_until(key, &request, cancelled)?,
-            None => self.instance.apply(key, &request)?,
-        };
-        if update.version != before {
-            self.edited = true;
-            self.engine.publish(eoc_event {
-                document,
-                previous: numbers(before),
-                current: numbers(update.version),
-                ..event(EOC_EVENT_DOCUMENT_CHANGED, self.worker)
-            });
-        }
-        Ok(update)
     }
 
     /// Writes the recovery points that are due. A document that fails does not stop the others.
@@ -312,22 +182,9 @@ impl Host<'_> {
         self.issued
     }
 
-    fn describe(&mut self, document: u64) -> Result<Info, Failure> {
-        let basis = self.current(document)?;
-        match self.ask(document, basis, Query::Info)? {
-            Answer::Info(info) => Ok(info),
-            _ => Err(Failure::internal("worker.answer")),
-        }
-    }
-
     fn info(&mut self, document: u64) -> Result<eoc_worker_document_info, Failure> {
         let key = self.key(document)?;
         let state = self.instance.file_state(key)?;
-        let info = self.describe(document)?;
-        let input = info
-            .input
-            .ok_or_else(|| Failure::internal("worker.input"))?;
-        let [app, input, format, variant] = describe_input(input);
         let recovered = self
             .instance
             .recovered(key)?
@@ -336,23 +193,15 @@ impl Host<'_> {
             size: 0,
             version: 0,
             document,
-            revision: numbers(info.version),
+            revision: state.version.revision,
             saved_revision: state.saved.revision,
-            object_count: info.objects as u64,
-            app,
-            input,
-            format,
-            variant,
             modified: state.is_modified().into(),
             read_only: (state.access == Access::ReadOnly).into(),
-            can_undo: info.can_undo.into(),
-            can_redo: info.can_redo.into(),
             has_file: self.instance.file_path(key)?.is_some().into(),
             recovered: match recovered {
                 None => EOC_RECOVERED_NONE,
                 Some(Restored::File) => EOC_RECOVERED_FILE,
                 Some(Restored::Point) => EOC_RECOVERED_POINT,
-                Some(Restored::Bytes) => EOC_RECOVERED_BYTES,
             },
             unsettled: self.instance.open_operation(key)?.is_some().into(),
             reserved: 0,
@@ -400,14 +249,34 @@ impl Host<'_> {
     }
 
     fn state(&mut self, document: u64) -> Result<eoc_worker_state, Failure> {
-        let info = self.describe(document)?;
-        let (revision, objects) = (info.version.revision, info.objects as u64);
-        Ok(describe(document, revision, objects))
+        let key = self.key(document)?;
+        let revision = self.instance.revision(key)?;
+        let question = Question {
+            basis: Basis::revision(revision),
+            query: Query::Info,
+        };
+        let Answer::Info(info) = self.instance.ask(key, &question)? else {
+            return Err(Failure::internal("worker.answer"));
+        };
+        Ok(describe(document, revision, info.objects as u64))
     }
 
-    fn open(&mut self, format: FileFormat) -> Result<u64, Failure> {
+    fn execute(&mut self, document: u64, expected: u64, command: Command) -> Result<(), Failure> {
+        let key = self.key(document)?;
+        let request = Edit {
+            basis: Basis::revision(expected),
+            view: None,
+            command,
+        };
+        self.instance.apply(key, &request)?;
+        self.edited = true;
+        Ok(())
+    }
+
+    /// Opens an empty document in the usual format of the worker's application.
+    fn open(&mut self, app: DocumentApp) -> Result<u64, Failure> {
         let mut session = Session::default();
-        let data = session.create(format).and_then(|id| {
+        let data = session.create(app.default_format()).and_then(|id| {
             let snapshot = session.document(id)?.snapshot()?;
             session.encode(&snapshot, SaveTarget::NewFile)
         })?;
@@ -492,10 +361,6 @@ fn serve(engine: &Arc<Engine>, startup: Startup) -> Result<(), Failure> {
         edited: false,
         store,
         lost: None,
-        views: 0,
-        surfaces: BTreeMap::new(),
-        words: BTreeMap::new(),
-        offered: BTreeMap::new(),
     };
     loop {
         match startup.incoming.recv_timeout(POLL) {
@@ -547,9 +412,6 @@ fn start(
         .recv()
         .map_err(|_| Failure::internal("worker.start"))??;
     let cell = Arc::new(WorkerCell {
-        engine: Arc::clone(engine),
-        app,
-        tasks: Mutex::default(),
         requests: Mutex::new(Some(requests)),
         stopped: Mutex::new(stopped),
     });
@@ -618,8 +480,8 @@ pub unsafe extern "C" fn eoc_worker_open(worker: eoc_worker, document: *mut u64)
         // SAFETY: eoc.h requires a writable number.
         let output = unsafe { Place::new(document)? };
         output.write(registry::get::<WorkerCell>(worker)?.call(|host| {
-            let format = host.app.default_format();
-            host.open(format)
+            let app = host.app;
+            host.open(app)
         })?);
         Ok(())
     })
@@ -652,7 +514,7 @@ pub unsafe extern "C" fn eoc_worker_execute(
         };
         let state = registry::get::<WorkerCell>(worker)?.call(move |host| {
             if let Some(command) = command {
-                host.run(document, (Basis::revision(expected), None), command)?;
+                host.execute(document, expected, command)?;
             } else if host.instance.revision(host.key(document)?)? != expected {
                 return Err(::eoc_worker::Error::StaleRevision.into());
             }
@@ -714,9 +576,12 @@ pub unsafe extern "C" fn eoc_worker_open_file(
         let secret = unsafe { bytes(options.credential, options.credential_length)? };
         let secret = credential(secret);
         output.write(registry::get::<WorkerCell>(worker)?.call(move |host| {
-            let (document, _) = host.open_path(&path, secret)?;
-            host.offered.remove(&document);
-            Ok(document)
+            let now = elapsed(host.started);
+            let opened = match secret {
+                Some(secret) => host.instance.open_protected_file(&path, secret, now),
+                None => host.instance.open_file(&path, now),
+            };
+            Ok(host.issue(opened?.key()))
         })?);
         Ok(())
     })
@@ -906,7 +771,6 @@ fn close_document(worker: eoc_worker, document: u64, discard: bool) -> eoc_statu
                 host.instance.close(key)?;
             }
             host.documents.remove(&document);
-            host.forget_window(document);
             Ok(())
         })
     })
@@ -926,7 +790,7 @@ pub extern "C" fn eoc_worker_discard_document(worker: eoc_worker, document: u64)
 pub extern "C" fn eoc_worker_close(worker: eoc_worker) -> eoc_status {
     guard(|| {
         let (cell, _entry) = registry::remove::<WorkerCell>(worker)?;
-        cell.stop()?;
+        drop(cell.requests.lock().map_err(Failure::poisoned)?.take());
         if in_callback() {
             return Ok(());
         }

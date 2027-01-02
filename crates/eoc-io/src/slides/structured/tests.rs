@@ -253,7 +253,7 @@ fn invalid_merge_or_nonempty_covered_cell_is_never_silently_dropped() -> Result<
             ..Cell::default()
         },
     )?;
-    let xml = tables::create(&table, BOUNDS, Conformance::Strict)?;
+    let xml = tables::create(&table, BOUNDS, a)?;
     for bad in [
         xml.replace("hMerge=\"1\"", "hMerge=\"0\""),
         xml.replace("<a:p/>", "<a:p><a:r><a:t>2</a:t></a:r></a:p>"),

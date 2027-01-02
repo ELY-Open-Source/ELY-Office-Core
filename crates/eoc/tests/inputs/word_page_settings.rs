@@ -242,11 +242,11 @@ fn continuous_paper_changes_and_note_settings_round_trip_at_physical_section_bou
             second.columns,
             [
                 Column {
-                    width: 6259,
+                    width: 6619,
                     gap_after: 720
                 },
                 Column {
-                    width: 6259,
+                    width: 6619,
                     gap_after: 0
                 },
             ]
@@ -269,7 +269,6 @@ fn continuous_paper_changes_and_note_settings_round_trip_at_physical_section_bou
         a_section.notes.footnotes.restart = Some(NoteRestart::EachPage);
         a_section.page.width = 12240;
         a_section.page.height = 15840;
-        (a_section.page.left, a_section.page.right) = (1440, 1440);
         a_section.columns = vec![
             Column {
                 width: 3750,
@@ -386,116 +385,6 @@ fn an_unrelated_extension_named_like_the_column_setting_stays_protected() -> Res
                 Capability::Preserve
             );
         }
-    }
-    Ok(())
-}
-
-/// Word 16.0.20625 gives each missing value on its own: section properties, then the page width and
-/// height and the margins at the left, right, top and bottom.
-const UNNAMED: &[(&str, [i32; 6])] = &[
-    ("", [12240, 15840, 1800, 1800, 1440, 1440]),
-    ("<d:sectPr/>", [12240, 15840, 1800, 1800, 1440, 1440]),
-    (
-        r#"<d:sectPr><d:pgSz d:w="11906" d:h="16838"/></d:sectPr>"#,
-        [11906, 16838, 1800, 1800, 1440, 1440],
-    ),
-    (
-        r#"<d:sectPr><d:pgMar d:left="1000"/></d:sectPr>"#,
-        [12240, 15840, 1000, 1800, 1440, 1440],
-    ),
-    (
-        r#"<d:sectPr><d:pgMar d:top="1000" d:bottom="1000"/></d:sectPr>"#,
-        [12240, 15840, 1800, 1800, 1000, 1000],
-    ),
-];
-
-fn sizes(section: &Section) -> [i32; 6] {
-    let page = section.page;
-    let wide = |value: u32| i32::try_from(value).unwrap();
-    [
-        wide(page.width),
-        wide(page.height),
-        wide(page.left),
-        wide(page.right),
-        page.top,
-        page.bottom,
-    ]
-}
-
-#[test]
-fn a_file_that_names_no_page_gets_the_one_word_takes() -> Result<()> {
-    let text = |text: &str| format!("<d:p><d:r><d:t>{text}</d:t></d:r></d:p>");
-    let margin = |page: &OutputPage| page.lines[0].x / EMU_PER_TWIP;
-    for class in [Strict, Transitional] {
-        for (properties, expected) in UNNAMED {
-            let body = [&text("A"), &text("B"), *properties].concat();
-            let bytes = fixture(class, &body, "", "")?;
-            let (package, doc) = Package::open(&bytes)?;
-            let start = doc.snapshot()?;
-            assert_eq!(sizes(section(&start, 0)?), *expected, "{properties}");
-            assert_eq!(margin(&preview(&start)[0]), i64::from(expected[2]));
-            // An edit of the text writes nothing about the page.
-            let ids = start.model().order().to_vec();
-            let typed = doc.edit(start.version(), |tx| {
-                tx.replace_utf8(EditTarget::Object(ids[1]), &[(0..1, "C")])?;
-                tx.split_paragraph(ids[0], 1).map(drop)
-            })?;
-            let saved = part(&package.encode(&typed)?, MAIN)?;
-            assert_eq!(
-                saved.matches("sectPr").count(),
-                body.matches("sectPr").count()
-            );
-            assert!(saved.contains(*properties), "{saved}");
-            // Another margin is written together with the values that stay.
-            let moved = doc.edit(typed.version(), |tx| {
-                let mut props = tx.model().paragraph_properties(ids[0])?.clone();
-                let section = props.section.as_mut();
-                section
-                    .ok_or(eoc_model::ModelError::InvalidLocation)?
-                    .page
-                    .left = 2000;
-                tx.set_paragraph_properties(ids[0], props)
-            })?;
-            let (_, again) = Package::open(&package.encode(&moved)?)?;
-            let mut expected = *expected;
-            expected[2] = 2000;
-            assert_eq!(
-                sizes(section(&again.snapshot()?, 0)?),
-                expected,
-                "{properties}"
-            );
-        }
-        // The text behind the last section properties has a page of its own.
-        let inner =
-            r#"<d:p><d:pPr><d:sectPr><d:pgSz d:w="9000" d:h="9000"/></d:sectPr></d:pPr></d:p>"#;
-        let bytes = fixture(class, &[inner, &text("A")].concat(), "", "")?;
-        let (_, doc) = Package::open(&bytes)?;
-        let start = doc.snapshot()?;
-        assert_eq!(
-            sizes(section(&start, 0)?),
-            [9000, 9000, 1800, 1800, 1440, 1440]
-        );
-        assert_eq!(sizes(section(&start, 1)?), UNNAMED[0].1);
-    }
-    Ok(())
-}
-
-#[test]
-fn a_new_document_names_its_page() -> Result<()> {
-    for class in [Strict, Transitional] {
-        let (package, doc) = Package::create(FileFormat::Docx(class))?;
-        let start = doc.snapshot()?;
-        let shown = [11906, 16838, 1440, 1440, 1440, 1440];
-        assert_eq!(sizes(section(&start, 0)?), shown);
-        // Without a section the model shows the same page.
-        let plain = doc.edit(start.version(), |tx| {
-            let first = tx.model().order()[0];
-            let mut props = tx.model().paragraph_properties(first)?.clone();
-            props.section = None;
-            tx.set_paragraph_properties(first, props)
-        })?;
-        let (_, again) = Package::open(&package.encode(&plain)?)?;
-        assert_eq!(sizes(section(&again.snapshot()?, 0)?), shown);
     }
     Ok(())
 }

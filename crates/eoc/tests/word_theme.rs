@@ -166,16 +166,20 @@ fn fixture(
 ) -> Result<Vec<u8>> {
     let bytes = create(class)?;
     let path = related(&bytes, class, "theme")?;
-    let (w, _, _) = namespaces(class);
+    let (w, _, r) = namespaces(class);
     let content = update(part(&bytes, &path)?);
     let mut links = part(&bytes, LINKS)?.replace(&format!("/{path}"), &format!("/{THEME}"));
     let mut types = part(&bytes, TYPES)?.replace(&format!("/{path}"), &format!("/{THEME}"));
     if !mapping.is_empty() {
-        // The settings of the new document give way to these.
-        for text in [&mut links, &mut types] {
-            assert!(text.contains("/word/settings.xml"));
-            *text = text.replace("/word/settings.xml", &format!("/{SETTINGS}"));
-        }
+        links = links.replace(
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="s" Type="{r}/settings" Target="/{SETTINGS}"/></Relationships>"#
+            ),
+        );
+        types = types.replace("</Types>", &format!(
+            r#"<Override PartName="/{SETTINGS}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#
+        ));
     }
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
@@ -192,7 +196,6 @@ fn fixture(
             LINKS => add(LINKS, links.as_bytes())?,
             TYPES => add(TYPES, types.as_bytes())?,
             s if s == path => add(THEME, content.as_bytes())?,
-            "word/settings.xml" if !mapping.is_empty() => {}
             name => add(name, &value)?,
         }
     }

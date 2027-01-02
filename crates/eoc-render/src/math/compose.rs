@@ -66,17 +66,11 @@ impl Node {
         self.rule(0, top, width, m.rule)
     }
 
-    pub(super) fn scripts(&mut self, m: Metrics, up: i64, letters: bool, [sub, sup]: [bool; 2]) {
+    pub(super) fn scripts(&mut self, m: Metrics, sub: bool, sup: bool) {
         let (base, scripts) = self.children.split_at_mut(1);
         let base = &base[0];
-        let (mut up, mut down) = if letters {
-            (up, m.sub_down)
-        } else {
-            (
-                up.max(base.ascent - m.sup_drop),
-                m.sub_down.max(base.descent + m.sub_drop),
-            )
-        };
+        let mut down = m.sub_down.max(base.descent + m.rule);
+        let mut up = m.sup_up.max(base.ascent - m.x_height / 2);
         if sub {
             down = down.max(scripts[0].ascent - m.sub_top);
         }

@@ -89,15 +89,6 @@ fn half_points(raw: &str) -> Result<i32> {
     Ok(twips / 10)
 }
 
-/// In hundredths of a point.
-pub(in crate::word) fn font_size(raw: &str) -> Result<NonZeroU32> {
-    let points = half_points(raw)?;
-    if !(2..=3277).contains(&points) {
-        return Err(Error::InvalidPackage);
-    }
-    NonZeroU32::new(points as u32 * 50).ok_or(Error::InvalidPackage)
-}
-
 pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
     use crate::word::sections::{measure, on, one};
     let bit = |name| {
@@ -141,14 +132,15 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
     let color_rgb = child(pr, w, "color")
         .and_then(|c| c.attribute((w, "val")))
         .and_then(rgb);
-    // Word keeps a second size, weight and slant for runs of complex scripts, whatever their letters are.
-    let complex = bit("cs")? == Some(true) || bit("rtl")? == Some(true);
-    let [size, bold, italic] = if complex {
-        ["szCs", "bCs", "iCs"]
-    } else {
-        ["sz", "b", "i"]
-    };
-    let size = number(size)?.map(font_size).transpose()?;
+    let size = number("sz")?
+        .map(|raw| {
+            let points = half_points(raw)?;
+            if !(2..=3277).contains(&points) {
+                return Err(Error::InvalidPackage);
+            }
+            NonZeroU32::new(points as u32 * 50).ok_or(Error::InvalidPackage)
+        })
+        .transpose()?;
     let highlight_rgb = match val(pr, w, "highlight") {
         Some(name) => PALETTE.iter().find(|(s, _)| name == *s).map(|(_, c)| *c),
         None => child(pr, w, "shd")
@@ -190,8 +182,8 @@ pub(in crate::word) fn run(pr: Node<'_, '_>, w: &str) -> Result<Format> {
         snap_to_grid: bit("snapToGrid")?,
         font_family: family,
         font_size_hundredths_pt: size,
-        bold: bit(bold)?,
-        italic: bit(italic)?,
+        bold: bit("b")?,
+        italic: bit("i")?,
         hidden: bit("vanish")?,
         color_rgb,
         script,

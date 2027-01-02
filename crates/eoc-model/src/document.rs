@@ -223,21 +223,6 @@ pub struct Document {
 // Keep the fork private so a callback cannot take its IDs into another document.
 pub struct Transaction<'a>(pub(crate) &'a mut Model, &'a mut text::Edits);
 
-impl Transaction<'_> {
-    /// Carries out one step, or takes all of it back when it fails.
-    pub(crate) fn attempt<T>(
-        &mut self,
-        step: impl FnOnce(&mut Transaction<'_>) -> Result<T, ModelError>,
-    ) -> Result<T, ModelError> {
-        let (model, edits) = (self.0.fork(), self.1.clone());
-        let result = step(self);
-        if result.is_err() {
-            (*self.0, *self.1) = (model, edits);
-        }
-        result
-    }
-}
-
 impl Model {
     /// Changes a state that belongs to no document.
     pub(crate) fn change<T>(

@@ -3,7 +3,7 @@ use eoc_model::{
 };
 use eoc_table::{
     eval::{Context, evaluate},
-    formula::{ErrorKind, from_excel_formula, parse, to_excel_formula},
+    formula::{ErrorKind, parse, to_excel_formula},
 };
 
 fn check(input: &str, expected: &str) {
@@ -63,50 +63,6 @@ fn only_supported_future_functions_get_their_storage_prefixes() {
     ] {
         check(unchanged, unchanged);
     }
-}
-
-/// Excel 16.0.20625 stores and shows them so. It reads `[@Amount]` in a file as #REF!.
-#[test]
-fn references_to_the_own_row_have_a_long_form_in_the_file() {
-    for (shown, stored) in [
-        ("=[@Amount]*2", "=[[#This Row],[Amount]]*2"),
-        ("=Sales[@Amount]*2", "=Sales[[#This Row],[Amount]]*2"),
-        ("=Sales[@]", "=Sales[#This Row]"),
-        ("=SUM(Sales[@])", "=SUM(Sales[#This Row])"),
-        (
-            "=SUM(Sales[@[Amount]:[Units]])",
-            "=SUM(Sales[[#This Row],[Amount]:[Units]])",
-        ),
-        (
-            "=Sales[@Amount]:Sales[@Units]",
-            "=Sales[[#This Row],[Amount]]:Sales[[#This Row],[Units]]",
-        ),
-        ("=Sales[@[Unit price]]", "=Sales[[#This Row],[Unit price]]"),
-        (
-            "=Sales[@[a''b '[x']'#'@]]",
-            "=Sales[[#This Row],[a''b '[x']'#'@]]",
-        ),
-        (
-            "=XLOOKUP([@Amount],[Amount],[Units])",
-            "=_xlfn.XLOOKUP([[#This Row],[Amount]],[Amount],[Units])",
-        ),
-        (
-            "=LET(x,[@Amount],x*Sales[@Units])",
-            "=_xlfn.LET(_xlpm.x,[[#This Row],[Amount]],_xlpm.x*Sales[[#This Row],[Units]])",
-        ),
-        ("=@Sales[Amount]", "=_xlfn.SINGLE(Sales[Amount])"),
-    ] {
-        check(shown, stored);
-        assert_eq!(from_excel_formula(stored).unwrap(), shown, "{stored}");
-        assert_eq!(from_excel_formula(shown).unwrap(), shown);
-    }
-    let bare = "=Sales[[#This Row],[a''b '[x']'#@]]";
-    let shown = from_excel_formula(bare).unwrap();
-    assert_eq!(shown, "=Sales[@[a''b '[x']'#'@]]");
-    check(
-        "=Sales[@ Amount]+\"[@Amount]\"&[1]Data!A1",
-        "=Sales[[#This Row],[Amount]]+\"[@Amount]\"&[1]Data!A1",
-    );
 }
 
 #[test]

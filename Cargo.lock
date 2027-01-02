@@ -743,7 +743,6 @@ dependencies = [
  "libm",
  "regex",
  "regex-syntax",
- "roxmltree",
 ]
 
 [[package]]

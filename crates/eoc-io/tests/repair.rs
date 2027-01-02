@@ -211,15 +211,6 @@ fn append_to_existing_relationships_preserves_xml_binary_and_comment() -> Result
 fn restore_unique_default_main_type_but_never_pick_between_matches() -> Result<()> {
     let mut files = blank(Docx(Transitional))?;
     files.remove(ROOT).unwrap();
-    // The main part is the only XML file here, so that one default type fits it alone.
-    files.remove("word/_rels/document.xml.rels").unwrap();
-    for kind in ["styles", "settings"] {
-        files.remove(format!("word/{kind}.xml").as_str()).unwrap();
-        let declaration = format!(
-            r#"<Override xmlns="http://schemas.openxmlformats.org/package/2006/content-types" PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
-        );
-        replace(&mut files, TYPES, &declaration, "");
-    }
     replace(&mut files, TYPES, "<Override ", "<Default ");
     replace(
         &mut files,

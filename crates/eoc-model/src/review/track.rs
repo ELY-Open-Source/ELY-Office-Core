@@ -167,7 +167,6 @@ pub(super) fn publish(
     sequence: &Sequence,
 ) -> Result<(), ModelError> {
     let len = paragraph(tx.model(), id)?.len();
-    let remarks = tx.0.lift_comments(id, 0)?;
     let entry = tx.0.objects.get_mut(&id);
     entry.ok_or(ModelError::MissingObject(id))?.revisions = None;
     let edits = sequence.edits(len);
@@ -180,8 +179,6 @@ pub(super) fn publish(
     }
     restore_formats(tx, id, &sequence.patches())?;
     install(tx.0, id, sequence.revisions()?)?;
-    let gone = tx.0.settle_comments(id, remarks, sequence)?;
-    tx.0.drop_comments(gone);
     tx.0.relink_changes(id)
 }
 

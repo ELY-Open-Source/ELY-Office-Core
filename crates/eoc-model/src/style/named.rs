@@ -351,7 +351,6 @@ impl ParagraphFlow {
         self.bidi = self.bidi.or(parent.bidi);
         self.adjust_right_indent = self.adjust_right_indent.or(parent.adjust_right_indent);
         self.suppress_auto_hyphens = self.suppress_auto_hyphens.or(parent.suppress_auto_hyphens);
-        self.suppress_line_numbers = self.suppress_line_numbers.or(parent.suppress_line_numbers);
         self.line = self.line.or(parent.line);
         if self.numbering.is_none() && !self.suppress_numbering {
             self.suppress_numbering = parent.suppress_numbering;

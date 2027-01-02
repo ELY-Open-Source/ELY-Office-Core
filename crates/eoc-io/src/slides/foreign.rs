@@ -95,10 +95,7 @@ fn inspect<'a, 'i>(
             "custGeom" => line,
             "solidFill" => solid(node, a, text),
             "ln" => !visible(node, a),
-            "effectLst" => {
-                let mut effects = children(node).filter(Node::is_element);
-                super::design::cast::complete(node, class)? && effects.all(|n| solid(n, a, text))
-            }
+            "effectLst" => !children(node).any(|n| n.is_element()),
             _ => false,
         };
         if !known {

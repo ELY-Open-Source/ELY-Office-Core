@@ -5,13 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eoc::model::{
-    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellKind, CellPoint, CellRange,
-    CellValue, DiagnosticKind, Document, ObjectId, PivotAxis, PivotFunction, PivotItem,
-    PivotLayout, PivotMeasure, SheetGraphic, Snapshot,
+    CalculatedValue, CellAddress, CellFill, CellHorizontal, CellKind, CellRange, CellValue,
+    DiagnosticKind, Document, ObjectId, PivotItem, PivotLayout, Snapshot,
 };
 use eoc::table::calculation::{Calculator, Command};
 use eoc::table::eval::Context;
-use eoc::table::{edit, pivot, slicers, structured, workbook};
+use eoc::table::{edit, pivot, structured, workbook};
 use eoc::{SaveTarget, Session};
 use zip::ZipArchive;
 
@@ -22,6 +21,7 @@ const KEPT: &[&str] = &[
     "empty_as_zero",
     "empty_items",
     "grow_blank_date",
+    "page_over",
 ];
 
 /// Several values among the row fields, or before the last column field.
@@ -109,38 +109,6 @@ const RENAMED: [&str; 21] = [
     "renamed_subtotal",
     "renamed_tabular",
     "renamed_taken",
-];
-
-/// Filters in several columns.
-const PAGES: [&str; 14] = [
-    "pages_down_1",
-    "pages_down_2",
-    "pages_down_2_four",
-    "pages_down_3_four",
-    "pages_down_9",
-    "pages_down_several",
-    "pages_over_0",
-    "pages_over_1",
-    "pages_over_2",
-    "pages_over_2_four",
-    "pages_over_3_four",
-    "pages_over_one",
-    "pages_over_single",
-    "pages_over_wide",
-];
-
-/// Texts that differ only in capitals or are long.
-const TEXTS: [&str; 10] = [
-    "text_case",
-    "text_case_absent",
-    "text_case_hidden",
-    "text_case_inner",
-    "text_case_page",
-    "text_case_sorted",
-    "text_letters",
-    "text_long",
-    "text_long_absent",
-    "text_long_column",
 ];
 
 type Cells = BTreeMap<(u32, u32), CellValue>;
@@ -594,16 +562,6 @@ fn groups_follow_a_growing_source_as_in_excel() {
     ];
     let change = |name| (name, vec![((1, 3), number(30.)), ((2, 0), text("Centre"))]);
     let stacked = STACKED.into_iter().chain(TOTALS).chain(RENAMED).map(change);
-    let wide = |name| (name, vec![((1, 5), number(30.)), ((2, 0), text("Centre"))]);
-    let stacked = stacked.chain(PAGES.into_iter().map(wide));
-    let texts = TEXTS.into_iter().map(|name| {
-        let (name, mut edits) = change(name);
-        if name.starts_with("text_case") {
-            edits.push(((1, 0), text("NORTH")));
-        }
-        (name, edits)
-    });
-    let stacked = stacked.chain(texts);
     let mut wrong = Vec::new();
     for (name, edits) in cases.into_iter().chain(stacked) {
         let check = || -> Result<(), String> {
@@ -835,148 +793,6 @@ fn a_caption_changes_one_report_and_cannot_be_the_label_of_another_item() {
             assert_eq!(shown(&reopened, sheet), shown(&next, sheet), "{name}");
         }
     }
-}
-
-/// Excel lists a renamed item in a slicer by its caption.
-#[test]
-fn a_slicer_shows_and_sorts_an_item_by_its_caption() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
-    let bytes = std::fs::read(folder.join("renamed_item.xlsx")).unwrap();
-    let mut session = Session::default();
-    let id = session.open_bytes(&bytes).unwrap();
-    let document = session.document(id).unwrap();
-    let start = document.snapshot().unwrap();
-    let sheet = report(&start);
-    let pivots = workbook::table(start.model(), sheet).unwrap().pivots();
-    let anchor = pivots[0].layout.anchor;
-    let corner = |row, column| CellPoint {
-        row,
-        column,
-        offset: [0, 0],
-    };
-    let place = (sheet, [corner(1, 8), corner(12, 10)]);
-    let next = slicers::insert_for_pivot(document, &start, place, anchor, "Region").unwrap();
-    let table = workbook::table(next.model(), sheet).unwrap();
-    let SheetGraphic::Slicer(slicer) = &table.drawings()[0].graphic else {
-        panic!();
-    };
-    let items = slicers::items(&next, slicer).unwrap();
-    let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
-    assert_eq!(texts, ["Centre", "North", "South", "West", "Zone"]);
-}
-
-/// Without the version of Excel, records may only have short texts, and Excel opens no file with longer ones.
-#[test]
-fn a_plain_report_over_long_texts_has_records_with_a_version() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots/before");
-    for (name, versioned) in [("text_long", true), ("text_case", false)] {
-        let bytes = std::fs::read(folder.join(format!("{name}.xlsx"))).unwrap();
-        let mut session = Session::default();
-        let id = session.open_bytes(&bytes).unwrap();
-        let document = session.document(id).unwrap();
-        let start = document.snapshot().unwrap();
-        let sheet = workbook::table(start.model(), report(&start)).unwrap();
-        let old = &sheet.pivots()[0].layout;
-        let mut layout = PivotLayout::new("Plain", old.source, old.anchor);
-        layout.place(0, PivotAxis::Rows, 0).unwrap();
-        layout.place(2, PivotAxis::Columns, 0).unwrap();
-        layout.values = vec![PivotMeasure::new(3, PivotFunction::Sum, "Sum")];
-        let empty = pivot::delete(document, &start, old.anchor).unwrap();
-        let plain = pivot::create(document, &empty, layout).unwrap();
-        let saved = session.encode(&plain, SaveTarget::NewFile).unwrap();
-        let stored = |folder: &str| {
-            let found = parts(&saved, |part| {
-                part.starts_with(folder) && !part.contains("_rels") && !part.contains("Records")
-            });
-            assert_eq!(found.len(), 1, "{name} {folder}");
-            found.into_values().next().unwrap()
-        };
-        let records = stored("xl/pivotCache/");
-        assert_eq!(
-            records.contains("createdVersion=\"6\""),
-            versioned,
-            "{name}"
-        );
-        assert!(!stored("xl/pivotTables/").contains("createdVersion"));
-        let mut other = Session::default();
-        let id = other.open_bytes(&saved).unwrap();
-        let reopened = other.document(id).unwrap().snapshot().unwrap();
-        let sheet = workbook::table(reopened.model(), report(&reopened)).unwrap();
-        assert_eq!(sheet.pivots()[0].layout.report, None, "{name}");
-        let found = differences(&cells(&plain), &cells(&reopened));
-        assert!(found.is_empty(), "{name}: {found:?}");
-    }
-}
-
-/// Filters can be wider than the table below them. What somebody typed beside the table stays.
-#[test]
-fn cells_beside_a_table_below_wider_filters_are_not_touched() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/pivots");
-    let bytes = std::fs::read(folder.join("before/pages_over_0.xlsx")).unwrap();
-    let mut session = Session::default();
-    let id = session.open_bytes(&bytes).unwrap();
-    let document = session.document(id).unwrap();
-    let start = document.snapshot().unwrap();
-    let sheet = report(&start);
-    let pivot = workbook::table(start.model(), sheet).unwrap().pivots()[0].clone();
-    assert_eq!((pivot.output.column_count, pivot.body_columns), (8, 2));
-    let note = CellAddress {
-        table: sheet,
-        row: pivot.output.first_row + 4,
-        column: 5,
-    };
-    let typed = document
-        .edit(start.version(), |tx| {
-            edit::set_value(tx, note, CellValue::Text("note".into()))?;
-            let joined = CellRange {
-                table: sheet,
-                first_row: note.row + 1,
-                first_column: 4,
-                row_count: 1,
-                column_count: 3,
-            };
-            edit::merge(tx, joined)
-        })
-        .unwrap();
-    // A filter, and the empty cell between two of them, still belong to the report.
-    for column in [2, 3] {
-        let row = pivot.output.first_row;
-        let at = CellAddress {
-            row,
-            column,
-            ..note
-        };
-        let text = CellValue::Text("lost".into());
-        let edit = document.edit(typed.version(), |tx| edit::set_value(tx, at, text));
-        assert!(edit.is_err(), "{column}");
-    }
-    let saved = session.encode(&typed, SaveTarget::NewFile).unwrap();
-    let mut other = Session::default();
-    let id = other.open_bytes(&saved).unwrap();
-    let reopened = other.document(id).unwrap().snapshot().unwrap();
-    assert!(reopened.model().kept_pivots().is_empty());
-    assert_eq!(cells(&reopened), cells(&typed));
-    let shown = |state: &Snapshot| {
-        let table = workbook::table(state.model(), sheet).unwrap();
-        table.value(note.row, note.column)
-    };
-    let mut narrow = pivot.layout.clone();
-    narrow.pages_across = false;
-    let narrow = pivot::update(document, &typed, narrow).unwrap();
-    let output = workbook::table(narrow.model(), sheet).unwrap().pivots()[0].output;
-    assert_eq!(
-        (output.column_count, output.row_count),
-        (2, pivot.output.row_count + 2)
-    );
-    assert_eq!(shown(&narrow), CellValue::Text("note".into()));
-    let wide = pivot::update(document, &narrow, pivot.layout.clone()).unwrap();
-    assert_eq!(shown(&wide), CellValue::Text("note".into()));
-    assert_eq!(cells(&wide), cells(&typed));
-    let again = pivot::refresh(document, &wide, pivot.layout.anchor).unwrap();
-    assert_eq!(cells(&again), cells(&typed));
-    let gone = pivot::delete(document, &again, pivot.layout.anchor).unwrap();
-    assert_eq!(cells(&gone).len(), 1);
-    assert_eq!(shown(&gone), CellValue::Text("note".into()));
 }
 
 /// Moving the values to another place gives the report that Excel made there.

@@ -374,7 +374,7 @@ pub(crate) fn write(
         let spilled = !layout.ranges.is_empty() || !layout.clear.is_empty();
         let own;
         let source = if spilled || !changes.is_empty() || !marks.is_empty() {
-            own = super::group_write::unmarked(original, ns, &layout.sheet)?;
+            own = super::group_write::unmarked(original, ns, layout.sheet)?;
             own.as_ref()
         } else {
             original

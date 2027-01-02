@@ -5,7 +5,6 @@ mod formula;
 mod kept;
 mod limit;
 mod lost;
-mod pages;
 mod painted;
 mod show;
 mod stack;
@@ -273,12 +272,7 @@ pub struct PivotLayout {
     pub rows: Vec<PivotField>,
     pub columns: Vec<PivotField>,
     pub pages: Vec<PivotField>,
-    /// How many filters stand in a column, or in a row, before the next one begins. 0 is no limit.
-    pub page_wrap: u32,
-    /// Filters fill rows instead of columns. Needs a layout with a `report`.
-    pub pages_across: bool,
-    /// Fields on no axis. Their selection leaves records out without a cell in the report. In a file it
-    /// only counts while a slicer holds the field, as in Excel.
+    /// Fields on no axis. Their selection leaves records out without a cell in the report.
     pub filters: Vec<PivotField>,
     /// Each field is also on an axis or in `filters`.
     pub dates: Vec<PivotDates>,
@@ -313,8 +307,6 @@ impl PivotLayout {
             rows: Vec::new(),
             columns: Vec::new(),
             pages: Vec::new(),
-            page_wrap: 0,
-            pages_across: false,
             filters: Vec::new(),
             dates: Vec::new(),
             limits: Vec::new(),
@@ -457,7 +449,6 @@ impl PivotLayout {
             || self.report.as_ref().is_some_and(|r| !r.valid(self))
             || !self.stack_fits()
             || !self.totals_fit()
-            || self.page_size().1 > 1 && self.report.is_none()
         {
             return Err(TableError::InvalidLayout);
         }
@@ -554,8 +545,6 @@ pub struct PivotTable {
     pub layout: PivotLayout,
     /// Complete materialized rectangle, including any report filters.
     pub output: CellRange,
-    /// The columns of the table itself. Filters in several columns can be wider.
-    pub body_columns: u32,
     pub cache: Arc<PivotCache>,
 }
 
@@ -613,24 +602,14 @@ impl Table {
                 || output.table != layout.anchor.table
                 || output.first_row != layout.anchor.row
                 || output.first_column != layout.anchor.column
-                || pivot.body_columns == 0
-                || pivot.body_columns > output.column_count
                 || !names.insert(layout.name.to_lowercase())
                 || layout.source.column_count as usize != pivot.cache.fields().len()
                 || layout.lost.is_none()
                     && (layout.source.table == output.table && !layout.source.fits(self)
-                        || pivot
-                            .areas()
-                            .iter()
-                            .any(|area| intersects(layout.source, *area)))
-                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
+                        || intersects(layout.source, output))
+                || !self.pivot_space(output)
                 || value[..i].iter().any(|other| {
-                    let areas = other.areas();
-                    other.output.table != output.table
-                        || pivot
-                            .areas()
-                            .iter()
-                            .any(|own| areas.iter().any(|area| intersects(*area, *own)))
+                    other.output.table != output.table || intersects(other.output, output)
                 })
             {
                 return Err(TableError::InvalidLayout);
@@ -660,7 +639,7 @@ impl Table {
             }
             if Some(pivot.output.table) != owner
                 || !pivot.output.fits(self)
-                || !pivot.areas().iter().all(|area| self.pivot_space(*area))
+                || !self.pivot_space(pivot.output)
             {
                 return Err(ModelError::InvalidRange(pivot.output));
             }

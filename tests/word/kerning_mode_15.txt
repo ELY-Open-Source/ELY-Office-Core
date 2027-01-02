@@ -1,4 +1,4 @@
-ECMA-376-1 17.3.2.19: pairs are kerned when the font size reaches the kern threshold. Word 16.0.20625 does so without enableOpenTypeFeatures, too.
+MS-DOCX 2.3.3: without enableOpenTypeFeatures EOC assumes that modes 14 and 15 do not kern. Word has to confirm this.
 === settings
 <w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>
 === body
@@ -6,7 +6,7 @@ ECMA-376-1 17.3.2.19: pairs are kerned when the font size reaches the kern thres
 <w:p><w:r><w:rPr><w:kern w:val="28"/></w:rPr><w:t xml:space="preserve">AVA</w:t></w:r></w:p>
 <w:p><w:r><w:t xml:space="preserve">AVA</w:t></w:r></w:p>
 === lines
-1 | 36.00 | 36.00:A | 43.19:V | 49.91:A
+1 | 36.00 | 36.00:A | 43.67:V | 50.87:A
 1 | 52.34 | 36.00:A | 43.67:V | 50.87:A
 1 | 68.69 | 36.00:A | 43.67:V | 50.87:A
 === word 16.0.20625

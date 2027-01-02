@@ -3,7 +3,6 @@ mod geometry;
 mod grid;
 mod look;
 mod properties;
-mod rows;
 mod styles;
 #[cfg(test)]
 mod tests;
@@ -19,11 +18,10 @@ use roxmltree::Node;
 
 use super::sections::one;
 use crate::{Conformance, Error, MAX_EXPANDED_BYTES, Result, xml};
-pub(super) use grid::regrid;
 use properties::{Defaults, Merge, Piece};
 pub(super) use properties::{theme_rgb, themed};
 pub(super) use styles::Styles;
-pub(super) use update::{Content, bound, same_grid, update};
+pub(super) use update::{bound, same_grid, update};
 pub(super) use write::encode as write;
 
 const MAX_DEPTH: u8 = 16;

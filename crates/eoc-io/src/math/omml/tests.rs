@@ -202,7 +202,7 @@ fn font_settings_leave_an_equation_readable_and_the_first_one_is_returned() -> R
             1,
         );
         let doc = parse(&xml)?;
-        let (equation, sizes, look) = read_omml_node(doc.root_element(), class)?;
+        let (equation, look) = read_omml_node(doc.root_element(), class)?;
         let styled = |style| Equation::Styled {
             style,
             text: "1".into(),
@@ -217,7 +217,6 @@ fn font_settings_leave_an_equation_readable_and_the_first_one_is_returned() -> R
             denominator: Box::new(atom("2")),
         };
         assert_eq!(equation, expected);
-        assert_eq!(sizes, [None; 3]);
         assert!(
             look.map(|n| &xml[n.range()])
                 .map(|s| s.split_inclusive('>').next())

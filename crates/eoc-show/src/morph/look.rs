@@ -1,6 +1,6 @@
 use eoc_model::{
-    ColorStop, Crop, DrawingStyle, Effects, Fill, Model, ModelError, MorphMode, Object, ObjectId,
-    Picture, ResolvedBox, Shadow, Shape, SlideRect, Stroke,
+    ColorStop, Crop, DrawingStyle, Fill, Model, ModelError, MorphMode, Object, ObjectId, Picture,
+    ResolvedBox, Shadow, Shape, SlideRect, Stroke,
 };
 use eoc_render::gradient_color;
 use eoc_text::Fonts;
@@ -89,10 +89,6 @@ impl Look {
             Err(error) => return Err(error.into()),
         };
         let rect = SlideRect::from(&drawing);
-        let boxed = matches!(drawing.shape, Shape::TextBox(_));
-        if !boxed && style.effects != Effects::default() {
-            return Err(Obstacle::Finished(Reason::Effect));
-        }
         let black = Fill::Solid([0, 0, 0, 255]);
         let size = [rect.width_emu as f64, rect.height_emu as f64];
         let mut look = match &drawing.shape {
@@ -138,9 +134,6 @@ impl Look {
         hidden: &[Target],
     ) -> std::result::Result<Self, Obstacle> {
         let content = model.presented_box(id)?;
-        if content.style.effects != Effects::default() {
-            return Err(Obstacle::Finished(Reason::Effect));
-        }
         let Object::Drawing(original) = model.object(id)? else {
             return Err(Error::UnsupportedObject(id).into());
         };
@@ -277,10 +270,6 @@ pub(super) fn angle(a: f64, b: f64, t: f64) -> f64 {
         turn -= TURN;
     }
     a + turn * t
-}
-
-fn between(from: i32, to: i32, t: f64) -> i32 {
-    lerp(from.into(), to.into(), t).round() as i32
 }
 
 fn whole(a: u64, b: u64, t: f64) -> u64 {
@@ -537,9 +526,6 @@ impl Pair {
                 }),
                 blur_emu: whole(x.blur_emu, y.blur_emu, t),
                 rgba: color(x.rgba, y.rgba, t),
-                scale: std::array::from_fn(|i| between(x.scale[i], y.scale[i], t)),
-                skew: std::array::from_fn(|i| between(x.skew[i], y.skew[i], t)),
-                ..if t < 0.5 { x } else { y }
             });
         }
         if let (Some(x), Some(y)) = (&a.clip, &b.clip) {

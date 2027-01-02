@@ -15,9 +15,9 @@ mod verify;
 mod word;
 pub(crate) use word::{
     Columns, DocumentFonts, Held, NoteStyles, ScriptFonts, assemble_tables, hold_flow, hold_levels,
-    holds_field, holds_running_field, protected as section_protected, read_document_fonts, runs,
-    separate_formulas, table_token, valid_language, write_columns, write_fonts, write_held,
-    write_note_styles, write_running_styles,
+    holds_field, holds_running_field, protected as section_protected, runs, separate_formulas,
+    table_token, valid_language, write_columns, write_fonts, write_held, write_note_styles,
+    write_running_styles,
 };
 
 use std::collections::BTreeSet;
@@ -590,12 +590,9 @@ pub(super) fn read_range(
                 }
                 loaded.push(id);
             }
-            let mut plain = Vec::new();
             for (node, &id) in units(body, app).skip(range.start).zip(&loaded) {
                 rules.read(node, model, id, remaining)?;
-                plain.push((id, sheet::anchors(node)?));
             }
-            crate::sheet::signs::read(model, &plain)?;
             let mut drawings = sheet::drawings::Reader::new(parts, root, styles)?;
             let tabs: Vec<_> = units(body, app).take(range.end).collect();
             crate::sheet::load_drawings(

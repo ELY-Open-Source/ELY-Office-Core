@@ -168,7 +168,6 @@ pub(super) fn entry(
     let spec = &pivot.layout;
     if spec.stack().is_some()
         || spec.lost.is_some()
-        || spec.page_size().1 > 1
         || spec.placed().any(|field| {
             !field.totals.is_empty()
                 || !field.captions.is_empty()

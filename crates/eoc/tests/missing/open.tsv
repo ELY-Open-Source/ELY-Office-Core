@@ -20,13 +20,13 @@ deck	meta.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+pi
 deck	mimetype	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
 deck	settings.xml	opens	[title+picture+shape/0/note text] [title+chart/0/]	[title+picture+box/0/note text] [title+box/0/]
 deck	styles.xml	refuses		refused
-doc	-	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	META-INF/manifest.xml	opens	paragraphs=5 remarks=1 notes=1 picture+object head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	Object 1/content.xml	opens	paragraphs=5 remarks=1 notes=1 picture head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	Object 1/styles.xml	opens	paragraphs=5 remarks=1 notes=1 picture head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
+doc	-	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	META-INF/manifest.xml	opens	paragraphs=5 remarks=1 notes=1 picture+object head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	Object 1/content.xml	opens	paragraphs=5 remarks=1 notes=1 picture head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	Object 1/styles.xml	opens	paragraphs=5 remarks=1 notes=1 picture head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
 doc	content.xml	refuses		refused
-doc	media/image1.png	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	meta.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	mimetype	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	settings.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head=head text list=1.
-doc	styles.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head= list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box head= list=1.
+doc	media/image1.png	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	meta.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	mimetype	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	settings.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head=head text list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head=head text list=
+doc	styles.xml	opens	paragraphs=5 remarks=1 notes=1 picture+chart head= list=1.	paragraphs=5 remarks=1 notes=1 picture+box+box+box+box head= list=

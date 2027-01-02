@@ -136,19 +136,13 @@ fn structured_references_keep_selectors_escaped_headers_and_column_ranges() {
     assert_eq!(item(3).first_column.as_deref(), Some("#A"));
     assert_eq!(item(4).first_column.as_deref(), Some("A]B"));
     assert_eq!(item(5).first_column, None);
-    // Excel 16.0.20625 takes this as the whole own row and stores it as TabA[#This Row].
-    let row = parse("=TabA[@]").unwrap();
-    let Target::Structured(place) = &row.references()[0].target else {
-        panic!()
-    };
-    assert_eq!(place.items, [Item::ThisRow]);
-    assert_eq!(place.first_column, None);
     for broken in [
         "=TabA[[#All],[#Data]]",
         "=TabA[[K],[N]]",
         "=TabA[#K]",
         "=TabA[[K]:]",
         "=TabA[",
+        "=TabA[@]",
         "=TabA[A'B]",
     ] {
         assert_eq!(

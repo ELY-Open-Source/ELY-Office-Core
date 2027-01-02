@@ -1,11 +1,10 @@
 mod across;
 mod beside;
-mod formats;
 mod nested;
 
 use super::*;
 use crate::Conformance::{Strict, Transitional};
-use crate::{Conformance, FileFormat, Package};
+use crate::{Conformance, DocumentApp, FileFormat, Package};
 use eoc_model::{Capability, FieldCode, Object, SequenceAction};
 
 const MAIN: &str = "word/document.xml";
@@ -15,7 +14,7 @@ const OLD: &str = "初版往返校验文本";
 const NEW: &str = "修订后往返校验文本";
 
 fn fixture(class: Conformance, body: &str) -> Result<Parts> {
-    let mut parts = crate::opc::unstyled(class)?;
+    let mut parts = crate::opc::blank(DocumentApp::Doc, class)?;
     let source = parts.text(MAIN)?.replace("<w:p/>", body).replace(
         "<w:document ",
         &format!(
@@ -96,7 +95,7 @@ fn new_bookmarks_links_fields_and_index_entries_round_trip_in_visible_utf8_order
         let undo = doc.undo(edited.version())?;
         let (restored, _) = Package::open(&package.encode(&undo)?)?;
         assert_eq!(package.part(MAIN)?, restored.part(MAIN)?);
-        assert_eq!(package.part(RELS)?, restored.part(RELS)?);
+        assert!(!restored.parts().any(|part| part.name == RELS));
     }
     Ok(())
 }

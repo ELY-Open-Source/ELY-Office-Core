@@ -1,5 +1,5 @@
 //! The parts of new table slicers, with the markup that Excel 16.0.20625 writes.
-use eoc_model::{DrawingAnchor, PivotCache, SheetGraphic};
+use eoc_model::{DrawingAnchor, SheetGraphic};
 
 use super::*;
 use crate::opc::attach_part;
@@ -148,7 +148,7 @@ fn anchor(class: crate::Conformance, drawing: &SheetDrawing, id: u32) -> Result<
 }
 
 /// Puts an entry into an extension list of a worksheet or of the workbook.
-pub(super) fn listed(source: &str, ns: &str, uri: &str, list: &str, entry: &str) -> Result<String> {
+fn listed(source: &str, ns: &str, uri: &str, list: &str, entry: &str) -> Result<String> {
     let doc = xml::parse(source)?;
     let root = doc.root_element();
     let inner = |parent: Node<'_, '_>, test: &dyn Fn(&Node<'_, '_>) -> bool| {
@@ -362,19 +362,14 @@ fn cache_number(
         }
         (tab, definition.ok_or(Error::Unrepresentable)?)
     };
-    Ok((tab, definition_number(book, &definition, out)?))
-}
-
-/// The number in the definition of a pivot cache. One without gets a free one.
-fn definition_number(book: &Opc<'_>, definition: &str, out: &mut Parts) -> Result<u32> {
-    let source = out.text(definition)?.to_owned();
+    let source = out.text(&definition)?.to_owned();
     let doc = xml::parse(&source)?;
     let known = doc
         .descendants()
         .find(|n| n.has_tag_name((SLICER, "pivotCacheDefinition")))
         .and_then(|n| n.attribute("pivotCacheId"));
     if let Some(known) = known {
-        return number(known);
+        return Ok((tab, number(known)?));
     }
     let mut used = BTreeSet::new();
     {
@@ -393,8 +388,8 @@ fn definition_number(book: &Opc<'_>, definition: &str, out: &mut Parts) -> Resul
         format!(r#"<x14:pivotCacheDefinition xmlns:x14="{SLICER}" pivotCacheId="{free}"/>"#);
     let uri = "{725AE2AE-9491-48be-B2B4-4EB974FC3084}";
     let updated = listed(&source, book.class.sheet(), uri, list, &entry)?;
-    out.set(definition, updated)?;
-    Ok(free)
+    out.set(&definition, updated)?;
+    Ok((tab, free))
 }
 
 /// The pivot tables of a source for the cache of its objects, and the number of their records.
@@ -422,57 +417,8 @@ pub(super) fn pivot_list(
     Ok((tables, number.ok_or(Error::Unrepresentable)?))
 }
 
-/// The cache part with the records of a report that is gone from the workbook. Another report may still
-/// use them. `known` has those that this save has written.
-fn records(
-    book: &Opc<'_>,
-    after: &Model,
-    rest: &PivotRest,
-    known: &mut Vec<(Arc<PivotCache>, String)>,
-    out: &mut Parts,
-) -> Result<String> {
-    let report = rest.report.as_deref().ok_or(Error::Unrepresentable)?;
-    let same = |cache: &Arc<PivotCache>| Arc::ptr_eq(cache, &report.cache);
-    if let Some((_, part)) = known.iter().find(|(cache, _)| same(cache)) {
-        return Ok(part.clone());
-    }
-    let mut living = after.order().iter().filter_map(|id| {
-        let Ok(Object::Table(sheet)) = after.object(*id) else {
-            return None;
-        };
-        let found = sheet.pivots().iter().find(|pivot| same(&pivot.cache))?;
-        Some((&after.sheet(*id)?.name, found.layout.anchor))
-    });
-    let part = match living.next() {
-        Some((title, anchor)) => {
-            let staged = Opc::open(out)?;
-            let (doc, paths) = crate::sheet::worksheets(&staged)?;
-            let list = child(doc.root_element(), "sheets")?.ok_or(Error::InvalidXml)?;
-            let mut tabs = crate::sheet::children(list, "sheet").zip(paths);
-            let named = |tab: Node<'_, '_>| {
-                let name = tab.attribute("name").map(decode_name);
-                matches!(name, Some(Ok(name)) if name == *title)
-            };
-            let (_, path) = tabs
-                .find(|(tab, _)| named(*tab))
-                .ok_or(Error::Unrepresentable)?;
-            let found = crate::sheet::pivot::definition_at(&staged, &path, anchor)?;
-            found.ok_or(Error::Unrepresentable)?
-        }
-        None => crate::sheet::pivot::detached(book, after, report, out)?,
-    };
-    known.push((Arc::clone(&report.cache), part.clone()));
-    Ok(part)
-}
-
 /// Adds the caches of new slicers and timelines. The parts of the pivot tables are written by then.
-pub(super) fn add_caches(
-    book: &Opc<'_>,
-    [before, after]: [&Model; 2],
-    out: &mut Parts,
-) -> Result<()> {
-    let alone = spared(book, before, after)?;
-    let mut written = Vec::new();
+pub(super) fn add_caches(book: &Opc<'_>, after: &Model, out: &mut Parts) -> Result<()> {
     let (ns, rel) = (book.class.sheet(), book.class.rel());
     let system = after.calculation_settings().date_system;
     let sheets = after
@@ -505,22 +451,13 @@ pub(super) fn add_caches(
             SheetGraphic::Slicer(_) => SLICER,
             _ => TABLE,
         };
-        let (tables, number) = if let Some(rest) = &fields.rest {
-            let definition = match alone.get(cache) {
-                Some(definition) => definition.clone(),
-                None => records(book, after, rest, &mut written, out)?,
-            };
-            (String::new(), definition_number(book, &definition, out)?)
-        } else {
-            let (list, number) = pivot_list(book, after, own, fields, out)?;
-            (format!("<pivotTables>{list}</pivotTables>"), number)
-        };
+        let (tables, number) = pivot_list(book, after, own, fields, out)?;
         let (own, field) = (escape(cache)?, escape(&encode_name(&fields.field)?)?);
         let (part, uri, list, entry) = match &drawing.graphic {
             SheetGraphic::Slicer(slicer) => {
                 let settings = order(slicer);
                 let empty = format!(
-                    r#"<slicerCacheDefinition xmlns="{SLICER}" name="{own}" sourceName="{field}">{tables}<data><tabular pivotCacheId="{number}"{settings}><items count="0"></items></tabular></data></slicerCacheDefinition>"#
+                    r#"<slicerCacheDefinition xmlns="{SLICER}" name="{own}" sourceName="{field}"><pivotTables>{tables}</pivotTables><data><tabular pivotCacheId="{number}"{settings}><items count="0"></items></tabular></data></slicerCacheDefinition>"#
                 );
                 let doc = xml::parse(&empty)?;
                 let part = items(book, after, (&empty, true), doc.root_element(), fields, out)?;
@@ -549,7 +486,7 @@ pub(super) fn add_caches(
                     .map_err(|_| Error::Unrepresentable)?;
                 let (first, last) = (moment(first, system)?, moment(last, system)?);
                 let part = format!(
-                    r#"<timelineCacheDefinition xmlns="{TABLE}" name="{own}" sourceName="{field}">{tables}<state minimalRefreshVersion="6" lastRefreshVersion="6" pivotCacheId="{number}" filterType="{filter}">{selection}<bounds startDate="{first}" endDate="{last}"/></state></timelineCacheDefinition>"#
+                    r#"<timelineCacheDefinition xmlns="{TABLE}" name="{own}" sourceName="{field}"><pivotTables>{tables}</pivotTables><state minimalRefreshVersion="6" lastRefreshVersion="6" pivotCacheId="{number}" filterType="{filter}">{selection}<bounds startDate="{first}" endDate="{last}"/></state></timelineCacheDefinition>"#
                 );
                 (
                     part,

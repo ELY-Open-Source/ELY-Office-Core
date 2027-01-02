@@ -159,6 +159,29 @@ impl Model {
 }
 
 impl Transaction<'_> {
+    /// Changes the notes page of the master and of every slide, and then the page for handouts.
+    pub fn change_papers(
+        &mut self,
+        notes: impl Fn(&mut SlidePaper),
+        handout: impl Fn(&mut SlidePaper),
+    ) -> Result<(), ModelError> {
+        let deck = &self.0.deck;
+        let (mut master, mut given) = (
+            deck.notes_master.as_ref().clone(),
+            deck.handout_master.as_ref().clone(),
+        );
+        let layouts = deck.notes_layouts.clone();
+        notes(&mut master);
+        handout(&mut given);
+        self.0.record_paper_masters(master, given)?;
+        for (&page, layout) in layouts.iter() {
+            let mut layout = layout.as_ref().clone();
+            notes(&mut layout);
+            self.0.record_notes_layout(page, Arc::new(layout))?;
+        }
+        Ok(())
+    }
+
     pub fn set_slide_setup(&mut self, setup: SlideSetup) -> Result<(), ModelError> {
         self.0.set_slide_setup(setup)
     }

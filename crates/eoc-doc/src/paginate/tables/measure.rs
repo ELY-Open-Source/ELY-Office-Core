@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::ops::Range;
 use std::sync::Arc;
 
 use eoc_model::{
     Alignment, CellAddress, CellDirection, CellLayout, EMU_PER_TWIP, EditTarget, LineSpacing,
-    Object, ObjectId, ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat,
+    ObjectId, ParagraphFlow, PreferredWidth, Table, TableLayout, TextFormat,
 };
 use eoc_text::LineEnding;
 
@@ -26,10 +25,6 @@ pub(super) struct Input<'a> {
     minimum: Widths,
     words: Widths,
     natural: Widths,
-    /// Whether it stands in a cell of a fixed table.
-    held: bool,
-    /// Whether its fixed layout does not count.
-    loose: bool,
 }
 
 pub(super) struct Entry<'a> {
@@ -59,20 +54,14 @@ fn total(widths: &[u32]) -> Result<u32> {
     })
 }
 
-/// The margins of every column and a little room for text, which Word always keeps.
-fn narrowest(count: usize, rows: &[Vec<Entry<'_>>]) -> Result<Vec<u32>> {
-    let mut needed = vec![0; count];
+/// Word keeps a little room for text in every column and takes it from the widest one.
+fn widen(widths: &mut [u32], rows: &[Vec<Entry<'_>>]) -> Result<()> {
+    let mut needed = vec![0; widths.len()];
     for cell in rows.iter().flatten().filter(|c| c.stop == c.column + 1) {
         let margins = twips(plus(cell.margins[1], cell.margins[3])?.max(1))?;
         let needed = &mut needed[cell.column];
         *needed = margins.saturating_add(place::NARROWEST).max(*needed);
     }
-    Ok(needed)
-}
-
-/// What a column lacks there comes from the widest one.
-fn widen(widths: &mut [u32], rows: &[Vec<Entry<'_>>]) -> Result<()> {
-    let needed = narrowest(widths.len(), rows)?;
     for column in 0..widths.len() {
         let Some(more) = needed[column]
             .checked_sub(widths[column])
@@ -91,29 +80,9 @@ fn widen(widths: &mut [u32], rows: &[Vec<Entry<'_>>]) -> Result<()> {
     Ok(())
 }
 
-/// Shares `room` among columns by what each of them wants.
-fn share(widths: &mut [u32], wants: &[u32], room: u32) {
-    let wanted: u64 = wants.iter().map(|&n| u64::from(n)).sum();
-    let (mut seen, mut given) = (0, 0);
-    for (width, &want) in widths.iter_mut().zip(wants).filter(|_| wanted > 0) {
-        seen += u64::from(want);
-        let until = seen * u64::from(room) / wanted;
-        *width = width.saturating_add((until - given) as u32);
-        given = until;
-    }
-}
-
 impl<'a> Input<'a> {
     pub fn table(&self) -> &'a Table {
         self.table
-    }
-
-    fn divide(&self, available: u32, limits: &Widths) -> Result<Vec<u32>> {
-        Ok(if self.loose {
-            self.table.automatic_widths(available, limits)?
-        } else {
-            self.table.column_widths(available, limits)?
-        })
     }
 
     /// Total width for each of the three limits.
@@ -123,149 +92,28 @@ impl<'a> Input<'a> {
             .iter_mut()
             .zip([&self.minimum, &self.words, &self.natural])
         {
-            *width = total(&self.divide(1, limits)?)?;
+            *width = total(&self.table.column_widths(1, limits)?)?;
         }
         Ok(widths)
     }
 
-    /// Widths that cells state for single columns. Nothing when a percentage has no table width to
-    /// refer to, or when a cell over several columns says something else than these.
-    fn stated(&self, basis: Option<u32>) -> Option<BTreeMap<u32, u32>> {
-        let mut found = BTreeMap::new();
-        let mut wide = Vec::new();
-        for (&(row, column), cell) in self.table.document_layout().iter().flat_map(|l| &l.cells) {
-            let width = match cell.preferred_width {
-                None | Some(PreferredWidth::Auto | PreferredWidth::Nil) => continue,
-                Some(PreferredWidth::Twips(width)) => width,
-                Some(share) => share.resolve(basis?)?,
-            };
-            let span = self.table.cell(row, column).map_or(1, |c| c.column_span);
-            if width > 0 && span > 1 {
-                wide.push((column..column + span, width));
-            } else if width > 0 {
-                let known = found.entry(column).or_insert(0);
-                *known = width.max(*known);
-            }
-        }
-        for (columns, width) in wide {
-            let parts = columns.clone().map(|column| found.get(&column).copied());
-            let sum = parts.sum::<Option<u32>>()?;
-            if sum.abs_diff(width) > columns.len() as u32 {
-                return None;
-            }
-        }
-        Some(found)
-    }
-
-    /// The columns of an automatic table as Word 16 finds them. It does not look at the stored grid.
-    /// Every column has its longest word. Then those with a width of their own grow up to it, then
-    /// the others up to their content. In a table with a width of its own the rest goes to the
-    /// columns without one, or to all of them, as much as each of them already has.
-    fn word_widths(
-        &self,
-        stated: &BTreeMap<u32, u32>,
-        room: u32,
-        whole: bool,
-    ) -> Result<Option<Vec<u32>>> {
-        let mut widths = self.table.least_widths(&self.words)?;
-        let natural = self.table.least_widths(&self.natural)?;
-        let Some(mut room) = room.checked_sub(total(&widths)?) else {
-            return Ok(None);
-        };
-        let names = |column: usize| stated.get(&(column as u32)).copied();
-        for first in [true, false] {
-            let wants = widths.iter().enumerate().map(|(column, &width)| {
-                let goal = match names(column) {
-                    Some(wish) if first => wish,
-                    None if !first => natural[column],
-                    _ => 0,
-                };
-                goal.saturating_sub(width)
-            });
-            let wants: Vec<_> = wants.collect();
-            let given = total(&wants)?.min(room);
-            share(&mut widths, &wants, given);
-            room -= given;
-        }
-        if whole {
-            let all = stated.len() == widths.len();
-            let parts = widths.iter().enumerate();
-            let parts =
-                parts.map(|(column, &n)| if all || names(column).is_none() { n } else { 0 });
-            let parts: Vec<_> = parts.collect();
-            share(&mut widths, &parts, room);
-        }
-        Ok(Some(widths))
-    }
-
-    /// The columns of a table with a fixed layout and a width of its own. Word enlarges what they
-    /// state to that width, or takes from each what it has beyond its margins.
-    fn fixed_widths(&self, width: u32) -> Result<Option<Vec<u32>>> {
-        let Some(mut widths) = self.table.stated_widths(width)? else {
-            return Ok(None);
-        };
-        let sum = total(&widths)?;
-        if let Some(more) = width.checked_sub(sum) {
-            let parts = widths.clone();
-            share(&mut widths, &parts, more);
-            return Ok(Some(widths));
-        }
-        let mut least = narrowest(widths.len(), &self.cells)?;
-        for (least, &width) in least.iter_mut().zip(&widths) {
-            *least = width.min(*least);
-        }
-        let Some(room) = width.checked_sub(total(&least)?) else {
-            return Ok(None);
-        };
-        let wants: Vec<_> = widths.iter().zip(&least).map(|(a, b)| a - b).collect();
-        share(&mut least, &wants, room);
-        Ok(Some(least))
-    }
-
-    fn widths(&self, available: u32, basis: u32, word: bool) -> Result<Vec<u32>> {
+    fn widths(&self, available: u32, basis: u32) -> Result<Vec<u32>> {
         let layout = self.table.document_layout();
         let preference = layout.and_then(|l| l.preferred_width);
-        let fixed = !self.loose && layout.is_some_and(|l| l.fixed);
-        let own = preference
-            .and_then(|width| width.resolve(basis))
-            .filter(|&width| width > 0);
-        let even = layout.is_none_or(|l| l.rows.values().all(|row| row.before + row.after == 0));
-        let found = match own {
-            Some(width) if word && fixed => self.fixed_widths(width)?,
-            _ if word && !fixed && even => match self.stated(own) {
-                // Cells that all state their width are measured below, where they may be too wide.
-                Some(stated) if own.is_some() || stated.len() < self.table.columns() as usize => {
-                    self.word_widths(&stated, own.unwrap_or(available), own.is_some())?
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(widths) = found {
-            return Ok(widths);
-        }
+        let fixed = layout.is_some_and(|l| l.fixed);
         let width = match preference {
             Some(PreferredWidth::Percent(_) | PreferredWidth::MillionthsOfPercent(_)) => basis,
             Some(PreferredWidth::Auto | PreferredWidth::Nil) if !fixed => {
-                total(&self.divide(1, &self.natural)?)?.min(available)
+                total(&self.table.column_widths(1, &self.natural)?)?.min(available)
             }
             _ => available,
         };
-        let line = self.divide(width, &self.words)?;
+        let line = self.table.column_widths(width, &self.words)?;
         if fixed || total(&line)? <= available {
             return Ok(line);
         }
         // A word wider than the text area still admits the line breaker's emergency grapheme breaks.
-        self.divide(width, &self.minimum)
-    }
-
-    /// In a cell of a fixed table Word keeps the widths that cells state, also beyond that cell.
-    fn room(&self, inner: u32) -> Result<u32> {
-        let all = self.stated(None).map(|found| found.len()) == Some(self.table.columns() as usize);
-        if !(self.held && all) {
-            return Ok(inner);
-        }
-        Ok(total(&self.table.least_widths(&self.natural)?)?.max(inner))
+        Ok(self.table.column_widths(width, &self.minimum)?)
     }
 }
 
@@ -287,9 +135,6 @@ impl<'m> Pager<'m> {
         p.word_wrap = false;
         p.inline_boxes
             .extend(content.inline.iter().map(|&(_, item)| item));
-        if self.words() {
-            return self.word_widths(content, flow, label, [first, start, end], p);
-        }
         let mut indent = first;
         let (mut minimum, mut words, mut natural, mut line) = (1, 1, 1, 0);
         for measured in self.shape(content, 0, 0, &p)? {
@@ -320,85 +165,6 @@ impl<'m> Pager<'m> {
         ])
     }
 
-    /// The same as Word 16 counts it: a label, its tab and the first word are one piece, which begins at
-    /// the indent of the first line. Every other word begins at the indent of the other lines.
-    fn word_widths(
-        &mut self,
-        content: &Content,
-        flow: &ParagraphFlow,
-        label: Option<&ListLabel>,
-        [first, start, end]: [i64; 3],
-        broken: eoc_text::Paragraph,
-    ) -> Result<[u32; 3]> {
-        // Only in a line that is not broken is a tab as wide as it will be.
-        let mut open =
-            self.paragraph(content, emu(100_000), first, flow, Alignment::Start, label)?;
-        open.rtl = broken.rtl;
-        open.hanging = false;
-        open.inline_boxes.clone_from(&broken.inline_boxes);
-        let prefix = broken.label_bytes;
-        let space = |bytes: &Range<usize>| &content.text[bytes.clone()] == " ";
-        let rows = self.shape(content, 0, 0, &open)?;
-        let (mut natural, mut line, mut indent) = (1, 0, first);
-        for row in rows.iter().map(|measured| &measured.line) {
-            line = plus(line, row.advance)?;
-            if row.ending(&content.text) != LineEnding::Soft {
-                natural = natural.max(plus(line, indent)?);
-                (indent, line) = (start, 0);
-            }
-        }
-        let head = &rows.front().ok_or(PaginationError::InvalidGeometry)?.line;
-        let pieces = self.shape(content, 0, 0, &broken)?;
-        let (mut minimum, mut words, mut begun) = (1, 1, false);
-        for (index, row) in pieces.iter().map(|measured| &measured.line).enumerate() {
-            for cluster in row.clusters.iter().filter(|c| !space(&c.bytes)) {
-                if cluster.bytes.start >= prefix {
-                    minimum = minimum.max(cluster.advance);
-                }
-            }
-            if row.bytes.end <= prefix && index + 1 < pieces.len() {
-                continue;
-            }
-            let clusters = if begun { &row.clusters } else { &head.clusters };
-            let (mut seen, mut width) = (0, 0);
-            for cluster in clusters.iter().filter(|c| c.bytes.end <= row.bytes.end) {
-                seen = plus(seen, cluster.advance)?;
-                if !space(&cluster.bytes) {
-                    width = seen;
-                }
-            }
-            words = words.max(plus(width, if begun { start } else { first })?);
-            begun = true;
-        }
-        let words = plus(words, end)?;
-        let least = plus(minimum, plus(first.max(start), end)?)?.min(words);
-        Ok([
-            twips(least)?,
-            twips(words)?,
-            twips(plus(natural, end)?.max(words))?,
-        ])
-    }
-
-    /// In a cell of an automatic table, Word 16 also treats a fixed table as automatic, except when
-    /// its own width is not a part of something else.
-    fn loosens(&self, id: ObjectId, layout: &TableLayout) -> bool {
-        if !self.words()
-            || !layout.fixed
-            || matches!(layout.preferred_width, Some(PreferredWidth::Twips(1..)))
-        {
-            return false;
-        }
-        let Some(cell) = self.model.cell_of(id) else {
-            return false;
-        };
-        match self.model.object(cell.table) {
-            Ok(Object::Table(outer)) => outer
-                .document_layout()
-                .is_none_or(|outer| !outer.fixed || self.loosens(cell.table, outer)),
-            _ => false,
-        }
-    }
-
     pub(super) fn measure_table(
         &mut self,
         id: ObjectId,
@@ -425,10 +191,7 @@ impl<'m> Pager<'m> {
             minimum: Widths::new(),
             words: Widths::new(),
             natural: Widths::new(),
-            held: false,
-            loose: self.loosens(id, layout),
         };
-        let fixed = layout.fixed && !input.loose;
         let mut strongest = BTreeMap::<(u32, u32), [(u32, u32); 3]>::new();
         let mut covered = vec![0; columns as usize];
         for row in 0..rows {
@@ -508,7 +271,7 @@ impl<'m> Pager<'m> {
                     }
                     content.filter_hidden(self.options.show_hidden)?;
                     self.character_grid(&mut content, &self.section)?;
-                    let mut widths = if fixed {
+                    let mut widths = if layout.fixed {
                         [1; 3]
                     } else {
                         self.intrinsic_widths(&content, &ParagraphFlow::default(), None, [0; 3])?
@@ -516,14 +279,13 @@ impl<'m> Pager<'m> {
                     let mut nested = Vec::new();
                     if let Some(local) = local {
                         for (index, (before, child)) in local.nested.iter().enumerate() {
-                            let mut measured = self.measure_table(
+                            let measured = self.measure_table(
                                 id,
                                 child,
                                 Some((address, &path, index)),
                                 context,
                             )?;
-                            measured.held = fixed;
-                            if !fixed {
+                            if !layout.fixed {
                                 for (i, limits) in
                                     [&measured.minimum, &measured.words, &measured.natural]
                                         .into_iter()
@@ -539,14 +301,9 @@ impl<'m> Pager<'m> {
                     (Filling::Plain(Box::new(content), nested), widths)
                 } else {
                     self.charge(size_of::<Entry<'_>>() + size_of::<CellBox>())?;
-                    let mut blocks = self.story(story, style, context)?;
-                    for block in &mut blocks {
-                        if let Block::Table(child) = block {
-                            child.held = fixed;
-                        }
-                    }
+                    let blocks = self.story(story, style, context)?;
                     let mut widths = [1; 3];
-                    for block in blocks.iter().filter(|_| !fixed) {
+                    for block in blocks.iter().filter(|_| !layout.fixed) {
                         let found = match block {
                             Block::Text(text) => self.intrinsic_widths(
                                 &text.content,
@@ -554,10 +311,7 @@ impl<'m> Pager<'m> {
                                 text.label.as_ref(),
                                 text.indents(),
                             )?,
-                            Block::Table(child) => {
-                                let lines = (self.edge_lines(child.table) / EMU_PER_TWIP) as u32;
-                                child.totals()?.map(|width| width.saturating_add(lines))
-                            }
+                            Block::Table(child) => child.totals()?,
                         };
                         for (width, value) in widths.iter_mut().zip(found) {
                             *width = (*width).max(value);
@@ -572,7 +326,7 @@ impl<'m> Pager<'m> {
                     let width = twips(cell.natural)?;
                     (Filling::Turned(Box::new(cell)), [width; 3])
                 };
-                if !fixed {
+                if !layout.fixed {
                     let padding = margins[1]
                         .checked_add(margins[3])
                         .ok_or(PaginationError::ResourceLimit)?;
@@ -621,15 +375,9 @@ impl<'m> Pager<'m> {
 
     pub(super) fn child_grid(&mut self, input: Input<'m>, inner: i64) -> Result<(Grid, i64)> {
         let table = input.table;
-        // Half of the lines at both edges stands in the cell, beside the table.
-        let width = ((inner - self.edge_lines(table)) / EMU_PER_TWIP).max(1);
-        let width = u32::try_from(width).map_err(|_| PaginationError::ResourceLimit)?;
-        let room = if self.words() {
-            input.room(width)?
-        } else {
-            width
-        };
-        let grid = self.table_grid(input, room, width)?;
+        let width =
+            u32::try_from(inner / EMU_PER_TWIP).map_err(|_| PaginationError::ResourceLimit)?;
+        let grid = self.table_grid(input, width, width)?;
         let start = self.table_left(table, grid.width(), 0..inner, true)?;
         Ok((grid, start))
     }
@@ -701,7 +449,7 @@ impl<'m> Pager<'m> {
     ) -> Result<Grid> {
         let layout = input.table.document_layout();
         let right_to_left = layout.is_some_and(|layout| layout.right_to_left);
-        let mut widths = input.widths(available, basis, self.words())?;
+        let mut widths = input.widths(available, basis)?;
         if self.words() {
             widen(&mut widths, &input.cells)?;
         }

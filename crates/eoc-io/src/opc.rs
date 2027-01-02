@@ -129,12 +129,6 @@ pub(super) fn blank(app: DocumentApp, class: Conformance) -> Result<Parts> {
     })
 }
 
-/// A Word file without styles and links, to which a test adds its own.
-#[cfg(test)]
-pub(crate) fn unstyled(class: Conformance) -> Result<Parts> {
-    build(DocumentApp::Doc, class, word::unstyled)
-}
-
 pub(crate) fn build(
     app: DocumentApp,
     class: Conformance,

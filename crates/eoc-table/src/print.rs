@@ -24,7 +24,7 @@ use crate::grid::{
 use crate::surface::{self, CellOverlay, Track, Tracks};
 use crate::workbook::table;
 use headings::{FRAME_LINE, GRID_LINE, Heads};
-pub use headings::{HeadingLabel, label_format as heading_format};
+pub use headings::{HeadingLabel, plain as heading_format};
 use overhang::Reach;
 pub use overhang::{Overhang, Passing, Ruler};
 

@@ -152,7 +152,7 @@ fn update_column(
         }
         match (child(node, key)?, to) {
             (Some(existing), Some((text, array))) if existing.children().all(|n| n.is_text()) => {
-                let text = formula_xml(&text)?;
+                let text = body(&text)?;
                 xml::keep_space(existing, &text, edits)?;
                 edits.set_inner(existing, text)?;
                 if from.is_some_and(|(_, was)| was != array) {
@@ -184,19 +184,9 @@ fn columns(
     ns: &str,
     edits: &mut Edits,
 ) -> Result<()> {
-    // Excel does not open a bound table with a column that lacks its unique name.
-    let bound = node
-        .attribute("tableType")
-        .is_some_and(|kind| kind != "worksheet");
     let fresh = |c: &StructuredColumn| {
-        let mut link = String::new();
-        if bound {
-            link.push_str(&format!(r#" uniqueName="{}""#, c.id));
-        }
-        if let Some(field) = fields.and_then(|fields| fields.get(&c.id)) {
-            link.push_str(&format!(r#" queryTableFieldId="{field}""#));
-        }
-        column(c, &link, ns)
+        let field = fields.and_then(|fields| fields.get(&c.id)).copied();
+        column(c, field, ns)
     };
     let list = child(node, "tableColumns")?.ok_or(Error::InvalidXml)?;
     let previous = old

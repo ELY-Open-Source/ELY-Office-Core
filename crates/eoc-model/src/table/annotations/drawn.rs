@@ -1,5 +1,5 @@
 //! Conditional formats that draw into the cell.
-use super::{ScaleValue, SheetColor};
+use super::ScaleValue;
 
 /// Excel's icon sets, each from the icon of the lowest values to that of the highest.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,17 +71,17 @@ pub enum BarAxis {
 pub struct DataBar {
     pub low: ScaleValue,
     pub high: ScaleValue,
-    pub color: SheetColor,
+    pub rgb: [u8; 3],
     pub shows_value: bool,
     /// Lengths of the lowest and the highest value in percent of the cell.
     pub lengths: [u8; 2],
     pub gradient: bool,
-    pub border: Option<SheetColor>,
+    pub border: Option<[u8; 3]>,
     /// None takes the color of the other values.
-    pub negative: Option<SheetColor>,
-    pub negative_border: Option<SheetColor>,
+    pub negative: Option<[u8; 3]>,
+    pub negative_border: Option<[u8; 3]>,
     pub axis: BarAxis,
-    pub axis_color: SheetColor,
+    pub axis_rgb: [u8; 3],
     /// None follows the worksheet.
     pub right_to_left: Option<bool>,
 }

@@ -350,14 +350,19 @@ pub(in crate::odf) fn text_attributes(format: &Format) -> Result<TextAttributes>
     Ok(attributes)
 }
 
-/// Attributes of slide text, which also holds a second language.
+/// Attributes of slide text, which also holds a second language and the space between letters.
 pub(in crate::odf) fn slide_attributes(format: &Format) -> Result<TextAttributes> {
     let (first, second) =
         held::languages(format.language.as_deref(), format.alt_language.as_deref());
     let mut attributes = text_attributes(&Format {
         language: first.map(str::to_owned),
+        spacing: None,
         ..format.clone()
     })?;
+    if let Some(twips) = format.spacing {
+        let value = format!("{:.2}pt", f64::from(twips) / 20.);
+        attributes.insert("fo:letter-spacing".into(), value);
+    }
     if let Some(tag) = second {
         language::write_other(tag, &mut attributes)?;
     }

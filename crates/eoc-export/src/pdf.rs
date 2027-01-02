@@ -171,8 +171,14 @@ impl Page {
         }
         self.content.push_str("/Artifact BMC\n");
         self.content.push_str(&color(rect.color));
-        let [x, y, width, height] = grid::rectangle(rect, [source.width, self.height]).map(pt);
-        writeln!(self.content, "{x} {y} {width} {height} re f\nEMC")?;
+        writeln!(
+            self.content,
+            "{} {} {} {} re f\nEMC",
+            pt(rect.x),
+            pt(self.height - rect.y - rect.height),
+            pt(rect.width),
+            pt(rect.height)
+        )?;
         Ok(())
     }
 
@@ -315,8 +321,7 @@ impl Page {
             for (index, [along, rise]) in rule.corners.iter().enumerate() {
                 let (right, up) = (along * cos - rise * sin, along * sin + rise * cos);
                 let x = real((item.x as f64 + right) / point);
-                let y =
-                    real(((self.height - grid::baseline(item, self.height)) as f64 + up) / point);
+                let y = real(((self.height - grid::baseline(item)) as f64 + up) / point);
                 let step = if index == 0 { "m" } else { "l" };
                 writeln!(self.content, "{x} {y} {step}")?;
             }
@@ -359,8 +364,8 @@ impl Page {
         }
         let mut current = None;
         let (cos, sin) = direction(item.turn);
-        let down = grid::baseline(item, self.height) - item.baseline;
-        let starts = grid::starts(item, source.width);
+        let down = grid::baseline(item) - item.baseline;
+        let starts = grid::starts(item);
         let placed = line.clusters[clusters.clone()]
             .iter()
             .zip(&starts[clusters]);

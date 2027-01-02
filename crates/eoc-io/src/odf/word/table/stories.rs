@@ -65,7 +65,7 @@ pub(in crate::odf::word) fn open<'a, 'i>(
     model: &mut Model,
     remaining: &mut usize,
 ) -> Result<(ObjectId, Vec<Frame<'a, 'i>>)> {
-    let catalog = styles::Catalog::new(node.document().root_element(), styles)?.tolerant();
+    let catalog = styles::Catalog::new(node.document().root_element(), styles)?;
     let mut budget = (*remaining).min(MAX_EXPANDED_BYTES);
     let available = budget;
     charge(&mut budget, size_of::<Object>(), 1)?;

@@ -72,6 +72,35 @@ fn add_identifier(p: Node<'_, '_>, value: u32, edits: &mut Edits) -> Result<()> 
     )
 }
 
+fn removable(node: Node<'_, '_>, w: &str) -> bool {
+    node.descendants().all(|n| {
+        if whitespace(n)
+            || n.is_text() && n.parent_element().is_some_and(|p| p.has_tag_name((w, "t")))
+        {
+            return true;
+        }
+        if n.has_tag_name((w, "p")) {
+            return n.attributes().all(|a| {
+                matches!(
+                    (a.namespace(), a.name()),
+                    (Some(W14), "paraId") | (Some(MC), "Ignorable")
+                )
+            });
+        }
+        if n.has_tag_name((w, "comment")) {
+            return n.attributes().all(|a| {
+                a.namespace() == Some(w)
+                    && matches!(a.name(), "id" | "author" | "date" | "initials")
+                    || a.namespace() == Some(MC) && a.name() == "Ignorable" && a.value() == "w14"
+            });
+        }
+        if n.has_tag_name((w, "r")) || n.has_tag_name((w, "annotationRef")) {
+            return n.attributes().len() == 0;
+        }
+        crate::word::simple_content(n, w)
+    })
+}
+
 fn group(model: &Model) -> Result<BTreeMap<ObjectId, Vec<CommentId>>> {
     let mut ids = BTreeMap::<_, Vec<_>>::new();
     for (id, comment) in model.comments() {
@@ -110,9 +139,6 @@ impl<'a> Writer<'a> {
             if target.get(&p) != Some(items)
                 || before.object(p)? != after.object(p)?
                 || before.text_edits(p) != after.text_edits(p)
-                || items
-                    .iter()
-                    .any(|&id| before.comment_spot(id) != after.comment_spot(id))
             {
                 touched.insert(p);
                 continue;
@@ -148,45 +174,8 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// Takes away the comments whose references went with their text.
-    pub(in crate::word::review) fn drop_gone(
-        book: &Opc<'a>,
-        root: Node<'_, '_>,
-        model: &Model,
-        out: &mut Parts,
-    ) -> Result<()> {
-        let w = book.class.word();
-        let used = |root: Node<'_, '_>| -> Result<BTreeSet<i64>> {
-            let all = root.descendants();
-            all.filter(|n| n.has_tag_name((w, "commentReference")))
-                .map(|n| number(n, w))
-                .collect()
-        };
-        let text = out.text(book.main)?.to_owned();
-        let gone = &used(root)? - &used(xml::parse(&text)?.root_element())?;
-        if gone.is_empty() {
-            return Ok(());
-        }
-        let mut writer = Self::new(book, root, model, model)?;
-        writer.catalog = Catalog::open(book)?;
-        for key in gone {
-            // A reply goes together with the comment that it answers.
-            if writer.catalog.replies.contains_key(&key) {
-                writer.delete(key)?;
-            }
-        }
-        writer.save(book, out)
-    }
-
     pub(in crate::word::review) fn touched(&self) -> &BTreeSet<ObjectId> {
         &self.touched
-    }
-
-    /// The marks that the file has, with those of answers at their comments.
-    pub(in crate::word::review) fn group(&self, found: Vec<Anchor>) -> Result<Vec<Anchor>> {
-        self.catalog
-            .group(found)
-            .map_err(|_| Error::Unrepresentable)
     }
 
     fn allocate_para(&mut self) -> Result<u32> {
@@ -271,10 +260,9 @@ impl<'a> Writer<'a> {
         old: &CommentThread,
         new: &CommentThread,
         budget: &mut usize,
-    ) -> Result<Vec<i64>> {
-        let mut answers = self.catalog.replies.get(&key).cloned().unwrap_or_default();
+    ) -> Result<()> {
         if old == new {
-            return Ok(answers);
+            return Ok(());
         }
         if !new.replies.starts_with(&old.replies) {
             return Err(Error::Unrepresentable);
@@ -353,16 +341,13 @@ impl<'a> Writer<'a> {
             } else {
                 root
             };
-            let (key, id) =
-                self.create(&reply.author, reply.created_unix_ms, &reply.text, budget)?;
+            let (_, id) = self.create(&reply.author, reply.created_unix_ms, &reply.text, budget)?;
             self.extra(id, Some(parent), false, budget)?;
             ids.push(id);
-            answers.push(key);
         }
-        Ok(answers)
+        Ok(())
     }
 
-    /// Takes a comment and its answers out of the lists, whatever else Word keeps with them.
     fn delete(&mut self, key: i64) -> Result<()> {
         let main = self.catalog.main.as_ref().ok_or(Error::Unrepresentable)?;
         let replies = self
@@ -373,6 +358,9 @@ impl<'a> Writer<'a> {
         for id in std::iter::once(&key).chain(replies) {
             let item = self.catalog.notes.get(id).ok_or(Error::Unrepresentable)?;
             let node = main.node(item.node)?;
+            if !removable(node, self.w) {
+                return Err(Error::Unrepresentable);
+            }
             self.main.edits.replace(node.range(), String::new());
             if let Some(extra) = item.extra {
                 let ex = self
@@ -381,6 +369,14 @@ impl<'a> Writer<'a> {
                     .as_ref()
                     .ok_or(Error::Unrepresentable)?
                     .node(extra)?;
+                if !ex.children().all(whitespace)
+                    || ex.attributes().any(|a| {
+                        a.namespace() != Some(W15)
+                            || !matches!(a.name(), "paraId" | "paraIdParent" | "done")
+                    })
+                {
+                    return Err(Error::Unrepresentable);
+                }
                 self.extra.edits.replace(ex.range(), String::new());
             }
         }
@@ -413,14 +409,14 @@ impl<'a> Writer<'a> {
                     {
                         return Err(Error::Unrepresentable);
                     }
-                    let answers = self.thread(
+                    self.thread(
                         anchor.key,
                         None,
                         before.comment_thread(cid)?,
                         after.comment_thread(cid)?,
                         budget,
                     )?;
-                    keys.insert(cid, (anchor.key, answers));
+                    keys.insert(cid, anchor.key);
                 }
                 Err(ModelError::MissingComment(_)) => self.delete(anchor.key)?,
                 Err(e) => return Err(e.into()),
@@ -432,8 +428,8 @@ impl<'a> Writer<'a> {
             let CommentTarget::Text { bytes, .. } = &comment.target else {
                 return Err(Error::Unrepresentable);
             };
-            let (key, answers) = if let Some(known) = keys.remove(&cid) {
-                known
+            let key = if let Some(key) = keys.get(&cid) {
+                *key
             } else {
                 let (key, para) = self.create(
                     &comment.author,
@@ -441,24 +437,21 @@ impl<'a> Writer<'a> {
                     &comment.text,
                     budget,
                 )?;
-                let answers = self.thread(
+                self.thread(
                     key,
                     Some(para),
                     &CommentThread::default(),
                     after.comment_thread(cid)?,
                     budget,
                 )?;
-                (key, answers)
+                key
             };
             next.push(Anchor {
                 key,
                 bytes: bytes.clone(),
-                spot: after.comment_spot(cid),
-                answers,
             });
         }
-        let hidden = |anchor: &Anchor| anchor.spot.map_or(usize::MAX, |spot| spot.hidden[0]);
-        next.sort_by_key(|anchor| (anchor.bytes.start, hidden(anchor)));
+        next.sort_by_key(|anchor| anchor.bytes.start);
         Ok(next)
     }
 

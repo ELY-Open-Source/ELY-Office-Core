@@ -523,7 +523,12 @@ impl Model {
             && a.differs_only_in_reports(b)
             && changes.table_cells(id).all(|cell| {
                 let mut reports = a.pivots().iter().chain(b.pivots());
-                reports.any(|pivot| pivot.covers(cell.row, cell.column))
+                reports.any(|pivot| {
+                    let area = pivot.output;
+                    (area.first_row..area.first_row + area.row_count).contains(&cell.row)
+                        && (area.first_column..area.first_column + area.column_count)
+                            .contains(&cell.column)
+                })
             })
     }
 
@@ -690,7 +695,11 @@ impl Model {
 
     pub(super) fn check_pivot_output(&self, cell: CellAddress) -> Result<(), ModelError> {
         if let Object::Table(t) = self.object(cell.table)?
-            && t.pivots().iter().any(|p| p.covers(cell.row, cell.column))
+            && t.pivots().iter().any(|p| {
+                let r = p.output;
+                (r.first_row..r.first_row + r.row_count).contains(&cell.row)
+                    && (r.first_column..r.first_column + r.column_count).contains(&cell.column)
+            })
         {
             return Err(denied(cell.table));
         }
@@ -785,7 +794,7 @@ impl Model {
             };
             if a.pivots()
                 .iter()
-                .any(|p| p.areas().iter().any(|area| changes.contains_change(*area)) && kept(p))
+                .any(|p| changes.contains_change(p.output) && kept(p))
             {
                 return Err(denied(id));
             }

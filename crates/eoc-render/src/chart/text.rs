@@ -82,9 +82,9 @@ pub(super) struct Parts<'a> {
     pub percent: Option<String>,
 }
 
-/// Excel 16.0.20625 shows whole percent when no format is stated.
 pub(super) fn percent(fraction: f64) -> String {
-    format!("{}%", (fraction * 100.).round())
+    let text = format!("{:.2}", fraction * 100.);
+    format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
 }
 
 /// Excel calls a point without a name by its number.
@@ -162,13 +162,7 @@ impl Builder<'_> {
                 &mut self.remaining,
             )?;
             let line_height = (line.ascent + line.descent) as f64;
-            let step = if matches!(kind, LabelKind::Data(_)) {
-                // As in a paragraph, and as the lines are measured.
-                let metrics = &shaped_line.metrics;
-                (metrics.ascent + metrics.descent + metrics.line_gap) as f64
-            } else {
-                (line_height + size * 0.12).max(size)
-            };
+            let step = (line_height + size * 0.12).max(size);
             let baseline = height + line.ascent as f64 + (step - line_height) * 0.5;
             width = (line.width as f64).max(width);
             height += step;

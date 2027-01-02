@@ -268,14 +268,6 @@ pub(super) fn plan(
                 ..table.annotations().clone()
             })?;
         }
-        // The new file has a theme of its own or none.
-        let mut notes = output.annotations().clone();
-        for rule in &mut notes.rules {
-            rule.settings.fix_colors(source.model());
-        }
-        if notes != *output.annotations() {
-            output.set_annotations(notes)?;
-        }
         if output != *table {
             next.push((id, output));
         }

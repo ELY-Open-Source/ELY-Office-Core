@@ -12,8 +12,6 @@ pub struct PixelMetrics {
     pub descent: u32,
     /// Space that the font asks for between lines beyond its ascent and descent.
     pub leading: u32,
-    /// Whether the font states smaller heights for its lines than those that Windows takes.
-    pub reduced: bool,
     /// Thickness of an underline.
     pub rule: u32,
 }
@@ -79,7 +77,6 @@ impl PixelMetrics {
             ascent,
             descent,
             leading: scaled(gap - (above + below - rise - fall), em, per_em),
-            reduced: rise + fall < above + below,
         })
     }
 }

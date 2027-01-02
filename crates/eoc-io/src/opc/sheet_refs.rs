@@ -352,8 +352,7 @@ fn bindings(
     }
     for ((tab, path), &id) in tabs.iter().zip(paths).zip(after.order()) {
         let table = eoc_table::workbook::table(after, id)?;
-        let stored = sheet::signs::lowered(after, id, table)?;
-        sheet::workbook::check_formulas(book, path, &stored)?;
+        sheet::workbook::check_formulas(book, path, table)?;
         if renamed || reordered {
             let old = tab
                 .source

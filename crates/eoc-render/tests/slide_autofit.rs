@@ -400,11 +400,9 @@ fn theme_and_named_script_faces_follow_language_and_local_level_before_shaping()
         names(0),
         [(0..1, "EOC-Latn"), (1..7, "EOC-Hans"), (7..10, "EOC-Hant")]
     );
-    // PowerPoint 16.0.20625.20254 takes the Hebrew font of the theme only in a run marked as Hebrew. In
-    // Chinese ones it drew Arial, also where the theme named Times New Roman.
     assert_eq!(
         names(1),
-        [(0..3, "EOC-Hant"), (3..7, "Arial"), (7..8, "EOC-Latn")]
+        [(0..3, "EOC-Hant"), (3..7, "EOC-Hebr"), (7..8, "EOC-Latn")]
     );
     let style = text_style(&TextStyle::default(), &body.paragraphs[1].format);
     assert_eq!(style.language, "zh-Hant-TW");

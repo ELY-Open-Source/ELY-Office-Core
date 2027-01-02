@@ -40,7 +40,7 @@ pub fn read_omml(xml: &str) -> Result<Equation> {
         Some(TRANSITIONAL) => Conformance::Transitional,
         _ => return Err(Error::Unsupported),
     };
-    let (equation, _, look) = read_omml_node(root, class)?;
+    let (equation, look) = read_omml_node(root, class)?;
     supported(look.is_none())?;
     Ok(equation)
 }
@@ -52,34 +52,11 @@ fn is_look(node: Node<'_, '_>) -> bool {
     tag.name() == "rPr" && tag.namespace().is_some_and(|ns| word.contains(&ns))
 }
 
-/// The font size that a run or the signs of a structure state.
-fn stated<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    let owner = if node.tag_name().name() == "r" {
-        node
-    } else {
-        let settings = node.first_element_child()?;
-        let name = settings.tag_name().name().strip_suffix("Pr")?;
-        if name != node.tag_name().name() {
-            return None;
-        }
-        settings
-            .children()
-            .find(|n| n.tag_name().name() == "ctrlPr")?
-    };
-    let look = owner.children().find(|n| is_look(*n))?;
-    let word = look.tag_name().namespace()?;
-    let size = look.children().find(|n| n.has_tag_name((word, "sz")))?;
-    size.attribute((word, "val"))
-}
-
-/// What the parts of an equation state as their font size, in the order of `EquationSizes`.
-pub(crate) type StatedSizes<'a> = Vec<Option<&'a str>>;
-
-/// An equation, its font sizes, and its first font setting.
+/// An equation and its first font setting that we do not show.
 pub(crate) fn read_omml_node<'a, 'i>(
     root: Node<'a, 'i>,
     class: Conformance,
-) -> Result<(Equation, StatedSizes<'a>, Option<Node<'a, 'i>>)> {
+) -> Result<(Equation, Option<Node<'a, 'i>>)> {
     let ns = omml_namespace(class);
     let mut look = None;
     for n in root.descendants() {
@@ -116,12 +93,11 @@ pub(crate) fn read_omml_node<'a, 'i>(
     };
     let mut reader = Reader {
         remaining: 65_536,
-        sizes: Vec::new(),
         look,
     };
     let eq = reader.content(math, 1, false)?;
     validate(&eq, Error::InvalidXml)?;
-    Ok((eq, reader.sizes, reader.look))
+    Ok((eq, reader.look))
 }
 
 fn after_look<'a, 'i>(mut node: Option<Node<'a, 'i>>) -> Option<Node<'a, 'i>> {
@@ -291,7 +267,6 @@ fn matrix_columns(mut props: Fields<'_, '_>) -> Result<Option<usize>> {
 
 struct Reader<'a, 'i> {
     remaining: usize,
-    sizes: StatedSizes<'a>,
     look: Option<Node<'a, 'i>>,
 }
 
@@ -322,7 +297,6 @@ impl<'a, 'i> Reader<'a, 'i> {
             return self.item(first, depth);
         }
         self.enter(depth)?;
-        self.sizes.push(None);
         let mut row = Vec::new();
         while let Some(next) = fields.pop() {
             if argument && next.tag_name().name() == "ctrlPr" {
@@ -413,7 +387,6 @@ impl<'a, 'i> Reader<'a, 'i> {
             return self.content(body, depth, true);
         }
         self.enter(depth)?;
-        self.sizes.push(stated(node));
         let eq = match name {
             "r" => {
                 let mut kind = None;

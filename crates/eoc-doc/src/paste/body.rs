@@ -326,14 +326,18 @@ impl Paste<'_> {
             let Some(&paragraph) = self.inner.get(paragraph) else {
                 continue;
             };
-            let copy = Comment {
+            let copy = tx.insert_comment(Comment {
                 target: CommentTarget::Text {
                     paragraph,
                     bytes: bytes.clone(),
                 },
                 ..comment.clone()
-            };
-            tx.copy_comment(copy, self.source.comment_thread(id)?.clone())?;
+            })?;
+            let thread = self.source.comment_thread(id)?;
+            for reply in &thread.replies {
+                tx.reply_to_comment(copy, reply.clone())?;
+            }
+            tx.set_comment_resolved(copy, thread.resolved)?;
         }
         Ok(())
     }

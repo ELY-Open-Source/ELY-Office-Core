@@ -1,3 +1,4 @@
+use super::super::transition::{at_start, page_filter};
 use super::*;
 use common::{check, groups, interactive, push};
 use odf::pages::Names;
@@ -293,10 +294,20 @@ fn rewrite<'a, 'i>(
                     edits.append(root, xml + &tail)?;
                 }
             } else {
+                let mut first = String::new();
+                for node in page.children() {
+                    if page_filter(page, node) || node.has_tag_name((ANIM, "audio")) {
+                        first.push_str(&node.document().input_text()[node.range()]);
+                        edits.replace(node.range(), String::new());
+                    }
+                }
+                if !first.is_empty() {
+                    first = at_start(&first);
+                }
                 super::super::append(
                     page,
                     format!(
-                        r#"<anim:par xmlns:anim="{ANIM}" xmlns:presentation="{PRESENTATION}" presentation:node-type="timing-root">{xml}</anim:par>"#
+                        r#"<anim:par xmlns:anim="{ANIM}" xmlns:presentation="{PRESENTATION}" presentation:node-type="timing-root">{first}{xml}</anim:par>"#
                     ),
                     edits,
                 )?;

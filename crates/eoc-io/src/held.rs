@@ -30,7 +30,6 @@ const ODT: &[FormatProperty] = &[
 ];
 /// The second language goes to the Asian or complex slot where it fits one.
 const ODP: &[FormatProperty] = &[
-    Spacing,
     WidthPercent,
     Position,
     Kern,

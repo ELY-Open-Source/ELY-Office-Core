@@ -17,40 +17,7 @@ pub struct Structured {
     pub last_column: Option<String>,
 }
 
-/// A column name as a formula holds it.
-pub(crate) fn escaped(name: &str) -> String {
-    let mut text = String::new();
-    for ch in name.chars() {
-        if matches!(ch, '\'' | '[' | ']' | '#' | '@') {
-            text.push('\'');
-        }
-        text.push(ch);
-    }
-    text
-}
-
 impl Structured {
-    /// The brackets of a reference to the own row: with @ as Excel shows them, or as its files hold them.
-    /// Excel reads the short form in a file as #REF!, and refuses the whole file for two columns with it.
-    pub(crate) fn own_row(&self, short: bool) -> Option<String> {
-        if self.items != [Item::ThisRow] {
-            return None;
-        }
-        let plain = |name: &str| name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
-        let columns = match (&self.first_column, &self.last_column) {
-            (Some(first), Some(last)) => format!("[{}]:[{}]", escaped(first), escaped(last)),
-            (Some(first), None) if short && plain(first) => first.clone(),
-            (Some(first), None) => format!("[{}]", escaped(first)),
-            _ if short => return Some("[@]".into()),
-            _ => return Some("[#This Row]".into()),
-        };
-        Some(if short {
-            format!("[@{columns}]")
-        } else {
-            format!("[[#This Row],{columns}]")
-        })
-    }
-
     /// The name in plain brackets, as in `[name]`.
     pub(crate) fn bracketed(&self) -> Option<&str> {
         let plain = self.table.is_none() && self.items.is_empty() && self.last_column.is_none();
@@ -71,7 +38,7 @@ impl Structured {
         }
         let mut pos = spaces(source, body + usize::from(current));
         if !source[pos..].starts_with('[') {
-            if source[pos..].starts_with(']') && (current || body == start + 1) {
+            if source[pos..].starts_with(']') && !current && body == start + 1 {
                 return Ok((result, pos + 1));
             }
             let end = component_end(source, pos)?;
@@ -128,8 +95,7 @@ impl Structured {
         while let Some(ch) = chars.next() {
             match ch {
                 '\'' => column.push(chars.next().ok_or_else(invalid)?),
-                // Excel stores an @ in a name without the quote that it shows.
-                '#' => return Err(invalid()),
+                '@' | '#' => return Err(invalid()),
                 _ => column.push(ch),
             }
         }

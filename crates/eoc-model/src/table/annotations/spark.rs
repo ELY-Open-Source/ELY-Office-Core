@@ -1,5 +1,6 @@
 //! The look of sparklines. All sparklines of one group share it.
-use super::SheetColor;
+use super::super::styled::sheet_tint;
+use crate::Model;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SparkKind {
@@ -45,6 +46,35 @@ pub enum SparkLimit {
     Fixed(SparkNumber),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SparkColor {
+    Rgb([u8; 3]),
+    /// A color of the workbook's theme.
+    Theme {
+        slot: u8,
+        tint: SparkNumber,
+    },
+}
+
+impl Default for SparkColor {
+    fn default() -> Self {
+        Self::Rgb([0; 3])
+    }
+}
+
+impl SparkColor {
+    /// Black without the theme.
+    pub fn rgb(self, model: &Model) -> [u8; 3] {
+        match self {
+            Self::Rgb(rgb) => rgb,
+            Self::Theme { slot, tint } => model
+                .sheet_palette()
+                .and_then(|palette| palette.0.get(usize::from(slot)))
+                .map_or([0; 3], |&base| sheet_tint(base, tint.get())),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SparkLook {
     pub kind: SparkKind,
@@ -58,16 +88,16 @@ pub struct SparkLook {
     pub backwards: bool,
     /// Hidden source cells count as well.
     pub hidden_cells: bool,
-    pub series: SheetColor,
-    pub axis_color: SheetColor,
+    pub series: SparkColor,
+    pub axis_color: SparkColor,
     /// Colors of the points that stand out. Of several for one point the first counts.
-    pub highest: Option<SheetColor>,
-    pub lowest: Option<SheetColor>,
-    pub first: Option<SheetColor>,
-    pub last: Option<SheetColor>,
-    pub negative: Option<SheetColor>,
+    pub highest: Option<SparkColor>,
+    pub lowest: Option<SparkColor>,
+    pub first: Option<SparkColor>,
+    pub last: Option<SparkColor>,
+    pub negative: Option<SparkColor>,
     /// Every point of a line.
-    pub markers: Option<SheetColor>,
+    pub markers: Option<SparkColor>,
 }
 
 impl Default for SparkLook {
@@ -82,8 +112,8 @@ impl Default for SparkLook {
             backwards: false,
             hidden_cells: false,
             // The color of a new sparkline in Excel.
-            series: SheetColor::Rgb([0x37, 0x60, 0x92]),
-            axis_color: SheetColor::default(),
+            series: SparkColor::Rgb([0x37, 0x60, 0x92]),
+            axis_color: SparkColor::default(),
             highest: None,
             lowest: None,
             first: None,

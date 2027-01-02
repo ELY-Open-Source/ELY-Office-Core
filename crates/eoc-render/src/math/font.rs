@@ -19,8 +19,6 @@ pub(super) struct Metrics {
     pub numerator_up: i64,
     pub denominator_down: i64,
     pub sup_up: i64,
-    /// The same under a root and in a denominator.
-    pub sup_up_cramped: i64,
     pub sup_bottom: i64,
     pub sub_down: i64,
     pub sub_top: i64,
@@ -93,7 +91,6 @@ impl Metrics {
                 em / 3,
             ),
             sup_up: measure(math.map(|m| m.superscript_shift_up().value), sup),
-            sup_up_cramped: measure(math.map(|m| m.superscript_shift_up_cramped().value), sup),
             sup_bottom: measure(math.map(|m| m.superscript_bottom_min().value), x_height / 4),
             sub_down: measure(math.map(|m| m.subscript_shift_down().value), sub),
             sub_top: measure(math.map(|m| m.subscript_top_max().value), x_height * 4 / 5),
@@ -116,12 +113,8 @@ impl Metrics {
             }),
             upper_rise: signed(math.map(|m| m.upper_limit_baseline_rise_min().value)),
             lower_drop: signed(math.map(|m| m.lower_limit_baseline_drop_min().value)),
-            sup_drop: math.map_or(x_height / 2, |m| {
-                signed(Some(m.superscript_baseline_drop_max().value))
-            }),
-            sub_drop: math.map_or(rule, |m| {
-                signed(Some(m.subscript_baseline_drop_min().value))
-            }),
+            sup_drop: signed(math.map(|m| m.superscript_baseline_drop_max().value)),
+            sub_drop: signed(math.map(|m| m.subscript_baseline_drop_min().value)),
             degree_before: signed(math.map(|m| m.radical_kern_before_degree().value)),
             degree_after: signed(math.map(|m| m.radical_kern_after_degree().value)),
         }
@@ -138,15 +131,10 @@ pub(super) fn face<'a>(fonts: &'a Fonts, cluster: &Cluster) -> Result<Face<'a>> 
     Ok(face)
 }
 
-/// One font size in text, scripts and scripts of scripts.
-pub(super) struct Sheet {
-    pub styles: [TextStyle; 3],
-    pub metrics: [Metrics; 3],
-    /// Outside of fractions and scripts of an equation that stands alone.
-    pub large: Metrics,
-}
-
-pub(super) fn sizes(fonts: &mut Fonts, style: &TextStyle) -> Result<Sheet> {
+pub(super) fn sizes(
+    fonts: &mut Fonts,
+    style: &TextStyle,
+) -> Result<([TextStyle; 3], [Metrics; 3], Metrics)> {
     // Let the text shaper resolve the primary face, variable axes, and style validation.
     let probe = fonts.layout(
         " ",
@@ -184,11 +172,7 @@ pub(super) fn sizes(fonts: &mut Fonts, style: &TextStyle) -> Result<Sheet> {
         ..style.clone()
     });
     let metrics = sizes.map(|em| Metrics::new(&face, em, false));
-    Ok(Sheet {
-        styles,
-        metrics,
-        large: Metrics::new(&face, sizes[0], true),
-    })
+    Ok((styles, metrics, Metrics::new(&face, sizes[0], true)))
 }
 
 fn shape(face: &Face<'_>, glyph: u16) -> Option<Path> {
@@ -226,7 +210,7 @@ impl Builder<'_> {
         ]) {
             return Err(RenderError::InvalidGeometry);
         }
-        let em = self.spaces[level];
+        let em = self.styles[level].size_emu;
         let mut last = before;
         let mut x = 0;
         for (index, token) in letters::tokens(value, before).into_iter().enumerate() {
@@ -270,7 +254,7 @@ impl Builder<'_> {
         level: usize,
         exact: bool,
     ) -> Result<Option<(GlyphLine, i64)>> {
-        let style = &self.sheet.styles[level];
+        let style = &self.styles[level];
         let size = style.size_emu;
         let mut paragraph = Paragraph::new(MAX_EMU as i64, size);
         paragraph.compress = false;

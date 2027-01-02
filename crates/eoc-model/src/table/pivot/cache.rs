@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::{CalculatedValue, TableError};
@@ -23,60 +22,10 @@ impl PartialOrd for Number {
     }
 }
 
-/// As in Excel, texts that differ only in capitals are one item. Letters that become several ones,
-/// such as "ß", stay as they are.
-#[derive(Clone, Debug)]
-struct Text(Arc<str>);
-
-impl Text {
-    fn letters(&self) -> impl Iterator<Item = char> {
-        self.0.chars().map(|c| {
-            if c.is_ascii() {
-                return c.to_ascii_uppercase();
-            }
-            let mut upper = c.to_uppercase();
-            match (upper.next(), upper.next()) {
-                (Some(one), None) => one,
-                _ => c,
-            }
-        })
-    }
-}
-
-impl PartialEq for Text {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0 || self.letters().eq(other.letters())
-    }
-}
-
-impl Eq for Text {}
-
-impl Hash for Text {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.letters().for_each(|c| c.hash(state));
-        state.write_u8(0xff);
-    }
-}
-
-impl Ord for Text {
-    fn cmp(&self, other: &Self) -> Ordering {
-        if Arc::ptr_eq(&self.0, &other.0) {
-            return Ordering::Equal;
-        }
-        self.letters().cmp(other.letters())
-    }
-}
-
-impl PartialOrd for Text {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Item {
     Number(Number),
-    Text(Text),
+    Text(Arc<str>),
     Boolean(bool),
     Error(Arc<str>),
     Blank,
@@ -91,7 +40,7 @@ impl TryFrom<CalculatedValue> for PivotItem {
     fn try_from(value: CalculatedValue) -> Result<Self, TableError> {
         Ok(Self(match value {
             CalculatedValue::Number(n) => return Self::number(n),
-            CalculatedValue::Text(s) if !s.contains('\0') => Item::Text(Text(s.into())),
+            CalculatedValue::Text(s) if !s.contains('\0') => Item::Text(s.into()),
             CalculatedValue::Boolean(b) => Item::Boolean(b),
             CalculatedValue::Error(s) if !s.is_empty() && !s.contains('\0') => {
                 Item::Error(s.into())
@@ -126,13 +75,6 @@ impl PivotItem {
         self.0 == Item::Blank
     }
 
-    pub fn text(&self) -> Option<&str> {
-        match &self.0 {
-            Item::Text(text) => Some(&text.0),
-            _ => None,
-        }
-    }
-
     pub fn error(&self) -> Option<&str> {
         match &self.0 {
             Item::Error(code) => Some(code),
@@ -143,7 +85,7 @@ impl PivotItem {
     pub fn value(&self) -> CalculatedValue {
         match &self.0 {
             Item::Number(n) => CalculatedValue::Number(f64::from_bits(n.0)),
-            Item::Text(s) => CalculatedValue::Text(s.0.to_string()),
+            Item::Text(s) => CalculatedValue::Text(s.to_string()),
             Item::Boolean(b) => CalculatedValue::Boolean(*b),
             Item::Error(s) => CalculatedValue::Error(s.to_string()),
             Item::Blank => CalculatedValue::Blank,
@@ -176,8 +118,6 @@ fn check_fields(fields: &[String]) -> Result<(), TableError> {
 struct Records {
     items: Vec<PivotItem>,
     strings: HashSet<Arc<str>>,
-    /// The first spelling of each text in a field. All records of the field get it.
-    spellings: Vec<HashSet<Text>>,
     remaining: usize,
 }
 
@@ -195,7 +135,6 @@ impl Records {
         Ok(Self {
             items,
             strings: HashSet::new(),
-            spellings: vec![HashSet::new(); fields.len()],
             remaining: MAX_TEXT,
         })
     }
@@ -221,16 +160,7 @@ impl Records {
             return Err(TableError::ResourceLimit);
         }
         let value = match value {
-            CalculatedValue::Text(s) => {
-                let text = Text(self.text(s)?);
-                let field = self.items.len() % self.spellings.len();
-                let known = &mut self.spellings[field];
-                let first = known.get(&text).cloned().unwrap_or_else(|| {
-                    known.insert(text.clone());
-                    text
-                });
-                PivotItem(Item::Text(first))
-            }
+            CalculatedValue::Text(s) => PivotItem(Item::Text(self.text(s)?)),
             CalculatedValue::Error(s) if !s.is_empty() => PivotItem(Item::Error(self.text(s)?)),
             other => PivotItem::try_from(other)?,
         };
@@ -331,50 +261,5 @@ impl PivotCache {
 
     pub fn value(&self, row: usize, field: u32) -> Option<CalculatedValue> {
         self.record(row)?.get(field as usize).map(PivotItem::value)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn item(text: &str) -> PivotItem {
-        PivotItem::try_from(CalculatedValue::Text(text.into())).unwrap()
-    }
-
-    /// Measured in Excel 16.0.20625, see bench/office/excel_pivot_texts.ps1.
-    #[test]
-    fn spellings_are_one_item_where_excel_has_one() {
-        for (one, other, same) in [
-            ("North", "NORTH", true),
-            ("é", "É", true),
-            ("σ", "ς", true),
-            ("ı", "i", true),
-            ("ａ", "Ａ", true),
-            ("İ", "i", false),
-            ("straße", "STRASSE", false),
-            ("か", "カ", false),
-            ("a", "Ａ", false),
-            ("a", "a ", false),
-            ("é", "e\u{301}", false),
-            ("co-op", "coop", false),
-        ] {
-            let (one, other) = (item(one), item(other));
-            assert_eq!(one == other, same, "{one:?} {other:?}");
-            assert_eq!(one.cmp(&other).is_eq(), same, "{one:?} {other:?}");
-            let both = HashSet::from([one, other]);
-            assert_eq!(both.len(), if same { 1 } else { 2 });
-        }
-    }
-
-    #[test]
-    fn every_field_keeps_its_first_spelling() {
-        let text = |s: &str| CalculatedValue::Text(s.into());
-        let rows = [("North", "b"), ("NORTH", "B"), ("north", "north")];
-        let rows = rows.map(|(a, b)| vec![text(a), text(b)]);
-        let cache = PivotCache::new(vec!["One".into(), "Two".into()], rows).unwrap();
-        let column = |field| -> Vec<_> { cache.column(field).map(PivotItem::value).collect() };
-        assert_eq!(column(0), ["North"; 3].map(text));
-        assert_eq!(column(1), ["b", "b", "north"].map(text));
     }
 }

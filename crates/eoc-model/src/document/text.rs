@@ -401,10 +401,10 @@ impl Transaction<'_> {
             crate::slide::rebase_box(&mut entry.box_design, edits, old);
         }
         entry.properties = properties;
-        let before = std::mem::replace(&mut entry.revisions, revisions);
+        let tracked = revisions.is_some();
+        entry.revisions = revisions;
         entry.object = Arc::new(object);
-        if let Some(before) = before {
-            self.0.leave_moved(&before, id)?;
+        if tracked {
             self.0.relink_changes(id)?;
         }
         if text_changed && let EditTarget::Cell(at) = target {

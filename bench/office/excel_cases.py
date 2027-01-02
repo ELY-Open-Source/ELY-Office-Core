@@ -17,7 +17,7 @@ EXCLUDED = {
     "_TRO_ALL": "stored form of an operator", "_TRO_LEADING": "stored form of an operator",
     "_TRO_TRAILING": "stored form of an operator", "TRANSLATE": "needs a server", "WEBSERVICE": "needs a server",
 }
-MODULES = ("excel_numeric", "excel_money", "excel_engineering", "excel_arrays", "excel_words", "excel_places", "excel_values", "excel_forecasts", "excel_web")
+MODULES = ("excel_numeric", "excel_money", "excel_engineering", "excel_arrays", "excel_words", "excel_places", "excel_values", "excel_forecasts")
 ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A")
 
 # Input sheet D, by column from row 1. None leaves the cell empty.

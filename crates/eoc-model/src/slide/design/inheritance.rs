@@ -348,7 +348,7 @@ impl<'a> Chain<'a> {
             .or_else(|| self.master.map(|m| &m.layer.theme_fonts))
     }
 
-    fn bound(&self, local: Option<&BoxDesign>) -> Option<Placeholder> {
+    pub(super) fn bound(&self, local: Option<&BoxDesign>) -> Option<Placeholder> {
         let slot = local?.placeholder?;
         slot.index
             .and_then(|index| self.layout?.layer.placeholder_at(index))
@@ -482,7 +482,7 @@ impl SlideDesign {
 }
 
 impl Model {
-    fn slide_chain(&self, id: SlideId) -> Result<Chain<'_>> {
+    pub(super) fn slide_chain(&self, id: SlideId) -> Result<Chain<'_>> {
         self.slide_design().chain(self.page_design(id)?)
     }
 
@@ -757,19 +757,6 @@ impl Model {
         source: &std::sync::Arc<Object>,
         design: Option<&BoxDesign>,
     ) -> Result<ResolvedBox> {
-        let formats = id.map(|id| self.text_formats(id)).transpose()?;
-        self.resolve_slide_text(page, id, source, design, formats.unwrap_or_default())
-    }
-
-    /// `formats` are the runs that the text states itself.
-    pub(super) fn resolve_slide_text(
-        &self,
-        page: SlideId,
-        id: Option<ObjectId>,
-        source: &std::sync::Arc<Object>,
-        design: Option<&BoxDesign>,
-        formats: &[crate::TextFormat],
-    ) -> Result<ResolvedBox> {
         let Object::Drawing(drawing) = source.as_ref() else {
             return Err(ModelError::InvalidLocation);
         };
@@ -860,13 +847,18 @@ impl Model {
         let scripts = chain.scripts().unwrap_or(&blank);
         properties.paragraphs = super::paragraphs::resolve(
             text,
-            formats,
+            id.map(|id| self.text_formats(id))
+                .transpose()?
+                .unwrap_or_default(),
             &layers,
             design,
             (theme.as_deref(), scripts, role),
             &base,
             object_style.as_ref(),
         )?;
+        if self.slide_design().own_fields {
+            super::lists::count(&mut properties.paragraphs, design)?;
+        }
         if let Some(design) = design {
             super::breaks::spacing(&mut properties.paragraphs, design)?;
         }

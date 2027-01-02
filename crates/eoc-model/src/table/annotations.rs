@@ -1,8 +1,6 @@
-mod color;
 mod drawn;
 mod settings;
 mod spark;
-pub use color::*;
 pub use drawn::*;
 pub use settings::*;
 pub use spark::*;

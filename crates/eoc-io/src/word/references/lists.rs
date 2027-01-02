@@ -79,12 +79,14 @@ impl Lists {
                 continue;
             }
             let closing = collect(rows[rows.len() - 1], w)?;
-            // Text behind the end of the field belongs to the list only when an entry stands before it.
-            let text = || closing.segments.iter().filter(|s| !s.bytes.is_empty());
-            let separate = !text().any(|s| s.node.range().start < span.end);
-            if !separate && text().any(|s| s.node.range().start > span.end) {
+            if closing
+                .segments
+                .iter()
+                .any(|s| !s.bytes.is_empty() && s.node.range().start > span.end)
+            {
                 continue;
             }
+            let separate = closing.text.is_empty();
             let count = rows.iter().filter(|n| paragraph(n)).count() - usize::from(separate);
             for (index, row) in rows.iter().filter(|n| paragraph(n)).enumerate() {
                 let role = match index {

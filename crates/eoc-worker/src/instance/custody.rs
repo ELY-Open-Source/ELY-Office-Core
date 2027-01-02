@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use eoc::desk::{Answer, Question, Request, Revision, Update};
+use eoc::desk::{Answer, Question, Request, Update};
 use eoc::model::memory::Priority;
 use eoc::model::tasks::{Queue, Scheduler, Task, TaskError, TaskSpec, available_compute};
 use eoc::model::{ContentId, DocumentId, ModelError, Version};
@@ -33,15 +33,13 @@ use crate::client::background;
 use crate::persist::Stored;
 use crate::process::model_error;
 use crate::{
-    DocumentApp, DocumentHandle, Error, ErrorCode, Failure, FileStatus, Outcome, PlayCommand,
-    PlaybackState, Resumed, SessionHandle, Surface, Worker,
+    DocumentApp, DocumentHandle, Error, ErrorCode, Failure, FileStatus, PlayCommand, PlaybackState,
+    Resumed, SessionHandle, Worker,
 };
 
 /// How long recovery waits for a commit that is still running before it asks the host to retry.
 const SETTLE_TIME: Duration = Duration::from_secs(10);
 const SETTLE_STEP: Duration = Duration::from_millis(20);
-/// How often a request that can be stopped is looked at.
-const WATCH_STEP: Duration = Duration::from_millis(5);
 
 /// Section 9.2 allows two seconds from the time a point is due until it is durable.
 const POINT_TIME: Duration = Duration::from_secs(2);
@@ -158,19 +156,6 @@ pub struct Clocks {
 }
 
 impl Custody {
-    fn log(
-        &self,
-        document: (DocumentId, DocumentApp),
-        history: (Option<Origin>, Option<PointRef>),
-        credential: Option<&Credential>,
-    ) -> Result<RecoveryLog, recovery::Error> {
-        let secret = credential.map_or_else(RecoverySecret::none, |c| {
-            RecoverySecret::of_host(c.as_bytes())
-        });
-        let scope = self.scheduler.ledger().scope(Priority::Essential);
-        RecoveryLog::for_worker(&self.store, document, history, self.limits, secret, scope)
-    }
-
     /// Both directories must be private, local and kept across restarts.
     pub fn open(records: &Path, points: &Path, limits: Limits) -> io::Result<Self> {
         Ok(Self {
@@ -222,8 +207,6 @@ pub enum Restored {
     File,
     /// The newest valid point was opened as a copy without a path.
     Point,
-    /// A document without a file was opened again from the bytes it came from or was last stored as.
-    Bytes,
 }
 
 /// What a document was reopened from after its process was lost.
@@ -260,14 +243,6 @@ struct OwnFile {
     target: FileTarget,
 }
 
-/// One revision of a document without a file, as the host got or gave its bytes.
-#[derive(Clone)]
-struct Packed {
-    data: Arc<Vec<u8>>,
-    revision: u64,
-    calculation: u64,
-}
-
 struct Saving {
     operation: OperationId,
     version: Version,
@@ -284,10 +259,6 @@ pub(super) struct Kept {
     log: Arc<RecoveryLog>,
     schedule: Autosave,
     status: FileStatus,
-    /// What a document without a file can be read from again. No point of an older revision is kept beside it.
-    base: Option<Packed>,
-    /// The result of the last `encode`, which becomes the base once the host has stored it.
-    encoded: Option<Packed>,
     saving: Option<Saving>,
     conflict: bool,
     captures: u64,
@@ -339,7 +310,17 @@ impl Kept {
             path: file.path.clone(),
             fingerprint: file.target.fingerprint,
         });
-        let log = custody.log((id, app), (origin, parent), credential.as_deref())?;
+        let secret = credential.as_ref().map_or_else(RecoverySecret::none, |c| {
+            RecoverySecret::of_host(c.as_bytes())
+        });
+        let log = RecoveryLog::for_worker(
+            &custody.store,
+            (id, app),
+            (origin, parent),
+            custody.limits,
+            secret,
+            custody.scheduler.ledger().scope(Priority::Essential),
+        )?;
         let state = state(id, &status, file.as_ref(), None, false);
         Ok(Self {
             id,
@@ -349,8 +330,6 @@ impl Kept {
             file,
             credential,
             status,
-            base: None,
-            encoded: None,
             saving: None,
             conflict: false,
             captures: 0,
@@ -383,34 +362,6 @@ impl Kept {
 
     fn observe(&mut self, status: FileStatus) {
         self.status = status;
-    }
-
-    /// The current revision with its bytes.
-    fn packed(&self, data: &[u8]) -> Packed {
-        Packed {
-            data: Arc::new(data.to_vec()),
-            revision: self.status.revision,
-            calculation: self.status.calculation,
-        }
-    }
-
-    /// Give up the points that `base` replaces. Nobody may be offered older content than the host has stored.
-    fn retire_points(&mut self, custody: &Custody, base: &Packed) -> Result<(), KeepError> {
-        let older = match self.log.last_point()? {
-            Some((_, point)) => {
-                (point.revision, point.calculation) <= (base.revision, base.calculation)
-            }
-            None => self.log.parent().is_some(),
-        };
-        if older {
-            let document = (self.id, self.app);
-            let log = custody.log(document, (None, None), self.credential.as_deref())?;
-            self.log.discard()?;
-            self.log = Arc::new(log);
-            (self.pointed, self.stored) = (false, None);
-            self.schedule = Autosave::new(&self.state(), self.schedule.now_ms());
-        }
-        Ok(())
     }
 }
 
@@ -473,22 +424,10 @@ struct Lost {
     /// `None` when the host itself was lost.
     last_revision: Option<u64>,
     saved_revision: u64,
-    /// The content of a document without a file, if the host still has it.
-    base: Option<Packed>,
     now_ms: u64,
 }
 
 impl Lost {
-    /// Whether the point that was found has more than the host itself.
-    fn is_newer(&self, found: &Recovery) -> bool {
-        self.base.as_ref().is_none_or(|base| {
-            let point = found.finding().point;
-            point.is_some_and(|point| {
-                (point.revision, point.calculation) > (base.revision, base.calculation)
-            })
-        })
-    }
-
     /// `None` for a branch that is not this application's to take over.
     fn of(entry: &Listed, app: DocumentApp, now_ms: u64) -> Option<Result<Self, KeepError>> {
         match &entry.state {
@@ -499,7 +438,6 @@ impl Lost {
                 credential: None,
                 last_revision: None,
                 saved_revision: 0,
-                base: None,
                 now_ms,
             })),
             BranchState::Faulty(fault) => Some(Err(recovery::Error::Fault(*fault).into())),
@@ -580,33 +518,9 @@ impl Instance<'_> {
 
     /// Open bytes that belong to no file yet, such as a new document.
     pub fn open_untitled(&mut self, data: &[u8], now_ms: u64) -> Result<SessionKey, KeepError> {
-        self.open_loose(data, None, now_ms)
-    }
-
-    /// As `open_untitled`, for an encrypted package. The credential stays in memory until it is closed.
-    pub fn open_untitled_protected(
-        &mut self,
-        data: &[u8],
-        credential: Credential,
-        now_ms: u64,
-    ) -> Result<SessionKey, KeepError> {
-        self.open_loose(data, Some(Arc::new(credential)), now_ms)
-    }
-
-    fn open_loose(
-        &mut self,
-        data: &[u8],
-        credential: Option<Arc<Credential>>,
-        now_ms: u64,
-    ) -> Result<SessionKey, KeepError> {
         self.detect_exit()?;
-        let own = credential.clone();
-        let open =
-            |worker: &mut Worker, session| Ok(worker.open_data(session, data, own.as_deref())?);
-        let key = self.open_kept(open, None, credential, now_ms)?;
-        let kept = self.keeping(key)?;
-        kept.base = Some(kept.packed(data));
-        Ok(key)
+        let open = |worker: &mut Worker, session| Ok(worker.open_data(session, data)?);
+        self.open_kept(open, None, None, now_ms)
     }
 
     fn open_kept(
@@ -700,42 +614,9 @@ impl Instance<'_> {
 
     /// Edit a kept document or one of its views. A lost worker answers with `CommitUnknown`.
     pub fn apply(&mut self, key: SessionKey, request: &Request) -> Result<Update, KeepError> {
-        self.request(key, |worker, binding| {
-            worker.apply(binding.session, binding.document, request)
-        })
-    }
-
-    /// As `apply`, and stop the request once `cancelled` says so. A stopped request changes nothing.
-    pub fn apply_until(
-        &mut self,
-        key: SessionKey,
-        request: &Request,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Update, KeepError> {
-        self.request(key, |worker, binding| {
-            let ticket = worker.submit(binding.session, binding.document, request)?;
-            let mut stopped = false;
-            while let Outcome::Pending(_) = worker.outcome(&ticket)? {
-                if !stopped && cancelled() {
-                    worker.cancel(&ticket)?;
-                    stopped = true;
-                }
-                std::thread::sleep(WATCH_STEP);
-            }
-            let update = worker.wait(&ticket)?;
-            worker.confirm(&ticket)?;
-            Ok(update)
-        })
-    }
-
-    fn request(
-        &mut self,
-        key: SessionKey,
-        run: impl FnOnce(&mut Worker, Binding) -> Result<Update, Failure>,
-    ) -> Result<Update, KeepError> {
         let before = self.record(key)?.revision;
         let update = self.with_worker(key, |worker, binding, kept| {
-            let update = run(worker, binding)?;
+            let update = worker.apply(binding.session, binding.document, request)?;
             kept.status.revision = update.version.revision;
             kept.status.calculation = update.version.calculation;
             kept.status.external = update.version.external;
@@ -752,84 +633,6 @@ impl Instance<'_> {
         self.with_worker(key, |worker, binding, _| {
             Ok(worker.ask(binding.session, binding.document, question)?)
         })
-    }
-
-    /// The version its worker confirmed last, without asking it.
-    pub fn version(&self, key: SessionKey) -> Result<Revision, KeepError> {
-        let status = &self.record(key)?.kept.status;
-        Ok(Revision {
-            revision: status.revision,
-            calculation: status.calculation,
-            external: status.external,
-        })
-    }
-
-    /// Add a font for the text of one document. One reopened after a loss needs it again.
-    pub fn attach_font(&mut self, key: SessionKey, font: &[u8]) -> Result<(), KeepError> {
-        self.with_worker(key, |worker, binding, _| {
-            Ok(worker.font_data(binding.session, binding.document, font)?)
-        })
-    }
-
-    /// Bring the picture of a view up to date at exactly this revision.
-    pub fn paint(
-        &mut self,
-        key: SessionKey,
-        (view, revision): (u64, u64),
-        surface: &mut Surface,
-    ) -> Result<(), KeepError> {
-        self.with_worker(key, |worker, binding, _| {
-            let (session, document) = (binding.session, binding.document);
-            Ok(worker.refresh(session, document, (view, revision), surface)?)
-        })
-    }
-
-    /// Encode one revision in the document's own format, for a host that stores the bytes itself.
-    pub fn encode(&mut self, key: SessionKey, revision: u64) -> Result<Vec<u8>, KeepError> {
-        // The bytes of a document with a file must not replace those of a save that still runs.
-        let own = self.keeping(key)?.file.is_some();
-        self.with_worker(key, |worker, binding, kept| {
-            let (session, document) = (binding.session, binding.document);
-            if own {
-                return Ok(worker.export(session, document, revision)?.read_to_end()?);
-            }
-            let (data, _) = worker.encode_file(session, document, revision)?;
-            kept.encoded = Some(kept.packed(&data));
-            Ok(data)
-        })
-    }
-
-    /// Note that the host stored the bytes of the last `encode`. Only for a document without a file.
-    pub fn mark_saved(
-        &mut self,
-        key: SessionKey,
-        revision: u64,
-        calculation: u64,
-    ) -> Result<Saved, KeepError> {
-        if self.keeping(key)?.file.is_some() {
-            return Err(SaveError::WrongTarget.into());
-        }
-        // A point that is being written belongs to the log that may end here.
-        self.collect(key, true, None)?;
-        let custody = self.custody.clone();
-        let base = self.with_worker(key, |worker, binding, kept| {
-            let (session, document) = (binding.session, binding.document);
-            let encoded = kept.encoded.take_if(|encoded| {
-                (encoded.revision, encoded.calculation) == (revision, calculation)
-            });
-            let encoded = encoded.ok_or(Error::StaleRevision)?;
-            kept.observe(worker.mark_saved(session, document, revision, calculation)?);
-            Ok(encoded)
-        })?;
-        let kept = self.keeping(key)?;
-        // The host has stored the content either way, and the base is preferred to an older point.
-        if let Err(error) = kept.retire_points(&custody, &base) {
-            eprintln!("stage=retire_points session={} error={error:?}", key.number);
-        }
-        kept.base = Some(base);
-        let state = kept.state();
-        kept.schedule.note_saved(&state)?;
-        self.saved(key)
     }
 
     /// Run one step of a show of a kept document. See `Worker::play`.
@@ -1021,7 +824,6 @@ impl Instance<'_> {
         let kept = self.keeping(key)?;
         let saving = kept.saving.take().ok_or(KeepError::UnknownSave)?;
         kept.file = Some(file);
-        (kept.base, kept.encoded) = (None, None);
         kept.conflict = false;
         kept.status.saved_revision = saving.version.revision;
         kept.status.saved_calculation = saving.version.calculation;
@@ -1480,7 +1282,6 @@ impl Instance<'_> {
             credential: kept.credential.clone(),
             last_revision: Some(last_revision),
             saved_revision: kept.status.saved_revision,
-            base: kept.base.clone(),
             now_ms: kept.schedule.now_ms(),
         };
         let (binding, kept) = self
@@ -1510,7 +1311,7 @@ impl Instance<'_> {
         let mut recovery = match custody.store.inspect(lost.branch, &evidence) {
             Ok(recovery) => Some(recovery),
             Err(recovery::Error::NothingToRecover) => None,
-            Err(recovery::Error::Fault(fault)) if reads_file || lost.base.is_some() => {
+            Err(recovery::Error::Fault(fault)) if reads_file => {
                 eprintln!(
                     "stage=recovery_branch branch={} code={fault:?}",
                     lost.branch
@@ -1524,7 +1325,6 @@ impl Instance<'_> {
         let mut opened = None;
         while opened.is_none()
             && let Some(found) = &mut recovery
-            && lost.is_newer(found)
             && matches!(
                 found.finding().verdict,
                 Verdict::Recover | Verdict::KeepBoth(_)
@@ -1548,15 +1348,10 @@ impl Instance<'_> {
             .is_some_and(|f| matches!(f.verdict, Verdict::Saved | Verdict::Empty));
         let point = finding.as_ref().and_then(|found| found.point);
         let (document, resumed) = opened.unzip();
-        let base = lost.base;
         let (from, document, file, parent, held_revision) = match (document, point, lost.file) {
             (Some(document), Some(point), _) => {
                 let parent = Some(point.point);
                 (Restored::Point, document, None, parent, point.revision)
-            }
-            _ if let Some(base) = &base => {
-                let document = worker.open_data(session, &base.data, credential)?;
-                (Restored::Bytes, document, None, None, base.revision)
             }
             (_, _, Some(path)) if reads_file => {
                 let file = OwnFile::pin(&path)?;
@@ -1582,10 +1377,6 @@ impl Instance<'_> {
             status,
             lost.now_ms,
         )?;
-        let damaged = finding.as_ref().is_some_and(|f| !f.damaged.is_empty());
-        if from == Restored::Bytes {
-            kept.base = base.map(|base| kept.packed(&base.data));
-        }
         kept.recovered = Some(Recovered {
             from,
             finding,
@@ -1595,8 +1386,6 @@ impl Instance<'_> {
         });
         if saved {
             recovery.map(Recovery::finish).transpose()?;
-        } else if from == Restored::Bytes && !damaged {
-            recovery.map(Recovery::discard).transpose()?;
         }
         Ok(Some((binding, kept)))
     }

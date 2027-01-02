@@ -119,7 +119,6 @@ pub(in crate::word) fn read_style(
         widow_control: flag("widowControl")?,
         suppress_numbering: super::numbering::suppressed(ppr, w)?,
         suppress_auto_hyphens: flag("suppressAutoHyphens")?,
-        suppress_line_numbers: flag("suppressLineNumbers")?,
         kinsoku: flag("kinsoku")?,
         word_wrap: flag("wordWrap")?,
         overflow_punct: flag("overflowPunct")?,
@@ -197,7 +196,6 @@ pub(in crate::word) fn repeatable(node: Node<'_, '_>, w: &str) -> bool {
         | "pageBreakBefore"
         | "widowControl"
         | "suppressAutoHyphens"
-        | "suppressLineNumbers"
         | "kinsoku"
         | "wordWrap"
         | "overflowPunct"
@@ -534,11 +532,6 @@ impl Patch<'_, '_, '_> {
             };
             self.change("numPr", Value::Block(block))?;
         }
-        self.flag(
-            "suppressLineNumbers",
-            old.suppress_line_numbers,
-            new.suppress_line_numbers,
-        )?;
         if old.borders != new.borders {
             let source = self.ppr.map(|pr| one(pr, self.w, "pBdr")).transpose()?;
             let block = decoration::border_block(

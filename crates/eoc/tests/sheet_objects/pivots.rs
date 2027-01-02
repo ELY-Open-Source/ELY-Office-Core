@@ -412,97 +412,6 @@ fn the_items_of_a_pivot_slicer_are_stored_in_their_shown_order() -> Result {
     Ok(())
 }
 
-/// Three styles of a workbook that Excel 16.0.20625 made in bench/office/excel_slicer_styles.ps1. The
-/// colors are those of its screen picture.
-#[test]
-fn a_slicer_in_a_style_of_the_workbook_has_the_colors_of_excel() -> Result {
-    const ZOOM: f64 = 2.;
-    let bytes = include_bytes!("../../../../tests/fixtures/objects/slicer_styles.xlsx");
-    let (session, start) = open(bytes)?;
-    let doc = session.document(start.version().document)?;
-    let id = start.model().order()[0];
-    let drawing = &table(start.model(), id)?.drawings()[0];
-    assert!(!drawing.partial);
-    let eoc::model::DrawingAnchor::Cells([from, _]) = drawing.anchor else {
-        panic!()
-    };
-    let full = *start.model().slicer_look("Mine full").unwrap();
-    assert_eq!(full.whole.fill, Some([[0xff, 0xf2, 0xcc]; 2]));
-    assert_eq!(full.whole.line, Some(([0, 0x80, 0], 19_050)));
-    assert_eq!(full.header.line.map(|(color, _)| color), Some([255, 0, 0]));
-    assert!(full.header.italic && !full.header.bold && full.items[0].bold && !full.items[2].bold);
-    let bare = start.model().slicer_look("Mine bare").unwrap();
-    assert_eq!((bare.whole, bare.items[2]), Default::default());
-    let copy = start.model().slicer_look("Mine copy").unwrap();
-    assert!(copy.header.bold);
-
-    let mut fonts = Fonts::default();
-    let face = include_bytes!("../../../../tests/fixtures/fonts/Latn/font.ttf");
-    fonts.add_embedded(face.as_slice().into()).unwrap();
-    let whole = DeviceRect {
-        x: 0,
-        y: 0,
-        width: 2_000,
-        height: 1_000,
-    };
-    let mut state = start;
-    // Paper, header, chosen item and other item, by points from the corner. East is off.
-    for (style, colors) in [
-        ("Mine full", [0xff_f2cc, 0x00_4080, 0xff_c000, 0xdc_e6f1]),
-        ("Mine bare", [0xff_ffff, 0xff_ffff, 0x00_b050, 0xff_ffff]),
-        ("Mine copy", [0xff_ffff, 0xff_ffff, 0xe9_7132, 0xc0_c0c0]),
-    ] {
-        state = doc.edit(state.version(), |tx| {
-            eoc::table::slicers::change(tx, id, 0, |slicer| slicer.style = style.into())
-        })?;
-        let view = GridView::new(whole.width, whole.height, ZOOM, 1.).unwrap();
-        let grid = view.layout(&state, id).unwrap();
-        let tile = grid
-            .paint(&mut fonts, &super::style(), whole, 1 << 24)
-            .unwrap();
-        let corner = grid
-            .visible()
-            .iter()
-            .find(|cell| cell.address == at(id, from.row, from.column))
-            .unwrap();
-        let [dx, dy] = from.offset.map(|v| v as f64 / 9_525. * ZOOM);
-        let pixel = |x: f64, y: f64| {
-            let x = f64::from(corner.clip.x) + dx + x * ZOOM * 96. / 72.;
-            let y = f64::from(corner.clip.y) + dy + y * ZOOM * 96. / 72.;
-            let place = y as usize * tile.stride() + x as usize * 4;
-            let [red, green, blue] = [0, 1, 2].map(|i| u32::from(tile.pixels()[place + i]));
-            red << 16 | green << 8 | blue
-        };
-        let found = [
-            pixel(70., 130.),
-            pixel(70., 4.),
-            pixel(90., 53.),
-            pixel(90., 33.),
-        ];
-        assert_eq!(
-            found.map(|v| format!("{v:06x}")),
-            colors.map(|v| format!("{v:06x}")),
-            "{style}"
-        );
-        let bytes = session.encode(&state, SaveTarget::NewFile)?;
-        let (_, saved) = open(&bytes)?;
-        let drawing = &table(saved.model(), saved.model().order()[0])?.drawings()[0];
-        let SheetGraphic::Slicer(slicer) = &drawing.graphic else {
-            panic!()
-        };
-        assert_eq!((&*slicer.style, drawing.partial), (style, false));
-        assert_eq!(
-            saved.model().slicer_look(style),
-            state.model().slicer_look(style)
-        );
-    }
-    let unknown = doc.edit(state.version(), |tx| {
-        eoc::table::slicers::change(tx, id, 0, |slicer| slicer.style = "Nobody".into())
-    });
-    assert_eq!(unknown.err(), Some(ModelError::InvalidLocation));
-    Ok(())
-}
-
 /// The same object with its pivot tables on a given worksheet, as every opened file has its own ids.
 fn placeless(graphic: &SheetGraphic, id: ObjectId) -> SheetGraphic {
     let mut graphic = graphic.clone();
@@ -630,7 +539,7 @@ fn the_periods_and_the_caption_of_a_timeline_are_those_of_excel() -> Result {
 #[test]
 fn a_timeline_is_drawn_and_hit_at_its_periods() -> Result {
     const ZOOM: f64 = 2.;
-    let (session, start) = open(REPORT)?;
+    let (_, start) = open(REPORT)?;
     let id = start.model().order()[0];
     let view = GridView::new(2_000, 1_200, ZOOM, 1.).unwrap();
     let grid = view.layout(&start, id).unwrap();
@@ -679,28 +588,5 @@ fn a_timeline_is_drawn_and_hit_at_its_periods() -> Result {
     assert_eq!(hit(50., 75.), Some((1, Spot::Timeline(Some(month(6, 30))))));
     assert_eq!(hit(85., 75.), Some((1, Spot::Timeline(Some(month(7, 31))))));
     assert_eq!(hit(50., 20.), Some((1, Spot::Timeline(None))));
-    // Everything below a Chinese caption stands 8.6 pt lower, below a Korean one 6.2 pt.
-    let doc = session.document(start.version().document)?;
-    for (caption, down) in [
-        ("\u{65e5}\u{671f}", 8.6),
-        ("\u{b0a0}\u{c9dc}", 6.2),
-        ("Date", 0.),
-    ] {
-        let state = doc.edit(doc.snapshot()?.version(), |tx| {
-            timelines::change(tx, id, 1, |timeline| timeline.caption = caption.into())
-        })?;
-        let grid = view.layout(&state, id).unwrap();
-        let bars = |y: f64| {
-            let found = grid.object_at(point(50., y)).unwrap();
-            matches!(found, Some((1, Spot::Timeline(Some(_)))))
-        };
-        let edges = [69.7, 81.8].map(|edge| edge + down);
-        assert!(!bars(edges[0] - 0.7) && bars(edges[0] + 0.7), "{caption}");
-        assert!(bars(edges[1] - 0.7) && !bars(edges[1] + 0.7), "{caption}");
-    }
-    let hit = &hit;
-    let clear =
-        |y| (200..330).filter(move |x| hit(f64::from(*x), y) == Some((1, Spot::TimelineClear)));
-    assert_eq!((clear(10.).count(), clear(25.).count()), (21, 0));
     Ok(())
 }

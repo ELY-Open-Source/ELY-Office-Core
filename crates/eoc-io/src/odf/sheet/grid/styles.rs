@@ -4,7 +4,6 @@ use crate::odf::slides::{cm, scaled_emu};
 use crate::odf::text::FO;
 use crate::xml::escape;
 use eoc_model::CellLook;
-use eoc_table::grid::DEFAULT_ROW_HEIGHT;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 
@@ -308,12 +307,6 @@ impl<'a, 'i> Catalog<'a, 'i> {
         Ok((size > 0).then_some(size as u64))
     }
 
-    pub(super) fn fitted(&self, style: &str) -> Result<bool> {
-        let (_, optimal) = dimensions(ROW);
-        let value = self.property(ROW, Some(style), STYLE, optimal)?;
-        Ok(value.is_some_and(|v| v.trim() == "true"))
-    }
-
     // ODF 1.4 Part 3 §20.253 hides the cached value only for hidden-and-protected.
     pub(in crate::odf::sheet) fn hidden(&self, name: Option<&str>) -> Result<bool> {
         match self
@@ -400,15 +393,6 @@ fn dimensions(family: &str) -> (&'static str, &'static str) {
     } else {
         ("column-width", "use-optimal-column-width")
     }
-}
-
-/// Excel hides a row whose style has no height, and fits an optimal one whatever height is written.
-fn unsized_row() -> [Change; 2] {
-    let (height, optimal) = dimensions(ROW);
-    [
-        (STYLE, height, Some(cm(DEFAULT_ROW_HEIGHT.into()))),
-        (STYLE, optimal, Some("true".into())),
-    ]
 }
 
 fn tag(family: &str) -> &'static str {
@@ -566,17 +550,11 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         family: &'static str,
         base: Option<&str>,
         size: Option<u64>,
-        fitted: bool,
-        standard: bool,
+        default_run: bool,
     ) -> Result<String> {
         let (key, optimal) = dimensions(family);
-        if family == ROW && size.is_none() {
-            return self.create(family, base, unsized_row().into(), true, None, None);
-        }
         let mut changes = vec![(STYLE, key, size.map(|v| cm(i128::from(v))))];
-        if fitted {
-            changes.push((STYLE, optimal, Some("true".into())));
-        } else if self
+        if self
             .catalog
             .property(family, base, STYLE, optimal)?
             .is_some()
@@ -591,7 +569,6 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         {
             return Err(Error::Unrepresentable);
         }
-        let default_run = standard && size.is_some();
         self.create(family, base, changes, default_run, None, None)
     }
 
@@ -613,13 +590,8 @@ impl<'r, 'a, 'i> Writer<'r, 'a, 'i> {
         if reset_after {
             changes.push((FO, "break-after", Some("auto".to_owned())));
         }
-        let (height, _) = dimensions(ROW);
-        let bare = family == ROW && self.catalog.property(ROW, base, STYLE, height)?.is_none();
-        if bare {
-            changes.extend(unsized_row());
-        }
         let inherited = base.is_some_and(|name| name.starts_with(DEFAULT_RUN));
-        self.create(family, base, changes, bare || inherited, None, None)
+        self.create(family, base, changes, inherited, None, None)
     }
 
     pub(super) fn print_master(&mut self, base: Option<&str>, name: String) -> Result<String> {

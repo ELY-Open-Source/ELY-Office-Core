@@ -188,7 +188,12 @@ fn place(page: Node<'_, '_>, value: String, edits: &mut Edits) -> Result<()> {
         edits.replace(node.range(), value);
     } else if value.is_empty() {
     } else if let Some(filter) = page.descendants().find(|n| page_filter(page, *n)) {
-        edits.replace(filter.range().end..filter.range().end, value);
+        if filter.parent_element() == Some(page) {
+            let raw = &page.document().input_text()[filter.range()];
+            edits.replace(filter.range(), patch::in_root(&format!("{raw}{value}")));
+        } else {
+            edits.replace(filter.range().end..filter.range().end, value);
+        }
     } else {
         patch::before_timing(page, value, edits)?;
     }

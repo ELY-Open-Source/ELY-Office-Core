@@ -4,8 +4,6 @@ mod anchors;
 mod compatibility;
 #[path = "paginate/decoration.rs"]
 mod decoration;
-#[path = "paginate/edging.rs"]
-mod edging;
 #[path = "paginate/fields.rs"]
 mod fields;
 #[path = "paginate/headers.rs"]
@@ -939,15 +937,13 @@ fn equation_and_inline_picture_take_integral_grid_rows_and_expose_the_math_basel
 }
 
 /// Word 16.0.20625.20254: without `w:bidi` a paragraph runs from left to right, whatever its first
-/// letter is. The words of a run follow its own `w:rtl` alone: "אב AB" stands that way in the rows of
-/// tests/word/runs/scripts.tsv, and `w:bidi` only moves the line to the right margin.
+/// letter is. The words of a run follow its own `w:rtl`, also where the paragraph runs from right to left.
 #[test]
 fn a_first_hebrew_word_does_not_turn_the_paragraph_round() -> Result<()> {
     const HEBR: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Hebr/font.ttf");
     for (bidi, rtl) in [
         (None, None),
         (Some(false), None),
-        (None, Some(true)),
         (Some(true), None),
         (Some(true), Some(true)),
     ] {

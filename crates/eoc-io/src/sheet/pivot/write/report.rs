@@ -57,12 +57,6 @@ impl Writer<'_> {
                 self.put(key, "0");
             }
         }
-        if spec.page_wrap > 0 {
-            self.put("pageWrap", &spec.page_wrap.to_string());
-        }
-        if spec.pages_across {
-            self.put("pageOverThenDown", "1");
-        }
         let stack = spec.stack();
         if let Some(stack) = stack {
             let (fields, rows) = match stack.axis {
@@ -106,8 +100,6 @@ impl Writer<'_> {
                 "colHeaderCaption",
                 "dataOnRows",
                 "dataPosition",
-                "pageWrap",
-                "pageOverThenDown",
             ];
             if stack.is_some() {
                 written.extend(["compactData", "outlineData"]);
@@ -145,7 +137,6 @@ impl Writer<'_> {
         let spec = &self.pivot.layout;
         let frame = Frame::new(spec, texts);
         let mut body = self.pivot.output;
-        body.column_count = self.pivot.body_columns;
         body.first_row += frame.top;
         body.row_count = body
             .row_count
@@ -161,9 +152,8 @@ impl Writer<'_> {
             frame.first_data_column()
         ));
         if !spec.pages.is_empty() {
-            let (rows, columns) = spec.page_size();
-            self.put("rowPageCount", &rows.to_string());
-            self.put("colPageCount", &columns.to_string());
+            self.put("rowPageCount", &spec.pages.len().to_string());
+            self.put("colPageCount", "1");
         }
         self.xml.push_str("/>");
         Ok(())

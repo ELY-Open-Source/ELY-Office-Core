@@ -841,20 +841,12 @@ fn a_pasted_table_brings_everything_in_its_cells() -> Result<()> {
     source.adopt_cells(inner)?;
     let thread = CommentThread {
         resolved: true,
-        replies: vec![
-            CommentReply {
-                author: "B".into(),
-                created_unix_ms: 1,
-                text: "2".into(),
-                parent: None,
-            },
-            CommentReply {
-                author: String::new(),
-                created_unix_ms: 2,
-                text: String::new(),
-                parent: Some(0),
-            },
-        ],
+        replies: vec![CommentReply {
+            author: "B".into(),
+            created_unix_ms: 1,
+            text: "2".into(),
+            parent: None,
+        }],
     };
     let comment = Comment {
         target: CommentTarget::Text {

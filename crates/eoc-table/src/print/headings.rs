@@ -2,11 +2,10 @@
 //! bench/office/excel_headings.ps1 and excel_heading_cases.ps1 hold the cases that these rules were
 //! measured on.
 use std::collections::BTreeMap;
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::NonZeroU16;
 
 use eoc_model::{BorderLine, EMU_PER_LOGICAL_PX, Format, LineStyle, Model, PrintScale, Table};
 use eoc_render::{CellLine, LineRun, Rect, RenderError, text_style};
-use eoc_text::Fonts;
 
 use super::overhang::Ruler;
 use super::{PrintPage, PrintPlan, PrintRect};
@@ -71,63 +70,29 @@ pub(super) fn sizes(
         return Ok(scales.map(|percent| (percent, heads)).collect());
     };
     let style = text_style(ruler.style, &plain(model));
-    let label = text_style(ruler.style, &label_format(model, ruler.fonts));
-    let own = has_own_font(model, ruler.fonts);
     let sizes = scales.filter_map(NonZeroU16::new).map(|percent| {
         let unit = printed_units(1, percent);
         let digit = printed_width(ruler.fonts, "0", &style, Some(percent))?;
         let digit = (digit + unit / 2) / unit;
         // At least three digits with the margins of a cell.
         let width = digits.max(3) as i64 * digit + 2 * ((digit + 3) / 4) + 8;
-        let line = heading_line(ruler.fonts, &style, percent)?;
-        // The font that Excel chooses itself makes the row a little higher. Its leading once more is right
-        // within one unit from 50 to 200 percent.
-        let height = line.height + if own { line.leading } else { 0 };
-        let top = heading_line(ruler.fonts, &label, percent)?.top;
+        let [height, below] = heading_line(ruler.fonts, &style, percent)?;
         let heads = Heads {
             size: [width, i64::from(height)].map(|units| printed_units(units, percent) as u64),
-            below: Some(u64::from(height.saturating_sub(top)) * UNIT),
+            below: Some(u64::from(below) * UNIT),
         };
         Ok((percent.get(), heads))
     });
     sizes.collect()
 }
 
-/// The Normal font without its look, which gives the headings their size.
-fn plain(model: &Model) -> Format {
+/// Excel prints headings upright and black in the plain font, whatever its look.
+pub fn plain(model: &Model) -> Format {
     let default = model.default_format();
     Format {
         font_family: default.font_family.clone(),
         font_size_hundredths_pt: default.font_size_hundredths_pt,
         ..Format::default()
-    }
-}
-
-/// Whether Excel labels the headings with a font of its own. It does so for the font of a new workbook where
-/// that is missing. What it does with this font installed has not been measured.
-fn has_own_font(model: &Model, fonts: &Fonts) -> bool {
-    let family = model.default_format().font_family.as_deref();
-    model.plain_of_office() && family.is_some_and(|name| fonts.heading_family(name).is_some())
-}
-
-/// Excel prints headings upright and black in the plain font, whatever its look. Where the font is missing
-/// they can have another one than the cells. See bench/office/excel_missing_normal.py.
-pub fn label_format(model: &Model, fonts: &Fonts) -> Format {
-    let plain = plain(model);
-    if has_own_font(model, fonts) {
-        return Format {
-            font_family: Some("Segoe UI".into()),
-            font_size_hundredths_pt: NonZeroU32::new(1000),
-            ..plain
-        };
-    }
-    let other = plain.font_family.as_deref();
-    match other.and_then(|name| fonts.heading_family(name)) {
-        Some(other) => Format {
-            font_family: Some(other),
-            ..plain
-        },
-        None => plain,
     }
 }
 

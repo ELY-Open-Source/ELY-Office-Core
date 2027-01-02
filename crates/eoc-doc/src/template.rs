@@ -42,11 +42,9 @@ fn paragraph(
             alignment: Some(alignment),
         },
     )?;
-    let section = tx.model().paragraph_properties(id)?.section.clone();
     tx.set_paragraph_properties(
         id,
         ParagraphProperties {
-            section,
             flow: ParagraphFlow {
                 after: Some(if size.is_some() { 240 } else { 120 }),
                 keep_next: size.map(|_| true),
@@ -88,21 +86,12 @@ fn lines(
     Ok(())
 }
 
-/// Whether these are the properties in a new document, which may name its page.
-fn is_new(properties: &ParagraphProperties) -> bool {
-    let mut properties = properties.clone();
-    properties
-        .section
-        .take_if(|section| **section == Section::default());
-    properties == ParagraphProperties::default()
-}
-
 pub fn apply_template(tx: &mut Transaction<'_>, template: Template<'_>) -> Result<(), ModelError> {
     let mut first = match tx.model().order() {
         [] => None,
         &[id]
             if matches!(tx.model().object(id)?,Object::Paragraph(s) if s.is_empty())
-                && is_new(tx.model().paragraph_properties(id)?)
+                && tx.model().paragraph_properties(id)? == &ParagraphProperties::default()
                 && tx.model().paragraph_format(id)? == ParagraphFormat::default()
                 && tx.model().object_style(id)?.is_none() =>
         {

@@ -3,10 +3,8 @@
 mod axes;
 mod buttons;
 mod depth;
-mod disc;
 mod errors;
 mod extended;
-mod fit;
 mod ink;
 mod paint;
 mod part;

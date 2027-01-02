@@ -1,10 +1,7 @@
 //! Fill, line and text color that a shape takes from the theme through its style.
 //! ECMA-376 Part 1 §20.1.4.1 and §20.1.4.2. What the shape states itself comes first.
-use eoc_model::{
-    CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Effects, Shadow, Stroke,
-};
+use eoc_model::{CenterForm, ChartColor, ColorChange, ColorSource, ColorStop, Stroke};
 
-use super::cast::{self, Cast};
 use super::{decode::Decoder, *};
 use crate::slides::art::{
     form,
@@ -12,9 +9,6 @@ use crate::slides::art::{
     presets,
 };
 use crate::word::theme::explicit;
-
-mod table;
-pub(super) use table::{TableStyles, apply as apply_tables};
 
 const FILLS: [&str; 6] = [
     "noFill",
@@ -29,7 +23,7 @@ const THIN: u64 = 9_525;
 
 /// A theme color or the one that the shape supplies, with its changes.
 #[derive(Clone)]
-pub(super) enum Recipe {
+enum Recipe {
     None,
     Supplied(Vec<ColorChange>),
     Own(ChartColor),
@@ -70,7 +64,7 @@ fn stretched(angle: i32, [width, height]: [u64; 2]) -> i32 {
 }
 
 impl Recipe {
-    pub fn color(&self, theme: Option<&Theme>, supplied: Option<&ChartColor>) -> Option<[u8; 4]> {
+    fn color(&self, theme: Option<&Theme>, supplied: Option<&ChartColor>) -> Option<[u8; 4]> {
         match self {
             Self::Own(color) => color.resolve(theme),
             Self::Supplied(changes) => supplied?.clone().with(changes).resolve(theme),
@@ -150,16 +144,12 @@ impl Recipe {
 pub(super) struct Styles {
     fills: BTreeMap<u32, Recipe>,
     lines: BTreeMap<u32, (u64, Recipe)>,
-    /// None for a style with a body in space.
-    effects: BTreeMap<u32, Option<Cast>>,
 }
 
 #[derive(Default)]
 pub(super) struct Look {
     pub fill: Option<Fill>,
     pub stroke: Option<Stroke>,
-    pub shadow: Option<Shadow>,
-    pub effects: Effects,
     pub text: Option<[u8; 3]>,
     /// The first setting that is not drawn as the file states it.
     pub unread: Option<std::ops::Range<usize>>,
@@ -186,7 +176,7 @@ fn change(node: Node<'_, '_>) -> Result<Option<ColorChange>> {
 }
 
 /// None for a color that is not understood in full.
-pub(super) fn recipe(parent: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
+fn recipe(parent: Node<'_, '_>, class: Conformance) -> Result<Option<Recipe>> {
     let Some(node) = xml::children(parent).find(Node::is_element) else {
         return Ok(None);
     };
@@ -361,13 +351,6 @@ impl Styles {
                 styles.lines.insert(index, (width, fill));
             }
         }
-        for (node, index) in listed("effectStyleLst")? {
-            let mut parts = xml::children(node).filter(Node::is_element);
-            let solid = parts.any(|n| !n.has_tag_name((a, "effectLst")));
-            let list = child(node, a, "effectLst")?.filter(|_| !solid);
-            let found = list.map(|list| cast::read(list, class)).transpose()?;
-            styles.effects.insert(index, found);
-        }
         Ok(styles)
     }
 }
@@ -416,22 +399,6 @@ impl Decoder {
             )
         });
         Ok(paint.map(|fill| fill.map_or(SlidePaint::None, SlidePaint::Fill)))
-    }
-
-    /// The effects of a list, and whether all of them are drawn.
-    fn cast(
-        &self,
-        list: Node<'_, '_>,
-        theme: Option<&Theme>,
-    ) -> Result<(Option<Shadow>, Effects, bool)> {
-        if !list.has_tag_name((self.class.drawing(), "effectLst")) {
-            return Ok((None, Effects::default(), false));
-        }
-        let cast = cast::read(list, self.class)?;
-        Ok(match cast.resolve(theme, None) {
-            Some((shadow, effects)) => (shadow, effects, cast.complete),
-            None => (None, Effects::default(), false),
-        })
     }
 
     pub(super) fn look(&self, shape: Node<'_, '_>, size: [u64; 2]) -> Result<Look> {
@@ -515,27 +482,6 @@ impl Decoder {
             }
         }
 
-        let own = xml::children(props)
-            .find(|n| n.has_tag_name((a, "effectLst")) || n.has_tag_name((a, "effectDag")));
-        let referred = reference("effectRef")?.filter(|(_, index)| own.is_none() && *index != 0);
-        if let Some(list) = own {
-            let (shadow, effects, complete) = self.cast(list, theme.as_ref())?;
-            (look.shadow, look.effects) = (shadow, effects);
-            if !complete {
-                missed(list);
-            }
-        } else if let Some((node, index)) = referred
-            && let Some(found) = self.styles.effects.get(&index)
-        {
-            let color = supplied(node)?;
-            let known = found.as_ref();
-            let drawn = known.and_then(|cast| cast.resolve(theme.as_ref(), color.as_ref()));
-            if drawn.is_none() || known.is_none_or(|cast| !cast.complete) {
-                missed(node);
-            }
-            (look.shadow, look.effects) = drawn.unwrap_or_default();
-        }
-
         if let Some(style) = style
             && let Some(node) = child(style, a, "fontRef")?
             && let Some(color) = supplied(node)?
@@ -566,28 +512,6 @@ pub(super) fn apply(
         let Some(&id) = members.get(&shape.range().start) else {
             continue;
         };
-        if shape.has_tag_name((p, "grpSp")) {
-            let props = child(shape, p, "grpSpPr")?;
-            let list = props.map(|props| child(props, decoder.class.drawing(), "effectLst"));
-            let Some(list) = list.transpose()?.flatten() else {
-                continue;
-            };
-            let theme = decoder.mapped_theme();
-            let (shadow, mut effects, complete) = decoder.cast(list, theme.as_ref())?;
-            // PowerPoint shows none on a group.
-            effects.inner_shadow = None;
-            let mut style = model.drawing_style(id)?.cloned().unwrap_or_default();
-            (style.shadow, style.effects) = (shadow, effects);
-            model.record_drawing_style(id, style)?;
-            if !complete {
-                model.report_paint(Location::Source {
-                    part: Arc::from(path),
-                    bytes: list.range(),
-                    object: Some(id),
-                })?;
-            }
-            continue;
-        }
         if !["sp", "cxnSp", "pic"]
             .iter()
             .any(|tag| shape.has_tag_name((p, *tag)))
@@ -606,8 +530,6 @@ pub(super) fn apply(
             style.fill = look.fill;
         }
         style.stroke = look.stroke;
-        style.shadow = look.shadow;
-        style.effects = look.effects;
         let text = super::super::art::is_text(model, id)?;
         let a = decoder.class.drawing();
         let props = child(shape, p, "spPr")?.filter(|_| text);

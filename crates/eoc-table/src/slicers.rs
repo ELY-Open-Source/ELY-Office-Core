@@ -18,14 +18,12 @@ mod links;
 mod look;
 mod pivots;
 pub use links::{Connection, connect, connections};
-pub(crate) use links::{
-    controls, controls_others, leave, outlives, rename_reports, spread, ungrouped,
-};
-pub use look::{SlicerButton, draws_style};
-pub(crate) use look::{button_at, item_at, look};
+pub(crate) use links::{controls, controls_others, rename_reports, spread};
+pub use look::draws_style;
+pub(crate) use look::{item_at, look};
 pub use pivots::{PivotChoice, pivot_choices, pivot_days, pivot_order};
 pub(crate) use pivots::{
-    Recheck, check_gaps, controlled, dated, filter, gaps, join, release, settle, span,
+    Recheck, check_gaps, controlled, dated, filter, gaps, join, release, span,
 };
 
 type Result<T> = std::result::Result<T, ModelError>;
@@ -176,17 +174,19 @@ pub(crate) fn drop_orphans(model: &Model, plans: &mut Plans) -> Result<Vec<Strin
     Ok(unused(model, gone, sheets))
 }
 
-/// Whether a slicer or timeline filters a pivot table of this worksheet.
-pub(crate) fn shows_pivot_of(drawing: &SheetDrawing, other: ObjectId) -> bool {
-    let source = match &drawing.graphic {
-        SheetGraphic::Slicer(slicer) => match &slicer.source {
-            SlicerSource::Pivots(source) => source,
-            SlicerSource::Table { .. } => return false,
-        },
-        SheetGraphic::Timeline(timeline) => &timeline.source,
-        _ => return false,
-    };
-    source.pivots.iter().any(|(sheet, _)| *sheet == other)
+/// Whether a slicer or timeline of this worksheet filters a pivot table of another one.
+pub(crate) fn shows_pivot_of(sheet: &Table, other: ObjectId) -> bool {
+    sheet.drawings().iter().any(|drawing| {
+        let source = match &drawing.graphic {
+            SheetGraphic::Slicer(slicer) => match &slicer.source {
+                SlicerSource::Pivots(source) => source,
+                SlicerSource::Table { .. } => return false,
+            },
+            SheetGraphic::Timeline(timeline) => &timeline.source,
+            _ => return false,
+        };
+        source.pivots.iter().any(|(sheet, _)| *sheet == other)
+    })
 }
 
 /// Whether a slicer filters a table of this worksheet.
@@ -302,8 +302,8 @@ pub fn insert(
     })
 }
 
-/// Puts a slicer for a field or a named group of a pivot table above all other drawings of any
-/// worksheet. A field that lies on no axis takes part in the filters from then on.
+/// Puts a slicer for a field of a pivot table above all other drawings of any worksheet. A field that
+/// lies on no axis takes part in the filters from then on.
 pub fn insert_for_pivot(
     doc: &Document,
     source: &Snapshot,
@@ -311,7 +311,7 @@ pub fn insert_for_pivot(
     pivot: CellAddress,
     field: &str,
 ) -> Result<Snapshot> {
-    let (fields, layout) = pivots::controlled(source.model(), (pivot, field), false)?;
+    let (fields, layout) = pivots::controlled(source.model(), pivot, field)?;
     let caption = fields.field.clone();
     let shared = controls(source.model(), &fields, false);
     let wanted =
@@ -355,10 +355,8 @@ pub(crate) fn put(
     let cache = match shared {
         Some(cache) => cache,
         None => {
-            // Excel drops the characters at the end that no name may have.
-            let fits = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.');
-            let base = caption.trim_end_matches(|c| !fits(c)).chars();
-            let base: String = base.map(|c| if fits(c) { c } else { '_' }).collect();
+            let letter = |c: char| if c.is_alphanumeric() { c } else { '_' };
+            let base: String = caption.chars().map(letter).collect();
             free(&format!("{prefix}{base}"), "", &|name| {
                 model.defined_name(None, name).is_some()
             })?
@@ -413,8 +411,7 @@ pub fn change(
     let mut new = old.clone();
     edit(&mut new);
     let fixed = |s: &Slicer| (s.name.clone(), s.cache.clone(), s.source.clone());
-    let drawn = draws_style(&new.style) || tx.model().slicer_look(&new.style).is_some();
-    let known = old.style == new.style || drawn;
+    let known = old.style == new.style || draws_style(&new.style);
     if fixed(old) != fixed(&new) || !known {
         return Err(ModelError::InvalidLocation);
     }
@@ -430,7 +427,7 @@ pub fn change(
         for (at, drawing) in drawings.iter_mut().enumerate() {
             match &mut drawing.graphic {
                 SheetGraphic::Slicer(slicer) if (id, at) == (sheet, index) => {
-                    drawing.partial = !drawn;
+                    drawing.partial = !draws_style(&new.style);
                     **slicer = new.clone();
                 }
                 SheetGraphic::Slicer(slicer) if slicer.cache == new.cache => {
@@ -450,9 +447,6 @@ pub fn change(
         tx.replace(id, Object::Table(next))?;
     }
     if sorted {
-        if let Some(source) = pivots::resorted(tx.model(), &new)? {
-            links::relink(tx, &new.cache, &source)?;
-        }
         check_gaps(tx, &[], Recheck::Only(&new.cache));
     }
     Ok(())

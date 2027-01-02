@@ -34,7 +34,7 @@ impl Sign {
 impl Builder<'_> {
     /// The smallest form of this sign that is high enough. Nothing when the font has none.
     fn sign(&mut self, level: usize, mark: char, least: i64) -> Result<Option<Sign>> {
-        let style = &self.sheet.styles[level];
+        let style = &self.styles[level];
         let em = style.size_emu;
         let mut bytes = [0; 4];
         let text = self.fonts.layout(
@@ -98,7 +98,7 @@ impl Builder<'_> {
     }
 
     fn stretch(&mut self, level: usize, mark: char, top: i64, height: i64) -> Result<(Ink, i64)> {
-        let style = &self.sheet.styles[level];
+        let style = &self.styles[level];
         let em = style.size_emu;
         let mut bytes = [0; 4];
         let text = self.fonts.layout(
@@ -157,7 +157,7 @@ impl Builder<'_> {
                 ));
             }
         }
-        let (path, width) = geometry(mark, self.sheet.metrics[level])?;
+        let (path, width) = geometry(mark, self.metrics[level])?;
         self.reserve(font::path_bytes(&path))?;
         Ok((
             Ink {

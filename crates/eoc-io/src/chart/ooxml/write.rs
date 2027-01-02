@@ -432,11 +432,8 @@ impl Xml {
                 .collect();
             let first = &chart.series[members[0]];
             let solid = first.look.solid;
-            let disc = kind == ChartKind::Pie && chart.look.view.is_some();
             let tag = if solid.is_some() {
                 "bar3DChart"
-            } else if disc {
-                "pie3DChart"
             } else {
                 group_tag(kind)
             };
@@ -494,8 +491,6 @@ impl Xml {
                     }
                 }
                 ChartKind::Line => self.flag("marker", true)?,
-                // The first slice of a disc starts at the rotation of its view.
-                ChartKind::Pie if disc => {}
                 ChartKind::Pie | ChartKind::Doughnut => {
                     self.value("firstSliceAng", chart.look.first_angle)?;
                     if kind == ChartKind::Doughnut

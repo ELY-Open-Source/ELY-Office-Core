@@ -6,7 +6,6 @@ use eoc::table::{
     calculation::{Calculator, Command},
     edit,
     eval::Context,
-    formula::from_excel_formula,
     workbook::table,
 };
 
@@ -240,19 +239,7 @@ fn dynamic_array_expands_shrinks_and_yields_to_real_input_on_reopen() -> Result<
         assert!(metadata.contains("XLDAPR"));
         let xml = part(&bytes, SHEET)?;
         assert!(xml.contains("_xlfn.ANCHORARRAY(D1)"));
-        // Excel 16.0.20625 stores a typed =@F1# as a plain _xlfn.ANCHORARRAY(F1). Of three rows and two columns it is
-        // #VALUE! beside them.
-        assert!(!xml.contains("_xlfn.SINGLE("));
-        let (_, doc) = Package::open(&bytes)?;
-        let state = recalc(&mut Calculator::default(), &doc, Command::Full)?;
-        let single = pos(state.model().order()[0], 0, 7);
-        let stored = table(state.model(), single.table)?.formula(0, 7).unwrap();
-        assert_eq!(from_excel_formula(stored).unwrap(), "=@D1#");
-        assert_eq!(state.spill(single), None);
-        assert_eq!(
-            state.confirmed_result(single),
-            Some(&Value::Error("#VALUE!".into()))
-        );
+        assert!(xml.contains("_xlfn.SINGLE("));
         for height in [1u32, 4, 3] {
             let (pkg, doc) = Package::open(&bytes)?;
             let loaded = doc.snapshot()?;

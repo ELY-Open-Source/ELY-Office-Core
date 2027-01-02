@@ -324,7 +324,6 @@ fn graphic_properties_are_local_to_a_locked_hidden_object_and_remain_editable_af
                 offset_emu: [-8_341, 21_345],
                 blur_emu: 0,
                 rgba: [12, 20, 40, 201],
-                ..Shadow::default()
             }),
             angle: 31 * 60_000,
             flip_x: true,
@@ -548,7 +547,6 @@ fn turned_members_of_a_stretched_group_are_exact_and_unmapped_paint_is_not_silen
                     offset_emu: [1, 2],
                     blur_emu: 125,
                     rgba: [3, 4, 5, 255],
-                    ..Shadow::default()
                 }),
                 ..Default::default()
             },

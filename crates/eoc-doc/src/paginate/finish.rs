@@ -5,7 +5,6 @@ use std::sync::Arc;
 use eoc_model::{ObjectId, Section};
 use eoc_text::{FontId, Fonts};
 
-use super::edging::Numbers;
 use super::{OutputPage, Pager, PaginationError, PrintedUnread, Result};
 use crate::PageText;
 
@@ -16,7 +15,6 @@ struct Source {
     paper: Option<Arc<Section>>,
     /// Places of unread content in the header and footer.
     running: Vec<PrintedUnread>,
-    numbers: Numbers,
     cost: usize,
     fonts: Arc<[FontId]>,
 }
@@ -84,7 +82,6 @@ impl Pager<'_> {
         }
         let texts = self.running_texts()?;
         let running = self.unread_running(&texts)?;
-        let numbers = self.count_lines()?;
         let count = self.pages.len();
         let mut papers: Vec<Option<Arc<Section>>> = Vec::with_capacity(count);
         for index in 0..count {
@@ -113,7 +110,6 @@ impl Pager<'_> {
                 kept[index] = source.text.as_ref() == text
                     && source.paper == papers[index]
                     && source.running == running[index]
-                    && source.numbers == numbers[index]
                     // The order of pictures and the shift of columns also depend on other state.
                     && self.pages[index].images.len() < 2
                     && source.body == self.pages[index];
@@ -133,10 +129,8 @@ impl Pager<'_> {
             self.mark(&kept, &mut costs)?;
         }
         let mut sources = Vec::with_capacity(count);
-        for ((((index, body), paper), running), numbers) in (bodies.into_iter().enumerate())
-            .zip(papers)
-            .zip(running)
-            .zip(numbers)
+        for (((index, body), paper), running) in
+            bodies.into_iter().enumerate().zip(papers).zip(running)
         {
             if kept[index] {
                 self.charge(finished.sources[index].cost)?;
@@ -152,7 +146,6 @@ impl Pager<'_> {
             let before = self.budget;
             if let Some(text) = &text {
                 self.running_text(index, text.clone(), &references)?;
-                self.print_numbers(index, &numbers)?;
             }
             for mark in &running {
                 self.mark_unread(index, mark.index, mark.bounds)?;
@@ -167,7 +160,6 @@ impl Pager<'_> {
                 text,
                 paper,
                 running,
-                numbers,
                 cost: costs[index] + (before - self.budget),
                 fonts: used_fonts(&self.pages[index]).into_iter().collect(),
             }));

@@ -1,5 +1,5 @@
 //! Data bars and icons in cells, as Excel 16.0.20625 places them. See bench/office/excel_icon_place.ps1.
-use eoc_model::{BarAxis, DataBar, IconRule, IconSet, Model, RuleDrawing, ScaleValue, SheetColor};
+use eoc_model::{BarAxis, DataBar, IconRule, IconSet, RuleDrawing, ScaleValue};
 
 use super::*;
 
@@ -28,7 +28,6 @@ pub struct BarMark {
 pub(super) enum Drawing {
     Bar {
         bar: DataBar,
-        colors: BarColors,
         low: f64,
         high: f64,
         mirror: bool,
@@ -40,33 +39,7 @@ pub(super) enum Drawing {
     Nothing,
 }
 
-/// The colors of a bar and its border, and that of the axis, in the theme of the workbook.
-pub(super) struct BarColors {
-    usual: ([u8; 3], Option<[u8; 3]>),
-    negative: ([u8; 3], Option<[u8; 3]>),
-    axis: [u8; 3],
-}
-
-impl BarColors {
-    fn new(bar: &DataBar, model: &Model) -> Self {
-        let rgb = |color: SheetColor| color.rgb(model);
-        Self {
-            usual: (rgb(bar.color), bar.border.map(rgb)),
-            negative: (
-                rgb(bar.negative.unwrap_or(bar.color)),
-                bar.negative_border.map(rgb),
-            ),
-            axis: rgb(bar.axis_color),
-        }
-    }
-}
-
-fn bar(
-    (rule, colors): (&DataBar, &BarColors),
-    [low, high]: [f64; 2],
-    mirror: bool,
-    value: f64,
-) -> Option<BarMark> {
+fn bar(rule: &DataBar, [low, high]: [f64; 2], mirror: bool, value: f64) -> Option<BarMark> {
     if low >= high {
         return None;
     }
@@ -96,9 +69,9 @@ fn bar(
     }
     let negative = value < 0. && (axis.is_some() || high <= 0. && rule.axis != BarAxis::None);
     let (rgb, border) = if negative {
-        colors.negative
+        (rule.negative.unwrap_or(rule.rgb), rule.negative_border)
     } else {
-        colors.usual
+        (rule.rgb, rule.border)
     };
     let turn = |at: f64| if mirror { 1. - at } else { at };
     let start = axis.unwrap_or(if middle { 0.5 } else { 0. });
@@ -107,7 +80,7 @@ fn bar(
         rgb,
         gradient: rule.gradient,
         border,
-        axis: axis.map(|at| (turn(at), colors.axis)),
+        axis: axis.map(|at| (turn(at), rule.axis_rgb)),
     })
 }
 
@@ -152,7 +125,6 @@ impl Evaluator<'_> {
                 let rtl = sheet.grid().is_some_and(|grid| grid.rtl);
                 Drawing::Bar {
                     bar: bar.clone(),
-                    colors: BarColors::new(bar, self.snapshot.model()),
                     low,
                     high,
                     mirror: bar.right_to_left.unwrap_or(rtl),
@@ -180,12 +152,11 @@ impl Drawing {
         match self {
             Self::Bar {
                 bar: rule,
-                colors,
                 low,
                 high,
                 mirror,
             } if mark.bar.is_none() => {
-                mark.bar = bar((rule, colors), [*low, *high], *mirror, *value);
+                mark.bar = bar(rule, [*low, *high], *mirror, *value);
                 mark.hides_value |= !rule.shows_value;
             }
             Self::Icons { rule, limits } if mark.icon.is_none() => {

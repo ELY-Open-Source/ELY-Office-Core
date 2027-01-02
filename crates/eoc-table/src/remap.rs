@@ -3,7 +3,7 @@ mod annotations;
 pub(crate) use annotations::outside;
 mod drawings;
 mod groups;
-pub(crate) use groups::{phase, tiles};
+pub(crate) use groups::phase;
 mod keys;
 mod links;
 mod order;

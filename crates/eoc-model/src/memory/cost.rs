@@ -110,9 +110,6 @@ impl Cost {
         if let Some(formats) = &entry.formats {
             self.slice(formats);
         }
-        if let Some(sizes) = &entry.equation_sizes {
-            self.slice(sizes);
-        }
         if let Some(media) = &entry.slide_media {
             self.media(media);
         }

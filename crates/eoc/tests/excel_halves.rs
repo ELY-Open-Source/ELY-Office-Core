@@ -17,11 +17,12 @@ const CONTEXT: Context = Context {
     seed: 1,
     cell_limit: 65_536,
 };
-/// EOC counts the characters that a wildcard stands for, and gives the question mark for
+/// EOC counts the characters that a wildcard stands for, does not calculate ENCODEURL, and gives the question mark for
 /// what the code page lacks. Excel's own answer to that CODE changes between runs.
-const KNOWN: [&str; 3] = [
+const KNOWN: [&str; 4] = [
     r#"=COUNTIF(A1:A3,"a??b")"#,
     r#"=COUNTIF(A1:A3,"a?b")"#,
+    "=ENCODEURL(MID(A1,2,1))",
     "=CODE(MID(A1,2,1))",
 ];
 
@@ -108,6 +109,9 @@ fn a_half_leaves_the_workbook_only_as_excel_writes_it_and_real_characters_stay()
             for (row, text) in [(9, "r\u{10f000}s"), (10, "\u{10f7ff}"), (11, "\u{fdfd}，")] {
                 edit::set_value(tx, at(sheet, row, 0), CellValue::Text(text.into()))?;
             }
+            // A text file needs every result, and this function has none yet.
+            let uncalculated = formulas().find(|(_, formula, _)| formula.starts_with("=ENCODEURL"));
+            edit::set_value(tx, at(sheet, uncalculated.unwrap().0, 1), CellValue::Blank)?;
             let formulas = [
                 "=LEN(A10)",
                 "=MID(A10,2,1)",

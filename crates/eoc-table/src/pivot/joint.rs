@@ -85,9 +85,7 @@ impl Groups {
         let before = Self::of(layout, self.field);
         let old: Vec<_> = before.dates.iter().collect();
         let new: Vec<_> = self.dates.iter().collect();
-        // Groups made by hand leave the selection of their source field alone.
-        let dated = !old.is_empty() || !new.is_empty();
-        if changed && dated || !all_equal(&old, &new) {
+        if changed || !all_equal(&old, &new) {
             self.apply_dates(layout, changed);
         }
         if let Some(own) = &self.own {
@@ -330,12 +328,6 @@ pub(super) fn spread(model: &Model, drafts: &mut Vec<Draft>, regrouped: Option<u
                         let group = fresh(group, &PivotField::new(field));
                         draft.layout.filters.push(group);
                     }
-                }
-                // The labels of a field that is grouped in place stay with it too.
-                let held = plain(old, field).filter(|own| own.labelled());
-                if let Some(own) = held.filter(|_| plain(&draft.layout, field).is_none()) {
-                    let own = fresh(own, &PivotField::new(field));
-                    draft.layout.filters.push(own);
                 }
             }
             // A field that the report did not have takes the group that it has elsewhere.

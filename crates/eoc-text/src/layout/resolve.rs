@@ -198,7 +198,7 @@ fn sideways(
 pub(super) fn resolve<'a>(
     fonts: &mut Fonts,
     text: &str,
-    analysis: &mut Analysis<'_>,
+    analysis: &Analysis<'_>,
     base: &'a TextStyle,
     ranges: &'a [StyledRange],
     paragraph: &'a Paragraph,
@@ -240,11 +240,6 @@ pub(super) fn resolve<'a>(
     if position < text.len() {
         push_style(position, base);
     }
-    if paragraph.word_metrics {
-        let starts: Vec<_> = styles.iter().map(|style| style.0).collect();
-        analysis.join_latin(text, &starts);
-    }
-    let items = &analysis.items;
     let mut styles = styles.into_iter().peekable();
     let mut words = text
         .split_word_bound_indices()

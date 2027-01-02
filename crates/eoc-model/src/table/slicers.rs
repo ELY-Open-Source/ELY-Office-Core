@@ -1,9 +1,6 @@
 //! Slicers and timelines above the cells. They own no selection: the filter of their table or of their
 //! pivot tables is the only one.
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use super::{PivotItem, PivotTable, SheetGraphic};
+use super::{PivotItem, SheetGraphic};
 use crate::{Model, Object, ObjectId, Transaction};
 
 /// One field of pivot tables that share their source.
@@ -13,23 +10,6 @@ pub struct PivotSource {
     pub pivots: Vec<(ObjectId, String)>,
     /// The header of the source column.
     pub field: String,
-    /// Set when the last pivot table is gone. Until then the pivot tables hold the choice.
-    pub rest: Option<Arc<PivotRest>>,
-}
-
-/// What a slicer or timeline goes on with after its pivot tables are deleted with their worksheets.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PivotRest {
-    /// Every value of the field, and whether it is chosen.
-    pub items: Vec<(PivotItem, bool)>,
-    /// The chosen days of a timeline. None is all time.
-    pub days: Option<[i32; 2]>,
-    /// The first and last day of a date field.
-    pub bounds: Option<[i32; 2]>,
-    /// The number format of the items.
-    pub format: String,
-    /// The last pivot table as it was. None when a file has the object without one.
-    pub report: Option<Arc<PivotTable>>,
 }
 
 /// Where the items of a slicer come from.
@@ -111,37 +91,7 @@ pub struct Slicer {
     pub style: String,
 }
 
-/// How a style paints one part of a slicer. What it leaves out is not painted.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SlicerFace {
-    /// At the top and at the bottom.
-    pub fill: Option<[[u8; 3]; 2]>,
-    /// Around the part, or below the header. The width is in EMUs.
-    pub line: Option<([u8; 3], u32)>,
-    pub text: Option<[u8; 3]>,
-    pub bold: bool,
-    pub italic: bool,
-}
-
-/// A slicer style.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SlicerLook {
-    pub whole: SlicerFace,
-    pub header: SlicerFace,
-    /// Chosen items with data and without, then other items with data and without.
-    pub items: [SlicerFace; 4],
-}
-
 impl Model {
-    /// A slicer style of the workbook itself.
-    pub fn slicer_look(&self, name: &str) -> Option<&SlicerLook> {
-        self.slicer_looks.as_ref()?.get(name)
-    }
-
-    pub fn set_slicer_looks(&mut self, looks: BTreeMap<String, SlicerLook>) {
-        self.slicer_looks = (!looks.is_empty()).then(|| Arc::new(looks));
-    }
-
     /// The items without data in the slicers of a cache over pivot tables. Excel keeps this state and
     /// looks again only after certain actions. None if nobody has looked yet.
     pub fn slicer_gaps(&self, cache: &str) -> Option<&[PivotItem]> {

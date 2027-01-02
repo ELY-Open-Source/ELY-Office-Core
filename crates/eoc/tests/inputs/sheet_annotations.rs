@@ -528,11 +528,11 @@ fn copies_of_new_conditional_rules_have_places_and_thresholds_of_their_own() -> 
                         condition: Condition::ColorScale(vec![
                             ScaleStop {
                                 value: ScaleValue::Minimum,
-                                color: [0, 0, 0].into(),
+                                rgb: [0, 0, 0],
                             },
                             ScaleStop {
                                 value: ScaleValue::Maximum,
-                                color: [100, 0, 0].into(),
+                                rgb: [100, 0, 0],
                             },
                         ]),
                         style: ConditionalStyle::default(),
@@ -704,7 +704,7 @@ fn data_bars_and_icons_on_the_same_cells_follow_rows_columns_and_moves() -> Resu
             let known = bars(&before)?;
             assert_eq!(known.len(), 3);
             assert!(
-                known[0].1.contains("negative: Some(Rgb([192, 0, 0]))"),
+                known[0].1.contains("negative: Some([192, 0, 0])"),
                 "{known:?}"
             );
             let next = doc.edit(before.version(), |tx| change(tx, sheet))?;
@@ -1117,15 +1117,15 @@ fn created(class: Conformance) -> Result<Vec<u8>> {
         let stops = vec![
             ScaleStop {
                 value: ScaleValue::Minimum,
-                color: [0, 0, 0].into(),
+                rgb: [0, 0, 0],
             },
             ScaleStop {
                 value: ScaleValue::Formula,
-                color: [100, 0, 0].into(),
+                rgb: [100, 0, 0],
             },
             ScaleStop {
                 value: ScaleValue::Maximum,
-                color: [100, 100, 100].into(),
+                rgb: [100, 100, 100],
             },
         ];
         rules::insert(

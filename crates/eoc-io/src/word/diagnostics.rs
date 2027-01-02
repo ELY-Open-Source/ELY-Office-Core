@@ -308,20 +308,6 @@ impl<'a> Index<'a> {
                 if parent == p && independent_metadata(node, w, book.class.rel()) {
                     continue;
                 }
-                // Text effects of another namespace stay with their run, whatever changes in its text.
-                let mut holders = node.ancestors().skip(1).take_while(|n| *n != p);
-                if node.tag_name().namespace() != Some(w)
-                    && !super::wrapper(node)
-                    && holders.any(|n| n.has_tag_name((w, "rPr")))
-                {
-                    if node
-                        .parent_element()
-                        .is_some_and(|n| n.has_tag_name((w, "rPr")))
-                    {
-                        self.report(model, DiagnosticKind::UnsupportedObject, node, None)?;
-                    }
-                    continue;
-                }
                 let anchored = parent != p
                     || node
                         .descendants()

@@ -177,8 +177,7 @@ use std::collections::BTreeMap;
 type Position = (u32, u32);
 
 pub(super) struct Layout<'a> {
-    /// As the file holds it, without the signs that a reader sets.
-    pub sheet: Cow<'a, Table>,
+    pub sheet: &'a Table,
     pub system: eoc_model::DateSystem,
     pub ranges: BTreeMap<Position, CellRange>,
     pub followers: BTreeSet<Position>,
@@ -322,7 +321,7 @@ impl<'a> Layout<'a> {
         changed.extend(ranges.keys().chain(&clear).map(|&(r, _)| r..r + 1));
         Ok(Self {
             changed,
-            sheet: super::signs::lowered(model, id, sheet)?,
+            sheet,
             ranges,
             followers,
             clear,

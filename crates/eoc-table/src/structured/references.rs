@@ -1,18 +1,29 @@
 use super::*;
-use crate::formula::{Endpoint, Item, Reference, Structured, Target, escaped, quote_sheet};
+use crate::formula::{Endpoint, Item, Reference, Structured, Target, quote_sheet};
 use eoc_model::{DefinedName, SlicerSource};
+
+pub(super) fn escaped(name: &str) -> String {
+    let mut text = String::new();
+    for ch in name.chars() {
+        if matches!(ch, '\'' | '[' | ']' | '#' | '@') {
+            text.push('\'');
+        }
+        text.push(ch);
+    }
+    text
+}
 
 fn selector(s: &Structured) -> String {
     let name = s.table.as_deref().unwrap_or_default();
-    if let Some(columns) = s.own_row(true) {
-        return format!("{name}{columns}");
-    }
     let column = s.first_column.as_deref().map(escaped);
     if let Some(col) = &column
         && s.last_column.is_none()
-        && s.items.is_empty()
     {
-        return format!("{name}[{col}]");
+        match s.items.as_slice() {
+            [] => return format!("{name}[{col}]"),
+            [Item::ThisRow] => return format!("{name}[@{col}]"),
+            _ => {}
+        }
     }
     let mut fields = s
         .items
@@ -148,7 +159,7 @@ impl Revision<'_> {
                             if s.items == [Item::ThisRow] && site.is_none() {
                                 return Err(ModelError::InvalidFormula);
                             }
-                            s.area(self.original, self.owner, site)
+                            s.area(self.original, self.owner, site, r.taken)
                         }
                         _ => continue,
                     };

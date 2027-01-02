@@ -16,7 +16,6 @@ use eoc_table::formula;
 use roxmltree::Node;
 use std::ops::Range;
 
-use super::typed::{formula_xml, stored_formula};
 use super::{area, child, children, reference, region};
 
 const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";

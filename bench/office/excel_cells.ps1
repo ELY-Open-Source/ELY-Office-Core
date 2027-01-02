@@ -1,6 +1,6 @@
 # Ask Excel what moved, pasted, filled and inserted cells become, and write the answers back.
 # Run through .tools/office.py. Each file of crates/eoc-table/tests/excel holds its own questions in the first columns.
-param([string]$Data = (Join-Path $PSScriptRoot '../../crates/eoc-table/tests/excel'), [string[]]$Only = @('moves', 'transposed', 'merged', 'inserted', 'rules', 'splits', 'fills', 'lists', 'lines', 'columns', 'allowed'))
+param([string]$Data = (Join-Path $PSScriptRoot '../../crates/eoc-table/tests/excel'), [string[]]$Only = @('moves', 'transposed', 'merged', 'inserted', 'rules', 'splits', 'fills', 'lists', 'lines', 'columns'))
 $ErrorActionPreference = 'Stop'
 $none = [Type]::Missing
 $app = New-Object -ComObject Excel.Application
@@ -276,27 +276,6 @@ function Get-Columns($before, $action) {
     ($cells -join ';'), [string]$formula
 }
 
-function Get-Allowed($kind, $formula) {
-    $book, $s, $o, $z = New-Book
-    $s.Name = 'Sheet1'; $o.Name = 'Sheet2'; $s.Activate(); [void]$s.Range('D2').Select()
-    $s.Range('A1').Value2 = 'Qty'; $s.Range('B1').Value2 = 'Amount'
-    foreach ($r in 2..6) { $s.Cells.Item($r, 1).Value2 = $r; $s.Cells.Item($r, 2).Value2 = 10 * $r }
-    $list = $s.ListObjects.Add(1, $s.Range('A1:B6'), $none, 1); $list.Name = 'Sales'
-    [void]$book.Names.Add('Werte', '=Sheet1!$B$2:$B$6')
-    $rules = $s.Range('D2:D6').FormatConditions
-    try {
-        switch ($kind) {
-            'rule' { [void]$rules.Add(2, $none, $formula) }
-            'cell' { [void]$rules.Add(1, 5, $formula) }
-            'custom' { [void]$s.Range('D2:D6').Validation.Add(7, 1, 1, $formula) }
-            'list' { [void]$s.Range('D2:D6').Validation.Add(3, 1, 1, $formula) }
-            'bar' { $rules.AddDatabar().MaxPoint.Modify(4, $formula) }
-            'scale' { $stop = $rules.AddColorScale(2).ColorScaleCriteria.Item(2); $stop.Type = 4; $stop.Value = $formula }
-        }
-        'yes'
-    } catch { 'no' }
-}
-
 try {
     $app.Visible = $false; $app.DisplayAlerts = $false; $app.AutomationSecurity = 3
     "Excel $($app.Version).$($app.Build)"
@@ -310,7 +289,6 @@ try {
     Update-Answers 'lists' 4 { Get-Lists @args }
     Update-Answers 'lines' 3 { Get-Lines @args }
     Update-Answers 'columns' 2 { Get-Columns @args }
-    Update-Answers 'allowed' 2 { Get-Allowed @args }
 } finally {
     foreach ($book in @($app.Workbooks)) { $book.Close($false) }
     $app.Quit()

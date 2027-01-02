@@ -229,10 +229,10 @@ impl Output<'_> {
         color: [u8; 4],
         cancelled: &mut dyn FnMut() -> bool,
     ) -> FrameResult<Vec<u8>> {
-        let mut plan = Morph::new_until(self.snapshot, self.fonts, from, to, mode, cancelled)
+        let plan = Morph::new_until(self.snapshot, self.fonts, from, to, mode, cancelled)
             .map_err(FrameError::Morph)?;
         let mut images = BTreeMap::new();
-        for id in plan.tables().to_vec() {
+        for &id in plan.tables() {
             let mut items = self.scenes.values().flat_map(|scene| &scene.items);
             let item = items
                 .find(|item| item.id == id)
@@ -243,8 +243,6 @@ impl Output<'_> {
             let area = bitmap::subrect(canvas.area, self.size, item.bounds)?;
             let image = data.image(self.fonts, area.width, area.height, cancelled)?;
             images.insert(id, image);
-            plan.set_table_area(id, item.bounds)
-                .map_err(FrameError::Morph)?;
         }
         let viewport = canvas.list.key().viewport;
         let pixels = plan

@@ -130,24 +130,6 @@ impl SlideRect {
         result
     }
 
-    fn grown(self, by: f64) -> Result<Self> {
-        let [l, r] = self.edges(SlideAxis::Horizontal).map(|v| v as f64);
-        let [t, b] = self.edges(SlideAxis::Vertical).map(|v| v as f64);
-        Self::around(&[[l - by, t - by], [r + by, b + by]])
-    }
-
-    /// Adds the mirror picture of this area below the lower edge of `body`.
-    fn reflected(self, effect: Reflection, body: Self) -> Result<Self> {
-        let [l, r] = self.edges(SlideAxis::Horizontal).map(|v| v as f64);
-        let [t, b] = self.edges(SlideAxis::Vertical).map(|v| v as f64);
-        let low = body.edges(SlideAxis::Vertical)[1] as f64;
-        let start = low + effect.distance_emu as f64;
-        let [near, far] =
-            [b, t].map(|y| (low + start - y).clamp(start, start + body.height_emu as f64));
-        let picture = Self::around(&[[l, near], [r, far]])?;
-        Ok(self.union(picture.grown(effect.blur_emu as f64)?))
-    }
-
     pub(super) fn around(points: &[Point]) -> Result<Self> {
         let extent = |axis: usize| -> Result<(i64, u64)> {
             let (mut min, mut max) = (LIMIT, -LIMIT);
@@ -424,48 +406,26 @@ impl Model {
             _ => None,
         };
         let style = self.drawing_style(id)?;
-        let effects = style
-            .filter(|_| visible)
-            .map_or(Effects::default(), |s| s.effects);
-        let glow = (effects.glow).map_or(0., |glow| glow.radius_emu as f64);
         let shadow_bounds = style
             .and_then(|s| s.shadow)
             .filter(|s| visible && s.rgba[3] > 0)
             .map(|s| {
-                let turn = outline::SlideTransform::new(frame, rect);
-                let zoom = turn.zoom();
+                let zoom = outline::SlideTransform::new(frame, rect).zoom();
                 let [l, t, r, b] =
                     outline::painted(shape.unwrap_or(&Shape::Rectangle), style, rect, zoom);
-                let [wide, high] = zoom.map(|zoom| glow / zoom);
-                let [l, t, r, b] = [l - wide, t - high, r + wide, b + high];
-                let corners = [[l, t], [r, t], [r, b], [l, b]];
-                let [xx, xy, yx, yy, x, y] = s
-                    .place(&corners, turn.axes())
-                    .ok_or(ModelError::InvalidLocation)?;
-                let cast = corners.map(|[u, v]| [xx * u + xy * v + x, yx * u + yy * v + y]);
-                let reach = |axis: usize| {
-                    let (low, high) = cast.iter().fold((f64::MAX, f64::MIN), |(low, high), at| {
-                        (low.min(at[axis]), high.max(at[axis]))
-                    });
-                    let blur = s.blur_emu as f64 / zoom[axis];
-                    [low - blur, high + blur]
-                };
-                let [[l, r], [t, b]] = [reach(0), reach(1)];
-                frame.cover(rect, [l, t, r, b])
+                // A group does not stretch the shadows of its members.
+                let [x, y] = [0, 1].map(|i| s.offset_emu[i] as f64 / zoom[i]);
+                let [wide, high] = zoom.map(|v| s.blur_emu as f64 / v);
+                frame.cover(
+                    rect,
+                    [l + x - wide, t + y - high, r + x + wide, b + y + high],
+                )
             })
             .transpose()?;
+        let visible_bounds = self
+            .ink_bounds(id)?
+            .map(|ink| shadow_bounds.map_or(ink, |shadow| shadow.union(ink)));
         let corners_emu = frame.corners();
-        let bounds = SlideRect::around(&corners_emu)?;
-        let visible_bounds = (self.ink_bounds(id)?)
-            .map(|ink| {
-                let ink = ink.grown(glow)?;
-                let ink = shadow_bounds.map_or(ink, |shadow| shadow.union(ink));
-                match effects.reflection {
-                    Some(reflection) => ink.reflected(reflection, bounds),
-                    None => Ok(ink),
-                }
-            })
-            .transpose()?;
         Ok(SlideGeometry {
             corners_emu,
             text_corners_emu: matches!(shape, Some(Shape::TextBox(_)))
@@ -474,7 +434,7 @@ impl Model {
                 Some(Shape::Picture(picture)) => Some(frame.uncropped(picture.crop)),
                 _ => None,
             },
-            bounds,
+            bounds: SlideRect::around(&corners_emu)?,
             visible_bounds,
             shadow_bounds,
         })
@@ -561,23 +521,6 @@ impl Model {
         }
         let (frame, _, flips) = self.world_frame(id)?;
         self.project_frame(id, frame, flips)
-    }
-
-    /// A member as its group shows it, in a level space that begins at the corner of the group and
-    /// is as large as the group is on the slide.
-    pub fn member_drawing(&self, id: ObjectId) -> Result<(Drawing, DrawingStyle)> {
-        let owner = self.group_parent(id)?.ok_or(ModelError::InvalidLocation)?;
-        let (outer, ..) = self.world_frame(owner)?;
-        let [width, height] = [outer.x, outer.y].map(|v| v[0].hypot(v[1]));
-        let level = Frame {
-            center: [width / 2., height / 2.],
-            x: [width, 0.],
-            y: [0., height],
-        };
-        let frame = self
-            .local_frame(id)?
-            .inside(self.group_space(owner)?, level);
-        self.project_frame(id, frame, [false; 2])
     }
 
     fn project_frame(
@@ -689,19 +632,6 @@ pub(in crate::slide) fn scale_local_by(
     if let Some(shadow) = &mut style.shadow {
         point(&mut shadow.offset_emu)?;
         shadow.blur_emu = scale(shadow.blur_emu)?;
-    }
-    let effects = &mut style.effects;
-    effects.soft_edge_emu = scale(effects.soft_edge_emu)?;
-    if let Some(glow) = &mut effects.glow {
-        glow.radius_emu = scale(glow.radius_emu)?;
-    }
-    if let Some(inner) = &mut effects.inner_shadow {
-        point(&mut inner.offset_emu)?;
-        inner.blur_emu = scale(inner.blur_emu)?;
-    }
-    if let Some(reflection) = &mut effects.reflection {
-        reflection.distance_emu = scale(reflection.distance_emu)?;
-        reflection.blur_emu = scale(reflection.blur_emu)?;
     }
     if let Some(stroke) = &mut style.stroke {
         stroke.width_emu = scale(stroke.width_emu)?;

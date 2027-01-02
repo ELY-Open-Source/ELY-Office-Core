@@ -3,7 +3,7 @@ mod digits;
 mod regions;
 mod tracks;
 
-use super::{BorderLine, CellDirection, CellLook, LookPart, TableError};
+use super::{CellDirection, CellLook, LookPart, TableError};
 pub use digits::{digits_from_width, width_from_digits};
 use regions::Regions;
 use std::ops::Range;
@@ -391,66 +391,6 @@ impl WorksheetGrid {
             };
             (look != CellLook::default()).then(|| Arc::new(look))
         })
-    }
-
-    /// Gives `count` tracks that went in before all others the formats of the columns or rows that they
-    /// cross, which reach the end at `length`.
-    pub fn cross_first(&mut self, rows: bool, count: u32, length: u32) -> Result<(), TableError> {
-        self.unlocked.cross(rows, count, length)?;
-        self.concealed.cross(rows, count, length)?;
-        self.wrapped.cross(rows, count, length)?;
-        self.bold.cross(rows, count, length)?;
-        self.directions.cross(rows, count, length)?;
-        self.numbers.cross(rows, count, length)?;
-        self.looks.cross(rows, count, length)
-    }
-
-    /// Rows that Excel 16.0.20625 makes a screen pixel higher for a line above them, and for one below. A
-    /// line of two pixels takes room in the row above it, a wider one in both rows.
-    pub fn line_sides(&self) -> [Vec<Range<u32>>; 2] {
-        const PIXEL: u32 = crate::EMU_PER_LOGICAL_PX as u32;
-        let width = |line: Option<BorderLine>| line.map_or(0, |line| line.width_emu / PIXEL);
-        let (mut above, mut below) = (Vec::new(), Vec::new());
-        for (rows, _, look) in self.looks() {
-            let (top, bottom) = (width(look.borders.top), width(look.borders.bottom));
-            if top > 2 {
-                above.push(rows.clone());
-            }
-            if top > 1 && rows.end > 1 {
-                below.push(rows.start.saturating_sub(1)..rows.end - 1);
-            }
-            if bottom > 2 {
-                above.push(rows.start + 1..rows.end + 1);
-            }
-            if bottom > 1 {
-                below.push(rows);
-            }
-        }
-        [above, below].map(|side| {
-            let side = tracks::union(side).into_iter();
-            side.map(|(rows, ())| rows).collect()
-        })
-    }
-
-    /// Pixels that rows get for the lines at both edges.
-    pub fn line_room(&self) -> Vec<(Range<u32>, u32)> {
-        let sides = self.line_sides();
-        let mut edges: Vec<_> = sides
-            .iter()
-            .flatten()
-            .flat_map(|rows| [rows.start, rows.end])
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let has = |side: &[Range<u32>], row: u32| {
-            let at = side.partition_point(|rows| rows.end <= row);
-            side.get(at).is_some_and(|rows| rows.contains(&row))
-        };
-        let spans = edges.windows(2).map(|pair| {
-            let count = sides.iter().filter(|side| has(side, pair[0])).count();
-            (pair[0]..pair[1], count as u32)
-        });
-        spans.filter(|(_, count)| *count > 0).collect()
     }
 
     /// The owner validates the edit against the old dimensions before projecting the metadata.

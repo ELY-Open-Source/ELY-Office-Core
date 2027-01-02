@@ -95,7 +95,7 @@ impl File<'_> {
         write(
             "word/styles.xml",
             format!(
-                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:pPrDefault/><w:rPrDefault><w:rPr><w:rFonts w:ascii="EOC-Latn" w:hAnsi="EOC-Latn" w:eastAsia="EOC-Latn" w:cs="EOC-Latn"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="EOC-Latn" w:hAnsi="EOC-Latn" w:eastAsia="EOC-Latn" w:cs="EOC-Latn"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
             ),
         )?;
         write(

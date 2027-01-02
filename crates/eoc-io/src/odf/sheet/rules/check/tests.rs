@@ -62,11 +62,11 @@ fn scale(range: CellRange, priority: u32) -> SheetRule {
             condition: Condition::ColorScale(vec![
                 ScaleStop {
                     value: ScaleValue::Minimum,
-                    color: [0, 0, 0].into(),
+                    rgb: [0, 0, 0],
                 },
                 ScaleStop {
                     value: ScaleValue::Maximum,
-                    color: [255, 255, 255].into(),
+                    rgb: [255, 255, 255],
                 },
             ]),
             style: ConditionalStyle::default(),

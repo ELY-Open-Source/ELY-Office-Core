@@ -1,15 +1,11 @@
 //! Interactive objects of worksheets. The sample files and expected answers come from Excel 16.0.20625.
 
-#[path = "sheet_objects/alone.rs"]
-mod alone;
 #[path = "sheet_objects/clicks.rs"]
 mod clicks;
 #[path = "sheet_objects/controls.rs"]
 mod controls;
 #[path = "sheet_objects/edits.rs"]
 mod edits;
-#[path = "sheet_objects/groups.rs"]
-mod groups;
 #[path = "sheet_objects/guards.rs"]
 mod guards;
 #[path = "sheet_objects/links.rs"]
